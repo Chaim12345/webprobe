@@ -29,6 +29,9 @@ pub struct WsState {
     /// WebSockets history ids whose payload was edited before forwarding
     /// (Burp's "Edited" column).
     pub edited: Mutex<std::collections::HashSet<u64>>,
+    /// Notes and highlight a proxy WebSocket handler gave a message, by
+    /// history id (Montoya `ProxyWebSocketMessage.annotations()`).
+    pub annotations: Mutex<HashMap<u64, webprobe_support::ext::Annotations>>,
     /// WebSockets history numbers. Only rows the history table shows take one
     /// (a handshake is stored for the URL and is not numbered).
     pub next_id: AtomicU64,
@@ -50,6 +53,7 @@ impl Default for WsState {
             intercept_client: AtomicBool::new(true),
             intercept_server: AtomicBool::new(true),
             edited: Mutex::new(std::collections::HashSet::new()),
+            annotations: Mutex::new(HashMap::new()),
             next_id: AtomicU64::new(1),
             next_socket: AtomicU64::new(1),
         }

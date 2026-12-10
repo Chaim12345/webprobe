@@ -1,0 +1,3 @@
+Burp Suite Professional 2026.7.3, isolated profile on Xvfb :92, 2026-12-10. SpoofProbe.java registers two HTTP handlers; the first spoofs /spoof* with a 299 response.
+Extensions send to http://127.0.0.1:9 (closed loopback port): the caller gets the spoofed response, hasResponse=true, timing present, the spoof annotations (spoofnote/GREEN) on the result; the second handler never sees the request; no response handler runs.
+Proxy: curl -x http://127.0.0.1:6570 http://127.0.0.1:9/spoofProxy returns the spoofed response byte for byte (HTTP/1.1 299 Spoofed, X-Spoof: 1, Content-Length: 4, body fake); again no response handler and no second handler.

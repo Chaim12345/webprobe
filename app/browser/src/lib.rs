@@ -107,10 +107,18 @@ fn browser_profile(port: u16) -> std::path::PathBuf {
     std::env::temp_dir().join(format!("webprobe-browser-{port}"))
 }
 
+webprobe_core::net::tool_slot!(
+    /// Browsers opened from WebProbe (main pid, profile dir), closed on exit
+    /// (was `Shared::browsers`, F-15 #1309).
+    LaunchedBrowsers(webprobe_core::sync::Mutex<Vec<(u32, String)>>)
+);
+
 /// Close the browsers WebProbe opened (whole process trees). Burp's browser
 /// closes when Burp exits; leaving them would keep tens of processes running.
 pub fn close_launched_browsers(shared: &webprobe_core::net::Shared) {
-    for (pid, profile) in shared.browsers.lock().drain(..) {
+    let launched: LaunchedBrowsers = shared.tool_state.get_or_insert();
+    let drained: Vec<(u32, String)> = launched.lock().drain(..).collect();
+    for (pid, profile) in drained {
         webprobe_core::util::kill_process_tree(
             pid,
             Some(&profile),
@@ -354,8 +362,8 @@ pub fn launch_preconfigured_browser(
             }
             None => {
                 // Closed with WebProbe, like Burp's browser (App::on_exit).
-                shared
-                    .browsers
+                let launched: LaunchedBrowsers = shared.tool_state.get_or_insert();
+                launched
                     .lock()
                     .push((child.id(), profile.display().to_string()));
                 // Reap it when it closes, so no zombie is left behind.

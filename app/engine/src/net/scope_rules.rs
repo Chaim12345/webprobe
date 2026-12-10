@@ -190,7 +190,7 @@ impl AdvancedScopeRule {
 }
 
 /// What an advanced rule looks at in a URL.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct UrlParts {
     secure: bool,
     host: String,
@@ -448,6 +448,17 @@ pub struct SessionRule {
 pub const SESSION_DEFAULT_TOOLS: [&str; 5] =
     ["Target", "Scanner", "Repeater", "Intruder", "Sequencer"];
 
+/// The name Burp gives a duplicated session rule or macro: " - copy" is
+/// appended unless the name already ends with it (burp.Zu1v rules,
+/// burp.Zub7 macros).
+pub fn duplicate_name(name: &str) -> String {
+    if name.ends_with(" - copy") {
+        name.to_string()
+    } else {
+        format!("{name} - copy")
+    }
+}
+
 impl SessionRule {
     pub fn new() -> Self {
         Self {
@@ -507,12 +518,23 @@ enum PatternMatcher {
     /// An invalid regex: the rule stays in the set and matches nothing, so
     /// an invalid include does not turn into "no includes, all in scope".
     Never,
+    /// A literal that is a whole URL: Burp's URL prefix (golden
+    /// montoya-scope). Scheme, host (any case) and port (the scheme's default
+    /// when none is given) must be equal, and the path and query must start
+    /// with the prefix's, ignoring case.
+    UrlPrefix(UrlParts),
 }
 
 impl PatternMatcher {
     fn new(pattern: &str, is_regex: bool) -> Option<Self> {
         if is_regex {
             Some(regex::Regex::new(pattern).map_or(Self::Never, Self::Regex))
+        } else if pattern.contains("://")
+            && let Some(mut p) = UrlParts::parse(pattern)
+        {
+            p.host = p.host.to_ascii_lowercase();
+            p.file = p.file.to_ascii_lowercase();
+            Some(Self::UrlPrefix(p))
         } else {
             Some(Self::Literal(pattern.to_string()))
         }
@@ -522,6 +544,12 @@ impl PatternMatcher {
         match self {
             Self::Literal(needle) => text.contains(needle.as_str()),
             Self::Regex(re) => re.is_match(text),
+            Self::UrlPrefix(p) => UrlParts::parse(text).is_some_and(|u| {
+                u.secure == p.secure
+                    && u.port == p.port
+                    && u.host.eq_ignore_ascii_case(&p.host)
+                    && u.file.to_ascii_lowercase().starts_with(&p.file)
+            }),
             Self::Never => false,
         }
     }
@@ -781,6 +809,37 @@ impl ScopeRules {
         }))
     }
 
+    /// The one-shot transport's port checkpoint (F-22, the CEO ruling on
+    /// the #1345 review's finding 1): on a non-default port only an
+    /// advanced include rule that explicitly names the port satisfies the
+    /// scope - a rule with no port expression matches nothing here, and a
+    /// simple-mode rule carries no port at all. Default ports (80/443 as
+    /// the scheme implies) are covered by the exchange check alone. Scope
+    /// is a safety boundary and fails closed.
+    pub fn include_names_port(&self, https: bool, host: &str, port: u16, path: &str) -> bool {
+        if port == if https { 443 } else { 80 } {
+            return true;
+        }
+        if !self.advanced_mode {
+            return false;
+        }
+        let parts = UrlParts {
+            secure: https,
+            host: bare_host(host, port).to_string(),
+            port,
+            file: if path.is_empty() {
+                "/".into()
+            } else {
+                path.to_string()
+            },
+        };
+        self.advanced
+            .iter()
+            .filter(|r| r.enabled)
+            .zip(&self.advanced_compiled)
+            .any(|(r, c)| r.include && !r.port.trim().is_empty() && c.is_match(&parts))
+    }
+
     /// Burp's own scope test (burp.Zex.ZU): an include rule must match and
     /// no exclude rule may, so an empty scope holds nothing. One look at one
     /// state of the scope.
@@ -882,6 +941,12 @@ impl From<Vec<ScopeRule>> for ScopeRules {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn duplicates_are_named_as_burp_names_them() {
+        assert_eq!(super::duplicate_name("Login"), "Login - copy");
+        assert_eq!(super::duplicate_name("Login - copy"), "Login - copy");
+    }
+
     use super::*;
 
     #[test]

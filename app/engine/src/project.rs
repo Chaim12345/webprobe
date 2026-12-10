@@ -239,6 +239,10 @@ pub struct ProjectHistory {
     /// reopened project shows the same table (added after version 2; older
     /// files load with the defaults).
     pub highlight: Option<u8>,
+    /// F-26 (#1317): stable item identity for the team-server design
+    /// (decision D1). Optional so every existing file still loads
+    /// (`#[serde(default)]`); never an ordering signal.
+    pub item_uuid: Option<String>,
     pub edited: bool,
     pub ip: String,
     pub listener_port: u16,
@@ -246,6 +250,9 @@ pub struct ProjectHistory {
     /// extensions changed them; None when that side was not changed.
     pub original_request: Option<webprobe_support::body::Body>,
     pub original_response: Option<webprobe_support::body::Body>,
+    /// When the request was sent and how long the response took (Burp's
+    /// `timingData()`); None for items saved before it was recorded.
+    pub timing: Option<webprobe_support::hist::Timing>,
 }
 
 /// The file form of [`ProjectHistory`] (unchanged since version 2):
@@ -266,6 +273,8 @@ struct HistoryOut<'a> {
     note: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     highlight: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    item_uuid: Option<&'a str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     edited: bool,
     #[serde(skip_serializing_if = "str::is_empty")]
@@ -284,6 +293,12 @@ struct HistoryOut<'a> {
     original_response: Option<std::borrow::Cow<'a, str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     original_response_b64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    time_sent_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start_response_ns: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end_response_ns: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -303,6 +318,8 @@ struct HistoryIn {
     #[serde(default)]
     highlight: Option<u8>,
     #[serde(default)]
+    item_uuid: Option<String>,
+    #[serde(default)]
     edited: bool,
     #[serde(default)]
     ip: String,
@@ -320,6 +337,12 @@ struct HistoryIn {
     original_response: Option<String>,
     #[serde(default)]
     original_response_b64: Option<String>,
+    #[serde(default)]
+    time_sent_ms: Option<u64>,
+    #[serde(default)]
+    start_response_ns: Option<u64>,
+    #[serde(default)]
+    end_response_ns: Option<u64>,
 }
 
 fn is_zero_port(p: &u16) -> bool {
@@ -378,6 +401,7 @@ impl Serialize for ProjectHistory {
             response,
             note: self.note.as_deref(),
             highlight: self.highlight,
+            item_uuid: self.item_uuid.as_deref(),
             edited: self.edited,
             ip: &self.ip,
             listener_port: self.listener_port,
@@ -387,6 +411,9 @@ impl Serialize for ProjectHistory {
             original_request_b64,
             original_response,
             original_response_b64,
+            time_sent_ms: self.timing.map(|t| t.sent_ms),
+            start_response_ns: self.timing.and_then(|t| t.start_nanos),
+            end_response_ns: self.timing.and_then(|t| t.end_nanos),
         }
         .serialize(s)
     }
@@ -414,6 +441,7 @@ impl<'de> Deserialize<'de> for ProjectHistory {
             }),
             note: h.note,
             highlight: h.highlight,
+            item_uuid: h.item_uuid,
             edited: h.edited,
             ip: h.ip,
             listener_port: h.listener_port,
@@ -427,6 +455,13 @@ impl<'de> Deserialize<'de> for ProjectHistory {
                     &decode_message(r, h.original_response_b64.as_deref()).into(),
                 )
             }),
+            timing: h
+                .time_sent_ms
+                .map(|sent_ms| webprobe_support::hist::Timing {
+                    sent_ms,
+                    start_nanos: h.start_response_ns,
+                    end_nanos: h.end_response_ns,
+                }),
         })
     }
 }
@@ -772,6 +807,11 @@ pub struct ProjectRule {
     /// those rules come back as header rules, as they always did.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub scope: String,
+    /// #1191: a Script-mode rule's Java source (Settings mode: absent). A
+    /// project file never makes it run: it runs only once the user has
+    /// trusted this source on this machine.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub script: Option<String>,
 }
 
 /// #940: the disabled preset rules a new project starts with. Burp ships the
@@ -788,6 +828,7 @@ pub fn preset_match_rules() -> (Vec<ProjectRule>, Vec<ProjectRule>) {
         is_regex,
         comment: comment.into(),
         scope,
+        script: None,
     };
     let req = MrScope::RequestHeader;
     let resp = MrScope::ResponseHeader;
@@ -896,6 +937,7 @@ impl ProjectRule {
             comment: rule.comment.clone(),
             is_regex: rule.is_regex,
             scope: rule.scope.label().into(),
+            script: rule.script.clone(),
         }
     }
 
@@ -914,6 +956,7 @@ impl ProjectRule {
             comment: self.comment.clone(),
             is_regex: self.is_regex,
             scope,
+            script: self.script.clone(),
         }
     }
 }
@@ -1271,6 +1314,10 @@ pub struct ProjectIssue {
     /// older files.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ident: String,
+    /// The insertion point an active check found it at (#1411); absent in
+    /// older files and for issues without one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub insertion_point: String,
 }
 
 /// One confirming request/response pair of an issue, base64 so binary
@@ -1280,6 +1327,13 @@ pub struct ProjectEvidence {
     pub request_b64: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_b64: Option<String>,
+    /// Highlight ranges, byte offsets into the decoded messages (#1334).
+    /// Additive and optional: a file written before them loads with none,
+    /// and evidence without highlights does not write the keys.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub request_marks: Vec<(usize, usize)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub response_marks: Vec<(usize, usize)>,
 }
 
 impl ProjectEvidence {
@@ -1288,6 +1342,8 @@ impl ProjectEvidence {
         ProjectEvidence {
             request_b64: b64(request),
             response_b64: response.map(b64),
+            request_marks: Vec::new(),
+            response_marks: Vec::new(),
         }
     }
 
@@ -1306,6 +1362,81 @@ impl ProjectEvidence {
 
 fn default_confidence() -> String {
     "Firm".into()
+}
+
+/// One Audit log row (#1336 item 3), as the Dashboard's table shows it.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+pub struct ProjectAuditLogEntry {
+    pub n: u64,
+    pub timestamp: u64,
+    /// The scan task's id; absent for the live audit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<u64>,
+    pub action: String,
+    pub issue: String,
+    pub host: String,
+    pub path: String,
+    pub severity: String,
+    pub confidence: String,
+    /// The row's "Comment" (#1336 item 4); absent when there is none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
+    /// The issue the row is about (#1336 item 2); absent in older files.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub issue_id: u64,
+    /// The row's "Insertion point" (#1411); absent when there is none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub insertion_point: String,
+}
+
+impl ProjectAuditLogEntry {
+    pub fn from_entry(e: &crate::scan::AuditLogEntry) -> Self {
+        ProjectAuditLogEntry {
+            n: e.n,
+            timestamp: e.ts,
+            task: e.task,
+            action: e.action.label().into(),
+            issue: e.issue.clone(),
+            host: e.host.clone(),
+            path: e.path.clone(),
+            severity: e.sev.clone(),
+            confidence: e.confidence.clone(),
+            comment: e.comment.clone(),
+            issue_id: e.issue_id,
+            insertion_point: e.insertion_point.clone(),
+        }
+    }
+
+    /// The row, or None for an action this build does not know.
+    pub fn to_entry(&self) -> Option<crate::scan::AuditLogEntry> {
+        Some(crate::scan::AuditLogEntry {
+            n: self.n,
+            ts: self.timestamp,
+            task: self.task,
+            action: crate::scan::AuditLogAction::from_label(&self.action)?,
+            issue: self.issue.clone(),
+            host: self.host.clone(),
+            path: self.path.clone(),
+            sev: self.severity.clone(),
+            confidence: self.confidence.clone(),
+            comment: self.comment.clone(),
+            issue_id: self.issue_id,
+            insertion_point: self.insertion_point.clone(),
+        })
+    }
+
+    /// The whole log as a project saves it.
+    pub fn capture(shared: &crate::net::Shared) -> Vec<Self> {
+        crate::scan::audit_log_rows(shared)
+            .iter()
+            .map(Self::from_entry)
+            .collect()
+    }
+
+    /// Put a saved log back (rows of unknown actions are skipped).
+    pub fn restore(shared: &crate::net::Shared, rows: &[Self]) {
+        crate::scan::audit_log_restore(shared, rows.iter().filter_map(Self::to_entry).collect());
+    }
 }
 
 /// One captured WebSocket record.
@@ -1439,6 +1570,11 @@ pub struct ProjectLoggerEntry {
     /// older files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hist_id: Option<u64>,
+    /// F-26 (#1317): the row's stable identity. A row mirrored from
+    /// history carries the history item's uuid (one exchange, one
+    /// identity, design D1); older files load with `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_uuid: Option<String>,
 }
 
 /// One Organizer item: a request the user pinned for later.
@@ -1585,6 +1721,36 @@ impl Default for ProjectIntruder {
             update_host: None,
             tab_name: String::new(),
             target: String::new(),
+        }
+    }
+}
+
+/// #1253: an Intruder attack kept in the attack history and saved to the
+/// project file (Burp's "Save to project file"): its number and window
+/// title, and the attack as a tab saves its last one (the request
+/// template, target, attack type, captured settings and the rows).
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct ProjectIntruderAttack {
+    pub number: usize,
+    pub title: String,
+    pub attack: ProjectIntruder,
+}
+
+/// #1253: Settings > Tools > Intruder > "Behavior when closing result
+/// windows", in Burp's codes. `running`: 1 continue in the background,
+/// 2 delete, 3 ask (default). `finished`: 1 save to the project file,
+/// 2 keep in memory, 3 delete, 4 ask (default).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProjectIntruderClose {
+    pub running: u8,
+    pub finished: u8,
+}
+
+impl Default for ProjectIntruderClose {
+    fn default() -> Self {
+        Self {
+            running: 3,
+            finished: 4,
         }
     }
 }
@@ -1884,6 +2050,10 @@ impl ProjectScanTask {
         tasks
             .iter()
             .filter(|t| t.state.is_open())
+            // Agent tasks are never saved with the project: the agent
+            // journal is their durable record, and an unfinished one is
+            // journaled as interrupted, never auto-resumed (F-22 D1).
+            .filter(|t| !matches!(t.kind, crate::tasks::TaskKind::Agent(_)))
             .map(|t| {
                 let paused = t.state == crate::tasks::TaskState::Paused;
                 match &t.kind {
@@ -1927,12 +2097,18 @@ impl ProjectScanTask {
                         settings: None,
                         config_name: t.config_name.clone(),
                     },
+                    // Filtered above; the match still wants the arm.
+                    crate::tasks::TaskKind::Agent(_) => {
+                        unreachable!("agent tasks are filtered before save")
+                    }
                 }
             })
             .collect()
     }
 
-    /// Queue the saved tasks again (paused ones stay paused).
+    /// Queue the saved tasks again. A task saved paused is enqueued paused
+    /// (`enqueue_paused`): enqueuing it as waiting and pausing after would
+    /// let the runner claim, start or even finish it in between (#1313).
     pub fn restore_all(saved: &[Self], shared: &std::sync::Arc<crate::net::Shared>) {
         for s in saved {
             let kind = if s.urls.is_empty() {
@@ -1949,19 +2125,16 @@ impl ProjectScanTask {
                     audit_only: s.audit_only,
                 }
             };
-            let id = match &s.settings {
-                Some(saved) => crate::tasks::enqueue_with(
-                    shared,
-                    s.name.clone(),
-                    kind,
-                    crate::tasks::TaskScanSettings::from_saved(saved),
-                ),
-                None => crate::tasks::enqueue(shared, s.name.clone(), kind),
+            let settings = match &s.settings {
+                Some(saved) => crate::tasks::TaskScanSettings::from_saved(saved),
+                None => crate::tasks::TaskScanSettings::current(shared),
+            };
+            let id = if s.paused {
+                crate::tasks::enqueue_paused(shared, s.name.clone(), kind, settings)
+            } else {
+                crate::tasks::enqueue_with(shared, s.name.clone(), kind, settings)
             };
             crate::tasks::set_config_name(shared, id, s.config_name.clone());
-            if s.paused {
-                crate::tasks::pause(shared, id);
-            }
         }
     }
 }
@@ -2378,6 +2551,10 @@ pub struct ProjectData {
     pub repeater_groups: Vec<ProjectRepeaterGroup>,
     #[serde(default)]
     pub issues: Vec<ProjectIssue>,
+    /// The Dashboard's Audit log (#1336 item 3); absent in older files,
+    /// which open with an empty log, and not written while it is empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audit_log: Vec<ProjectAuditLogEntry>,
     #[serde(default)]
     pub websockets: Vec<ProjectWebsocket>,
     /// TLS flag and port of the connections in `websockets` (#650 item 6);
@@ -2398,6 +2575,14 @@ pub struct ProjectData {
     pub intruder_tabs: Vec<ProjectIntruder>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub intruder_active: Option<usize>,
+    /// #1253: the attacks saved from the attack history. Empty in older
+    /// files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub intruder_attacks: Vec<ProjectIntruderAttack>,
+    /// #1253: what closing an attack's results window does. None in older
+    /// files: Burp's defaults (ask).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intruder_close: Option<ProjectIntruderClose>,
     #[serde(default)]
     pub decoder: ProjectDecoder,
     #[serde(default)]
@@ -2500,6 +2685,7 @@ impl Default for ProjectData {
             repeaters: Vec::new(),
             repeater_groups: Vec::new(),
             issues: Vec::new(),
+            audit_log: Vec::new(),
             websockets: Vec::new(),
             websocket_services: Vec::new(),
             logger: Vec::new(),
@@ -2508,6 +2694,8 @@ impl Default for ProjectData {
             intruder: ProjectIntruder::default(),
             intruder_tabs: Vec::new(),
             intruder_active: None,
+            intruder_attacks: Vec::new(),
+            intruder_close: None,
             decoder: ProjectDecoder::default(),
             target: Vec::new(),
             collaborator: ProjectCollaborator::default(),
@@ -2567,11 +2755,13 @@ impl ProjectHistory {
             response: e.resp_raw.clone(),
             note: e.note.clone(),
             highlight: e.highlight,
+            item_uuid: e.item_uuid.clone(),
             edited: e.edited,
             ip: e.ip.clone(),
             listener_port: e.listener_port,
             original_request: e.orig_req.clone(),
             original_response: e.orig_resp.clone(),
+            timing: e.timing,
         }
     }
 
@@ -2591,11 +2781,13 @@ impl ProjectHistory {
             resp_raw: self.response.clone(),
             note: self.note.clone(),
             highlight: self.highlight,
+            item_uuid: self.item_uuid.clone(),
             edited: self.edited,
             ip: self.ip.clone(),
             listener_port: self.listener_port,
             orig_req: self.original_request.clone(),
             orig_resp: self.original_response.clone(),
+            timing: self.timing,
             ..Default::default()
         };
         let (params, extension, title, cookies) = crate::net::derive_history_fields(&e);
@@ -2623,14 +2815,20 @@ impl ProjectIssue {
             evidence: i
                 .evidence
                 .iter()
-                .map(|e| ProjectEvidence::encode(&e.request, e.response.as_deref()))
+                .map(|e| ProjectEvidence {
+                    request_marks: e.request_marks.clone(),
+                    response_marks: e.response_marks.clone(),
+                    ..ProjectEvidence::encode(&e.request, e.response.as_deref())
+                })
                 .collect(),
             ident: i.ident.clone(),
+            insertion_point: i.insertion_point.clone(),
         }
     }
 
     pub fn to_issue(&self) -> webprobe_support::issues::ScanIssue {
         webprobe_support::issues::ScanIssue {
+            base_url: None,
             id: self.id,
             sev: self.severity.clone(),
             name: self.name.clone(),
@@ -2644,12 +2842,14 @@ impl ProjectIssue {
             evidence: self
                 .evidence
                 .iter()
-                .filter_map(|e| e.decode())
-                .map(|(req, resp)| {
+                .filter_map(|e| e.decode().map(|m| (m, e)))
+                .map(|((req, resp), e)| {
                     webprobe_support::issues::ScanEvidence::new(&req, resp.as_deref())
+                        .marked(&e.request_marks, &e.response_marks)
                 })
                 .collect(),
             ident: self.ident.clone(),
+            insertion_point: self.insertion_point.clone(),
         }
     }
 }
@@ -2665,6 +2865,7 @@ pub fn settings_only(data: &ProjectData) -> ProjectData {
         repeaters: Vec::new(),
         repeater_groups: Vec::new(),
         issues: Vec::new(),
+        audit_log: Vec::new(),
         websockets: Vec::new(),
         websocket_services: Vec::new(),
         logger: Vec::new(),
@@ -2677,6 +2878,8 @@ pub fn settings_only(data: &ProjectData) -> ProjectData {
         // A settings file is not this project.
         project_id: String::new(),
         intruder: blank.intruder,
+        // #1253: saved attacks are project content.
+        intruder_attacks: Vec::new(),
         decoder: blank.decoder,
         editors: blank.editors,
         layout: blank.layout,
@@ -2732,6 +2935,7 @@ pub fn apply_settings(current: &ProjectData, settings: &ProjectData) -> ProjectD
         proxy: settings.proxy.clone(),
         tasks: settings.tasks.clone(),
         repeater_options: settings.repeater_options,
+        intruder_close: settings.intruder_close,
         ..current.clone()
     }
 }
@@ -3125,6 +3329,7 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
             .iter()
             .map(ProjectIssue::from_issue)
             .collect(),
+        audit_log: ProjectAuditLogEntry::capture(shared),
         crawl_items: shared
             .crawl
             .items
@@ -3152,6 +3357,7 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
     let mut out = ProjectData {
         history: now.history,
         issues: now.issues,
+        audit_log: now.audit_log,
         crawl_items: now.crawl_items,
         site_links: now.site_links,
         websockets: now.websockets,
@@ -3200,8 +3406,8 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
             .map(ProjectOutOfScope::to_setting)
             .unwrap_or_default(),
     );
-    *shared.mr_request.lock() = rules_of(&data.match_request, "request");
-    *shared.mr_response.lock() = rules_of(&data.match_response, "response");
+    *shared.mr.request.lock() = rules_of(&data.match_request, "request");
+    *shared.mr.response.lock() = rules_of(&data.match_response, "response");
     *shared.scope.lock() = crate::net::ScopeRules::with_advanced(
         data.scope
             .iter()
@@ -3268,7 +3474,7 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
             .clamp(1, crate::net::MAX_SCAN_CONCURRENCY),
         Ordering::SeqCst,
     );
-    *shared.streaming.lock() = data.proxy.streaming_responses.clone();
+    *shared.streaming().lock() = data.proxy.streaming_responses.clone();
     crate::scan_config::apply_http_options(
         shared,
         &crate::burp_config::HttpOptions {
@@ -3320,6 +3526,7 @@ pub fn apply_engine_content(shared: &crate::net::Shared, data: &ProjectData) {
         .history
         .replace_all(data.history.iter().map(|h| h.to_entry()));
     *shared.issues.lock() = data.issues.iter().map(ProjectIssue::to_issue).collect();
+    ProjectAuditLogEntry::restore(shared, &data.audit_log);
     shared
         .crawl
         .items
@@ -3520,6 +3727,43 @@ static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(test)]
 mod tests {
+    /// F-26 (#1317): the stable item identity round-trips through the file
+    /// when present, and a file written before the field existed still
+    /// loads with `None` (serde default, AGENTS.md rule).
+    #[test]
+    fn item_uuid_round_trips_and_older_files_load_without_it() {
+        let mut entry = crate::net::HistEntry {
+            id: 7,
+            method: "GET".into(),
+            host: "example.com".into(),
+            path: "/".into(),
+            ..Default::default()
+        };
+        entry.item_uuid = Some("0190a5d2-3f4e-7c1b-8f2a-1d2c3b4a5968".into());
+        let saved = ProjectHistory::from_entry(&entry);
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(
+            json.get("item_uuid").and_then(|v| v.as_str()),
+            Some("0190a5d2-3f4e-7c1b-8f2a-1d2c3b4a5968")
+        );
+        let loaded: ProjectHistory = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(loaded.item_uuid.as_deref(), entry.item_uuid.as_deref());
+        assert_eq!(loaded.to_entry().item_uuid, entry.item_uuid);
+        // An older file without the field loads with `None`.
+        let mut old = json;
+        old.as_object_mut().unwrap().remove("item_uuid");
+        let loaded: ProjectHistory = serde_json::from_value(old).unwrap();
+        assert_eq!(loaded.item_uuid, None);
+        // And a `None` identity is not written back out.
+        let none = ProjectHistory::from_entry(&crate::net::HistEntry::default());
+        assert!(
+            serde_json::to_value(&none)
+                .unwrap()
+                .get("item_uuid")
+                .is_none()
+        );
+    }
+
     /// #940: a new project lists every preset, all disabled; an older file
     /// without the rule lists keeps none; the presets do what they say.
     #[test]
@@ -4083,8 +4327,11 @@ mod tests {
     fn sample() -> ProjectData {
         ProjectData {
             out_of_scope_requests: None,
+            audit_log: Vec::new(),
             intruder_tabs: Vec::new(),
             intruder_active: None,
+            intruder_attacks: Vec::new(),
+            intruder_close: None,
             sequencer: ProjectSequencer::default(),
             extension_data: [(
                 "/opt/ext/demo.jar".to_string(),
@@ -4102,6 +4349,7 @@ mod tests {
                 font_scale: 1.1,
             },
             history: vec![ProjectHistory {
+                item_uuid: Default::default(),
                 id: 7,
                 timestamp: 1_760_000_000,
                 method: "GET".into(),
@@ -4119,6 +4367,7 @@ mod tests {
                 listener_port: 0,
                 original_request: None,
                 original_response: None,
+                timing: None,
             }],
             match_request: vec![ProjectRule {
                 enabled: true,
@@ -4128,6 +4377,7 @@ mod tests {
                 comment: "rewrite".into(),
                 is_regex: false,
                 scope: String::new(),
+                script: None,
             }],
             match_response: vec![ProjectRule {
                 enabled: false,
@@ -4137,6 +4387,7 @@ mod tests {
                 comment: String::new(),
                 is_regex: true,
                 scope: String::new(),
+                script: None,
             }],
             scope: vec![ProjectScope {
                 enabled: true,
@@ -4229,6 +4480,7 @@ mod tests {
                     Some(&[b'H', 0xff, 0x00, b'\n']),
                 )],
                 ident: "Session: sid".into(),
+                insertion_point: String::new(),
             }],
             websockets: vec![
                 ProjectWebsocket {
@@ -4275,6 +4527,7 @@ mod tests {
                 mime: "JSON".into(),
                 source: "proxy".into(),
                 hist_id: Some(7),
+                item_uuid: None,
             }],
             organizer: vec![ProjectOrganizerItem {
                 id: 19,
@@ -4361,6 +4614,7 @@ mod tests {
             upstream_rules: Vec::new(),
             listener_port: 8080,
             crawl_items: vec![ProjectHistory {
+                item_uuid: Default::default(),
                 id: 29,
                 timestamp: 1_760_000_007,
                 method: "GET".into(),
@@ -4378,6 +4632,7 @@ mod tests {
                 listener_port: 0,
                 original_request: None,
                 original_response: None,
+                timing: None,
             }],
             site_links: vec![("https://example.com".into(), "/unvisited".into())],
             scanner: ProjectScanner {
@@ -4647,6 +4902,46 @@ mod tests {
         assert!(!json.contains("original_"), "{json}");
         let back: ProjectHistory = serde_json::from_str(&json).unwrap();
         assert!(back.original_request.is_none() && back.original_response.is_none());
+    }
+
+    /// A history item keeps when its request was sent and how long the
+    /// response took through the project file (Burp's `timingData()`); an
+    /// unmeasured duration stays unmeasured, and an older item has none.
+    #[test]
+    fn history_timing_round_trips_and_older_items_load_without_it() {
+        let timing = webprobe_support::hist::Timing {
+            sent_ms: 1_796_000_000_123,
+            start_nanos: Some(61_000_000),
+            end_nanos: Some(212_500_000),
+        };
+        let entry = crate::net::HistEntry {
+            id: 9,
+            req_raw: b"GET / HTTP/1.1\r\n\r\n".to_vec().into(),
+            timing: Some(timing),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&ProjectHistory::from_entry(&entry)).unwrap();
+        let back: ProjectHistory = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.to_entry().timing, Some(timing));
+
+        let half = webprobe_support::hist::Timing {
+            start_nanos: None,
+            ..timing
+        };
+        let entry = crate::net::HistEntry {
+            timing: Some(half),
+            ..entry
+        };
+        let json = serde_json::to_string(&ProjectHistory::from_entry(&entry)).unwrap();
+        assert!(!json.contains("start_response_ns"), "{json}");
+        let back: ProjectHistory = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.to_entry().timing, Some(half));
+
+        let old: ProjectHistory = serde_json::from_str(
+            r#"{"id":1,"timestamp":1,"method":"GET","host":"a","port":80,"path":"/","status":"","request":"GET / HTTP/1.1\r\n\r\n","response":null,"note":null}"#,
+        )
+        .unwrap();
+        assert!(old.to_entry().timing.is_none());
     }
 
     /// #942 review: save refuses what load would refuse.
@@ -5734,6 +6029,104 @@ mod tests {
     }
 
     #[test]
+    fn the_audit_log_is_saved_and_restored_with_its_numbering() {
+        // #1336 item 3: the Dashboard's Audit log goes into the project file
+        // and comes back on open, and the next row numbers on from it.
+        let shared = crate::net::Shared::new();
+        let issue = |name: &str| webprobe_support::issues::ScanIssue {
+            name: name.into(),
+            host: "x.test".into(),
+            path: "/a".into(),
+            sev: "high".into(),
+            confidence: "Certain".into(),
+            ..Default::default()
+        };
+        crate::scan::audit_log_note_found(
+            &shared,
+            &[issue("SQL injection"), issue("XSS")],
+            Some(4),
+        );
+        // #1336 item 4: a row's Comment is saved with it.
+        assert!(crate::scan::audit_log_set_comment(
+            &shared,
+            2,
+            "seen in the browser"
+        ));
+        let data = capture_engine(&shared);
+        assert_eq!(data.audit_log.len(), 2);
+        let json = serde_json::to_string(&data).unwrap();
+        let back: ProjectData = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.audit_log, data.audit_log);
+
+        let other = crate::net::Shared::new();
+        apply_engine_content(&other, &back);
+        let rows = crate::scan::audit_log_rows(&other);
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.n, r.issue.as_str(), r.task))
+                .collect::<Vec<_>>(),
+            [(1, "SQL injection", Some(4)), (2, "XSS", Some(4))]
+        );
+        assert_eq!(rows[0].comment, "");
+        assert_eq!(rows[1].comment, "seen in the browser");
+        // #1336 item 2: and the issue each row is about.
+        assert_eq!(
+            rows.iter().map(|r| r.issue_id).collect::<Vec<_>>(),
+            crate::scan::audit_log_rows(&shared)
+                .iter()
+                .map(|r| r.issue_id)
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(
+            json.matches("\"comment\"").count(),
+            1,
+            "a row without a comment writes no comment key"
+        );
+        crate::scan::audit_log_note_found(&other, &[issue("Third")], None);
+        assert_eq!(crate::scan::audit_log_rows(&other)[2].n, 3);
+
+        // An older file has no key and opens with an empty log; an empty log
+        // writes no key; a row with an action this build does not know is
+        // skipped.
+        let empty = serde_json::to_string(&capture_engine(&crate::net::Shared::new())).unwrap();
+        assert!(!empty.contains("audit_log"));
+        let mut odd = back.audit_log[0].clone();
+        odd.action = "Removed issue".into();
+        assert!(odd.to_entry().is_none());
+    }
+
+    #[test]
+    fn issue_evidence_highlights_round_trip_and_old_evidence_loads_without_them() {
+        let mut issue = webprobe_support::issues::ScanIssue {
+            sev: "info".into(),
+            name: "Manual".into(),
+            host: "a".into(),
+            path: "/".into(),
+            confidence: "Certain".into(),
+            ..Default::default()
+        };
+        issue.evidence = vec![
+            webprobe_support::issues::ScanEvidence::new(
+                b"GET /x HTTP/1.1",
+                Some(b"HTTP/1.1 200 OK"),
+            )
+            .marked(&[(4, 6)], &[(9, 12)]),
+            webprobe_support::issues::ScanEvidence::new(b"GET /y HTTP/1.1", None),
+        ];
+        let json = serde_json::to_string(&ProjectIssue::from_issue(&issue)).unwrap();
+        let back: ProjectIssue = serde_json::from_str(&json).unwrap();
+        let restored = back.to_issue();
+        assert_eq!(restored.evidence[0].request_marks, [(4, 6)]);
+        assert_eq!(restored.evidence[0].response_marks, [(9, 12)]);
+        // Evidence without highlights writes no keys, so older readers and
+        // older files are unaffected; a file without the keys loads with none.
+        assert_eq!(json.matches("request_marks").count(), 1);
+        let old = r#"{"request_b64":"R0VUIC8=","response_b64":null}"#;
+        let ev: ProjectEvidence = serde_json::from_str(old).unwrap();
+        assert!(ev.request_marks.is_empty() && ev.response_marks.is_empty());
+    }
+
+    #[test]
     fn issue_evidence_round_trips_and_old_issues_load_without_it() {
         let request = b"POST /upload HTTP/1.1\r\n\r\n\x00\xff\xfe binary".to_vec();
         let response = vec![b'H', b'T', 0x80, 0x00, b'\n'];
@@ -5753,10 +6146,13 @@ mod tests {
                 ProjectEvidence::encode(&request, None),
             ],
             ident: String::new(),
+            insertion_point: "q parameter".into(),
         };
         let json = serde_json::to_string(&issue).unwrap();
         let back: ProjectIssue = serde_json::from_str(&json).unwrap();
         assert_eq!(back.type_id, 1_049_088);
+        assert_eq!(back.insertion_point, "q parameter");
+        assert_eq!(back.to_issue().insertion_point, "q parameter");
         assert_eq!(back.evidence.len(), 2);
         assert_eq!(
             back.evidence[0].decode(),
@@ -5770,11 +6166,19 @@ mod tests {
         let old: ProjectIssue = serde_json::from_str(old).unwrap();
         assert_eq!((old.type_id, old.evidence.len()), (0, 0));
         assert!(!serde_json::to_string(&old).unwrap().contains("evidence"));
+        assert!(old.insertion_point.is_empty());
+        assert!(
+            !serde_json::to_string(&old)
+                .unwrap()
+                .contains("insertion_point")
+        );
         // Damaged base64 is skipped, not a panic.
         assert_eq!(
             ProjectEvidence {
                 request_b64: "***".into(),
-                response_b64: None
+                response_b64: None,
+                request_marks: Vec::new(),
+                response_marks: Vec::new(),
             }
             .decode(),
             None
@@ -5802,6 +6206,7 @@ mod tests {
         let mut data = sample();
         data.history = (0..1000)
             .map(|i| ProjectHistory {
+                item_uuid: Default::default(),
                 id: i,
                 timestamp: 1_760_000_000 + i,
                 method: "GET".into(),
@@ -5819,6 +6224,7 @@ mod tests {
                 listener_port: 0,
                 original_request: None,
                 original_response: None,
+                timing: None,
             })
             .collect();
 
@@ -5909,6 +6315,7 @@ mod engine_restore_tests {
                 comment: String::new(),
                 is_regex: false,
                 scope: "Request body".into(),
+                script: None,
             }],
             repeaters: vec![ProjectRepeater {
                 name: "kept".into(),
@@ -5953,7 +6360,7 @@ mod engine_restore_tests {
         assert!(!crate::net::in_scope(&shared, "http://out.test/a"));
         assert_eq!(shared.scan_cfg.concurrency.load(Ordering::SeqCst), 3);
         assert!(!crate::scan_config::keep_alive(&shared));
-        let rules = shared.mr_request.lock().clone();
+        let rules = shared.mr.request.lock().clone();
         assert_eq!(rules.len(), 1);
         // The rule edits the body, as saved, not the headers.
         let sent =
@@ -6143,12 +6550,16 @@ mod intruder_settings_tests {
         settings.encoding.enabled = false;
         let sources = vec![
             PayloadSource::Numbers {
-                from: 1,
-                to: 50,
-                step: 1,
+                random: false,
+                from: "1".into(),
+                to: "32".into(),
+                step: "1".into(),
+                how_many: 0,
                 base: NumberBase::Hex,
                 min_digits: 2,
+                max_int_digits: 127,
                 fraction_digits: 0,
+                max_fraction_digits: 0,
             },
             PayloadSource::BruteForcer {
                 charset: "ab".into(),

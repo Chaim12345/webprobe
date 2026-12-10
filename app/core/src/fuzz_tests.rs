@@ -182,7 +182,13 @@ fn fuzzing_stays_fast() {
 
 /// Feed `rounds` inputs through every parser; the number of cases run.
 fn fuzz_rounds(rounds: usize) -> usize {
-    let mut rng = Rng(0x5eed_1234);
+    fuzz_rounds_seeded(rounds, 0x5eed_1234)
+}
+
+/// `fuzz_rounds` with the generator seed chosen by the caller: the nightly
+/// sweep (roadmap F-18) walks fresh seeds, the suite keeps its fixed one.
+fn fuzz_rounds_seeded(rounds: usize, seed: u64) -> usize {
+    let mut rng = Rng(seed);
     let seeds = seeds();
     let mut cases = 0usize;
     for round in 0..rounds {
@@ -370,6 +376,12 @@ fn proxy_survives_malformed_connections() {
 /// them; every run ends when the input does.
 #[test]
 fn h2_server_survives_random_and_mutated_frames() {
+    h2_server_rounds(2000, 0x5eed_4202);
+}
+
+/// The h2-server fuzz body with the seed chosen by the caller, same split
+/// as `fuzz_rounds_seeded`: the nightly sweep walks fresh seeds.
+fn h2_server_rounds(rounds: usize, seed: u64) {
     struct Io(std::io::Cursor<Vec<u8>>, Vec<u8>);
     impl std::io::Read for Io {
         fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
@@ -385,7 +397,7 @@ fn h2_server_survives_random_and_mutated_frames() {
             Ok(())
         }
     }
-    let mut rng = Rng(0x5eed_4202);
+    let mut rng = Rng(seed);
     let handler: crate::h2_server::Handler = std::sync::Arc::new(|_req, mut out| {
         let _ = std::io::Write::write_all(
             &mut out,
@@ -399,7 +411,7 @@ fn h2_server_survives_random_and_mutated_frames() {
         (b":path".as_ref(), b"/x".as_ref()),
         (b"cookie".as_ref(), b"a=1".as_ref()),
     ]);
-    for round in 0..2000 {
+    for round in 0..rounds {
         let mut input = crate::h2::PREFACE.to_vec();
         input.extend(h2_frames(&mut rng));
         if round % 2 == 0 {
@@ -421,4 +433,62 @@ fn h2_server_survives_random_and_mutated_frames() {
         let mut io = Io(std::io::Cursor::new(input), Vec::new());
         crate::h2_server::serve(&mut io, handler.clone());
     }
+}
+
+// ------------------------------------------------------------ nightly sweep
+
+/// Roadmap F-18: the nightly fuzz job. Walks fresh seeds for a fixed wall
+/// clock budget, running the crash-only fuzz bodies (every parser, then
+/// the HTTP/2 server role) on each one. Ignored in the suite; the
+/// fuzz-nightly workflow runs it with `--ignored`.
+///
+/// Environment:
+/// - WEBPROBE_FUZZ_SEED_START: first seed of the night (default 1).
+/// - WEBPROBE_FUZZ_SEED_COUNT: seeds to walk at most (default 100000).
+/// - WEBPROBE_FUZZ_BUDGET_SECS: wall clock budget in seconds (default 900).
+///
+/// A crash reports its seed; reproduce one seed with
+/// `WEBPROBE_FUZZ_SEED_START=<seed> WEBPROBE_FUZZ_SEED_COUNT=1 cargo test -p webprobe-core --lib nightly_fuzz_sweep -- --ignored`.
+#[test]
+#[ignore = "nightly time-boxed sweep; the fuzz-nightly workflow runs it"]
+fn nightly_fuzz_sweep() {
+    fn env_u64(name: &str, default: u64) -> u64 {
+        std::env::var(name)
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(default)
+    }
+    let start = env_u64("WEBPROBE_FUZZ_SEED_START", 1);
+    let count = env_u64("WEBPROBE_FUZZ_SEED_COUNT", 100_000);
+    let budget = Duration::from_secs(env_u64("WEBPROBE_FUZZ_BUDGET_SECS", 900));
+    const ROUNDS_PER_SEED: usize = 500;
+    let started = Instant::now();
+    let mut done = 0u64;
+    for i in 0..count {
+        let seed = start.wrapping_add(i);
+        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            fuzz_rounds_seeded(ROUNDS_PER_SEED, seed);
+            h2_server_rounds(ROUNDS_PER_SEED, seed);
+        }));
+        if let Err(payload) = outcome {
+            let detail = payload
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| payload.downcast_ref::<&str>().map(|s| s.to_string()))
+                .unwrap_or_else(|| "non-string panic".to_string());
+            panic!(
+                "fuzz crash at seed {seed} ({done} seed(s) clean from start {start}): {detail}. Reproduce: WEBPROBE_FUZZ_SEED_START={seed} WEBPROBE_FUZZ_SEED_COUNT=1 cargo test -p webprobe-core --lib nightly_fuzz_sweep -- --ignored"
+            );
+        }
+        done += 1;
+        if started.elapsed() >= budget {
+            break;
+        }
+    }
+    eprintln!(
+        "nightly fuzz sweep: {done} seed(s) from {start}, {} cases in {:?} (budget {:?})",
+        done as usize * ROUNDS_PER_SEED * 2,
+        started.elapsed(),
+        budget
+    );
 }

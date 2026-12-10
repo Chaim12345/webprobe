@@ -1,0 +1,53 @@
+rt.send.hello = GET http://127.0.0.1:18777/hello -> 200 OK [Set-Cookie: sid=abc; Path=/, Content-Type: text/plain, Content-Length: 5] body=hello has=true
+rt.send.echo.post = POST http://127.0.0.1:18777/echo?a=1 -> 200 OK [Content-Type: text/plain, Content-Length: 26] body=POST /echo?a=1 x=2 cookie= has=true
+rt.send.redir = GET http://127.0.0.1:18777/redir -> 302 Found [Location: /hello, Content-Type: text/plain, Content-Length: 0] body= has=true
+rt.send.404 = GET http://127.0.0.1:18777/missing -> 404 Not Found [Content-Type: text/plain, Content-Length: 7] body=missing has=true
+rt.send.http1 = GET http://127.0.0.1:18777/hello -> 200 OK [Set-Cookie: sid=abc; Path=/, Content-Type: text/plain, Content-Length: 5] body=hello has=true
+rt.send.auto = GET http://127.0.0.1:18777/hello -> 200 OK [Set-Cookie: sid=abc; Path=/, Content-Type: text/plain, Content-Length: 5] body=hello has=true
+rt.send.closed = GET http://127.0.0.1:1/x -> no response has=false
+rt.send.noservice = java.lang.IllegalArgumentException: HTTP service cannot be null
+rt.send.null = java.lang.IllegalArgumentException: Request cannot be null
+rt.send.nullmode = java.lang.IllegalArgumentException: HttpMode cannot be null
+rt.sends.two = [GET http://127.0.0.1:18777/hello -> 200 OK [Set-Cookie: sid=abc; Path=/, Content-Type: text/plain, Content-Length: 5] body=hello has=true, GET http://127.0.0.1:18777/missing -> 404 Not Found [Content-Type: text/plain, Content-Length: 7] body=missing has=true]
+rt.sends.empty = java.lang.IllegalArgumentException: Requests list cannot be empty
+rt.sends.null = java.lang.IllegalArgumentException: Requests list cannot be null
+rt.jar.after = 0 []
+rt.send.cookie2 = GET http://127.0.0.1:18777/cookie2 -> 200 OK [Set-Cookie: pref=dark; Path=/app; Max-Age=3600, Content-Type: text/plain, Content-Length: 2] body=c2 has=true
+rt.jar.after2 = 0 []
+rt.jar.set = ok
+rt.jar.set.dup = ok
+rt.jar.set.after = 1 [k=v2;/;127.0.0.1;false]
+rt.jar.set.null = java.lang.IllegalArgumentException: Name must not be null.
+rt.send.withjar = GET http://127.0.0.1:18777/echo -> 200 OK [Content-Type: text/plain, Content-Length: 18] body=GET /echo  cookie= has=true
+rt.org.0 = 0 []
+rt.org.send.req = ok
+rt.org.send.rr = ok
+rt.org.send.nullreq = java.lang.IllegalArgumentException: Request cannot be null
+rt.org.send.nullrr = java.lang.IllegalArgumentException: RequestResponse cannot be null
+rt.org.1 = 2 [1 NEW http://127.0.0.1:18777/hello -, 2 NEW http://127.0.0.1:18777/echo 201]
+rt.org.filter.new = 2 [1 NEW http://127.0.0.1:18777/hello -, 2 NEW http://127.0.0.1:18777/echo 201]
+rt.org.filter.null = java.lang.NullPointerException: null
+rt.org.status = [UNKNOWN=Unknown, NEW=New, IN_PROGRESS=In progress, POSTPONED=Postponed, DONE=Done, IGNORED=Ignored]
+rt.bambda.empty = java.lang.IllegalArgumentException: Script cannot be blank
+rt.bambda.null = java.lang.IllegalArgumentException: Script cannot be blank
+rt.bambda.junk = LOADED_WITH_ERRORS [id is required, name is required, function is required, location is required]
+rt.bcheck.ok = LOADED_WITHOUT_ERRORS []
+rt.bcheck.ok.enabled = LOADED_WITHOUT_ERRORS []
+rt.bcheck.junk = LOADED_WITH_ERRORS [Unexpected token nonsense on line 1 position 1]
+rt.bcheck.empty = LOADED_WITH_ERRORS [Content was blank.]
+rt.bcheck.null = java.lang.NullPointerException: Cannot invoke "java.lang.CharSequence.length()" because "this.text" is null
+rt.bs.version = Burp Suite Professional|2026|7.1|51467|PROFESSIONAL|20260701000051467
+rt.project.name = s.burp
+rt.project.id.shape = 20 true
+rt.project.id.stable = true
+rt.bs.export.user.none = doc [user_options]
+rt.bs.export.project.none = doc [bambda, logger, organiser, project_options, proxy, repeater, sequencer, target]
+rt.bs.export.user.api = {\n    "user_options":{\n        "misc":{\n            "api":{\n                "address":"",\n                "enabled":false,\n                "insecure_mode":false,\n                "keys":[],\n                "listen_mode":"loopback_only",\n                "port":1337\n            }\n        }\n    }\n}
+rt.bs.export.project.ws = {\n    "proxy":{\n        "intercept_web_sockets_messages":{\n            "client_to_server_messages":true,\n            "intercept_in_scope_only":false,\n            "server_to_client_messages":true\n        }\n    }\n}
+rt.bs.export.project.two = {\n    "proxy":{\n        "intercept_web_sockets_messages":{\n            "client_to_server_messages":true,\n            "intercept_in_scope_only":false,\n            "server_to_client_messages":true\n        }\n    },\n    "repeater":{\n        "follow_redirections":"never"\n    }\n}
+rt.bs.export.project.null = java.lang.NullPointerException: Cannot read the array length because "<local4>" is null
+rt.bs.export.project.empty = doc [bambda, logger, organiser, project_options, proxy, repeater, sequencer, target]
+rt.bs.import.project.bad = java.lang.IllegalArgumentException: Invalid JSON
+rt.bs.import.user.bad = java.lang.IllegalArgumentException: Invalid JSON
+rt.bs.import.project.null = java.lang.IllegalArgumentException: Invalid JSON
+rt.done = ok

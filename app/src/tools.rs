@@ -1245,20 +1245,54 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 &app.rops.options_snapshot(),
             );
             {
-                let request = app.shared.mr_request.lock().clone();
-                let response = app.shared.mr_response.lock().clone();
+                let request = app.shared.mr.request.lock().clone();
+                let response = app.shared.mr.response.lock().clone();
                 webprobe_core::burp_config::add_match_replace_options(
                     &mut json,
                     request.rules(),
                     response.rules(),
                 );
             }
+            if let Some(proxy) = json.get_mut("proxy").and_then(serde_json::Value::as_object_mut) {
+                proxy.insert(
+                    "http_history_display_filter".to_string(),
+                    app.hist.filter.to_burp_options(),
+                );
+                proxy.insert(
+                    "web_sockets_history_display_filter".to_string(),
+                    app.rops.ws_filter.to_burp_options(),
+                );
+            }
+            {
+                let macros = app.shared.session.macros.lock().clone();
+                let sessions = serde_json::json!({ "macros": webprobe_core::burp_config::export_macros(&macros) });
+                if let Some(po) = json
+                    .as_object_mut()
+                    .map(|root| root.entry("project_options").or_insert_with(|| serde_json::json!({})))
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    po.insert("sessions".to_string(), sessions);
+                }
+            }
+            if let Some(root) = json.as_object_mut() {
+                let l = &app.log.logger;
+                root.insert(
+                    "logger".to_string(),
+                    serde_json::json!({ "capture_filter": {
+                        "capture_memory_limit_mb": l.memory_limit / (1024 * 1024),
+                        "limit_request_response_size": {
+                            "capture_requests_up_to": crate::logger::size_label(l.request_cap),
+                            "capture_responses_up_to": crate::logger::size_label(l.response_cap)
+                        }
+                    }}),
+                );
+            }
+            // Burp's layout and printing (sections under project_options).
+            webprobe_core::burp_config::nest_project_options(&mut json);
             // The file holds the REST API keys: private from the first write.
             match webprobe_core::util::write_private(
                 std::path::Path::new(opts_path.trim()),
-                serde_json::to_string_pretty(&json)
-                    .unwrap_or_default()
-                    .as_bytes(),
+                webprobe_core::burp_config::burp_json(&json).as_bytes(),
             ) {
                 Ok(()) => {
                     // The notes describe the file; log them only once the
@@ -1313,13 +1347,54 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     {
                         webprobe_core::net::set_out_of_scope_requests(&app.shared, oos);
                     }
+                    if let Some(f) = json
+                        .pointer("/proxy/http_history_display_filter")
+                        .or_else(|| json.pointer("/project_options/proxy/http_history_display_filter"))
+                    {
+                        app.hist.filter.apply_burp_options(f, &mut notes);
+                        app.hist.cache_key.clear();
+                    }
+                    {
+                        let cf = json
+                            .pointer("/logger/capture_filter")
+                            .or_else(|| json.pointer("/project_options/logger/capture_filter"));
+                        let l = &mut app.log.logger;
+                        if let Some(mb) = cf.and_then(|c| c.get("capture_memory_limit_mb")).and_then(serde_json::Value::as_u64) {
+                            l.memory_limit = usize::try_from(mb).unwrap_or(usize::MAX / (1024 * 1024)).saturating_mul(1024 * 1024);
+                        }
+                        for (key, slot) in [
+                            ("capture_requests_up_to", &mut l.request_cap),
+                            ("capture_responses_up_to", &mut l.response_cap),
+                        ] {
+                            if let Some(s) = cf
+                                .and_then(|c| c.pointer(&format!("/limit_request_response_size/{key}")))
+                                .and_then(serde_json::Value::as_str)
+                            {
+                                match crate::logger::parse_size_label(s) {
+                                    Some(n) => *slot = n,
+                                    None => notes.push(format!("logger.capture_filter.limit_request_response_size.{key} {s:?} is not a size; ignored")),
+                                }
+                            }
+                        }
+                    }
+                    if let Some(f) = json
+                        .pointer("/proxy/web_sockets_history_display_filter")
+                        .or_else(|| json.pointer("/project_options/proxy/web_sockets_history_display_filter"))
+                    {
+                        app.rops.ws_filter.apply_burp_options(f, &mut notes);
+                    }
+                    if let Some(m) = json.pointer("/project_options/sessions/macros") {
+                        let mut macros = app.shared.session.macros.lock().clone();
+                        webprobe_core::burp_config::apply_macros(m, &mut macros, &mut notes);
+                        *app.shared.session.macros.lock() = macros;
+                    }
                     if let Some((request, response)) =
                         webprobe_core::burp_config::match_replace_from_options(&json, &mut notes)
                     {
-                        *app.shared.mr_request.lock() = std::sync::Arc::new(
+                        *app.shared.mr.request.lock() = std::sync::Arc::new(
                             webprobe_core::rules::CompiledMrRules::new(request),
                         );
-                        *app.shared.mr_response.lock() = std::sync::Arc::new(
+                        *app.shared.mr.response.lock() = std::sync::Arc::new(
                             webprobe_core::rules::CompiledMrRules::new(response),
                         );
                     }
@@ -1373,8 +1448,21 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         if ui.button("Save user options").clicked() {
             let api = webprobe_core::burp_config::api_state(&app.shared).config.lock().clone();
-            let json = webprobe_core::burp_config::export_user_options(&api);
-            // The file holds the REST API keys: private from the first write.
+            let mut json = webprobe_core::burp_config::export_user_options(&api);
+            let mut conn_notes = Vec::new();
+            let connections = webprobe_core::burp_config::export_connections(
+                &app.shared.egress.rules.lock(),
+                &app.shared.egress.upstream.lock(),
+                &mut conn_notes,
+            );
+            if let Some(user) = json.get_mut("user_options").and_then(serde_json::Value::as_object_mut) {
+                user.insert("connections".to_string(), connections);
+            }
+            for n in conn_notes {
+                app.shared.log(&format!("Save user options: {n}"));
+            }
+            // The file holds the REST API keys and upstream proxy passwords:
+            // private from the first write.
             match webprobe_core::util::write_private(
                 std::path::Path::new(opts_path.trim()),
                 serde_json::to_string_pretty(&json)
@@ -1407,6 +1495,7 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     let mut notes = Vec::new();
                     webprobe_core::burp_config::apply_user_options(&json, &mut api, &mut notes);
                     *webprobe_core::burp_config::api_state(&app.shared).config.lock() = api.clone();
+                    webprobe_core::burp_config::apply_user_connections(&json, &app.shared, &mut notes);
                     // Apply a freshly enabled API at once; the server has no
                     // shutdown, so disabling takes effect on the next start.
                     if api.enabled && !webprobe_core::burp_config::api_state(&app.shared).started.swap(true, Ordering::SeqCst) {
@@ -1681,7 +1770,10 @@ mod save_restore_tests {
             let mut app = crate::App::new(net::Shared::in_memory());
             app.proj.path = path;
             app.intr.sets = vec![String::new()];
-            app.intr.sources = vec![PayloadSource::NullPayloads { count: 7 }];
+            app.intr.sources = vec![PayloadSource::NullPayloads {
+                count: 7,
+                indefinite: false,
+            }];
             // #891: the set's processing rules, one of them off.
             app.intr.rules = vec![vec![
                 webprobe_core::intruder::ProcessingRule {
@@ -1701,7 +1793,7 @@ mod save_restore_tests {
                 replacement: "b".into(),
                 ..MrRule::new(MrScope::RequestBody)
             };
-            *app.shared.mr_request.lock() = std::sync::Arc::new(CompiledMrRules::new(vec![rule]));
+            *app.shared.mr.request.lock() = std::sync::Arc::new(CompiledMrRules::new(vec![rule]));
             save_project(&mut app, true).expect("project saves");
             let mut fresh = crate::App::new(net::Shared::in_memory());
             fresh.proj.path = app.proj.path.clone();
@@ -1709,7 +1801,8 @@ mod save_restore_tests {
             assert_eq!(fresh.intr.rules, rules, "processing rules saved");
             let scope = fresh
                 .shared
-                .mr_request
+                .mr
+                .request
                 .lock()
                 .rules()
                 .first()
@@ -1727,7 +1820,10 @@ mod save_restore_tests {
             .expect("save/restore finished");
         assert_eq!(
             sources,
-            [PayloadSource::NullPayloads { count: 7 }],
+            [PayloadSource::NullPayloads {
+                count: 7,
+                indefinite: false
+            }],
             "{status}"
         );
         assert_eq!(settings.pool.max_concurrent, 2);
@@ -3285,6 +3381,7 @@ mod save_restore_tests {
 
         let mut app = crate::App::new(net::Shared::in_memory());
         app.comparer.window = Some((0, 1, false));
+        app.comparer.diff_cursor = [None; 2];
         app.comparer.result = Some(crate::compare::compare(
             b"one two",
             b"one three",
@@ -3314,14 +3411,20 @@ mod save_restore_tests {
                 provider: "gen".into(),
                 payloads: Vec::new(),
             },
-            PayloadSource::NullPayloads { count: 2 },
+            PayloadSource::NullPayloads {
+                count: 2,
+                indefinite: false,
+            },
         ];
         let fetched = vec![
             PayloadSource::Extension {
                 provider: "gen".into(),
                 payloads: vec!["alpha".into(), "beta".into()],
             },
-            PayloadSource::NullPayloads { count: 2 },
+            PayloadSource::NullPayloads {
+                count: 2,
+                indefinite: false,
+            },
         ];
         intruder::remember_extension_payloads(&mut app.intr.sources, &fetched);
         let data = project_snapshot(&mut app);
@@ -3334,7 +3437,10 @@ mod save_restore_tests {
                     provider: "gen".into(),
                     payloads: vec!["alpha".into(), "beta".into()],
                 },
-                PayloadSource::NullPayloads { count: 2 },
+                PayloadSource::NullPayloads {
+                    count: 2,
+                    indefinite: false
+                },
             ]
         );
     }

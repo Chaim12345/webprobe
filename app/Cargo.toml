@@ -48,8 +48,11 @@ name = "webprobe-headless"
 path = "src/bin/webprobe-headless.rs"
 
 [features]
+# F-25: the Wasm extension sandbox, on by default (CEO ruling on #1348).
+# CI builds with and without it as a merge gate.
+default = ["wasm-ext"]
+wasm-ext = ["webprobe-core/wasm-ext"]
 # The egui-mcp UI-automation socket is opt-in (QA/CI): `--features mcp`.
-default = []
 mcp = ["dep:egui-mcp-client", "dep:tokio", "eframe/inspection"]
 # `cargo test --features test-ca` keeps every test CA in memory, core
 # integration binaries included (see scripts/ci.sh and tests/ca_isolation.rs).
@@ -58,6 +61,12 @@ test-ca = ["webprobe-core/test-ca"]
 # with it, the desktop offers it and the headless binary resolves project
 # key references through it (#1026); without it both use the in-memory store.
 keychain = ["webprobe-core/keychain"]
+# F-22: the agentic task support (part of #1314). Off by default for the
+# desktop and the headless binary; no new dependencies.
+agent = ["webprobe-core/agent"]
+# F-26 (#1317): team-server item identity at capture and annotation
+# (docs/specs/F-26-collaboration-server-design.md). Off by default.
+f26 = ["webprobe-core/f26"]
 
 [dev-dependencies]
 # Unit tests in this crate build webprobe-core without cfg(test); this feature
@@ -114,10 +123,12 @@ members = [
     "setup_page",
     "stored",
     "support",
+    "teamserver",
     "tls_cert",
     "upstream",
     "url_payloads",
     "variations",
+    "wasmext",
     "xss",
 ]
 default-members = [".", "core"]
@@ -144,7 +155,11 @@ todo = "warn"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["fmt", "ansi"] }
 signal-hook = "0.3"
-flate2 = "1"
+# The C zlib backend (system zlib through pkg-config, else the bundled
+# static build): the Sequencer compression test must deflate byte for byte
+# as Burp's java.util.zip.Deflater (zlib) does; miniz_oxide's streams differ.
+# Cargo unifies features, so this backend serves every flate2 user.
+flate2 = { version = "1", features = ["zlib-default"] }
 regex = "1"
 rand = "0.8"
 serde = { version = "1", features = ["derive"] }

@@ -1020,17 +1020,20 @@ final class Legacy {
         return proxy("burp.IScanQueueItem", Api.obj()
                 .on("getStatus", a -> audit.statusMessage())
                 .on("getPercentageComplete", a -> {
-                    // Finished is any status but these two: a finished
-                    // audit with a note reports the note (#1102 review).
-                    String s = audit.statusMessage();
-                    return (byte) ("Auditing".equals(s) || "Waiting for requests".equals(s) ? 0 : 100);
+                    // statusMessage() joins the items' states, as Burp's
+                    // does: "finished" alone once every item has finished.
+                    return (byte) ("finished".equals(audit.statusMessage()) ? 100 : 0);
                 })
                 .on("getNumRequests", a -> audit.requestCount())
                 .on("getNumErrors", a -> audit.errorCount())
                 .on("getNumInsertionPoints", a -> audit.insertionPointCount())
                 .on("cancel", a -> { audit.delete(); return null; })
                 .on("getIssues", a -> {
-                    List<AuditIssue> found = audit.issues();
+                    // Audit.issues() throws when there are none, as Burp's
+                    // does; the legacy queue item has an empty array then.
+                    List<AuditIssue> found;
+                    try { found = audit.issues(); }
+                    catch (UnsupportedOperationException none) { found = List.of(); }
                     Object[] out = (Object[]) java.lang.reflect.Array.newInstance(cls("burp.IScanIssue"), found.size());
                     for (int k = 0; k < out.length; k++) out[k] = legacyIssue(found.get(k));
                     return out;
@@ -1159,14 +1162,16 @@ final class Legacy {
                 .on("getIssueDetail", a -> i.detail())
                 .on("getRemediationDetail", a -> i.remediation())
                 .on("getHttpMessages", a -> {
-                    Object[] out = (Object[]) java.lang.reflect.Array.newInstance(cls("burp.IHttpRequestResponse"), i.requestResponses().size());
-                    for (int k = 0; k < out.length; k++) out[k] = legacyMessage(i.requestResponses().get(k));
+                    // An issue made with a null list has no messages.
+                    List<HttpRequestResponse> rrs = i.requestResponses() == null ? List.of() : i.requestResponses();
+                    Object[] out = (Object[]) java.lang.reflect.Array.newInstance(cls("burp.IHttpRequestResponse"), rrs.size());
+                    for (int k = 0; k < out.length; k++) out[k] = legacyMessage(rrs.get(k));
                     return out;
                 })
                 .on("getHttpService", a -> service(Messages.svcOf(i.httpService())))
-                .on("getHost", a -> i.httpService().host())
-                .on("getPort", a -> i.httpService().port())
-                .on("getProtocol", a -> i.httpService().secure() ? "https" : "http")
+                .on("getHost", a -> Messages.svcOf(i.httpService()).host())
+                .on("getPort", a -> Messages.svcOf(i.httpService()).port())
+                .on("getProtocol", a -> Messages.svcOf(i.httpService()).secure() ? "https" : "http")
                 .text("IScanIssue " + i.name()));
     }
 

@@ -130,7 +130,7 @@ impl Default for ReportOptions {
     fn default() -> Self {
         Self {
             format: ReportFormat::Html,
-            title: "Burp Scanner Report".into(),
+            title: "WebProbe Scan Report".into(),
             organization: Organization::ByType,
             toc_levels: 2,
             summary_table: true,
@@ -941,7 +941,17 @@ h2{font-size:15px;margin:18px 0 6px}\n\
 .summary_table{font-size:13px}.summary_table td{padding:2px 4px}\n\
 .rr_div{border:1px solid #c4c4c4;background:#f9f9f9;padding:8px;font-family:Consolas,Courier,monospace;font-size:12px;white-space:pre-wrap;word-break:break-all;max-height:600px;overflow:auto}\n\
 .PREVNEXT{font-size:12px}\n\
-a{color:#0d6eb8}";
+a{color:#0d6eb8}\n\
+.brand{font-size:12px;font-weight:bold;letter-spacing:3px;color:#e8692c}\n\
+@media print{\n\
+body{background:#fff}\n\
+#container{width:auto;margin:0;padding:0;border:0}\n\
+.brand,.title h1,.sev_high,.sev_medium,.sev_low,.sev_information,.sev_false_positive,.bar{-webkit-print-color-adjust:exact;print-color-adjust:exact}\n\
+h1,h2,.BODH0,.BODH1,.BODH2{page-break-after:avoid}\n\
+tr{page-break-inside:avoid}\n\
+.rr_div{max-height:none;overflow:visible;page-break-inside:avoid}\n\
+a{color:#404042;text-decoration:none}\n\
+}";
 
 fn sev_class(label: &str) -> String {
     format!("sev_{}", label.to_ascii_lowercase().replace(' ', "_"))
@@ -1092,6 +1102,18 @@ fn issue_body_html(is: &ReportIssue, o: &ReportOptions, out: &mut String) {
         "<tr><td>Confidence:&nbsp;&nbsp;</td><td><b>{}</b></td></tr>\n",
         is.confidence_label()
     ));
+    // Roadmap F-24: a built-in issue type's CVSS vector with its computed
+    // base score. Types with no vector (hygiene notes, extension and
+    // BCheck issues) show no row.
+    if let Some(vector) = crate::cvss::vector_for(&is.name) {
+        let score = crate::cvss::base_score(vector)
+            .map(|s| format!("{s:.1}"))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "<tr><td>CVSS:&nbsp;&nbsp;</td><td><b>{score}</b> ({})</td></tr>\n",
+            html_encode(vector)
+        ));
+    }
     out.push_str(&format!(
         "<tr><td>Host:&nbsp;&nbsp;</td><td><b>{}</b></td></tr>\n",
         html_encode(&is.origin)
@@ -1207,7 +1229,7 @@ fn body_html(
 pub fn html_report(issues: &[ReportIssue], o: &ReportOptions, generated: &str) -> String {
     let title = html_encode(&o.title);
     let mut out = format!(
-        "<!DOCTYPE html>\n<html>\n<head>\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n<title>{title}</title>\n<style type=\"text/css\">\n{HTML_STYLE}\n</style>\n</head>\n<body>\n<div id=\"container\">\n<div class=\"title\"><h1>{title}</h1></div>\n"
+        "<!DOCTYPE html>\n<html>\n<head>\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n<title>{title}</title>\n<style type=\"text/css\">\n{HTML_STYLE}\n</style>\n</head>\n<body>\n<div id=\"container\">\n<div class=\"title\"><div class=\"brand\">WebProbe</div>\n<h1>{title}</h1></div>\n"
     );
     if o.summary_table {
         summary_table_html(issues, o, &mut out);
@@ -1355,7 +1377,7 @@ mod tests {
     #[test]
     fn defaults_match_burp_wizard_model() {
         let o = ReportOptions::default();
-        assert_eq!(o.title, "Burp Scanner Report");
+        assert_eq!(o.title, "WebProbe Scan Report");
         assert_eq!(o.organization, Organization::ByType);
         assert_eq!(o.toc_levels, 2);
         assert_eq!(o.requests, MessageMode::Extract);
@@ -1496,7 +1518,12 @@ mod tests {
             ..Default::default()
         };
         let h = html_report(&issues, &o, "now");
-        assert!(h.contains("<title>Burp Scanner Report</title>"));
+        assert!(h.contains("<title>WebProbe Scan Report</title>"));
+        // F-24: the WebProbe wordmark heads the report, and the print rules
+        // keep the severity colors and unroll the request/response boxes.
+        assert!(h.contains(r#"<div class="brand">WebProbe</div>"#));
+        assert!(h.contains("@media print"));
+        assert!(h.contains(".rr_div{max-height:none"));
         assert!(h.contains("<h1>Summary</h1>"));
         assert!(h.contains("<h1>Contents</h1>"));
         // By type: the SQL injection group has two instances numbered 1.1, 1.2.

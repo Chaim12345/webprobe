@@ -41,6 +41,26 @@ pub struct ScanOps {
 
 static SCAN_OPS: OnceLock<ScanOps> = OnceLock::new();
 
+/// Pause/resume/cancel as the agent hook sees them (F-22).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentHookChange {
+    Pause,
+    Resume,
+    Cancel,
+}
+
+/// Agent task state changes route through the agent module's steering
+/// channel instead of the scanner flags. The agent module registers the
+/// hook when it is built in; unset (feature off), nothing changes.
+pub type AgentStateHook = fn(&Shared, u64, AgentHookChange) -> bool;
+
+static AGENT_STATE_HOOK: OnceLock<AgentStateHook> = OnceLock::new();
+
+/// Register the agent module's state-change handler (idempotent).
+pub fn register_agent_state_hook(h: AgentStateHook) {
+    let _ = AGENT_STATE_HOOK.set(h);
+}
+
 /// Register the scan engine's task entry points (app and headless startup).
 pub fn register_scan_ops(ops: ScanOps) {
     let _ = SCAN_OPS.set(ops);
@@ -56,7 +76,7 @@ fn scan_ops() -> Option<&'static ScanOps> {
 #[derive(Clone, Default)]
 struct TaskSignal(Arc<(std::sync::Mutex<u64>, std::sync::Condvar)>);
 
-fn notify_change(shared: &Shared) {
+pub(crate) fn notify_change(shared: &Shared) {
     let signal: TaskSignal = shared.tool_state.get_or_insert();
     let (count, changed) = &*signal.0;
     *count
@@ -68,7 +88,7 @@ fn notify_change(shared: &Shared) {
 /// Wait for the next queue or task-state change, at most `at_most`. The
 /// bound covers what is not signalled here: the scanner going idle and the
 /// stop flag, which other modules set.
-fn wait_for_change(shared: &Shared, at_most: Duration) {
+pub(crate) fn wait_for_change(shared: &Shared, at_most: Duration) {
     let signal: TaskSignal = shared.tool_state.get_or_insert();
     let (count, changed) = &*signal.0;
     let guard = count
@@ -210,6 +230,28 @@ pub fn enqueue_with(
     kind: TaskKind,
     settings: TaskScanSettings,
 ) -> u64 {
+    enqueue_as(shared, name, kind, settings, TaskState::Queued)
+}
+
+/// [`enqueue_with`] for a task that must not start yet: it enters the queue
+/// as paused, so the runner can never claim it between the enqueue and a
+/// separate pause (#1313). A project restore uses it for tasks saved paused.
+pub fn enqueue_paused(
+    shared: &Arc<Shared>,
+    name: impl Into<String>,
+    kind: TaskKind,
+    settings: TaskScanSettings,
+) -> u64 {
+    enqueue_as(shared, name, kind, settings, TaskState::Paused)
+}
+
+fn enqueue_as(
+    shared: &Arc<Shared>,
+    name: impl Into<String>,
+    kind: TaskKind,
+    settings: TaskScanSettings,
+    state: TaskState,
+) -> u64 {
     let id = shared.ids.next_task.fetch_add(1, Ordering::SeqCst);
     // Before the task is listed: the runner may claim it at once.
     {
@@ -219,14 +261,16 @@ pub fn enqueue_with(
     let total = match &kind {
         TaskKind::Audit(e) => Some(e.len()),
         TaskKind::Single { .. } => Some(1),
-        TaskKind::CrawlAudit { .. } | TaskKind::Crawl { .. } => None,
+        // An agent task's turn budget is its bound; there is no request
+        // count to show.
+        TaskKind::Agent(_) | TaskKind::CrawlAudit { .. } | TaskKind::Crawl { .. } => None,
     };
     shared.tasks.lock().push(ScanTask {
         config_name: None,
         id,
         name: name.into(),
         kind,
-        state: TaskState::Queued,
+        state,
         done: 0,
         total,
         issues_found: 0,
@@ -278,6 +322,15 @@ fn state_of(shared: &Shared, id: u64) -> Option<TaskState> {
 /// cancel can neither be overwritten by a start that read an older state nor
 /// overwrite a state that already ended.
 pub fn pause(shared: &Shared, id: u64) {
+    // Agent tasks own their transitions (F-22): no scanner flags, and
+    // the steering channel is tripped so the loop actually parks. The
+    // hook is a fn pointer (the ScanOps pattern): tasks never references
+    // the agent module, keeping the module graph one-directional.
+    if let Some(h) = AGENT_STATE_HOOK.get()
+        && h(shared, id, AgentHookChange::Pause)
+    {
+        return;
+    }
     let changed = {
         let mut tasks = shared.tasks.lock();
         match tasks.iter_mut().find(|t| t.id == id) {
@@ -301,6 +354,11 @@ pub fn pause(shared: &Shared, id: u64) {
 
 /// Resume a paused task (a queued-then-paused one goes back in the queue).
 pub fn resume(shared: &Shared, id: u64) {
+    if let Some(h) = AGENT_STATE_HOOK.get()
+        && h(shared, id, AgentHookChange::Resume)
+    {
+        return;
+    }
     let changed = {
         let mut tasks = shared.tasks.lock();
         match tasks.iter_mut().find(|t| t.id == id) {
@@ -328,6 +386,11 @@ pub fn resume(shared: &Shared, id: u64) {
 /// Cancel a task; a running one is stopped. A task that already finished or
 /// was cancelled keeps that state.
 pub fn cancel(shared: &Shared, id: u64) {
+    if let Some(h) = AGENT_STATE_HOOK.get()
+        && h(shared, id, AgentHookChange::Cancel)
+    {
+        return;
+    }
     let changed = {
         let mut tasks = shared.tasks.lock();
         match tasks.iter_mut().find(|t| t.id == id) {
@@ -335,6 +398,8 @@ pub fn cancel(shared: &Shared, id: u64) {
                 if shared.scan.running_task.load(Ordering::SeqCst) == id {
                     shared.scan.stop.store(true, Ordering::SeqCst);
                     shared.scan.paused.store(false, Ordering::SeqCst);
+                    // A request blocked on a slow server ends now (AR-06).
+                    crate::net::abort_scanner_sends(shared);
                 }
                 t.state = TaskState::Cancelled;
                 t.finished = Some(webprobe_support::util::now_secs());
@@ -404,7 +469,9 @@ fn claim_next(shared: &Shared) -> Option<(u64, TaskKind)> {
         } else {
             tasks
                 .iter_mut()
-                .find(|t| t.state == TaskState::Queued)
+                // Agent tasks are claimed by the dedicated agent worker,
+                // never by the scan runner (F-22 D1, design 5.1).
+                .find(|t| t.state == TaskState::Queued && !matches!(t.kind, TaskKind::Agent(_)))
                 .map(|t| {
                     // The base before the id: once the id points at this
                     // task, a status read must not subtract the previous
@@ -501,6 +568,9 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
             wait_idle(shared);
             Vec::new()
         }
+        // claim_next never claims agent tasks (the dedicated agent worker
+        // is their only claimant); a queued one stays queued.
+        TaskKind::Agent(_) => Vec::new(),
     };
     if !items.is_empty() {
         shared.oob.want(true);
@@ -560,7 +630,7 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
             t.finished = Some(webprobe_support::util::now_secs());
         }
     }
-    shared.log(&format!("Task {id} ended: {found} issue(s)"));
+    shared.log_for_task(id, &format!("Task {id} ended: {found} issue(s)"));
     shared.wake();
 }
 
@@ -568,6 +638,41 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    /// #1313: a task enqueued paused is listed paused from the start, so
+    /// the runner can never claim it between the enqueue and a separate
+    /// pause; the scanner-wide pause flag is not engaged by it.
+    #[test]
+    fn enqueue_paused_lists_the_task_paused_from_the_start() {
+        let shared = Shared::in_memory();
+        let id = enqueue_paused(
+            &shared,
+            "paused",
+            TaskKind::Crawl {
+                urls: vec!["http://127.0.0.1:9/".into()],
+            },
+            TaskScanSettings::current(&shared),
+        );
+        let state_and_done = |shared: &Shared| {
+            let tasks = shared.tasks.lock();
+            let task = tasks.iter().find(|t| t.id == id).unwrap();
+            (task.state, task.done)
+        };
+        assert_eq!(
+            state_and_done(&shared),
+            (TaskState::Paused, 0),
+            "paused at return, deterministically"
+        );
+        // The runner is going but can never claim a paused task: once it
+        // idles, nothing ran and the scanner-wide pause flag stayed clear.
+        assert!(
+            shared
+                .scan
+                .wait_idle(Some(std::time::Duration::from_secs(10)))
+        );
+        assert!(!shared.scan.paused.load(Ordering::SeqCst));
+        assert_eq!(state_and_done(&shared), (TaskState::Paused, 0));
+    }
 
     /// #1027: a queued task keeps its excluded prefixes through a project
     /// file; the project's own scanner settings never carry them.

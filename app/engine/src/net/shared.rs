@@ -3,37 +3,37 @@
 
 use super::*;
 
+crate::net::tool_slot!(
+    /// Streaming responses settings (Settings > Network > HTTP; R-06).
+    pub StreamingSlot(Mutex<webprobe_support::streaming::StreamSettings>)
+);
+
+crate::net::tool_slot!(
+    /// Passive-scan state across responses.
+    pub PassiveSlot(webprobe_scan_state::passive_state::PassiveState)
+);
+
 pub struct Shared {
     pub mitm: webprobe_support::tls::MitmAuthority,
     pub history: webprobe_session::history::ProxyHistory,
     pub events: Mutex<Vec<String>>,
     pub repeaters: Mutex<Vec<RepTab>>,
     /// The private listener of the embedded browser (0 until first opened).
-    /// Browsers opened from WebProbe (main pid, profile dir), closed on exit.
-    pub browsers: Mutex<Vec<(u32, String)>>,
     pub issues: Mutex<Vec<webprobe_support::issues::ScanIssue>>,
-    /// Streaming responses (Settings > Network > HTTP; R-06).
-    pub streaming: Mutex<webprobe_support::streaming::StreamSettings>,
     /// The Organizer's items (shared, so extensions can add and read them).
     pub organizer: Mutex<webprobe_support::organizer::Organizer>,
     /// The active scanner's run state (claim, stop, pause, progress).
     pub scan: Arc<webprobe_scan_state::scan_run::ScanRun>,
-    /// The current scan run's dedup sets (swapped fresh at run start).
-    pub scan_state: Mutex<Arc<webprobe_support::dedup::ScanDedup>>,
     /// Collaborator ids: the payload pool, registered ids and matching.
     pub oob: webprobe_collab::oob::OobState,
     /// Stored input pairing of the current scan run (D-10).
     pub stored: webprobe_stored::stored::StoredInputs,
-    /// Passive-scan state across responses (password fields and values
-    /// per host); project-scoped, cleared on project load.
-    pub passive: webprobe_scan_state::passive_state::PassiveState,
     /// Repeater: send in flight, its generation, status line, tab ids.
     pub rep: webprobe_repeater_run::repeater_run::RepeaterRun,
     /// The scan task queue (`tasks.rs`).
     pub tasks: Mutex<Vec<webprobe_support::tasks::ScanTask>>,
     /// Match and replace rule lists (Proxy options; separate request/response sets)
-    pub mr_request: Mutex<Arc<webprobe_analysis::rules::CompiledMrRules>>,
-    pub mr_response: Mutex<Arc<webprobe_analysis::rules::CompiledMrRules>>,
+    pub mr: super::match_replace_state::MatchReplaceState,
     /// Target scope entries; include/exclude patterns can be literal or regex.
     pub scope: Mutex<ScopeRules>,
     /// WebSocket Repeater connections.
@@ -61,15 +61,11 @@ pub struct Shared {
     pub listen: ListenState,
     /// WebSocket history, rules, interception switches and live sockets.
     pub ws: WsState,
-    /// Diff-count state for the history table ("Diff count", burp.Zxwu.java:56).
-    pub diff_tracker: Mutex<DiffTracker>,
     /// Extension host (Montoya-shaped, Path A): hooks run in the proxy pipeline.
     /// The extension hook source (the extension host, once ext_store or an
     /// extension call installs it). Trait object so net never names the
     /// host type.
     pub ext_hooks: Mutex<Box<dyn ExtHookSource>>,
-    /// Host -> IP cache for the history "IP" column.
-    pub ip_cache: Mutex<std::collections::HashMap<String, String>>,
     /// What the engine has for the desktop UI, one typed queue (AR-07):
     /// tool exchanges for the Logger and extension sends to Intruder,
     /// Comparer and Decoder. The app takes them every frame.
@@ -149,25 +145,16 @@ impl Shared {
                 ws: None,
             }]),
             messages: std::sync::atomic::AtomicUsize::new(0),
-            browsers: Mutex::new(Vec::new()),
             issues: Mutex::new(Vec::new()),
-            streaming: Mutex::new(webprobe_support::streaming::StreamSettings::default()),
             organizer: Mutex::new(webprobe_support::organizer::Organizer::new()),
             scan: Default::default(),
-            scan_state: Default::default(),
             oob: Default::default(),
             stored: Default::default(),
-            passive: Default::default(),
             rep: Default::default(),
             tasks: Mutex::new(Vec::new()),
 
             // AuditDefaults.json: scan_speed / scan_accuracy "normal"
-            mr_request: Mutex::new(Arc::new(
-                webprobe_analysis::rules::CompiledMrRules::default(),
-            )),
-            mr_response: Mutex::new(Arc::new(
-                webprobe_analysis::rules::CompiledMrRules::default(),
-            )),
+            mr: Default::default(),
             scope: Mutex::new(ScopeRules::default()),
             ws: WsState::default(),
             listen: ListenState::default(),
@@ -180,9 +167,7 @@ impl Shared {
             crawl: CrawlState::default(),
             scan_cfg: ScanSettings::default(),
             tool_state: ToolState::new(),
-            diff_tracker: Mutex::new(DiffTracker::default()),
             ext_hooks: Mutex::new(Box::new(NoExtHooks)),
-            ip_cache: Mutex::new(std::collections::HashMap::new()),
             ui_events: UiEvents::default(),
         });
         // A Collaborator payload belongs to the scan that embedded it, so a
@@ -204,9 +189,13 @@ impl Shared {
         fields: &[webprobe_support::diagnostics::Field],
     ) {
         webprobe_support::diagnostics::emit(level, code, message, fields);
-        self.log(&webprobe_support::diagnostics::summary(
-            code, message, fields,
-        ));
+        let line = webprobe_support::diagnostics::summary(code, message, fields);
+        self.log_as(
+            super::event_log::type_of_level(level),
+            super::event_log::source_of_code(code),
+            None,
+            &line,
+        );
     }
 
     /// Legacy UI-only messages. Never forward these to an external subscriber:
@@ -214,11 +203,56 @@ impl Shared {
     /// The scan run's current dedup sets (the ones swapped in when the
     /// latest scan run started; `Shared::new`'s until then).
     pub fn scan_dedup(&self) -> Arc<webprobe_support::dedup::ScanDedup> {
-        Arc::clone(&self.scan_state.lock())
+        let slot: ScanDedupSlot = self.tool_state.get_or_insert();
+        Arc::clone(&slot.lock())
+    }
+
+    /// Start the next scan run on fresh dedup sets.
+    pub fn reset_scan_dedup(&self) {
+        let slot: ScanDedupSlot = self.tool_state.get_or_insert();
+        *slot.lock() = Arc::new(webprobe_support::dedup::ScanDedup::default());
+    }
+
+    /// Streaming responses (Settings > Network > HTTP; R-06).
+    pub fn streaming(&self) -> StreamingSlot {
+        self.tool_state.get_or_insert()
+    }
+
+    /// Passive-scan state across responses (password fields and values per
+    /// host); project-scoped, cleared on project load.
+    pub fn passive(&self) -> PassiveSlot {
+        self.tool_state.get_or_insert()
     }
 
     pub fn log(&self, msg: &str) {
+        self.log_as(
+            super::event_log::classify_type(msg),
+            super::event_log::classify_source(msg),
+            None,
+            msg,
+        );
+    }
+
+    /// [`Shared::log`] for a line a scan task raised: the Dashboard shows it
+    /// on that task's Event log.
+    pub fn log_for_task(&self, task: u64, msg: &str) {
+        self.log_as(
+            super::event_log::classify_type(msg),
+            "Scanner",
+            Some(task),
+            msg,
+        );
+    }
+
+    fn log_as(
+        &self,
+        kind: super::event_log::EventType,
+        source: &'static str,
+        task: Option<u64>,
+        msg: &str,
+    ) {
         let ts = util::now_secs();
+        super::event_log::push_event(self, ts, kind, source, task, msg);
         {
             let mut ev = self.events.lock();
             ev.push(format!("[{ts}] {msg}"));
@@ -329,6 +363,36 @@ impl Shared {
         pass
     }
 
+    /// Extension HTTP handlers on a message `tool` sends, as a stage of
+    /// their own (the proxy listener runs them after its proxy handlers, as
+    /// Burp does). False: dropped, or answered with `ann.spoofed_response`.
+    pub fn ext_handle_http_request(
+        &self,
+        tool: &str,
+        svc: &webprobe_support::ext::HttpService,
+        req: &mut Vec<u8>,
+        ann: &mut webprobe_support::ext::Annotations,
+    ) -> bool {
+        let exts = self.ext_hooks.lock().active_hooks();
+        exts.is_empty() || webprobe_support::ext::run_http_request_hooks(&exts, tool, svc, req, ann)
+    }
+
+    /// The HTTP handlers on the response to `req` (they cannot drop it).
+    pub fn ext_handle_http_response(
+        &self,
+        tool: &str,
+        svc: &webprobe_support::ext::HttpService,
+        req: &[u8],
+        resp: &mut Vec<u8>,
+        ann: &mut webprobe_support::ext::Annotations,
+    ) {
+        let exts = self.ext_hooks.lock().active_hooks();
+        if !exts.is_empty() {
+            let _ =
+                webprobe_support::ext::run_http_response_hooks(&exts, tool, svc, req, resp, ann);
+        }
+    }
+
     /// Extension response hooks: false means one dropped the message. Issues
     /// the extensions reported are added for `host` + `path`.
     pub fn ext_handle_response(
@@ -380,6 +444,8 @@ fn ext_scan_issues(
         exts.iter()
             .flat_map(|e| e.take_issues())
             .map(|i| webprobe_support::issues::ScanIssue {
+                base_url: None,
+                insertion_point: String::new(),
                 id: 0,
                 sev: match i.severity.to_ascii_lowercase().as_str() {
                     s @ ("high" | "medium" | "low") => s.to_string(),
@@ -508,3 +574,9 @@ mod diagnostic_tests {
         );
     }
 }
+
+crate::net::tool_slot!(
+    /// The current scan run's dedup sets (swapped fresh at run start; was
+    /// `Shared::scan_state`, F-15 #1309).
+    ScanDedupSlot(Mutex<Arc<webprobe_support::dedup::ScanDedup>>)
+);

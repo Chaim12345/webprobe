@@ -317,7 +317,8 @@ impl Collaborator for ScanCollab {
             {
                 return found;
             }
-            std::thread::sleep(Duration::from_millis(250));
+            // A stop wakes the wait; the check above then returns.
+            self.shared.scan.stop.sleep(Duration::from_millis(250));
         }
     }
 }
@@ -352,6 +353,8 @@ fn to_scan_issue(
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
     ScanIssue {
+        base_url: None,
+        insertion_point: String::new(),
         id: 0, // assigned by add_issues
         sev: i.severity.to_ascii_lowercase(),
         name: i.name.clone(),
@@ -578,6 +581,212 @@ pub fn bcheck_passive_issues(shared: &Shared, e: &HistEntry) -> Vec<ScanIssue> {
         }
     }
     out
+}
+
+/// A request a check sent and the response it got, if any.
+pub type SentExchange = (Vec<u8>, Option<Vec<u8>>);
+
+/// One run of Burp's custom scan check tester: what a check reported
+/// against a test request, every request it sent (with the response), and
+/// what happened, in order.
+#[derive(Clone, Debug, Default)]
+pub struct CheckTestReport {
+    /// (name, severity, confidence) of each issue.
+    pub issues: Vec<(String, String, String)>,
+    pub sent: Vec<SentExchange>,
+    pub log: Vec<String>,
+}
+
+/// Sends a tester's requests to the test case's origin only (the same
+/// fail-closed scope gate as a scan) and records each exchange.
+struct TestTransport<'a> {
+    shared: &'a Shared,
+    https: bool,
+    host: String,
+    port: u16,
+    host_hdr: String,
+    stop: &'a std::sync::atomic::AtomicBool,
+    sent: webprobe_support::sync::Mutex<Vec<SentExchange>>,
+}
+
+impl TestTransport<'_> {
+    fn exchange(&self, raw: &[u8]) -> Option<Vec<u8>> {
+        let up = if self.https {
+            crate::net::send_tls_raw(self.shared, &self.host, self.port, raw)
+        } else {
+            crate::net::send_raw(self.shared, &self.host, self.port, raw)
+        };
+        self.sent.lock().push((raw.to_vec(), up.resp.clone()));
+        up.resp
+    }
+}
+
+impl Transport for TestTransport<'_> {
+    fn send(&self, req: &RequestData) -> Result<ResponseData, IoError> {
+        if self.stop.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(IoError::Stopped);
+        }
+        if !in_scope_destination(self.https, &self.host, self.port, &self.host_hdr, req) {
+            return Err(IoError::Refused(format!(
+                "BCheck request to out-of-scope destination `{}` refused",
+                req.url
+            )));
+        }
+        let resp = self
+            .exchange(req.raw().as_bytes())
+            .ok_or_else(|| IoError::NoResponse("no response".into()))?;
+        parse_response(&resp).ok_or_else(|| IoError::NoResponse("unparseable response".into()))
+    }
+}
+
+/// Burp's custom scan check tester: run the BCheck `src` once against
+/// `request` (sent to its Host over TLS when `https`), as a scan would
+/// for that item: the base request is fetched first, a `given response`
+/// check reads that exchange, and an insertion-point check runs for each
+/// matching point. Issues are returned, not added to the project.
+pub fn test_bcheck(
+    shared: &Arc<Shared>,
+    src: &str,
+    request: &[u8],
+    https: bool,
+    stop: &std::sync::atomic::AtomicBool,
+) -> CheckTestReport {
+    let mut report = CheckTestReport::default();
+    let def = match parse(src) {
+        Ok(d) => d,
+        Err(errs) => {
+            for e in errs {
+                report.log.push(format!("Invalid check: {e}"));
+            }
+            return report;
+        }
+    };
+    let parts = util::parse_http(request);
+    let host_hdr = util::get_header(&parts.headers, "Host").unwrap_or_default();
+    let (host, port) = match host_hdr.rsplit_once(':') {
+        Some((h, p)) if !h.ends_with(']') || h.starts_with('[') => match p.parse::<u16>() {
+            Ok(p) => (h.trim_matches(['[', ']']).to_string(), p),
+            Err(_) => (
+                host_hdr.trim_matches(['[', ']']).to_string(),
+                if https { 443 } else { 80 },
+            ),
+        },
+        _ => (
+            host_hdr.trim_matches(['[', ']']).to_string(),
+            if https { 443 } else { 80 },
+        ),
+    };
+    if host.is_empty() {
+        report
+            .log
+            .push("The test request has no Host header".into());
+        return report;
+    }
+    let transport = TestTransport {
+        shared,
+        https,
+        host: host.clone(),
+        port,
+        host_hdr: host_hdr.clone(),
+        stop,
+        sent: webprobe_support::sync::Mutex::new(Vec::new()),
+    };
+    report.log.push(format!(
+        "Fetching the base request from {}://{host}:{port}",
+        if https { "https" } else { "http" }
+    ));
+    let base_resp = transport.exchange(request);
+    let scheme = if https { "https" } else { "http" };
+    let base = Exchange {
+        request: RequestData {
+            method: parts.method.clone(),
+            url: format!("{scheme}://{host_hdr}{}", parts.path),
+            http_version: parts
+                .first
+                .split_whitespace()
+                .last()
+                .unwrap_or("HTTP/1.1")
+                .to_string(),
+            headers: parts.headers.clone(),
+            body: String::from_utf8_lossy(&request[parts.head_len.min(request.len())..])
+                .into_owned(),
+        },
+        response: base_resp
+            .as_deref()
+            .and_then(parse_response)
+            .unwrap_or(ResponseData {
+                status_code: 0,
+                http_version: String::new(),
+                headers: Vec::new(),
+                body: String::new(),
+            }),
+    };
+    if base_resp.is_none() {
+        report.log.push("The base request got no response".into());
+    }
+    let mut run = |ip: Option<&BcheckIp>, label: &str| {
+        let collab = ScanCollab {
+            shared: Arc::clone(shared),
+            tokens: Vec::new(),
+            counted: std::collections::HashSet::new(),
+        };
+        let collab: Option<Box<dyn Collaborator>> = Some(Box::new(collab));
+        let result = if matches!(def.given, GivenMode::Response) {
+            let passive = |_: &RequestData| -> Result<ResponseData, IoError> {
+                Err(IoError::Refused(
+                    "passive checks cannot send requests".into(),
+                ))
+            };
+            run_definition(&def, &base, None, &passive, None)
+        } else {
+            run_definition(&def, &base, ip, &transport, collab)
+        };
+        match result {
+            Ok(issues) => {
+                report
+                    .log
+                    .push(format!("{label}: {} issue(s)", issues.len()));
+                report.issues.extend(
+                    issues
+                        .into_iter()
+                        .map(|i| (i.name, i.severity, i.confidence)),
+                );
+            }
+            Err(e) => report.log.push(format!("{label}: failed: {e}")),
+        }
+    };
+    match &def.given {
+        GivenMode::Response => run(None, "Response"),
+        GivenMode::Request => run(None, "Request"),
+        GivenMode::Host => run(None, "Host"),
+        GivenMode::Path => run(None, "Path"),
+        GivenMode::InsertionPoints(want) => {
+            let points =
+                crate::scan::insertion::insertion_points(&String::from_utf8_lossy(request));
+            let mut any = false;
+            for ip in &points {
+                if stop.load(std::sync::atomic::Ordering::SeqCst) {
+                    break;
+                }
+                if !ip_kind_matches(want, ip) {
+                    continue;
+                }
+                let Some(bip) = to_bcheck_ip(ip) else {
+                    continue;
+                };
+                any = true;
+                let label = format!("Insertion point {}", bip.name);
+                run(Some(&bip), &label);
+            }
+            if !any {
+                report
+                    .log
+                    .push("The test request has no insertion point this check runs on".into());
+            }
+        }
+    }
+    report.sent = transport.sent.into_inner();
+    report
 }
 
 crate::net::tool_slot!(
@@ -912,6 +1121,62 @@ mod tests {
     const COLLAB_BC: &str = include_str!("../../tests/fixtures/bchecks/collaborator.bcheck");
     const LOG4SHELL_BC: &str = include_str!("../../tests/fixtures/bchecks/log4shell.bcheck");
     const SSPP_BC: &str = include_str!("../../tests/fixtures/bchecks/sspp.bcheck");
+
+    /// The tester runs a check against one request without adding issues
+    /// to the project, and records every request it sent.
+    #[test]
+    fn tester_runs_a_check_against_one_request_and_records_its_requests() {
+        let port = lab_serve(|_m, path, _raw| {
+            if path == "/.git/config" {
+                http("[core]\n\trepositoryformatversion = 0\n")
+            } else {
+                http_status(404, "nope")
+            }
+        });
+        let shared = crate::net::Shared::new();
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let req = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let r = test_bcheck(&shared, HOST_BC, req.as_bytes(), false, &stop);
+        assert_eq!(
+            r.issues.iter().map(|i| i.0.as_str()).collect::<Vec<_>>(),
+            ["Host-level"],
+            "{:?}",
+            r.log
+        );
+        assert!(
+            r.sent.len() >= 2,
+            "base request and the check's probe: {}",
+            r.sent.len()
+        );
+        assert!(r.sent[0].0.starts_with(b"GET / "));
+        assert!(
+            r.sent
+                .iter()
+                .any(|(q, resp)| q.starts_with(b"GET /.git/config") && resp.is_some())
+        );
+        assert!(
+            shared.issues.lock().is_empty(),
+            "the tester does not report into the project"
+        );
+
+        // A passive check reads the base exchange and sends nothing more.
+        let r = test_bcheck(&shared, PASSIVE_BC, req.as_bytes(), false, &stop);
+        assert_eq!(r.sent.len(), 1, "{:?}", r.log);
+
+        // An invalid check says why and sends nothing.
+        let r = test_bcheck(
+            &shared,
+            "metadata:\n    nonsense",
+            req.as_bytes(),
+            false,
+            &stop,
+        );
+        assert!(
+            r.sent.is_empty() && r.log.iter().any(|l| l.starts_with("Invalid check")),
+            "{:?}",
+            r.log
+        );
+    }
 
     #[test]
     fn burp_host_example_finds_the_exposed_git_directory() {

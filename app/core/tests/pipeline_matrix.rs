@@ -524,9 +524,9 @@ fn response_edits_do_not_rewrite_incomplete_response_evidence() {
         let mut rule = MrRule::new(scope);
         (rule.match_, rule.replacement) = (from.into(), to.into());
         {
-            let mut rules = shared.mr_response.lock().rules().to_vec();
+            let mut rules = shared.mr.response.lock().rules().to_vec();
             rules.push(rule);
-            *shared.mr_response.lock() =
+            *shared.mr.response.lock() =
                 std::sync::Arc::new(webprobe_core::rules::CompiledMrRules::new(rules));
         }
     }

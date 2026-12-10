@@ -150,7 +150,7 @@ pub(crate) fn csrf_poc_html(e: &net::HistEntry) -> String {
 
 /// The dialogs the history context menu opens.
 pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
-    if let Some((title, url)) = app.browser_url.clone() {
+    if let Some((title, url)) = app.hist.browser_url.clone() {
         let mut open = true;
         egui::Window::new(title).default_pos(crate::theme::window_pos(ctx)).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
             ui.label("To show this item in your browser, copy the URL below and paste it into a browser that is configured to use WebProbe as its proxy.");
@@ -162,15 +162,15 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
                     ui.ctx().copy_text(url.clone());
                 }
                 if ui.button("Close").clicked() {
-                    app.browser_url = None;
+                    app.hist.browser_url = None;
                 }
             });
         });
         if !open {
-            app.browser_url = None;
+            app.hist.browser_url = None;
         }
     }
-    if let Some(html) = app.csrf_poc.clone() {
+    if let Some(html) = app.hist.csrf_poc.clone() {
         let mut open = true;
         egui::Window::new("CSRF PoC generator")
             .default_pos(crate::theme::window_pos(ctx))
@@ -190,12 +190,12 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
                         ui.ctx().copy_text(html.clone());
                     }
                     if ui.button("Close").clicked() {
-                        app.csrf_poc = None;
+                        app.hist.csrf_poc = None;
                     }
                 });
             });
         if !open {
-            app.csrf_poc = None;
+            app.hist.csrf_poc = None;
         }
     }
     if app.hist.window_open {
@@ -367,6 +367,34 @@ pub(crate) fn history_selection_after_arrow(
         (Some(index), false) => index.saturating_sub(1),
     };
     Some(rows[next].id)
+}
+
+/// #1333: the rows a multi-row "Record an issue" / "Add to issue" acts on,
+/// in table order, and each row's messages for the dialog: the request as
+/// the panes show it, and the response when the row has one.
+/// #1333: one selected row's messages for the issue dialog: the request
+/// as the panes show it, and the response when the row has one.
+type DialogMessages = Vec<(Vec<u8>, Option<Vec<u8>>)>;
+
+pub(crate) fn issue_dialog_entries(
+    rows: &[net::HistEntry],
+    ids: &[u64],
+) -> (Vec<net::HistEntry>, DialogMessages) {
+    let entries: Vec<net::HistEntry> = rows
+        .iter()
+        .filter(|r| ids.contains(&r.id))
+        .cloned()
+        .collect();
+    let messages: Vec<(Vec<u8>, Option<Vec<u8>>)> = entries
+        .iter()
+        .map(|e| {
+            (
+                util::restore_binary_body(request_for_tools(&e.req_raw).as_bytes()),
+                e.resp_raw.as_ref().map(|b| b.to_vec()),
+            )
+        })
+        .collect();
+    (entries, messages)
 }
 
 /// A history menu command applied to several selected rows at once.
@@ -934,6 +962,17 @@ fn proxy_history_with_browser_launcher(
                 if menu_action(ui, "Open response in browser") {
                     pending_menu = Some((e.clone(), "show_browser"));
                 }
+                // #1232: Burp's "Record an issue" submenu, after "Open
+                // response in browser", for an item with a response.
+                match crate::manual_issue_ui::record_menu(ui, true, e.resp_raw.is_some()) {
+                    Some(crate::manual_issue_ui::Pick::Create) => {
+                        pending_menu = Some((e.clone(), "issue_create"))
+                    }
+                    Some(crate::manual_issue_ui::Pick::AddTo) => {
+                        pending_menu = Some((e.clone(), "issue_add"))
+                    }
+                    None => {}
+                }
                 if menu_action(ui, "Request in browser") {
                     pending_menu = Some((e.clone(), "req_browser"));
                 }
@@ -1063,7 +1102,26 @@ fn proxy_history_with_browser_launcher(
     // a multi-row selection (Burp applies them to the whole selection).
     if let Some((e, cmd)) = &pending_menu {
         let ids = app.hist.multi.targets(&order, e.id);
-        if ids.len() > 1
+        // #1333: "Record an issue" applies to the whole multi-row selection
+        // (Burp's docs: "One or more rows in Proxy > HTTP history"). Every
+        // selected row's request becomes evidence, with its response when it
+        // has one; the first row in table order prefills the dialog.
+        if ids.len() > 1 && matches!(*cmd, "issue_create" | "issue_add") {
+            let pick = if *cmd == "issue_create" {
+                crate::manual_issue_ui::Pick::Create
+            } else {
+                crate::manual_issue_ui::Pick::AddTo
+            };
+            let (entries, messages) = issue_dialog_entries(&rows, &ids);
+            let refs: Vec<(&[u8], Option<&[u8]>)> = messages
+                .iter()
+                .map(|(q, s)| (q.as_slice(), s.as_deref()))
+                .collect();
+            if let Some(first) = entries.first() {
+                crate::manual_issue_ui::open_for_entries(app, pick, first, &refs);
+            }
+            pending_menu = None;
+        } else if ids.len() > 1
             && matches!(
                 *cmd,
                 "scope"
@@ -1141,16 +1199,31 @@ fn proxy_history_with_browser_launcher(
                 );
             }
             "show_browser" => {
-                app.browser_url = Some((
+                app.hist.browser_url = Some((
                     "Show response in browser".into(),
                     format!("http://webprobe/show/{}", e.id),
                 ))
             }
             "req_browser" => {
-                app.browser_url = Some((
+                app.hist.browser_url = Some((
                     "Request in browser".into(),
                     format!("http://webprobe/repeat/{}", e.id),
                 ))
+            }
+            "issue_create" | "issue_add" => {
+                let pick = if cmd == "issue_create" {
+                    crate::manual_issue_ui::Pick::Create
+                } else {
+                    crate::manual_issue_ui::Pick::AddTo
+                };
+                let request = util::restore_binary_body(request_for_tools(&e.req_raw).as_bytes());
+                crate::manual_issue_ui::open_for_entry(
+                    app,
+                    pick,
+                    &e,
+                    &request,
+                    e.resp_raw.as_deref(),
+                );
             }
             "hist_window" => app.hist.window_open = true,
             "docs" => app.tab = Tab::Discover,
@@ -1179,7 +1252,7 @@ fn proxy_history_with_browser_launcher(
                 app.search.query = history_url(&e);
                 app.search.open = true;
             }
-            "csrf_poc" => app.csrf_poc = Some(csrf_poc_html(&e)),
+            "csrf_poc" => app.hist.csrf_poc = Some(csrf_poc_html(&e)),
             "sequencer" => {
                 app.hist.sel = Some(e.id);
                 app.sequencer.requests.push(e.clone());
@@ -1205,6 +1278,9 @@ fn proxy_history_with_browser_launcher(
             }
             "clear" => {
                 app.shared.history.clear();
+                // #1329 r3: the crawl's record holds history ids; a cleared
+                // history reuses them.
+                app.shared.crawl.clear_captured();
                 selected = None;
             }
             _ => {}

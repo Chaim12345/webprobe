@@ -10,11 +10,20 @@ rust-version.workspace = true
 workspace = true
 
 [features]
-default = []
+# F-25: the Wasm extension sandbox (webprobe-wasmext). On by default (CEO
+# ruling on #1348: a product feature, unlike an experiment); a build with
+# `--no-default-features` still loads and verifies nothing Wasm and fails
+# every Wasm extension closed.
+default = ["wasm-ext"]
+wasm-ext = ["dep:webprobe-wasmext", "webprobe-wasmext/runtime"]
 # Test builds keep the CA in memory (forwarded by the desktop crate tests).
 test-ca = ["webprobe-support/test-ca", "webprobe-engine/test-ca"]
 # #690: forwards the engine's OS-keychain store (see engine/Cargo.toml).
 keychain = ["webprobe-engine/keychain"]
+# F-22: forwards the engine's agent support (see engine/Cargo.toml).
+agent = ["webprobe-engine/agent"]
+# F-26 (#1317): forwards the engine's team-server item identity.
+f26 = ["webprobe-engine/f26"]
 
 [dependencies]
 # S-04: resolving a <script src> against its page.
@@ -41,6 +50,7 @@ webprobe-inspector = { path = "../inspector" }
 webprobe-stored = { path = "../stored" }
 webprobe-bambda = { path = "../bambda" }
 webprobe-ext-process = { path = "../ext_process" }
+webprobe-wasmext = { path = "../wasmext", optional = true }
 webprobe-url-payloads = { path = "../url_payloads" }
 webprobe-bcheck = { path = "../bcheck" }
 webprobe-h2 = { path = "../h2" }
@@ -98,6 +108,9 @@ oxc_syntax = "=0.146.0"
 # normal engine copy, so enable test-ca here or plain
 # `cargo test -p webprobe-core` would load/create the real user CA.
 webprobe-engine = { path = "../engine", features = ["test-ca"] }
+# The Wasm adapter tests build guests from WAT (already in the tree as
+# wasmext's dev-dependency; licence table is in the slice PR).
+wat = "1"
 bolero = "0.13"
 hmac = "0.12"
 md-5 = "0.10"

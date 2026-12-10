@@ -104,6 +104,7 @@ pub fn intercept_response(
     host: &str,
     port: u16,
     https: bool,
+    method: &str,
     url: &str,
     st: ReqState,
     alive: &dyn Fn() -> bool,
@@ -126,14 +127,17 @@ pub fn intercept_response(
     let (tx, rx) = mpsc::channel::<Option<String>>();
     let id = shared.next_queue_item_id();
     let shown = String::from_utf8_lossy(&resp).into_owned();
-    shared.intercept.queue.lock().push(InterceptItem::new(
-        id,
-        host,
-        port,
-        shown.clone(),
-        tx,
-        InterceptKind::Response { https },
-    ));
+    shared.intercept.queue.lock().push(
+        InterceptItem::new(
+            id,
+            host,
+            port,
+            shown.clone(),
+            tx,
+            InterceptKind::Response { https },
+        )
+        .for_request(method, url),
+    );
     shared.wake();
     match intercept_wait(shared, id, &rx, alive) {
         Some(edited) => Some(forwarded(resp, &shown, edited).0),

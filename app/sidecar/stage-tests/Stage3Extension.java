@@ -91,7 +91,7 @@ public class Stage3Extension implements BurpExtension {
         // extensionData(): count the loads, keep a child object and a list.
         PersistedObject data = api.persistence().extensionData();
         Integer runs = data.getInteger("runs");
-        api.logging().logToOutput("runs before=" + runs + " child=" + (data.getChildObject("child") == null ? null : data.getChildObject("child").getStringList("names")));
+        api.logging().logToOutput("runs before=" + runs + " child=" + (data.getChildObject("child") == null ? null : java.util.Arrays.toString(data.getChildObject("child").getStringList("names").toArray(new String[0]))));
         data.setInteger("runs", runs == null ? 1 : runs + 1);
         PersistedObject child = PersistedObject.persistedObject();
         PersistedList<String> names = PersistedList.persistedStringList();

@@ -200,6 +200,22 @@ pub trait ProxyHooks: Send + Sync {
     fn scan_passive(&self, _msg: &ScanMessage) -> Vec<crate::issues::ScanIssue> {
         Vec::new()
     }
+    /// [`ProxyHooks::scan_passive`] honoring the scan configuration's issue
+    /// selection: `enabled` says whether a check's issue name is selected.
+    /// The default filters the issues after the fact; an extension whose
+    /// checks are expensive, or that must not observe exchanges its check is
+    /// switched off for (F-25 Wasm guests, design §7 acceptance 10),
+    /// overrides this to skip those checks before they run.
+    fn scan_passive_filtered(
+        &self,
+        msg: &ScanMessage,
+        enabled: &dyn Fn(&str) -> bool,
+    ) -> Vec<crate::issues::ScanIssue> {
+        self.scan_passive(msg)
+            .into_iter()
+            .filter(|i| enabled(&i.name))
+            .collect()
+    }
     /// Payloads from the extension's Intruder payload generator `provider`
     /// for a request template (the base value of its first position).
     fn generate_payloads(
@@ -234,6 +250,8 @@ pub trait ProxyHooks: Send + Sync {
     /// One data message of a watched socket at one stage: the handlers may
     /// edit `payload`, drop it, or (when received) force or skip
     /// interception.
+    /// `ann`: the message's annotations, set by a proxy handler in one
+    /// stage and seen by the next and by WebSockets history.
     fn ws_message(
         &self,
         _socket: u64,
@@ -241,6 +259,7 @@ pub trait ProxyHooks: Send + Sync {
         _to_server: bool,
         _binary: bool,
         _payload: &mut Vec<u8>,
+        _ann: &mut Annotations,
     ) -> WsVerdict {
         WsVerdict::Continue
     }
@@ -549,6 +568,35 @@ pub struct Annotations {
     /// when an upstream proxy carries the exchange and resolves the target
     /// itself.
     pub destination_host: String,
+    /// Output, not an annotation: the response an extension's HTTP handler
+    /// returned instead of letting the request go out (Montoya
+    /// `RequestToBeSentAction.spoof`). The handler chain stops there, as in
+    /// Burp 2026.7: later handlers never see the request, nothing is sent,
+    /// no response handler runs, and the caller answers with these bytes.
+    pub spoofed_response: Option<Vec<u8>>,
+    /// Input and output: the id of this message, the same for its request
+    /// and its response (Montoya `messageId()`: a response handler gets the
+    /// request handler's id). 0 until a handler first sees the message.
+    pub message_id: u32,
+    /// Input: the caller runs the HTTP handlers as a stage of their own (the
+    /// proxy listener, as Burp does), so the proxy hooks must not run them.
+    pub split_stages: bool,
+}
+
+/// The next message id for [`Annotations::message_id`]: one counter for
+/// every extension, so all of them see the same id for one message.
+pub fn next_message_id() -> u32 {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What the extension HTTP handlers made of one tool send: the request that
+/// went out and the annotations they left. Montoya's `sendRequest` returns
+/// both in its `HttpRequestResponse` (golden montoya-http-handlers).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HandledExchange {
+    pub request: Vec<u8>,
+    pub annotations: Annotations,
 }
 
 /// Montoya `HighlightColor` names, in the order of [`Annotations::highlight`].
@@ -626,6 +674,8 @@ pub enum Kind {
     /// A WebProbe API v1 executable (ext_process).
     #[default]
     Process,
+    /// A WebAssembly module sandboxed by wasmtime (F-25, issue #1316).
+    Wasm,
 }
 
 /// Where one of an extension's streams goes (#1002, Burp's "Standard
@@ -725,16 +775,27 @@ impl Kind {
         match self {
             Kind::Java => "Java",
             Kind::Process => "Process",
+            Kind::Wasm => "Wasm",
         }
     }
 }
 
 /// One installed extension, remembered across runs like Burp's extension
 /// list (user-level, not per project).
+///
+/// `deny_unknown_fields` is load-bearing for forward compatibility: an
+/// entry written by a newer build (a new `Kind`, a new field) must fail to
+/// parse here so the store can keep it aside verbatim instead of loading a
+/// half-understood entry or dropping it on the next save (F-25). The
+/// flip side: a field added to this struct needs `#[serde(default)]` (or
+/// an `Option`), or every extensions.json written before the field
+/// existed fails to parse and the entry lands in the unknown list.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Installed {
     pub kind: Kind,
-    /// The .jar path (Java) or the command line (Process).
+    /// The .jar path (Java), the command line (Process), or the
+    /// extension.toml path (Wasm).
     pub source: String,
     #[serde(default = "yes")]
     pub enabled: bool,
@@ -808,7 +869,7 @@ pub fn run_request_hooks_annotated(
             e.handle_request(svc, method, path, req, ann)
         }));
         match r {
-            Ok(action) => !matches!(action, ProxyAction::Drop),
+            Ok(action) => !matches!(action, ProxyAction::Drop) && ann.spoofed_response.is_none(),
             // A panicking extension is skipped, not fatal: it must not kill
             // the proxied connection or drop the message (panic policy, #32).
             Err(_) => {
@@ -868,7 +929,7 @@ pub fn run_http_request_hooks(
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             e.handle_http_request(tool, svc, req, ann)
         })) {
-            Ok(action) => !matches!(action, ProxyAction::Drop),
+            Ok(action) => !matches!(action, ProxyAction::Drop) && ann.spoofed_response.is_none(),
             Err(_) => {
                 crate::notice::toast(
                     crate::notice::Level::Warn,

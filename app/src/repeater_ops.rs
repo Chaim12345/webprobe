@@ -502,6 +502,15 @@ fn send_once(
     let mut ann = Annotations::default();
     let mut bytes = webprobe_core::util::restore_binary_body(req.as_bytes());
     if !ext_host::run_http_request_hooks(&exts, "Repeater", &svc, &mut bytes, &mut ann) {
+        // A handler's spoof answers the send: nothing goes out and no
+        // response handler runs (Burp 2026.7).
+        if let Some(resp) = ann.spoofed_response.take() {
+            return net::Upstream {
+                resp: Some(resp),
+                error: None,
+                ..net::Upstream::default()
+            };
+        }
         return net::Upstream {
             resp: None,
             error: Some("request dropped by extension".into()),
@@ -516,7 +525,7 @@ fn send_once(
         service.origin(),
         req.split_whitespace().nth(1).unwrap_or("/")
     );
-    let settings = shared.streaming.lock().clone();
+    let settings = shared.streaming().lock().clone();
     let mut sink = webprobe_core::streaming::LiveSink::new(&url, settings, cancelled, progress);
     let mut up = if service.https {
         net::send_tls_raw_with(
@@ -1136,18 +1145,31 @@ pub fn rename_tab(reps: &mut [net::RepTab], id: u64, name: &str) -> bool {
 
 // ====================== UI state ======================
 
-/// Columns of Burp's intercepted-messages table (Zxwp), in Burp's order,
-/// with whether each shows by default.
-pub const INTERCEPT_COLUMNS: [(&str, bool); 9] = [
+/// Columns of Burp's intercepted-messages table, in Burp's order, with
+/// whether each shows by default: all twenty of burp.Zxwp (2026.7.1; the
+/// static column fields and the constructor's order, read from the
+/// bytecode). Host, IP, TLS and the columns after Listener port start hidden.
+pub const INTERCEPT_COLUMNS: [(&str, bool); 20] = [
     ("Time", true),
     ("Type", true),
     ("Direction", true),
     ("Host", false),
     ("Method", true),
     ("URL", true),
+    ("Status code", true),
     ("Length", true),
+    ("IP", false),
     ("TLS", false),
     ("Listener port", false),
+    ("Params", false),
+    ("MIME type", false),
+    ("Extension", false),
+    ("Title", false),
+    ("Cookies", false),
+    ("Start response timer", false),
+    ("End response timer", false),
+    ("WebSocket ID", false),
+    ("Notes", false),
 ];
 
 /// WebSockets history display filter (ProjectDefaults.json
@@ -1162,6 +1184,89 @@ pub struct WsFilter {
     pub negative: bool,
     pub regex: bool,
     pub hide_control: bool,
+}
+
+/// Burp's `proxy.web_sockets_history_display_filter` in project options
+/// (shape and defaults from a Burp 2026.7 export,
+/// `qa/burp-comparison-2026-12-07/mcp/project-options.json`). WebProbe's
+/// own "hide control frames" switch has no Burp key and is not written.
+impl WsFilter {
+    pub fn to_burp_options(&self) -> serde_json::Value {
+        serde_json::json!({
+            "by_annotation": {
+                "show_only_commented_items": false,
+                "show_only_highlighted_items": false
+            },
+            "by_listener": { "listener_port": "" },
+            "by_request_type": {
+                "hide_incoming_messages": self.hide_incoming,
+                "hide_outgoing_messages": self.hide_outgoing,
+                "show_only_in_scope_items": self.in_scope_only
+            },
+            "by_search": {
+                "case_sensitive": self.case_sensitive,
+                "negative_search": self.negative,
+                "regex": self.regex,
+                "term": self.term
+            },
+            "filter_disabled": false,
+            "filter_mode": "SETTINGS"
+        })
+    }
+
+    /// Absent keys keep their value; settings WebProbe does not offer,
+    /// when switched on, are reported in `notes`.
+    pub fn apply_burp_options(&mut self, v: &serde_json::Value, notes: &mut Vec<String>) {
+        let flag = |path: &str| v.pointer(path).and_then(serde_json::Value::as_bool);
+        for (slot, path) in [
+            (
+                &mut self.hide_incoming,
+                "/by_request_type/hide_incoming_messages",
+            ),
+            (
+                &mut self.hide_outgoing,
+                "/by_request_type/hide_outgoing_messages",
+            ),
+            (
+                &mut self.in_scope_only,
+                "/by_request_type/show_only_in_scope_items",
+            ),
+            (&mut self.case_sensitive, "/by_search/case_sensitive"),
+            (&mut self.negative, "/by_search/negative_search"),
+            (&mut self.regex, "/by_search/regex"),
+        ] {
+            if let Some(b) = flag(path) {
+                *slot = b;
+            }
+        }
+        if let Some(t) = v
+            .pointer("/by_search/term")
+            .and_then(serde_json::Value::as_str)
+        {
+            self.term = t.to_string();
+        }
+        for path in [
+            "/by_annotation/show_only_commented_items",
+            "/by_annotation/show_only_highlighted_items",
+            "/filter_disabled",
+        ] {
+            if flag(path) == Some(true) {
+                notes.push(format!(
+                    "proxy.web_sockets_history_display_filter{} is not supported; ignored",
+                    path.replace('/', ".")
+                ));
+            }
+        }
+        if v.pointer("/by_listener/listener_port")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|p| !p.is_empty())
+        {
+            notes.push(
+                "proxy.web_sockets_history_display_filter.by_listener.listener_port is not supported; ignored"
+                    .to_string(),
+            );
+        }
+    }
 }
 
 /// Burp's direction wording in WebSockets history and the intercept table.
@@ -1232,6 +1337,10 @@ pub fn normalize_http1_line_endings(req: &str) -> String {
 
 /// Repeater / intercept / WebSockets UI state owned by this module.
 pub struct State {
+    /// #1334: the request editor's selection when "Record an issue" was
+    /// picked from its menu; the action handler turns it into the
+    /// evidence's highlight.
+    pub issue_sel: Option<String>,
     pub follow: FollowMode,
     pub process_cookies: bool,
     /// Repeater "Allow HTTP/2 ALPN override" (ProjectDefaults.json
@@ -1439,6 +1548,7 @@ pub fn open_ws_tab(shared: &net::Shared, url: &str) -> Result<usize, String> {
 impl Default for State {
     fn default() -> Self {
         Self {
+            issue_sel: None,
             new_ws_url: None,
             send_mode: SendMode::Tab,
             follow: FollowMode::Never,
@@ -1605,6 +1715,9 @@ pub fn request_menu(
         Some(crate::manual_issue_ui::Pick::Create) => out = Some(RepAction::CreateIssue),
         Some(crate::manual_issue_ui::Pick::AddTo) => out = Some(RepAction::AddToIssue),
         None => {}
+    }
+    if matches!(out, Some(RepAction::CreateIssue | RepAction::AddToIssue)) {
+        st.issue_sel = sel_text.filter(|s| !s.is_empty()).map(str::to_owned);
     }
     ui.separator();
     if item(ui, "Change request method") {
@@ -1877,13 +1990,14 @@ fn plus_menu(app: &mut crate::App, ui: &mut Ui) {
         let reps = app.shared.repeaters.lock();
         selected(app.repeater.sel, reps.len()).map(|i| reps[i].id)
     };
-    let grouped =
-        current.is_some_and(|t| webprobe_core::send_group::group_of(&app.rep_groups, t).is_some());
+    let grouped = current.is_some_and(|t| {
+        webprobe_core::send_group::group_of(&app.repeater.groups.groups, t).is_some()
+    });
     if item(ui, "New tab group...", current.is_some() && !grouped) {
         ui.close();
         if let Some(tab) = current {
-            let colour = webprobe_core::send_group::next_colour(&app.rep_groups);
-            app.rep_group_dialog = Some(crate::repeater_groups::GroupDialog {
+            let colour = webprobe_core::send_group::next_colour(&app.repeater.groups.groups);
+            app.repeater.groups.dialog = Some(crate::repeater_groups::GroupDialog {
                 group: None,
                 tab,
                 name: String::new(),
@@ -2024,7 +2138,7 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
                             }
                         }
                     } else {
-                        crate::repeater_groups::chip(ui, &app.rep_groups, *id);
+                        crate::repeater_groups::chip(ui, &app.repeater.groups.groups, *id);
                         let label = name.strip_prefix("Rep ").unwrap_or(name).to_string();
                         let l = ui.add(
                             egui::Label::new(
@@ -2257,6 +2371,23 @@ pub fn tab_entry(app: &crate::App) -> Option<net::HistEntry> {
     })
 }
 
+/// #1334: where an editor selection sits in the request bytes, as one byte
+/// range. The editor hands over the selected text, not its offsets, so the
+/// range is its first occurrence (the same rule the extension menu context
+/// uses), with the editor's line breaks matched as the request's CRLF.
+/// Empty when the text is not found.
+pub(crate) fn selection_marks(request: &[u8], sel: &str) -> Vec<(usize, usize)> {
+    let crlf = sel.replace("\r\n", "\n").replace('\n', "\r\n");
+    for want in [crlf.as_str(), sel] {
+        if !want.is_empty()
+            && let Some(at) = util::find_sub(request, want.as_bytes())
+        {
+            return vec![(at, at + want.len())];
+        }
+    }
+    Vec::new()
+}
+
 /// Run a request-menu action that needs no ui.rs helper. Returns false for
 /// the ones ui.rs handles itself (active scan, Intruder, Repeater, follow).
 pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction) -> bool {
@@ -2282,7 +2413,21 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                     crate::manual_issue_ui::Pick::AddTo
                 };
                 let req = e.req_raw.to_vec();
-                crate::manual_issue_ui::open_for_entry(app, pick, &e, &req, e.resp_raw.as_deref());
+                // #1334: the editor's selection is the evidence's highlight.
+                let marks = app
+                    .rops
+                    .issue_sel
+                    .take()
+                    .map(|s| selection_marks(&req, &s))
+                    .unwrap_or_default();
+                crate::manual_issue_ui::open_for_entry_marked(
+                    app,
+                    pick,
+                    &e,
+                    &req,
+                    e.resp_raw.as_deref(),
+                    &marks,
+                );
             }
         }
         RepAction::PassiveScan => {
@@ -2361,9 +2506,10 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
         RepAction::CopyPython => ctx.copy_text(python_for_tab(&req, &svc)),
         RepAction::CopyRaw => ctx.copy_text(req.clone()),
         RepAction::BothToComparer => {
-            app.comparer
-                .push_bytes(&crate::util::restore_binary_body(req.as_bytes()));
-            app.comparer.push_bytes(resp.as_deref().unwrap_or_default());
+            app.comparer.push_pair(
+                &crate::util::restore_binary_body(req.as_bytes()),
+                resp.as_deref().unwrap_or_default(),
+            );
             toast(Level::Success, "Request and response sent to Comparer");
         }
         RepAction::CompareWithPrevious => {
@@ -2377,8 +2523,8 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 .and_then(|t| previous_response(&t.history));
             match previous {
                 Some(prev) => {
-                    app.comparer.push_bytes(&prev);
-                    app.comparer.push_bytes(resp.as_deref().unwrap_or_default());
+                    app.comparer
+                        .push_pair(&prev, resp.as_deref().unwrap_or_default());
                     app.tab = Tab::Comparer;
                     toast(
                         Level::Success,
@@ -2400,8 +2546,7 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 .and_then(|t| previous_request(&t.history));
             match previous {
                 Some(prev) => {
-                    app.comparer.items.push(prev);
-                    app.comparer.items.push(req.clone());
+                    app.comparer.push_pair(prev.as_bytes(), req.as_bytes());
                     app.tab = Tab::Comparer;
                     toast(
                         Level::Success,
@@ -2518,31 +2663,50 @@ pub fn held_rows(shared: &net::Shared) -> Vec<HeldRow> {
         .lock()
         .iter()
         .map(|i| {
-            let (kind, dir, method, url, tls) = match i.kind {
+            // The message as a history row, for the columns history derives
+            // the same way (Params, MIME type, Extension, Title, Cookies).
+            let mut row = net::HistEntry {
+                host: i.host.clone(),
+                port: i.port,
+                ..Default::default()
+            };
+            let (kind, dir, method, url, status, tls) = match i.kind {
                 net::InterceptKind::Request { https } => {
                     let parts = util::parse_http(i.edited.as_bytes());
                     let svc = Service::new(&i.host, i.port, https);
+                    row.req_raw = i.edited.as_bytes().to_vec().into();
+                    row.path = request_path(&parts.path).to_string();
                     (
                         "HTTP",
                         "\u{2192} Request",
                         parts.method.clone(),
                         format!("{}{}", svc.origin(), request_path(&parts.path)),
+                        String::new(),
                         https,
                     )
                 }
                 net::InterceptKind::Response { https } => {
                     let parts = util::parse_http(i.edited.as_bytes());
                     let svc = Service::new(&i.host, i.port, https);
+                    row.resp_raw = Some(i.edited.as_bytes().to_vec().into());
+                    row.req_raw = format!("{} {} HTTP/1.1\r\n\r\n", i.method, i.url)
+                        .into_bytes()
+                        .into();
                     (
                         "HTTP",
                         "\u{2190} Response",
+                        i.method.clone(),
+                        if i.url.is_empty() {
+                            svc.origin()
+                        } else {
+                            i.url.clone()
+                        },
                         parts
                             .status
                             .split_whitespace()
                             .next()
                             .unwrap_or("")
                             .to_string(),
-                        svc.origin(),
                         https,
                     )
                 }
@@ -2555,8 +2719,27 @@ pub fn held_rows(shared: &net::Shared) -> Vec<HeldRow> {
                     },
                     String::new(),
                     i.host.clone(),
+                    String::new(),
                     false,
                 ),
+            };
+            let http = !matches!(i.kind, net::InterceptKind::WebSocket { .. });
+            let (params, extension, title, cookies) = if http {
+                net::derive_history_fields(&row)
+            } else {
+                (false, String::new(), String::new(), String::new())
+            };
+            let mime = if row.resp_raw.is_some() {
+                crate::history_filter::HistoryFilter::burp_mime_of(&row).to_string()
+            } else {
+                String::new()
+            };
+            let tick = |on: bool| {
+                if on {
+                    "\u{2713}".to_string()
+                } else {
+                    String::new()
+                }
             };
             let cells = vec![
                 crate::timefmt::time_of_day(i.ts),
@@ -2565,13 +2748,22 @@ pub fn held_rows(shared: &net::Shared) -> Vec<HeldRow> {
                 i.host.clone(),
                 method,
                 url,
+                status,
                 i.edited.len().to_string(),
-                if tls {
-                    "\u{2713}".into()
-                } else {
-                    String::new()
-                },
+                // IP, the response timers, WebSocket ID and Notes: not known
+                // for a held message yet.
+                String::new(),
+                tick(tls),
                 listener.to_string(),
+                tick(http && params),
+                mime,
+                extension,
+                title,
+                cookies,
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
             ];
             HeldRow { id: i.id, cells }
         })
@@ -2609,6 +2801,11 @@ pub fn intercept_table(ui: &mut Ui, st: &mut State, rows: &[HeldRow], height: f3
         "Direction" => 100.0,
         "Host" => 160.0,
         "Listener port" => 90.0,
+        "Status code" => 80.0,
+        "Title" | "Cookies" => 140.0,
+        "MIME type" | "Extension" => 74.0,
+        "Start response timer" | "End response timer" => 130.0,
+        "WebSocket ID" => 96.0,
         _ => 64.0,
     };
     ui.horizontal(|ui| {
@@ -3413,6 +3610,93 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
 
 #[cfg(test)]
 mod tests {
+    /// The intercept table has Burp's twenty columns in Burp's order, and a
+    /// held response shows its request's method and URL, its status code
+    /// and the columns history derives (burp.Zxwp, 2026.7.1).
+    #[test]
+    fn intercept_table_has_burps_columns_and_a_response_row_fills_them() {
+        let names: Vec<&str> = super::INTERCEPT_COLUMNS.iter().map(|c| c.0).collect();
+        assert_eq!(
+            names,
+            [
+                "Time",
+                "Type",
+                "Direction",
+                "Host",
+                "Method",
+                "URL",
+                "Status code",
+                "Length",
+                "IP",
+                "TLS",
+                "Listener port",
+                "Params",
+                "MIME type",
+                "Extension",
+                "Title",
+                "Cookies",
+                "Start response timer",
+                "End response timer",
+                "WebSocket ID",
+                "Notes",
+            ]
+        );
+        let shown: Vec<&str> = super::INTERCEPT_COLUMNS
+            .iter()
+            .filter(|c| c.1)
+            .map(|c| c.0)
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "Time",
+                "Type",
+                "Direction",
+                "Method",
+                "URL",
+                "Status code",
+                "Length"
+            ]
+        );
+        let shared = webprobe_core::net::Shared::in_memory();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let body = "<html><head><title>Hi</title></head></html>";
+        let resp = format!(
+            "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nSet-Cookie: s=1\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        shared.intercept.queue.lock().push(
+            webprobe_core::net::InterceptItem::new(
+                1,
+                "a.test",
+                443,
+                resp.clone(),
+                tx,
+                webprobe_core::net::InterceptKind::Response { https: true },
+            )
+            .for_request("POST", "https://a.test/page.php?x=1"),
+        );
+        let rows = super::held_rows(&shared);
+        let cell = |name: &str| {
+            let k = super::INTERCEPT_COLUMNS
+                .iter()
+                .position(|c| c.0 == name)
+                .unwrap();
+            rows[0].cells[k].clone()
+        };
+        assert_eq!(cell("Method"), "POST");
+        assert_eq!(cell("URL"), "https://a.test/page.php?x=1");
+        assert_eq!(cell("Status code"), "404");
+        assert_eq!(cell("Length"), resp.len().to_string());
+        assert_eq!(cell("TLS"), "\u{2713}");
+        assert_eq!(cell("Params"), "\u{2713}");
+        assert_eq!(cell("MIME type"), "HTML");
+        assert_eq!(cell("Extension"), "php");
+        assert_eq!(cell("Title"), "Hi");
+        assert_eq!(cell("Cookies"), "s=1");
+        assert_eq!(rows[0].cells.len(), super::INTERCEPT_COLUMNS.len());
+    }
+
     use super::*;
 
     fn svc(h: &str, p: u16, s: bool) -> Service {
@@ -4553,6 +4837,23 @@ mod tests {
             payload: p.as_bytes().into(),
             socket: 0,
         };
+        // Burp's export round-trips, and a fresh filter writes its defaults.
+        let text = include_str!("../../qa/burp-comparison-2026-12-07/mcp/project-options.json");
+        let json: serde_json::Value = serde_json::from_str(text).unwrap();
+        let burp = json
+            .pointer("/proxy/web_sockets_history_display_filter")
+            .unwrap();
+        let mut g = WsFilter::default();
+        let mut notes = Vec::new();
+        g.apply_burp_options(burp, &mut notes);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(&g.to_burp_options(), burp);
+        assert_eq!(&WsFilter::default().to_burp_options(), burp);
+        g.apply_burp_options(
+            &serde_json::json!({"by_request_type": {"hide_outgoing_messages": true}, "by_annotation": {"show_only_highlighted_items": true}}),
+            &mut notes,
+        );
+        assert!(g.hide_outgoing && notes.len() == 1, "{notes:?}");
         let mut f = WsFilter::default();
         let out = e("client -> server", "text", "Hello");
         let inc = e("server -> client", "text", "world");
@@ -4711,6 +5012,18 @@ fn retarget_line(target: &str, authority: &str) -> String {
 #[cfg(test)]
 mod protocol_tests {
     use super::*;
+
+    /// #1334: an editor selection becomes one byte range into the request,
+    /// with the editor's LF line breaks matched as the request's CRLF.
+    #[test]
+    fn an_editor_selection_becomes_a_byte_range_in_the_request() {
+        let req = b"POST /login HTTP/1.1\r\nHost: a\r\n\r\nuser=bob&pass=x";
+        assert_eq!(selection_marks(req, "user=bob"), [(33, 41)]);
+        // A selection over a line break, as the editor shows it (LF).
+        assert_eq!(selection_marks(req, "HTTP/1.1\nHost"), [(12, 26)]);
+        assert!(selection_marks(req, "absent").is_empty());
+        assert!(selection_marks(req, "").is_empty());
+    }
 
     #[test]
     fn protocol_control_rewrites_the_version_and_picks_the_send_mode() {

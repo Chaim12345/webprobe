@@ -10,6 +10,7 @@
 // "intruder-process", "ws-open", "ws-message" and "session-action".
 
 import burp.api.montoya.core.ByteArray;
+import burp.api.montoya.core.Annotations;
 import burp.api.montoya.core.HighlightColor;
 import burp.api.montoya.http.HttpService;
 import burp.api.montoya.http.message.HttpRequestResponse;
@@ -65,25 +66,42 @@ final class Engine {
     static Object historyItem(Map<String, Object> m) {
         HttpRequestResponse rr = Ui.pair(m);
         int id = (int) Wire.num(m.get("id"));
+        // As Burp 2026.7.3 builds the item (burp.Ziv6): request() and
+        // finalRequest() are the request as sent, edits included; response()
+        // and originalResponse() are the response as the server sent it,
+        // before any rule, hook or interception changed it; contains()
+        // searches the notes before the messages; time() is in the system
+        // zone (qa/burp-captures-2026-12-09/proxy-history/).
+        Object orig = m.get("originalResponse");
+        HttpResponse resp = orig instanceof String s && !s.isEmpty() ? (HttpResponse) Messages.response(Wire.unb64(s), null, HttpResponse.class) : rr.response();
+        String notes = Wire.str(m, "notes", "");
         return Api.obj()
                 .on("request", a -> rr.request()).on("finalRequest", a -> rr.request())
-                .on("response", a -> rr.response()).on("originalResponse", a -> rr.response())
-                .on("hasResponse", a -> rr.response() != null)
-                .on("annotations", a -> Messages.annotations(Wire.str(m, "notes", ""), MontoyaBridge.color(Wire.str(m, "highlight", ""))))
+                .on("response", a -> resp).on("originalResponse", a -> resp)
+                .on("hasResponse", a -> resp != null)
+                .on("mimeType", a -> rr.response() == null ? burp.api.montoya.http.message.MimeType.NONE : rr.response().mimeType())
+                .on("annotations", a -> Messages.annotations(notes, MontoyaBridge.color(Wire.str(m, "highlight", ""))))
                 .on("httpService", a -> rr.request().httpService())
                 .on("url", a -> rr.request().url()).on("method", a -> rr.request().method()).on("path", a -> rr.request().path())
-                .on("host", a -> rr.request().httpService().host()).on("port", a -> rr.request().httpService().port())
-                .on("secure", a -> rr.request().httpService().secure())
-                .on("httpServiceString", a -> rr.request().httpService().toString())
+                .on("host", a -> Messages.svcOf(rr.request().httpService()).host()).on("port", a -> Messages.svcOf(rr.request().httpService()).port())
+                .on("secure", a -> Messages.svcOf(rr.request().httpService()).secure())
+                .on("httpServiceString", a -> String.valueOf(rr.request().httpService()))
                 .on("requestHttpVersion", a -> rr.request().httpVersion()).on("requestBody", a -> rr.request().bodyToString())
                 .on("edited", a -> Boolean.TRUE.equals(m.get("edited")))
-                .on("time", a -> java.time.ZonedDateTime.ofInstant(java.time.Instant.ofEpochSecond((long) Wire.num(m.get("time"))), java.time.ZoneOffset.UTC))
+                .on("time", a -> java.time.ZonedDateTime.ofInstant(java.time.Instant.ofEpochSecond((long) Wire.num(m.get("time"))), java.time.ZoneId.systemDefault()))
                 .on("listenerPort", a -> (int) Wire.num(m.get("listenerPort")))
+                .on("timingData", a -> Messages.timing(m.get("timing")))
                 .on("id", a -> id)
-                .on("contains", a -> a[0] instanceof java.util.regex.Pattern p ? rr.request().contains(p) || (rr.response() != null && rr.response().contains(p))
-                        : rr.request().contains((String) a[0], (Boolean) a[1]) || (rr.response() != null && rr.response().contains((String) a[0], (Boolean) a[1])))
+                .on("contains", a -> a[0] instanceof java.util.regex.Pattern p ? p.matcher(notes).find() || rr.request().contains(p) || (resp != null && resp.contains(p))
+                        : notesContain(notes, (String) a[0], (Boolean) a[1]) || rr.request().contains((String) a[0], (Boolean) a[1]) || (resp != null && resp.contains((String) a[0], (Boolean) a[1])))
                 .text(rr.request().url())
                 .as(burp.api.montoya.proxy.ProxyHttpRequestResponse.class);
+    }
+
+    /** Burp's notes search in a history item's contains (burp.Zg7w). */
+    static boolean notesContain(String notes, String term, boolean caseSensitive) {
+        if (notes == null || term == null) return false;
+        return caseSensitive ? notes.contains(term) : notes.toLowerCase(java.util.Locale.UK).contains(term.toLowerCase(java.util.Locale.UK));
     }
 
     @SuppressWarnings({ "unchecked", "rawtypes" })
@@ -120,17 +138,39 @@ final class Engine {
             for (Object o : l) {
                 Map<String, Object> m = (Map<String, Object>) o;
                 String dir = Wire.str(m, "direction", "");
+                byte[] bytes = Wire.unb64(Wire.str(m, "bytes", ""));
+                String upgrade = Wire.str(m, "upgrade", "");
+                Messages.Svc svc = wsService(Wire.str(m, "host", ""));
+                Annotations ann = Messages.annotations(Wire.str(m, "notes", ""), MontoyaBridge.color(Wire.str(m, "highlight", "")));
                 out.add(Api.obj()
                         .on("id", a -> (int) Wire.num(m.get("id")))
-                        .on("payload", a -> Messages.bytes(Wire.str(m, "payload", "").getBytes(Messages.L1)))
-                        .on("direction", a -> Enum.valueOf(burp.api.montoya.websocket.Direction.class, dir.toLowerCase().startsWith("out") || dir.contains("client") ? "CLIENT_TO_SERVER" : "SERVER_TO_CLIENT"))
+                        .on("webSocketId", a -> (int) Wire.num(m.get("socket")))
+                        .on("upgradeRequest", a -> upgrade.isEmpty() ? null : Messages.request(Wire.unb64(upgrade), svc, null, HttpRequest.class))
+                        // Burp's edited payload is an intercept edit; none is kept here.
+                        .on("editedPayload", a -> null)
+                        .on("payload", a -> Messages.bytes(bytes))
+                        .on("direction", a -> Enum.valueOf(burp.api.montoya.websocket.Direction.class, dir.toLowerCase().startsWith("out") || dir.toLowerCase().startsWith("client") ? "CLIENT_TO_SERVER" : "SERVER_TO_CLIENT"))
                         .on("time", a -> java.time.ZonedDateTime.ofInstant(java.time.Instant.ofEpochSecond((long) Wire.num(m.get("time"))), java.time.ZoneOffset.UTC))
-                        .on("annotations", a -> Messages.annotations("", HighlightColor.NONE))
+                        .on("annotations", a -> ann)
                         .text(Wire.str(m, "payload", ""))
                         .as(burp.api.montoya.proxy.ProxyWebSocketMessage.class));
             }
         }
         return out;
+    }
+
+    /** The service of a WebSockets history row's "host" ("name:port" or
+     *  "name"); the scheme is not stored, so it reads as plain. */
+    static Messages.Svc wsService(String host) {
+        int colon = host.lastIndexOf(':');
+        if (colon > 0) {
+            try {
+                return new Messages.Svc(host.substring(0, colon), Integer.parseInt(host.substring(colon + 1)), false);
+            } catch (NumberFormatException ignored) {
+                // Not a port: the whole value is the host.
+            }
+        }
+        return new Messages.Svc(host, 80, false);
     }
 
     static void proxyApi(Api.Obj o) {
@@ -161,234 +201,119 @@ final class Engine {
                 .as(burp.api.montoya.websocket.WebSockets.class);
     }
 
-    private static Object wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus status, Object socket) {
+    private static Object wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus status, Object socket, byte[] response) {
+        Object upgrade = response == null ? null : Messages.response(response, null, burp.api.montoya.http.message.responses.HttpResponse.class);
         return Api.obj()
                 .on("status", a -> status)
                 .on("webSocket", a -> java.util.Optional.ofNullable(socket))
-                // The JDK client does not hand over the 101 response.
-                .on("upgradeResponse", a -> java.util.Optional.empty())
+                .on("upgradeResponse", a -> java.util.Optional.ofNullable(upgrade))
                 .as(burp.api.montoya.websocket.extension.ExtensionWebSocketCreation.class);
     }
 
-    /** The proxy listener's port, or 0 when WebProbe's proxy is not running. */
-    static int proxyPort() {
-        try {
-            Object r = Wire.call("ws.proxy-port", null);
-            return r instanceof Number n ? n.intValue() : (r != null && !"null".equals(String.valueOf(r)) ? Integer.parseInt(String.valueOf(r).trim()) : 0);
-        } catch (Throwable t) {
-            // #650 item 2: say so, because the socket then bypasses the
-            // proxy (not in WebSockets history) even if the proxy runs.
-            Logs.error("createWebSocket: could not ask WebProbe for its proxy port (" + t + "); connecting directly");
-            return 0;
-        }
-    }
-
-    /** #649: the TLS context for a wss:// createWebSocket through WebProbe's
-     *  proxy. The proxy presents a certificate WebProbe's CA signed, so that
-     *  CA is trusted on this socket's client only; the JDK's own roots still
-     *  apply, for a host the proxy passes through without interception. The
-     *  host sends the CA certificate alone, never its key. Null when WebProbe
-     *  does not answer: the socket then connects directly, as before #649. */
-    static javax.net.ssl.SSLContext proxyTrust() {
-        try {
-            Object r = Wire.call("ws.proxy-ca", null);
-            String pem = r == null ? "" : String.valueOf(r);
-            if (!pem.contains("BEGIN CERTIFICATE")) throw new IllegalStateException("no CA certificate in the answer");
-            var ca = (java.security.cert.X509Certificate) java.security.cert.CertificateFactory.getInstance("X.509")
-                    .generateCertificate(new java.io.ByteArrayInputStream(pem.getBytes(java.nio.charset.StandardCharsets.US_ASCII)));
-            var store = java.security.KeyStore.getInstance(java.security.KeyStore.getDefaultType());
-            store.load(null, null);
-            store.setCertificateEntry("webprobe-ca", ca);
-            var own = trustManager(store);
-            var system = trustManager(null);
-            javax.net.ssl.X509TrustManager both = new javax.net.ssl.X509TrustManager() {
-                @Override public void checkClientTrusted(java.security.cert.X509Certificate[] chain, String auth) throws java.security.cert.CertificateException {
-                    system.checkClientTrusted(chain, auth);
-                }
-                @Override public void checkServerTrusted(java.security.cert.X509Certificate[] chain, String auth) throws java.security.cert.CertificateException {
-                    try { own.checkServerTrusted(chain, auth); }
-                    catch (java.security.cert.CertificateException notOurs) { system.checkServerTrusted(chain, auth); }
-                }
-                @Override public java.security.cert.X509Certificate[] getAcceptedIssuers() {
-                    var mine = own.getAcceptedIssuers();
-                    var theirs = system.getAcceptedIssuers();
-                    var all = java.util.Arrays.copyOf(mine, mine.length + theirs.length);
-                    System.arraycopy(theirs, 0, all, mine.length, theirs.length);
-                    return all;
-                }
-            };
-            var ctx = javax.net.ssl.SSLContext.getInstance("TLS");
-            ctx.init(null, new javax.net.ssl.TrustManager[] { both }, null);
-            return ctx;
-        } catch (Throwable t) {
-            Logs.error("createWebSocket: could not load WebProbe's CA for a wss:// socket through the proxy (" + t + "); connecting directly");
-            return null;
-        }
-    }
-
-    private static javax.net.ssl.X509TrustManager trustManager(java.security.KeyStore store) throws Exception {
-        var f = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
-        f.init(store);
-        for (var tm : f.getTrustManagers())
-            if (tm instanceof javax.net.ssl.X509TrustManager x) return x;
-        throw new IllegalStateException("no X509TrustManager");
-    }
-
-    /** One handshake attempt, through the proxy listener on {@code proxyPort}
-     *  or directly when it is 0; {@code tls} (wss:// through the proxy only)
-     *  trusts WebProbe's CA. */
-    private static java.net.http.WebSocket connectWebSocket(java.net.URI uri, HttpRequest upgrade,
-            java.net.http.WebSocket.Listener listener, int proxyPort, javax.net.ssl.SSLContext tls) throws Exception {
-        var client = java.net.http.HttpClient.newBuilder();
-        if (proxyPort > 0) client.proxy(java.net.ProxySelector.of(new java.net.InetSocketAddress("127.0.0.1", proxyPort)));
-        if (proxyPort > 0 && tls != null) client.sslContext(tls);
-        var builder = client.build().newWebSocketBuilder().connectTimeout(java.time.Duration.ofSeconds(10));
-        if (upgrade != null) {
-            for (var h : upgrade.headers()) {
-                // The JDK refuses the handshake headers it owns; those are skipped.
-                try { builder.header(h.name(), h.value()); } catch (IllegalArgumentException restricted) { }
-            }
-        }
-        var pending = builder.buildAsync(uri, listener);
-        try { return pending.get(15, java.util.concurrent.TimeUnit.SECONDS); }
-        catch (java.util.concurrent.TimeoutException late) {
-            // #650 item 5: the extension is told creation failed, but the
-            // handshake can still finish (an intercepted handshake waits for
-            // the user). A socket that opens after that is aborted, so none
-            // lives on that no extension holds.
-            pending.whenComplete((w, t) -> { if (w != null) w.abort(); });
-            throw late;
-        }
-    }
-
-    /** The creation status for a failed handshake. Through the proxy, only a
-     *  response WebProbe marked as its own (X-WebProbe-Error, #650 item 1)
-     *  is a failure to reach the server; any other response, a 502 included,
-     *  is the server's answer. */
-    private static burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus failedStatus(Throwable cause, int proxyPort) {
-        var S = burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.class;
-        if (cause instanceof java.net.http.WebSocketHandshakeException he) {
-            String marker = proxyPort > 0 && he.getResponse() != null
-                    ? he.getResponse().headers().firstValue("X-WebProbe-Error").orElse("") : "";
-            if (marker.equals("unknown-host")) return burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.UNKNOWN_HOST;
-            if (!marker.isEmpty()) return burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.CONNECTION_FAILED;
-            return burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.NON_UPGRADE_RESPONSE;
-        }
-        for (Throwable t = cause; t != null; t = t.getCause())
-            if (t instanceof java.net.UnknownHostException || t instanceof java.nio.channels.UnresolvedAddressException)
-                return burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.UNKNOWN_HOST;
-        return burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.CONNECTION_FAILED;
-    }
-
-    private static Throwable causeOf(Exception e) {
-        return e instanceof java.util.concurrent.ExecutionException && e.getCause() != null ? e.getCause() : e;
-    }
-
-    /** The proxy listener itself refused the connection: it stopped or moved
-     *  after the port was looked up. A server that refuses shows as the
-     *  proxy's marked 502 instead. */
-    private static boolean refusedByProxy(Throwable cause) {
-        for (Throwable t = cause; t != null; t = t.getCause())
-            if (t instanceof java.net.ConnectException) return true;
-        return false;
-    }
-
-    /** WebSockets.createWebSocket: a WebSocket the extension owns. The
-     *  sidecar connects with the JDK client: through WebProbe's proxy
-     *  listener while it runs (wss:// trusting WebProbe's CA, #649), directly
-     *  when the proxy is stopped. With a request, its headers are sent
-     *  except the ones the JDK client sets itself. */
+    /** WebSockets.createWebSocket: a WebSocket the extension owns, over
+     *  WsClient, connected directly as Burp does. The arguments are checked as Burp
+     *  2026.7.1 checks them (burp.Zeeo); a request is sent as given, and
+     *  createWebSocket(service, path) sends Burp's own handshake. Whenever
+     *  the server answered, its response is upgradeResponse(), a refusal
+     *  included, as in Burp. */
     static Object createWebSocket(Object[] a) {
-        var Status = burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.class;
         HttpService svc;
-        String path;
-        HttpRequest upgrade = null;
-        if (a.length == 2) { svc = (HttpService) a[0]; path = String.valueOf(a[1]); }
-        else if (a.length == 1 && a[0] instanceof HttpRequest q) { upgrade = q; svc = q.httpService(); path = q.path(); }
-        else return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.INVALID_REQUEST, null);
-        if (svc == null || svc.host() == null || svc.host().isEmpty())
-            return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.INVALID_HOST, null);
-        if (svc.port() < 1 || svc.port() > 65535)
-            return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.INVALID_PORT, null);
-        java.net.URI uri;
-        try { uri = new java.net.URI((svc.secure() ? "wss" : "ws") + "://" + svc.host() + ":" + svc.port() + (path == null || path.isEmpty() ? "/" : path)); }
-        catch (java.net.URISyntaxException e) { return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.INVALID_REQUEST, null); }
-        List<burp.api.montoya.websocket.extension.ExtensionWebSocketMessageHandler> handlers = new CopyOnWriteArrayList<>();
-        var incoming = burp.api.montoya.websocket.Direction.SERVER_TO_CLIENT;
-        java.net.http.WebSocket.Listener listener = new java.net.http.WebSocket.Listener() {
-            final StringBuilder text = new StringBuilder();
-            final java.io.ByteArrayOutputStream binary = new java.io.ByteArrayOutputStream();
-            @Override public java.util.concurrent.CompletionStage<?> onText(java.net.http.WebSocket ws, CharSequence data, boolean last) {
-                text.append(data);
-                if (last) {
-                    String whole = text.toString();
-                    text.setLength(0);
-                    Object msg = Api.obj().on("payload", x -> whole).on("direction", x -> incoming).text(whole).as(burp.api.montoya.websocket.TextMessage.class);
-                    for (var h : handlers) {
-                        try { h.textMessageReceived((burp.api.montoya.websocket.TextMessage) msg); }
-                        catch (Throwable t) { Logs.error("WebSocket message handler failed: " + Logs.trace(t)); }
-                    }
-                }
-                ws.request(1);
-                return null;
-            }
-            @Override public java.util.concurrent.CompletionStage<?> onBinary(java.net.http.WebSocket ws, java.nio.ByteBuffer data, boolean last) {
-                byte[] part = new byte[data.remaining()];
-                data.get(part);
-                binary.write(part, 0, part.length);
-                if (last) {
-                    byte[] whole = binary.toByteArray();
-                    binary.reset();
-                    Object msg = Api.obj().on("payload", x -> Messages.bytes(whole)).on("direction", x -> incoming).as(burp.api.montoya.websocket.BinaryMessage.class);
-                    for (var h : handlers) {
-                        try { h.binaryMessageReceived((burp.api.montoya.websocket.BinaryMessage) msg); }
-                        catch (Throwable t) { Logs.error("WebSocket message handler failed: " + Logs.trace(t)); }
-                    }
-                }
-                ws.request(1);
-                return null;
-            }
-            @Override public java.util.concurrent.CompletionStage<?> onClose(java.net.http.WebSocket ws, int code, String reason) {
-                for (var h : handlers) { try { h.onClose(); } catch (Throwable t) { Logs.error("WebSocket close handler failed: " + Logs.trace(t)); } }
-                return null;
-            }
-        };
-        // Through WebProbe's proxy listener when it runs, so the socket is
-        // in WebSockets history and its messages reach handlers and the
-        // intercept; WebProbe's upstream proxy settings apply there.
-        // wss:// goes the same way (#649): the proxy intercepts the TLS, and
-        // the socket's client trusts WebProbe's CA (proxyTrust). Without the
-        // CA it connects directly, as it did before.
-        // A handler that calls this synchronously would be called again by
-        // the proxy for the handshake and wait on itself, so it connects directly.
-        boolean direct = Bridge.inHandler();
-        int proxyPort = direct ? 0 : proxyPort();
-        javax.net.ssl.SSLContext tls = svc.secure() && proxyPort > 0 ? proxyTrust() : null;
-        if (svc.secure() && tls == null) proxyPort = 0;
-        java.net.http.WebSocket opened;
-        try { opened = connectWebSocket(uri, upgrade, listener, proxyPort, tls); }
-        catch (Exception e) {
-            Throwable cause = causeOf(e);
-            opened = null;
-            // #650 item 4: the proxy stopped, moved or restarted between the
-            // lookup and the connect. Try once more: through its port now (the
-            // same port when it rebound there), or directly when it is stopped.
-            if (proxyPort > 0 && refusedByProxy(cause)) {
-                proxyPort = proxyPort();
-                try { opened = connectWebSocket(uri, upgrade, listener, proxyPort, tls); }
-                catch (Exception again) { cause = causeOf(again); }
-            }
-            if (opened == null) return wsCreation(failedStatus(cause, proxyPort), null);
+        byte[] handshake;
+        if (a.length == 2) {
+            if (a[1] == null) throw new IllegalArgumentException("Path cannot be null.");
+            if (a[0] == null) throw new IllegalArgumentException("HttpService cannot be null.");
+            svc = (HttpService) a[0];
+            handshake = null;
+        } else {
+            if (a.length != 1 || a[0] == null) throw new IllegalArgumentException("HttpRequest cannot be null.");
+            HttpRequest q = (HttpRequest) a[0];
+            if (q.httpService() == null) throw new IllegalArgumentException("HttpRequest must have an HttpService to create a WebSocket.");
+            svc = q.httpService();
+            handshake = q.toByteArray().getBytes();
         }
-        final java.net.http.WebSocket ws = opened;
+        if (svc.host() == null || svc.host().isEmpty())
+            return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.INVALID_HOST, null, null);
+        if (svc.port() < 1 || svc.port() > 65535)
+            return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.INVALID_PORT, null, null);
+        if (handshake == null) handshake = WsClient.handshake(svc.host(), svc.secure(), String.valueOf(a[1]));
+        // Burp 2026.7.1 connects an extension's WebSocket itself: it is tool
+        // Extensions, the proxy's handlers and WebSockets history never see
+        // it, and the WebSocketCreatedHandlers' MessageHandlers run on its
+        // messages (golden montoya-websocket).
+        WsClient.Result r = WsClient.connect(svc.host(), svc.port(), svc.secure(), handshake, 15_000);
+        switch (r.outcome()) {
+            case OPEN -> { }
+            case NOT_UPGRADED -> { return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.NON_UPGRADE_RESPONSE, null, r.response()); }
+            case UNKNOWN_HOST -> { return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.UNKNOWN_HOST, null, null); }
+            default -> { return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.CONNECTION_FAILED, null, null); }
+        }
+        final WsClient ws = r.socket();
+        List<burp.api.montoya.websocket.extension.ExtensionWebSocketMessageHandler> handlers = new CopyOnWriteArrayList<>();
+        List<burp.api.montoya.websocket.MessageHandler> messageHandlers = new CopyOnWriteArrayList<>();
+        var incoming = burp.api.montoya.websocket.Direction.SERVER_TO_CLIENT;
+        var outgoing = burp.api.montoya.websocket.Direction.CLIENT_TO_SERVER;
+        ws.start(new WsClient.Listener() {
+            @Override public void text(String whole) {
+                byte[][] data = { whole.getBytes(java.nio.charset.StandardCharsets.UTF_8) };
+                if (runMessageHandlers(messageHandlers, false, incoming, data)) return;
+                String text = new String(data[0], java.nio.charset.StandardCharsets.UTF_8);
+                Object msg = Api.obj().on("payload", x -> text).on("direction", x -> incoming).text(text).as(burp.api.montoya.websocket.TextMessage.class);
+                for (var h : handlers) {
+                    try { h.textMessageReceived((burp.api.montoya.websocket.TextMessage) msg); }
+                    catch (Throwable t) { Logs.error("WebSocket message handler failed: " + Logs.trace(t)); }
+                }
+            }
+            @Override public void binary(byte[] whole) {
+                byte[][] data = { whole };
+                if (runMessageHandlers(messageHandlers, true, incoming, data)) return;
+                byte[] bytes = data[0];
+                Object msg = Api.obj().on("payload", x -> Messages.bytes(bytes)).on("direction", x -> incoming).as(burp.api.montoya.websocket.BinaryMessage.class);
+                for (var h : handlers) {
+                    try { h.binaryMessageReceived((burp.api.montoya.websocket.BinaryMessage) msg); }
+                    catch (Throwable t) { Logs.error("WebSocket message handler failed: " + Logs.trace(t)); }
+                }
+            }
+            @Override public void closed() {
+                for (var h : messageHandlers) { try { h.onClose(); } catch (Throwable t) { Logs.error("WebSocket close handler failed: " + Logs.trace(t)); } }
+                for (var h : handlers) { try { h.onClose(); } catch (Throwable t) { Logs.error("WebSocket close handler failed: " + Logs.trace(t)); } }
+            }
+        });
+        // A message on its way out meets the MessageHandlers first; one that
+        // drops it means nothing is sent.
+        java.util.function.BiConsumer<byte[], Boolean> sendOut = (payload, binary) -> {
+            byte[][] data = { payload };
+            if (runMessageHandlers(messageHandlers, binary, outgoing, data)) return;
+            send(() -> { if (binary) ws.sendBinary(data[0]); else ws.sendText(new String(data[0], java.nio.charset.StandardCharsets.UTF_8)); });
+        };
+        String label = "WebSocket " + (svc.secure() ? "wss" : "ws") + "://" + svc.host() + ":" + svc.port();
         Object socket = Api.obj()
-                .on("sendTextMessage", x -> { ws.sendText(String.valueOf(x[0]), true).join(); return null; })
-                .on("sendBinaryMessage", x -> { ws.sendBinary(java.nio.ByteBuffer.wrap(((ByteArray) x[0]).getBytes()), true).join(); return null; })
-                .on("close", x -> { ws.sendClose(java.net.http.WebSocket.NORMAL_CLOSURE, "").exceptionally(t -> null); return null; })
+                .on("sendTextMessage", x -> { sendOut.accept(String.valueOf(x[0]).getBytes(java.nio.charset.StandardCharsets.UTF_8), false); return null; })
+                .on("sendBinaryMessage", x -> { sendOut.accept(((ByteArray) x[0]).getBytes(), true); return null; })
+                .on("close", x -> { ws.close(); return null; })
                 .on("registerMessageHandler", x -> Bridge.register(handlers, (burp.api.montoya.websocket.extension.ExtensionWebSocketMessageHandler) x[0]))
-                .text("WebSocket " + uri)
+                .text(label)
                 .as(burp.api.montoya.websocket.extension.ExtensionWebSocket.class);
-        return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.SUCCESS, socket);
+        burp.api.montoya.websocket.WebSocket created = Api.obj()
+                .on("sendTextMessage", x -> { sendOut.accept(String.valueOf(x[0]).getBytes(java.nio.charset.StandardCharsets.UTF_8), false); return null; })
+                .on("sendBinaryMessage", x -> { sendOut.accept(((ByteArray) x[0]).getBytes(), true); return null; })
+                .on("close", x -> { ws.close(); return null; })
+                .on("registerMessageHandler", x -> Bridge.register(messageHandlers, (burp.api.montoya.websocket.MessageHandler) x[0]))
+                .as(burp.api.montoya.websocket.WebSocket.class);
+        HttpRequest upgrade = (HttpRequest) Messages.request(handshake, Messages.svcOf(svc), null, HttpRequest.class);
+        for (var h : WS_CREATED) {
+            try {
+                h.handleWebSocketCreated(Api.obj().on("webSocket", x -> created).on("upgradeRequest", x -> upgrade).on("toolSource", x -> Messages.tool("Extensions"))
+                        .as(burp.api.montoya.websocket.WebSocketCreated.class));
+            } catch (Throwable t) { Logs.error("[bridge] WebSocket created handler failed: " + Logs.trace(t)); }
+        }
+        return wsCreation(burp.api.montoya.websocket.extension.ExtensionWebSocketCreationStatus.SUCCESS, socket, r.response());
+    }
+
+    private interface Send { void run() throws java.io.IOException; }
+
+    private static void send(Send s) {
+        try { s.run(); }
+        catch (java.io.IOException e) { throw new java.io.UncheckedIOException(e); }
     }
 
     /** Send one message over a proxied WebSocket. The message is written
@@ -418,17 +343,19 @@ final class Engine {
                 .on("close", a -> Wire.call("ws.close", "{\"socket\":" + socket + "}"))
                 .on("registerMessageHandler", a -> Bridge.register(mh, (burp.api.montoya.websocket.MessageHandler) a[0]))
                 .as(burp.api.montoya.websocket.WebSocket.class);
-        for (var h : WS_PROXY_CREATION) {
-            try {
-                h.handleWebSocketCreation(Api.obj().on("proxyWebSocket", a -> pws).on("upgradeRequest", a -> upgrade)
-                        .as(burp.api.montoya.proxy.websocket.ProxyWebSocketCreation.class));
-            } catch (Throwable t) { Logs.error("[bridge] WebSocket creation handler failed: " + Logs.trace(t)); }
-        }
+        // Burp 2026.7.1 calls the WebSocketCreatedHandlers first, then the
+        // proxy's creation handlers (golden montoya-websocket).
         for (var h : WS_CREATED) {
             try {
                 h.handleWebSocketCreated(Api.obj().on("webSocket", a -> ws).on("upgradeRequest", a -> upgrade).on("toolSource", a -> Messages.tool("Proxy"))
                         .as(burp.api.montoya.websocket.WebSocketCreated.class));
             } catch (Throwable t) { Logs.error("[bridge] WebSocket created handler failed: " + Logs.trace(t)); }
+        }
+        for (var h : WS_PROXY_CREATION) {
+            try {
+                h.handleWebSocketCreation(Api.obj().on("proxyWebSocket", a -> pws).on("upgradeRequest", a -> upgrade)
+                        .as(burp.api.montoya.proxy.websocket.ProxyWebSocketCreation.class));
+            } catch (Throwable t) { Logs.error("[bridge] WebSocket creation handler failed: " + Logs.trace(t)); }
         }
         WS_PROXY_HANDLERS.put(socket, ph);
         WS_HANDLERS.put(socket, mh);
@@ -443,33 +370,54 @@ final class Engine {
         long socket = (long) Wire.num(m.get("socket"));
         boolean binary = Boolean.TRUE.equals(m.get("binary"));
         boolean received = "received".equals(Wire.str(m, "stage", "received"));
-        burp.api.montoya.websocket.Direction dir = Boolean.TRUE.equals(m.get("toServer"))
+        boolean toServer = Boolean.TRUE.equals(m.get("toServer"));
+        burp.api.montoya.websocket.Direction dir = toServer
                 ? burp.api.montoya.websocket.Direction.CLIENT_TO_SERVER : burp.api.montoya.websocket.Direction.SERVER_TO_CLIENT;
         byte[][] data = { Wire.unb64(Wire.str(m, "payload", "")) };
+        // The message's annotations: what a proxy handler sets in one stage
+        // the next stage and WebSockets history see.
+        Annotations ann = Messages.annotations(Wire.str(m, "notes", ""), MontoyaBridge.color(Wire.str(m, "highlight", "")));
         String verdict = "CONTINUE";
         String drop = "{\"id\":" + id + ",\"verdict\":\"DROP\"}";
+        // Burp 2026.7.1 (golden montoya-websocket): the WebSocket's own
+        // MessageHandlers sit next to the server. A message from the server
+        // meets them first, before the proxy handlers; a message to the
+        // server meets them last, after the proxy to-be-sent handlers.
+        boolean messageHandlers = received ? !toServer : toServer;
+        if (received && messageHandlers && runMessageHandlers(socket, binary, dir, data)) return drop;
         for (var h : WS_PROXY_HANDLERS.getOrDefault(socket, List.of())) {
             Object r;
             try {
-                if (received) r = binary ? h.handleBinaryMessageReceived(wsMsg(burp.api.montoya.proxy.websocket.InterceptedBinaryMessage.class, data[0], dir, true))
-                                         : h.handleTextMessageReceived(wsMsg(burp.api.montoya.proxy.websocket.InterceptedTextMessage.class, data[0], dir, false));
-                else r = binary ? h.handleBinaryMessageToBeSent(wsMsg(burp.api.montoya.proxy.websocket.InterceptedBinaryMessage.class, data[0], dir, true))
-                                : h.handleTextMessageToBeSent(wsMsg(burp.api.montoya.proxy.websocket.InterceptedTextMessage.class, data[0], dir, false));
+                if (received) r = binary ? h.handleBinaryMessageReceived(wsMsg(burp.api.montoya.proxy.websocket.InterceptedBinaryMessage.class, data[0], dir, true, ann))
+                                         : h.handleTextMessageReceived(wsMsg(burp.api.montoya.proxy.websocket.InterceptedTextMessage.class, data[0], dir, false, ann));
+                else r = binary ? h.handleBinaryMessageToBeSent(wsMsg(burp.api.montoya.proxy.websocket.InterceptedBinaryMessage.class, data[0], dir, true, ann))
+                                : h.handleTextMessageToBeSent(wsMsg(burp.api.montoya.proxy.websocket.InterceptedTextMessage.class, data[0], dir, false, ann));
             } catch (Throwable t) { Logs.error("[bridge] WebSocket message handler failed: " + Logs.trace(t)); continue; }
             String k = wsApply(r, data);
             if (k.equals("DROP")) return drop;
             if (received && !k.equals("CONTINUE")) verdict = k;
         }
-        if (!received) {
-            for (var h : WS_HANDLERS.getOrDefault(socket, List.of())) {
-                Object r;
-                try { r = binary ? h.handleBinaryMessage(wsMsg(burp.api.montoya.websocket.BinaryMessage.class, data[0], dir, true))
-                                 : h.handleTextMessage(wsMsg(burp.api.montoya.websocket.TextMessage.class, data[0], dir, false)); }
-                catch (Throwable t) { Logs.error("[bridge] WebSocket message handler failed: " + Logs.trace(t)); continue; }
-                if (wsApply(r, data).equals("DROP")) return drop;
-            }
+        if (!received && messageHandlers && runMessageHandlers(socket, binary, dir, data)) return drop;
+        HighlightColor c = ann.highlightColor();
+        return "{\"id\":" + id + ",\"verdict\":\"" + verdict + "\",\"payload\":" + Wire.Json.esc(Wire.b64(data[0]))
+                + ",\"notes\":" + Wire.Json.esc(ann.notes() == null ? "" : ann.notes())
+                + ",\"highlight\":" + (c == null || c == HighlightColor.NONE ? "null" : Wire.Json.esc(c.name())) + "}";
+    }
+
+    /** The WebSocket's MessageHandlers on one message; true when one dropped it. */
+    static boolean runMessageHandlers(long socket, boolean binary, burp.api.montoya.websocket.Direction dir, byte[][] data) {
+        return runMessageHandlers(WS_HANDLERS.getOrDefault(socket, List.of()), binary, dir, data);
+    }
+
+    static boolean runMessageHandlers(List<burp.api.montoya.websocket.MessageHandler> list, boolean binary, burp.api.montoya.websocket.Direction dir, byte[][] data) {
+        for (var h : list) {
+            Object r;
+            try { r = binary ? h.handleBinaryMessage(wsMsg(burp.api.montoya.websocket.BinaryMessage.class, data[0], dir, true, null))
+                             : h.handleTextMessage(wsMsg(burp.api.montoya.websocket.TextMessage.class, data[0], dir, false, null)); }
+            catch (Throwable t) { Logs.error("[bridge] WebSocket message handler failed: " + Logs.trace(t)); continue; }
+            if (wsApply(r, data).equals("DROP")) return true;
         }
-        return "{\"id\":" + id + ",\"verdict\":\"" + verdict + "\",\"payload\":" + Wire.Json.esc(Wire.b64(data[0])) + "}";
+        return false;
     }
 
     static void wsClose(Map<String, Object> m) {
@@ -480,10 +428,11 @@ final class Engine {
         if (mh != null) for (var h : mh) try { h.onClose(); } catch (Throwable t) { Logs.error("[bridge] onClose failed: " + Logs.trace(t)); }
     }
 
-    static <T> T wsMsg(Class<T> iface, byte[] payload, burp.api.montoya.websocket.Direction dir, boolean binary) {
+    static <T> T wsMsg(Class<T> iface, byte[] payload, burp.api.montoya.websocket.Direction dir, boolean binary, Annotations ann) {
         Object p = binary ? Messages.bytes(payload.clone()) : new String(payload, java.nio.charset.StandardCharsets.UTF_8);
+        Annotations a0 = ann != null ? ann : Messages.annotations("", HighlightColor.NONE);
         return Api.obj().on("payload", a -> p).on("direction", a -> dir)
-                .on("annotations", a -> Messages.annotations("", HighlightColor.NONE)).as(iface);
+                .on("annotations", a -> a0).as(iface);
     }
 
     /** A handler's action: its payload replaces the message; the verdict
@@ -505,9 +454,20 @@ final class Engine {
 
     static burp.api.montoya.scope.Scope scope() {
         return Api.obj()
-                .on("isInScope", a -> Boolean.TRUE.equals(Wire.call("scope.in", "{\"url\":" + Wire.Json.esc(String.valueOf(a[0])) + "}")))
-                .on("includeInScope", a -> { Wire.call("scope.include", "{\"url\":" + Wire.Json.esc(String.valueOf(a[0])) + "}"); scopeChanged(); return null; })
-                .on("excludeFromScope", a -> { Wire.call("scope.exclude", "{\"url\":" + Wire.Json.esc(String.valueOf(a[0])) + "}"); scopeChanged(); return null; })
+                // Burp 2026.7.1's checks (golden montoya-scope).
+                .on("isInScope", a -> {
+                    if (a[0] == null) throw new IllegalArgumentException("URL cannot be null");
+                    if (!isUrl((String) a[0])) throw new IllegalArgumentException("Invalid URL");
+                    return Boolean.TRUE.equals(Wire.call("scope.in", "{\"url\":" + Wire.Json.esc((String) a[0]) + "}"));
+                })
+                .on("includeInScope", a -> {
+                    if (!isUrl((String) a[0])) throw new IllegalArgumentException("Invalid URL");
+                    Wire.call("scope.include", "{\"url\":" + Wire.Json.esc((String) a[0]) + "}"); scopeChanged(); return null;
+                })
+                .on("excludeFromScope", a -> {
+                    if (!isUrl((String) a[0])) throw new IllegalArgumentException("URL is invalid");
+                    Wire.call("scope.exclude", "{\"url\":" + Wire.Json.esc((String) a[0]) + "}"); scopeChanged(); return null;
+                })
                 .on("registerScopeChangeHandler", a -> Bridge.register(SCOPE_HANDLERS, a[0]))
                 .as(burp.api.montoya.scope.Scope.class);
     }
@@ -523,23 +483,38 @@ final class Engine {
         }
     }
 
+    /** An absolute URL Java can read (Burp's test for scope URLs). */
+    static boolean isUrl(String s) {
+        if (s == null) return false;
+        try { java.net.URI.create(s).toURL(); return true; }
+        catch (IllegalArgumentException | java.net.MalformedURLException e) { return false; }
+    }
+
     static burp.api.montoya.sitemap.SiteMap siteMap() {
         return Api.obj()
                 .on("requestResponses", 0, a -> pairs(Wire.call("sitemap.items", null)))
                 .on("requestResponses", 1, a -> {
                     List<HttpRequestResponse> out = new ArrayList<>();
+                    if (a[0] == null) return out; // Burp: no filter, no items
                     for (HttpRequestResponse rr : pairs(Wire.call("sitemap.items", null))) if (((burp.api.montoya.sitemap.SiteMapFilter) a[0]).matches(node(rr))) out.add(rr);
                     return out;
                 })
                 .on("issues", 0, a -> issues())
                 .on("issues", 1, a -> {
                     List<AuditIssue> out = new ArrayList<>();
+                    if (a[0] == null) return out;
                     for (AuditIssue i : issues()) if (((burp.api.montoya.sitemap.SiteMapFilter) a[0]).matches(node(i.baseUrl()))) out.add(i);
                     return out;
                 })
-                .on("add", a -> {
-                    if (a[0] instanceof AuditIssue i) Wire.call("scanner.add-issues", "{\"issues\":[" + issueJson(i) + "]}");
-                    else { HttpRequestResponse rr = (HttpRequestResponse) a[0]; Wire.call("sitemap.add", msg(rr.request(), rr.response())); }
+                .on("add", AuditIssue.class, a -> {
+                    if (a[0] == null) throw new IllegalArgumentException("Issue cannot be null");
+                    Wire.call("scanner.add-issues", "{\"issues\":[" + issueJson((AuditIssue) a[0]) + "]}");
+                    return null;
+                })
+                .on("add", HttpRequestResponse.class, a -> {
+                    if (a[0] == null) throw new NullPointerException("Cannot invoke \"burp.api.montoya.http.message.HttpRequestResponse.request()\" because \"<parameter1>\" is null");
+                    HttpRequestResponse rr = (HttpRequestResponse) a[0];
+                    Wire.call("sitemap.add", msg(rr.request(), rr.response()));
                     return null;
                 })
                 .as(burp.api.montoya.sitemap.SiteMap.class);
@@ -611,13 +586,23 @@ final class Engine {
 
     static burp.api.montoya.organizer.Organizer organizer() {
         return Api.obj()
-                .on("sendToOrganizer", a -> {
-                    if (a[0] instanceof HttpRequestResponse rr) Wire.call("organizer.send", msg(rr.request(), rr.response()));
-                    else Wire.call("organizer.send", msg((HttpRequest) a[0], null));
+                // Burp 2026.7.1's argument checks (golden montoya-runtime).
+                .on("sendToOrganizer", HttpRequestResponse.class, a -> {
+                    if (a[0] == null) throw new IllegalArgumentException("RequestResponse cannot be null");
+                    HttpRequestResponse rr = (HttpRequestResponse) a[0];
+                    Wire.call("organizer.send", msg(rr.request(), rr.response()));
+                    return null;
+                })
+                .on("sendToOrganizer", HttpRequest.class, a -> {
+                    if (a[0] == null) throw new IllegalArgumentException("Request cannot be null");
+                    Wire.call("organizer.send", msg((HttpRequest) a[0], null));
                     return null;
                 })
                 .on("items", 0, a -> organizerItems())
-                .on("items", 1, a -> filtered(organizerItems(), a[0], "matches"))
+                .on("items", 1, a -> {
+                    if (a[0] == null) throw new NullPointerException();
+                    return filtered(organizerItems(), a[0], "matches");
+                })
                 .as(burp.api.montoya.organizer.Organizer.class);
     }
 
@@ -664,10 +649,13 @@ final class Engine {
                     }
                     return out;
                 })
+                // setCookie(name, value, path, domain, expiration), as Burp
+                // reads its arguments (golden montoya-runtime).
                 .on("setCookie", a -> {
+                    if (a[0] == null) throw new IllegalArgumentException("Name must not be null.");
                     Long exp = a[4] instanceof java.time.ZonedDateTime z ? z.toEpochSecond() : null;
                     Wire.call("cookiejar.set", "{\"name\":" + Wire.Json.esc((String) a[0]) + ",\"value\":" + Wire.Json.esc((String) a[1]) + ",\"domain\":"
-                            + Wire.Json.esc((String) a[2]) + ",\"path\":" + Wire.Json.esc(a[3] == null ? "/" : (String) a[3]) + ",\"expires\":" + exp + "}");
+                            + Wire.Json.esc((String) a[3]) + ",\"path\":" + Wire.Json.esc(a[2] == null ? "/" : (String) a[2]) + ",\"expires\":" + exp + "}");
                     return null;
                 })
                 .as(burp.api.montoya.http.sessions.CookieJar.class);
@@ -722,11 +710,37 @@ final class Engine {
     }
 
     /** HttpRequestTemplate.httpRequestTemplate(content | request, offsets). */
+    @SuppressWarnings("unchecked")
     static burp.api.montoya.intruder.HttpRequestTemplate template(Object content, List<?> offsets) {
+        // burp.Zcry: the offsets are kept as given (null becomes empty).
+        if (content == null) throw new IllegalArgumentException(content instanceof HttpRequest ? "HttpRequest cannot be null." : "ByteArray cannot be null.");
         ByteArray c = content instanceof HttpRequest q ? Messages.bytes(Messages.rawOf(q)) : (ByteArray) content;
-        List<Object> ranges = new ArrayList<>(offsets);
+        List<burp.api.montoya.core.Range> ranges = offsets == null ? java.util.Collections.emptyList() : (List<burp.api.montoya.core.Range>) offsets;
+        Object[] key = { c, ranges };
         return Api.obj().on("content", a -> c).on("insertionPointOffsets", a -> ranges)
+                .state(key)
+                .on("equals", a -> a[0] != null && Api.stateOf(a[0]) instanceof Object[] k && k.length == 2
+                        && a[0] instanceof burp.api.montoya.intruder.HttpRequestTemplate && java.util.Arrays.equals(k, key))
+                .on("hashCode", a -> java.util.Objects.hash(c, ranges))
+                .on("toString", 0, a -> "HttpRequestTemplate{content=" + c + ", insertionPointOffsets=" + ranges + "}")
                 .as(burp.api.montoya.intruder.HttpRequestTemplate.class);
+    }
+
+    /** httpRequestTemplate(content | request, options): Burp's positions are the
+     *  value ranges of the request's parameters, sorted by start; APPEND puts an
+     *  empty range at each value's end (burp.Zcry over Zhjs). */
+    static burp.api.montoya.intruder.HttpRequestTemplate template(Object content, burp.api.montoya.intruder.HttpRequestTemplateGenerationOptions opt) {
+        if (content == null) throw new IllegalArgumentException(content instanceof HttpRequest ? "HttpRequest cannot be null." : "Content cannot be null.");
+        if (opt == null) throw new IllegalArgumentException("HttpRequestTemplateGenerationOptions cannot be null.");
+        byte[] raw = content instanceof HttpRequest q ? Messages.rawOf(q) : ((ByteArray) content).getBytes();
+        List<BurpHttp.P> ps = new ArrayList<>(BurpHttp.params(raw));
+        ps.sort((x, y) -> Integer.compare(x.vs, y.vs));
+        List<burp.api.montoya.core.Range> out = new ArrayList<>();
+        for (BurpHttp.P p : ps) {
+            out.add(opt == burp.api.montoya.intruder.HttpRequestTemplateGenerationOptions.REPLACE_BASE_PARAMETER_VALUE_WITH_OFFSETS
+                    ? Ui.range(p.vs, p.ve) : Ui.range(p.ve, p.ve));
+        }
+        return template(content, List.copyOf(out));
     }
 
     static List<String> names(List<?> l) {
@@ -848,16 +862,38 @@ final class Engine {
 
     record Active(ActiveScanCheck check, ScanCheckType type) {}
     static final List<Active> ACTIVE = new CopyOnWriteArrayList<>();
-    static final List<PassiveScanCheck> PASSIVE = new CopyOnWriteArrayList<>();
+    static final List<Passive> PASSIVE = new CopyOnWriteArrayList<>();
+    record Passive(PassiveScanCheck check, ScanCheckType type) {}
+    /** Hosts an audit has reached ("host:port:tls"). Burp runs PER_HOST
+     *  checks, passive and active alike, for a host's first audited item
+     *  only (golden montoya-scanner: a second passive audit and a later
+     *  active audit of the same host call no PER_HOST check). */
+    static final java.util.Set<String> HOSTS_AUDITED = java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    static Object notNull(Object o, String message) {
+        if (o == null) throw new IllegalArgumentException(message);
+        return o;
+    }
+
+    static boolean firstForHost(HttpRequestResponse base) {
+        HttpService s = base.request().httpService();
+        return s != null && HOSTS_AUDITED.add(s.host() + ":" + s.port() + ":" + s.secure());
+    }
     static final List<ScanCheck> LEGACY = new CopyOnWriteArrayList<>();
     static final List<AuditInsertionPointProvider> POINT_PROVIDERS = new CopyOnWriteArrayList<>();
 
     static void scannerApi(Api.Obj o) {
-        o.on("registerActiveScanCheck", a -> reg(ACTIVE, new Active((ActiveScanCheck) a[0], (ScanCheckType) a[1])))
-         .on("registerPassiveScanCheck", a -> reg(PASSIVE, (PassiveScanCheck) a[0]))
-         .on("registerScanCheck", a -> reg(LEGACY, (ScanCheck) a[0]))
-         .on("registerInsertionPointProvider", a -> reg(POINT_PROVIDERS, (AuditInsertionPointProvider) a[0]))
-         .on("registerAuditIssueHandler", a -> issueHandler((burp.api.montoya.scanner.audit.AuditIssueHandler) a[0]))
+        // Argument checks and messages as Burp 2026.7.1's (golden
+        // montoya-scanner): a passive check is per host or per request only.
+        o.on("registerActiveScanCheck", a -> reg(ACTIVE, new Active((ActiveScanCheck) notNull(a[0], "Scan check cannot be null."), (ScanCheckType) a[1])))
+         .on("registerPassiveScanCheck", a -> {
+             notNull(a[0], "Scan check cannot be null.");
+             if (a[1] == ScanCheckType.PER_INSERTION_POINT) throw new IllegalArgumentException("Scan check type must be PER_HOST or PER_REQUEST");
+             return reg(PASSIVE, new Passive((PassiveScanCheck) a[0], (ScanCheckType) a[1]));
+         })
+         .on("registerScanCheck", a -> reg(LEGACY, (ScanCheck) notNull(a[0], "Scan check cannot be null.")))
+         .on("registerInsertionPointProvider", a -> reg(POINT_PROVIDERS, (AuditInsertionPointProvider) notNull(a[0], "Insertion point provider cannot be null.")))
+         .on("registerAuditIssueHandler", a -> issueHandler((burp.api.montoya.scanner.audit.AuditIssueHandler) notNull(a[0], "Handler cannot be null.")))
          .on("startCrawl", a -> startCrawl((burp.api.montoya.scanner.CrawlConfiguration) a[0]))
          .on("startAudit", a -> startAudit(a.length > 0 ? a[0] : null))
          .on("generateReport", a -> { report((List<AuditIssue>) a[0], String.valueOf(a[1]), (java.nio.file.Path) a[2]); return null; })
@@ -872,7 +908,8 @@ final class Engine {
 
     @SuppressWarnings("unchecked")
     static Object importBCheck(Object[] a) {
-        String script = String.valueOf(a[0]);
+        if (a[0] == null) throw new NullPointerException("Cannot invoke \"java.lang.CharSequence.length()\" because \"this.text\" is null");
+        String script = (String) a[0];
         boolean loadAnyway = a.length > 1 && Boolean.TRUE.equals(a[1]);
         Map<String, Object> r = (Map<String, Object>) Wire.call("scanner.import-bcheck",
                 "{\"script\":" + Wire.Json.esc(script) + ",\"loadAnyway\":" + loadAnyway + "}");
@@ -906,7 +943,13 @@ final class Engine {
         String name = cfg.startsWith("AuditConfiguration ") ? cfg.substring("AuditConfiguration ".length()) : cfg;
         String mode = "LEGACY_PASSIVE_AUDIT_CHECKS".equals(name) ? "passive"
                 : "LEGACY_ACTIVE_AUDIT_CHECKS".equals(name) ? "active" : name;
-        Wire.call("scanner.audit-start", "{\"mode\":" + Wire.Json.esc(mode) + "}");
+        try {
+            Wire.call("scanner.audit-start", "{\"mode\":" + Wire.Json.esc(mode) + "}");
+        } catch (RuntimeException refused) {
+            // Burp 2026.7.1 (burp.Zemw.startAudit) refuses any other
+            // configuration with this exception; the host has logged it.
+            throw new IllegalStateException("Configuration not supported: " + configuration);
+        }
         List<Long> tasks = new CopyOnWriteArrayList<>();
         java.util.function.Supplier<String> ids = () -> {
             StringBuilder b = new StringBuilder("{\"ids\":[");
@@ -922,8 +965,11 @@ final class Engine {
             HttpRequest q;
             HttpResponse r = null;
             List<burp.api.montoya.core.Range> ranges = null;
+            // Burp 2026.7.1's argument checks (burp.Zbp8, burp.Zhsw).
+            if (a[0] == null) throw new IllegalArgumentException("HttpRequest cannot be null");
             if (a[0] instanceof HttpRequestResponse rr) { q = rr.request(); r = rr.response(); }
             else { q = (HttpRequest) a[0]; if (a.length > 1) ranges = (List<burp.api.montoya.core.Range>) a[1]; }
+            if (q.httpService() == null) throw new IllegalArgumentException("HttpRequest must have an HttpService.");
             String m = msg(q, r);
             StringBuilder extra = new StringBuilder(",\"mode\":" + Wire.Json.esc(auditMode));
             if (ranges != null && !ranges.isEmpty()) {
@@ -939,19 +985,33 @@ final class Engine {
         };
         return Api.obj()
                 .on("addRequest", add::apply)
-                .on("addRequestResponse", add::apply)
-                .on("requestCount", a -> (int) Wire.num(status.get().get("requests")))
+                .on("addRequestResponse", a -> {
+                    if (a[0] == null) throw new IllegalArgumentException("HttpRequestResponse cannot be null");
+                    return add.apply(a);
+                })
+                // As in Burp: requests the audit sent (none for a passive one).
+                .on("requestCount", a -> (int) Wire.num(status.get().get("sent")))
                 .on("errorCount", a -> (int) Wire.num(status.get().get("errors")))
-                .on("insertionPointCount", a -> (int) Wire.num(status.get().get("points")))
+                .on("insertionPointCount", a -> (int) Wire.num(status.get().get("count")))
                 // Only what this audit's own tasks found (#1105), not every
                 // issue on the hosts it audited.
-                .on("issues", a -> tasks.isEmpty() ? new ArrayList<AuditIssue>()
-                        : issues(ids.get().replace("{\"ids\":", "{\"tasks\":")))
+                // The scanner's own findings, not what extension checks
+                // reported; none throws, as Burp's does (burp.Zbp8:
+                // "Currently unsupported.").
+                .on("issues", a -> {
+                    List<AuditIssue> found = tasks.isEmpty() ? List.of()
+                            : issues(ids.get().replace("{\"ids\":", "{\"builtin\":true,\"tasks\":"));
+                    if (found.isEmpty()) throw new UnsupportedOperationException("Currently unsupported.");
+                    return java.util.Collections.unmodifiableList(found);
+                })
+                // Each item's state ("waiting", "scanning", "finished"),
+                // joined, as Burp's statusMessage() does.
                 .on("statusMessage", a -> {
-                    if (tasks.isEmpty()) return "Waiting for requests";
-                    Object note = status.get().get("note");
-                    if (note instanceof String n && !n.isEmpty() && !Boolean.TRUE.equals(status.get().get("open"))) return n;
-                    return Boolean.TRUE.equals(status.get().get("open")) ? "Auditing" : "Audit finished";
+                    if (tasks.isEmpty()) return "";
+                    Object states = status.get().get("states");
+                    java.util.Set<String> seen = new java.util.LinkedHashSet<>();
+                    if (states instanceof List<?> l) for (Object s : l) seen.add(String.valueOf(s));
+                    return String.join(",", seen);
                 })
                 .on("delete", a -> { Object r = Wire.call("scanner.audit-delete", ids.get()); tasks.clear(); return r; })
                 .text("Audit")
@@ -1103,6 +1163,7 @@ final class Engine {
                 }
             }, "audit-issue-watch");
             issueWatch.setDaemon(true);
+            issueWatch.setContextClassLoader(MontoyaBridge.extensionLoader());
             issueWatch.start();
         }
         return registration;
@@ -1129,10 +1190,55 @@ final class Engine {
     }
 
     @SuppressWarnings("unchecked")
-    static AuditIssue issueFromFactory(Object[] a) {
-        List<HttpRequestResponse> rrs = new ArrayList<>();
-        if (a.length > 9) for (Object o : Messages.many(new Object[] { a[9] })) if (o instanceof HttpRequestResponse rr) rrs.add(rr);
-        return issue((String) a[0], (String) a[1], (String) a[2], (String) a[3], (AuditIssueSeverity) a[4], (AuditIssueConfidence) a[5], rrs);
+    /** Burp's type index for issues an extension makes (Zcot.EXTENSION_GENERATED). */
+    static final int EXTENSION_GENERATED_TYPE = 0x08000000;
+
+    /** AuditIssue.auditIssue(...) as burp.Zpwe: fields kept as given, the
+     *  service parsed from the base URL (a bad URL throws), and a definition
+     *  of the extension-generated type. */
+    @SuppressWarnings("unchecked")
+    static AuditIssue issueFromFactory(Object[] a, boolean varargs) {
+        String name = (String) a[0], detail = (String) a[1], remediation = (String) a[2], baseUrl = (String) a[3];
+        AuditIssueSeverity sev = (AuditIssueSeverity) a[4];
+        AuditIssueConfidence conf = (AuditIssueConfidence) a[5];
+        // The array overload wraps the array (Arrays.asList: a null array
+        // throws, null items stay); the list overload keeps the caller's list,
+        // null included, as burp.Zpwe does.
+        List<HttpRequestResponse> rrs = varargs ? java.util.Arrays.asList((HttpRequestResponse[]) a[9]) : (List<HttpRequestResponse>) a[9];
+        burp.api.montoya.scanner.audit.issues.AuditIssueDefinition def = issueDefinition(name, (String) a[6], (String) a[7], (AuditIssueSeverity) a[8], EXTENSION_GENERATED_TYPE);
+        if (baseUrl == null || !baseUrl.contains("://")) throw new IllegalArgumentException(baseUrl + " is invalid");
+        HttpService svc = Messages.service(Messages.svcFromUrl(baseUrl));
+        List<burp.api.montoya.collaborator.Interaction> none = java.util.Collections.emptyList();
+        Object[] key = { def, name, detail, remediation, svc, baseUrl, sev, conf, rrs, none };
+        return Api.obj()
+                .on("name", x -> name).on("detail", x -> detail).on("remediation", x -> remediation)
+                .on("httpService", x -> svc).on("baseUrl", x -> baseUrl)
+                .on("severity", x -> sev).on("confidence", x -> conf)
+                .on("requestResponses", x -> rrs).on("collaboratorInteractions", x -> none)
+                .on("definition", x -> def)
+                .state(key)
+                .on("equals", x -> x[0] != null && Api.stateOf(x[0]) instanceof Object[] k && k.length == 10 && x[0] instanceof AuditIssue
+                        && java.util.Arrays.equals(k, key))
+                .on("hashCode", x -> java.util.Arrays.hashCode(key))
+                .on("toString", 0, x -> "AuditIssue{definition=" + def + ", name='" + name + "', detail='" + detail + "', remediation='" + remediation
+                        + "', httpService=" + svc + ", baseUrl='" + baseUrl + "', severity=" + sev + ", confidence=" + conf
+                        + ", requestResponses=" + rrs + ", collaboratorInteractions=" + none + "}")
+                .as(AuditIssue.class);
+    }
+
+    /** burp.Zeko. */
+    static burp.api.montoya.scanner.audit.issues.AuditIssueDefinition issueDefinition(String name, String background, String remediation, AuditIssueSeverity sev, int type) {
+        Object[] key = { name, background, remediation, sev, type };
+        return Api.obj()
+                .on("name", x -> name).on("background", x -> background).on("remediation", x -> remediation)
+                .on("typicalSeverity", x -> sev).on("typeIndex", x -> type)
+                .state(key)
+                .on("equals", x -> x[0] != null && Api.stateOf(x[0]) instanceof Object[] k && k.length == 5
+                        && x[0] instanceof burp.api.montoya.scanner.audit.issues.AuditIssueDefinition && java.util.Arrays.equals(k, key))
+                .on("hashCode", x -> java.util.Objects.hash(name, background, remediation, sev, type))
+                .on("toString", 0, x -> "AuditIssueDefinition{name='" + name + "', background='" + background + "', remediation='" + remediation
+                        + "', severity=" + sev + ", typeIndex=" + type + "}")
+                .as(burp.api.montoya.scanner.audit.issues.AuditIssueDefinition.class);
     }
 
     static String issueJson(AuditIssue i) {
@@ -1144,7 +1250,14 @@ final class Engine {
                 .append(",\"confidence\":").append(Wire.Json.esc(String.valueOf(i.confidence())))
                 .append(",\"evidence\":[");
         List<HttpRequestResponse> rrs = i.requestResponses() == null ? List.of() : i.requestResponses();
-        for (int k = 0; k < rrs.size(); k++) b.append(k > 0 ? "," : "").append(msg(rrs.get(k).request(), rrs.get(k).response()));
+        // Burp keeps the extension's list as given, so it may hold nulls or
+        // pairs without a request; those carry no evidence to send.
+        boolean firstRr = true;
+        for (HttpRequestResponse rr : rrs) {
+            if (rr == null || rr.request() == null) continue;
+            b.append(firstRr ? "" : ",").append(msg(rr.request(), rr.response()));
+            firstRr = false;
+        }
         return b.append("]}").toString();
     }
 
@@ -1168,14 +1281,23 @@ final class Engine {
      *  encoded) by WebProbe. */
     static AuditInsertionPoint hostPoint(int scan, int index, String name, String base, String type, HttpService svc) {
         var kind = pointType(type);
+        java.util.function.Function<ByteArray, byte[]> build = p ->
+                Wire.unb64(String.valueOf(Wire.call("scan-build", "{\"point\":" + index + ",\"payload\":" + Wire.Json.esc(Wire.b64(p.getBytes())) + "}", scan)));
         return Api.obj()
                 .on("name", a -> name)
                 .on("baseValue", a -> base)
-                .on("buildHttpRequestWithPayload", a -> {
-                    Object r = Wire.call("scan-build", "{\"point\":" + index + ",\"payload\":" + Wire.Json.esc(Wire.b64(((ByteArray) a[0]).getBytes())) + "}", scan);
-                    return Messages.request(Wire.unb64(String.valueOf(r)), Messages.svcOf(svc), null, HttpRequest.class);
+                .on("buildHttpRequestWithPayload", a -> Messages.request(build.apply((ByteArray) a[0]), Messages.svcOf(svc), null, HttpRequest.class))
+                // Where the payload sits in the request it builds, as Burp's
+                // (golden montoya-scanner: [12, 14] for "ZZ" in GET /scan?a=ZZ):
+                // the span that differs from the request built with an empty
+                // payload, so earlier equal text is not taken for it and an
+                // encoded payload still gets its span.
+                .on("issueHighlights", a -> {
+                    byte[] p = ((ByteArray) a[0]).getBytes();
+                    if (p.length == 0) return List.of();
+                    int[] s = Legacy.payloadSpan(build.apply((ByteArray) a[0]), build.apply(ByteArray.byteArray(new byte[0])));
+                    return s[1] > s[0] ? List.of(Ui.range(s[0], s[1])) : List.of();
                 })
-                .on("issueHighlights", a -> List.of())
                 .on("type", a -> kind)
                 .text(name)
                 .as(AuditInsertionPoint.class);
@@ -1206,7 +1328,9 @@ final class Engine {
                     System.arraycopy(raw, end, out, start + p.length, raw.length - end);
                     return Messages.request(out, Messages.svcOf(req.httpService()), null, HttpRequest.class);
                 })
-                .on("issueHighlights", a -> List.of(Ui.range(start, start + ((ByteArray) a[0]).length())))
+                // Burp highlights the point's own span, whatever the payload
+                // (golden montoya-scanner: [5, 9] for a 2-byte payload).
+                .on("issueHighlights", a -> List.of(Ui.range(start, end)))
                 .on("type", a -> burp.api.montoya.scanner.audit.insertionpoint.AuditInsertionPointType.EXTENSION_PROVIDED)
                 .as(AuditInsertionPoint.class);
     }
@@ -1214,6 +1338,49 @@ final class Engine {
     /** All or nothing: an issue that cannot be serialized leaves the reply
      *  as it was, so a legacy check's issues are either all in the reply
      *  (and remembered) or none are (#1100 review). */
+    /** Issues each Montoya check has reported, by origin, URL path and name,
+     *  for consolidation (bounded per check). */
+    static final Map<Object, Map<String, List<AuditIssue>>> REPORTED = new java.util.IdentityHashMap<>();
+
+    /** A Montoya check's issues, consolidated as Burp does (burp.Zwf_ over
+     *  ExtensionPassiveScanCheckAdapter / ExtensionActiveScanCheckAdapter):
+     *  a new issue at the same origin and URL path as one this check already
+     *  reported is passed to consolidateIssues(new, existing) for each such
+     *  issue. KEEP_EXISTING drops it; KEEP_NEW reports it and makes it the
+     *  one later issues are compared with (a reported issue cannot be taken
+     *  back); KEEP_BOTH reports it. A failing call keeps both. */
+    private static void collect(Object check, java.util.function.BinaryOperator<Object> consolidate, AuditResult r, List<String> out) {
+        if (r == null || r.auditIssues() == null) return;
+        synchronized (REPORTED) {
+            Map<String, List<AuditIssue>> seen = REPORTED.computeIfAbsent(check, k -> new java.util.HashMap<>());
+            for (AuditIssue i : r.auditIssues()) {
+                if (i == null) continue;
+                String key = consolidationKey(i);
+                List<AuditIssue> existing = seen.computeIfAbsent(key, k -> new ArrayList<>());
+                boolean drop = false;
+                List<AuditIssue> replaced = new ArrayList<>();
+                for (AuditIssue e : List.copyOf(existing)) {
+                    Object action;
+                    try { action = consolidate.apply(i, e); }
+                    catch (Throwable t) { Logs.error("[bridge] consolidateIssues failed; both issues are kept: " + Logs.trace(t)); action = null; }
+                    if (action == burp.api.montoya.scanner.ConsolidationAction.KEEP_EXISTING) { drop = true; break; }
+                    if (action == burp.api.montoya.scanner.ConsolidationAction.KEEP_NEW) replaced.add(e);
+                }
+                if (drop) continue;
+                existing.removeAll(replaced);
+                if (existing.size() < 64) existing.add(i);
+                out.add(issueJson(i));
+            }
+        }
+    }
+
+    static String consolidationKey(AuditIssue i) {
+        String url = i.baseUrl() == null ? "" : i.baseUrl();
+        int cut = url.length();
+        for (char c : new char[] {'?', '#'}) { int at = url.indexOf(c); if (at >= 0 && at < cut) cut = at; }
+        return url.substring(0, cut) + "\n" + i.name();
+    }
+
     private static void collect(AuditResult r, List<String> out) {
         if (r == null || r.auditIssues() == null) return;
         List<String> json = new ArrayList<>();
@@ -1241,10 +1408,13 @@ final class Engine {
         List<String> issues = new ArrayList<>();
         burp.api.montoya.http.Http http = scanHttp(id);
         AuditInsertionPoint whole = points.isEmpty() ? null : points.get(0);
+        boolean firstForHost = firstForHost(base);
         for (Active a : ACTIVE) {
+            if (a.type() == ScanCheckType.PER_HOST && !firstForHost) continue;
             try {
-                if (a.type() == ScanCheckType.PER_INSERTION_POINT) { for (AuditInsertionPoint p : points) collect(a.check().doCheck(base, p, http), issues); }
-                else if (whole != null) collect(a.check().doCheck(base, whole, http), issues);
+                java.util.function.BinaryOperator<Object> cons = (n, e) -> a.check().consolidateIssues((AuditIssue) n, (AuditIssue) e);
+                if (a.type() == ScanCheckType.PER_INSERTION_POINT) { for (AuditInsertionPoint p : points) collect(a.check(), cons, a.check().doCheck(base, p, http), issues); }
+                else if (whole != null) collect(a.check(), cons, a.check().doCheck(base, whole, http), issues);
             } catch (Throwable t) { Logs.error("[bridge] active scan check " + a.check().checkName() + " failed: " + Logs.trace(t)); }
         }
         for (ScanCheck c : LEGACY) {
@@ -1259,8 +1429,11 @@ final class Engine {
     static String scanPassive(int id, Map<String, Object> m) {
         HttpRequestResponse base = Ui.pair(m);
         List<String> issues = new ArrayList<>();
-        for (PassiveScanCheck c : PASSIVE) {
-            try { collect(c.doCheck(base), issues); } catch (Throwable t) { Logs.error("[bridge] passive scan check " + c.checkName() + " failed: " + Logs.trace(t)); }
+        boolean firstForHost = firstForHost(base);
+        for (Passive c : PASSIVE) {
+            if (c.type() == ScanCheckType.PER_HOST && !firstForHost) continue;
+            try { collect(c.check(), (n, e) -> c.check().consolidateIssues((AuditIssue) n, (AuditIssue) e), c.check().doCheck(base), issues); }
+            catch (Throwable t) { Logs.error("[bridge] passive scan check " + c.check().checkName() + " failed: " + Logs.trace(t)); }
         }
         for (ScanCheck c : LEGACY) {
             try { collect(c.passiveAudit(base), issues); Legacy.delivered(id); }

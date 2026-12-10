@@ -41,32 +41,13 @@ final class Bridge {
 
     /** The annotations of the exchange the current thread is handling. */
     private static final ThreadLocal<Annotations> CURRENT = new ThreadLocal<>();
-    /** True on a handler's thread and on the threads it starts: a handler that
-     *  creates a WebSocket from a worker thread would otherwise send it through
-     *  the proxy, which calls the waiting handler again (#996). Inherited at
-     *  thread creation only; `CURRENT` itself stays per thread.
-     *
-     *  Limit: a pooled worker that already exists when the handler runs does
-     *  not see the flag (it was created before), and a worker the handler
-     *  itself creates keeps it after the handler returns. A handler that hands
-     *  the WebSocket creation to a long-lived pool therefore may still go
-     *  through the proxy (and stall until the proxy's wait ends), and a pool
-     *  thread created inside a handler later creates its sockets directly. The
-     *  extension API gives no hook to follow a task onto a pool thread, so
-     *  this covers plain and handler-started threads only. */
-    private static final InheritableThreadLocal<Boolean> HANDLER_SCOPE = new InheritableThreadLocal<>() {
-        @Override protected Boolean initialValue() { return false; }
-    };
     /** Completion handlers run off the engine worker pools: a handler may
      *  queue and wait on a follow-on run of the same engine, and with one
      *  bounded worker pool per engine (#713 j) an inline handler can starve
      *  every worker. Daemon threads; the pool only grows while handlers
      *  themselves wait. */
-    private static final java.util.concurrent.ExecutorService HANDLERS = java.util.concurrent.Executors.newCachedThreadPool(r -> {
-        Thread t = new Thread(r, "webprobe-handlers");
-        t.setDaemon(true);
-        return t;
-    });
+    private static final java.util.concurrent.ExecutorService HANDLERS =
+            java.util.concurrent.Executors.newCachedThreadPool(r -> MontoyaBridge.daemon(r, "webprobe-handlers"));
     /** Set on a HANDLERS thread while a completion handler runs: inside
      *  onComplete, awaitCompletion waits only for the run to finish, never
      *  for the handler batch the caller itself belongs to - it would wait
@@ -78,11 +59,7 @@ final class Bridge {
      *  deadline even when every worker of its engine is busy on another
      *  run's send (#713 j review). */
     private static final java.util.concurrent.ScheduledExecutorService DEADLINES =
-            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> {
-                Thread t = new Thread(r, "webprobe-deadlines");
-                t.setDaemon(true);
-                return t;
-            });
+            java.util.concurrent.Executors.newSingleThreadScheduledExecutor(r -> MontoyaBridge.daemon(r, "webprobe-deadlines"));
 
     static Annotations currentAnnotations() {
         Annotations a = CURRENT.get();
@@ -91,11 +68,7 @@ final class Bridge {
 
     static void setCurrent(Annotations a) {
         CURRENT.set(a);
-        HANDLER_SCOPE.set(a != null);
     }
-
-    /** True on a thread that is inside an extension's handler call. */
-    static boolean inHandler() { return CURRENT.get() != null || HANDLER_SCOPE.get(); }
 
     static <T> Object register(List<T> list, T item) {
         list.add(item);
@@ -142,16 +115,20 @@ final class Bridge {
                 // Bambda library and reports what it could not import. It is
                 // never compiled or run here; the user enables it.
                 .on("bambda", a -> Api.obj()
-                        .on("importBambda", x -> importBambda(String.valueOf(x[0])))
+                        .on("importBambda", x -> {
+                            if (x[0] == null || ((String) x[0]).isBlank()) throw new IllegalArgumentException("Script cannot be blank");
+                            return importBambda((String) x[0]);
+                        })
                         .as(burp.api.montoya.bambda.Bambda.class))
-                // WebProbe has no Burp AI: extensions see it switched off. An
-                // extension that calls prompt() anyway gets the PromptException
-                // its signature declares, not an UnsupportedOperationException.
+                // F-21: ai() bridges to the host's configured AI endpoint.
+                // isEnabled asks the host; execute sends one blocking prompt
+                // and the host's refusal text becomes the PromptException the
+                // signature declares (M4: unavailable keeps its exact text).
                 .on("ai", a -> Api.obj()
-                        .on("isEnabled", x -> false)
+                        .on("isEnabled", x -> aiEnabled())
                         .on("prompt", x -> Api.obj()
-                                .on("execute", y -> { throw new burp.api.montoya.ai.chat.PromptException("AI is not available in WebProbe"); })
-                                .text("WebProbe Prompt (AI unavailable)")
+                                .on("execute", y -> aiExecute(y))
+                                .text("WebProbe Prompt")
                                 .as(burp.api.montoya.ai.chat.Prompt.class))
                         .as(burp.api.montoya.ai.Ai.class))
                 .on("scanner", a -> { Api.Obj o = Api.obj(); Engine.scannerApi(o); return o.as(burp.api.montoya.scanner.Scanner.class); })
@@ -214,6 +191,64 @@ final class Bridge {
                 .as(burp.api.montoya.bambda.BambdaImportResult.class);
     }
 
+    /** F-21: ai().isEnabled() - the host has a usable AI endpoint. An older
+     *  or absent host answers as switched off (the M4 posture). */
+    private static boolean aiEnabled() {
+        try {
+            return Boolean.TRUE.equals(Wire.call("ai.enabled", "{}"));
+        } catch (RuntimeException e) {
+            return false;
+        }
+    }
+
+    /** F-21: one ai().prompt().execute(..) overload. The leading
+     *  PromptOptions, when present, carries its temperature; Strings are
+     *  user messages; Messages carry role and content as the builder state
+     *  Factory attached (the interfaces have no getters). The host's error
+     *  text is the PromptException's message, so the M4 unavailable text
+     *  survives verbatim. */
+    private static burp.api.montoya.ai.chat.PromptResponse aiExecute(Object[] y) {
+        // Reflection hands a varargs call over as one array parameter:
+        // execute(String...) arrives as [String[]], execute(PromptOptions,
+        // Message...) as [PromptOptions, Message[]]. Flatten first.
+        java.util.List<Object> flat = new java.util.ArrayList<>();
+        for (Object o : y) {
+            if (o instanceof Object[] arr) java.util.Collections.addAll(flat, arr); else flat.add(o);
+        }
+        Double temperature = null;
+        int i = 0;
+        if (!flat.isEmpty() && flat.get(0) instanceof burp.api.montoya.ai.chat.PromptOptions) {
+            if (Api.stateOf(flat.get(0)) instanceof Double d) temperature = d;
+            i = 1;
+        }
+        StringBuilder msgs = new StringBuilder("[");
+        for (boolean first = true; i < flat.size(); i++, first = false) {
+            String role = "user";
+            Object content = flat.get(i);
+            if (content instanceof burp.api.montoya.ai.chat.Message && Api.stateOf(content) instanceof String[] rc) {
+                role = rc[0];
+                content = rc[1];
+            }
+            if (!first) msgs.append(',');
+            msgs.append("{\"role\":").append(Wire.Json.esc(role))
+                    .append(",\"content\":").append(Wire.Json.esc(String.valueOf(content))).append('}');
+        }
+        String args = "{\"messages\":" + msgs.append(']')
+                + (temperature != null ? ",\"temperature\":" + temperature : "") + "}";
+        String reply;
+        try {
+            reply = String.valueOf(Wire.call("ai.prompt", args));
+        } catch (RuntimeException e) {
+            String msg = e.getMessage();
+            if (msg == null || msg.startsWith("WebProbe did not answer")) msg = "AI is not available in WebProbe";
+            throw new burp.api.montoya.ai.chat.PromptException(msg);
+        }
+        return Api.obj()
+                .on("content", x -> reply)
+                .text("WebProbe PromptResponse")
+                .as(burp.api.montoya.ai.chat.PromptResponse.class);
+    }
+
     /** One field of WebProbe's `project.info` answer, or `fallback`. */
     private static String projectField(String key, String fallback) {
         try {
@@ -223,6 +258,18 @@ final class Bridge {
             // an older or absent host: use the fallback
         }
         return fallback;
+    }
+
+    /** Options import: Burp refuses null and text that is not JSON with one
+     *  message. */
+    private static void importOptions(String call, Object json) {
+        if (json == null) throw new IllegalArgumentException("Invalid JSON");
+        try {
+            Wire.call(call, "{\"json\":" + Wire.Json.esc((String) json) + "}");
+        } catch (RuntimeException e) {
+            if (String.valueOf(e.getMessage()).contains("not valid JSON")) throw new IllegalArgumentException("Invalid JSON");
+            throw e;
+        }
     }
 
     static BurpSuite burpSuite() {
@@ -258,6 +305,7 @@ final class Bridge {
                 // Only what WebProbe models in Burp's shape: the proxy
                 // listener and the HTTP/2 switch. Other paths come back empty.
                 .on("exportProjectOptionsAsJson", a -> {
+                    if (a.length == 1 && a[0] == null) throw new NullPointerException("Cannot read the array length because \"<local4>\" is null");
                     StringBuilder paths = new StringBuilder("{\"paths\":[");
                     Object[] given = a.length == 1 && a[0] instanceof String[] s ? s : a;
                     for (int i = 0; i < given.length; i++) paths.append(i > 0 ? "," : "").append(Wire.Json.esc(String.valueOf(given[i])));
@@ -267,7 +315,7 @@ final class Bridge {
                 // listener changes and every other setting are reported in
                 // the event log and left as they are. Invalid JSON throws.
                 .on("importProjectOptionsFromJson", a -> {
-                    Wire.call("suite.import-project-options", "{\"json\":" + Wire.Json.esc(String.valueOf(a[0])) + "}");
+                    importOptions("suite.import-project-options", a[0]);
                     return null;
                 })
                 // User options: the modelled REST API settings
@@ -275,13 +323,14 @@ final class Bridge {
                 // API server is not rebound by an extension. Invalid JSON
                 // throws, as for project options.
                 .on("exportUserOptionsAsJson", a -> {
+                    if (a.length == 1 && a[0] == null) throw new NullPointerException("Cannot read the array length because \"<local4>\" is null");
                     StringBuilder paths = new StringBuilder("{\"paths\":[");
                     Object[] given = a.length == 1 && a[0] instanceof String[] s ? s : a;
                     for (int i = 0; i < given.length; i++) paths.append(i > 0 ? "," : "").append(Wire.Json.esc(String.valueOf(given[i])));
                     return String.valueOf(Wire.call("suite.user-options", paths.append("]}").toString()));
                 })
                 .on("importUserOptionsFromJson", a -> {
-                    Wire.call("suite.import-user-options", "{\"json\":" + Wire.Json.esc(String.valueOf(a[0])) + "}");
+                    importOptions("suite.import-user-options", a[0]);
                     return null;
                 })
                 // An extension must not terminate the host application.
@@ -341,8 +390,16 @@ final class Bridge {
         o.onP("withConnectionId", (self, px, a) -> { ReqOpts n = ((ReqOpts) self.state).copy(); n.connectionId = String.valueOf(a[0]); return reqOptsObj(n); });
         o.onP("withUpstreamTLSVerification", (self, px, a) -> { ReqOpts n = ((ReqOpts) self.state).copy(); n.upstreamTls = true; return reqOptsObj(n); });
         o.onP("withRedirectionMode", (self, px, a) -> { ReqOpts n = ((ReqOpts) self.state).copy(); n.redirect = (burp.api.montoya.http.RedirectionMode) a[0]; return reqOptsObj(n); });
-        o.onP("withServerNameIndicator", (self, px, a) -> { ReqOpts n = ((ReqOpts) self.state).copy(); n.sni = String.valueOf(a[0]); return reqOptsObj(n); });
-        o.onP("withResponseTimeout", (self, px, a) -> { ReqOpts n = ((ReqOpts) self.state).copy(); n.timeoutMs = ((Number) a[0]).longValue(); return reqOptsObj(n); });
+        o.onP("withServerNameIndicator", (self, px, a) -> {
+            // Burp 2026.7.1 (golden montoya-misc): a null name is refused.
+            if (a[0] == null) throw new IllegalArgumentException("Invalid server name: null");
+            ReqOpts n = ((ReqOpts) self.state).copy(); n.sni = (String) a[0]; return reqOptsObj(n);
+        });
+        o.onP("withResponseTimeout", (self, px, a) -> {
+            long ms = ((Number) a[0]).longValue();
+            if (ms < 0) throw new IllegalArgumentException("Invalid response timeout: " + ms);
+            ReqOpts n = ((ReqOpts) self.state).copy(); n.timeoutMs = ms; return reqOptsObj(n);
+        });
         return o.as(burp.api.montoya.http.RequestOptions.class);
     }
 
@@ -386,6 +443,8 @@ final class Bridge {
         /** When the next send from this pool may start (nanoTime); guarded by turn. */
         long nextStart;
         boolean anyStarted;
+        /** Burp's default and named pools: Burp manages them, so they cannot be tuned. */
+        boolean managed;
         PoolSpec copy() {
             PoolSpec n = new PoolSpec();
             n.limit = limit;
@@ -427,6 +486,7 @@ final class Bridge {
         Api.Obj o = Api.obj().state(st);
         o.onP("withName", (self, px, a) -> { EngOpts n = ((EngOpts) self.state).copy(); n.name = String.valueOf(a[0]); return engOptsObj(n); });
         o.onP("withResourcePool", (self, px, a) -> {
+            if (a[0] == null) throw new IllegalArgumentException("resourcePool must not be null");
             EngOpts n = ((EngOpts) self.state).copy();
             if (Api.stateOf(a[0]) instanceof PoolSpec p) {
                 n.limit = p.limit;
@@ -449,6 +509,7 @@ final class Bridge {
     private static PoolSpec defaultPool() {
         PoolSpec p = new PoolSpec();
         p.permits = new java.util.concurrent.Semaphore(ENGINE_WORKERS);
+        p.managed = true;
         return p;
     }
 
@@ -462,30 +523,36 @@ final class Bridge {
      *  with an event-log line, so an extension that names a pool configured
      *  in Burp still runs (WebProbe's choice; unverified against Burp). */
     static Object existingResourcePool(Object name) {
-        String n = name == null ? "" : String.valueOf(name);
+        if (name == null || String.valueOf(name).isBlank()) throw new IllegalArgumentException("resource pool name must not be null or blank");
+        String n = String.valueOf(name);
         if (!n.trim().equalsIgnoreCase(DEFAULT_POOL_NAME))
             Logs.error("ResourcePool.existingResourcePool: WebProbe has no resource pool named \"" + n
                     + "\"; the default resource pool is used");
         return poolObj(DEFAULT_POOL);
     }
 
+    private static void managedCheck(Object st) {
+        if (st instanceof PoolSpec p && p.managed)
+            throw new IllegalStateException("This resource pool is managed by Burp and cannot be customised; use ResourcePool.resourcePool() to build a tunable pool.");
+    }
+
     static Object poolObj(PoolSpec st) {
         Api.Obj o = Api.obj().state(st);
         o.onP("withConcurrentRequestLimit", (self, px, a) -> {
+            managedCheck(self.state);
             PoolSpec n = ((PoolSpec) self.state).copy();
             n.limit = ((Number) a[0]).intValue();
-            // The Montoya javadoc gives the range; 0 would read as "not set".
             if (n.limit < 1 || n.limit > 999)
-                throw new IllegalArgumentException("concurrent request limit must be between 1 and 999: " + n.limit);
+                throw new IllegalArgumentException("concurrentRequestLimit must be between 1 and 999");
             n.permits = new java.util.concurrent.Semaphore(n.limit);
             return poolObj(n);
         });
         // #633: the throttle spaces the starts of sends from this pool; a
         // pool built from another keeps its permits but gets its own clock.
         o.onP("withThrottle", (self, px, a) -> {
-            if (!(a[0] instanceof java.time.Duration d))
-                throw new IllegalArgumentException("throttle must be a Duration");
-            if (d.isNegative()) throw new IllegalArgumentException("throttle must not be negative: " + d);
+            managedCheck(self.state);
+            if (!(a[0] instanceof java.time.Duration d) || d.isNegative())
+                throw new IllegalArgumentException("throttle delay must be non-null and non-negative");
             PoolSpec n = ((PoolSpec) self.state).copy();
             long nanos;
             try { nanos = d.toNanos(); } catch (ArithmeticException e) { throw new IllegalArgumentException("throttle too long: " + d); }
@@ -495,8 +562,9 @@ final class Bridge {
         // #633: a send that gets no response (connect, TLS, timeout, reset)
         // is tried again, up to this many more times.
         o.onP("withMaxRetries", (self, px, a) -> {
+            managedCheck(self.state);
             int k = ((Number) a[0]).intValue();
-            if (k < 0) throw new IllegalArgumentException("max retries must not be negative: " + k);
+            if (k < 0) throw new IllegalArgumentException("maxRetries must not be negative");
             PoolSpec n = ((PoolSpec) self.state).copy();
             n.maxRetries = k;
             return poolObj(n);
@@ -540,9 +608,7 @@ final class Bridge {
                 pool = java.util.concurrent.Executors.newFixedThreadPool(Math.max(workers, ENGINE_WORKERS), new java.util.concurrent.ThreadFactory() {
                     private final java.util.concurrent.atomic.AtomicInteger n = new java.util.concurrent.atomic.AtomicInteger();
                     @Override public Thread newThread(Runnable r) {
-                        Thread t = new Thread(r, "webprobe-" + prefix + "-worker-" + n.incrementAndGet());
-                        t.setDaemon(true);
-                        return t;
+                        return MontoyaBridge.daemon(r, "webprobe-" + prefix + "-worker-" + n.incrementAndGet());
                     }
                 });
             }
@@ -1053,6 +1119,8 @@ final class Bridge {
     static Object engineObj(EngineState st) {
         Api.Obj o = Api.obj().state(st);
         o.onP("queue", (self, px, a) -> {
+            // Burp 2026.7.1's message for a null request.
+            if (a[0] == null) throw new IllegalArgumentException("Request cannot be null");
             EngineState s = (EngineState) self.state;
             synchronized (s.queued) {
                 s.queued.add((HttpRequest) a[0]);
@@ -1382,14 +1450,25 @@ final class Bridge {
                 .on("createResponseKeywordsAnalyzer", a -> keywordAnalyzer(a[0]))
                 .on("createResponseVariationsAnalyzer", a -> new VariationAnalysis())
                 .on("registerSessionHandlingAction", a -> Engine.reg(Engine.SESSION_ACTIONS, (burp.api.montoya.http.sessions.SessionHandlingAction) a[0]))
-                .on("sendRequest", a -> sendWith((HttpRequest) a[0], optsFromSendArgs(a)))
+                // Burp 2026.7.1's argument checks (golden montoya-runtime).
+                .on("sendRequest", a -> {
+                    if (a[0] == null) throw new IllegalArgumentException("Request cannot be null");
+                    if (a.length == 2 && a[1] == null) throw new IllegalArgumentException("HttpMode cannot be null");
+                    return sendWith((HttpRequest) a[0], optsFromSendArgs(a));
+                })
                 .on("sendRequests", a -> {
+                    if (a[0] == null) throw new IllegalArgumentException("Requests list cannot be null");
+                    if (a[0] instanceof List<?> l && l.isEmpty()) throw new IllegalArgumentException("Requests list cannot be empty");
                     ReqOpts o = a.length > 1 && a[1] instanceof burp.api.montoya.http.HttpMode m ? modeOpts(m) : new ReqOpts();
                     List<HttpRequestResponse> out = new ArrayList<>();
                     for (Object r : Messages.many(new Object[] { a[0] })) out.add(sendWith((HttpRequest) r, o));
                     return out;
                 })
-                .on("createRequestEngine", a -> createRequestEngine(a.length > 0 ? a[0] : null))
+                .on("createRequestEngine", a -> {
+                    // Burp 2026.7.1: a null options object is refused.
+                    if (a.length > 0 && a[0] == null) throw new IllegalArgumentException("Invalid RequestEngineOptions");
+                    return createRequestEngine(a.length > 0 ? a[0] : null);
+                })
                 .as(Http.class);
     }
 
@@ -1407,14 +1486,31 @@ final class Bridge {
 
     static HttpRequestResponse sendWith(HttpRequest req, ReqOpts o) {
         burp.api.montoya.http.HttpService svc = req.httpService();
+        if (svc == null) throw new IllegalArgumentException("HTTP service cannot be null");
         if (o.connectionId != null) Logs.error("sendRequest: connectionId is not pinned by this sender; the pooled connection is used");
         if (o.upstreamTls) Logs.error("sendRequest: withUpstreamTLSVerification is always on in this sender");
         String[] err = { null };
+        Object[] timing = { null, null };
         byte[] resp = Wire.sendRequest(req.toByteArray().getBytes(), svc.host(), svc.port(), svc.secure(), err,
                 o.mode == null ? null : o.mode.name(), o.sni, o.timeoutMs < 0 ? null : o.timeoutMs,
-                o.redirect == null ? null : o.redirect.name());
+                o.redirect == null ? null : o.redirect.name(), timing);
         if (resp == null) Logs.error("sendRequest to " + svc + " failed: " + err[0]);
         HttpResponse response = resp == null ? null : (HttpResponse) Messages.response(resp, null, HttpResponse.class);
-        return Messages.requestResponse(req, response, Messages.annotations("", HighlightColor.NONE));
+        // Burp's timingData() on a sent message: the exchange's own timer,
+        // in nanoseconds; empty when no response came back.
+        // Burp answers with the request the HTTP handlers sent and the
+        // annotations they left (golden montoya-http-handlers).
+        HttpRequest sent = req;
+        Annotations ann = Messages.annotations("", HighlightColor.NONE);
+        if (timing[1] instanceof java.util.Map<?, ?> reply && reply.get("request") instanceof String raw) {
+            sent = (HttpRequest) Messages.request(Wire.unb64(raw),
+                    new Messages.Svc(svc.host(), svc.port(), svc.secure()), null, HttpRequest.class);
+            Object notes = reply.get("notes");
+            Object colour = reply.get("highlight");
+            ann = Messages.annotations(notes instanceof String n ? n : "",
+                    MontoyaBridge.color(colour instanceof String c ? c : ""));
+        }
+        return Messages.requestResponse(sent, response, ann,
+                response == null ? null : Messages.timing(timing[0], false));
     }
 }

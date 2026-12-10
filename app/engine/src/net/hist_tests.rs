@@ -14,6 +14,50 @@ fn entry(req: &str, resp: Option<&str>) -> HistEntry {
     }
 }
 
+/// F-26 (#1317): capture assigns a fresh stable identity per item when the
+/// team-server feature is built in (design D1).
+#[cfg(feature = "f26")]
+#[test]
+fn f26_capture_assigns_a_fresh_item_uuid() {
+    let shared = Shared::in_memory();
+    let req = b"GET / HTTP/1.1
+Host: a.test
+
+";
+    let first = record_entry_verbatim(
+        &shared,
+        req,
+        None,
+        None,
+        80,
+        false,
+        0,
+        false,
+        &Annotations::default(),
+        false,
+        Originals::default(),
+    );
+    let second = record_entry_verbatim(
+        &shared,
+        req,
+        None,
+        None,
+        80,
+        false,
+        0,
+        false,
+        &Annotations::default(),
+        false,
+        Originals::default(),
+    );
+    assert_ne!(first, second, "history ids are the per-session counter");
+    let first = shared.history.get(first).unwrap();
+    let second = shared.history.get(second).unwrap();
+    let (a, b) = (first.item_uuid.unwrap(), second.item_uuid.unwrap());
+    assert_eq!((a.len(), b.len()), (36, 36));
+    assert_ne!(a, b, "each captured item gets its own identity");
+}
+
 #[test]
 fn history_host_omits_default_ports() {
     let mut e = entry("GET / HTTP/1.1\r\n\r\n", None);
@@ -318,4 +362,97 @@ fn organizer_items_open_in_the_browser() {
         rep.contains("Location: https://lab.local:8443/org-item?x=1"),
         "{rep}"
     );
+}
+
+/// #1329 r3: the capture switch gates the crawl's processed-response
+/// record (the app crate's render test writes the record through this
+/// gated path).
+#[test]
+fn the_capture_switch_gates_the_crawls_processed_record() {
+    let shared = Shared::in_memory();
+    // The switch is on by default.
+    shared.crawl.note_processed(7);
+    shared.crawl.capture.store(false, Ordering::SeqCst);
+    shared.crawl.note_processed(8);
+    assert_eq!(
+        shared
+            .crawl
+            .captured
+            .lock()
+            .iter()
+            .copied()
+            .collect::<Vec<_>>(),
+        vec![7],
+        "a response that arrived while capturing was off is not a crawl item"
+    );
+    assert_eq!(shared.crawl.captured_seq.load(Ordering::SeqCst), 1);
+    // The record clears with the history (a cleared or replaced history
+    // reuses ids), and the stamp moves so a cache keyed on it refreshes.
+    shared.crawl.clear_captured();
+    assert!(shared.crawl.captured.lock().is_empty());
+    assert_eq!(shared.crawl.captured_seq.load(Ordering::SeqCst), 2);
+}
+
+/// #1329 r3: the record stays bounded and its stamp keeps counting after
+/// the length saturates (a length-keyed cache would go stale).
+#[test]
+fn the_crawls_record_stays_bounded_and_its_stamp_keeps_counting() {
+    let shared = Shared::in_memory();
+    let n = crawl_state::CRAWL_CAPTURED_MAX as u64 + 5;
+    for id in 0..n {
+        shared.crawl.note_processed(id);
+    }
+    let captured = shared.crawl.captured.lock();
+    assert_eq!(captured.len(), crawl_state::CRAWL_CAPTURED_MAX);
+    assert_eq!(captured.front().copied(), Some(5), "the oldest drops first");
+    drop(captured);
+    assert_eq!(shared.crawl.captured_seq.load(Ordering::SeqCst), n);
+}
+
+/// #1324 D: while task execution is paused, the live crawl queues the
+/// responses it would process (Burp's "Responses queued 3, processed 0")
+/// and processes them in order on Resume ("Site map items added 1,
+/// Responses processed 3, Responses queued 0"; live Burp 2026.7.3).
+#[test]
+fn the_live_crawl_queues_while_task_execution_is_paused() {
+    let shared = Shared::in_memory();
+    shared.scan_cfg.enabled.store(false, Ordering::SeqCst);
+    for _ in 0..3 {
+        record(
+            &shared,
+            b"GET http://127.0.0.1:18766/rand HTTP/1.1\r\nHost: 127.0.0.1:18766\r\n\r\n",
+            Some(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\n\r\n{}"
+                    .to_vec(),
+            ),
+            None,
+            80,
+            false,
+            8080,
+            false,
+            &Annotations::default(),
+            Default::default(),
+        );
+    }
+    {
+        let p = shared.crawl.progress.lock();
+        assert_eq!((p.queued.len(), p.processed, p.added), (3, 0, 0));
+    }
+    assert!(
+        shared.crawl.captured.lock().is_empty(),
+        "nothing processed yet"
+    );
+    // Still paused: draining does nothing.
+    crawl_drain_queue(&shared);
+    assert_eq!(shared.crawl.progress.lock().queued.len(), 3);
+    shared.scan_cfg.enabled.store(true, Ordering::SeqCst);
+    crawl_drain_queue(&shared);
+    let p = shared.crawl.progress.lock();
+    assert_eq!((p.queued.len(), p.processed, p.added), (0, 3, 1));
+    assert_eq!(
+        p.log.iter().cloned().collect::<Vec<_>>(),
+        ["> Adding response http://127.0.0.1:18766/rand to site map"]
+    );
+    drop(p);
+    assert_eq!(shared.crawl.captured.lock().len(), 3);
 }

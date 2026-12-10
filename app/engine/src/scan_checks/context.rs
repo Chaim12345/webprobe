@@ -239,9 +239,13 @@ impl ScanCtx {
         bump_progress(&self.shared);
     }
 
-    /// The fixed pause some probes leave after themselves.
+    /// The fixed pause some probes leave after themselves. A stop ends it
+    /// at once (AR-06).
     pub fn pace(&self, ms: u64) {
-        std::thread::sleep(std::time::Duration::from_millis(ms));
+        self.shared
+            .scan
+            .stop
+            .sleep(std::time::Duration::from_millis(ms));
     }
 }
 

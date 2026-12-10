@@ -778,11 +778,13 @@ struct Parser {
 }
 
 impl Parser {
+    /// The line of the next token, or of the last one once all are read
+    /// (an error at the end of the text is on its last line).
     fn line(&self) -> usize {
         self.toks
             .get(self.pos)
-            .map(|l| l.line)
-            .unwrap_or(usize::MAX)
+            .or_else(|| self.toks.last())
+            .map_or(1, |l| l.line)
     }
     fn peek(&self) -> Option<&Tok> {
         self.toks.get(self.pos).map(|l| &l.tok)

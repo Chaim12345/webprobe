@@ -176,6 +176,12 @@ pub struct Exchange {
     pub secure: bool,
     pub request: Vec<u8>,
     pub response: Option<Vec<u8>>,
+    /// The rest of the item Burp's `ProxyHttpRequestResponse` exposes (notes,
+    /// highlight, edited flag, time, listener port, the response before the
+    /// proxy changed it, timing), in the shape the Montoya bridge's
+    /// `Engine.historyItem` reads. `None` gives a bare item.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item: Option<serde_json::Value>,
 }
 
 fn serialize_id<S: serde::Serializer>(id: &u64, serializer: S) -> Result<S::Ok, S::Error> {
@@ -662,6 +668,7 @@ mod tests {
                     host: "127.0.0.1".into(),
                     port: 9,
                     secure: false,
+                    item: None,
                     request: b"GET /a?x=1&y=2 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_vec(),
                     response: Some(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n".to_vec()),
                 }],

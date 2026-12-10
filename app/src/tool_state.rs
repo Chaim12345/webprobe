@@ -24,19 +24,58 @@ pub struct ComparerState {
     pub hex: bool,
     pub sync: bool,
     pub scroll: egui::Vec2,
+    /// Burp's previous/next arrows: the difference each pane is on, and a
+    /// scroll offset to apply on the next frame after a move.
+    pub diff_cursor: [Option<usize>; 2],
+    pub diff_pending: [Option<f32>; 2],
     pub export_path: String,
     /// Which Compare button opened the window (Words, Bytes, Characters).
     pub unit_label: &'static str,
+    /// The engine-side comparison of the two selected items (was
+    /// `App::comparer_state`; F-15 #1309).
+    pub analysis: analysis::ComparerState,
 }
 impl ComparerState {
     /// Add an item from bytes (a response, a file): shown as text, compared
     /// and measured as the bytes.
     pub fn push_bytes(&mut self, raw: &[u8]) {
+        let at = self.items.len();
+        self.push_unselected(raw);
+        self.select_added(at, 1);
+    }
+
+    /// Add two items sent together (a request and its response, two
+    /// responses): Burp selects the first in list 1 and the second in list 2,
+    /// so they are ready to compare.
+    pub fn push_pair(&mut self, first: &[u8], second: &[u8]) {
+        let at = self.items.len();
+        self.push_unselected(first);
+        self.push_unselected(second);
+        self.select_added(at, 2);
+    }
+
+    fn push_unselected(&mut self, raw: &[u8]) {
         self.raws.resize(self.items.len(), None);
         let text = String::from_utf8_lossy(raw).into_owned();
         self.raws
             .push((text.as_bytes() != raw).then(|| raw.to_vec()));
         self.items.push(text);
+    }
+
+    /// Burp's selection when items arrive (Comparer panel, build 51467): one
+    /// new item is selected in the first list when nothing is selected there,
+    /// otherwise in the second; several at once put the first in list 1 and
+    /// the next in list 2.
+    fn select_added(&mut self, first: usize, count: usize) {
+        match count {
+            0 => {}
+            1 if self.sel1.is_none() => self.sel1 = Some(first),
+            1 => self.sel2 = Some(first),
+            _ => {
+                self.sel1 = Some(first);
+                self.sel2 = Some(first + 1);
+            }
+        }
     }
 
     /// The bytes item `i` stands for.
@@ -127,11 +166,14 @@ impl Default for ComparerState {
             hex: false,
             sync: false,
             scroll: egui::Vec2::ZERO,
+            diff_cursor: [None; 2],
+            diff_pending: [None; 2],
             export_path: std::env::temp_dir()
                 .join("comparer.html")
                 .display()
                 .to_string(),
             unit_label: "Words",
+            analysis: analysis::ComparerState::default(),
         }
     }
 }
@@ -193,9 +235,11 @@ pub struct SequencerState {
     pub samples: Vec<Vec<u8>>,
     pub stats: Option<analysis::TokenStats>,
     pub report: Option<analysis::SequencerReport>,
-    /// Bit-level analysis of `seq_samples` (None below 100 tokens) and the
-    /// file its export buttons write to.
-    pub bits: Option<seq_bits::BitReport>,
+    /// The analysis of `samples` (or why it was refused) and the file its
+    /// export buttons write to.
+    pub bits: Option<Result<seq_bits::Report, seq_bits::Refusal>>,
+    /// Burp's token handling and analysis options.
+    pub settings: seq_bits::Settings,
     pub export_path: String,
     pub status: String,
 }
@@ -226,6 +270,7 @@ impl Default for SequencerState {
             stats: None,
             report: None,
             bits: None,
+            settings: seq_bits::Settings::default(),
             export_path: std::env::temp_dir()
                 .join("sequencer-analysis.csv")
                 .display()
@@ -333,6 +378,9 @@ pub struct RepeaterState {
     /// (`ff` and `fe` are both U+FFFD), so the text alone cannot say which
     /// bytes a tab holds.
     pub bodies: std::collections::HashMap<u64, Vec<u8>>,
+    /// Repeater tab groups (R-12): membership and colours, the create/edit
+    /// dialog and the group send in flight (was `App::rep_grp`; F-15 #1309).
+    pub groups: crate::repeater_groups::RepGroupState,
 }
 
 /// Where the body of request text starts.
@@ -447,6 +495,7 @@ impl Default for RepeaterState {
             view: 0,
             req_view: 1,
             bodies: Default::default(),
+            groups: Default::default(),
         }
     }
 }
@@ -549,5 +598,27 @@ mod repeater_body_tests {
         assert_eq!(st.wire_for_group(1, crlf, true), raw(0xff));
         st.keep_body_after_head_change(1, crlf);
         assert_eq!(crate::util::restore_binary_body(crlf.as_bytes()), raw(0xff));
+    }
+}
+
+#[cfg(test)]
+mod comparer_selection_tests {
+    use super::ComparerState;
+
+    /// Burp: the first item goes to list 1, the next to list 2; a pair sent
+    /// together is selected as list 1 / list 2 even when list 1 already had
+    /// a selection.
+    #[test]
+    fn added_items_are_selected_as_burp_does() {
+        let mut c = ComparerState::default();
+        c.push_bytes(b"one");
+        assert_eq!((c.sel1, c.sel2), (Some(0), None));
+        c.push_bytes(b"two");
+        assert_eq!((c.sel1, c.sel2), (Some(0), Some(1)));
+        c.push_bytes(b"three");
+        assert_eq!((c.sel1, c.sel2), (Some(0), Some(2)));
+        c.push_pair(b"req", b"resp");
+        assert_eq!((c.sel1, c.sel2), (Some(3), Some(4)));
+        assert_eq!(c.items.len(), 5);
     }
 }

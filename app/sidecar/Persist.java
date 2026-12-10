@@ -20,9 +20,16 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.Collection;
+import java.util.Comparator;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
-import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.ListIterator;
+import java.util.Objects;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
@@ -66,7 +73,9 @@ final class Persist {
         void notify(String op, String kind, String key, Object v) {
             java.util.ArrayDeque<String> path = new java.util.ArrayDeque<>();
             Store at = this;
+            java.util.Set<Store> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
             while (at.parent != null) {
+                if (!seen.add(at)) { at = null; break; }
                 Map<String, Object> kids = at.parent.kinds.get("ChildObject");
                 if (kids == null || kids.get(at.keyInParent) != at) { at = null; break; }
                 path.addFirst(at.keyInParent);
@@ -87,37 +96,52 @@ final class Persist {
         }
 
         void changed() {
-            onChange.run();
-            if (parent != null) parent.changed();
+            java.util.Set<Store> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+            for (Store at = this; at != null && seen.add(at); at = at.parent) at.onChange.run();
         }
+
+        // As Burp 2026.7 (qa/burp-captures-2026-12-09/montoya-persist): a
+        // null key is the key "null", a null value keeps its key, each kind's
+        // keys are a hash set (in hash order) and a copy, a child object or
+        // list is stored by reference (so later changes to it show).
 
         Object get(String kind, String key) {
             synchronized (LOCK) {
                 Map<String, Object> m = kinds.get(kind);
-                return m == null ? null : m.get(key);
+                return m == null ? null : m.get(String.valueOf(key));
             }
         }
 
         void put(String kind, String key, Object v) {
-            if (v == null) { delete(kind, key); return; }
+            key = String.valueOf(key);
             synchronized (LOCK) {
-                if (v instanceof Store child) { child.parent = this; child.keyInParent = key; }
-                kinds.computeIfAbsent(kind, k -> new LinkedHashMap<>()).put(key, v);
+                // A child that would make its own ancestors part of it keeps
+                // the parent it had, so change notices cannot loop.
+                if (v instanceof Store child && !isAncestorOrSelf(child)) { child.parent = this; child.keyInParent = key; }
+                if (v instanceof Backing b) b.owners.add(new Owner(this, kind, key));
+                kinds.computeIfAbsent(kind, k -> new HashMap<>()).put(key, v);
                 notify("put", kind, key, v);
             }
         }
 
+        private boolean isAncestorOrSelf(Store s) {
+            java.util.Set<Store> seen = java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>());
+            for (Store at = this; at != null && seen.add(at); at = at.parent) if (at == s) return true;
+            return false;
+        }
+
         void delete(String kind, String key) {
+            key = String.valueOf(key);
             synchronized (LOCK) {
                 Map<String, Object> m = kinds.get(kind);
-                if (m != null && m.remove(key) != null) notify("delete", kind, key, null);
+                if (m != null && m.containsKey(key)) { m.remove(key); notify("delete", kind, key, null); }
             }
         }
 
         Set<String> keys(String kind) {
             synchronized (LOCK) {
                 Map<String, Object> m = kinds.get(kind);
-                return m == null ? new LinkedHashSet<>() : new LinkedHashSet<>(m.keySet());
+                return m == null ? new HashSet<>() : new HashSet<>(m.keySet());
             }
         }
     }
@@ -151,7 +175,7 @@ final class Persist {
                 switch (m.getName()) {
                     case "hashCode": return System.identityHashCode(proxy);
                     case "equals": return proxy == a[0];
-                    default: return iface.getSimpleName() + s.kinds;
+                    default: return proxy.getClass().getName() + "@" + Integer.toHexString(System.identityHashCode(proxy));
                 }
             }
             String[] op = split(m.getName());
@@ -162,18 +186,27 @@ final class Persist {
                     Object v = s.get(kind, (String) a[0]);
                     if (v instanceof Store child) return object(child);
                     if (v instanceof byte[] b) return Messages.bytes(b.clone());
+                    if (v instanceof Backing b) return new PList<>(b);
+                    if (v instanceof HttpRequest q) return copy(q);
                     return v;
                 }
                 case "set": {
                     Object v = a[1];
                     if (v instanceof PersistedObject po) v = storeOf(po);
                     else if (v instanceof ByteArray ba) v = ba.getBytes();
-                    else if (v instanceof List<?> l) v = new ArrayList<>(l);
+                    else if (kind.endsWith("List") && v != null) {
+                        if (!(v instanceof PList<?> pl)) throw new IllegalArgumentException("List must be created by the Montoya API");
+                        v = pl.b;
+                    }
                     s.put(kind, (String) a[0], v);
                     return null;
                 }
                 case "delete": s.delete(kind, (String) a[0]); return null;
-                default: return s.keys(kind);
+                default: {
+                    Set<String> ks = s.keys(kind);
+                    if (s == ROOT && kind.equals("ChildObject")) ks.remove(PANELS_KEY);
+                    return ks;
+                }
             }
         };
         Object o = Proxy.newProxyInstance(Persist.class.getClassLoader(), new Class<?>[] { iface }, h);
@@ -198,26 +231,148 @@ final class Persist {
 
     // ------------------------------------------------------------ lists
 
-    /** A PersistedList: an ArrayList behind the List interface. */
-    @SuppressWarnings("unchecked")
+    /** A new, empty PersistedList (PersistedList.persisted*List()). */
     static <T> PersistedList<T> list() {
-        List<T> backing = new ArrayList<>();
-        InvocationHandler h = (proxy, m, args) -> {
-            if (m.getName().equals("equals") && args != null && args.length == 1) return proxy == args[0] || backing.equals(args[0]);
-            if (m.getName().equals("hashCode") && args == null) return backing.hashCode();
-            try {
-                synchronized (LOCK) { return m.invoke(backing, args); }
-            } catch (java.lang.reflect.InvocationTargetException e) {
-                throw e.getCause();
+        return new PList<>(new Backing());
+    }
+
+    /** Where a stored list sits, so a change to it reaches the store. */
+    record Owner(Store store, String kind, String key) {}
+
+    /** A list's values, shared by every PersistedList over it and by the
+     *  stores that hold it. ByteArray elements are kept as byte[] copies. */
+    static final class Backing extends ArrayList<Object> {
+        final List<Owner> owners = new ArrayList<>();
+
+        void changed() {
+            for (Owner o : owners) if (o.store.get(o.kind, o.key) == this) o.store.notify("put", o.kind, o.key, this);
+        }
+
+        @Override public boolean equals(Object o) { return this == o; }
+        @Override public int hashCode() { return System.identityHashCode(this); }
+    }
+
+    static Object in(Object v) { return v instanceof ByteArray ba ? ba.getBytes() : v; }
+
+    static Object out(Object v) {
+        if (v instanceof byte[] b) return Messages.bytes(b.clone());
+        return v;
+    }
+
+    static boolean same(Object stored, Object o) {
+        if (stored instanceof byte[] b) return o instanceof ByteArray ba ? Arrays.equals(b, ba.getBytes()) : o instanceof byte[] x && Arrays.equals(b, x);
+        return Objects.equals(stored, o);
+    }
+
+    static int hash(Object stored) { return stored instanceof byte[] b ? Arrays.hashCode(b) : Objects.hashCode(stored); }
+
+    /** What toArray() gives, as in Burp: the list's own element holders, not
+     *  the values (so new ArrayList<>(list) holds them too); each prints as
+     *  its value and equals only another holder of an equal value. */
+    static final class Node {
+        final Object v;
+        Node(Object v) { this.v = v; }
+        @Override public String toString() { Object o = out(v); return String.valueOf(o); }
+        @Override public boolean equals(Object o) { return o instanceof Node n && same(v, n.v instanceof byte[] b ? Messages.bytes(b) : n.v); }
+        @Override public int hashCode() { return hash(v); }
+    }
+
+    /** A PersistedList as Burp 2026.7's (burp.Zby5 and its kin): a view over
+     *  a shared Backing. listIterator, subList and an iterator's remove are
+     *  not supported; sort calls its comparator even
+     *  when it is null; equals takes any Collection in iteration order;
+     *  toString is Object's, over the content hash. */
+    static final class PList<T> implements PersistedList<T> {
+        final Backing b;
+        PList(Backing b) { this.b = b; }
+
+        private int find(Object o, boolean last) {
+            synchronized (LOCK) {
+                if (last) { for (int i = b.size() - 1; i >= 0; i--) if (same(b.get(i), o)) return i; }
+                else { for (int i = 0; i < b.size(); i++) if (same(b.get(i), o)) return i; }
+                return -1;
             }
-        };
-        return (PersistedList<T>) Proxy.newProxyInstance(Persist.class.getClassLoader(), new Class<?>[] { PersistedList.class }, h);
+        }
+
+        @Override public int size() { synchronized (LOCK) { return b.size(); } }
+        @Override public boolean isEmpty() { return size() == 0; }
+        @Override public boolean contains(Object o) { return find(o, false) >= 0; }
+        @Override public int indexOf(Object o) { return find(o, false); }
+        @Override public int lastIndexOf(Object o) { return find(o, true); }
+        @SuppressWarnings("unchecked")
+        @Override public T get(int i) { synchronized (LOCK) { return (T) out(b.get(i)); } }
+        @SuppressWarnings("unchecked")
+        @Override public T set(int i, T v) { synchronized (LOCK) { Object old = b.set(i, in(v)); b.changed(); return (T) out(old); } }
+        @Override public boolean add(T v) { synchronized (LOCK) { b.add(in(v)); b.changed(); return true; } }
+        @Override public void add(int i, T v) { synchronized (LOCK) { b.add(i, in(v)); b.changed(); } }
+        @SuppressWarnings("unchecked")
+        @Override public T remove(int i) { synchronized (LOCK) { Object old = b.remove(i); b.changed(); return (T) out(old); } }
+        @Override public boolean remove(Object o) { synchronized (LOCK) { int i = find(o, false); if (i < 0) return false; b.remove(i); b.changed(); return true; } }
+        @Override public boolean containsAll(Collection<?> c) { for (Object o : c) if (!contains(o)) return false; return true; }
+        @Override public boolean addAll(Collection<? extends T> c) { return addAll(size(), c); }
+        @Override public boolean addAll(int i, Collection<? extends T> c) {
+            synchronized (LOCK) { List<Object> xs = new ArrayList<>(); for (T v : c) xs.add(in(v)); boolean r = b.addAll(i, xs); if (r) b.changed(); return r; }
+        }
+        @Override public boolean removeAll(Collection<?> c) { return removeIf(c, true); }
+        @Override public boolean retainAll(Collection<?> c) { return removeIf(c, false); }
+        private boolean removeIf(Collection<?> c, boolean ifIn) {
+            synchronized (LOCK) {
+                boolean r = b.removeIf(x -> { for (Object o : c) if (same(x, o)) return ifIn; return !ifIn; });
+                if (r) b.changed();
+                return r;
+            }
+        }
+        @SuppressWarnings("unchecked")
+        @Override public void sort(Comparator<? super T> c) {
+            synchronized (LOCK) { b.sort((x, y) -> c.compare((T) out(x), (T) out(y))); b.changed(); }
+        }
+        @Override public void clear() { synchronized (LOCK) { b.clear(); b.changed(); } }
+        @Override public Iterator<T> iterator() {
+            List<Object> snap;
+            synchronized (LOCK) { snap = new ArrayList<>(b); }
+            Iterator<Object> it = snap.iterator();
+            return new Iterator<T>() {
+                public boolean hasNext() { return it.hasNext(); }
+                @SuppressWarnings("unchecked") public T next() { return (T) out(it.next()); }
+                public void remove() { throw new UnsupportedOperationException("remove"); }
+            };
+        }
+        @Override public Object[] toArray() { synchronized (LOCK) { Object[] a = new Object[b.size()]; for (int i = 0; i < a.length; i++) a[i] = new Node(b.get(i)); return a; } }
+        @SuppressWarnings("unchecked")
+        @Override public <A> A[] toArray(A[] a) {
+            synchronized (LOCK) {
+                int n = b.size();
+                A[] r = a.length >= n ? a : (A[]) java.lang.reflect.Array.newInstance(a.getClass().getComponentType(), n);
+                for (int i = 0; i < n; i++) r[i] = (A) out(b.get(i));
+                if (r.length > n) r[n] = null;
+                return r;
+            }
+        }
+        @Override public ListIterator<T> listIterator() { throw new UnsupportedOperationException(); }
+        @Override public ListIterator<T> listIterator(int i) { throw new UnsupportedOperationException(); }
+        @Override public List<T> subList(int from, int to) { throw new UnsupportedOperationException(); }
+        @Override public boolean equals(Object o) {
+            if (!(o instanceof Collection<?> c)) return false;
+            synchronized (LOCK) {
+                if (c.size() != b.size()) return false;
+                Iterator<?> it = c.iterator();
+                for (Object x : b) { Object y = it.next(); if (!(y instanceof Node n ? same(x, out(n.v)) : same(x, y))) return false; }
+                return true;
+            }
+        }
+        @Override public int hashCode() { synchronized (LOCK) { int h = 1; for (Object x : b) h = 31 * h + hash(x); return h; } }
+        @Override public String toString() { return getClass().getName() + "@" + Integer.toHexString(hashCode()); }
+    }
+
+    /** A request as stored: Burp hands back a new object each time. */
+    static HttpRequest copy(HttpRequest q) {
+        return (HttpRequest) Messages.request(Messages.rawOf(q), q.httpService() == null ? null : Messages.svcOf(q.httpService()), null, HttpRequest.class);
     }
 
     // ------------------------------------------------------------ JSON for WebProbe's project file
 
     static String toJson(Store s) {
-        synchronized (LOCK) { return toJsonLocked(s); }
+        synchronized (LOCK) { return value(s); }
     }
 
     private static String toJsonLocked(Store s) {
@@ -235,8 +390,15 @@ final class Persist {
         return b.append('}').toString();
     }
 
+    /** Stores being written: a child object that contains itself is written
+     *  as an empty object where it repeats, so a cycle cannot stop a save. */
+    private static final ThreadLocal<java.util.Set<Store>> WRITING = ThreadLocal.withInitial(() -> java.util.Collections.newSetFromMap(new java.util.IdentityHashMap<>()));
+
     private static String value(Object v) {
-        if (v instanceof Store s) return toJson(s);
+        if (v instanceof Store s) {
+            if (!WRITING.get().add(s)) return "{}";
+            try { return toJsonLocked(s); } finally { WRITING.get().remove(s); }
+        }
         if (v instanceof String str) return Wire.Json.esc(str);
         if (v instanceof Boolean || v instanceof Number) return String.valueOf(v);
         if (v instanceof byte[] b) return Wire.Json.esc(Wire.b64(b));
@@ -253,9 +415,10 @@ final class Persist {
     }
 
     private static String message(HttpRequest q, HttpResponse r) {
+        // A request built from bytes alone has no service (as in Burp).
         HttpService svc = q.httpService();
-        return "{\"request\":" + Wire.Json.esc(Wire.b64(Messages.rawOf(q))) + ",\"host\":" + Wire.Json.esc(svc.host()) + ",\"port\":" + svc.port()
-                + ",\"secure\":" + svc.secure() + (r == null ? "" : ",\"response\":" + Wire.Json.esc(Wire.b64(Messages.rawOf(r)))) + "}";
+        return "{\"request\":" + Wire.Json.esc(Wire.b64(Messages.rawOf(q))) + ",\"host\":" + Wire.Json.esc(svc == null ? "" : svc.host()) + ",\"port\":" + (svc == null ? 80 : svc.port())
+                + ",\"secure\":" + (svc != null && svc.secure()) + (r == null ? "" : ",\"response\":" + Wire.Json.esc(Wire.b64(Messages.rawOf(r)))) + "}";
     }
 
     /** Replace a store's contents with saved JSON (the same store object, so
@@ -270,10 +433,11 @@ final class Persist {
         s.kinds.clear();
         if (json == null) return;
         for (Map.Entry<String, Object> kind : json.entrySet()) {
-            Map<String, Object> vals = new LinkedHashMap<>();
+            Map<String, Object> vals = new HashMap<>();
             for (Map.Entry<String, Object> e : ((Map<String, Object>) kind.getValue()).entrySet()) {
                 Object v = restore(kind.getKey(), e.getValue());
                 if (v instanceof Store child) { child.parent = s; child.keyInParent = e.getKey(); }
+                if (v instanceof Backing b) b.owners.add(new Owner(s, kind.getKey(), e.getKey()));
                 vals.put(e.getKey(), v);
             }
             s.kinds.put(kind.getKey(), vals);
@@ -282,10 +446,11 @@ final class Persist {
 
     @SuppressWarnings("unchecked")
     private static Object restore(String kind, Object v) {
+        if (v == null) return null;
         if (kind.endsWith("List") && v instanceof List<?> l) {
-            PersistedList<Object> out = list();
+            Backing out = new Backing();
             String one = kind.substring(0, kind.length() - 4);
-            for (Object x : l) out.add(restore(one, x));
+            for (Object x : l) out.add(in(restore(one, x)));
             return out;
         }
         switch (kind) {
@@ -304,6 +469,49 @@ final class Persist {
             }
             default: return v;
         }
+    }
+
+    // ------------------------------------------------------------ settings panels
+
+    /** The project's settings-panel values sit under this child-object key
+     *  of the extension's data, which extensionData() does not list. */
+    static final String PANELS_KEY = "\u0000settingsPanels";
+
+    static Store projectSettings(String panel) {
+        synchronized (LOCK) {
+            Store all = ROOT.get("ChildObject", PANELS_KEY) instanceof Store s ? s : null;
+            if (all == null) { all = new Store(); ROOT.put("ChildObject", PANELS_KEY, all); }
+            Store mine = all.get("ChildObject", panel) instanceof Store s ? s : null;
+            if (mine == null) { mine = new Store(); all.put("ChildObject", panel, mine); }
+            return mine;
+        }
+    }
+
+    private static final Map<String, Store> USER_PANELS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** A user-settings panel's values: a file of their own beside the
+     *  extension's preferences, written by WebProbe from delta frames. */
+    static Store userSettings(String panel) {
+        return USER_PANELS.computeIfAbsent(panel, k -> {
+            Store s = new Store();
+            Path file = prefsFile();
+            if (file == null) return s;
+            String base = file.getFileName().toString();
+            Path own = file.resolveSibling(base.substring(0, base.length() - 5) + ".settings-" + k.replaceAll("[^A-Za-z0-9._ -]", "_") + ".json");
+            if (Files.isRegularFile(own)) {
+                try {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> json = (Map<String, Object>) Wire.Json.parse(Files.readString(own, StandardCharsets.UTF_8));
+                    fromJson(s, json);
+                } catch (Exception e) {
+                    Logs.error("[bridge] could not read settings " + own + ": " + e);
+                }
+            }
+            s.frame = "prefs";
+            s.fileKey = own.getFileName().toString();
+            s.deltaSink = Wire::send;
+            return s;
+        });
     }
 
     // ------------------------------------------------------------ preferences

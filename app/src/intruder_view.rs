@@ -17,11 +17,10 @@ pub struct IntruderView {
     pub add: String,
     pub load_path: String,
     pub paste_pending: bool,
-    pub results_open: bool,
+    /// The attack's number (#1253: counted across tabs, as Burp numbers
+    /// its attacks) and its results window.
     pub attack_no: usize,
-    pub row_sel: Option<usize>,
-    pub res_req_pane: msgpane::PaneState,
-    pub res_resp_pane: msgpane::PaneState,
+    pub win: intruder_ui::AttackWindow,
     /// Intruder attack settings, running attack and results-window state (C-05..C-07).
     pub x: intruder_ui::IntruderExtra,
     pub req: String,
@@ -39,8 +38,6 @@ pub struct IntruderView {
     pub ext_proc: Vec<String>,
     /// Per payload set: its Payload processing rules, in order (#891).
     pub rules: Vec<Vec<intruder::ProcessingRule>>,
-    /// Shared table state for the intruder result list.
-    pub table: table::TableState,
     /// #663: the Intruder tabs. This view is the active tab's; the others
     /// are parked here.
     pub tabs: IntruderTabs,
@@ -268,11 +265,8 @@ impl Default for IntruderView {
             add: String::new(),
             load_path: String::new(),
             paste_pending: false,
-            results_open: false,
             attack_no: 0,
-            row_sel: None,
-            res_req_pane: msgpane::PaneState::default(),
-            res_resp_pane: msgpane::PaneState::default(),
+            win: intruder_ui::AttackWindow::default(),
             x: intruder_ui::IntruderExtra::default(),
             req: String::new(),
             https: false,
@@ -282,7 +276,6 @@ impl Default for IntruderView {
             sources: Vec::new(),
             ext_proc: Vec::new(),
             rules: Vec::new(),
-            table: table::TableState::sorted(),
             tabs: IntruderTabs::default(),
         }
     }

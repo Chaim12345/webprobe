@@ -16,14 +16,64 @@ pub struct Chooser {
     /// Shown at launch (adds "Continue with the current project").
     pub at_start: bool,
     path: String,
+    /// Burp's "Name" for a new project on disk (`newProjectNameTextBox`):
+    /// with no file chosen, the file is named from it.
+    name: String,
     checked: Option<(String, Result<project_files::Summary, String>)>,
+}
+
+/// Burp's file name for a new project called `name` (burp.Zb4p / Ziqt):
+/// each of `/ \ ? % * : | " < >` and each run of ASCII whitespace becomes
+/// `-`, and the date is put in front unless the name already starts with
+/// one: "My scan" on 2026-12-09 is `2026-12-09-My-scan.burp`. WebProbe keeps
+/// times in UTC, so the date is UTC.
+pub fn project_file_name(name: &str, today: time::Date) -> String {
+    let mut clean = String::with_capacity(name.len());
+    let mut in_space = false;
+    for ch in name.chars() {
+        // Java's `\s`: space, tab, newline, vertical tab, form feed, return.
+        if matches!(ch, ' ' | '\t' | '\n' | '\u{0b}' | '\u{0c}' | '\r') {
+            if !in_space {
+                clean.push('-');
+            }
+            in_space = true;
+            continue;
+        }
+        in_space = false;
+        clean.push(if "/\\?%*:|\"<>".contains(ch) { '-' } else { ch });
+    }
+    let b = name.as_bytes();
+    // Burp's `^\d\d\d\d-\d\d-\d\d.*$`: Java's `.` stops at line breaks.
+    let dated = b.len() >= 10
+        && b[..10].iter().enumerate().all(|(i, c)| {
+            if i == 4 || i == 7 {
+                *c == b'-'
+            } else {
+                c.is_ascii_digit()
+            }
+        })
+        && !name[10..].contains(['\n', '\r', '\u{85}', '\u{2028}', '\u{2029}']);
+    if dated {
+        format!("{clean}.burp")
+    } else {
+        format!(
+            "{:04}-{:02}-{:02}-{clean}.burp",
+            today.year(),
+            u8::from(today.month()),
+            today.day()
+        )
+    }
 }
 
 fn after_switch(app: &mut App, path: &str, what: &str) {
     app.hist.cache_key.clear();
     app.target.site_cache_key.clear();
     app.hist.sel = None;
-    project_files::note_used(path);
+    // The unit tests switch to throwaway projects in the temp folder; those
+    // must not reach the user's recent list (~/.config/webprobe).
+    if !cfg!(test) {
+        project_files::note_used(path);
+    }
     // The session now belongs to a project that loaded.
     app.proj.load_failed = false;
     app.proj.status = what.to_string();
@@ -247,12 +297,41 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     let p = path.clone();
                     action = Some(Box::new(move |app| open(app, &p)));
                 }
+                let name = app.proj.chooser.name.trim().to_string();
                 if ui
-                    .add_enabled(!path.is_empty(), egui::Button::new("New"))
+                    .add_enabled(
+                        !path.is_empty() || !name.is_empty(),
+                        egui::Button::new("New"),
+                    )
+                    .on_disabled_hover_text("Enter a name or choose a file for the new project")
                     .clicked()
                 {
-                    let p = path.clone();
+                    // Burp: with no file chosen, the name gives the file.
+                    let p = if path.is_empty() {
+                        project_file_name(&name, time::OffsetDateTime::now_utc().date())
+                    } else {
+                        path.clone()
+                    };
                     action = Some(Box::new(move |app| new_project(app, Some(&p))));
+                }
+            });
+            ui.horizontal(|ui| {
+                ui.label("Name:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut app.proj.chooser.name)
+                        .desired_width(240.0)
+                        .hint_text("name of the new project"),
+                );
+                let name = app.proj.chooser.name.trim();
+                if !name.is_empty() && app.proj.chooser.path.trim().is_empty() {
+                    ui.label(
+                        RichText::new(format!(
+                            "File: {}",
+                            project_file_name(name, time::OffsetDateTime::now_utc().date())
+                        ))
+                        .size(12.0)
+                        .color(theme::ink_dim()),
+                    );
                 }
             });
             if let Some((p, r)) = &app.proj.chooser.checked {
@@ -303,6 +382,29 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
+    /// Outputs of burp.Zb4p.Zn / Ziqt.Ze from Burp 2026.7.1 (reflection, 2026-12-09).
+    #[test]
+    fn new_project_files_are_named_as_burp_names_them() {
+        let today = time::Date::from_calendar_date(2026, time::Month::December, 9).unwrap();
+        for (name, file) in [
+            ("My scan", "2026-12-09-My-scan.burp"),
+            ("2026-12-09-x", "2026-12-09-x.burp"),
+            (
+                "a/b\\c:d*e?f\"g<h>i|j",
+                "2026-12-09-a-b-c-d-e-f-g-h-i-j.burp",
+            ),
+            ("  lead trail  ", "2026-12-09--lead-trail-.burp"),
+            ("a--b  c", "2026-12-09-a--b-c.burp"),
+            ("a /\\ b", "2026-12-09-a----b.burp"),
+            ("tab\there", "2026-12-09-tab-here.burp"),
+            ("x\u{a0}y", "2026-12-09-x\u{a0}y.burp"),
+            ("dots.and,commas;x", "2026-12-09-dots.and,commas;x.burp"),
+            ("a.burp", "2026-12-09-a.burp.burp"),
+        ] {
+            assert_eq!(super::project_file_name(name, today), file, "{name:?}");
+        }
+    }
+
     use super::*;
     use crate::{logger, net, project, scan};
 
@@ -504,7 +606,7 @@ mod tests {
             let discovery = std::sync::Arc::new(crate::discovery::Progress::default());
             app.sequencer.live_stop = Some(capture.clone());
             app.eng.discovery.run = Some(discovery.clone());
-            app.intr.results_open = true;
+            app.intr.win.open = true;
             (capture, discovery)
         };
         let (capture, discovery) = arm(&mut app);
@@ -514,7 +616,7 @@ mod tests {
             "settings import: capture runs on"
         );
         assert!(!discovery.stop.load(Ordering::SeqCst));
-        assert!(app.intr.results_open);
+        assert!(app.intr.win.open);
 
         let tab = app.shared.repeaters.lock()[0].id;
         let sending = app.shared.rep.begin(tab);
@@ -532,7 +634,7 @@ mod tests {
             "discovery was stopped"
         );
         assert!(app.sequencer.live_stop.is_none());
-        assert!(!app.intr.results_open && app.intr.x.run.is_none());
+        assert!(!app.intr.win.open && app.intr.x.run.is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -665,6 +767,98 @@ mod tests {
             "not a project",
             "the unreadable file is left as it was"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1313: a restart (a fresh App restoring the project file the last one
+    /// saved) brings back the selected tool tab and each open task's run
+    /// state: a paused scan reopens paused, and a scan that was waiting does
+    /// not come back paused.
+    #[test]
+    fn a_restart_restores_the_selected_tab_and_paused_tasks() {
+        let dir = std::env::temp_dir().join(format!("wp-restart-restore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("p.json");
+
+        // The tasks are listed directly, not enqueued: the runner must not
+        // claim one mid-test.
+        let mut first = App::new(net::Shared::in_memory());
+        first.proj.path = file.display().to_string();
+        let task = |id: u64, name: &str, state| crate::tasks::ScanTask {
+            config_name: None,
+            id,
+            name: name.into(),
+            kind: crate::tasks::TaskKind::Crawl {
+                urls: vec!["http://127.0.0.1:9/".into()],
+            },
+            state,
+            done: 0,
+            total: Some(0),
+            issues_found: 0,
+            errors: 0,
+            created: 0,
+            finished: None,
+        };
+        first
+            .shared
+            .tasks
+            .lock()
+            .push(task(80, "paused scan", crate::tasks::TaskState::Paused));
+        first
+            .shared
+            .tasks
+            .lock()
+            .push(task(81, "waiting scan", crate::tasks::TaskState::Queued));
+        first.tab = crate::nav::Tab::Repeater;
+        crate::project_io::save_project(&mut first, false).unwrap();
+
+        let mut second = App::new(net::Shared::in_memory());
+        second.tab = crate::nav::Tab::Dashboard;
+        second.proj.path = file.display().to_string();
+        crate::project_io::restore_project(&mut second, true);
+        assert!(!second.proj.load_failed, "{}", second.proj.status);
+        assert!(
+            second.tab == crate::nav::Tab::Repeater,
+            "the selected tab comes back"
+        );
+        let state_of = |name: &str| {
+            second
+                .shared
+                .tasks
+                .lock()
+                .iter()
+                .find(|t| t.name == name)
+                .map(|t| t.state)
+        };
+        assert_eq!(
+            state_of("paused scan"),
+            Some(crate::tasks::TaskState::Paused),
+            "a paused scan reopens paused"
+        );
+        // The restore enqueues a waiting scan, so the runner may already
+        // have claimed or finished it: every state but Paused proves the
+        // pause landed only on the scan that was paused.
+        let waiting = state_of("waiting scan");
+        assert!(
+            waiting.is_some() && waiting != Some(crate::tasks::TaskState::Paused),
+            "a waiting scan must not come back paused, got {waiting:?}"
+        );
+        // Leave no crawl aimed at the dead port running past the test.
+        let waiting_id = second
+            .shared
+            .tasks
+            .lock()
+            .iter()
+            .find(|t| t.name == "waiting scan")
+            .map(|t| t.id);
+        if let Some(id) = waiting_id {
+            crate::tasks::cancel(&second.shared, id);
+        }
+        let _ = second
+            .shared
+            .scan
+            .wait_idle(Some(std::time::Duration::from_secs(10)));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

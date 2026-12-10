@@ -1,0 +1,64 @@
+name: Coverage
+
+# Per-crate line coverage (roadmap F-17), published on every parity push and
+# on demand. Pull requests stay on the workspace gate; coverage doubles a
+# run's cost and its number changes on merge, not on review.
+
+on:
+  push:
+    branches: ["parity/**"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Every merged commit keeps its own coverage run.
+concurrency:
+  group: coverage-${{ github.ref }}-${{ github.run_id }}
+  cancel-in-progress: false
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    working-directory: app
+
+jobs:
+  coverage:
+    name: Per-crate line coverage (roadmap F-17)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record covered commit
+        run: git rev-parse HEAD
+      - name: Install desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes pkg-config libx11-dev libxcb-render0-dev libxcb-shape0-dev libxcb-xfixes0-dev libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl1-mesa-dev
+      - name: Install pinned Rust with coverage tools
+        run: rustup toolchain install 1.100.0 --profile minimal --component llvm-tools-preview
+      - name: Install cargo-llvm-cov
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+          shared-key: coverage
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Measure workspace line coverage
+        run: cargo llvm-cov --workspace --features mcp --locked --json --output-path ../coverage.json
+      - name: Publish the per-crate table
+        working-directory: ${{ github.workspace }}
+        run: python3 scripts/coverage-per-crate.py coverage.json --summary "$GITHUB_STEP_SUMMARY" --markdown coverage.md
+      - name: Upload the coverage report
+        uses: actions/upload-artifact@v4
+        with:
+          name: coverage-${{ github.sha }}
+          path: |
+            coverage.json
+            coverage.md
+          if-no-files-found: error

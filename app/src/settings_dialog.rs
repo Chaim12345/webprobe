@@ -42,7 +42,7 @@ pub const PAGES: &[PageDef] = &[
         label: "Intruder",
         pane: SettingsPane::Intruder,
         kind: Kind::User,
-        keywords: "resource pool concurrent requests delay retries grep match extract payloads attack",
+        keywords: "resource pool concurrent requests delay retries grep match extract payloads attack closing result windows history",
     },
     PageDef {
         group: "Tools",
@@ -225,6 +225,8 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
                 "Defaults for new attacks. They apply to the next attack you start.",
             );
             ui.add_space(6.0);
+            crate::intruder_history::settings_panel(ui, &mut app.dash.attacks.close);
+            ui.add_space(8.0);
             crate::intruder_ui::resource_pool_panel(ui, &mut app.intr.x);
             ui.add_space(8.0);
             crate::intruder_ui::settings_panel(ui, &mut app.intr.x);
@@ -604,7 +606,7 @@ pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
                 .color(theme::ink_dim()),
         );
         ui.add(
-            egui::TextEdit::singleline(&mut app.port_txt)
+            egui::TextEdit::singleline(&mut app.shell.port_txt)
                 .desired_width(90.0)
                 .font(egui::TextStyle::Monospace),
         );
@@ -614,7 +616,7 @@ pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
                 .color(theme::ink_faint()),
         );
         if ui.button("Restart listener").clicked()
-            && let Ok(p) = app.port_txt.trim().parse::<u16>()
+            && let Ok(p) = app.shell.port_txt.trim().parse::<u16>()
         {
             app.shared.listen.proxy_port.store(p, Ordering::SeqCst);
             app.shared.listen.restart.store(true, Ordering::SeqCst);
@@ -691,7 +693,7 @@ pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
         );
         if ui.link("Open it").clicked() {
             app.tab = crate::nav::Tab::Proxy;
-            app.proxy_sub = 3;
+            app.hist.proxy_sub = 3;
             close(app);
         }
     });

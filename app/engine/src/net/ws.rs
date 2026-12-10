@@ -323,11 +323,12 @@ impl WsWatch {
         to_server: bool,
         binary: bool,
         payload: &mut Vec<u8>,
+        ann: &mut webprobe_support::ext::Annotations,
     ) -> webprobe_support::ext::WsVerdict {
         use webprobe_support::ext::WsVerdict;
         let mut verdict = WsVerdict::Continue;
         for h in &self.hooks {
-            match h.ws_message(self.socket, stage, to_server, binary, payload) {
+            match h.ws_message(self.socket, stage, to_server, binary, payload, ann) {
                 WsVerdict::Drop => return WsVerdict::Drop,
                 WsVerdict::Continue => {}
                 v => verdict = v,
@@ -561,6 +562,7 @@ pub fn ws_message(
     let mut hold = ws_should_hold(shared, client_to_server)
         && (!shared.ws.intercept_in_scope.load(Ordering::SeqCst) || ws_in_scope(shared, host));
     let watch = st.watch.clone();
+    let mut ann = webprobe_support::ext::Annotations::default();
     if let Some(w) = &watch {
         let before = payload.clone();
         match w.message(
@@ -568,6 +570,7 @@ pub fn ws_message(
             client_to_server,
             binary,
             &mut payload,
+            &mut ann,
         ) {
             webprobe_support::ext::WsVerdict::Drop => {
                 shared.log(&format!(
@@ -622,6 +625,22 @@ pub fn ws_message(
             }
         }
     }
+    // History keeps the message as the received stage, match and replace
+    // and interception left it, with its annotations; the to-be-sent stage
+    // comes after (Burp 2026.7.1, golden montoya-websocket: a message an
+    // extension's MessageHandler drops on its way to the server is still in
+    // history, unedited).
+    let hid = ws_record(
+        shared,
+        host,
+        st.socket,
+        direction,
+        ws_opcode_name(opcode),
+        &payload,
+    );
+    if !ann.notes.is_empty() || ann.highlight.is_some() {
+        shared.ws.annotations.lock().insert(hid, ann.clone());
+    }
     if let Some(w) = &watch {
         let before = payload.clone();
         if w.message(
@@ -629,6 +648,7 @@ pub fn ws_message(
             client_to_server,
             binary,
             &mut payload,
+            &mut ann,
         ) == webprobe_support::ext::WsVerdict::Drop
         {
             shared.log(&format!(
@@ -638,14 +658,6 @@ pub fn ws_message(
         }
         changed |= payload != before;
     }
-    let hid = ws_record(
-        shared,
-        host,
-        st.socket,
-        direction,
-        ws_opcode_name(opcode),
-        &payload,
-    );
     if !changed {
         return Ok(msg.raw);
     }
@@ -783,7 +795,7 @@ fn handshake_response(
     ann: &mut webprobe_support::ext::Annotations,
 ) -> Option<Vec<u8>> {
     let mut resp = if mr_on {
-        shared.mr_response.lock().clone().apply(upstream)
+        shared.mr.response.lock().clone().apply(upstream)
     } else {
         upstream.to_vec()
     };
@@ -798,6 +810,7 @@ fn handshake_originals(upstream: &[u8], delivered: &[u8]) -> super::hist::Origin
     super::hist::Originals {
         req: None,
         resp: (upstream != delivered).then(|| upstream.to_vec().into()),
+        timing: None,
     }
 }
 
@@ -807,17 +820,25 @@ fn both_upgraded(upstream: &[u8], delivered: &[u8]) -> bool {
     util::parse_http(upstream).status == "101" && util::parse_http(delivered).status == "101"
 }
 
-pub fn handle_websocket<C: ProxyIo>(shared: Arc<Shared>, mut client: C, req: Vec<u8>) {
+/// `default_port` is the port a portless Host means: 80 on a direct proxy
+/// connection, the CONNECT port inside a cleartext tunnel, as for every
+/// other request the tunnel carries (`serve_plain`).
+pub fn handle_websocket<C: ProxyIo>(
+    shared: Arc<Shared>,
+    mut client: C,
+    req: Vec<u8>,
+    default_port: u16,
+) {
     let parts = util::parse_http(&req);
-    let (host, port) = host_of(&parts, 80);
-    let req_session = match apply_session_rules(&shared, &req, 80) {
+    let (host, port) = host_of(&parts, default_port);
+    let req_session = match apply_session_rules(&shared, &req, default_port) {
         Ok(request) => request,
         Err(error) => {
             shared.log(&error);
             return;
         }
     };
-    let req_rules = shared.mr_request.lock().clone();
+    let req_rules = shared.mr.request.lock().clone();
     // #939: the HTTP rules' "Only apply to in-scope items" covers upgrades.
     let mr_on = mr_applies(&shared, &host, port, false, &req_session);
     let mut req_out = if mr_on {
@@ -906,7 +927,7 @@ pub fn handle_websocket<C: ProxyIo>(shared: Arc<Shared>, mut client: C, req: Vec
         &req_out,
         Some(delivered.clone()),
         None,
-        80,
+        default_port,
         false,
         listener_port(&shared),
         false,
@@ -927,11 +948,15 @@ pub fn handle_websocket<C: ProxyIo>(shared: Arc<Shared>, mut client: C, req: Vec
     relay_ws_tls(&shared, &mut client, &mut upstream, host, setup);
 }
 
-pub fn write_nonblocking<W: Write>(stream: &mut W, mut bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_nonblocking<W: ProxyIo + ?Sized>(
+    stream: &mut W,
+    mut bytes: &[u8],
+) -> std::io::Result<()> {
     // A peer that stops reading ends the relay after the normal timeout.
     let deadline = std::time::Instant::now() + Duration::from_millis(READ_TIMEOUT_MS);
-    // WouldBlock starts at 2 ms and backs off to 30 ms. A write that moves
-    // bytes resets it, so a busy peer stays responsive.
+    // A stream with a socket waits for the kernel to say it can take more
+    // (AR-06). One without (an HTTP/2 stream) backs off from 2 ms to 30 ms;
+    // a write that moves bytes resets it, so a busy peer stays responsive.
     let mut backoff = IdleBackoff::standard();
     while !bytes.is_empty() {
         match stream.write(bytes) {
@@ -952,7 +977,16 @@ pub fn write_nonblocking<W: Write>(stream: &mut W, mut bytes: &[u8]) -> std::io:
                         "the peer stopped reading",
                     ));
                 }
-                std::thread::sleep(backoff.idle_for())
+                match stream.socket() {
+                    Some(socket) => {
+                        let left = deadline.saturating_duration_since(std::time::Instant::now());
+                        webprobe_support::io_traits::wait_writable(
+                            socket,
+                            left.min(Duration::from_millis(250)),
+                        )
+                    }
+                    None => std::thread::sleep(backoff.idle_for()),
+                }
             }
             Err(e) => return Err(e),
         }
@@ -1138,7 +1172,7 @@ pub fn handle_tls_websocket<C: ProxyIo>(
             return;
         }
     };
-    let req_rules = shared.mr_request.lock().clone();
+    let req_rules = shared.mr.request.lock().clone();
     // #939: the HTTP rules' "Only apply to in-scope items" covers upgrades.
     let mr_on = mr_applies(shared, &host, port, true, &req_session);
     let mut req_out = if mr_on {
@@ -1280,6 +1314,18 @@ impl Write for WsClientConn {
         match self {
             WsClientConn::Plain(s) => s.flush(),
             WsClientConn::Tls(s) => s.flush(),
+        }
+    }
+}
+
+impl ProxyIo for WsClientConn {
+    fn set_nonblocking_io(&self, nonblocking: bool) -> std::io::Result<()> {
+        self.set_nonblocking(nonblocking)
+    }
+    fn socket(&self) -> Option<&TcpStream> {
+        match self {
+            WsClientConn::Plain(s) => Some(s),
+            WsClientConn::Tls(s) => Some(s.get_ref()),
         }
     }
 }

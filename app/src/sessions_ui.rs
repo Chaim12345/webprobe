@@ -7,6 +7,22 @@ use crate::net;
 use crate::theme::{self};
 use crate::tools::hint;
 
+/// The macro editor: the name being edited and the request text.
+pub struct MacroEditor {
+    pub name: String,
+    pub request: String,
+}
+
+impl Default for MacroEditor {
+    fn default() -> Self {
+        MacroEditor {
+            name: "Macro 1".to_string(),
+            // Empty: a prefilled example host would get real traffic from Test macro.
+            request: String::new(),
+        }
+    }
+}
+
 /// Burp's Sessions > Cookie jar: which tools' responses update the jar, which
 /// tools' requests get its cookies, and the jar's contents ("Open cookie jar").
 fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
@@ -221,6 +237,11 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
         .map(|m| m.name.clone())
         .collect();
     let mut remove = None;
+    // Burp applies the rules in order, so order is editable (Up/Down), and
+    // Duplicate copies a rule as "<name> - copy".
+    let mut moved: Option<(usize, usize)> = None;
+    let mut duplicate = None;
+    let count = rules.len();
     for (i, rule) in rules.iter_mut().enumerate() {
         ui.push_id(("session_rule", i), |ui| {
             // Wraps at a narrow width, so "Remove" stays reachable (#391).
@@ -309,8 +330,33 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                             .hint_text(hint_text),
                     );
                 }
-                if ui.button("Remove").clicked() {
+                if ui
+                    .button("Remove")
+                    .on_hover_text("Remove the selected rule")
+                    .clicked()
+                {
                     remove = Some(i);
+                }
+                if ui
+                    .add_enabled(i > 0, egui::Button::new("Up"))
+                    .on_hover_text("Move the selected rule up")
+                    .clicked()
+                {
+                    moved = Some((i, i - 1));
+                }
+                if ui
+                    .add_enabled(i + 1 < count, egui::Button::new("Down"))
+                    .on_hover_text("Move the selected rule down")
+                    .clicked()
+                {
+                    moved = Some((i, i + 1));
+                }
+                if ui
+                    .button("Duplicate")
+                    .on_hover_text("Duplicate the selected rule")
+                    .clicked()
+                {
+                    duplicate = Some(i);
                 }
             });
             ui.horizontal_wrapped(|ui| {
@@ -361,8 +407,18 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
     }
     if let Some(i) = remove {
         rules.remove(i);
+    } else if let Some((a, b)) = moved {
+        rules.swap(a, b);
+    } else if let Some(i) = duplicate {
+        let mut copy = rules[i].clone();
+        copy.name = net::duplicate_name(&copy.name);
+        rules.insert(i + 1, copy);
     }
-    if ui.button("+ session rule").clicked() {
+    if ui
+        .button("Add")
+        .on_hover_text("Create a new rule")
+        .clicked()
+    {
         rules.push(net::SessionRule::new());
     }
     *app.shared.session.rules.lock() = rules;
@@ -380,7 +436,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
     let macros = app.shared.session.macros.lock().clone();
     egui::Grid::new("macros")
         .striped(true)
-        .num_columns(3)
+        .num_columns(4)
         .show(ui, |ui| {
             for (i, m) in macros.iter().enumerate() {
                 ui.label(
@@ -399,8 +455,19 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                     ));
                 }
                 if ui.button("load into editor").clicked() {
-                    app.macro_name = m.name.clone();
-                    app.macro_request = m.request.clone();
+                    app.shell.macro_ed.name = m.name.clone();
+                    app.shell.macro_ed.request = m.request.clone();
+                }
+                if ui
+                    .button("Duplicate")
+                    .on_hover_text("Duplicate the selected macro")
+                    .clicked()
+                {
+                    let mut copy = m.clone();
+                    copy.name = net::duplicate_name(&copy.name);
+                    let mut list = app.shared.session.macros.lock();
+                    let at = (i + 1).min(list.len());
+                    list.insert(at, copy);
                 }
                 if ui.button("x").clicked() {
                     app.shared.session.macros.lock().remove(i);
@@ -410,18 +477,21 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
         });
     ui.horizontal(|ui| {
         ui.add(
-            egui::TextEdit::singleline(&mut app.macro_name)
+            egui::TextEdit::singleline(&mut app.shell.macro_ed.name)
                 .desired_width(130.0)
                 .font(egui::TextStyle::Monospace),
         );
-        if ui.button("Save macro").clicked() && !app.macro_name.trim().is_empty() {
+        if ui.button("Save macro").clicked() && !app.shell.macro_ed.name.trim().is_empty() {
             let mut macros = app.shared.session.macros.lock();
-            if let Some(existing) = macros.iter_mut().find(|m| m.name == app.macro_name) {
-                existing.request = app.macro_request.clone();
+            if let Some(existing) = macros
+                .iter_mut()
+                .find(|m| m.name == app.shell.macro_ed.name)
+            {
+                existing.request = app.shell.macro_ed.request.clone();
             } else {
                 macros.push(net::Macro {
-                    name: app.macro_name.clone(),
-                    request: app.macro_request.clone(),
+                    name: app.shell.macro_ed.name.clone(),
+                    request: app.shell.macro_ed.request.clone(),
                 });
             }
         }
@@ -446,18 +516,23 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
             && let Some(e) = selected
         {
             // An editor still holding a single plain request becomes step one.
-            if !app.macro_request.trim().is_empty() && !app.macro_request.contains("###") {
-                app.macro_request =
-                    crate::macros::step_text(app.macro_request.as_bytes(), false, &[]);
+            if !app.shell.macro_ed.request.trim().is_empty()
+                && !app.shell.macro_ed.request.contains("###")
+            {
+                app.shell.macro_ed.request =
+                    crate::macros::step_text(app.shell.macro_ed.request.as_bytes(), false, &[]);
             }
-            app.macro_request.push_str(&crate::macros::step_text(
-                &crate::util::origin_form(&e.req_raw),
-                e.https,
-                &[],
-            ));
+            app.shell
+                .macro_ed
+                .request
+                .push_str(&crate::macros::step_text(
+                    &crate::util::origin_form(&e.req_raw),
+                    e.https,
+                    &[],
+                ));
         }
         if ui.button("Test macro").clicked() {
-            let lines: Vec<String> = net::run_macro_text(&app.shared, &app.macro_request)
+            let lines: Vec<String> = net::run_macro_text(&app.shared, &app.shell.macro_ed.request)
                 .iter()
                 .enumerate()
                 .map(|(i, r)| {
@@ -478,7 +553,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                         String::new()
                     } else {
                         format!(
-                            "  derived: {}",
+                            "  filled: {}",
                             r.derived
                                 .iter()
                                 .map(|(n, v)| format!("{n}={v}"))
@@ -503,7 +578,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
     });
     hint(
         ui,
-        "Separate steps with a line starting with ###. Add 'https' to send a step over TLS and 'derive=name1,name2' to fill those parameters from the previous response.",
+        "Separate steps with a line starting with ###. On that line: 'https' sends the step over TLS; 'derive=csrf,token@1' fills parameters from the previous response (or step 1's); 'preset=user:bob' sets a fixed value (%20 for a space); 'nocookies' leaves out the session cookie jar's cookies and 'noaccept' keeps this response's cookies out of the jar.",
     );
     let results: Vec<String> = ui.data_mut(|d| d.get_temp(test_id)).unwrap_or_default();
     for line in &results {
@@ -518,7 +593,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
         .id_salt("macro_scroll")
         .max_height(180.0)
         .show(ui, |ui| {
-            egui::TextEdit::multiline(&mut app.macro_request)
+            egui::TextEdit::multiline(&mut app.shell.macro_ed.request)
                 .font(egui::TextStyle::Monospace)
                 .code_editor()
                 .desired_rows(7)

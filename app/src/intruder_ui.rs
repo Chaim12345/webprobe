@@ -36,15 +36,6 @@ pub struct IntruderExtra {
     /// Grep - Extract item being defined.
     pub extract_form: ExtractForm,
     pub csv_path: String,
-    /// Cached sort: (rows, column, ascending) -> row order.
-    order_key: (usize, usize, bool),
-    order: Vec<usize>,
-    /// When the order was last computed: while an attack adds rows, a sorted
-    /// table is re-sorted at most twice a second (new rows go at the end in
-    /// between) instead of every frame.
-    order_at: Option<std::time::Instant>,
-    /// Rows were appended unsorted and still need a sort.
-    order_dirty: bool,
     /// An attack whose extension payloads are being made off the UI thread
     /// (generator / processor calls into the sidecar): its result, and the
     /// flag Stop sets so it never starts.
@@ -77,7 +68,29 @@ pub fn rule_draft_of(rule: &intruder::Processor) -> RuleDraft {
         P::AddPrefix(t) => (0, t.clone(), String::new()),
         P::AddSuffix(t) => (1, t.clone(), String::new()),
         P::MatchReplace { regex, replacement } => (2, regex.clone(), replacement.clone()),
-        P::Substring { start, end } => (3, start.to_string(), end.to_string()),
+        // A rule saved before #1118 (start and end offsets) loads as Burp's
+        // offset and length when it can; otherwise as its start only.
+        P::Substring { start, end } => match (usize::try_from(*start), usize::try_from(*end)) {
+            (Ok(s), Ok(e)) if e >= s => (3, s.to_string(), (e - s).to_string()),
+            _ => (3, start.max(&0).to_string(), String::new()),
+        },
+        P::SubstringLen { offset, length } => (3, offset.to_string(), length.to_string()),
+        P::ReverseSubstring { offset, length } => (18, offset.to_string(), length.to_string()),
+        P::AddRaw { before: true } => (19, String::new(), String::new()),
+        P::AddRaw { before: false } => (20, String::new(), String::new()),
+        P::UrlDecode => (21, String::new(), String::new()),
+        P::HtmlDecode => (22, String::new(), String::new()),
+        P::HexDecode => (23, String::new(), String::new()),
+        P::ReplaceBase => (24, String::new(), String::new()),
+        P::ReplaceCollaborator {
+            regex,
+            include_location,
+        } => (
+            if *include_location { 26 } else { 25 },
+            regex.clone(),
+            String::new(),
+        ),
+        P::InvokeExtension { processor } => (27, processor.clone(), String::new()),
         P::Reverse => (4, String::new(), String::new()),
         P::Lowercase => (5, String::new(), String::new()),
         P::Uppercase => (6, String::new(), String::new()),
@@ -86,7 +99,26 @@ pub fn rule_draft_of(rule: &intruder::Processor) -> RuleDraft {
         P::UrlEncodeAll => (9, String::new(), String::new()),
         P::UrlEncodeKey => (10, String::new(), String::new()),
         P::HtmlEncode => (11, String::new(), String::new()),
+        P::UrlEncodeAllUnicode => (32, String::new(), String::new()),
+        P::HtmlEncodeAll => (33, String::new(), String::new()),
+        P::HtmlEncodeAllNumeric => (34, String::new(), String::new()),
+        P::HtmlEncodeAllHex => (35, String::new(), String::new()),
+        P::Propername => (36, String::new(), String::new()),
+        P::ProperNameKeep => (37, String::new(), String::new()),
+        P::Hash(name) => (
+            38 + MORE_HASHES.iter().position(|h| h == name).unwrap_or(0),
+            String::new(),
+            String::new(),
+        ),
         P::HexEncode => (12, String::new(), String::new()),
+        P::Constructed(platform) => (
+            28 + intruder::Platform::ALL
+                .iter()
+                .position(|p| p == platform)
+                .unwrap_or(0),
+            String::new(),
+            String::new(),
+        ),
         P::Md5 => (13, String::new(), String::new()),
         P::Sha1 => (14, String::new(), String::new()),
         P::Sha256 => (15, String::new(), String::new()),
@@ -103,7 +135,7 @@ pub fn rule_draft_of(rule: &intruder::Processor) -> RuleDraft {
 
 /// The rule types of Burp's "Add payload processing rule" dialog that
 /// WebProbe runs, in its order.
-pub const RULE_KINDS: [&str; 18] = [
+pub const RULE_KINDS: [&str; 50] = [
     "Add prefix",
     "Add suffix",
     "Match/replace",
@@ -118,10 +150,59 @@ pub const RULE_KINDS: [&str; 18] = [
     "Encode: HTML-encode key characters",
     "Encode: ASCII hex",
     "Hash: MD5",
-    "Hash: SHA1",
+    "Hash: SHA-1",
     "Hash: SHA-256",
     "Skip if matches regex",
     "Make unique",
+    "Reverse substring",
+    "Add raw payload: before",
+    "Add raw payload: after",
+    "Decode: URL-decode",
+    "Decode: HTML-decode",
+    "Decode: ASCII hex",
+    "Replace placeholder with base value",
+    "Replace placeholder with Collaborator payload",
+    "Replace placeholder with Collaborator payload (with server location)",
+    "Invoke Burp extension",
+    "Encode: Convert to JavaScript constructed string",
+    "Encode: Convert to Microsoft SQL Server constructed string",
+    "Encode: Convert to Oracle constructed string",
+    "Encode: Convert to MySQL constructed string",
+    "Encode: URL-encode all characters (Unicode)",
+    "Encode: HTML-encode all characters",
+    "Encode: HTML-encode all characters (numeric entities)",
+    "Encode: HTML-encode all characters (hex entities)",
+    "Modify case: Propername",
+    "Modify case: ProperName",
+    "Hash: MD2",
+    "Hash: SHA-224",
+    "Hash: SHA-384",
+    "Hash: SHA-512",
+    "Hash: SHA-512/224",
+    "Hash: SHA-512/256",
+    "Hash: SHA3-224",
+    "Hash: SHA3-256",
+    "Hash: SHA3-384",
+    "Hash: SHA3-512",
+    "Hash: SHAKE128-256",
+    "Hash: SHAKE256-512",
+];
+
+/// The Hash rules after MD5, SHA-1 and SHA-256, in Burp's list order; their
+/// kinds start at 38.
+const MORE_HASHES: [&str; 12] = [
+    "MD2",
+    "SHA-224",
+    "SHA-384",
+    "SHA-512",
+    "SHA-512/224",
+    "SHA-512/256",
+    "SHA3-224",
+    "SHA3-256",
+    "SHA3-384",
+    "SHA3-512",
+    "SHAKE128-256",
+    "SHAKE256-512",
 ];
 
 /// The labels of the fields a rule type takes ("" for none).
@@ -129,7 +210,9 @@ fn rule_fields(kind: usize) -> (&'static str, &'static str) {
     match kind {
         0 | 1 => ("Text", ""),
         2 => ("Match regex", "Replace with"),
-        3 => ("From (offset)", "To (offset, exclusive)"),
+        3 | 18 => ("Offset", "Length"),
+        25 | 26 => ("Placeholder regex", ""),
+        27 => ("Payload processor", ""),
         16 => ("Regex", ""),
         17 => ("At most (0: no limit)", ""),
         _ => ("", ""),
@@ -150,6 +233,11 @@ pub fn draft_rule(d: &RuleDraft) -> Result<intruder::Processor, String> {
             .parse::<i64>()
             .map_err(|_| format!("{what} must be a whole number"))
     };
+    let count = |t: &str, what: &str| {
+        t.trim()
+            .parse::<usize>()
+            .map_err(|_| format!("{what} must be 0 or more"))
+    };
     Ok(match d.kind {
         0 => P::AddPrefix(d.a.clone()),
         1 => P::AddSuffix(d.a.clone()),
@@ -157,10 +245,33 @@ pub fn draft_rule(d: &RuleDraft) -> Result<intruder::Processor, String> {
             regex: regex(&d.a)?,
             replacement: d.b.clone(),
         },
-        3 => P::Substring {
-            start: number(&d.a, "From")?,
-            end: number(&d.b, "To")?,
+        3 => P::SubstringLen {
+            offset: count(&d.a, "Offset")?,
+            length: count(&d.b, "Length")?,
         },
+        18 => P::ReverseSubstring {
+            offset: count(&d.a, "Offset")?,
+            length: count(&d.b, "Length")?,
+        },
+        19 => P::AddRaw { before: true },
+        20 => P::AddRaw { before: false },
+        21 => P::UrlDecode,
+        22 => P::HtmlDecode,
+        23 => P::HexDecode,
+        24 => P::ReplaceBase,
+        25 | 26 => P::ReplaceCollaborator {
+            regex: regex(&d.a)?,
+            include_location: d.kind == 26,
+        },
+        27 => {
+            let processor = d.a.trim();
+            if processor.is_empty() {
+                return Err("Name the extension's payload processor".into());
+            }
+            P::InvokeExtension {
+                processor: processor.to_string(),
+            }
+        }
         4 => P::Reverse,
         5 => P::Lowercase,
         6 => P::Uppercase,
@@ -169,7 +280,15 @@ pub fn draft_rule(d: &RuleDraft) -> Result<intruder::Processor, String> {
         9 => P::UrlEncodeAll,
         10 => P::UrlEncodeKey,
         11 => P::HtmlEncode,
+        32 => P::UrlEncodeAllUnicode,
+        33 => P::HtmlEncodeAll,
+        34 => P::HtmlEncodeAllNumeric,
+        35 => P::HtmlEncodeAllHex,
+        36 => P::Propername,
+        37 => P::ProperNameKeep,
+        k @ 38..50 => P::Hash(MORE_HASHES[k - 38].to_string()),
         12 => P::HexEncode,
+        28..=31 => P::Constructed(intruder::Platform::ALL[d.kind - 28]),
         13 => P::Md5,
         14 => P::Sha1,
         15 => P::Sha256,
@@ -342,14 +461,72 @@ impl Default for IntruderExtra {
                 .join("intruder-results.csv")
                 .to_string_lossy()
                 .into_owned(),
-            order_key: (usize::MAX, usize::MAX, false),
-            order: Vec::new(),
-            order_at: None,
-            order_dirty: false,
             preparing: None,
             rule_draft: RuleDraft::default(),
             counts_cache: std::cell::RefCell::new(None),
         }
+    }
+}
+
+/// The Save as CSV / XML file chooser's id (a history window adds its salt).
+const CSV_EXPORT_ID: &str = "intruder_csv_export";
+
+/// #1253: the state of one attack's results window: open, the selected
+/// row, the table (column widths, sort and its cached row order) and the
+/// request / response panes. The shown Intruder tab owns one for its
+/// attack; each attack in the history owns its own.
+pub struct AttackWindow {
+    pub open: bool,
+    pub row_sel: Option<usize>,
+    pub req_pane: crate::msgpane::PaneState,
+    pub resp_pane: crate::msgpane::PaneState,
+    pub table: crate::table::TableState,
+    /// Cached sort: (rows, column, ascending) -> row order.
+    order_key: (usize, usize, bool),
+    order: Vec<usize>,
+    /// When the order was last computed: while an attack adds rows, a sorted
+    /// table is re-sorted at most twice a second (new rows go at the end in
+    /// between) instead of every frame.
+    order_at: Option<std::time::Instant>,
+    /// Rows were appended unsorted and still need a sort.
+    order_dirty: bool,
+    /// The result columns the table state was made for: a new attack of
+    /// another shape starts from the default widths and sort.
+    shape: Vec<String>,
+}
+
+impl Default for AttackWindow {
+    fn default() -> Self {
+        Self {
+            open: false,
+            row_sel: None,
+            req_pane: crate::msgpane::PaneState::default(),
+            resp_pane: crate::msgpane::PaneState::default(),
+            table: crate::table::TableState::sorted(),
+            order_key: (usize::MAX, usize::MAX, false),
+            order: Vec::new(),
+            order_at: None,
+            order_dirty: false,
+            shape: Vec::new(),
+        }
+    }
+}
+
+impl AttackWindow {
+    /// A closed window for the next attack that keeps this one's column
+    /// widths, hidden columns and sort.
+    pub fn same_layout(&self) -> Self {
+        Self {
+            table: self.table.clone(),
+            shape: self.shape.clone(),
+            ..Self::default()
+        }
+    }
+
+    /// A new attack's rows: the selection and the cached order go.
+    fn reset_rows(&mut self) {
+        self.order_key = (usize::MAX, usize::MAX, false);
+        self.row_sel = None;
     }
 }
 
@@ -886,6 +1063,11 @@ pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
     let sources = effective_sources(app);
     let target = run::parse_target(&app.intr.target)
         .ok_or_else(|| "Enter a target such as https://example.com".to_string())?;
+    // #1253: the tab's previous attack is kept (Burp keeps every attack):
+    // with its window open or still running it moves to the history.
+    archive_tab_attack(app);
+    app.intr.win.open = true;
+    app.intr.attack_no = app.dash.attacks.next_number();
     let (shared, kind, settings, procs, rules) = (
         app.shared.clone(),
         app.intr.attack,
@@ -914,17 +1096,35 @@ pub fn start_attack(app: &mut App, request: &str) -> Result<(), String> {
         // #891: each set's own processing rules first, then its extension
         // processor (an "Invoke Burp extension" rule placed last); copies
         // after their sources are final.
-        intruder::apply_processing_rules(&mut specs, &rules).map_err(|e| e.to_string())?;
+        // #1118: rules that reach outside the payload ({base}, Collaborator,
+        // Invoke Burp extension) get the positions' base values, the
+        // Collaborator pool and the extensions here.
+        let bases = template.position_values().to_vec();
+        let mint = |n: usize| -> Result<Vec<(String, String)>, intruder::RuleError> {
+            shared.wake();
+            Ok(shared.oob.take(n, std::time::Duration::from_millis(1500)))
+        };
+        let extension = |name: &str, payloads: &[String], base: &str| {
+            webprobe_core::ext_calls::run_payload_processor(&shared, name, payloads, base)
+                .map_err(|e| intruder::RuleError(e.to_string()))
+        };
+        let env = intruder::RuleEnv {
+            base: "",
+            mint: Some(&mint),
+            extension: Some(&extension),
+        };
+        intruder::apply_processing_rules_in(&mut specs, &rules, &bases, kind, &env)
+            .map_err(|e| e.to_string())?;
         webprobe_core::ext_calls::apply_extension_list_processors(
             &shared, &template, &mut specs, &procs,
         )?;
-        intruder::apply_copy_rules(&mut specs, &rules);
+        intruder::apply_copy_rules_in(&mut specs, &rules, &bases, &env);
         webprobe_core::ext_calls::apply_extension_copy_processors(
             &shared, &template, &mut specs, &procs,
         )?;
         let recursive =
             webprobe_core::ext_calls::recursive_processor(&shared, &template, &specs, &procs)?;
-        let recursive = run::with_processing_rules(recursive, &specs, &rules);
+        let recursive = run::with_processing_rules(recursive, &specs, &rules, &bases);
         let state =
             run::start_with_processor(shared, &request, kind, specs, target, settings, recursive)
                 .map_err(|e| e.to_string())?;
@@ -990,13 +1190,13 @@ pub fn poll_preparing(app: &mut App) {
 fn install_attack(app: &mut App, state: Arc<RunState>) {
     // The column set depends on the attack's sets and grep settings: drop
     // dragged widths, hidden columns and the sort when it changes shape.
-    let columns = |r: &RunState| run::result_columns(r.sets, &r.settings);
-    if app.intr.x.run.as_deref().map(columns) != Some(columns(&state)) {
-        app.intr.table = crate::table::TableState::sorted();
+    let columns = run::result_columns(state.sets, &state.settings);
+    if app.intr.win.shape != columns {
+        app.intr.win.table = crate::table::TableState::sorted();
+        app.intr.win.shape = columns;
     }
     app.intr.x.run = Some(state);
-    app.intr.x.order_key = (usize::MAX, usize::MAX, false);
-    app.intr.row_sel = None;
+    app.intr.win.reset_rows();
 }
 
 /// Resource pool dock (burp.Zhwk labels; defaults from the default pool).
@@ -1234,6 +1434,80 @@ pub fn settings_panel(ui: &mut Ui, x: &mut IntruderExtra) -> bool {
             ui.checkbox(&mut ap.case_sensitive, "Case-sensitive match");
         });
         ui.add_space(10.0);
+        // ---------------- Capture filter (burp.Zr3g) ----------------
+        heading(ui, "Capture filter");
+        note(ui, "Use this setting to keep only the results that match in the attack results. Every request is still sent; results that do not match are not stored.");
+        let cf = &mut x.settings.capture_filter;
+        ui.checkbox(&mut cf.enabled, "Apply capture filter");
+        ui.add_enabled_ui(cf.enabled, |ui| {
+            ui.horizontal(|ui| {
+                ui.label("Capture by status code:");
+                ui.checkbox(&mut cf.status_2xx, "2xx");
+                ui.checkbox(&mut cf.status_3xx, "3xx");
+                ui.checkbox(&mut cf.status_4xx, "4xx");
+                ui.checkbox(&mut cf.status_5xx, "5xx");
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.label("Capture by response type:");
+                ui.checkbox(&mut cf.mime_html, "HTML");
+                ui.checkbox(&mut cf.mime_script, "Script");
+                ui.checkbox(&mut cf.mime_xml, "XML");
+                ui.checkbox(&mut cf.mime_css, "CSS");
+                ui.checkbox(&mut cf.mime_other_text, "Other text");
+                ui.checkbox(&mut cf.mime_images, "Images");
+                ui.checkbox(&mut cf.mime_flash, "Flash");
+                ui.checkbox(&mut cf.mime_other_binary, "Other binary");
+            });
+            ui.horizontal(|ui| {
+                ui.label("Capture by search term:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut cf.search)
+                        .desired_width(240.0)
+                        .font(egui::TextStyle::Monospace),
+                );
+            });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut cf.regex, "Regex");
+                ui.checkbox(&mut cf.case_sensitive, "Case sensitive");
+                ui.checkbox(&mut cf.negative, "Negative search");
+            });
+            if let Err(e) = cf.pattern() {
+                ui.label(
+                    RichText::new(format!("Invalid regex: {e}"))
+                        .size(12.0)
+                        .color(theme::c(theme::BAD)),
+                )
+                .on_hover_text("An invalid term filters nothing; every result is kept.");
+            }
+            ui.checkbox(&mut cf.discard_without_response, "Discard items without responses");
+            ui.horizontal(|ui| {
+                if ui.button("Show all").clicked() {
+                    *cf = webprobe_core::intruder_run::CaptureFilter {
+                        enabled: true,
+                        ..Default::default()
+                    };
+                }
+                if ui.button("Hide all").clicked() {
+                    for on in [
+                        &mut cf.status_2xx,
+                        &mut cf.status_3xx,
+                        &mut cf.status_4xx,
+                        &mut cf.status_5xx,
+                        &mut cf.mime_html,
+                        &mut cf.mime_script,
+                        &mut cf.mime_xml,
+                        &mut cf.mime_css,
+                        &mut cf.mime_other_text,
+                        &mut cf.mime_images,
+                        &mut cf.mime_flash,
+                        &mut cf.mime_other_binary,
+                    ] {
+                        *on = false;
+                    }
+                }
+            });
+        });
+        ui.add_space(10.0);
         if ui.button("Show last attack results").clicked() {
             show_results = true;
         }
@@ -1299,300 +1573,327 @@ fn send_row_to_repeater(app: &mut App, r: &ResultRow, target: &(String, u16, boo
     );
 }
 
-/// The attack results window: progress, pause / resume / stop, Save as CSV,
-/// the results table with grep columns, a row menu (Repeater, Comparer, curl)
-/// and the request / response of the selected row.
-pub fn results_window(app: &mut App, ctx: &egui::Context) {
-    if !app.intr.results_open {
-        return;
-    }
-    let Some(state) = app.intr.x.run.clone() else {
-        app.intr.results_open = false;
-        return;
+/// #1253: starting a new attack in the shown tab: its previous attack
+/// moves to the attack history (the Dashboard lists it) when its window is
+/// open or it still runs, the window as it was. A finished attack whose
+/// window is closed is replaced, as before.
+pub fn archive_tab_attack(app: &mut App) -> bool {
+    let Some(run) = app.intr.x.run.clone() else {
+        return false;
     };
+    if !app.intr.win.open && !run.is_running() {
+        return false;
+    }
+    app.intr.x.run = None;
+    let next = app.intr.win.same_layout();
+    let win = std::mem::replace(&mut app.intr.win, next);
+    let target = app.intr.target.clone();
+    app.dash
+        .attacks
+        .keep(app.intr.attack_no, &target, run, win, false);
+    true
+}
+
+/// One attack's results window (#1253: any attack, the tab's or one in the
+/// history; `id` and `salt` keep the windows apart): progress, pause /
+/// resume / stop, Save as CSV, the results table with grep columns, a row
+/// menu (Repeater, Comparer, curl) and the request / response of the
+/// selected row. Returns true when the window asks to close (its close
+/// button or Escape); the caller decides what that does.
+pub fn attack_window(
+    app: &mut App,
+    ctx: &egui::Context,
+    id: egui::Id,
+    salt: &str,
+    title: &str,
+    state: &Arc<RunState>,
+    w: &mut AttackWindow,
+) -> bool {
     let mut open = true;
-    let target_text = app.intr.target.clone();
     let screen = ctx.content_rect();
     let size = egui::vec2(
         980.0f32.min(screen.width() - 40.0),
         640.0f32.min(screen.height() - 100.0),
     );
-    egui::Window::new(format!(
-        "{}. Intruder attack of {target_text}",
-        app.intr.attack_no.max(1)
-    ))
-    .id(egui::Id::unique("intr_results_window"))
-    .open(&mut open)
-    .default_size(size)
-    // Open below the menu and tab rows and stay there: egui 0.37 otherwise
-    // places the window over the tab bar, where it swallows tab clicks.
-    .default_pos(egui::pos2(screen.left() + 16.0, screen.top() + 80.0))
-    .max_size(egui::vec2(screen.width() - 20.0, screen.height() - 86.0))
-    .constrain_to(egui::Rect::from_min_max(
-        egui::pos2(screen.left(), screen.top() + 66.0),
-        screen.max,
-    ))
-    .show(ctx, |ui| {
-        let running = state.is_running();
-        let paused = state.paused.load(Ordering::SeqCst);
-        let (done, total) = state.progress();
-        ui.horizontal(|ui| {
-            let text = state.status_text();
-            ui.label(RichText::new(text).size(12.5).color(theme::ink_dim()));
-            if running && !state.stop.load(Ordering::SeqCst) {
-                if ui.button(if paused { "Resume" } else { "Pause" }).clicked() {
-                    state.paused.store(!paused, Ordering::SeqCst);
-                }
-                if ui.button("Stop").clicked() {
-                    state.stop.store(true, Ordering::SeqCst);
-                    state.paused.store(false, Ordering::SeqCst);
-                }
-            }
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                // Save the results table: CSV, or XML with the full messages
-                // (chosen by the file's extension button).
-                for (label, xml) in [("Save as XML", true), ("Save as CSV", false)] {
-                    if ui
-                        .button(label)
-                        .on_hover_text("Write the results table to the file on the left")
-                        .clicked()
-                    {
-                        let mut sorted = state.snapshot_rows();
-                        sorted.sort_by_key(|r| r.number);
-                        let text = if xml {
-                            run::results_xml(&sorted, state.sets, &state.settings)
-                        } else {
-                            run::results_csv(&sorted, state.sets, &state.settings)
-                        };
-                        let path = app.intr.x.csv_path.trim().to_string();
-                        match std::fs::write(&path, text) {
-                            Ok(()) => crate::feedback::toast(
-                                crate::feedback::Level::Success,
-                                format!("Saved {} rows to {path}", sorted.len()),
-                            ),
-                            Err(e) => crate::feedback::toast(
-                                crate::feedback::Level::Error,
-                                format!("Could not save results: {e}"),
-                            ),
-                        }
+    egui::Window::new(title)
+        .id(id)
+        .open(&mut open)
+        .default_size(size)
+        // Open below the menu and tab rows and stay there: egui 0.37 otherwise
+        // places the window over the tab bar, where it swallows tab clicks.
+        .default_pos(egui::pos2(screen.left() + 16.0, screen.top() + 80.0))
+        .max_size(egui::vec2(screen.width() - 20.0, screen.height() - 86.0))
+        .constrain_to(egui::Rect::from_min_max(
+            egui::pos2(screen.left(), screen.top() + 66.0),
+            screen.max,
+        ))
+        .show(ctx, |ui| {
+            let running = state.is_running();
+            let paused = state.paused.load(Ordering::SeqCst);
+            let (done, total) = state.progress();
+            ui.horizontal(|ui| {
+                let text = state.status_text();
+                ui.label(RichText::new(text).size(12.5).color(theme::ink_dim()));
+                if running && !state.stop.load(Ordering::SeqCst) {
+                    if ui.button(if paused { "Resume" } else { "Pause" }).clicked() {
+                        state.paused.store(!paused, Ordering::SeqCst);
+                    }
+                    if ui.button("Stop").clicked() {
+                        state.stop.store(true, Ordering::SeqCst);
+                        state.paused.store(false, Ordering::SeqCst);
                     }
                 }
-                crate::file_chooser::path_field(
-                    ui,
-                    "intruder_csv_export",
-                    &mut app.intr.x.csv_path,
-                    "results.csv",
-                    250.0,
-                    crate::file_chooser::Mode::Save,
-                );
-            });
-        });
-        if let Some(t) = total {
-            let frac = if t == 0 { 1.0 } else { done as f32 / t as f32 };
-            ui.add(egui::ProgressBar::new(frac).desired_height(6.0));
-        }
-
-        let rows: Vec<Arc<ResultRow>> = state.snapshot_rows();
-        let labels = run::result_columns(state.sets, &state.settings);
-        let cols: Vec<crate::table::Column> = labels
-            .iter()
-            .enumerate()
-            .map(|(i, l)| {
-                let w = match i {
-                    0 => 70.0,
-                    _ if l.starts_with("Payload") && !l.ends_with("reflected") => 200.0,
-                    // "Response received" is clipped at the default width.
-                    _ if l == "Response received" => 135.0,
-                    _ => 95.0,
-                };
-                crate::table::Column::new(intern(l), w)
-            })
-            .collect();
-        let mut st = app.intr.table.clone();
-        let key = (rows.len(), st.sort_col, st.sort_asc);
-        let recent = app
-            .intr
-            .x
-            .order_at
-            .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500));
-        match intruder::order_step(app.intr.x.order_key, key, recent, app.intr.x.order_dirty) {
-            intruder::OrderStep::Keep => {}
-            intruder::OrderStep::Append(range) => {
-                // Sorted view while rows arrive: append now, sort soon.
-                app.intr.x.order.extend(range);
-                app.intr.x.order_dirty = true;
-                app.intr.x.order_key = key;
-                ui.ctx()
-                    .request_repaint_after(std::time::Duration::from_millis(500));
-            }
-            intruder::OrderStep::Rebuild => {
-                app.intr.x.order_dirty = false;
-                app.intr.x.order = if st.sort_col == usize::MAX {
-                    let mut o: Vec<usize> = (0..rows.len()).collect();
-                    o.sort_by_key(|&i| rows[i].number);
-                    o
-                } else {
-                    run::sort_order(&rows, state.sets, &state.settings, st.sort_col, st.sort_asc)
-                };
-                app.intr.x.order_at = Some(std::time::Instant::now());
-                app.intr.x.order_key = key;
-            }
-        }
-        let order = app.intr.x.order.clone();
-        let sel = app.intr.row_sel;
-        let mut pick = None;
-        let mut action: Option<(usize, u8)> = None;
-        crate::table::table_body(
-            ui,
-            "intr_results",
-            &cols,
-            &order,
-            &mut st,
-            19.0,
-            260.0,
-            &mut |&i, ui| {
-                let Some(r) = rows.get(i) else { return };
-                let rr = egui::Rect::from_min_size(
-                    ui.cursor().min,
-                    egui::vec2(ui.available_width(), 19.0),
-                );
-                if sel == Some(r.number) {
-                    ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
-                }
-                let cells: Vec<(usize, String, Option<egui::Color32>)> = r
-                    .cells(state.sets, &state.settings)
-                    .into_iter()
-                    .enumerate()
-                    .map(|(k, v)| (k, v, None))
-                    .collect();
-                let resp = ui
-                    .horizontal(|ui| {
-                        crate::table::cells(
-                            ui,
-                            &cols,
-                            &crate::table::TableState::default(),
-                            19.0,
-                            &cells,
-                        )
-                    })
-                    .response
-                    .interact(egui::Sense::click());
-                if resp.clicked() || resp.secondary_clicked() {
-                    pick = Some(r.number);
-                }
-                resp.context_menu(|ui| {
-                    for (code, label) in [
-                        (0u8, "Send to Repeater"),
-                        (1, "Send request to Comparer"),
-                        (2, "Send response to Comparer"),
-                        (3, "Copy as curl command (bash)"),
-                    ] {
-                        if ui.button(label).clicked() {
-                            action = Some((i, code));
-                            ui.close();
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    // Save the results table: CSV, or XML with the full messages
+                    // (chosen by the file's extension button).
+                    for (label, xml) in [("Save as XML", true), ("Save as CSV", false)] {
+                        if ui
+                            .button(label)
+                            .on_hover_text("Write the results table to the file on the left")
+                            .clicked()
+                        {
+                            let mut sorted = state.snapshot_rows();
+                            sorted.sort_by_key(|r| r.number);
+                            let text = if xml {
+                                run::results_xml(&sorted, state.sets, &state.settings)
+                            } else {
+                                run::results_csv(&sorted, state.sets, &state.settings)
+                            };
+                            let path = app.intr.x.csv_path.trim().to_string();
+                            match std::fs::write(&path, text) {
+                                Ok(()) => crate::feedback::toast(
+                                    crate::feedback::Level::Success,
+                                    format!("Saved {} rows to {path}", sorted.len()),
+                                ),
+                                Err(e) => crate::feedback::toast(
+                                    crate::feedback::Level::Error,
+                                    format!("Could not save results: {e}"),
+                                ),
+                            }
                         }
                     }
+                    crate::file_chooser::path_field(
+                        ui,
+                        // Each window's chooser apart from the others'.
+                        &[CSV_EXPORT_ID, salt].concat(),
+                        &mut app.intr.x.csv_path,
+                        "results.csv",
+                        250.0,
+                        crate::file_chooser::Mode::Save,
+                    );
                 });
-            },
-        );
-        app.intr.table = st;
-        if pick.is_some() {
-            app.intr.row_sel = pick;
-        }
-        if let Some((i, code)) = action
-            && let Some(r) = rows.get(i).cloned()
-        {
-            let (host, port, https) = state.target.clone();
-            match code {
-                0 => send_row_to_repeater(app, &r, &state.target),
-                1 => {
-                    app.comparer.push_bytes(&r.request);
-                    crate::feedback::toast(
-                        crate::feedback::Level::Success,
-                        "Request sent to Comparer",
-                    );
-                }
-                2 => {
-                    app.comparer
-                        .push_bytes(r.response.as_deref().unwrap_or_default());
-                    crate::feedback::toast(
-                        crate::feedback::Level::Success,
-                        "Response sent to Comparer",
-                    );
-                }
-                _ => ui
-                    .ctx()
-                    .copy_text(run::curl_command(&r.request, https, &host, port)),
+            });
+            if let Some(t) = total {
+                let frac = if t == 0 { 1.0 } else { done as f32 / t as f32 };
+                ui.add(egui::ProgressBar::new(frac).desired_height(6.0));
             }
-        }
-        let chosen = app
-            .intr
-            .row_sel
-            .and_then(|n| rows.iter().find(|r| r.number == n).cloned());
-        // Extension hotkeys of the attack results: on the selected row,
-        // while no text field has the keyboard.
-        if let Some(r) = &chosen
-            && !ui.ctx().egui_wants_keyboard_input()
-        {
-            let (host, port, https) = state.target.clone();
-            let message = webprobe_core::ext_host::MenuMessage {
-                request: r.request.clone(),
-                response: r.response.clone(),
-                service: webprobe_core::ext_host::HttpService::new(&host, port, https),
-            };
-            crate::ext_menu::hotkeys(
+
+            let rows: Vec<Arc<ResultRow>> = state.snapshot_rows();
+            let labels = run::result_columns(state.sets, &state.settings);
+            let cols: Vec<crate::table::Column> = labels
+                .iter()
+                .enumerate()
+                .map(|(i, l)| {
+                    let w = match i {
+                        0 => 70.0,
+                        _ if l.starts_with("Payload") && !l.ends_with("reflected") => 200.0,
+                        // "Response received" is clipped at the default width.
+                        _ if l == "Response received" => 135.0,
+                        _ => 95.0,
+                    };
+                    crate::table::Column::new(intern(l), w)
+                })
+                .collect();
+            let mut st = w.table.clone();
+            let key = (rows.len(), st.sort_col, st.sort_asc);
+            let recent = w
+                .order_at
+                .is_some_and(|t| t.elapsed() < std::time::Duration::from_millis(500));
+            match intruder::order_step(w.order_key, key, recent, w.order_dirty) {
+                intruder::OrderStep::Keep => {}
+                intruder::OrderStep::Append(range) => {
+                    // Sorted view while rows arrive: append now, sort soon.
+                    w.order.extend(range);
+                    w.order_dirty = true;
+                    w.order_key = key;
+                    ui.ctx()
+                        .request_repaint_after(std::time::Duration::from_millis(500));
+                }
+                intruder::OrderStep::Rebuild => {
+                    w.order_dirty = false;
+                    w.order = if st.sort_col == usize::MAX {
+                        let mut o: Vec<usize> = (0..rows.len()).collect();
+                        o.sort_by_key(|&i| rows[i].number);
+                        o
+                    } else {
+                        run::sort_order(
+                            &rows,
+                            state.sets,
+                            &state.settings,
+                            st.sort_col,
+                            st.sort_asc,
+                        )
+                    };
+                    w.order_at = Some(std::time::Instant::now());
+                    w.order_key = key;
+                }
+            }
+            let order = w.order.clone();
+            let sel = w.row_sel;
+            let mut pick = None;
+            let mut action: Option<(usize, u8)> = None;
+            crate::table::table_body(
                 ui,
-                &app.shared,
-                "INTRUDER_ATTACK_RESULTS",
-                None,
-                move || {
-                    Some(webprobe_core::ext_host::MenuContext {
-                        tool: "Intruder".into(),
-                        invocation: "INTRUDER_ATTACK_RESULTS".into(),
-                        messages: vec![message.clone()],
-                        editor: None,
-                    })
+                &format!("intr_results{salt}"),
+                &cols,
+                &order,
+                &mut st,
+                19.0,
+                260.0,
+                &mut |&i, ui| {
+                    let Some(r) = rows.get(i) else { return };
+                    let rr = egui::Rect::from_min_size(
+                        ui.cursor().min,
+                        egui::vec2(ui.available_width(), 19.0),
+                    );
+                    if sel == Some(r.number) {
+                        ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
+                    }
+                    let cells: Vec<(usize, String, Option<egui::Color32>)> = r
+                        .cells(state.sets, &state.settings)
+                        .into_iter()
+                        .enumerate()
+                        .map(|(k, v)| (k, v, None))
+                        .collect();
+                    let resp = ui
+                        .horizontal(|ui| {
+                            crate::table::cells(
+                                ui,
+                                &cols,
+                                &crate::table::TableState::default(),
+                                19.0,
+                                &cells,
+                            )
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if resp.clicked() || resp.secondary_clicked() {
+                        pick = Some(r.number);
+                    }
+                    resp.context_menu(|ui| {
+                        for (code, label) in [
+                            (0u8, "Send to Repeater"),
+                            (1, "Send request to Comparer"),
+                            (2, "Send response to Comparer"),
+                            (3, "Copy as curl command (bash)"),
+                        ] {
+                            if ui.button(label).clicked() {
+                                action = Some((i, code));
+                                ui.close();
+                            }
+                        }
+                    });
                 },
             );
-        }
-        let h = (ui.available_height() - 8.0).clamp(160.0, (screen.height() - 420.0).max(160.0));
-        egui_extras::StripBuilder::new(ui)
-            .size(egui_extras::Size::remainder())
-            .size(egui_extras::Size::remainder())
-            .horizontal(|mut s2| {
-                s2.cell(|ui| {
-                    crate::msgpane::message_pane(
-                        ui,
-                        "intr_res_req",
-                        "Request",
-                        chosen.as_ref().map(|r| r.request.as_slice()),
-                        &mut app.intr.res_req_pane,
-                        false,
-                        h,
-                    )
+            w.table = st;
+            if pick.is_some() {
+                w.row_sel = pick;
+            }
+            if let Some((i, code)) = action
+                && let Some(r) = rows.get(i).cloned()
+            {
+                let (host, port, https) = state.target.clone();
+                match code {
+                    0 => send_row_to_repeater(app, &r, &state.target),
+                    1 => {
+                        app.comparer.push_bytes(&r.request);
+                        crate::feedback::toast(
+                            crate::feedback::Level::Success,
+                            "Request sent to Comparer",
+                        );
+                    }
+                    2 => {
+                        app.comparer
+                            .push_bytes(r.response.as_deref().unwrap_or_default());
+                        crate::feedback::toast(
+                            crate::feedback::Level::Success,
+                            "Response sent to Comparer",
+                        );
+                    }
+                    _ => ui
+                        .ctx()
+                        .copy_text(run::curl_command(&r.request, https, &host, port)),
+                }
+            }
+            let chosen = w
+                .row_sel
+                .and_then(|n| rows.iter().find(|r| r.number == n).cloned());
+            // Extension hotkeys of the attack results: on the selected row,
+            // while no text field has the keyboard.
+            if let Some(r) = &chosen
+                && !ui.ctx().egui_wants_keyboard_input()
+            {
+                let (host, port, https) = state.target.clone();
+                let message = webprobe_core::ext_host::MenuMessage {
+                    request: r.request.clone(),
+                    response: r.response.clone(),
+                    service: webprobe_core::ext_host::HttpService::new(&host, port, https),
+                };
+                crate::ext_menu::hotkeys(
+                    ui,
+                    &app.shared,
+                    "INTRUDER_ATTACK_RESULTS",
+                    None,
+                    move || {
+                        Some(webprobe_core::ext_host::MenuContext {
+                            tool: "Intruder".into(),
+                            invocation: "INTRUDER_ATTACK_RESULTS".into(),
+                            messages: vec![message.clone()],
+                            editor: None,
+                        })
+                    },
+                );
+            }
+            let h =
+                (ui.available_height() - 8.0).clamp(160.0, (screen.height() - 420.0).max(160.0));
+            egui_extras::StripBuilder::new(ui)
+                .size(egui_extras::Size::remainder())
+                .size(egui_extras::Size::remainder())
+                .horizontal(|mut s2| {
+                    s2.cell(|ui| {
+                        crate::msgpane::message_pane(
+                            ui,
+                            &format!("intr_res_req{salt}"),
+                            "Request",
+                            chosen.as_ref().map(|r| r.request.as_slice()),
+                            &mut w.req_pane,
+                            false,
+                            h,
+                        )
+                    });
+                    s2.cell(|ui| {
+                        crate::msgpane::message_pane(
+                            ui,
+                            &format!("intr_res_resp{salt}"),
+                            "Response",
+                            chosen.as_ref().and_then(|r| r.response.as_deref()),
+                            &mut w.resp_pane,
+                            true,
+                            h,
+                        )
+                    });
                 });
-                s2.cell(|ui| {
-                    crate::msgpane::message_pane(
-                        ui,
-                        "intr_res_resp",
-                        "Response",
-                        chosen.as_ref().and_then(|r| r.response.as_deref()),
-                        &mut app.intr.res_resp_pane,
-                        true,
-                        h,
-                    )
-                });
-            });
-    });
+        });
     // Escape closes the window, as it closes the command palette, unless the
     // key belongs to something on top of it (#393).
-    let on_top = app.shell.settings_open || app.shell.palette.open || app.search.open;
+    let on_top = app.shell.settings_open
+        || app.shell.palette.open
+        || app.search.open
+        || app.dash.attacks.pending.is_some();
     if !on_top && escape_closes_window(ctx) {
         open = false;
     }
-    if !open {
-        app.intr.results_open = false;
-    }
+    !open
 }
 
 /// Whether an Escape press should close a window: not while a text field
@@ -1690,6 +1991,10 @@ pub mod attack_config {
         app.intr.x.settings = cfg.settings.clone().unwrap_or_default();
         app.intr.ext_proc = cfg.extension_processors.clone();
         app.intr.rules = cfg.processing_rules.clone();
+        webprobe_core::intruder::fold_extension_processors(
+            &mut app.intr.rules,
+            &mut app.intr.ext_proc,
+        );
         app.intr.update_host = cfg.update_host.unwrap_or(true);
     }
 
@@ -1951,9 +2256,16 @@ mod processing_rule_tests {
         );
         assert!(draft_rule(&draft(16, "[", "")).is_err());
         assert!(draft_rule(&draft(3, "one", "2")).is_err());
+        assert!(
+            draft_rule(&draft(3, "1", "-1")).is_err(),
+            "a length is not negative"
+        );
         assert_eq!(
-            draft_rule(&draft(3, "1", "-1")).unwrap(),
-            intruder::Processor::Substring { start: 1, end: -1 }
+            draft_rule(&draft(3, "1", "2")).unwrap(),
+            intruder::Processor::SubstringLen {
+                offset: 1,
+                length: 2
+            }
         );
         assert_eq!(
             draft_rule(&draft(17, "", "")).unwrap(),
@@ -1966,8 +2278,9 @@ mod processing_rule_tests {
         // Every listed type makes a rule from sensible input.
         for (kind, name) in RULE_KINDS.iter().enumerate() {
             let (a, b) = match kind {
-                3 => ("0", "1"),
+                3 | 18 => ("0", "1"),
                 17 => ("2", ""),
+                25 | 26 => ("\\{collab\\}", ""),
                 _ => ("x", "y"),
             };
             assert!(draft_rule(&draft(kind, a, b)).is_ok(), "{name}");
@@ -1980,8 +2293,9 @@ mod processing_rule_tests {
     fn edit_loads_every_rule_type_back_into_the_row() {
         for (kind, name) in RULE_KINDS.iter().enumerate() {
             let (a, b) = match kind {
-                3 => ("2", "-1"),
+                3 | 18 => ("2", "3"),
                 17 => ("5", ""),
+                25 | 26 => ("x+", ""),
                 _ => ("a+", "z"),
             };
             let rule = draft_rule(&RuleDraft {

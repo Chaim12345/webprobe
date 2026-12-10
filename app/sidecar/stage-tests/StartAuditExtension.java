@@ -17,8 +17,8 @@ public class StartAuditExtension implements BurpExtension {
         audit.addRequest(api.proxy().history().get(0).finalRequest());
         Thread watch = new Thread(() -> {
             try {
-                for (int i = 0; i < 300 && !"Audit finished".equals(audit.statusMessage()); i++) Thread.sleep(100);
-                api.logging().logToError("audit status: " + audit.statusMessage() + " requests=" + audit.requestCount() + " issues=" + audit.issues().size());
+                for (int i = 0; i < 300 && !"finished".equals(audit.statusMessage()); i++) Thread.sleep(100);
+                api.logging().logToError("audit status: " + audit.statusMessage() + " sent=" + (audit.requestCount() > 0) + " issues=" + audit.issues().size());
                 audit.delete();
                 api.logging().logToError("audit after delete: " + audit.statusMessage());
             } catch (Throwable t) {

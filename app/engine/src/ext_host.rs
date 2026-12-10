@@ -97,6 +97,19 @@ pub struct ExtensionHost {
     /// Remembered extensions that failed to load this session (no `java`,
     /// a moved jar): kept so saving the list does not forget them.
     pub not_loaded: Vec<webprobe_support::ext::Installed>,
+    /// Raw entries from extensions.json this build does not understand (a
+    /// kind or fields a newer build wrote), kept verbatim so saving the
+    /// list does not drop them (F-25). Same idea as `not_loaded`, which
+    /// holds entries this build understands but could not start.
+    pub unknown_entries: Vec<serde_json::Value>,
+    /// extensions.json existed at startup but could not be read or
+    /// parsed: the host then holds less than the file, and every save is
+    /// refused until the user fixes or removes the file (F-25 review).
+    pub load_error: Option<String>,
+    /// The startup load is still starting extensions in the background:
+    /// a save now would write only the entries started so far and drop
+    /// the rest, so every save is refused until it finishes (F-25 review).
+    pub startup_loading: bool,
     /// The project's saved extension data (Montoya `extensionData()`), by
     /// extension key ([`extension_key`]): handed to an extension when it
     /// starts and kept for extensions not running now.
@@ -264,7 +277,18 @@ struct Router {
 /// apply) and `Logging.raise*Event` (the event log).
 /// `Http.sendRequest` through WebProbe's sender.
 pub type HostSend =
-    Box<dyn Fn(&HttpService, &[u8], Option<&SendOpts>) -> Result<Vec<u8>, String> + Send + Sync>;
+    Box<dyn Fn(&HttpService, &[u8], Option<&SendOpts>) -> Result<Sent, String> + Send + Sync>;
+
+/// What an extension's send got back: the response, and when the request
+/// went out and how long the response took (Montoya `timingData()`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sent {
+    pub response: Vec<u8>,
+    pub timing: Option<webprobe_support::hist::Timing>,
+    /// The request the HTTP handlers sent and the annotations they left
+    /// (Montoya `sendRequest` returns both).
+    pub handled: Option<webprobe_support::ext::HandledExchange>,
+}
 /// `Logging.raise*Event` (the event log).
 pub type HostEvent = Box<dyn Fn(&str, &str) + Send + Sync>;
 /// Engine calls (the ext_calls module): (extension, op, args).
@@ -365,6 +389,20 @@ pub struct JavaSidecar {
     ui: Arc<Mutex<ExtUi>>,
     /// Latest extensionData() (saved with the project).
     data: Arc<Mutex<Option<serde_json::Value>>>,
+}
+
+/// Where extension preferences live when the caller names no folder:
+/// `extension-preferences` in `WEBPROBE_CONFIG_DIR` when it is set, as the
+/// extension store and the BCheck library read it, else in WebProbe's
+/// configuration folder. A QA run that sets `WEBPROBE_CONFIG_DIR` therefore
+/// keeps extension preferences out of the user's own (before, they went to
+/// `~/.config/webprobe` whatever the variable said).
+fn default_prefs_home(config_override: Option<std::ffi::OsString>) -> Option<std::path::PathBuf> {
+    config_override
+        .filter(|d| !d.is_empty())
+        .map(std::path::PathBuf::from)
+        .or_else(webprobe_support::paths::config_dir)
+        .map(|c| c.join("extension-preferences"))
 }
 
 /// M5 (#635, ADR 0004): one `preferences()` change from the bridge, written
@@ -559,9 +597,10 @@ impl JavaSidecar {
                 .map_err(|e| SidecarError::ExtensionData(e.to_string()))?;
             cmd.arg("--data").arg(f);
         }
-        let prefs_home = opts.prefs_dir.clone().or_else(|| {
-            webprobe_support::paths::config_dir().map(|c| c.join("extension-preferences"))
-        });
+        let prefs_home = opts
+            .prefs_dir
+            .clone()
+            .or_else(|| default_prefs_home(std::env::var_os("WEBPROBE_CONFIG_DIR")));
         if let Some(p) = &prefs_home {
             // M5 (#635, ADR 0004): the sidecar reads its preferences file
             // here, and WebProbe writes it from the bridge's delta frames, so
@@ -956,9 +995,12 @@ impl JavaSidecar {
 
     /// One message through the extension's handlers: the verdict, with
     /// `msg` replaced when a handler edited it and `ann` updated.
+    /// `call`: the message kind ("request" or "response") and the stage:
+    /// "proxy" runs only the proxy handlers, "http" only the HTTP handlers,
+    /// None both, the proxy handlers first.
     fn run(
         &self,
-        kind: &str,
+        call: (&str, Option<&str>),
         tool: &str,
         svc: &HttpService,
         msg: &mut Vec<u8>,
@@ -967,6 +1009,10 @@ impl JavaSidecar {
     ) -> ProxyAction {
         if self.dead.load(Ordering::Relaxed) {
             return ProxyAction::Continue;
+        }
+        let (kind, stage) = call;
+        if ann.message_id == 0 {
+            ann.message_id = webprobe_support::ext::next_message_id();
         }
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut line = serde_json::json!({
@@ -982,7 +1028,11 @@ impl JavaSidecar {
             "destination": ann.destination_host,
             "notes": ann.notes,
             "highlight": ann.colour_name(),
+            "message": ann.message_id,
         });
+        if let Some(stage) = stage {
+            line["stage"] = serde_json::Value::String(stage.to_string());
+        }
         if let Some(r) = req {
             line["request"] = serde_json::Value::String(webprobe_support::util::b64_encode(r));
         }
@@ -992,6 +1042,16 @@ impl JavaSidecar {
                     ann.notes = n.to_string();
                 }
                 ann.set_colour(reply.get("highlight").and_then(|h| h.as_str()));
+                // An HTTP handler's spoof: the response it supplied stands in
+                // for the exchange and ends the chain (see
+                // `Annotations::spoofed_response`).
+                if reply.get("action").and_then(|a| a.as_str()) == Some("spoof") {
+                    ann.spoofed_response = reply
+                        .get("response")
+                        .and_then(|r| r.as_str())
+                        .and_then(|r| webprobe_support::util::b64_decode(r).ok());
+                    return ProxyAction::Drop;
+                }
                 if reply.get("action").and_then(|a| a.as_str()) == Some("drop") {
                     return ProxyAction::Drop;
                 }
@@ -1053,6 +1113,34 @@ fn ext_b64(v: &serde_json::Value, k: &str) -> Option<Vec<u8>> {
 }
 
 /// The issue an extension reported (Montoya AuditIssue), as WebProbe's.
+/// The name Burp gives a point: a URL path folder or filename by its
+/// segment's position, from 1 (golden montoya-scanner: /d1/d2/file has
+/// folders "1", "2" and filename "3"); other points keep theirs.
+fn burp_point_name<'a>(
+    points: &'a [webprobe_support::ext::ScanPoint],
+    p: &'a webprobe_support::ext::ScanPoint,
+) -> std::borrow::Cow<'a, str> {
+    match p.kind {
+        "URL_PATH_FOLDER" => p
+            .name
+            .rsplit(' ')
+            .next()
+            .filter(|n| n.chars().all(|c| c.is_ascii_digit()))
+            .map_or(
+                std::borrow::Cow::Borrowed(p.name.as_str()),
+                std::borrow::Cow::Borrowed,
+            ),
+        "URL_PATH_FILENAME" => {
+            let folders = points
+                .iter()
+                .filter(|q| q.kind == "URL_PATH_FOLDER")
+                .count();
+            std::borrow::Cow::Owned((folders + 1).to_string())
+        }
+        _ => std::borrow::Cow::Borrowed(p.name.as_str()),
+    }
+}
+
 pub fn issue_of(v: &serde_json::Value, extension: &str) -> webprobe_support::issues::ScanIssue {
     let url = v["baseUrl"].as_str().unwrap_or_default();
     let rest = url.split_once("://").map(|x| x.1).unwrap_or(url);
@@ -1148,6 +1236,11 @@ pub fn issue_of(v: &serde_json::Value, extension: &str) -> webprobe_support::iss
         // the extension calls it.
         type_id: webprobe_support::issues::issue_type_id(type_name),
         evidence,
+        // Burp keeps an issue's URL without its query (golden
+        // montoya-scanner: an issue reported for /page?p=1 reads back as
+        // /page).
+        base_url: (!url.is_empty())
+            .then(|| url.split(['?', '#']).next().unwrap_or(url).to_string()),
         ..Default::default()
     }
 }
@@ -1276,8 +1369,17 @@ fn serve_send(
             ),
         };
         let reply = match result {
-            Ok(resp) => {
-                serde_json::json!({"type": "sent", "sid": sid, "raw": webprobe_support::util::b64_encode(&resp)})
+            Ok(sent) => {
+                let mut v = serde_json::json!({"type": "sent", "sid": sid, "raw": webprobe_support::util::b64_encode(&sent.response)});
+                if let Some(t) = sent.timing {
+                    v["timing"] = serde_json::json!({ "sent": t.sent_ms, "start": t.start_nanos, "end": t.end_nanos });
+                }
+                if let Some(h) = sent.handled {
+                    v["request"] = serde_json::Value::String(webprobe_support::util::b64_encode(&h.request));
+                    v["notes"] = serde_json::Value::String(h.annotations.notes.clone());
+                    v["highlight"] = serde_json::json!(h.annotations.colour_name());
+                }
+                v
             }
             Err(e) => serde_json::json!({"type": "sent", "sid": sid, "error": e}),
         };
@@ -1480,7 +1582,7 @@ impl ProxyHooks for JavaSidecar {
                 } else {
                     p.kind
                 };
-                serde_json::json!({"name": p.name, "base": p.base, "type": kind})
+                serde_json::json!({"name": burp_point_name(&msg.points, p), "base": p.base, "type": kind})
             })
             .collect::<Vec<_>>()
             .into();
@@ -1608,18 +1710,23 @@ impl ProxyHooks for JavaSidecar {
         to_server: bool,
         binary: bool,
         payload: &mut Vec<u8>,
+        ann: &mut Annotations,
     ) -> WsVerdict {
         let stage = if stage == WsStage::Received {
             "received"
         } else {
             "send"
         };
-        let line = serde_json::json!({"type": "ws-message", "socket": socket, "stage": stage, "toServer": to_server, "binary": binary, "payload": webprobe_support::util::b64_encode(payload)});
+        let line = serde_json::json!({"type": "ws-message", "socket": socket, "stage": stage, "toServer": to_server, "binary": binary, "payload": webprobe_support::util::b64_encode(payload), "notes": ann.notes, "highlight": ann.colour_name()});
         let Some(reply) = self.ask(line) else {
             return WsVerdict::Continue;
         };
         if let Some(p) = b64_field(&reply, "payload") {
             *payload = p;
+        }
+        if let Some(n) = reply.get("notes").and_then(|n| n.as_str()) {
+            ann.notes = n.to_string();
+            ann.set_colour(reply.get("highlight").and_then(|h| h.as_str()));
         }
         match reply["verdict"].as_str().unwrap_or("") {
             "DROP" => WsVerdict::Drop,
@@ -1662,7 +1769,7 @@ impl ProxyHooks for JavaSidecar {
         req: &mut Vec<u8>,
         ann: &mut Annotations,
     ) -> ProxyAction {
-        self.run("request", tool, svc, req, None, ann)
+        self.run(("request", Some("http")), tool, svc, req, None, ann)
     }
 
     fn handle_http_response(
@@ -1673,7 +1780,7 @@ impl ProxyHooks for JavaSidecar {
         resp: &mut Vec<u8>,
         ann: &mut Annotations,
     ) -> ProxyAction {
-        self.run("response", tool, svc, resp, Some(req), ann)
+        self.run(("response", Some("http")), tool, svc, resp, Some(req), ann)
     }
 
     fn handle_response_received(
@@ -1694,7 +1801,8 @@ impl ProxyHooks for JavaSidecar {
         req: &mut Vec<u8>,
         ann: &mut Annotations,
     ) -> ProxyAction {
-        self.run("request", "Proxy", svc, req, None, ann)
+        let stage = ann.split_stages.then_some("proxy");
+        self.run(("request", stage), "Proxy", svc, req, None, ann)
     }
 
     fn handle_response(
@@ -1706,7 +1814,8 @@ impl ProxyHooks for JavaSidecar {
         resp: &mut Vec<u8>,
         ann: &mut Annotations,
     ) -> ProxyAction {
-        self.run("response", "Proxy", svc, resp, Some(req), ann)
+        let stage = ann.split_stages.then_some("proxy");
+        self.run(("response", stage), "Proxy", svc, resp, Some(req), ann)
     }
 }
 
@@ -1795,6 +1904,9 @@ mod tests {
     fn drop_stops_the_chain_and_later_extensions_do_not_run() {
         let host = ExtensionHost {
             not_loaded: Vec::new(),
+            unknown_entries: Vec::new(),
+            load_error: None,
+            startup_loading: false,
             saved_data: Default::default(),
             extensions: vec![
                 LoadedExtension {
@@ -1830,6 +1942,9 @@ mod tests {
     fn disabled_extensions_are_skipped() {
         let host = ExtensionHost {
             not_loaded: Vec::new(),
+            unknown_entries: Vec::new(),
+            load_error: None,
+            startup_loading: false,
             saved_data: Default::default(),
             extensions: vec![
                 LoadedExtension {
@@ -1868,6 +1983,9 @@ mod tests {
     fn example_extension_adds_its_header() {
         let host = ExtensionHost {
             not_loaded: Vec::new(),
+            unknown_entries: Vec::new(),
+            load_error: None,
+            startup_loading: false,
             saved_data: Default::default(),
             extensions: vec![LoadedExtension {
                 enabled: true,
@@ -1922,6 +2040,9 @@ mod tests {
         assert_eq!(sidecar.extension_name(), "Montoya bridge (demo-ext.jar)");
         let host = ExtensionHost {
             not_loaded: Vec::new(),
+            unknown_entries: Vec::new(),
+            load_error: None,
+            startup_loading: false,
             saved_data: Default::default(),
             extensions: vec![LoadedExtension {
                 enabled: true,
@@ -2007,6 +2128,9 @@ mod tests {
         );
         let host = ExtensionHost {
             not_loaded: Vec::new(),
+            unknown_entries: Vec::new(),
+            load_error: None,
+            startup_loading: false,
             saved_data: Default::default(),
             extensions: vec![LoadedExtension {
                 enabled: true,
@@ -2589,7 +2713,8 @@ mod tests {
             "a point's offsets do not bound exactly the payload: {actives:#?}"
         );
         // The header point (Referer, added when absent) is among them, typed
-        // INS_HEADER (32), and so is the URL path filename (37).
+        // INS_HEADER (32), and so is the URL path filename (37), named by
+        // its segment's position as Burp names it ("1" for /s).
         assert!(
             actives
                 .iter()
@@ -2599,8 +2724,7 @@ mod tests {
         assert!(
             actives
                 .iter()
-                .any(|d| d.starts_with("Legacy active URL path filename:")
-                    && d.contains(" type=37 ")),
+                .any(|d| d.starts_with("Legacy active 1:") && d.contains(" type=37 ")),
             "{actives:#?}"
         );
         // #968: WebProbe's own points carry their type, here a URL
@@ -3170,7 +3294,18 @@ mod tests {
             eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
             return;
         };
-        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("keyword extension loads");
+        let shared = crate::net::Shared::new();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("keyword extension loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("keyword analysis regression passed") || l.contains("Error"))
+                .then_some(())
+        });
         sc.unload();
         let log = sc.errors();
         assert!(
@@ -3195,14 +3330,39 @@ mod tests {
             eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
             return;
         };
-        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("variation extension loads");
+        let shared = crate::net::Shared::new();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("variation extension loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("variation analysis regression passed"))
+                .then_some(())
+        });
         sc.unload();
         let log = sc.errors();
-        assert!(
-            log.iter()
-                .any(|line| line.contains("variation analysis regression passed")),
-            "variation checks did not finish: {log:#?}"
+        // The variant set between the two pages is the engine's own diff.
+        let page = |status: &str, title: &str, text: &str| {
+            format!(
+                "HTTP/1.1 {status} OK\r\nContent-Type: text/html\r\nSet-Cookie: sid=1\r\n\r\n<html><head><title>{title}</title></head><body><h1>Hi</h1><a href=\"/x\">go</a><div id=\"main\" class=\"wrap wide\">{text}</div></body></html>"
+            )
+        };
+        let a = webprobe_variations::montoya_attributes(page("200", "Home", "text one").as_bytes());
+        let b = webprobe_variations::montoya_attributes(page("404", "Gone", "text two").as_bytes());
+        let want: std::collections::BTreeSet<&str> = a
+            .iter()
+            .zip(&b)
+            .filter(|(x, y)| x.1 != y.1)
+            .map(|(x, _)| x.0)
+            .collect();
+        let line = format!(
+            "variant=[{}]",
+            want.iter().copied().collect::<Vec<_>>().join(", ")
         );
+        assert!(log.iter().any(|l| l.contains(&line)), "{line}: {log:#?}");
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -3218,9 +3378,32 @@ mod tests {
             eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
             return;
         };
-        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("ranking extension loads");
+        let shared = crate::net::Shared::new();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("ranking extension loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("ranking regression passed") || l.contains("Error"))
+                .then_some(())
+        });
         sc.unload();
         let log = sc.errors();
+        // The ranks are Burp's ANOMALY numbers from the Rust port.
+        let ok = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html><title>Home</title><body>hello</body></html>".as_slice();
+        let odd = b"HTTP/1.1 500 Error\r\nContent-Type: application/json\r\nSet-Cookie: e=1\r\n\r\n{\"error\":\"boom\"}".as_slice();
+        let want = webprobe_variations::anomaly_ranks(&[Some(ok), Some(ok), None, Some(odd)]);
+        let line = format!(
+            "ranks=[{}]",
+            want.iter()
+                .map(|r| r.to_string())
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
+        assert!(log.iter().any(|l| l.contains(&line)), "{line}: {log:#?}");
         assert!(
             log.iter()
                 .any(|line| line.contains("ranking regression passed")),
@@ -3327,6 +3510,34 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// #635: Http.sendRequest's timingData() is the exchange's own timer, in
+    /// nanoseconds (burp.Zgcw), and empty when no response came back.
+    #[test]
+    fn montoya_send_request_has_timing_data() {
+        let Some(dir) = stage_extension("SendTimingExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("send timing extension loads");
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|line| line.contains("send timing regression passed")),
+            "send timing checks did not finish: {log:#?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
     /// Row 25 (#599): createRequestEngine works its queue on worker threads:
     /// results in completion order, the worker cap, live stats, pause, resume,
     /// cancel, the sendAll(Duration) deadline and onComplete, against a
@@ -3421,6 +3632,8 @@ mod tests {
     /// throws PromptException for every overload.
     #[test]
     fn montoya_ai_prompt_is_refused_gracefully() {
+        // #1351: ai().isEnabled() must read the default, unconfigured state.
+        let _ai = crate::ext_ai::test_default_config();
         let Some(dir) = stage_extension("AiUnavailableExtension") else {
             assert!(
                 std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
@@ -3562,12 +3775,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// M3 (#626): with the proxy running, createWebSocket goes through the
-    /// proxy listener: the echoed messages are in WebSockets history in both
-    /// directions, as the proxy relayed them.
-    #[test]
-    fn montoya_create_websocket_goes_through_the_proxy() {
-        let Some(dir) = stage_extension("CreateWebSocketExtension") else {
+    /// An extension's WebSocket is its own connection: with the proxy
+    /// running, Burp 2026.7.1 still connects it straight to the server, so
+    /// WebSockets history stays empty (golden montoya-websocket). The ws://
+    /// and wss:// extensions check their echoes themselves.
+    fn extension_websocket_stays_off_the_proxy(extension: &str, passed: &str) {
+        let Some(dir) = stage_extension(extension) else {
             assert!(
                 std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
                 "required Montoya regression cannot run: no JDK or Montoya API jar"
@@ -3601,93 +3814,31 @@ mod tests {
         sc.unload();
         let log = sc.errors();
         assert!(
-            log.iter()
-                .any(|line| line.contains("createWebSocket regression passed")),
+            log.iter().any(|line| line.contains(passed)),
             "createWebSocket checks did not finish: {log:#?}"
         );
-        let rows: Vec<(String, String, Vec<u8>)> = shared.ws.history.with_rows(|rows| {
-            rows.iter()
-                .filter(|r| r.direction != "handshake")
-                .map(|r| (r.direction.clone(), r.opcode.clone(), r.payload.to_vec()))
-                .collect()
-        });
-        for want in [
-            ("client -> server", "text", b"ping".to_vec()),
-            ("server -> client", "text", b"ping".to_vec()),
-            ("client -> server", "binary", vec![0, 0xff, 7]),
-            ("server -> client", "binary", vec![0, 0xff, 7]),
-        ] {
-            assert!(
-                rows.iter()
-                    .any(|r| (r.0.as_str(), r.1.as_str(), r.2.clone()) == want),
-                "WebSockets history lacks {want:?}: {rows:#?}"
-            );
-        }
+        let rows = shared.ws.history.with_rows(|rows| rows.len());
+        assert_eq!(rows, 0, "an extension's WebSocket is not proxied");
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// #649: a wss:// createWebSocket goes through the proxy too. The sidecar
-    /// trusts WebProbe's CA for that socket, the proxy intercepts the TLS, and
-    /// the echoed messages are in WebSockets history in both directions.
     #[test]
-    fn montoya_create_websocket_wss_goes_through_the_proxy() {
-        let Some(dir) = stage_extension("CreateWssWebSocketExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
-            return;
-        };
-        let shared = crate::net::Shared::new();
-        shared
-            .listen
-            .proxy_port
-            .store(0, std::sync::atomic::Ordering::SeqCst);
-        crate::net::start_proxy(shared.clone());
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while !shared
-            .listen
-            .running
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "proxy did not start within 20 s"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let sc = JavaSidecar::spawn_with(
-            dir.to_str().unwrap(),
-            Some(crate::ext_calls::host_link(&shared)),
-        )
-        .expect("websocket extension loads");
-        sc.unload();
-        let log = sc.errors();
-        assert!(
-            log.iter()
-                .any(|line| line.contains("createWebSocket wss regression passed")),
-            "createWebSocket checks did not finish: {log:#?}"
+    fn montoya_create_websocket_stays_off_the_proxy() {
+        extension_websocket_stays_off_the_proxy(
+            "CreateWebSocketExtension",
+            "createWebSocket regression passed",
         );
-        let rows: Vec<(String, String, Vec<u8>)> = shared.ws.history.with_rows(|rows| {
-            rows.iter()
-                .filter(|r| r.direction != "handshake")
-                .map(|r| (r.direction.clone(), r.opcode.clone(), r.payload.to_vec()))
-                .collect()
-        });
-        for want in [
-            ("client -> server", "text", b"wss-ping".to_vec()),
-            ("server -> client", "text", b"wss-ping".to_vec()),
-            ("client -> server", "binary", vec![1, 2, 3, 4]),
-            ("server -> client", "binary", vec![1, 2, 3, 4]),
-        ] {
-            assert!(
-                rows.iter()
-                    .any(|r| (r.0.as_str(), r.1.as_str(), r.2.clone()) == want),
-                "WebSockets history lacks {want:?}: {rows:#?}"
-            );
-        }
-        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A wss:// extension WebSocket also connects directly, and like Burp
+    /// does not check the server's certificate (the echo server's is a
+    /// throwaway self-signed one).
+    #[test]
+    fn montoya_create_websocket_wss_stays_off_the_proxy() {
+        extension_websocket_stays_off_the_proxy(
+            "CreateWssWebSocketExtension",
+            "createWebSocket wss regression passed",
+        );
     }
 
     /// #667: an HttpHandler that calls createWebSocket synchronously gets its
@@ -4231,13 +4382,20 @@ mod tests {
                 .file_name()
                 .map_or_else(|| jar.to_string(), |n| n.to_string_lossy().into_owned());
             let shared = crate::net::Shared::new();
+            // A legacy-only BApp needs the burp.* interfaces on the class
+            // path, as the app's Java library folder provides them (#1009):
+            // the survey takes that jar from WEBPROBE_BURP_LEGACY_JAR.
+            let library_jars = std::env::var_os("WEBPROBE_BURP_LEGACY_JAR")
+                .map(std::path::PathBuf::from)
+                .into_iter()
+                .collect();
             let opts = SidecarOptions {
                 headless: true,
                 startup: true,
                 data: None,
                 prefs_dir: Some(std::env::temp_dir().join("wp-prefs-bapp-survey")),
                 tap: None,
-                library_jars: Vec::new(),
+                library_jars,
             };
             let sc = match JavaSidecar::spawn_opts(
                 jar,
@@ -4730,6 +4888,8 @@ mod tests {
             Annotations {
                 notes: "seen by stage2".into(),
                 highlight: Some(4),
+                // One id for the request and its response (messageId()).
+                message_id: ann.message_id,
                 ..Default::default()
             },
             "CYAN"
@@ -4760,6 +4920,260 @@ mod tests {
             (Some("upstream note; seen by stage2; response 200"), Some(4))
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `RequestToBeSentAction.spoof` through the real bridge: the handler's
+    /// response answers an Intruder send, nothing goes out, the second
+    /// handler never sees the request and no response handler runs, as in
+    /// Burp 2026.7 (qa/burp-captures-2026-12-09/spoof/).
+    #[test]
+    fn spoofed_response_answers_a_tool_send_without_sending() {
+        let Some(dir) = stage_extension("SpoofExtension") else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("the spoof extension loads");
+        let hooks: Arc<dyn ProxyHooks> = Arc::new(sc);
+        with_host(&shared, |host| {
+            host.extensions.push(LoadedExtension {
+                enabled: true,
+                hooks: hooks.clone(),
+                source: None,
+                launch: Launch::default(),
+            });
+        });
+        // A loopback origin that counts what reaches it.
+        let origin = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = origin.local_addr().unwrap().port();
+        origin.set_nonblocking(true).unwrap();
+        let spoofed = {
+            let _t = crate::net::tool_scope("Intruder");
+            crate::net::send_raw(
+                &shared,
+                "127.0.0.1",
+                port,
+                format!("GET /spoof HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes(),
+            )
+        };
+        assert_eq!(
+            String::from_utf8_lossy(spoofed.resp.as_deref().unwrap_or_default()),
+            "HTTP/1.1 299 Spoofed\r\nX-Spoof: 1\r\nContent-Length: 4\r\n\r\nfake",
+            "{:?}",
+            spoofed.error
+        );
+        assert!(
+            matches!(origin.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "the spoofed request reached the origin"
+        );
+        // The hook chain itself: the verdict, the response and the annotations.
+        let mut ann = Annotations::default();
+        let mut req = b"GET /spoof HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec();
+        assert!(!run_http_request_hooks(
+            std::slice::from_ref(&hooks),
+            "Scanner",
+            &HttpService::new("qa.test", 80, false),
+            &mut req,
+            &mut ann
+        ));
+        assert_eq!(
+            ann.spoofed_response.as_deref(),
+            Some(&b"HTTP/1.1 299 Spoofed\r\nX-Spoof: 1\r\nContent-Length: 4\r\n\r\nfake"[..])
+        );
+        assert_eq!(
+            (ann.notes.as_str(), ann.colour_name()),
+            ("spoofed for Scanner", Some("GREEN"))
+        );
+        assert!(
+            !String::from_utf8_lossy(&req).contains("X-Second"),
+            "a later handler ran"
+        );
+        // A request it does not spoof goes through both handlers.
+        let mut ann = Annotations::default();
+        let mut req = b"GET /real HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec();
+        assert!(run_http_request_hooks(
+            std::slice::from_ref(&hooks),
+            "Scanner",
+            &HttpService::new("qa.test", 80, false),
+            &mut req,
+            &mut ann
+        ));
+        assert!(ann.spoofed_response.is_none());
+        assert!(String::from_utf8_lossy(&req).contains("\r\nX-Second: saw\r\n"));
+        with_host(&shared, |host| host.extensions.clear());
+        drop(hooks);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A Proxy history item's timingData() (burp.Ziv6.timingData): whole
+    /// milliseconds from the item's timings, a null duration where it was not
+    /// measured, and null for an item with no timing (burp.Zgcw.Zh).
+    #[test]
+    fn montoya_proxy_history_item_timing_data() {
+        let Some(dir) = stage_extension("HistoryTimingExtension") else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let entry = |id: u64, path: &str| crate::net::HistEntry {
+            id,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port: 18951,
+            path: path.into(),
+            req_raw: format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:18951\r\n\r\n")
+                .into_bytes()
+                .into(),
+            ..Default::default()
+        };
+        shared.history.push(crate::net::HistEntry {
+            timing: Some(webprobe_support::hist::Timing {
+                sent_ms: 1_796_000_000_123,
+                start_nanos: Some(61_400_000),
+                end_nanos: Some(212_900_000),
+            }),
+            ..entry(1, "/timed")
+        });
+        shared.history.push(crate::net::HistEntry {
+            timing: Some(webprobe_support::hist::Timing {
+                sent_ms: 1_796_000_000_500,
+                start_nanos: None,
+                end_nanos: Some(5_000_000),
+            }),
+            ..entry(2, "/half")
+        });
+        shared.history.push(entry(3, "/untimed"));
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("htiming done"))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("htiming ").map(|i| l[i + 8..].to_string()))
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(
+            got,
+            [
+                "/timed start=61000000 end=212000000 sent=1796000000123 str=TimingData{nanoSecondsBetweenRequestSentAndStartOfResponse=61000000, nanoSecondsBetweenRequestSentAndEndOfResponse=212000000, timeRequestSentMillis=1796000000123, isLoadedFromProjectFile=false}",
+                "/half start=null end=5000000 sent=1796000000500 str=TimingData{nanoSecondsBetweenRequestSentAndStartOfResponse=-2147483648, nanoSecondsBetweenRequestSentAndEndOfResponse=5000000, timeRequestSentMillis=1796000000500, isLoadedFromProjectFile=false}",
+                "/untimed null",
+                "done",
+            ]
+        );
+    }
+
+    /// proxy().history() items as Burp 2026.7.3 builds them (burp.Ziv6,
+    /// qa/burp-captures-2026-12-09/proxy-history/): request() and
+    /// finalRequest() are the edited request; response() and
+    /// originalResponse() are the response as the server sent it; contains()
+    /// searches the notes first; mimeType() follows the history row; time()
+    /// is in the system zone.
+    #[test]
+    fn montoya_proxy_history_items_match_burp() {
+        let Some(dir) = stage_extension("HistoryItemExtension") else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let html = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 28\r\n\r\n<html><body>ok</body></html>";
+        let entry = |id: u64, path: &str| crate::net::HistEntry {
+            id,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port: 18951,
+            path: path.into(),
+            status: "200".into(),
+            req_raw: format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:18951\r\n\r\n")
+                .into_bytes()
+                .into(),
+            resp_raw: Some(html.to_vec().into()),
+            ..Default::default()
+        };
+        shared.history.push(entry(1, "/"));
+        shared.history.push(crate::net::HistEntry {
+            edited: true,
+            orig_req: Some(
+                b"GET /search HTTP/1.1\r\nHost: 127.0.0.1:18951\r\n\r\n"
+                    .to_vec()
+                    .into(),
+            ),
+            req_raw: b"GET /search HTTP/1.1\r\nHost: 127.0.0.1:18951\r\nX-Edited-Req: 1\r\n\r\n"
+                .to_vec()
+                .into(),
+            ..entry(2, "/search")
+        });
+        shared.history.push(crate::net::HistEntry {
+            edited: true,
+            orig_resp: Some(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 7\r\n\r\n{\"a\":1}".to_vec().into()),
+            resp_raw: Some(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 7\r\nX-Edited-Resp: 1\r\n\r\n{\"a\":1}"
+                    .to_vec()
+                    .into(),
+            ),
+            ..entry(3, "/json")
+        });
+        shared.history.push(crate::net::HistEntry {
+            note: Some("needle in notes".into()),
+            ..entry(4, "/notes")
+        });
+        shared.history.push(crate::net::HistEntry {
+            resp_raw: None,
+            status: String::new(),
+            ..entry(5, "/pending")
+        });
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("hist done"))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("hist /").map(|i| l[i + 5..].to_string()))
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let svc = "svc=http://127.0.0.1:18951";
+        assert_eq!(
+            got,
+            [
+                format!(
+                    "/ edited=false hasResponse=true mime=HTML reqEdit=false finalEdit=false respEdit=false origEdit=false notes=false,false,false body=true zone=true {svc}"
+                ),
+                format!(
+                    "/search edited=true hasResponse=true mime=HTML reqEdit=true finalEdit=true respEdit=false origEdit=false notes=false,false,false body=true zone=true {svc}"
+                ),
+                format!(
+                    "/json edited=true hasResponse=true mime=JSON reqEdit=false finalEdit=false respEdit=false origEdit=false notes=false,false,false body=false zone=true {svc}"
+                ),
+                format!(
+                    "/notes edited=false hasResponse=true mime=HTML reqEdit=false finalEdit=false respEdit=false origEdit=false notes=true,false,true body=true zone=true {svc}"
+                ),
+                format!(
+                    "/pending edited=false hasResponse=false mime=NONE reqEdit=false finalEdit=false respEdit=false origEdit=false notes=false,false,false body=false zone=true {svc}"
+                ),
+            ]
+        );
     }
 
     #[test]
@@ -5074,6 +5488,25 @@ mod tests {
 
     /// A preferences frame cannot name a file outside the preferences dir.
     #[test]
+    fn extension_preferences_follow_webprobe_config_dir() {
+        assert_eq!(
+            default_prefs_home(Some("/tmp/qa-config".into())),
+            Some(std::path::PathBuf::from(
+                "/tmp/qa-config/extension-preferences"
+            ))
+        );
+        // Unset or empty: WebProbe's own configuration folder.
+        assert_eq!(
+            default_prefs_home(Some("".into())),
+            webprobe_support::paths::config_dir().map(|c| c.join("extension-preferences"))
+        );
+        assert_eq!(
+            default_prefs_home(None),
+            webprobe_support::paths::config_dir().map(|c| c.join("extension-preferences"))
+        );
+    }
+
+    #[test]
     fn a_prefs_frame_cannot_leave_the_preferences_directory() {
         let dir = std::env::temp_dir().join(format!("wp-prefs-guard-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -5087,6 +5520,1422 @@ mod tests {
             std::fs::read_to_string(dir.join("My Ext.json")).unwrap(),
             "{}"
         );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// M5 (#635): `HttpResponse.attributes` and the variations analyzer answer
+    /// from Burp's attribute engine in Rust (webprobe_variations), not from a
+    /// Java approximation: the values an extension sees equal the engine's on
+    /// the same bytes, and the analyzer keeps Burp's rules (every attribute
+    /// invariant before a response; variant once it differs from the first).
+    #[test]
+    fn montoya_attributes_come_from_the_rust_engine() {
+        let Some(dir) = stage_extension("AttributesExtension") else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::new();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("attributes done"))
+                .then_some(())
+        });
+        sc.unload();
+        let log = sc.errors();
+        let a = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 63\r\n\r\n<html><head><title>One</title></head><body><h1>a b c</h1></body></html>";
+        let want = webprobe_variations::montoya_attributes(a);
+        for name in ["STATUS_CODE", "PAGE_TITLE", "WORD_COUNT", "TAG_NAMES"] {
+            let v = want.iter().find(|(n, _)| *n == name).unwrap().1;
+            let line = format!("attr {name}={v}");
+            assert!(log.iter().any(|l| l.contains(&line)), "{line}: {log:#?}");
+        }
+        for line in [
+            "before invariant=33 variant=0",
+            "same variant=0",
+            "status variant=true title variant=true total=33",
+        ] {
+            assert!(log.iter().any(|l| l.contains(line)), "{line}: {log:#?}");
+        }
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// Every Montoya utility (html, base64, compression, crypto, string,
+    /// number, byte) gives what Burp's own implementation gives on the same
+    /// 624 calls, exceptions included. The golden file was produced by
+    /// running the same corpus against Burp 2026.7.1's utility classes
+    /// (qa/burp-captures-2026-12-09/montoya-utils, BurpUtilsProbe.java).
+    #[test]
+    fn montoya_utilities_match_burp() {
+        let Some(dir) = stage_extension("UtilsCorpusExtension") else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::new();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("corpus done"))
+                .then_some(())
+        });
+        sc.unload();
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("corpus ").map(|i| l[i + 7..].to_string()))
+            .filter(|l| !l.starts_with("done"))
+            .flat_map(|l| l.split('\u{1}').map(str::to_string).collect::<Vec<_>>())
+            .collect();
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-utils/burp-2026.7.1-corpus.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ (got {} lines):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
+    /// HttpRequest, HttpResponse, HttpParameter, HttpService,
+    /// HttpRequestResponse, Marker, Range and Annotations give what Burp's own
+    /// classes give on the same corpus (parsing, parameter offsets, every
+    /// with* edit, markers, equality, cookies, MIME types),
+    /// exceptions included. The golden file comes from Burp 2026.7.1's
+    /// factory (burp.Zsdk) run headless
+    /// (qa/burp-captures-2026-12-09/montoya-http, BurpHttpProbe.java); lines
+    /// where that headless factory lacked a collaborator of the running
+    /// application (NullPointerException) are not compared.
+    #[test]
+    fn montoya_http_messages_match_burp() {
+        let Some(dir) = stage_extension("HttpCorpusExtension") else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::new();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("corpus done"))
+                .then_some(())
+        });
+        sc.unload();
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("corpus ").map(|i| l[i + 7..].to_string()))
+            .filter(|l| !l.starts_with("done"))
+            .flat_map(|l| l.split('\u{1}').map(str::to_string).collect::<Vec<_>>())
+            .collect();
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-http/burp-2026.7.1-corpus.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g && !w.ends_with("throws NullPointerException"))
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        let _ = std::fs::remove_dir_all(dir);
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ (got {} lines):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
+    /// #635: AuditIssue.auditIssue(..) and AuditIssueDefinition behave as
+    /// Burp 2026.7.1's (burp.Zpwe, burp.Zeko): getters, the service parsed
+    /// from the base URL, null and bad arguments, both overloads and the
+    /// definition, run headless against Burp
+    /// (qa/burp-captures-2026-12-09/montoya-issues/) and in a real extension
+    /// here, must agree line for line.
+    #[test]
+    fn montoya_audit_issue_matches_burp() {
+        let Some(dir) = stage_extension("AuditIssueCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("icorpus end"))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("icorpus ").map(|i| l[i + 8..].to_string()))
+            .filter(|l| l != "end")
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-issues/burp-2026.7.1-issues.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ ({} lines from WebProbe):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
+    /// #635: the core value types (HttpService, Range, Marker, Annotations,
+    /// HighlightColor, HttpHeader, HttpParameter) behave as Burp 2026.7.1's,
+    /// run headless against Burp (qa/burp-captures-2026-12-09/montoya-core/)
+    /// and in a real extension here, must agree line for line.
+    #[test]
+    fn montoya_core_values_match_burp() {
+        let Some(dir) = stage_extension("CoreValuesCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("ccorpus end"))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("ccorpus ").map(|i| l[i + 8..].to_string()))
+            .filter(|l| l != "end")
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-core/burp-2026.7.1-core.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ ({} lines from WebProbe):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
+    /// #635: Intruder value types behave as Burp 2026.7.1's: request
+    /// templates (given offsets and Burp's automatic insertion points for
+    /// query, cookie, form, JSON, XML and multipart requests), generated
+    /// payloads and payload processing results, run headless against Burp
+    /// (qa/burp-captures-2026-12-09/montoya-intruder/) and in a real
+    /// extension here, must agree line for line.
+    #[test]
+    fn montoya_intruder_values_match_burp() {
+        let Some(dir) = stage_extension("IntruderCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("ncorpus end"))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("ncorpus ").map(|i| l[i + 8..].to_string()))
+            .filter(|l| l != "end")
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-intruder/burp-2026.7.1-intruder.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ ({} lines from WebProbe):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
+    /// #635: JSON nodes behave as Burp 2026.7.1's: parsing, the node
+    /// factories, editing, typed getters, conversions and serialisation, run
+    /// headless against Burp (qa/burp-captures-2026-12-09/montoya-json/) and
+    /// in a real extension here, must agree line for line.
+    #[test]
+    fn montoya_json_nodes_match_burp() {
+        let Some(dir) = stage_extension("JsonCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("jcorpus end"))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("jcorpus ").map(|i| l[i + 8..].to_string()))
+            .filter(|l| l != "end")
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-json/burp-2026.7.1-json.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ ({} lines from WebProbe):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
+    /// #635: handler action results (proxy HTTP and WebSocket, HTTP handler,
+    /// WebSocket handler) behave as Burp 2026.7.1's, run headless against
+    /// Burp (qa/burp-captures-2026-12-09/montoya-actions/) and in a real
+    /// extension here, must agree line for line.
+    #[test]
+    fn montoya_actions_match_burp() {
+        let Some(dir) = stage_extension("ActionsCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("acorpus end"))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("acorpus ").map(|i| l[i + 8..].to_string()))
+            .filter(|l| l != "end")
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-actions/burp-2026.7.1-actions.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ ({} lines from WebProbe):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
+    /// #635: scope rules and the site map (includeInScope, excludeFromScope,
+    /// isInScope; site map adds and prefix filters) behave as Burp
+    /// 2026.7.1's, run inside Burp on a fresh project
+    /// (qa/burp-captures-2026-12-09/montoya-scope/) and in a real extension
+    /// here, must agree line for line.
+    #[test]
+    fn montoya_scope_and_site_map_match_burp() {
+        let Some(dir) = stage_extension("ScopeCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("kcorpus end"))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("kcorpus ").map(|i| l[i + 8..].to_string()))
+            .filter(|l| l != "end")
+            .flat_map(|l| l.split('\u{1e}').map(str::to_string).collect::<Vec<_>>())
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-scope/burp-2026.7.1-scope.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ ({} lines from WebProbe):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
+    /// The corpus server of qa/burp-captures-2026-12-09/montoya-runtime/srv.py
+    /// on 127.0.0.1:18777: the same status lines, headers (no Date or
+    /// Server) and bodies, keep-alive.
+    /// Started once per test process and shared: its thread holds the port
+    /// for the rest of the run, so a second bind would fail.
+    fn runtime_corpus_server() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        STARTED.get_or_init(|| {
+            let l = std::net::TcpListener::bind("127.0.0.1:18777").expect("port 18777 free");
+            std::thread::spawn(move || {
+                for conn in l.incoming() {
+                    let Ok(conn) = conn else { return };
+                    std::thread::spawn(move || {
+                        let mut w = conn.try_clone().unwrap();
+                        let mut r = BufReader::new(conn);
+                        loop {
+                            let mut line = String::new();
+                            if r.read_line(&mut line).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            let mut parts = line.split_whitespace();
+                            let method = parts.next().unwrap_or_default().to_string();
+                            let path = parts.next().unwrap_or_default().to_string();
+                            let (mut len, mut cookie) = (0usize, String::new());
+                            loop {
+                                let mut h = String::new();
+                                if r.read_line(&mut h).unwrap_or(0) == 0 {
+                                    return;
+                                }
+                                let h = h.trim_end();
+                                if h.is_empty() {
+                                    break;
+                                }
+                                if let Some((k, v)) = h.split_once(':') {
+                                    if k.eq_ignore_ascii_case("content-length") {
+                                        len = v.trim().parse().unwrap_or(0);
+                                    } else if k.eq_ignore_ascii_case("cookie") {
+                                        cookie = v.trim().to_string();
+                                    }
+                                }
+                            }
+                            let mut body = vec![0; len];
+                            if r.read_exact(&mut body).is_err() {
+                                return;
+                            }
+                            let body = String::from_utf8_lossy(&body);
+                            let (status, extra, out): (&str, Vec<(&str, &str)>, String) =
+                                if path.starts_with("/hello") {
+                                    (
+                                        "200 OK",
+                                        vec![("Set-Cookie", "sid=abc; Path=/")],
+                                        "hello".into(),
+                                    )
+                                } else if path.starts_with("/echo") {
+                                    (
+                                        "200 OK",
+                                        vec![],
+                                        format!("{method} {path} {body} cookie={cookie}"),
+                                    )
+                                } else if path.starts_with("/redir") {
+                                    ("302 Found", vec![("Location", "/hello")], String::new())
+                                } else if path.starts_with("/cookie2") {
+                                    (
+                                        "200 OK",
+                                        vec![("Set-Cookie", "pref=dark; Path=/app; Max-Age=3600")],
+                                        "c2".into(),
+                                    )
+                                } else {
+                                    ("404 Not Found", vec![], "missing".into())
+                                };
+                            let mut resp = format!("HTTP/1.1 {status}\r\n");
+                            for (k, v) in extra {
+                                resp.push_str(&format!("{k}: {v}\r\n"));
+                            }
+                            resp.push_str(&format!(
+                                "Content-Type: text/plain\r\nContent-Length: {}\r\n\r\n{out}",
+                                out.len()
+                            ));
+                            if w.write_all(resp.as_bytes()).is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    /// #635: an HTTP handler on the extension's own sends and on proxy
+    /// traffic (tool, message id, scope, annotations, request and response
+    /// edits, deregistration, the history left), run inside Burp 2026.7.1
+    /// (qa/burp-captures-2026-12-09/montoya-http-handlers/) and through
+    /// WebProbe here, must agree line for line.
+    #[test]
+    fn montoya_http_handlers_match_burp() {
+        use std::sync::atomic::Ordering;
+        let Some(dir) = stage_extension("HttpHandlerCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        runtime_corpus_server();
+        let shared = crate::net::Shared::in_memory();
+        shared.listen.proxy_port.store(0, Ordering::SeqCst);
+        crate::net::start_proxy(shared.clone());
+        eventually(|| shared.listen.running.load(Ordering::SeqCst).then_some(()));
+        let sc = Arc::new(
+            JavaSidecar::spawn_with(
+                dir.to_str().unwrap(),
+                Some(crate::ext_calls::host_link(&shared)),
+            )
+            .expect("loads"),
+        );
+        with_host(&shared, |h| {
+            h.extensions.push(LoadedExtension {
+                enabled: true,
+                hooks: sc.clone(),
+                source: None,
+                launch: Default::default(),
+            })
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        while !sc.errors().iter().any(|l| l.contains("hhcorpus end")) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the HTTP corpus did not finish: {:#?}",
+                sc.errors()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("hhcorpus ").map(|i| l[i + 9..].to_string()))
+            .filter(|l| l != "end")
+            .flat_map(|l| l.split('\u{1e}').map(str::to_string).collect::<Vec<_>>())
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-http-handlers/burp-2026.7.1-http-handlers.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ ({} lines from WebProbe):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
+    /// A WebSocket echo server on 127.0.0.1:18778, as wssrv.py beside the
+    /// golden: text comes back as "echo:" + text, binary reversed, a close
+    /// is answered with a close. Started once per test process.
+    fn websocket_corpus_server() {
+        use std::io::{Read, Write};
+        static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        STARTED.get_or_init(|| {
+            let l = std::net::TcpListener::bind("127.0.0.1:18778").expect("port 18778 free");
+            std::thread::spawn(move || {
+                for conn in l.incoming() {
+                    let Ok(mut s) = conn else { return };
+                    std::thread::spawn(move || {
+                        let mut head = Vec::new();
+                        let mut b = [0u8; 1];
+                        while !head.ends_with(b"\r\n\r\n") {
+                            if s.read(&mut b).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            head.push(b[0]);
+                        }
+                        if s.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\n\r\n").is_err() {
+                            return;
+                        }
+                        loop {
+                            let mut h = [0u8; 2];
+                            if s.read_exact(&mut h).is_err() {
+                                return;
+                            }
+                            let op = h[0] & 15;
+                            let mut len = usize::from(h[1] & 127);
+                            if len == 126 {
+                                let mut e = [0u8; 2];
+                                if s.read_exact(&mut e).is_err() {
+                                    return;
+                                }
+                                len = usize::from(u16::from_be_bytes(e));
+                            }
+                            let mut mask = [0u8; 4];
+                            if h[1] & 128 != 0 && s.read_exact(&mut mask).is_err() {
+                                return;
+                            }
+                            let mut data = vec![0u8; len];
+                            if s.read_exact(&mut data).is_err() {
+                                return;
+                            }
+                            for (i, d) in data.iter_mut().enumerate() {
+                                *d ^= mask[i % 4];
+                            }
+                            let (op, reply) = match op {
+                                8 => (8, data.iter().take(2).copied().collect::<Vec<u8>>()),
+                                9 => (10, data),
+                                1 => (1, [b"echo:".as_slice(), &data].concat()),
+                                2 => (2, data.iter().rev().copied().collect()),
+                                _ => continue,
+                            };
+                            let mut frame = vec![0x80 | op, reply.len() as u8];
+                            frame.extend_from_slice(&reply);
+                            if s.write_all(&frame).is_err() || op == 8 {
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    /// #635: WebSocket created, proxy WebSocket and extension WebSocket
+    /// handlers (stage order, drop, edit, annotations, close, the history
+    /// left), run inside Burp 2026.7.1
+    /// (qa/burp-captures-2026-12-09/montoya-websocket/) and through WebProbe
+    /// here, must agree line for line.
+    #[test]
+    fn montoya_websockets_match_burp() {
+        use std::sync::atomic::Ordering;
+        let Some(dir) = stage_extension("WsCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        websocket_corpus_server();
+        let shared = crate::net::Shared::in_memory();
+        shared.listen.proxy_port.store(0, Ordering::SeqCst);
+        crate::net::start_proxy(shared.clone());
+        eventually(|| shared.listen.running.load(Ordering::SeqCst).then_some(()));
+        let sc = Arc::new(
+            JavaSidecar::spawn_with(
+                dir.to_str().unwrap(),
+                Some(crate::ext_calls::host_link(&shared)),
+            )
+            .expect("loads"),
+        );
+        with_host(&shared, |h| {
+            h.extensions.push(LoadedExtension {
+                enabled: true,
+                hooks: sc.clone(),
+                source: None,
+                launch: Default::default(),
+            })
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        while !sc.errors().iter().any(|l| l.contains("wscorpus end")) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the WebSocket corpus did not finish: {:#?}",
+                sc.errors()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("wscorpus ").map(|i| l[i + 9..].to_string()))
+            .filter(|l| l != "end")
+            .flat_map(|l| l.split('\u{1e}').map(str::to_string).collect::<Vec<_>>())
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-websocket/burp-2026.7.1-websocket.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ ({} lines from WebProbe):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
+    /// #635: proxy request and response handlers (actions, annotations,
+    /// order), what the client gets for a dropped message, the intercept
+    /// switch and the history the traffic leaves, run inside Burp 2026.7.1
+    /// (qa/burp-captures-2026-12-09/montoya-proxy/) and through WebProbe's
+    /// proxy here, must agree line for line.
+    #[test]
+    fn montoya_proxy_handlers_match_burp() {
+        use std::sync::atomic::Ordering;
+        let Some(dir) = stage_extension("ProxyCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        runtime_corpus_server();
+        let shared = crate::net::Shared::in_memory();
+        shared.listen.proxy_port.store(0, Ordering::SeqCst);
+        crate::net::start_proxy(shared.clone());
+        eventually(|| shared.listen.running.load(Ordering::SeqCst).then_some(()));
+        let sc = Arc::new(
+            JavaSidecar::spawn_with(
+                dir.to_str().unwrap(),
+                Some(crate::ext_calls::host_link(&shared)),
+            )
+            .expect("loads"),
+        );
+        with_host(&shared, |h| {
+            h.extensions.push(LoadedExtension {
+                enabled: true,
+                hooks: sc.clone(),
+                source: None,
+                launch: Default::default(),
+            })
+        });
+        // Nine exchanges through the proxy with pauses: longer than
+        // `eventually` allows.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        while !sc.errors().iter().any(|l| l.contains("pxcorpus end")) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the proxy corpus did not finish: {:#?}",
+                sc.errors()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("pxcorpus ").map(|i| l[i + 9..].to_string()))
+            .filter(|l| l != "end")
+            .flat_map(|l| l.split('\u{1e}').map(str::to_string).collect::<Vec<_>>())
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-proxy/burp-2026.7.1-proxy.txt"
+        ));
+        // The one difference, pinned: Burp's error page names Burp Suite in
+        // its title and heading, WebProbe's names WebProbe (the honest
+        // product name, as version() keeps it).
+        let pinned = golden
+            .replace("<title>Burp Suite</title>", "<title>WebProbe</title>")
+            .replace("<h1>Burp Suite</h1>", "<h1>WebProbe</h1>");
+        let want: Vec<&str> = pinned.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ ({} lines from WebProbe):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
+    /// #635: the runtime services (http.sendRequest against a loopback
+    /// server, the cookie jar, Organizer, Bambda and BCheck import, the Burp
+    /// version, options export and import, the project), run inside Burp
+    /// 2026.7.1 (qa/burp-captures-2026-12-09/montoya-runtime/) and in a real
+    /// extension here, must agree line for line.
+    #[test]
+    fn montoya_runtime_services_match_burp() {
+        let Some(dir) = stage_extension("RuntimeCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        runtime_corpus_server();
+        let shared = crate::net::Shared::in_memory();
+        // Burp ran on a fresh project file named s.burp.
+        crate::ext_calls::set_open_project(&shared, "/tmp/webprobe-runtime-corpus/s.burp");
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("rcorpus end"))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("rcorpus ").map(|i| l[i + 8..].to_string()))
+            .filter(|l| l != "end")
+            .flat_map(|l| l.split('\u{1e}').map(str::to_string).collect::<Vec<_>>())
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-runtime/burp-2026.7.1-runtime.txt"
+        ));
+        // Where WebProbe answers differently, on purpose or not yet, each
+        // pinned to WebProbe's exact answer so a change shows up here:
+        // - bcheck.junk: WebProbe's own BCheck parser words its errors.
+        // - bs.version: the honest product name with Burp's version shape
+        //   (docs/MONTOYA-COVERAGE.md, burpSuite row; #627).
+        // - project.id.shape: project ids are UUIDs, kept in saved projects.
+        // - bs.export.*: only the sections WebProbe models are exported
+        //   (#633); Repeater's options live in the desktop crate, so the
+        //   engine's export has no `repeater` section.
+        let known: &[(&str, &str)] = &[
+            (
+                "rt.bcheck.junk",
+                "LOADED_WITH_ERRORS [line 1: expected `metadata`, got `nonsense`]",
+            ),
+            (
+                "rt.bs.version",
+                "WebProbe|2026|11|2|COMMUNITY_EDITION|20261102000000000",
+            ),
+            ("rt.project.id.shape", "36 false"),
+            (
+                "rt.bs.export.project.none",
+                "doc [project_options, proxy, target]",
+            ),
+            (
+                "rt.bs.export.project.empty",
+                "doc [project_options, proxy, target]",
+            ),
+            (
+                "rt.bs.export.project.two",
+                r#"{\n    "proxy":{\n        "intercept_web_sockets_messages":{\n            "client_to_server_messages":true,\n            "intercept_in_scope_only":false,\n            "server_to_client_messages":true\n        }\n    }\n}"#,
+            ),
+        ];
+        let pinned: Vec<String> = golden
+            .lines()
+            .map(|line| {
+                let key = line.split(" = ").next().unwrap_or_default();
+                known
+                    .iter()
+                    .find(|(k, _)| *k == key)
+                    .map_or_else(|| line.to_string(), |(k, v)| format!("{k} = {v}"))
+            })
+            .collect();
+        let want: Vec<&str> = pinned.iter().map(String::as_str).collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ ({} lines from WebProbe):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
+    /// #635: settings panels (the setting factories, the builder, and the
+    /// values read before registration, after it and after the UI is built)
+    /// behave as Burp 2026.7.1's, run inside Burp
+    /// (qa/burp-captures-2026-12-09/montoya-settings/) and in a real
+    /// extension here, must agree line for line.
+    #[test]
+    fn montoya_settings_panels_match_burp() {
+        let Some(dir) = stage_extension("SettingsCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("scorpus end"))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("scorpus ").map(|i| l[i + 8..].to_string()))
+            .filter(|l| l != "end")
+            .flat_map(|l| l.split('\u{1e}').map(str::to_string).collect::<Vec<_>>())
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-settings/burp-2026.7.1-settings.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ ({} lines from WebProbe):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
+    /// #635: the value objects of the remaining factory groups (AI messages,
+    /// request and engine options, resource pools, sourced requests, action
+    /// and payload processing results, menus, hot keys, selections, scanner
+    /// configurations, audit results, Collaborator filters) behave as Burp
+    /// 2026.7.1's, run headless against Burp
+    /// (qa/burp-captures-2026-12-09/montoya-misc/) and in a real extension
+    /// here, must agree line for line.
+    #[test]
+    fn montoya_misc_values_match_burp() {
+        let Some(dir) = stage_extension("MiscCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("mcorpus end"))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("mcorpus ").map(|i| l[i + 8..].to_string()))
+            .filter(|l| l != "end")
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-misc/burp-2026.7.1-misc.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ ({} lines from WebProbe):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
+    /// #635: ByteArray behaves as Burp 2026.7.1's (burp.Zg_d): creation,
+    /// access, sub arrays, every indexOf and countMatches overload,
+    /// appending, text and equality, exceptions included, run headless
+    /// against Burp (qa/burp-captures-2026-12-09/montoya-bytes/) and in a
+    /// real extension here, must agree line for line.
+    #[test]
+    fn montoya_bytearray_matches_burp() {
+        let Some(dir) = stage_extension("ByteArrayCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("bcorpus end"))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("bcorpus ").map(|i| l[i + 8..].to_string()))
+            .filter(|l| l != "end")
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-bytes/burp-2026.7.1-bytes.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ ({} lines from WebProbe):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
+    /// #635: shellUtils() and ExecuteOptions behave as Burp 2026.7.1's
+    /// (burp.Zibs, burp.Zipx): 43 calls (results, timeouts, stderr, exit
+    /// codes, environment, every error message), run headless against Burp
+    /// (qa/burp-captures-2026-12-09/montoya-shell/) and in a real extension
+    /// here, must agree line for line.
+    #[test]
+    fn montoya_shell_utils_match_burp() {
+        let Some(dir) = stage_extension("ShellCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("scorpus end"))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("scorpus ").map(|i| l[i + 8..].to_string()))
+            .filter(|l| l != "end")
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-shell/burp-2026.7.1-shell.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ ({} lines from WebProbe):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
+    /// #635: rankingUtils() ranks as Burp 2026.7.1's (burp.Zb1o, Zbrx): the
+    /// ten ranking attributes of each response and the ranks of eleven
+    /// response sets, run headless against Burp
+    /// (qa/burp-captures-2026-12-09/montoya-rank/) and in a real extension
+    /// here, must agree line for line.
+    #[test]
+    fn montoya_ranking_matches_burp() {
+        let Some(dir) = stage_extension("RankCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("rcorpus done"))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("rcorpus ").map(|i| l[i + 8..].to_string()))
+            .filter(|l| l != "done")
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-rank/burp-2026.7.1-rank.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ (got {} lines):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
+    /// Montoya persistence value types (PersistedObject, PersistedList) as
+    /// Burp 2026.7.1's factory builds them: the same corpus, run headless
+    /// against Burp (qa/burp-captures-2026-12-09/montoya-persist/) and in a
+    /// real extension here, must agree line for line.
+    #[test]
+    fn montoya_persistence_values_match_burp() {
+        let Some(dir) = stage_extension("PersistCorpusExtension") else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("pcorpus done"))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("pcorpus ").map(|i| l[i + 8..].to_string()))
+            .filter(|l| l != "done")
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-persist/burp-2026.7.1-persist.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ (got {} lines):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
+    /// The thread context class loader is the extension's in initialize()
+    /// and in a handler on a bridge lane, as on Burp's threads. With the
+    /// bridge's own loader there, Jackson inside Reshaper could not resolve
+    /// the rule classes it had saved, and Reshaper failed to start once it
+    /// had any saved rule (#881).
+    #[test]
+    fn extension_code_runs_with_the_extension_class_loader() {
+        let Some(dir) = stage_extension("ContextLoaderExtension") else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let sc = JavaSidecar::spawn(dir.to_str().unwrap()).expect("loads");
+        let mut req = b"GET / HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec();
+        let _ = sc.handle_request(
+            &HttpService::new("qa.test", 80, false),
+            "GET",
+            "/",
+            &mut req,
+            &mut Annotations::default(),
+        );
+        sc.unload();
+        let log = sc.errors();
+        for place in ["initialize", "handler"] {
+            assert!(
+                log.iter().any(|l| l.contains(&format!("tccl {place} ok"))),
+                "{place}: {log:#?}"
+            );
+        }
         let _ = std::fs::remove_dir_all(dir);
     }
 
@@ -5266,6 +7115,287 @@ mod tests {
 
     /// R-20: Scanner.startAudit queues an active audit of the exact request
     /// an extension adds, as a task, and reports when it has finished.
+    /// The scanner corpus's web server (qa/.../montoya-scanner/srv.py) on
+    /// 127.0.0.1:18779: every method answers 200 with a small HTML page that
+    /// shows the `a` query parameter (escaped) and a form.
+    fn scanner_corpus_server() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        STARTED.get_or_init(|| {
+            let l = std::net::TcpListener::bind("127.0.0.1:18779").expect("port 18779 free");
+            std::thread::spawn(move || {
+                for conn in l.incoming() {
+                    let Ok(conn) = conn else { return };
+                    std::thread::spawn(move || {
+                        let Ok(mut w) = conn.try_clone() else { return };
+                        let mut r = BufReader::new(conn);
+                        loop {
+                            let mut line = String::new();
+                            if r.read_line(&mut line).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            let target = line.split_whitespace().nth(1).unwrap_or_default().to_string();
+                            let mut len = 0usize;
+                            loop {
+                                let mut h = String::new();
+                                if r.read_line(&mut h).unwrap_or(0) == 0 {
+                                    return;
+                                }
+                                let h = h.trim_end();
+                                if h.is_empty() {
+                                    break;
+                                }
+                                if let Some((k, v)) = h.split_once(':')
+                                    && k.eq_ignore_ascii_case("content-length")
+                                {
+                                    len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                            let mut body = vec![0; len];
+                            if r.read_exact(&mut body).is_err() {
+                                return;
+                            }
+                            let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
+                            let a = query
+                                .split('&')
+                                .find_map(|kv| kv.strip_prefix("a="))
+                                .map(webprobe_support::util::url_decode)
+                                .unwrap_or_default();
+                            let page = format!(
+                                "<html><body><p>value {}</p><form method=POST action=/scan><input name=x></form></body></html>",
+                                a.replace('<', "&lt;")
+                            );
+                            let head = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n",
+                                page.len()
+                            );
+                            if w.write_all(head.as_bytes()).is_err() || w.write_all(page.as_bytes()).is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    /// #635: the Montoya scanner against Burp 2026.7.1 (golden
+    /// qa/burp-captures-2026-12-09/montoya-scanner/): registration checks,
+    /// which extension checks an extension's audits call and with what,
+    /// the insertion points of an active audit, payloads, highlights,
+    /// consolidation, issue handlers and site map issues.
+    #[test]
+    fn montoya_scanner_matches_burp() {
+        let Some(dir) = stage_extension("ScanCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        crate::scan::register_scan_hooks();
+        crate::scan::register_task_ops();
+        crate::scan::register_type_checks();
+        scanner_corpus_server();
+        let shared = crate::net::Shared::new();
+        let sc = Arc::new(
+            JavaSidecar::spawn_with(
+                dir.to_str().unwrap(),
+                Some(crate::ext_calls::host_link(&shared)),
+            )
+            .expect("loads"),
+        );
+        with_host(&shared, |h| {
+            h.extensions.push(LoadedExtension {
+                enabled: true,
+                hooks: sc.clone(),
+                source: None,
+                launch: Default::default(),
+            })
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(420);
+        while !sc.errors().iter().any(|l| l.contains("scancorpus end")) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the scanner corpus did not finish: {:#?}",
+                sc.errors()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("scancorpus ").map(|i| l[i + 11..].to_string()))
+            .filter(|l| l != "end")
+            .flat_map(|l| l.split('\u{1e}').map(str::to_string).collect::<Vec<_>>())
+            .collect();
+        let errors: Vec<String> = sc
+            .errors()
+            .into_iter()
+            .filter(|l| !l.contains("scancorpus"))
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-scanner/burp-2026.7.1-scanner.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ ({} lines from WebProbe):\n{}\nextension log: {errors:#?}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
+    /// R-20: Scanner.startAudit queues an active audit of the exact request
+    /// an extension adds, as a task, and reports when it has finished.
+    /// #635: Montoya message editors against Burp 2026.7.1 (golden
+    /// qa/burp-captures-2026-12-09/montoya-editors/): option checks, contents
+    /// round trips, the modified flag, caret and selection, null messages,
+    /// and the component names extensions look up.
+    #[test]
+    fn montoya_editors_match_burp() {
+        let Some(dir) = stage_extension("EditorCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::new();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while !sc.errors().iter().any(|l| l.contains("edcorpus end")) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the editor corpus did not finish: {:#?}",
+                sc.errors()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("edcorpus ").map(|i| l[i + 9..].to_string()))
+            .filter(|l| l != "end")
+            .flat_map(|l| l.split('\u{1e}').map(str::to_string).collect::<Vec<_>>())
+            .collect();
+        let errors: Vec<String> = sc
+            .errors()
+            .into_iter()
+            .filter(|l| !l.contains("edcorpus"))
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-editors/burp-2026.7.1-editors.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ ({} lines from WebProbe):\n{}\nextension log: {errors:#?}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
+    #[test]
+    fn montoya_request_engine_arguments_match_burp() {
+        let Some(dir) = stage_extension("EngineCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::new();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(120);
+        while !sc.errors().iter().any(|l| l.contains("rqcorpus end")) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the request engine corpus did not finish: {:#?}",
+                sc.errors()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("rqcorpus ").map(|i| l[i + 9..].to_string()))
+            .filter(|l| l != "end")
+            .flat_map(|l| l.split('\u{1e}').map(str::to_string).collect::<Vec<_>>())
+            .collect();
+        let errors: Vec<String> = sc
+            .errors()
+            .into_iter()
+            .filter(|l| !l.contains("rqcorpus"))
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-request-engine/burp-2026.7.1-request-engine.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ ({} lines from WebProbe):\n{}\nextension log: {errors:#?}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
     #[test]
     fn montoya_start_audit() {
         let Some(dir) = stage_extension("StartAuditExtension") else {
@@ -5306,16 +7436,18 @@ mod tests {
         let seen = |needle: &str| sc.errors().iter().any(|l| l.contains(needle));
         eventually_for(60, || seen("audit after delete:").then_some(()));
         let log = sc.errors();
-        assert!(
-            seen("audit before: Waiting for requests requests=0"),
-            "{log:#?}"
-        );
+        // Burp 2026.7.1 (burp.Zbp8): statusMessage() joins the items'
+        // states, empty with none; requestCount() is the requests sent.
+        assert!(seen("audit before:  requests=0"), "{log:#?}");
         assert!(
             log.iter()
-                .any(|l| l.contains("audit status: Audit finished requests=1")),
+                .any(|l| l.contains("audit status: finished sent=true issues=")),
             "{log:#?}"
         );
-        assert!(seen("audit after delete: Waiting for requests"), "{log:#?}");
+        assert!(
+            log.iter().any(|l| l.ends_with("audit after delete: ")),
+            "{log:#?}"
+        );
         assert!(shared.tasks.lock().is_empty(), "delete removes the task");
         sc.unload();
         let _ = std::fs::remove_dir_all(dir);
@@ -5361,17 +7493,19 @@ mod tests {
             (seen("audit config regression done") || seen("regression failed")).then_some(())
         });
         let log = sc.errors();
-        assert!(
-            seen("passive: Passive audit: no request was sent points=0 requests=1"),
-            "{log:#?}"
-        );
-        assert!(
-            seen(
-                "unmatched: No insertion point overlaps the ranges given: nothing was attacked points=0"
-            ),
-            "{log:#?}"
-        );
-        assert!(seen("ranged: Audit finished points=1"), "{log:#?}");
+        assert!(seen("passive: finished requests=0"), "{log:#?}");
+        assert!(seen("unmatched: finished requests=0"), "{log:#?}");
+        assert!(seen("ranged: finished sent=true"), "{log:#?}");
+        // Points attacked per audit: none for the passive one and the
+        // unmatched ranges, only q's value for the ranged one.
+        let mut points: Vec<usize> = shared
+            .tasks
+            .lock()
+            .iter()
+            .map(|t| crate::audit_plan::totals(&shared, &[t.id]).0)
+            .collect();
+        points.sort_unstable();
+        assert_eq!(points, [0, 0, 1], "{log:#?}");
         sc.unload();
         let _ = std::fs::remove_dir_all(dir);
     }
@@ -5437,6 +7571,8 @@ mod tests {
     /// generator and processor feed a real attack.
     #[test]
     fn stage4_scan_checks_and_engine_calls() {
+        // #1351: the extension logs ai().isEnabled(), expected false.
+        let _ai = crate::ext_ai::test_default_config();
         let Some(dir) = stage_extension("Stage4Extension") else {
             eprintln!("skipping: no JDK or Montoya API jar");
             return;

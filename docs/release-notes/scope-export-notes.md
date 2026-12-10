@@ -1,6 +1,6 @@
 # Scope export: a note for each exclude that Burp treats more narrowly
 
-When WebProbe writes `target.scope` (Save project options, `exportProjectOptionsAsJson`), a simple exclude rule that is a literal starting with `http://` or `https://` becomes an anchored prefix, as Burp's simple list only knows prefixes. WebProbe matches such a literal anywhere in the URL, so in Burp the rule excludes less: a URL that only contains the text, for example in its query string, is no longer excluded. The scope is wider on the Burp side. The export now writes one event-log line for each such exclude rule.
+When WebProbe writes `target.scope` (Save project options, `exportProjectOptionsAsJson`), a simple exclude rule that is a literal starting with `http://` or `https://` becomes an anchored prefix, as Burp's simple list only knows prefixes. WebProbe matches such a literal anywhere in the URL, so in Burp the rule excludes less: a URL that only contains the text, for example in its query string, is no longer excluded. The scope is wider on the Burp side. Such an export now fails closed (#893): the whole `target.scope` section is left out, so an importing Burp keeps its own scope, and the event log names each rule and why. Write the exclude as a regex to export it.
 
 Includes get no line: an anchored include can only include less. A rule that was read from a Burp prefix means the same when written back and gets no line.
 

@@ -1,0 +1,55 @@
+in.given = tpl[9-10{1} 13-16{two} ] GET /p?a=1&b=two HTTP/1.1\r\nHost: e.test\r\n\r\n
+in.given.bytes = tpl[1-3{bc} ] abcdef
+in.given.empty = tpl[] abc
+in.given.nullList = tpl[] abc
+in.given.nullReq = java.lang.IllegalArgumentException: HttpRequest cannot be null.
+in.given.nullBytes = java.lang.IllegalArgumentException: ByteArray cannot be null.
+in.given.outside = tpl[2-9 ] abc
+in.given.overlap = tpl[3-5{de} 1-4{bcd} ] abcdef
+in.given.copy = 2
+in.given.mutable = java.lang.UnsupportedOperationException: null
+in.opt.nullReq = java.lang.IllegalArgumentException: HttpRequest cannot be null.
+in.opt.nullOpt = java.lang.IllegalArgumentException: HttpRequestTemplateGenerationOptions cannot be null.
+in.opt.bytes = tpl[9-10{1} 13-16{two} ] GET /p?a=1&b=two HTTP/1.1\r\nHost: e.test\r\n\r\n
+in.auto.query.replace = tpl[9-10{1} 13-16{two} ] GET /p?a=1&b=two HTTP/1.1\r\nHost: e.test\r\n\r\n
+in.auto.query.append = tpl[10-10{} 16-16{} ] GET /p?a=1&b=two HTTP/1.1\r\nHost: e.test\r\n\r\n
+in.auto.noparams.replace = tpl[] GET / HTTP/1.1\r\nHost: e.test\r\n\r\n
+in.auto.noparams.append = tpl[] GET / HTTP/1.1\r\nHost: e.test\r\n\r\n
+in.auto.emptyvalue.replace = tpl[8-8{} 10-10{} ] GET /?a=&b HTTP/1.1\r\nHost: e.test\r\n\r\n
+in.auto.emptyvalue.append = tpl[8-8{} 10-10{} ] GET /?a=&b HTTP/1.1\r\nHost: e.test\r\n\r\n
+in.auto.path.replace = tpl[] GET /a/b/c.php HTTP/1.1\r\nHost: e.test\r\n\r\n
+in.auto.path.append = tpl[] GET /a/b/c.php HTTP/1.1\r\nHost: e.test\r\n\r\n
+in.auto.restpath.replace = tpl[] GET /api/v1/users/123 HTTP/1.1\r\nHost: e.test\r\n\r\n
+in.auto.restpath.append = tpl[] GET /api/v1/users/123 HTTP/1.1\r\nHost: e.test\r\n\r\n
+in.auto.cookie.replace = tpl[42-45{abc} 53-57{dark} ] GET / HTTP/1.1\r\nHost: e.test\r\nCookie: sid=abc; theme=dark\r\n\r\n
+in.auto.cookie.append = tpl[45-45{} 57-57{} ] GET / HTTP/1.1\r\nHost: e.test\r\nCookie: sid=abc; theme=dark\r\n\r\n
+in.auto.form.replace = tpl[112-115{bob} 121-127{s3cr3t} ] POST /login HTTP/1.1\r\nHost: e.test\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 19\r\n\r\nuser=bob&pass=s3cr3t
+in.auto.form.append = tpl[115-115{} 127-127{} ] POST /login HTTP/1.1\r\nHost: e.test\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 19\r\n\r\nuser=bob&pass=s3cr3t
+in.auto.json.replace = tpl[94-95{x} 101-102{5} 112-116{true} 123-124{1} ] POST /api HTTP/1.1\r\nHost: e.test\r\nContent-Type: application/json\r\nContent-Length: 38\r\n\r\n{"a":"x","n":5,"o":{"b":true},"l":[1]}
+in.auto.json.append = tpl[95-95{} 102-102{} 116-116{} 124-124{} ] POST /api HTTP/1.1\r\nHost: e.test\r\nContent-Type: application/json\r\nContent-Length: 38\r\n\r\n{"a":"x","n":5,"o":{"b":true},"l":[1]}
+in.auto.xml.replace = tpl[84-85{1} 95-96{2} 98-99{t} ] POST /x HTTP/1.1\r\nHost: e.test\r\nContent-Type: text/xml\r\nContent-Length: 30\r\n\r\n<r><a>1</a><b c="2">t</b></r>
+in.auto.xml.append = tpl[85-85{} 96-96{} 99-99{} ] POST /x HTTP/1.1\r\nHost: e.test\r\nContent-Type: text/xml\r\nContent-Length: 30\r\n\r\n<r><a>1</a><b c="2">t</b></r>
+in.auto.multipart.replace = tpl[153-156{val} ] POST /up HTTP/1.1\r\nHost: e.test\r\nContent-Type: multipart/form-data; boundary=XX\r\nContent-Length: 72\r\n\r\n--XX\r\nContent-Disposition: form-data; name="f"\r\n\r\nval\r\n--XX--\r\n
+in.auto.multipart.append = tpl[156-156{} ] POST /up HTTP/1.1\r\nHost: e.test\r\nContent-Type: multipart/form-data; boundary=XX\r\nContent-Length: 72\r\n\r\n--XX\r\nContent-Disposition: form-data; name="f"\r\n\r\nval\r\n--XX--\r\n
+in.auto.headers.replace = tpl[] GET / HTTP/1.1\r\nHost: e.test\r\nUser-Agent: UA\r\nReferer: http://e.test/\r\nX-Custom: 1\r\n\r\n
+in.auto.headers.append = tpl[] GET / HTTP/1.1\r\nHost: e.test\r\nUser-Agent: UA\r\nReferer: http://e.test/\r\nX-Custom: 1\r\n\r\n
+in.auto.encoded.replace = tpl[8-15{a%20b+c} 18-21{%3D} ] GET /?q=a%20b+c&r=%3D HTTP/1.1\r\nHost: e.test\r\n\r\n
+in.auto.encoded.append = tpl[15-15{} 21-21{} ] GET /?q=a%20b+c&r=%3D HTTP/1.1\r\nHost: e.test\r\n\r\n
+in.auto.dupnames.replace = tpl[8-9{1} 12-13{2} ] GET /?a=1&a=2 HTTP/1.1\r\nHost: e.test\r\n\r\n
+in.auto.dupnames.append = tpl[9-9{} 13-13{} ] GET /?a=1&a=2 HTTP/1.1\r\nHost: e.test\r\n\r\n
+in.auto.mixed.replace = tpl[10-11{1} 46-47{2} 121-122{3} ] POST /m?q=1 HTTP/1.1\r\nHost: e.test\r\nCookie: c=2\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 3\r\n\r\nb=3
+in.auto.mixed.append = tpl[11-11{} 47-47{} 122-122{} ] POST /m?q=1 HTTP/1.1\r\nHost: e.test\r\nCookie: c=2\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 3\r\n\r\nb=3
+in.gen.str = gen("abc")
+in.gen.ba = gen("xyz")
+in.gen.nullStr = gen(null)
+in.gen.nullBa = gen(null)
+in.gen.wide = gen("é-")
+in.gen.end = gen(null)
+in.gen.end.value = null
+in.ppr.use = ppr(USE_PAYLOAD,"p")
+in.ppr.useNull = ppr(USE_PAYLOAD,null)
+in.ppr.skip = ppr(SKIP_PAYLOAD,null)
+in.ppr.full = ppr(SKIP_PAYLOAD,"q")
+in.ppr.nullAction = ppr(null,"q")
+in.opts = [REPLACE_BASE_PARAMETER_VALUE_WITH_OFFSETS, APPEND_OFFSETS_TO_BASE_PARAMETER_VALUE]
+in.done

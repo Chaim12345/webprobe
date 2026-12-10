@@ -165,6 +165,8 @@ pub(crate) fn finish_item(
                 resp: Some(resp.clone()),
                 error: None,
                 protocol,
+                timing: None,
+                handled: None,
             };
             net::jar_response(shared, &ctx, &item.host, request, &up);
             net::session_after(shared, &ctx, &item.host);

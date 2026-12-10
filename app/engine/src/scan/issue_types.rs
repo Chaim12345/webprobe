@@ -15,6 +15,8 @@ pub fn issue_type_id(name: &str) -> u64 {
 
 pub fn mk(sev: &str, name: &str, e: &HistEntry, detail: impl Into<String>) -> ScanIssue {
     ScanIssue {
+        base_url: None,
+        insertion_point: String::new(),
         id: 0, // assigned by add_issues
         sev: sev.to_string(),
         name: name.into(),
@@ -71,6 +73,7 @@ pub fn mk_point(
         format!("The {}: {}", ip.describe(), detail.into()),
     );
     i.confidence = confidence.into();
+    i.insertion_point = ip.describe_short(false);
     i
 }
 
@@ -172,6 +175,8 @@ fn add_issues_owned_by(shared: &Shared, mut issues: Vec<ScanIssue>, owner: Optio
         owners.lock().extend(issues.iter().map(|i| (i.id, task)));
     }
     drop(iss);
+    // #1324 item E: the Dashboard's Audit log records each found issue.
+    crate::scan::audit_log_note_found(shared, &issues, owner);
     shared.event(
         webprobe_support::diagnostics::Level::Info,
         "scan.issues.reported",
@@ -483,6 +488,8 @@ pub fn mk_manual_issue(
         ));
     }
     Some(ScanIssue {
+        base_url: None,
+        insertion_point: String::new(),
         id: 0, // assigned by add_issues
         sev: sev.into(),
         name: form.name.clone(),
@@ -496,6 +503,23 @@ pub fn mk_manual_issue(
         evidence: vec![ScanEvidence::new(request, response)],
         ident: String::new(),
     })
+}
+
+/// A multi-row selection's issue (Burp's docs: "One or more rows in Proxy
+/// \> HTTP history or Target > Site map" - "Burp adds the selected requests
+/// and responses to the issue as evidence"). The first message is the
+/// dialog's message; each further selected row is appended as evidence.
+/// None when `messages` is empty or the service is not valid.
+pub fn mk_manual_issue_multi(
+    form: &ManualIssueForm,
+    messages: &[(&[u8], Option<&[u8]>)],
+) -> Option<ScanIssue> {
+    let (first, rest) = messages.split_first()?;
+    let mut issue = mk_manual_issue(form, first.0, first.1)?;
+    for (request, response) in rest {
+        add_manual_evidence(&mut issue, request, *response);
+    }
+    Some(issue)
 }
 
 /// True for an issue the user raised by hand: what the "Add to an issue"
