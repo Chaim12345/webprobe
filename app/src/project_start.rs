@@ -360,9 +360,8 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
             // with a bearer token, from a clean session only (R8).
             ui.add_space(6.0);
             ui.label(RichText::new("Team server").strong());
-            if app.proj.team.is_some() {
+            if let Some(team) = app.proj.team.as_ref() {
                 ui.horizontal(|ui| {
-                    let team = app.proj.team.as_ref().expect("checked is_some above");
                     ui.label(format!(
                         "Attached to {} project {}",
                         team.address(),
@@ -375,7 +374,6 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                         }));
                     }
                 });
-                let team = app.proj.team.as_ref().expect("checked is_some above");
                 if !team.online() {
                     ui.label(
                         RichText::new(format!("Offline: {}", team.offline_reason()))

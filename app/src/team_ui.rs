@@ -136,16 +136,16 @@ pub fn row_map(app: &App) -> RowMap {
     };
     map.active = true;
     for (item_uuid, a) in team.session.annotations() {
-        if let Some(name) = &a.highlight {
-            if let Some(index) = HIGHLIGHT_NAMES.iter().position(|n| n == name) {
-                map.highlights.insert(item_uuid.clone(), index as u8);
-            }
+        if let Some(name) = &a.highlight
+            && let Some(index) = HIGHLIGHT_NAMES.iter().position(|n| n == name)
+        {
+            map.highlights.insert(item_uuid.clone(), index as u8);
         }
         // The desktop shows one note per row: the newest live comment.
-        if let Some(c) = a.comments.iter().rev().find(|c| !c.deleted) {
-            if !c.body.trim().is_empty() {
-                map.notes.insert(item_uuid.clone(), c.body.clone());
-            }
+        if let Some(c) = a.comments.iter().rev().find(|c| !c.deleted)
+            && !c.body.trim().is_empty()
+        {
+            map.notes.insert(item_uuid.clone(), c.body.clone());
         }
     }
     map
@@ -245,7 +245,7 @@ fn posted(app: &mut App, result: Result<OpRecord, ClientError>) {
                 team.online = false;
                 team.offline_reason = reason.clone();
             }
-            feedback::toast(Level::Warning, reason);
+            feedback::toast(Level::Warn, reason);
         }
         Err(e) => feedback::toast(Level::Error, e.to_string()),
     }
@@ -259,6 +259,7 @@ pub fn add_note(app: &mut App, item_uuid: &str, body: &str) -> bool {
         return false;
     }
     let existing = app
+        .proj
         .team
         .as_ref()
         .and_then(|team| team.session.annotations().get(item_uuid))
