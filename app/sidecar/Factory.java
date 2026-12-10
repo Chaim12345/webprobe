@@ -159,11 +159,10 @@ final class Factory {
             }
             // CrawlConfiguration.crawlConfiguration(seedUrls...): a value object.
             case "crawlConfiguration": {
-                List<String> seeds = new java.util.ArrayList<>();
-                for (Object o : a) {
-                    if (o instanceof String[] many) seeds.addAll(java.util.Arrays.asList(many));
-                    else if (o != null) seeds.add(String.valueOf(o));
-                }
+                // Burp: List.of(seedUrls), so a null array or a null URL throws.
+                String[] many = (String[]) a[0];
+                if (many == null) throw new NullPointerException("Cannot read the array length because \"elements\" is null");
+                List<String> seeds = List.of(many);
                 return Api.obj().on("seedUrls", x -> seeds).text("CrawlConfiguration " + seeds)
                         .as(burp.api.montoya.scanner.CrawlConfiguration.class);
             }
@@ -175,8 +174,9 @@ final class Factory {
             }
             case "auditResult": {
                 // burp.Zbk0: the list as given (null stays null), varargs as List.of.
-                List<?> issues = a.length == 1 && a[0] instanceof List<?> l ? l : a.length == 1 && a[0] == null ? null
-                        : List.of(a.length == 1 && a[0] instanceof Object[] arr ? arr : a);
+                boolean varargs = m.getParameterTypes()[0].isArray();
+                if (varargs && a[0] == null) throw new NullPointerException("Cannot read the array length because \"elements\" is null");
+                List<?> issues = varargs ? List.of((Object[]) a[0]) : (List<?>) a[0];
                 return Api.obj().on("auditIssues", x -> issues).as(burp.api.montoya.scanner.AuditResult.class);
             }
             case "auditInsertionPoint": return Engine.rangePoint((String) a[0], (HttpRequest) a[1], ((Number) a[2]).intValue(), ((Number) a[3]).intValue());
@@ -187,8 +187,8 @@ final class Factory {
                 if (a[0] == null) return Engine.generated(null);
                 return Engine.generated(a[0] instanceof ByteArray b ? b : Messages.bytes(Messages.lowBytes((String) a[0])));
             case "payloadEnd": return Engine.generated(null);
-            case "menu": return Ui.menu(String.valueOf(a[0]), List.of());
-            case "basicMenuItem": return Ui.basicMenuItem(String.valueOf(a[0]), null);
+            case "menu": return Ui.menu((String) a[0], List.of());
+            case "basicMenuItem": return Ui.basicMenuItem((String) a[0], null);
             case "actionResult": {
                 // burp.Zezb: annotations stay null when none were given.
                 Object req = a[0];
