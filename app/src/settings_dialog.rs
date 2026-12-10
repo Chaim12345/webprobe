@@ -693,7 +693,7 @@ pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
         );
         if ui.link("Open it").clicked() {
             app.tab = crate::nav::Tab::Proxy;
-            app.proxy_sub = 3;
+            app.hist.proxy_sub = 3;
             close(app);
         }
     });

@@ -560,7 +560,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         tasks: locked_tasks,
         layout: project::ProjectLayout {
             tab: tab_name(app.tab).into(),
-            proxy_sub: Some(app.proxy_sub),
+            proxy_sub: Some(app.hist.proxy_sub),
             target_sub: Some(app.target.sub),
             target_view: Some(app.target.view),
             intruder_sub: Some(app.intr.sub),
@@ -583,8 +583,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             intruder_target: app.intr.target.clone(),
             comparer_items: app.comparer.items.clone(),
             comparer_raws: app.comparer.saved_raws(),
-            macro_name: app.macro_ed.name.clone(),
-            macro_request: app.macro_ed.request.clone(),
+            macro_name: app.shell.macro_ed.name.clone(),
+            macro_request: app.shell.macro_ed.request.clone(),
             sequencer_manual: app.sequencer.manual.clone(),
         },
         // Target rows are derived from history + crawl items. Collaborator
@@ -1302,7 +1302,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     if std::env::var_os("WEBPROBE_PROXY_SUB").is_none()
         && let Some(v) = l.proxy_sub
     {
-        app.proxy_sub = v.min(4);
+        app.hist.proxy_sub = v.min(4);
     }
     if let Some(v) = l.target_sub {
         app.target.sub = v.min(2);
@@ -1344,10 +1344,10 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         .set_items_with_raws(ed.comparer_items.clone(), &ed.comparer_raws);
     restore_comparer_view(app, &data.comparer_view);
     if !ed.macro_name.is_empty() {
-        app.macro_ed.name = ed.macro_name.clone();
+        app.shell.macro_ed.name = ed.macro_name.clone();
     }
     if !ed.macro_request.is_empty() {
-        app.macro_ed.request = ed.macro_request.clone();
+        app.shell.macro_ed.request = ed.macro_request.clone();
     }
     app.sequencer.manual = ed.sequencer_manual.clone();
     // Sequencer: the requests sent to it and the token location. The

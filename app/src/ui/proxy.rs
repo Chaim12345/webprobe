@@ -16,17 +16,17 @@ pub(crate) fn proxy(app: &mut App, ui: &mut Ui) {
             "Match and replace",
             "\u{E270} Proxy settings",
         ],
-        app.proxy_sub,
+        app.hist.proxy_sub,
     ) {
         if sub == 4 {
             app.shell.settings_help = SettingsPane::Proxy;
             app.shell.settings_open = true;
         } else {
-            app.proxy_sub = sub;
+            app.hist.proxy_sub = sub;
         }
     }
     ui.add_space(4.0);
-    match app.proxy_sub {
+    match app.hist.proxy_sub {
         0 => proxy_intercept(app, ui),
         1 => proxy_history(app, ui),
         // B-09: WebSockets history with direction/search filters.

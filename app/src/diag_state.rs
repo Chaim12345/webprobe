@@ -20,6 +20,10 @@ pub struct DiagState {
     /// Whether the engine's wake-up calls point at this window yet (was
     /// `App::waker_installed`).
     pub waker_installed: bool,
+    /// UI automation hook (was `App::mcp`). Live only in a build with the
+    /// opt-in `mcp` feature (QA/CI); a no-op in the default build, and idle
+    /// during `cargo test`.
+    pub mcp: mcp_hook::Mcp,
 }
 
 impl Default for DiagState {
@@ -34,6 +38,7 @@ impl Default for DiagState {
             mem_at: None,
             last_messages: 0,
             waker_installed: false,
+            mcp: mcp_hook::Mcp::for_app(),
         }
     }
 }
