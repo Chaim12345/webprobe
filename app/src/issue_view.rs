@@ -690,6 +690,13 @@ pub fn issue_detail(
             } else {
                 ("issue_req", "Request")
             };
+            // #1398: the evidence's highlights (a manual issue's editor
+            // selection), painted where the pane shows the stored bytes.
+            app.detail.issue_pane.marks = match (ev, is_response) {
+                (Some(e), false) => e.request_marks.clone(),
+                (Some(e), true) => e.response_marks.clone(),
+                (None, _) => Vec::new(),
+            };
             crate::msgpane::message_pane(
                 ui,
                 id,
