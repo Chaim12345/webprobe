@@ -1115,15 +1115,16 @@ final class Engine {
      *  service parsed from the base URL (a bad URL throws), and a definition
      *  of the extension-generated type. */
     @SuppressWarnings("unchecked")
-    static AuditIssue issueFromFactory(Object[] a) {
+    static AuditIssue issueFromFactory(Object[] a, boolean varargs) {
         String name = (String) a[0], detail = (String) a[1], remediation = (String) a[2], baseUrl = (String) a[3];
         AuditIssueSeverity sev = (AuditIssueSeverity) a[4];
         AuditIssueConfidence conf = (AuditIssueConfidence) a[5];
-        List<HttpRequestResponse> rrs = a.length < 10 || a[9] == null ? List.of()
-                : a[9] instanceof HttpRequestResponse[] arr ? java.util.Arrays.asList(arr) : (List<HttpRequestResponse>) a[9];
+        // The array overload wraps the array (Arrays.asList: a null array
+        // throws, null items stay); the list overload keeps the caller's list,
+        // null included, as burp.Zpwe does.
+        List<HttpRequestResponse> rrs = varargs ? java.util.Arrays.asList((HttpRequestResponse[]) a[9]) : (List<HttpRequestResponse>) a[9];
         burp.api.montoya.scanner.audit.issues.AuditIssueDefinition def = issueDefinition(name, (String) a[6], (String) a[7], (AuditIssueSeverity) a[8], EXTENSION_GENERATED_TYPE);
-        if (baseUrl == null) throw new NullPointerException("baseUrl");
-        if (!baseUrl.contains("://")) throw new IllegalArgumentException("Invalid URL: " + baseUrl);
+        if (baseUrl == null || !baseUrl.contains("://")) throw new IllegalArgumentException(baseUrl + " is invalid");
         HttpService svc = Messages.service(Messages.svcFromUrl(baseUrl));
         List<burp.api.montoya.collaborator.Interaction> none = java.util.Collections.emptyList();
         Object[] key = { def, name, detail, remediation, svc, baseUrl, sev, conf, rrs, none };

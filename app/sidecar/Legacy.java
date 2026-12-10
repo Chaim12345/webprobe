@@ -1159,8 +1159,10 @@ final class Legacy {
                 .on("getIssueDetail", a -> i.detail())
                 .on("getRemediationDetail", a -> i.remediation())
                 .on("getHttpMessages", a -> {
-                    Object[] out = (Object[]) java.lang.reflect.Array.newInstance(cls("burp.IHttpRequestResponse"), i.requestResponses().size());
-                    for (int k = 0; k < out.length; k++) out[k] = legacyMessage(i.requestResponses().get(k));
+                    // An issue made with a null list has no messages.
+                    List<HttpRequestResponse> rrs = i.requestResponses() == null ? List.of() : i.requestResponses();
+                    Object[] out = (Object[]) java.lang.reflect.Array.newInstance(cls("burp.IHttpRequestResponse"), rrs.size());
+                    for (int k = 0; k < out.length; k++) out[k] = legacyMessage(rrs.get(k));
                     return out;
                 })
                 .on("getHttpService", a -> service(Messages.svcOf(i.httpService())))
