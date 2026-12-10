@@ -190,7 +190,7 @@ mod tests {
   (data (i32.const 64) "proof detail")
   (data (i32.const 96) "ran")
   (func (export "register")
-    (drop (call $register (i32.const 0) (i32.const 22) (i32.const 1) (i32.const 2))))
+    (drop (call $register (i32.const 0) (i32.const 23) (i32.const 1) (i32.const 2))))
   (func (export "check") (param i32)
     (call $log (i32.const 1) (i32.const 96) (i32.const 3))
     (call $issue (local.get 0) (i32.const 64) (i32.const 12) (i32.const 1) (i32.const 2))))
