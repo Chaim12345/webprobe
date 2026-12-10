@@ -876,6 +876,12 @@ fn is_local_address(ip: IpAddr) -> bool {
                 || (s[0] & 0xfe00) == 0xfc00
                 // Link-local fe80::/10.
                 || (s[0] & 0xffc0) == 0xfe80
+                // Local-use IPv4/IPv6 translation 64:ff9b:1::/48 (RFC
+                // 8215): the translator is the site's own, and the prefix
+                // length that places the IPv4 address inside it is the
+                // operator's choice (any RFC 6052 length), so the embedded
+                // address cannot be read back. The whole prefix is local.
+                || (s[0] == 0x0064 && s[1] == 0xff9b && s[2] == 0x0001)
             {
                 return true;
             }
@@ -887,7 +893,12 @@ fn is_local_address(ip: IpAddr) -> bool {
                 // IPv4-compatible ::/96 (deprecated).
                 Some(v4_from_segments(s[6], s[7]))
             } else if s[0] == 0x0064 && s[1] == 0xff9b && s[2..6] == [0u16; 4] {
-                // NAT64 64:ff9b::/96.
+                // NAT64 well-known prefix 64:ff9b::/96 (RFC 6052). The
+                // network-specific prefixes of RFC 6052 (/32 to /96) are
+                // carved from an operator's own global space: nothing in
+                // the address marks one, so they cannot be told apart from
+                // a plain global address without the operator's prefix
+                // (#1353; decision recorded there).
                 Some(v4_from_segments(s[6], s[7]))
             } else if s[0] == 0x2002 {
                 // 6to4 2002::/16.
@@ -1793,6 +1804,25 @@ mod tests {
         ));
         assert!(!is_local_address(
             "64:ff9b::8.8.8.8".parse::<IpAddr>().unwrap()
+        ));
+        // Local-use translation 64:ff9b:1::/48 (RFC 8215), whatever the
+        // embedding length: /48 to /96 forms of 8.8.8.8 and 127.0.0.1.
+        for a in [
+            "64:ff9b:1::",
+            "64:ff9b:1:808:8:800::",
+            "64:ff9b:1:0:808:808::",
+            "64:ff9b:1:0:8:808:800::",
+            "64:ff9b:1::808:808",
+            "64:ff9b:1::127.0.0.1",
+            "64:ff9b:1:ffff:ffff:ffff:ffff:ffff",
+        ] {
+            assert!(is_local_address(a.parse::<IpAddr>().unwrap()), "{a}");
+        }
+        // Next to it, outside the /48: 64:ff9b:2:: and 64:ff9b:0:1:: are
+        // plain global addresses (neither the /96 nor the /48).
+        assert!(!is_local_address("64:ff9b:2::".parse::<IpAddr>().unwrap()));
+        assert!(!is_local_address(
+            "64:ff9b:0:1::808:808".parse::<IpAddr>().unwrap()
         ));
         // 6to4 2002::/16: 2002:7f00:0001:: embeds 127.0.0.1.
         assert!(is_local_address(
