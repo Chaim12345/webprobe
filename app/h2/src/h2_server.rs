@@ -125,6 +125,9 @@ struct Stream {
     /// The response ends once `pending` is sent.
     ending: bool,
     finished: bool,
+    /// HPACK block of the chunked body's trailer section: sent as the
+    /// HEADERS frame that ends the stream (F-27 slice 1b: gRPC status).
+    trailers: Option<Vec<u8>>,
 }
 
 /// A connection error: GOAWAY with this code, then close.
@@ -682,6 +685,7 @@ impl Conn {
                 pending: Vec::new(),
                 ending: false,
                 finished: false,
+                trailers: None,
             },
         );
         if end_stream {
@@ -757,7 +761,7 @@ impl Conn {
                     .min(self.send_window)
                     .min(s.send_window)
                     .min(self.peer_max_frame as i64) as usize;
-                let last = s.ending && n == s.pending.len();
+                let last = s.ending && n == s.pending.len() && s.trailers.is_none();
                 let _ = write_frame(
                     &mut self.out,
                     FRAME_DATA,
@@ -774,7 +778,20 @@ impl Conn {
                 }
             }
             if s.ending && s.pending.is_empty() && !s.finished {
-                let _ = write_frame(&mut self.out, FRAME_DATA, FLAG_END_STREAM, id, &[]);
+                match s.trailers.take() {
+                    Some(block) => {
+                        let _ = write_frame(
+                            &mut self.out,
+                            FRAME_HEADERS,
+                            FLAG_END_HEADERS | FLAG_END_STREAM,
+                            id,
+                            &block,
+                        );
+                    }
+                    None => {
+                        let _ = write_frame(&mut self.out, FRAME_DATA, FLAG_END_STREAM, id, &[]);
+                    }
+                }
                 s.finished = true;
                 moved = true;
             }
@@ -842,7 +859,13 @@ fn feed_body(s: &mut Stream, input: &[u8]) {
         BodyLeft::Chunked(d) => {
             let pending = &mut s.pending;
             match d.feed(input, |b| pending.extend_from_slice(b)) {
-                Fed::Done(_) | Fed::Malformed => {
+                Fed::Done(_) => {
+                    let block = trailer_block(d.trailers());
+                    s.trailers = (!block.is_empty()).then_some(block);
+                    s.ending = true;
+                    s.resp = Resp::Done;
+                }
+                Fed::Malformed => {
                     s.ending = true;
                     s.resp = Resp::Done;
                 }
@@ -850,6 +873,25 @@ fn feed_body(s: &mut Stream, input: &[u8]) {
             }
         }
     }
+}
+
+/// The HPACK block of a chunked body's trailer fields (names lower-cased;
+/// pseudo and connection-specific fields dropped). Empty when none remain.
+fn trailer_block(fields: &[(String, String)]) -> Vec<u8> {
+    let mut block = Vec::new();
+    for (k, v) in fields {
+        let name = k.to_ascii_lowercase();
+        if name.starts_with(':')
+            || is_connection_header(&name)
+            || name == "host"
+            || name.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+            || v.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+        {
+            continue;
+        }
+        encode_field(&mut block, &name, v);
+    }
+    block
 }
 
 /// The HPACK block of a response head (status and ordinary headers;

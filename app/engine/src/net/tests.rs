@@ -5760,3 +5760,212 @@ fn exchange_times_the_first_and_last_byte_of_the_response() {
     );
     assert!(timing.sent_ms >= before && timing.sent_ms <= before + 1000);
 }
+
+// ---------- F-27 slice 1b (#1318): gRPC trailers end to end ----------
+
+fn h2_frame(ty: u8, flags: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
+    let len = payload.len();
+    let mut f = vec![(len >> 16) as u8, (len >> 8) as u8, len as u8, ty, flags];
+    f.extend_from_slice(&stream.to_be_bytes());
+    f.extend_from_slice(payload);
+    f
+}
+
+/// A unary gRPC call through the proxy listener with an h2 client: the
+/// origin's trailers (grpc-status, grpc-message) reach the client as a
+/// trailing HEADERS frame that ends the stream, after the DATA, not merged
+/// into the response head. gRPC clients read the call status only there.
+#[test]
+fn grpc_trailers_reach_an_h2_client_as_trailers() {
+    use hpack::{Decoder, Encoder};
+    let mut shared = Shared::in_memory();
+    let ca = shared.mitm.ca_der();
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca.clone());
+    let message: &[u8] = &[0, 0, 0, 0, 3, 0x08, 0x96, 0x01];
+
+    let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+    let upstream_port = upstream.local_addr().unwrap().port();
+    let upstream_config = shared
+        .mitm
+        .server_config_with_alpn("localhost", vec![b"h2".to_vec()])
+        .unwrap();
+    let upstream_thread = std::thread::spawn(move || {
+        let (stream, _) = upstream.accept().unwrap();
+        stream
+            .set_read_timeout(Some(Duration::from_secs(60)))
+            .unwrap();
+        let mut tls = StreamOwned::new(ServerConnection::new(upstream_config).unwrap(), stream);
+        let mut preface = [0u8; 24];
+        tls.read_exact(&mut preface).unwrap();
+        tls.write_all(&h2_frame(0x4, 0, 0, &[])).unwrap();
+        let mut block = Vec::new();
+        let mut body = Vec::new();
+        let mut sid = 0;
+        loop {
+            let (ty, flags, stream, payload) = read_frame(&mut tls);
+            match ty {
+                0x1 => {
+                    sid = stream;
+                    block.extend_from_slice(&payload);
+                    if flags & 0x1 != 0 {
+                        break;
+                    }
+                }
+                0x0 => {
+                    body.extend_from_slice(&payload);
+                    if flags & 0x1 != 0 {
+                        break;
+                    }
+                }
+                0x4 if flags & 0x1 == 0 => tls.write_all(&h2_frame(0x4, 0x1, 0, &[])).unwrap(),
+                _ => {}
+            }
+        }
+        let req: Vec<(String, String)> = Decoder::new()
+            .decode(&block)
+            .unwrap()
+            .into_iter()
+            .map(|(k, v)| (String::from_utf8(k).unwrap(), String::from_utf8(v).unwrap()))
+            .collect();
+        assert!(
+            req.iter()
+                .any(|(k, v)| k == ":path" && v == "/demo.Echo/Say"),
+            "{req:?}"
+        );
+        assert!(
+            req.iter().any(|(k, v)| k == "te" && v == "trailers"),
+            "te: trailers is forwarded: {req:?}"
+        );
+        assert_eq!(body, [0, 0, 0, 0, 3, 0x08, 0x96, 0x01]);
+        let mut enc = Encoder::new();
+        let head = enc.encode(vec![
+            (b":status".as_ref(), b"200".as_ref()),
+            (b"content-type".as_ref(), b"application/grpc".as_ref()),
+        ]);
+        let trailers = enc.encode(vec![
+            (b"grpc-status".as_ref(), b"0".as_ref()),
+            (b"grpc-message".as_ref(), b"ok".as_ref()),
+        ]);
+        let mut out = h2_frame(0x1, 0x4, sid, &head);
+        out.extend(h2_frame(0x0, 0, sid, &[0, 0, 0, 0, 2, 0x08, 0x07]));
+        out.extend(h2_frame(0x1, 0x4 | 0x1, sid, &trailers));
+        tls.write_all(&out).unwrap();
+        tls.flush().unwrap();
+        drain_final_window_update(&mut tls);
+    });
+
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_port = proxy.local_addr().unwrap().port();
+    let proxy_shared = shared.clone();
+    let proxy_thread = std::thread::spawn(move || {
+        let (stream, _) = proxy.accept().unwrap();
+        handle_conn(proxy_shared, stream);
+    });
+
+    let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+    write!(
+        client,
+        "CONNECT localhost:{upstream_port} HTTP/1.1\r\nHost: localhost:{upstream_port}\r\n\r\n"
+    )
+    .unwrap();
+    let mut connect_response = Vec::new();
+    while !connect_response.ends_with(b"\r\n\r\n") {
+        let mut byte = [0u8; 1];
+        client.read_exact(&mut byte).unwrap();
+        connect_response.push(byte[0]);
+    }
+    assert!(connect_response.starts_with(b"HTTP/1.1 200"));
+    let mut tls = StreamOwned::new(
+        ClientConnection::new(
+            client_config(ca),
+            ServerName::try_from("localhost").unwrap(),
+        )
+        .unwrap(),
+        client,
+    );
+    let mut enc = Encoder::new();
+    let authority = format!("localhost:{upstream_port}");
+    let req = enc.encode(vec![
+        (b":method".as_ref(), b"POST".as_ref()),
+        (b":scheme".as_ref(), b"https".as_ref()),
+        (b":authority".as_ref(), authority.as_bytes()),
+        (b":path".as_ref(), b"/demo.Echo/Say".as_ref()),
+        (b"content-type".as_ref(), b"application/grpc".as_ref()),
+        (b"te".as_ref(), b"trailers".as_ref()),
+    ]);
+    let mut out = webprobe_h2::h2::PREFACE.to_vec();
+    out.extend(h2_frame(0x4, 0, 0, &[]));
+    out.extend(h2_frame(0x1, 0x4, 1, &req));
+    out.extend(h2_frame(0x0, 0x1, 1, message));
+    tls.write_all(&out).unwrap();
+    tls.flush().unwrap();
+    assert_eq!(
+        tls.conn.alpn_protocol(),
+        Some(b"h2".as_slice()),
+        "the listener speaks h2 to the client"
+    );
+
+    // (kind, end_stream, fields) for each HEADERS block on stream 1, and the DATA.
+    let mut dec = Decoder::new();
+    let mut blocks: Vec<(bool, Vec<(String, String)>)> = Vec::new();
+    let mut data = Vec::new();
+    loop {
+        let (ty, flags, stream, payload) = read_frame(&mut tls);
+        match ty {
+            0x1 if stream == 1 => {
+                let fields = dec
+                    .decode(&payload)
+                    .unwrap()
+                    .into_iter()
+                    .map(|(k, v)| (String::from_utf8(k).unwrap(), String::from_utf8(v).unwrap()))
+                    .collect();
+                blocks.push((flags & 0x1 != 0, fields));
+                if flags & 0x1 != 0 {
+                    break;
+                }
+            }
+            0x0 if stream == 1 => {
+                data.extend_from_slice(&payload);
+                if flags & 0x1 != 0 {
+                    break;
+                }
+            }
+            0x4 if flags & 0x1 == 0 => tls.write_all(&h2_frame(0x4, 0x1, 0, &[])).unwrap(),
+            0x3 | 0x7 => panic!("stream reset or GOAWAY: {payload:?}"),
+            _ => {}
+        }
+    }
+    upstream_thread.join().unwrap();
+    drop(tls);
+    proxy_thread.join().unwrap();
+
+    assert_eq!(
+        data,
+        [0, 0, 0, 0, 2, 0x08, 0x07],
+        "the gRPC message is relayed as is"
+    );
+    let has = |b: &[(String, String)], k: &str| b.iter().any(|(n, _)| n == k);
+    assert_eq!(
+        blocks.len(),
+        2,
+        "a response head and a trailer block: {blocks:?}"
+    );
+    assert!(!blocks[0].0 && has(&blocks[0].1, ":status"), "{blocks:?}");
+    assert!(
+        !has(&blocks[0].1, "grpc-status"),
+        "trailers are not merged into the head: {blocks:?}"
+    );
+    assert!(blocks[1].0, "the trailer block ends the stream");
+    assert!(
+        blocks[1].1.contains(&("grpc-status".into(), "0".into()))
+            && blocks[1].1.contains(&("grpc-message".into(), "ok".into())),
+        "{blocks:?}"
+    );
+    // History keeps the trailers visible on the response.
+    let history = shared.history.snapshot();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].path, "/demo.Echo/Say");
+}

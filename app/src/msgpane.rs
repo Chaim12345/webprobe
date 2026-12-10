@@ -566,9 +566,24 @@ fn grpc_pretty(head: &str, bytes: &[u8]) -> Option<String> {
         .position(|w| w == b"\r\n\r\n")
         .map(|i| i + 4)
         .or_else(|| bytes.windows(2).position(|w| w == b"\n\n").map(|i| i + 2))?;
-    let body = util::restore_binary_body(bytes);
-    let body = body.get(start..)?;
-    let text = webprobe_core::grpc::render_body(body, header("grpc-encoding").as_deref());
+    let whole = util::restore_binary_body(bytes);
+    let raw = whole.get(start..)?;
+    // A response with trailers (grpc-status) arrives chunked (slice 1b).
+    let chunked =
+        header("transfer-encoding").is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+    let mut body = Vec::new();
+    let mut trailers = Vec::new();
+    if chunked {
+        let mut d = webprobe_core::streaming::Dechunker::default();
+        let _ = d.feed(raw, |b| body.extend_from_slice(b));
+        trailers = d.trailers().to_vec();
+    } else {
+        body.extend_from_slice(raw);
+    }
+    let mut text = webprobe_core::grpc::render_body(&body, header("grpc-encoding").as_deref());
+    for (k, v) in trailers {
+        text.push_str(&format!("# trailer {k}: {v}\n"));
+    }
     Some(text.trim_end_matches('\n').to_string())
 }
 
@@ -1894,6 +1909,20 @@ mod tests {
         );
         let raw = message_lines(&m, false);
         assert!(!raw.iter().any(|(_, l)| l.starts_with("# message")));
+        // With trailers (slice 1b) the body is chunked; Pretty dechunks it
+        // and shows the call status.
+        let mut c = b"HTTP/1.1 200 OK\r\ncontent-type: application/grpc\r\nTransfer-Encoding: chunked\r\n\r\n7\r\n".to_vec();
+        c.extend([0, 0, 0, 0, 2, 0x08, 0x07]);
+        c.extend(b"\r\n0\r\ngrpc-status: 0\r\n\r\n");
+        let pretty: Vec<String> = message_lines(&c, true)
+            .into_iter()
+            .map(|(_, l)| l)
+            .collect();
+        assert_eq!(
+            pretty[pretty.len() - 3..],
+            ["# message 1 (2 bytes)", "1: 7", "# trailer grpc-status: 0"],
+            "{pretty:?}"
+        );
         // Not gRPC: the usual Pretty view.
         let json = message_lines(
             b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n{\"a\":1}",

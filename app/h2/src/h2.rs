@@ -295,6 +295,10 @@ struct StreamRx {
     /// When the stream's first HEADERS frame arrived (Burp's "start of
     /// response" in its TimingData).
     first_at: Option<std::time::Instant>,
+    /// Fields of a header block after the body (F-27 slice 1b, #1318):
+    /// gRPC's grpc-status travels here, so they stay trailers in the
+    /// HTTP/1.1 form (a chunked body's trailer section), not head fields.
+    trailers: Vec<(String, String)>,
 }
 
 impl StreamRx {
@@ -312,6 +316,7 @@ impl StreamRx {
             mode: None,
             client_gone: false,
             first_at: None,
+            trailers: Vec::new(),
         }
     }
 
@@ -408,8 +413,12 @@ impl StreamRx {
                 Ok(())
             }
             None => {
-                // Trailers follow the body; keep them visible in the view.
-                self.headers.extend(headers);
+                // Trailers follow the body: they close the chunked framing.
+                self.trailers.extend(
+                    headers
+                        .into_iter()
+                        .filter(|(k, _)| !is_connection_header(&k.to_ascii_lowercase())),
+                );
                 Ok(())
             }
         }
@@ -425,7 +434,7 @@ impl StreamRx {
         }
         if let Some(s) = sink.as_deref_mut() {
             if !self.client_gone {
-                self.client_gone = s.wire(b"0\r\n\r\n").is_err();
+                self.client_gone = s.wire(&self.last_chunk()).is_err();
             }
             s.end(true);
         }
@@ -442,6 +451,7 @@ impl StreamRx {
             // Streamed or cut after the head: the head is the message.
             return Ok(self.head_h1(""));
         }
+        let last_chunk = (!self.trailers.is_empty()).then(|| self.last_chunk());
         let status = self
             .status
             .ok_or_else(|| StreamError::fatal("h2: response without :status"))?;
@@ -465,9 +475,32 @@ impl StreamRx {
             }
             out.extend_from_slice(format!("{k}: {v}\r\n").as_bytes());
         }
-        out.extend_from_slice(format!("Content-Length: {}\r\n\r\n", self.body.len()).as_bytes());
-        out.extend_from_slice(&self.body);
+        if let Some(last_chunk) = last_chunk {
+            // HTTP/1.1 carries trailers only after a chunked body.
+            out.extend_from_slice(b"Transfer-Encoding: chunked\r\n\r\n");
+            if !self.body.is_empty() {
+                out.extend_from_slice(format!("{:x}\r\n", self.body.len()).as_bytes());
+                out.extend_from_slice(&self.body);
+                out.extend_from_slice(b"\r\n");
+            }
+            out.extend_from_slice(&last_chunk);
+        } else {
+            out.extend_from_slice(
+                format!("Content-Length: {}\r\n\r\n", self.body.len()).as_bytes(),
+            );
+            out.extend_from_slice(&self.body);
+        }
         Ok(out)
+    }
+
+    /// The last chunk and the trailer section that ends a chunked body.
+    fn last_chunk(&self) -> Vec<u8> {
+        let mut out = b"0\r\n".to_vec();
+        for (k, v) in &self.trailers {
+            out.extend_from_slice(format!("{k}: {v}\r\n").as_bytes());
+        }
+        out.extend_from_slice(b"\r\n");
+        out
     }
 }
 
