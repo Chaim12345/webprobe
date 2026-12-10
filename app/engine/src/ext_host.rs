@@ -5981,6 +5981,67 @@ mod tests {
         );
     }
 
+    /// #635: settings panels (the setting factories, the builder, and the
+    /// values read before registration, after it and after the UI is built)
+    /// behave as Burp 2026.7.1's, run inside Burp
+    /// (qa/burp-captures-2026-12-09/montoya-settings/) and in a real
+    /// extension here, must agree line for line.
+    #[test]
+    fn montoya_settings_panels_match_burp() {
+        let Some(dir) = stage_extension("SettingsCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("scorpus end"))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("scorpus ").map(|i| l[i + 8..].to_string()))
+            .filter(|l| l != "end")
+            .flat_map(|l| l.split('\u{1e}').map(str::to_string).collect::<Vec<_>>())
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-settings/burp-2026.7.1-settings.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ ({} lines from WebProbe):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
     /// #635: ByteArray behaves as Burp 2026.7.1's (burp.Zg_d): creation,
     /// access, sub arrays, every indexOf and countMatches overload,
     /// appending, text and equality, exceptions included, run headless

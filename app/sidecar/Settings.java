@@ -80,9 +80,10 @@ final class Settings {
                 if (a.length == 2) return new Setting(header((String) a[0]), (String) a[1], Type.BOOLEAN, false, null);
                 return new Setting(header((String) a[0]), (String) a[1], Type.BOOLEAN, a[2], null);
             case "listSetting":
-                if (a.length == 2 && a[1] instanceof String[] opts) {
-                    if (opts.length == 0) throw new IllegalArgumentException("List setting needs at least one option");
-                    return list(null, (String) a[0], Arrays.asList(opts), opts[0]);
+                if (a.length == 2 && (a[1] == null || a[1] instanceof String[])) {
+                    String[] opts = (String[]) a[1];
+                    if (opts == null || opts.length == 0 || Arrays.stream(opts).anyMatch(java.util.Objects::isNull)) throw new IllegalArgumentException(INVALID_LIST);
+                    return new Setting(null, (String) a[0], Type.LIST, opts[0], List.of(opts));
                 }
                 if (a.length == 3) return list(null, (String) a[0], (List<?>) a[1], (String) a[2]);
                 return list(header((String) a[0]), (String) a[1], (List<?>) a[2], (String) a[3]);
@@ -91,11 +92,14 @@ final class Settings {
         }
     }
 
+    static final String INVALID_LIST = "Invalid list values - cannot be null, empty or contain null";
+
+    // Burp's Zcv3.ZK: the caller's own list answers contains(), so an
+    // immutable list given a null default throws its NullPointerException.
     private static Setting list(String header, String name, List<?> options, String dflt) {
-        if (options == null || options.isEmpty()) throw new IllegalArgumentException("List setting needs at least one option");
-        List<String> opts = options.stream().map(String::valueOf).toList();
-        if (!opts.contains(dflt)) throw new IllegalArgumentException("Default value must be one of the options");
-        return new Setting(header, name, Type.LIST, dflt, opts);
+        if (options == null || options.isEmpty() || options.stream().anyMatch(java.util.Objects::isNull)) throw new IllegalArgumentException(INVALID_LIST);
+        if (!options.contains(dflt)) throw new IllegalArgumentException("Default value must exist in provided values");
+        return new Setting(header, name, Type.LIST, dflt, options.stream().map(String::valueOf).toList());
     }
 
     /** SettingsPanelBuilder (burp.Zria). */
@@ -118,28 +122,60 @@ final class Settings {
         @Override public SettingsPanelBuilder withSettings(SettingsPanelSetting... s) { Arrays.stream(s).forEach(this::withSetting); return this; }
         @Override public SettingsPanelBuilder withKeywords(String... k) { keywords.addAll(Arrays.asList(k)); return this; }
         @Override public SettingsPanelBuilder withKeywords(Collection<String> k) { keywords.addAll(k); return this; }
-        @Override public SettingsPanelWithData build() { return new Panel(title, description, persistence, List.copyOf(settings.values()), keywords); }
+        @Override public SettingsPanelWithData build() {
+            if (persistence == null) throw new NullPointerException("Cannot invoke \"burp.api.montoya.ui.settings.SettingsPanelPersistence.ordinal()\" because \"<parameter1>\" is null");
+            return new Panel(title, description, persistence, List.copyOf(settings.values()), keywords);
+        }
     }
 
-    /** Where a registered panel keeps its values. */
+    /** Where a registered panel keeps its values (Burp's Zsk8). */
     interface Values {
-        Object get(Setting s);
-        void set(Setting s, Object v);
+        boolean has(String name);
+        void put(String name, Object v);
+        String getString(String name);
+        boolean getBoolean(String name);
+        int getInteger(String name);
     }
 
+    /** PersistenceNONE (burp.Zc8t): typed values; a getter of the wrong type throws. */
     static final class Memory implements Values {
-        private final Map<String, Object> m = new ConcurrentHashMap<>();
-        @Override public Object get(Setting s) { return m.get(s.name); }
-        @Override public void set(Setting s, Object v) { m.put(s.name, v); }
+        private final Map<String, Object> m = new java.util.HashMap<>();
+        @Override public synchronized boolean has(String n) { return m.containsKey(n); }
+        @Override public synchronized void put(String n, Object v) { m.put(n, v); }
+        @Override public synchronized String getString(String n) {
+            if (m.getOrDefault(n, "") instanceof String s) return s;
+            throw new IllegalStateException("Value for %s is not a string".formatted(n));
+        }
+        @Override public synchronized boolean getBoolean(String n) {
+            if (m.getOrDefault(n, false) instanceof Boolean b) return b;
+            throw new IllegalStateException("Value for %s is not a boolean".formatted(n));
+        }
+        @Override public synchronized int getInteger(String n) {
+            if (m.getOrDefault(n, 0) instanceof Integer i) return i;
+            throw new IllegalStateException("Value for %s is not an integer".formatted(n));
+        }
     }
 
-    /** Values in a Persist store, kind by type. */
+    /** Project or user persistence (burp.Zgyw): values kept as strings and
+     *  parsed on read; an absent string reads as null. Values stored by
+     *  older WebProbe builds under their type's kind are still read. */
     static final class Stored implements Values {
         private final java.util.function.Supplier<Persist.Store> store;
         Stored(java.util.function.Supplier<Persist.Store> store) { this.store = store; }
-        private static String kind(Setting s) { return s.type == Type.INTEGER ? "Integer" : s.type == Type.BOOLEAN ? "Boolean" : "String"; }
-        @Override public Object get(Setting s) { return store.get().get(kind(s), s.name); }
-        @Override public void set(Setting s, Object v) { store.get().put(kind(s), s.name, v); }
+        private String raw(String n) {
+            Persist.Store s = store.get();
+            Object v = s.get("String", n);
+            if (v == null) v = s.get("Integer", n);
+            if (v == null) v = s.get("Boolean", n);
+            return v == null ? null : String.valueOf(v);
+        }
+        @Override public boolean has(String n) { return raw(n) != null; }
+        @Override public void put(String n, Object v) { store.get().put("String", n, v == null ? null : String.valueOf(v)); }
+        @Override public String getString(String n) { return raw(n); }
+        @Override public boolean getBoolean(String n) { return Boolean.parseBoolean(raw(n)); }
+        @Override public int getInteger(String n) {
+            try { return Integer.parseInt(raw(n)); } catch (NumberFormatException e) { return 0; }
+        }
     }
 
     /** SettingsPanelWithData (burp.Zxu1). */
@@ -172,30 +208,50 @@ final class Settings {
             return null;
         }
 
-        Object value(Setting s) {
-            Values v = values;
-            Object o = v == null ? null : v.get(s);
-            return o != null ? o : s.dflt;
+        // Burp's Zm2_: once registered, a getter checks the name first.
+        private static String named(String n) {
+            if (n == null || n.isEmpty()) throw new IllegalArgumentException("Setting name cannot be null or empty.");
+            return n;
         }
 
+        // Until registration gives the panel a store, every getter answers its
+        // type's empty value (Burp's Zxu1). The store fills when the UI is built.
         @Override public String getString(String name) {
-            if (values == null) return "";
-            Setting s = setting(name);
-            if (s == null || (s.type != Type.STRING && s.type != Type.LIST)) return "";
-            Object o = value(s);
-            return o == null ? null : String.valueOf(o);
+            Values v = values;
+            return v == null ? "" : v.getString(named(name));
         }
 
         @Override public boolean getBoolean(String name) {
-            if (values == null) return false;
-            Setting s = setting(name);
-            return s != null && s.type == Type.BOOLEAN && Boolean.TRUE.equals(value(s));
+            Values v = values;
+            return v != null && v.getBoolean(named(name));
         }
 
         @Override public int getInteger(String name) {
-            if (values == null) return 0;
-            Setting s = setting(name);
-            return s != null && s.type == Type.INTEGER && value(s) instanceof Number n ? n.intValue() : 0;
+            Values v = values;
+            return v == null ? 0 : v.getInteger(named(name));
+        }
+
+        /** Burp's Zin5.Zk, run as the panel's fields are built: a stored
+         *  value is kept, otherwise the default is stored; a list falls back
+         *  to its default when the stored value is not one of its options. */
+        private Object init(Setting s) {
+            Values v = values;
+            if (v == null) return s.dflt;
+            if (s.type == Type.LIST) {
+                String cur = v.has(s.name) ? v.getString(s.name) : (String) s.dflt;
+                if (!s.options.contains(cur)) cur = (String) s.dflt;
+                v.put(s.name, cur);
+                return cur;
+            }
+            if (v.has(s.name)) {
+                return switch (s.type) {
+                    case INTEGER -> v.getInteger(s.name);
+                    case BOOLEAN -> v.getBoolean(s.name);
+                    default -> v.getString(s.name);
+                };
+            }
+            v.put(s.name, s.dflt);
+            return s.dflt;
         }
 
         @Override public Set<String> keywords() { return keywords; }
@@ -244,11 +300,11 @@ final class Settings {
 
         private void store(Setting s, Object v) {
             Values vs = values;
-            if (vs != null) vs.set(s, v);
+            if (vs != null) vs.put(s.name, v);
         }
 
         private JComponent editor(Setting s) {
-            Object v = value(s);
+            Object v = init(s);
             switch (s.type) {
                 case BOOLEAN: {
                     JCheckBox b = new JCheckBox();

@@ -168,6 +168,23 @@ final class Ui {
         return add(new Tab(title, c, false));
     }
 
+    /** One settings panel per extension (Burp's Zeed). */
+    static boolean settingsPanelRegistered;
+
+    /** A holder that asks for its content the first time it is shown. */
+    static javax.swing.JPanel lazy(java.util.function.Supplier<? extends Component> content) {
+        javax.swing.JPanel holder = new javax.swing.JPanel(new java.awt.BorderLayout());
+        holder.addHierarchyListener(new java.awt.event.HierarchyListener() {
+            @Override public void hierarchyChanged(java.awt.event.HierarchyEvent e) {
+                if ((e.getChangeFlags() & java.awt.event.HierarchyEvent.SHOWING_CHANGED) == 0 || !holder.isShowing()) return;
+                holder.removeHierarchyListener(this);
+                holder.add(content.get(), java.awt.BorderLayout.CENTER);
+                holder.revalidate();
+            }
+        });
+        return holder;
+    }
+
     /** An editor tab: it belongs to `owner`, the provider that made the editor. */
     static Tab addEditorTab(String title, Component c, Object owner, boolean ws) {
         return add(new Tab(title, c, false, owner, ws));
@@ -335,12 +352,18 @@ final class Ui {
                 .on("menuBar", a -> menuBar())
                 // Burp's Settings dialog: the panel is a tab of the extension's window.
                 .on("registerSettingsPanel", a -> {
+                    // Burp's Zeed: one settings panel per extension.
+                    if (settingsPanelRegistered) throw new IllegalStateException("Can only register a single settings panel.");
+                    settingsPanelRegistered = true;
                     String label = "Settings";
+                    burp.api.montoya.ui.settings.SettingsPanel panel = (burp.api.montoya.ui.settings.SettingsPanel) a[0];
                     if (a[0] instanceof Settings.Panel sp) {
                         sp.attach(Bridge.name.isEmpty() ? "extension" : Bridge.name);
                         if (sp.title != null && !sp.title.isEmpty()) label = sp.title;
                     }
-                    Tab tab = addTab(label, ((burp.api.montoya.ui.settings.SettingsPanel) a[0]).uiComponent());
+                    // Burp builds the panel (and stores its defaults) only when
+                    // it is first shown, so the tab holds it until then.
+                    Tab tab = addTab(label, lazy(panel::uiComponent));
                     pushState();
                     return Api.registration(() -> removeTab(tab));
                 })
