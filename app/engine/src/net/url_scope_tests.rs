@@ -87,17 +87,18 @@ fn scope(shared: &Shared, rules: Vec<ScopeRule>) {
 }
 
 #[test]
-fn scope_with_no_includes_allows_everything_and_excludes_win() {
+fn scope_with_no_includes_holds_nothing_and_excludes_win() {
+    // #909: as in Burp, simple mode with no include holds nothing.
     let shared = Shared::new();
     scope(&shared, vec![]);
-    assert!(in_scope(&shared, "http://any.test/"));
+    assert!(!in_scope(&shared, "http://any.test/"));
 
     let mut exclude = ScopeRule::include("logout", false);
     exclude.include = false;
     scope(&shared, vec![exclude.clone()]);
     assert!(
-        in_scope(&shared, "http://any.test/home"),
-        "exclude only: rest in scope"
+        !in_scope(&shared, "http://any.test/home"),
+        "exclude only: nothing in scope"
     );
     assert!(!in_scope(&shared, "http://any.test/logout"));
 
@@ -120,14 +121,17 @@ fn disabled_scope_rules_are_ignored() {
     inc.enabled = false;
     scope(&shared, vec![inc]);
     assert!(
-        in_scope(&shared, "http://elsewhere.test/"),
-        "a disabled include does not restrict"
+        !in_scope(&shared, "http://elsewhere.test/"),
+        "a disabled include is no include: nothing in scope (#909)"
     );
     let mut exc = ScopeRule::include("bad", false);
     exc.include = false;
     exc.enabled = false;
-    scope(&shared, vec![exc]);
-    assert!(in_scope(&shared, "http://bad.test/"));
+    scope(&shared, vec![ScopeRule::include("test", false), exc]);
+    assert!(
+        in_scope(&shared, "http://bad.test/"),
+        "a disabled exclude excludes nothing"
+    );
 }
 
 /// #246: a blank rule is the one the scope editor creates before the user
@@ -137,7 +141,7 @@ fn blank_exclusion_rule_is_ignored() {
     let shared = Shared::new();
     let mut blank = ScopeRule::include("", false);
     blank.include = false;
-    scope(&shared, vec![blank]);
+    scope(&shared, vec![ScopeRule::include("test", false), blank]);
     assert!(in_scope(&shared, "http://any.test/home"));
     assert!(in_scope(&shared, "https://other.test/path"));
 
@@ -160,7 +164,10 @@ fn invalid_regex_scope_rule_never_matches() {
     let shared = Shared::new();
     let mut exclude = ScopeRule::include("(unclosed", true);
     exclude.include = false;
-    scope(&shared, vec![exclude]);
+    scope(
+        &shared,
+        vec![ScopeRule::include("any.test", false), exclude],
+    );
     assert!(
         in_scope(&shared, "http://any.test/"),
         "an invalid exclusion must not exclude anything"

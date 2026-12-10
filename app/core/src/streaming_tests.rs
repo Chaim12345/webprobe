@@ -173,7 +173,7 @@ fn url_prefix_streams_length_and_close_delimited_bodies() {
             framing,
             vec![b"{\"a\":1}\n".to_vec(), b"{\"b\":2}\n".to_vec()],
         );
-        shared.streaming.lock().urls = vec![format!("http://127.0.0.1:{port}/feed/")];
+        shared.streaming().lock().urls = vec![format!("http://127.0.0.1:{port}/feed/")];
         let mut c = client(&shared, port, path);
         read_until(&mut c, "{\"a\":1}");
         go.send(()).unwrap();
@@ -202,9 +202,9 @@ fn streaming_passes_intercept_and_match_replace_and_says_so_once() {
     let mut rule = crate::rules::MrRule::new(crate::rules::MrScope::ResponseBody);
     (rule.match_, rule.replacement) = ("event".into(), "CHANGED".into());
     {
-        let mut rules = shared.mr_response.lock().rules().to_vec();
+        let mut rules = shared.mr.response.lock().rules().to_vec();
         rules.push(rule);
-        *shared.mr_response.lock() = std::sync::Arc::new(crate::rules::CompiledMrRules::new(rules));
+        *shared.mr.response.lock() = std::sync::Arc::new(crate::rules::CompiledMrRules::new(rules));
     }
     // Requests are still intercepted: forward the one that arrives.
     let forwarder = {
@@ -326,7 +326,7 @@ fn client_disconnect_closes_the_upstream_stream() {
 #[test]
 fn not_stored_keeps_the_head_and_skips_the_body() {
     let shared = proxy();
-    shared.streaming.lock().store = false;
+    shared.streaming().lock().store = false;
     let (port, go, done) = server("text/event-stream", Framing::Chunked, sse(2));
     let mut c = client(&shared, port, "/nostore");
     read_until(&mut c, "data: event 1");
@@ -401,7 +401,7 @@ fn repeater_shows_a_stream_as_it_arrives() {
     let _tool = crate::net::tool_scope("Repeater");
     let (seen_tx, seen) = mpsc::channel::<Vec<u8>>();
     let shown = crate::sync::Mutex::new(Vec::<u8>::new());
-    let settings = shared.streaming.lock().clone();
+    let settings = shared.streaming().lock().clone();
     let releaser = std::thread::spawn(move || {
         // Release event 2 only after the live view showed event 1.
         loop {
@@ -450,7 +450,7 @@ fn repeater_ends_a_quiet_stream_at_its_timeout() {
     let shared = proxy();
     let (port, go, _done) = server("text/event-stream", Framing::Chunked, sse(2));
     let _tool = crate::net::tool_scope("Repeater");
-    let mut settings = shared.streaming.lock().clone();
+    let mut settings = shared.streaming().lock().clone();
     settings.repeater_idle_ms = 300;
     let progress = |_: &[u8], _: bool| {};
     let mut sink = crate::streaming::LiveSink::new(

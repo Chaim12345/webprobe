@@ -200,6 +200,22 @@ pub trait ProxyHooks: Send + Sync {
     fn scan_passive(&self, _msg: &ScanMessage) -> Vec<crate::issues::ScanIssue> {
         Vec::new()
     }
+    /// [`ProxyHooks::scan_passive`] honoring the scan configuration's issue
+    /// selection: `enabled` says whether a check's issue name is selected.
+    /// The default filters the issues after the fact; an extension whose
+    /// checks are expensive, or that must not observe exchanges its check is
+    /// switched off for (F-25 Wasm guests, design §7 acceptance 10),
+    /// overrides this to skip those checks before they run.
+    fn scan_passive_filtered(
+        &self,
+        msg: &ScanMessage,
+        enabled: &dyn Fn(&str) -> bool,
+    ) -> Vec<crate::issues::ScanIssue> {
+        self.scan_passive(msg)
+            .into_iter()
+            .filter(|i| enabled(&i.name))
+            .collect()
+    }
     /// Payloads from the extension's Intruder payload generator `provider`
     /// for a request template (the base value of its first position).
     fn generate_payloads(
@@ -234,6 +250,8 @@ pub trait ProxyHooks: Send + Sync {
     /// One data message of a watched socket at one stage: the handlers may
     /// edit `payload`, drop it, or (when received) force or skip
     /// interception.
+    /// `ann`: the message's annotations, set by a proxy handler in one
+    /// stage and seen by the next and by WebSockets history.
     fn ws_message(
         &self,
         _socket: u64,
@@ -241,6 +259,7 @@ pub trait ProxyHooks: Send + Sync {
         _to_server: bool,
         _binary: bool,
         _payload: &mut Vec<u8>,
+        _ann: &mut Annotations,
     ) -> WsVerdict {
         WsVerdict::Continue
     }
@@ -265,6 +284,10 @@ pub trait ProxyHooks: Send + Sync {
     }
     /// Replace the extension's saved data (a project was loaded).
     fn restore_data(&self, _data: &serde_json::Value) {}
+    /// Unload now: the extension's unloading handlers run and it stops
+    /// (#881: at app exit, while WebProbe is still running). Calling it
+    /// again does nothing.
+    fn unload(&self) {}
 }
 
 /// When a proxied WebSocket message meets extension handlers, as in Burp:
@@ -426,6 +449,11 @@ pub struct SidecarOptions {
     /// Where `preferences()` files go (default
     /// `~/.config/webprobe/extension-preferences`).
     pub prefs_dir: Option<std::path::PathBuf>,
+    /// A copy of each JVM line, for the extension's output routing.
+    pub tap: Option<LineTap>,
+    /// Jars of the Java library folder (#1009), on the JVM's class path
+    /// after the Montoya classes.
+    pub library_jars: Vec<std::path::PathBuf>,
 }
 
 impl SidecarOptions {
@@ -435,9 +463,85 @@ impl SidecarOptions {
             && std::env::var_os("WAYLAND_DISPLAY").is_none_or(|d| d.is_empty());
         SidecarOptions {
             headless: no_display,
+            library_jars: load_ext_settings().library_jars(),
             ..Default::default()
         }
     }
+}
+
+/// Extensions > Extensions settings (#1009), saved per user beside the
+/// installed list: Burp's Java items. Python and Ruby are not here.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct ExtSettings {
+    /// "Automatically reload extensions on startup" (Burp's default: on).
+    /// Off: the installed extensions are listed but not loaded at start.
+    pub reload_on_startup: bool,
+    /// Do not show the load dialog when an extension loads successfully.
+    pub hide_reload_dialog: bool,
+    /// "Folder for loading library JAR files (optional)".
+    pub java_library_dir: String,
+}
+
+impl Default for ExtSettings {
+    fn default() -> Self {
+        ExtSettings {
+            reload_on_startup: true,
+            hide_reload_dialog: false,
+            java_library_dir: String::new(),
+        }
+    }
+}
+
+impl ExtSettings {
+    /// The .jar files directly in the library folder, by name. None set,
+    /// or a folder that cannot be read: no jars.
+    pub fn library_jars(&self) -> Vec<std::path::PathBuf> {
+        let dir = self.java_library_dir.trim();
+        if dir.is_empty() {
+            return Vec::new();
+        }
+        let Ok(entries) = std::fs::read_dir(dir) else {
+            return Vec::new();
+        };
+        let mut jars: Vec<std::path::PathBuf> = entries
+            .flatten()
+            .map(|e| e.path())
+            .filter(|p| p.is_file() && p.extension().is_some_and(|x| x.eq_ignore_ascii_case("jar")))
+            .collect();
+        jars.sort();
+        jars
+    }
+}
+
+/// Where [`ExtSettings`] are kept: `extension-settings.json` in the
+/// configuration folder (`WEBPROBE_CONFIG_DIR`, else WebProbe's own).
+pub fn ext_settings_file() -> Option<std::path::PathBuf> {
+    if let Some(d) = std::env::var_os("WEBPROBE_CONFIG_DIR") {
+        return Some(std::path::PathBuf::from(d).join("extension-settings.json"));
+    }
+    crate::tls::default_ca_dir().map(|d| d.join("extension-settings.json"))
+}
+
+/// The saved settings; Burp's defaults when there are none or the file
+/// cannot be read.
+pub fn load_ext_settings() -> ExtSettings {
+    ext_settings_file()
+        .and_then(|f| std::fs::read_to_string(f).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default()
+}
+
+/// Save the settings for the next start and every later extension load.
+pub fn save_ext_settings(settings: &ExtSettings) -> std::io::Result<()> {
+    let file = ext_settings_file().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::NotFound, "no configuration folder")
+    })?;
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let text = serde_json::to_string_pretty(settings).map_err(std::io::Error::other)?;
+    std::fs::write(file, text)
 }
 
 /// Montoya annotations of one exchange: the comment and highlight Proxy
@@ -452,6 +556,47 @@ pub struct Annotations {
     /// ("127.0.0.1:8080"), reported as InterceptedHttpMessage's
     /// listenerInterface (#880). Empty away from the proxy.
     pub listener: String,
+    /// Input, not an annotation: the proxied client's IP address (the
+    /// connection's peer), reported as InterceptedHttpMessage's
+    /// sourceIpAddress (#885). Empty when not known (away from the proxy,
+    /// or an HTTP/2 stream, which has no socket of its own).
+    pub source_ip: String,
+    /// Input, not an annotation: the host the exchange really goes to
+    /// (after a listener redirect), for InterceptedHttpMessage's
+    /// destinationIpAddress (#885). The engine replaces it with its own DNS
+    /// answer, an IP literal, before the hooks run (#1095 review). Empty
+    /// when an upstream proxy carries the exchange and resolves the target
+    /// itself.
+    pub destination_host: String,
+    /// Output, not an annotation: the response an extension's HTTP handler
+    /// returned instead of letting the request go out (Montoya
+    /// `RequestToBeSentAction.spoof`). The handler chain stops there, as in
+    /// Burp 2026.7: later handlers never see the request, nothing is sent,
+    /// no response handler runs, and the caller answers with these bytes.
+    pub spoofed_response: Option<Vec<u8>>,
+    /// Input and output: the id of this message, the same for its request
+    /// and its response (Montoya `messageId()`: a response handler gets the
+    /// request handler's id). 0 until a handler first sees the message.
+    pub message_id: u32,
+    /// Input: the caller runs the HTTP handlers as a stage of their own (the
+    /// proxy listener, as Burp does), so the proxy hooks must not run them.
+    pub split_stages: bool,
+}
+
+/// The next message id for [`Annotations::message_id`]: one counter for
+/// every extension, so all of them see the same id for one message.
+pub fn next_message_id() -> u32 {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What the extension HTTP handlers made of one tool send: the request that
+/// went out and the annotations they left. Montoya's `sendRequest` returns
+/// both in its `HttpRequestResponse` (golden montoya-http-handlers).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HandledExchange {
+    pub request: Vec<u8>,
+    pub annotations: Annotations,
 }
 
 /// Montoya `HighlightColor` names, in the order of [`Annotations::highlight`].
@@ -510,20 +655,119 @@ pub enum ToolSend {
         request: String,
         target: String,
         https: bool,
+        /// Montoya `sendToIntruder(..., tabName)`: the new tab's title;
+        /// empty when none was given (#663).
+        tab_name: String,
     },
     /// The item's bytes, exactly as the extension sent them.
     Comparer(Vec<u8>),
-    Decoder(String),
+    /// The item's bytes, exactly as the extension sent them (#958).
+    Decoder(Vec<u8>),
 }
 
 /// The kind of an installed extension.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     /// A Montoya .jar run by the sidecar JVM.
     Java,
     /// A WebProbe API v1 executable (ext_process).
+    #[default]
     Process,
+    /// A WebAssembly module sandboxed by wasmtime (F-25, issue #1316).
+    Wasm,
+}
+
+/// Where one of an extension's streams goes (#1002, Burp's "Standard
+/// output" / "Standard error" choice). The Extensions tab always keeps the
+/// last lines, so a failed load can still be explained.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum OutputTo {
+    /// "Show in UI": the Output / Errors panes.
+    #[default]
+    Ui,
+    /// "Save to file": appended to a file.
+    File,
+    /// "Output to system console": WebProbe's own standard error.
+    Console,
+}
+
+/// An extension's two streams and where each goes.
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct OutputRouting {
+    #[serde(default)]
+    pub output: OutputTo,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub output_file: String,
+    #[serde(default)]
+    pub errors: OutputTo,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub errors_file: String,
+}
+
+impl OutputRouting {
+    pub fn is_ui(&self) -> bool {
+        self.output == OutputTo::Ui && self.errors == OutputTo::Ui
+    }
+
+    /// Why the choice cannot be used: a file target with no file name.
+    pub fn problem(&self) -> Option<&'static str> {
+        if self.output == OutputTo::File && self.output_file.trim().is_empty() {
+            return Some("Choose a file for standard output");
+        }
+        if self.errors == OutputTo::File && self.errors_file.trim().is_empty() {
+            return Some("Choose a file for standard error");
+        }
+        None
+    }
+
+    /// Where `stream` goes, as the panes say it; None for "Show in UI".
+    pub fn elsewhere(&self, stream: Stream) -> Option<String> {
+        let (to, file) = match stream {
+            Stream::Output => (self.output, &self.output_file),
+            Stream::Errors => (self.errors, &self.errors_file),
+        };
+        match to {
+            OutputTo::Ui => None,
+            OutputTo::File => Some(format!("Saved to {}", file.trim())),
+            OutputTo::Console => Some("Sent to the system console".to_string()),
+        }
+    }
+}
+
+/// An extension's standard output or standard error.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Stream {
+    Output,
+    Errors,
+}
+
+/// What a [`LineTap`] calls with each line.
+pub type LineFn = dyn Fn(Stream, &str) + Send + Sync;
+
+/// A copy of each line an extension writes, for its routing (#1002).
+#[derive(Clone)]
+pub struct LineTap(pub std::sync::Arc<LineFn>);
+
+impl std::fmt::Debug for LineTap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LineTap")
+    }
+}
+
+impl LineTap {
+    /// The tap for a sidecar line: "[out] " is standard output, anything
+    /// else standard error; the marker is dropped.
+    pub fn sidecar_line(&self, line: &str) {
+        match line.strip_prefix("[out] ") {
+            Some(rest) => (self.0)(Stream::Output, rest),
+            None => (self.0)(
+                Stream::Errors,
+                line.strip_prefix("[error] ").unwrap_or(line),
+            ),
+        }
+    }
 }
 
 impl Kind {
@@ -531,19 +775,48 @@ impl Kind {
         match self {
             Kind::Java => "Java",
             Kind::Process => "Process",
+            Kind::Wasm => "Wasm",
         }
     }
 }
 
 /// One installed extension, remembered across runs like Burp's extension
 /// list (user-level, not per project).
+///
+/// `deny_unknown_fields` is load-bearing for forward compatibility: an
+/// entry written by a newer build (a new `Kind`, a new field) must fail to
+/// parse here so the store can keep it aside verbatim instead of loading a
+/// half-understood entry or dropping it on the next save (F-25). The
+/// flip side: a field added to this struct needs `#[serde(default)]` (or
+/// an `Option`), or every extensions.json written before the field
+/// existed fails to parse and the entry lands in the unknown list.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Installed {
     pub kind: Kind,
-    /// The .jar path (Java) or the command line (Process).
+    /// The .jar path (Java), the command line (Process), or the
+    /// extension.toml path (Wasm).
     pub source: String,
     #[serde(default = "yes")]
     pub enabled: bool,
+    /// Where its output and errors go (#1002).
+    #[serde(default, skip_serializing_if = "OutputRouting::is_ui")]
+    pub routing: OutputRouting,
+    /// Burp's "Reload extension automatically when file changes" (#1002).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto_reload: bool,
+}
+
+impl Default for Installed {
+    fn default() -> Self {
+        Installed {
+            kind: Kind::default(),
+            source: String::new(),
+            enabled: true,
+            routing: OutputRouting::default(),
+            auto_reload: false,
+        }
+    }
 }
 
 fn yes() -> bool {
@@ -596,7 +869,7 @@ pub fn run_request_hooks_annotated(
             e.handle_request(svc, method, path, req, ann)
         }));
         match r {
-            Ok(action) => !matches!(action, ProxyAction::Drop),
+            Ok(action) => !matches!(action, ProxyAction::Drop) && ann.spoofed_response.is_none(),
             // A panicking extension is skipped, not fatal: it must not kill
             // the proxied connection or drop the message (panic policy, #32).
             Err(_) => {
@@ -656,7 +929,7 @@ pub fn run_http_request_hooks(
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             e.handle_http_request(tool, svc, req, ann)
         })) {
-            Ok(action) => !matches!(action, ProxyAction::Drop),
+            Ok(action) => !matches!(action, ProxyAction::Drop) && ann.spoofed_response.is_none(),
             Err(_) => {
                 crate::notice::toast(
                     crate::notice::Level::Warn,

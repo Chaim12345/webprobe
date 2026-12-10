@@ -353,7 +353,14 @@ fn http1_wire(shared: &Shared, item: &GroupItem, request: &[u8]) -> Vec<u8> {
 /// h2 one-off send for separate-connections mode: one TLS connection,
 /// one request, done.
 fn h2_exchange(shared: &Shared, item: &GroupItem, req: &[u8]) -> Result<Vec<u8>, String> {
-    let conn = open_conn(shared, &item.host, item.port, item.https, true)?;
+    let conn = open_conn(
+        shared,
+        &item.host,
+        item.port,
+        item.https,
+        true,
+        item.sni.as_deref(),
+    )?;
     let UpstreamConn::Tls(mut tls) = conn else {
         return Err("h2 group over cleartext is not supported".into());
     };
@@ -370,9 +377,18 @@ fn exchange_single(
     item: &GroupItem,
     wire: &[u8],
 ) -> Result<Vec<u8>, String> {
-    let c = conn.get_or_insert_with(|| open_conn(shared, &item.host, item.port, item.https, false));
+    let c = conn.get_or_insert_with(|| {
+        open_conn(
+            shared,
+            &item.host,
+            item.port,
+            item.https,
+            false,
+            item.sni.as_deref(),
+        )
+    });
     let c = c.as_mut().map_err(|e| e.to_string())?;
-    let (resp, reusable) = match net::exchange(c, wire, None) {
+    let (resp, reusable, _timing) = match net::exchange(c, wire, None) {
         Ok(response) => response,
         Err(error) => {
             // A partial write or response has an unknown outcome.
@@ -419,8 +435,15 @@ pub fn run_sequence(
             if single_connection {
                 exchange_single(&mut conn, shared, item, &wire)
             } else {
-                let mut c = open_conn(shared, &item.host, item.port, item.https, false)?;
-                net::exchange(&mut c, &wire, None).map(|(r, _)| r)
+                let mut c = open_conn(
+                    shared,
+                    &item.host,
+                    item.port,
+                    item.https,
+                    false,
+                    item.sni.as_deref(),
+                )?;
+                net::exchange(&mut c, &wire, None).map(|(r, _, _)| r)
             }
         });
         let unknown = outcome.as_ref().err().is_some_and(|e| unknown_host(e));
@@ -480,8 +503,14 @@ pub fn run_parallel(
                         gate.wait();
                         return Err("empty request".into());
                     }
-                    let mut conn = match open_conn(shared, &item.host, item.port, item.https, false)
-                    {
+                    let mut conn = match open_conn(
+                        shared,
+                        &item.host,
+                        item.port,
+                        item.https,
+                        false,
+                        item.sni.as_deref(),
+                    ) {
                         Ok(c) => c,
                         Err(e) => {
                             gate.wait();
@@ -665,6 +694,7 @@ mod tests {
             request: req.as_bytes().to_vec(),
             http2: false,
             websocket: false,
+            sni: None,
         }
     }
 
@@ -858,6 +888,7 @@ mod tests {
                 .into_bytes(),
                 http2: false,
                 websocket: false,
+                sni: None,
             })
             .collect();
         let got = std::sync::Arc::new(crate::sync::Mutex::new(Vec::new()));
@@ -928,6 +959,7 @@ mod tests {
             request: get("/ok", port).into_bytes(),
             http2: false,
             websocket: false,
+            sni: None,
         };
         // Nothing listens on this port: the connect fails fast.
         let bad_port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -943,6 +975,7 @@ mod tests {
             request: get("/bad", bad_port).into_bytes(),
             http2: false,
             websocket: false,
+            sni: None,
         };
         let got = std::sync::Arc::new(crate::sync::Mutex::new(Vec::new()));
         let keep = got.clone();
@@ -1063,13 +1096,13 @@ mod tests {
         let port = closed.local_addr().unwrap().port();
         drop(closed);
         let shared = Shared::new();
-        let error = open_conn(&shared, "127.0.0.1", port, false, false)
+        let error = open_conn(&shared, "127.0.0.1", port, false, false, None)
             .err()
             .expect("refused");
         assert!(matches!(error, ConnectError::Upstream(_)), "{error:?}");
         assert!(!unknown_host(&error.to_string()));
         // A name that does not resolve is an unknown host.
-        let error = open_conn(&shared, "no-such-host.invalid", 80, false, false)
+        let error = open_conn(&shared, "no-such-host.invalid", 80, false, false, None)
             .err()
             .expect("unresolvable");
         assert!(

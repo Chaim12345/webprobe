@@ -35,7 +35,11 @@
 //   <= {"type":"event","level":"info"|..,"message":..}             (raise*Event)
 //   -> {"type":"shutdown"}  (unloading handlers run, bridge exits 0)
 //   <= {"type":"ui","tabs":[..],"headless","visible","menus","requestEditors","responseEditors"}
-//   <= {"type":"persist","data":{..}}                 (extensionData() changed)
+//   <= {"type":"persist.put","path":[..],"kind":K,"key":k,"value":v}
+//   <= {"type":"persist.delete","path":[..],"kind":K,"key":k}  (extensionData() changed)
+//   <= {"type":"persist","data":{..}}                 (whole snapshot, after unload)
+//   <= {"type":"prefs.put"|"prefs.delete","file":F,"path":[..],"kind":K,"key":k[,"value":v]}
+//                                                      (preferences() changed; WebProbe writes F)
 //   -> {"type":"show"}                                (open / raise the window)
 //   -> {"type":"restore","data":{..}}                 (a project was loaded)
 //   -> {"type":"menu","id":N,"tool","invocation","messages":[{request,response,host,port,secure}],
@@ -123,7 +127,10 @@ public class MontoyaBridge {
             Logs.error("usage: java -cp montoya-api.jar MontoyaBridge.java [--startup] [--data FILE] [--prefs DIR] <ext.jar>");
             System.exit(2);
         }
-        Persist.ROOT.onChange = () -> Wire.send("{\"type\":\"persist\",\"data\":" + Persist.toJson(Persist.ROOT) + "}");
+        // M5 (#635, ADR 0004): each extensionData() change is one delta frame;
+        // a whole snapshot goes once more after the unloading handlers, which
+        // also carries in-place edits of a PersistedList.
+        Persist.ROOT.deltaSink = Wire::send;
         Bridge.jarPath = new File(jar).getAbsolutePath();
         ObjectFactoryLocator.FACTORY = Factory.create();
         List<BurpExtension> exts = discover(jar);
@@ -141,6 +148,9 @@ public class MontoyaBridge {
         // 47134): one instance, registerExtenderCallbacks first, then
         // initialize(MontoyaApi). A failure of one entry does not stop the
         // other; the bridge exits only when no entry loaded.
+        // initialize() runs here: give this thread the extension's loader, and
+        // every thread it starts inherits it.
+        Thread.currentThread().setContextClassLoader(extensionLoader());
         int loaded = 0;
         for (Object ext : entries) {
             Logs.output("[bridge] initializing " + ext.getClass().getName());
@@ -202,6 +212,7 @@ public class MontoyaBridge {
             if (!e.awaitTermination(Math.max(0, until - System.nanoTime()), TimeUnit.NANOSECONDS)) break;
         }
         Bridge.unloadHandlers();
+        Wire.send("{\"type\":\"persist\",\"data\":" + Persist.toJson(Persist.ROOT) + "}");
         Ui.dispose();
         Wire.out.flush();
         System.exit(0);
@@ -218,8 +229,9 @@ public class MontoyaBridge {
     static String lane(String type) {
         switch (type) {
             case "request": case "response": return "http";
-            case "scan-active": return "active";
-            case "scan-passive": return "passive";
+            // A scan's receipt runs on the scan's lane, after its handler.
+            case "scan-active": case "scan-active-received": return "active";
+            case "scan-passive": case "scan-passive-received": return "passive";
             case "menu": case "menu-invoke": case "hotkey": case "editors": case "editor-get": return "ui";
             // Its own lane: a slow scope change handler must not hold up menus and hotkeys.
             case "scope-change": return "scope";
@@ -231,11 +243,26 @@ public class MontoyaBridge {
     }
 
     static ExecutorService newLane(String name) {
-        return Executors.newSingleThreadExecutor(r -> {
-            Thread t = new Thread(r, "bridge-" + name);
-            t.setDaemon(true);
-            return t;
-        });
+        return Executors.newSingleThreadExecutor(r -> daemon(r, "bridge-" + name));
+    }
+
+    /** The loader that defined the extension's classes, once discovery has
+     *  run (else the bridge's own). */
+    static ClassLoader extensionLoader() {
+        ClassLoader l = Legacy.loader;
+        return l != null ? l : MontoyaBridge.class.getClassLoader();
+    }
+
+    /** A daemon thread that runs extension code. Its context class loader is
+     *  the extension's, as on Burp's threads: libraries the extension bundles
+     *  resolve its classes by name through it (Jackson's polymorphic types,
+     *  ServiceLoader). With the bridge's loader instead, Reshaper could not
+     *  read back its own saved rules and failed to start (#881). */
+    static Thread daemon(Runnable r, String name) {
+        Thread t = new Thread(r, name);
+        t.setDaemon(true);
+        t.setContextClassLoader(extensionLoader());
+        return t;
     }
 
     /** One message on its lane; a failure is reported and answered with
@@ -251,6 +278,10 @@ public class MontoyaBridge {
                 case "editor-get" -> Ui.edited(mid);
                 case "scan-active" -> Engine.scanActive(mid, msg);
                 case "scan-passive" -> Engine.scanPassive(mid, msg);
+                case "scan-active-received", "scan-passive-received" -> {
+                    Legacy.received(mid, Boolean.TRUE.equals(msg.get("ok")));
+                    yield null;
+                }
                 case "intruder-generate" -> Engine.generate(mid, msg);
                 case "intruder-process" -> Engine.process(mid, msg);
                 case "ws-open" -> Engine.wsOpen(mid, msg);
@@ -389,49 +420,71 @@ public class MontoyaBridge {
     /** Run every handler on one message and answer with the verdict. */
     static String exchange(Map<String, Object> msg, boolean isRequest) {
         int id = (int) Wire.num(msg.get("id"));
+        // The message's own id, the same for its request and its response
+        // (messageId()); the exchange id only routes this call.
+        int messageId = msg.get("message") == null ? id : (int) Wire.num(msg.get("message"));
+        // "proxy": only the proxy handlers; "http": only the HTTP handlers
+        // (the engine runs them as their own stage, as Burp does).
+        String stage = Wire.str(msg, "stage", "");
         Messages.Svc svc = new Messages.Svc(Wire.str(msg, "host", ""), (int) Wire.num(msg.get("port")), Boolean.TRUE.equals(msg.get("secure")));
         String tool = Wire.str(msg, "tool", "Proxy");
         // The proxy listener the message arrived on, in the Proxy Listeners
         // UI format ("127.0.0.1:8080"): InterceptedHttpMessage.listenerInterface().
         String listener = Wire.str(msg, "listener", "");
+        // The proxied client's address (the connection's peer), and the
+        // target host: sourceIpAddress() / destinationIpAddress() (#885).
+        Net net = new Net(Wire.str(msg, "source", ""), Wire.str(msg, "destination", ""));
         byte[] original = Wire.unb64(Wire.str(msg, "raw", ""));
         byte[] initiating = isRequest ? null : Wire.unb64(Wire.str(msg, "request", ""));
-        Annotations[] ann = { Messages.annotations(Wire.str(msg, "notes", ""), color(Wire.str(msg, "highlight", ""))) };
+        String notesIn = Wire.str(msg, "notes", "");
+        // An HTTP handler's annotations hold no notes until one is set: Burp
+        // answers null there, and "" to a proxy handler (goldens montoya-proxy
+        // and montoya-http-handlers).
+        Annotations[] ann = { stage.equals("http") && notesIn.isEmpty()
+                ? new Messages.Ann(null, color(Wire.str(msg, "highlight", "")))
+                : Messages.annotations(notesIn, color(Wire.str(msg, "highlight", ""))) };
         byte[] raw = original;
         boolean drop = false;
+        byte[] spoof = null;
         try {
             Bridge.setCurrent(ann[0]);
             if (isRequest) {
-                boolean proxy = tool.equalsIgnoreCase("proxy");
+                boolean proxy = tool.equalsIgnoreCase("proxy") && !stage.equals("http");
                 for (int pass = 0; proxy && pass < 2 && !drop; pass++) {
                     for (ProxyRequestHandler h : Bridge.PROXY_REQUEST) {
-                        InterceptedRequest ir = (InterceptedRequest) Messages.request(raw, svc, extras(id, ann, tool, null, listener), InterceptedRequest.class);
+                        InterceptedRequest ir = (InterceptedRequest) Messages.request(raw, svc, extras(messageId, ann, tool, null, listener, net), InterceptedRequest.class);
                         Object act = pass == 0 ? h.handleRequestReceived(ir) : h.handleRequestToBeSent(ir);
                         Verdict v = verdict(act, ann);
-                        if (v.drop) { drop = true; break; }
+                        // Burp acts only on the received stage's drop: the
+                        // to-be-sent action is stored and never read
+                        // (burp.Zhsq.Zq, ProxyHandlerStageRunner), so its
+                        // edits and annotations apply and a drop does not.
+                        if (v.drop && pass == 0) { drop = true; break; }
                         if (v.raw != null) raw = v.raw;
                     }
                 }
-                for (HttpHandler h : drop ? List.<HttpHandler>of() : Bridge.HTTP_HANDLERS) {
-                    HttpRequestToBeSent r = (HttpRequestToBeSent) Messages.request(raw, svc, extras(id, ann, tool, null, listener), HttpRequestToBeSent.class);
+                for (HttpHandler h : drop || stage.equals("proxy") ? List.<HttpHandler>of() : Bridge.HTTP_HANDLERS) {
+                    HttpRequestToBeSent r = (HttpRequestToBeSent) Messages.request(raw, svc, extras(messageId, ann, tool, null, listener, net), HttpRequestToBeSent.class);
                     Verdict v = verdict(h.handleHttpRequestToBeSent(r), ann);
+                    // A spoof ends the chain: later handlers never see the request (Burp 2026.7).
+                    if (v.spoof != null) { spoof = v.spoof; break; }
                     if (v.drop) { drop = true; break; }
                     if (v.raw != null) raw = v.raw;
                 }
             } else {
                 HttpRequest init = (HttpRequest) Messages.request(initiating, svc, null, HttpRequest.class);
-                for (HttpHandler h : Bridge.HTTP_HANDLERS) {
-                    HttpResponseReceived r = (HttpResponseReceived) Messages.response(raw, extras(id, ann, tool, init, listener), HttpResponseReceived.class);
+                for (HttpHandler h : stage.equals("proxy") ? List.<HttpHandler>of() : Bridge.HTTP_HANDLERS) {
+                    HttpResponseReceived r = (HttpResponseReceived) Messages.response(raw, extras(messageId, ann, tool, init, listener, net), HttpResponseReceived.class);
                     Verdict v = verdict(h.handleHttpResponseReceived(r), ann);
                     if (v.raw != null) raw = v.raw;
                 }
-                boolean proxy = tool.equalsIgnoreCase("proxy");
+                boolean proxy = tool.equalsIgnoreCase("proxy") && !stage.equals("http");
                 for (int pass = 0; proxy && pass < 2 && !drop; pass++) {
                     for (ProxyResponseHandler h : Bridge.PROXY_RESPONSE) {
-                        InterceptedResponse ir = (InterceptedResponse) Messages.response(raw, extras(id, ann, tool, init, listener), InterceptedResponse.class);
+                        InterceptedResponse ir = (InterceptedResponse) Messages.response(raw, extras(messageId, ann, tool, init, listener, net), InterceptedResponse.class);
                         Object act = pass == 0 ? h.handleResponseReceived(ir) : h.handleResponseToBeSent(ir);
                         Verdict v = verdict(act, ann);
-                        if (v.drop) { drop = true; break; }
+                        if (v.drop && pass == 0) { drop = true; break; }
                         if (v.raw != null) raw = v.raw;
                     }
                 }
@@ -442,12 +495,15 @@ public class MontoyaBridge {
             Logs.error("[bridge] handler failed on message " + id + ": " + Logs.trace(t));
             raw = original;
             drop = false;
+            spoof = null;
         } finally {
             Bridge.setCurrent(null);
         }
-        StringBuilder reply = new StringBuilder("{\"id\":" + id + ",\"action\":\"" + (drop ? "drop" : "continue") + "\"");
-        if (!drop && !Arrays.equals(raw, original)) reply.append(",\"raw\":").append(Wire.Json.esc(Wire.b64(raw)));
-        reply.append(",\"notes\":").append(Wire.Json.esc(ann[0].notes()));
+        String verdict = spoof != null ? "spoof" : drop ? "drop" : "continue";
+        StringBuilder reply = new StringBuilder("{\"id\":" + id + ",\"action\":\"" + verdict + "\"");
+        if (spoof != null) reply.append(",\"response\":").append(Wire.Json.esc(Wire.b64(spoof)));
+        else if (!drop && !Arrays.equals(raw, original)) reply.append(",\"raw\":").append(Wire.Json.esc(Wire.b64(raw)));
+        reply.append(",\"notes\":").append(Wire.Json.esc(ann[0].notes() == null ? "" : ann[0].notes()));
         HighlightColor c = ann[0].highlightColor();
         reply.append(",\"highlight\":").append(c == null || c == HighlightColor.NONE ? "null" : Wire.Json.esc(c.name()));
         return reply.append('}').toString();
@@ -455,19 +511,55 @@ public class MontoyaBridge {
 
     /** The subtype methods of a handler's message: id, annotations, tool,
      *  initiating request. */
-    static Api.Obj extras(int id, Annotations[] ann, String tool, HttpRequest initiating, String listener) {
+    static Api.Obj extras(int id, Annotations[] ann, String tool, HttpRequest initiating, String listener, Net net) {
         Api.Obj o = Api.obj()
                 .on("messageId", a -> id)
                 .on("annotations", a -> ann[0])
                 .on("toolSource", a -> Messages.tool(tool))
-                .on("listenerInterface", a -> listener);
+                .on("listenerInterface", a -> listener)
+                .on("sourceIpAddress", a -> net.source())
+                .on("destinationIpAddress", a -> net.destination());
         if (initiating != null) {
             o.on("initiatingRequest", a -> initiating).on("request", a -> initiating);
         }
         return o;
     }
 
-    record Verdict(boolean drop, byte[] raw) {}
+    /** A handler's verdict: drop, the message to continue with, or (an
+     *  HTTP handler's spoof) the response to answer with instead of sending. */
+    record Verdict(boolean drop, byte[] raw, byte[] spoof) {
+        Verdict(boolean drop, byte[] raw) { this(drop, raw, null); }
+    }
+
+    /** The addresses of one intercepted message (#885). The source is the
+     *  client's address as WebProbe saw it; the destination is the address
+     *  the exchange really goes to (after a listener redirect; empty when an
+     *  upstream proxy resolves the target). Both come from the engine as IP
+     *  literals, the destination from the engine's own DNS answer (#1095
+     *  review): nothing here resolves a host name, so anything that is not
+     *  a literal reads as unknown (null). */
+    static final class Net {
+        private final String source;
+        private final String destination;
+
+        Net(String source, String destination) {
+            this.source = source;
+            this.destination = destination;
+        }
+
+        java.net.InetAddress source() { return literal(source); }
+
+        java.net.InetAddress destination() { return literal(destination); }
+
+        /** An IPv4 dotted quad or an IPv6 literal, never a DNS lookup. */
+        static java.net.InetAddress literal(String s) {
+            if (s == null || s.isEmpty()) return null;
+            boolean v4 = s.matches("\\d{1,3}(\\.\\d{1,3}){3}");
+            boolean v6 = s.indexOf(':') >= 0 && s.matches("[0-9A-Fa-f:.%\\[\\]]+");
+            if (!v4 && !v6) return null;
+            try { return java.net.InetAddress.getByName(s); } catch (Exception e) { return null; }
+        }
+    }
 
     /** A handler result: drop, or the message to continue with; its
      *  annotations become the exchange's. */
@@ -481,7 +573,14 @@ public class MontoyaBridge {
             ann[0].setHighlightColor(an.highlightColor());
         }
         if (k.equals("DROP")) return new Verdict(true, null);
-        if (k.startsWith("SPOOF")) Api.unsupported("RequestToBeSentAction", "spoof");
+        if (k.startsWith("SPOOF")) {
+            // RequestToBeSentAction has no response accessor: the response
+            // is in the action's state (Factory.action), as in burp.Ziv7.
+            Object r = null;
+            if (Api.stateOf(act) instanceof Factory.Value fv) for (Object f : fv.fields()) if (f instanceof HttpResponse) r = f;
+            if (r == null) return new Verdict(true, null);
+            return new Verdict(false, null, Messages.rawOf(r));
+        }
         Object m = call(act, "request");
         if (m == null) m = call(act, "response");
         return new Verdict(false, m instanceof HttpRequest || m instanceof HttpResponse ? Messages.rawOf(m) : null);

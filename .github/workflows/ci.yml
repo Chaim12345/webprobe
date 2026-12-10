@@ -48,6 +48,9 @@ jobs:
       - name: Test UAR mcp.py request fields
         working-directory: ${{ github.workspace }}
         run: python3 scripts/test-uar-mcp.py
+      - name: Test the per-crate coverage reporter (roadmap F-17)
+        working-directory: ${{ github.workspace }}
+        run: python3 scripts/test-coverage-per-crate.py
       - name: Classify changed paths (uncertainty runs full CI)
         id: scope
         working-directory: ${{ github.workspace }}
@@ -119,6 +122,32 @@ jobs:
           WEBPROBE_REQUIRE_JAVA: '1'
           WEBPROBE_BURP_JAR: ${{ runner.temp }}/montoya-api.jar
         run: cargo test -p webprobe-core --locked --lib bambda_active -- --test-threads=1
+      # #659: the legacy burp.* interfaces come from PortSwigger's own
+      # published jar on Maven Central (burp-extender-api 2.3), pinned by
+      # SHA256 and cross-run cached like the Montoya jar, so the legacy shim
+      # and the headless staged-jar tests run in CI instead of skipping.
+      - name: Restore and verify pinned legacy extender API
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
+        uses: ./.github/actions/montoya-api
+        with:
+          url: https://repo1.maven.org/maven2/net/portswigger/burp/extender/burp-extender-api/2.3/burp-extender-api-2.3.jar
+          sha256: 0b9b16048e1a3d10bb8f36219bb7dfa637dad2d54e116199d3506b4174518e54
+          name: burp-extender-api
+          dest: ${{ runner.temp }}/burp-extender-api.jar
+      - name: Legacy extension shim in a real JVM (required)
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
+        env:
+          WEBPROBE_REQUIRE_JAVA: '1'
+          WEBPROBE_BURP_JAR: ${{ runner.temp }}/montoya-api.jar
+          WEBPROBE_BURP_LEGACY_JAR: ${{ runner.temp }}/burp-extender-api.jar
+        run: cargo test -p webprobe-engine --locked ext_host::tests::legacy_ -- --test-threads=1
+      - name: Staged extension jars in a headless scan (required, #964)
+        if: ${{ needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false' }}
+        env:
+          WEBPROBE_REQUIRE_JAVA: '1'
+          WEBPROBE_BURP_JAR: ${{ runner.temp }}/montoya-api.jar
+          WEBPROBE_BURP_LEGACY_JAR: ${{ runner.temp }}/burp-extender-api.jar
+        run: cargo test -p webprobe --locked --test headless_extensions -- --test-threads=1
   # Known-vulnerable dependencies fail the build (issue #251). Unmaintained
   # crates are reported as warnings and do not fail it.
   advisories:

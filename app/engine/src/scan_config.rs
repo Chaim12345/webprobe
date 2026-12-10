@@ -46,6 +46,10 @@ pub struct ProjectScanner {
     pub crawl_max_minutes: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crawl_max_requests: Option<usize>,
+    /// A queued scan task's excluded URL prefixes (#1027). Only a task's
+    /// saved settings carry them: they belong to one scan, not the project.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub crawl_exclude: Vec<String>,
     /// R-11: Burp's scanner.issues_reported object when the issue
     /// selection is not "everything" (absent in older projects).
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -92,6 +96,7 @@ impl Default for ProjectScanner {
             crawl_engine: None,
             crawl_max_minutes: None,
             crawl_max_requests: None,
+            crawl_exclude: Vec::new(),
             issues_reported: None,
             library: Vec::new(),
             library_selection: Vec::new(),
@@ -110,9 +115,86 @@ pub fn shared_config(
     shared.tool_state.get_or_insert()
 }
 
+/// #1120: the scanner settings of the scan task running now, its own copy:
+/// an edit made in Settings or the configuration editor while it runs goes
+/// to the shared settings (for later tasks) and does not reach it. Tasks run
+/// one at a time, so one slot holds it. The resource pool (concurrency) is
+/// not in it: as in Burp, that can change while a task runs.
+#[derive(Clone)]
+pub struct RunSettings {
+    pub config: std::sync::Arc<webprobe_support::sync::Mutex<ScanConfig>>,
+    pub speed: u8,
+    pub accuracy: u8,
+    pub extra_checks: bool,
+}
+
+crate::net::tool_slot!(
+    /// The running task's [`RunSettings`], if a task is running.
+    RunningSettings(webprobe_support::sync::Mutex<Option<RunSettings>>)
+);
+
+fn running(shared: &crate::net::Shared) -> Option<RunSettings> {
+    let slot: RunningSettings = shared.tool_state.get_or_insert();
+    slot.lock().clone()
+}
+
+/// Freeze the settings in force now as the running task's own, until
+/// [`end_run`].
+pub fn begin_run(shared: &crate::net::Shared) {
+    use std::sync::atomic::Ordering;
+    let run = RunSettings {
+        config: std::sync::Arc::new(webprobe_support::sync::Mutex::new(
+            shared_config(shared).lock().clone(),
+        )),
+        speed: shared.scan_cfg.speed.load(Ordering::SeqCst),
+        accuracy: shared.scan_cfg.accuracy.load(Ordering::SeqCst),
+        extra_checks: shared.scan_cfg.extra_checks.load(Ordering::SeqCst),
+    };
+    let slot: RunningSettings = shared.tool_state.get_or_insert();
+    *slot.lock() = Some(run);
+}
+
+/// The running task ended: scans read the shared settings again.
+pub fn end_run(shared: &crate::net::Shared) {
+    let slot: RunningSettings = shared.tool_state.get_or_insert();
+    *slot.lock() = None;
+}
+
+/// The scan configuration a scan reads: the running task's own copy, else
+/// the shared one ([`shared_config`], which Settings edits).
+pub fn run_config(
+    shared: &crate::net::Shared,
+) -> std::sync::Arc<webprobe_support::sync::Mutex<ScanConfig>> {
+    running(shared).map_or_else(|| shared_config(shared), |r| r.config)
+}
+
+/// Audit speed a scan reads (0 fast, 1 normal, 2 thorough); see [`run_config`].
+pub fn run_speed(shared: &crate::net::Shared) -> u8 {
+    use std::sync::atomic::Ordering;
+    running(shared).map_or_else(|| shared.scan_cfg.speed.load(Ordering::SeqCst), |r| r.speed)
+}
+
+/// Audit accuracy a scan reads; see [`run_config`].
+pub fn run_accuracy(shared: &crate::net::Shared) -> u8 {
+    use std::sync::atomic::Ordering;
+    running(shared).map_or_else(
+        || shared.scan_cfg.accuracy.load(Ordering::SeqCst),
+        |r| r.accuracy,
+    )
+}
+
+/// WebProbe extra checks on or off, as a scan reads it; see [`run_config`].
+pub fn run_extra_checks(shared: &crate::net::Shared) -> bool {
+    use std::sync::atomic::Ordering;
+    running(shared).map_or_else(
+        || shared.scan_cfg.extra_checks.load(Ordering::SeqCst),
+        |r| r.extra_checks,
+    )
+}
+
 /// Version of [`SettingsSnapshot`]'s shape. Bump when a field is added or
 /// repurposed; project files keep their own format version.
-pub const SETTINGS_SNAPSHOT_VERSION: u32 = 2;
+pub const SETTINGS_SNAPSHOT_VERSION: u32 = 3;
 
 /// AR-03 (F5), first slice: the settings a project save persists, captured
 /// as one value. `scan` is cloned under the `shared_config` lock and the
@@ -135,6 +217,19 @@ pub struct SettingsSnapshot {
     /// Extra proxy listeners (the primary listener is the live socket
     /// itself, restored from its own saved port).
     pub listeners: Vec<crate::net::ListenerSpec>,
+    /// HTTP/1 keep-alive (`http.http1.enable_keep_alive`), read from its
+    /// owner `net::ConnState` at capture (v3).
+    pub keep_alive: bool,
+}
+
+impl SettingsSnapshot {
+    /// The project HTTP options this snapshot holds.
+    pub fn http(&self) -> crate::burp_config::HttpOptions {
+        crate::burp_config::HttpOptions {
+            http2_enabled: self.scan.http2_enabled,
+            keep_alive: self.keep_alive,
+        }
+    }
 }
 
 /// Capture the current settings snapshot from `shared`.
@@ -149,6 +244,7 @@ pub fn settings_snapshot(shared: &crate::net::Shared) -> SettingsSnapshot {
         concurrency: shared.scan_cfg.concurrency(),
         live_audit_enabled: shared.scan_cfg.enabled.load(Ordering::SeqCst),
         listeners: crate::net::listener_specs_of(shared),
+        keep_alive: keep_alive(shared),
     }
 }
 
@@ -185,9 +281,11 @@ pub struct ScanConfig {
     /// "Issues reported" from the scan configuration library (R-11); None
     /// runs every check, as before the library existed.
     pub issues: Option<webprobe_support::scan_filter::IssueFilter>,
-    /// Burp's project HTTP options (`http.http2.enable_http2`), kept in
-    /// this slot so `net::Shared` does not grow a field (ADR 0002 rule 2).
-    pub http: crate::burp_config::HttpOptions,
+    /// Burp's project option `http.http2.enable_http2` (default on): with it
+    /// off the Hidden HTTP/2 check does not run. Kept in this slot so a
+    /// running task reads its own copy (#1120). HTTP/1 keep-alive is a
+    /// connection setting, owned by `net::ConnState` (AR-03).
+    pub http2_enabled: bool,
     /// BCheck definition sources loaded in the Extensions tab (R-14);
     /// parsed and validated when a scan starts. Every request a loaded
     /// check sends is scope-gated to the audited origin, but a check's
@@ -211,6 +309,14 @@ pub struct CrawlLimits {
     /// Headless engine for the JavaScript crawl: "" = Chromium over CDP
     /// (the default), or "Lightpanda" / "Obscura" (headless::js_crawl).
     pub engine: String,
+    /// "Excluded URL prefixes" of a New scan's detailed scope (#1027): a URL
+    /// that starts with one of them is never requested by the crawl. A
+    /// prefix starting with "/" is matched against the path on any origin.
+    pub exclude: Vec<String>,
+    /// New scan > Application login (#1154): the credentials the crawl logs
+    /// in with. Like `exclude`, a scan's own; never written to a project
+    /// file.
+    pub login: Option<crate::crawl_login::LoginCredentials>,
 }
 
 impl Default for CrawlLimits {
@@ -227,11 +333,33 @@ impl Default for CrawlLimits {
             max_minutes: 150,
             max_requests: 0,
             engine: String::new(),
+            exclude: Vec::new(),
+            login: None,
         }
     }
 }
 
 impl CrawlLimits {
+    /// Whether `url` (absolute) falls under an excluded prefix. Compared
+    /// without regard to case, so an exclusion errs towards leaving out.
+    pub fn excluded(&self, url: &str) -> bool {
+        let url = url.to_ascii_lowercase();
+        let path = url.split_once("://").map_or(url.as_str(), |(_, rest)| {
+            rest.find('/').map_or("/", |i| &rest[i..])
+        });
+        self.exclude
+            .iter()
+            .map(|p| p.trim().to_ascii_lowercase())
+            .any(|p| {
+                !p.is_empty()
+                    && if p.starts_with('/') {
+                        path.starts_with(&p)
+                    } else {
+                        url.starts_with(&p)
+                    }
+            })
+    }
+
     /// Whether a crawl started at `started` that has made `requests`
     /// requests must stop (maximum crawl time / request count).
     pub fn exhausted(&self, started: std::time::Instant, requests: usize) -> bool {
@@ -250,7 +378,7 @@ impl Default for ScanConfig {
             disabled_insertion: BTreeSet::new(),
             crawl: CrawlLimits::default(),
             issues: None,
-            http: crate::burp_config::HttpOptions::default(),
+            http2_enabled: true,
             bchecks: Vec::new(),
         }
     }
@@ -311,13 +439,15 @@ impl ScanConfig {
                 max_minutes: s.crawl_max_minutes.unwrap_or(d.max_minutes),
                 max_requests: s.crawl_max_requests.unwrap_or(d.max_requests),
                 engine: s.crawl_engine.clone().unwrap_or_default(),
+                exclude: s.crawl_exclude.clone(),
+                login: None,
             },
             issues: s.issues_reported.as_ref().and_then(|ir| {
                 webprobe_support::scan_filter::IssueFilter::from_tree(
                     &serde_json::json!({"scanner": {"issues_reported": ir}}),
                 )
             }),
-            http: crate::burp_config::HttpOptions::default(),
+            http2_enabled: true,
             bchecks: s.bchecks.clone(),
         }
     }
@@ -426,10 +556,29 @@ mod tests {
     #[test]
     fn http2_is_on_until_the_project_turns_it_off() {
         let shared = crate::net::Shared::new();
-        let http2 = |shared: &crate::net::Shared| shared_config(shared).lock().http.http2_enabled;
+        let http2 = |shared: &crate::net::Shared| shared_config(shared).lock().http2_enabled;
         assert!(http2(&shared), "Burp's default is on");
-        shared_config(&shared).lock().http.http2_enabled = false;
+        shared_config(&shared).lock().http2_enabled = false;
         assert!(!http2(&shared));
+    }
+
+    /// #1027: path prefixes match on any host, URL prefixes on theirs;
+    /// blank lines exclude nothing.
+    #[test]
+    fn excluded_prefixes_match_paths_and_urls() {
+        let c = CrawlLimits {
+            exclude: vec![
+                "/admin".into(),
+                "https://lab.local/private".into(),
+                "  ".into(),
+            ],
+            ..Default::default()
+        };
+        assert!(c.excluded("http://a.test/admin/x"));
+        assert!(c.excluded("https://LAB.local/Private/1"));
+        assert!(!c.excluded("http://lab.local/private/1"));
+        assert!(!c.excluded("http://a.test/"));
+        assert!(!CrawlLimits::default().excluded("http://a.test/admin"));
     }
 
     #[test]
@@ -446,6 +595,8 @@ mod tests {
             max_minutes: 10,
             max_requests: 500,
             engine: "Lightpanda".into(),
+            exclude: Vec::new(),
+            login: None,
         };
         let mut saved = ProjectScanner::default();
         c.save_into(&mut saved);
@@ -525,6 +676,40 @@ mod concurrency_setting_tests {
 
     /// AR-05: the setting is absent from older projects and from projects
     /// that keep the default; a chosen value survives a save and a load.
+    /// #1120: a running task reads its own settings; an edit made while it
+    /// runs reaches the shared settings (later tasks), not the task.
+    #[test]
+    fn a_running_task_keeps_its_own_settings() {
+        use crate::scan_config::{
+            begin_run, end_run, run_accuracy, run_config, run_extra_checks, run_speed,
+            shared_config,
+        };
+        use std::sync::atomic::Ordering;
+        let shared = crate::net::Shared::in_memory();
+        shared.scan_cfg.speed.store(0, Ordering::SeqCst);
+        shared.scan_cfg.accuracy.store(0, Ordering::SeqCst);
+        shared.scan_cfg.extra_checks.store(false, Ordering::SeqCst);
+        shared_config(&shared).lock().static_js = true;
+        begin_run(&shared);
+        shared.scan_cfg.speed.store(2, Ordering::SeqCst);
+        shared.scan_cfg.accuracy.store(2, Ordering::SeqCst);
+        shared.scan_cfg.extra_checks.store(true, Ordering::SeqCst);
+        shared_config(&shared).lock().static_js = false;
+        assert_eq!(run_speed(&shared), 0);
+        assert_eq!(run_accuracy(&shared), 0);
+        assert!(!run_extra_checks(&shared));
+        assert!(
+            run_config(&shared).lock().static_js,
+            "the edit waits for later tasks"
+        );
+        assert!(!shared_config(&shared).lock().static_js, "the edit is kept");
+        end_run(&shared);
+        assert_eq!(run_speed(&shared), 2);
+        assert_eq!(run_accuracy(&shared), 2);
+        assert!(run_extra_checks(&shared));
+        assert!(!run_config(&shared).lock().static_js);
+    }
+
     /// AR-03: one snapshot carries the scan config (with the HTTP
     /// options) and the ScanSettings switches, and `http_options`
     /// reads back exactly what `apply_http_options` put in force.
@@ -549,7 +734,7 @@ mod concurrency_setting_tests {
             snapshot.version,
             crate::scan_config::SETTINGS_SNAPSHOT_VERSION
         );
-        assert_eq!(snapshot.scan.http, http);
+        assert_eq!(snapshot.http(), http);
         assert_eq!(crate::scan_config::http_options(&shared), http);
         assert_eq!(snapshot.speed, 2);
         assert_eq!(snapshot.concurrency, 5);
@@ -583,20 +768,57 @@ mod concurrency_setting_tests {
     }
 }
 
-/// The HTTP options in force on `shared` (HTTP/2, HTTP/1 keep-alive).
-/// Both fields live in `ScanConfig::http` under the one `shared_config`
-/// lock (AR-03 single source; the `conn.keep_alive` atomic is only the
-/// runtime mirror `apply_http_options` keeps for the connection pool).
+/// The HTTP options in force on `shared`: HTTP/2 from `ScanConfig`, HTTP/1
+/// keep-alive from its one owner, `net::ConnState`, which the connection
+/// pool reads without depending on this module (AR-03).
 pub fn http_options(shared: &crate::net::Shared) -> crate::burp_config::HttpOptions {
-    shared_config(shared).lock().http.clone()
+    crate::burp_config::HttpOptions {
+        http2_enabled: shared_config(shared).lock().http2_enabled,
+        keep_alive: keep_alive(shared),
+    }
 }
 
-/// Put `http` in force on `shared`: both fields in `ScanConfig::http`,
-/// with the keep-alive atomic mirrored for the connection-reuse readers.
+/// Put `http` in force on `shared`.
 pub fn apply_http_options(shared: &crate::net::Shared, http: &crate::burp_config::HttpOptions) {
-    shared_config(shared).lock().http = http.clone();
+    shared_config(shared).lock().http2_enabled = http.http2_enabled;
+    set_keep_alive(shared, http.keep_alive);
+}
+
+/// `http.http1.enable_keep_alive` in force on `shared`: whether a send
+/// with no reuse choice of its own keeps its HTTP/1 connection open.
+pub fn keep_alive(shared: &crate::net::Shared) -> bool {
     shared
         .conn
         .keep_alive
-        .store(http.keep_alive, std::sync::atomic::Ordering::SeqCst);
+        .load(std::sync::atomic::Ordering::SeqCst)
+}
+
+/// Turn HTTP/1 keep-alive on or off, leaving the HTTP/2 switch alone.
+pub fn set_keep_alive(shared: &crate::net::Shared, on: bool) {
+    shared
+        .conn
+        .keep_alive
+        .store(on, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// #1007: the enabled checks of the user's BCheck library, kept apart from
+/// the project's own [`ScanConfig::bchecks`] so a project file never takes
+/// them in. The front end puts them in force at start and after every
+/// library change; every audit reads both lists.
+#[derive(Clone, Default)]
+struct LibraryBchecks(std::sync::Arc<webprobe_support::sync::Mutex<Vec<String>>>);
+
+/// Put the library's enabled BCheck sources in force.
+pub fn set_library_bchecks(shared: &crate::net::Shared, sources: Vec<String>) {
+    *shared.tool_state.get_or_insert::<LibraryBchecks>().0.lock() = sources;
+}
+
+/// The library's enabled BCheck sources in force now.
+pub fn library_bchecks(shared: &crate::net::Shared) -> Vec<String> {
+    shared
+        .tool_state
+        .get_or_insert::<LibraryBchecks>()
+        .0
+        .lock()
+        .clone()
 }

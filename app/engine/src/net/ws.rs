@@ -292,8 +292,12 @@ pub struct WsWatch {
 }
 
 impl WsWatch {
+    /// `socket` is the connection's own id, the one `ws.live` lists it
+    /// under: the extension's ProxyWebSocket sends and closes by it, so a
+    /// fresh id here left every send failing as closed (#865).
     pub fn open(
         shared: &Shared,
+        socket: u64,
         host: &str,
         port: u16,
         secure: bool,
@@ -303,7 +307,6 @@ impl WsWatch {
         if exts.is_empty() {
             return None;
         }
-        let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);
         let svc = webprobe_support::ext::HttpService::new(host, port, secure);
         let hooks: Vec<_> = exts
             .into_iter()
@@ -320,11 +323,12 @@ impl WsWatch {
         to_server: bool,
         binary: bool,
         payload: &mut Vec<u8>,
+        ann: &mut webprobe_support::ext::Annotations,
     ) -> webprobe_support::ext::WsVerdict {
         use webprobe_support::ext::WsVerdict;
         let mut verdict = WsVerdict::Continue;
         for h in &self.hooks {
-            match h.ws_message(self.socket, stage, to_server, binary, payload) {
+            match h.ws_message(self.socket, stage, to_server, binary, payload, ann) {
                 WsVerdict::Drop => return WsVerdict::Drop,
                 WsVerdict::Continue => {}
                 v => verdict = v,
@@ -558,6 +562,7 @@ pub fn ws_message(
     let mut hold = ws_should_hold(shared, client_to_server)
         && (!shared.ws.intercept_in_scope.load(Ordering::SeqCst) || ws_in_scope(shared, host));
     let watch = st.watch.clone();
+    let mut ann = webprobe_support::ext::Annotations::default();
     if let Some(w) = &watch {
         let before = payload.clone();
         match w.message(
@@ -565,6 +570,7 @@ pub fn ws_message(
             client_to_server,
             binary,
             &mut payload,
+            &mut ann,
         ) {
             webprobe_support::ext::WsVerdict::Drop => {
                 shared.log(&format!(
@@ -619,6 +625,22 @@ pub fn ws_message(
             }
         }
     }
+    // History keeps the message as the received stage, match and replace
+    // and interception left it, with its annotations; the to-be-sent stage
+    // comes after (Burp 2026.7.1, golden montoya-websocket: a message an
+    // extension's MessageHandler drops on its way to the server is still in
+    // history, unedited).
+    let hid = ws_record(
+        shared,
+        host,
+        st.socket,
+        direction,
+        ws_opcode_name(opcode),
+        &payload,
+    );
+    if !ann.notes.is_empty() || ann.highlight.is_some() {
+        shared.ws.annotations.lock().insert(hid, ann.clone());
+    }
     if let Some(w) = &watch {
         let before = payload.clone();
         if w.message(
@@ -626,6 +648,7 @@ pub fn ws_message(
             client_to_server,
             binary,
             &mut payload,
+            &mut ann,
         ) == webprobe_support::ext::WsVerdict::Drop
         {
             shared.log(&format!(
@@ -635,14 +658,6 @@ pub fn ws_message(
         }
         changed |= payload != before;
     }
-    let hid = ws_record(
-        shared,
-        host,
-        st.socket,
-        direction,
-        ws_opcode_name(opcode),
-        &payload,
-    );
     if !changed {
         return Ok(msg.raw);
     }
@@ -720,7 +735,7 @@ pub fn ws_setup(
         },
     );
     WsSetup {
-        watch: WsWatch::open(shared, host, port, secure, req_out),
+        watch: WsWatch::open(shared, socket, host, port, secure, req_out),
         socket,
         deflate: ws_deflate_agreed(response),
         inject: Some(rx),
@@ -728,25 +743,119 @@ pub fn ws_setup(
     }
 }
 
+/// The proxy's own answer to a handshake whose server it could not reach
+/// (#650 item 1). The `X-WebProbe-Error` header says the 502 came from
+/// WebProbe, not from the server, and whether the name did not resolve
+/// (`unknown-host`) or the connection failed (`connect`), so a client such
+/// as the sidecar's createWebSocket can tell the three apart.
+pub(crate) fn upstream_unreachable(
+    e: &webprobe_upstream::upstream::UpstreamError,
+) -> &'static [u8] {
+    if matches!(e, webprobe_upstream::upstream::UpstreamError::Resolve(_)) {
+        b"HTTP/1.1 502 Bad Gateway\r\nX-WebProbe-Error: unknown-host\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    } else {
+        b"HTTP/1.1 502 Bad Gateway\r\nX-WebProbe-Error: connect\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+    }
+}
+
+/// The server's handshake answer as the client gets it: without an
+/// `X-WebProbe-Error` header of the server's own, so only the proxy's own
+/// 502 ([`upstream_unreachable`]) carries the marker and a server's answer
+/// always reads as the server's (#650 review). Unchanged when absent.
+pub(crate) fn server_answer(response: &[u8]) -> std::borrow::Cow<'_, [u8]> {
+    let parts = util::parse_http(response);
+    if parts
+        .headers
+        .iter()
+        .any(|(k, _)| k.eq_ignore_ascii_case("X-WebProbe-Error"))
+    {
+        std::borrow::Cow::Owned(util::remove_header(response, "X-WebProbe-Error"))
+    } else {
+        std::borrow::Cow::Borrowed(response)
+    }
+}
+
 /// Capture and relay a plain-HTTP WebSocket upgrade; frames are recorded and
 /// held by `intercept_ws_stream` (the TLS path is `handle_tls_websocket`).
-pub fn handle_websocket<C: ProxyIo>(shared: Arc<Shared>, mut client: C, req: Vec<u8>) {
+/// #904: the upgrade response passes the HTTP response rules and the
+/// extension response hooks before the client sees it, as other proxied
+/// responses do. None: a hook dropped it.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the handshake needs the request it sent and its listener context; a struct for one call adds nothing"
+)]
+fn handshake_response(
+    shared: &Shared,
+    svc: &webprobe_support::ext::HttpService,
+    method: &str,
+    path: &str,
+    req_out: &[u8],
+    mr_on: bool,
+    upstream: &[u8],
+    ann: &mut webprobe_support::ext::Annotations,
+) -> Option<Vec<u8>> {
+    let mut resp = if mr_on {
+        shared.mr.response.lock().clone().apply(upstream)
+    } else {
+        upstream.to_vec()
+    };
+    shared
+        .ext_handle_response(svc, method, path, req_out, &mut resp, ann)
+        .then_some(resp)
+}
+
+/// History keeps the server's upgrade response when rules or hooks changed
+/// what the client got (#942).
+fn handshake_originals(upstream: &[u8], delivered: &[u8]) -> super::hist::Originals {
+    super::hist::Originals {
+        req: None,
+        resp: (upstream != delivered).then(|| upstream.to_vec().into()),
+        timing: None,
+    }
+}
+
+/// Frames are relayed only when the server upgraded and the client was told
+/// so: an edit that turns the 101 into anything else ends the exchange.
+fn both_upgraded(upstream: &[u8], delivered: &[u8]) -> bool {
+    util::parse_http(upstream).status == "101" && util::parse_http(delivered).status == "101"
+}
+
+/// `default_port` is the port a portless Host means: 80 on a direct proxy
+/// connection, the CONNECT port inside a cleartext tunnel, as for every
+/// other request the tunnel carries (`serve_plain`).
+pub fn handle_websocket<C: ProxyIo>(
+    shared: Arc<Shared>,
+    mut client: C,
+    req: Vec<u8>,
+    default_port: u16,
+) {
     let parts = util::parse_http(&req);
-    let (host, port) = host_of(&parts, 80);
-    let req_session = match apply_session_rules(&shared, &req, 80) {
+    let (host, port) = host_of(&parts, default_port);
+    let req_session = match apply_session_rules(&shared, &req, default_port) {
         Ok(request) => request,
         Err(error) => {
             shared.log(&error);
             return;
         }
     };
-    let req_rules = shared.mr_request.lock().clone();
-    let mut req_out = req_rules.apply(&req_session);
+    let req_rules = shared.mr.request.lock().clone();
+    // #939: the HTTP rules' "Only apply to in-scope items" covers upgrades.
+    let mr_on = mr_applies(&shared, &host, port, false, &req_session);
+    let mut req_out = if mr_on {
+        req_rules.apply(&req_session)
+    } else {
+        req_session.clone()
+    };
     if shared.ws.strip_extensions.load(Ordering::SeqCst) {
         req_out = ws_strip_extensions(&req_out);
     }
+    // #1101: the handshake follows the listener's redirect, as HTTP
+    // requests on the same listener do; the destination is where it goes.
+    let (up_host, up_port) = super::engine::upstream_target(&shared, &host, port);
     let mut ann = webprobe_support::ext::Annotations {
         listener: super::engine::listener_name(&client, &shared),
+        source_ip: super::engine::client_ip(&client),
+        destination_host: super::engine::destination_host(&shared, &up_host),
         ..Default::default()
     };
     if !shared.ext_handle_request(
@@ -759,22 +868,29 @@ pub fn handle_websocket<C: ProxyIo>(shared: Arc<Shared>, mut client: C, req: Vec
         shared.log("WebSocket handshake dropped by an extension hook");
         return;
     }
-    let config = shared.upstream_for(&host);
-    let mut upstream = match webprobe_upstream::upstream::connect_target(&config, &host, port) {
+    // #831: "Drop all out-of-scope requests" covers upgrades too; they do
+    // not pass through the shared send path that enforces it.
+    if let Some(why) = super::out_of_scope_drop(&shared, false, &host, port, &req_out) {
+        shared.log(&why);
+        return;
+    }
+    let config = shared.upstream_for(&up_host);
+    let mut upstream = match webprobe_upstream::upstream::connect_target(&config, &up_host, up_port)
+    {
         Ok(s) => s,
         Err(e) => {
             shared.log(&format!(
-                "WebSocket upstream connect to {host}:{port} failed: {e}"
+                "WebSocket upstream connect to {up_host}:{up_port} failed: {e}"
             ));
-            let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+            let _ = client.write_all(upstream_unreachable(&e));
             return;
         }
     };
     let routed_request =
-        webprobe_upstream::upstream::absolute_form_request(&config, &req_out, &host, port);
+        webprobe_upstream::upstream::absolute_form_request(&config, &req_out, &up_host, up_port);
     if let Err(e) = upstream.write_all(&routed_request) {
         shared.log(&format!(
-            "WebSocket upstream write to {host}:{port} failed: {e}"
+            "WebSocket upstream write to {up_host}:{up_port} failed: {e}"
         ));
         return;
     }
@@ -782,29 +898,43 @@ pub fn handle_websocket<C: ProxyIo>(shared: Arc<Shared>, mut client: C, req: Vec
         Ok(r) if !r.is_empty() => r,
         _ => {
             shared.log(&format!(
-                "WebSocket upstream {host}:{port} closed without a response"
+                "WebSocket upstream {up_host}:{up_port} closed without a response"
             ));
             return;
         }
     };
-    if client.write_all(&response).is_err() {
+    let Some(delivered) = handshake_response(
+        &shared,
+        &webprobe_support::ext::HttpService::new(&host, port, false),
+        &parts.method,
+        &path_of(&parts),
+        &req_out,
+        mr_on,
+        &response,
+        &mut ann,
+    ) else {
+        shared.log("WebSocket handshake response dropped by an extension hook");
+        return;
+    };
+    if client.write_all(&server_answer(&delivered)).is_err() {
         return;
     }
     let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);
     push_ws_handshake(&shared, socket, &host, "request", &req_out);
-    push_ws_handshake(&shared, socket, &host, "response", &response);
+    push_ws_handshake(&shared, socket, &host, "response", &delivered);
     record(
         &shared,
         &req_out,
-        Some(response.clone()),
+        Some(delivered.clone()),
         None,
-        80,
+        default_port,
         false,
         listener_port(&shared),
         false,
         &Default::default(),
+        handshake_originals(&response, &delivered),
     );
-    if util::parse_http(&response).status != "101" {
+    if !both_upgraded(&response, &delivered) {
         shared.log(&format!(
             "WebSocket upgrade for {host}:{port} was not accepted"
         ));
@@ -818,11 +948,15 @@ pub fn handle_websocket<C: ProxyIo>(shared: Arc<Shared>, mut client: C, req: Vec
     relay_ws_tls(&shared, &mut client, &mut upstream, host, setup);
 }
 
-pub fn write_nonblocking<W: Write>(stream: &mut W, mut bytes: &[u8]) -> std::io::Result<()> {
+pub fn write_nonblocking<W: ProxyIo + ?Sized>(
+    stream: &mut W,
+    mut bytes: &[u8],
+) -> std::io::Result<()> {
     // A peer that stops reading ends the relay after the normal timeout.
     let deadline = std::time::Instant::now() + Duration::from_millis(READ_TIMEOUT_MS);
-    // WouldBlock starts at 2 ms and backs off to 30 ms. A write that moves
-    // bytes resets it, so a busy peer stays responsive.
+    // A stream with a socket waits for the kernel to say it can take more
+    // (AR-06). One without (an HTTP/2 stream) backs off from 2 ms to 30 ms;
+    // a write that moves bytes resets it, so a busy peer stays responsive.
     let mut backoff = IdleBackoff::standard();
     while !bytes.is_empty() {
         match stream.write(bytes) {
@@ -843,7 +977,16 @@ pub fn write_nonblocking<W: Write>(stream: &mut W, mut bytes: &[u8]) -> std::io:
                         "the peer stopped reading",
                     ));
                 }
-                std::thread::sleep(backoff.idle_for())
+                match stream.socket() {
+                    Some(socket) => {
+                        let left = deadline.saturating_duration_since(std::time::Instant::now());
+                        webprobe_support::io_traits::wait_writable(
+                            socket,
+                            left.min(Duration::from_millis(250)),
+                        )
+                    }
+                    None => std::thread::sleep(backoff.idle_for()),
+                }
             }
             Err(e) => return Err(e),
         }
@@ -1029,13 +1172,24 @@ pub fn handle_tls_websocket<C: ProxyIo>(
             return;
         }
     };
-    let req_rules = shared.mr_request.lock().clone();
-    let mut req_out = req_rules.apply(&req_session);
+    let req_rules = shared.mr.request.lock().clone();
+    // #939: the HTTP rules' "Only apply to in-scope items" covers upgrades.
+    let mr_on = mr_applies(shared, &host, port, true, &req_session);
+    let mut req_out = if mr_on {
+        req_rules.apply(&req_session)
+    } else {
+        req_session.clone()
+    };
     if shared.ws.strip_extensions.load(Ordering::SeqCst) {
         req_out = ws_strip_extensions(&req_out);
     }
+    // #1101: the handshake follows the listener's redirect, as HTTPS
+    // requests on the same listener do; the destination is where it goes.
+    let (up_host, up_port) = super::engine::upstream_target(shared, &host, port);
     let mut ann = webprobe_support::ext::Annotations {
         listener: super::engine::listener_name(client, shared),
+        source_ip: super::engine::client_ip(client),
+        destination_host: super::engine::destination_host(shared, &up_host),
         ..Default::default()
     };
     if !shared.ext_handle_request(
@@ -1048,16 +1202,22 @@ pub fn handle_tls_websocket<C: ProxyIo>(
         shared.log("TLS WebSocket handshake dropped by an extension hook");
         return;
     }
-    let config = shared.upstream_for(&host);
-    let upstream_tcp = match webprobe_upstream::upstream::connect_tls_target(&config, &host, port) {
-        Ok(stream) => stream,
-        Err(e) => {
-            shared.log(&format!("TLS WebSocket upstream connection failed: {e}"));
-            let _ = client.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
-            return;
-        }
-    };
-    let server_name = match rustls::pki_types::ServerName::try_from(host.clone()) {
+    // #831: "Drop all out-of-scope requests" covers upgrades too.
+    if let Some(why) = super::out_of_scope_drop(shared, true, &host, port, &req_out) {
+        shared.log(&why);
+        return;
+    }
+    let config = shared.upstream_for(&up_host);
+    let upstream_tcp =
+        match webprobe_upstream::upstream::connect_tls_target(&config, &up_host, up_port) {
+            Ok(stream) => stream,
+            Err(e) => {
+                shared.log(&format!("TLS WebSocket upstream connection failed: {e}"));
+                let _ = client.write_all(upstream_unreachable(&e));
+                return;
+            }
+        };
+    let server_name = match rustls::pki_types::ServerName::try_from(up_host.clone()) {
         Ok(name) => name,
         Err(e) => {
             shared.log(&format!("TLS WebSocket hostname invalid: {e}"));
@@ -1084,24 +1244,38 @@ pub fn handle_tls_websocket<C: ProxyIo>(
             return;
         }
     };
-    if client.write_all(&response).is_err() {
+    let Some(delivered) = handshake_response(
+        shared,
+        &webprobe_support::ext::HttpService::new(&host, port, true),
+        &parts.method,
+        &path_of(&parts),
+        &req_out,
+        mr_on,
+        &response,
+        &mut ann,
+    ) else {
+        shared.log("TLS WebSocket handshake response dropped by an extension hook");
+        return;
+    };
+    if client.write_all(&server_answer(&delivered)).is_err() {
         return;
     }
     let socket = shared.ws.next_socket.fetch_add(1, Ordering::SeqCst);
     push_ws_handshake(shared, socket, &host, "request", &req_out);
-    push_ws_handshake(shared, socket, &host, "response", &response);
+    push_ws_handshake(shared, socket, &host, "response", &delivered);
     record(
         shared,
         &req_out,
-        Some(response.clone()),
+        Some(delivered.clone()),
         None,
         443,
         true,
         listener_port(shared),
         false,
         &Default::default(),
+        handshake_originals(&response, &delivered),
     );
-    if util::parse_http(&response).status != "101" {
+    if !both_upgraded(&response, &delivered) {
         return;
     }
     shared.log(&format!(
@@ -1140,6 +1314,18 @@ impl Write for WsClientConn {
         match self {
             WsClientConn::Plain(s) => s.flush(),
             WsClientConn::Tls(s) => s.flush(),
+        }
+    }
+}
+
+impl ProxyIo for WsClientConn {
+    fn set_nonblocking_io(&self, nonblocking: bool) -> std::io::Result<()> {
+        self.set_nonblocking(nonblocking)
+    }
+    fn socket(&self) -> Option<&TcpStream> {
+        match self {
+            WsClientConn::Plain(s) => Some(s),
+            WsClientConn::Tls(s) => Some(s.get_ref()),
         }
     }
 }

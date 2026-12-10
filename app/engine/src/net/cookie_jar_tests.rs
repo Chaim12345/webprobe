@@ -43,6 +43,7 @@ fn proxied_responses_feed_the_jar_unless_proxy_monitoring_is_off() {
         8080,
         false,
         &Default::default(),
+        Default::default(),
     );
     {
         let jar = shared.session.cookie_jar.lock();
@@ -80,6 +81,7 @@ fn proxied_responses_feed_the_jar_unless_proxy_monitoring_is_off() {
         8080,
         false,
         &Default::default(),
+        Default::default(),
     );
     assert!(shared.session.cookie_jar.lock().cookies.is_empty());
 }
@@ -140,7 +142,7 @@ fn jar_is_applied_to_covered_tools_and_fed_by_monitored_ones() {
                 .contains("got [Cookie: sid=from-origin]")
         );
     }
-    let log = shared.tool_log.lock();
+    let log = shared.ui_events.tool_exchanges();
     assert!(
         String::from_utf8_lossy(&log.last().unwrap().request).contains("Cookie: sid=from-origin")
     );

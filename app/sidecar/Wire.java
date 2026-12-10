@@ -31,8 +31,10 @@ final class Wire {
 
     static void start() {
         out = new PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.out), true, StandardCharsets.UTF_8);
-        // Extensions printing with System.out must not reach the protocol.
-        System.setOut(System.err);
+        // Extensions printing with System.out must not reach the protocol;
+        // their lines are standard output ("[out]"), not errors (#1002).
+        Logs.captureSink();
+        System.setOut(Logs.OUT);
         Thread t = new Thread(() -> {
             try (BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
                 String line;
@@ -68,6 +70,14 @@ final class Wire {
 
     static byte[] sendRequest(byte[] raw, String host, int port, boolean secure, String[] error,
                               String httpMode, String sni, Long timeoutMs, String redirectMode) {
+        return sendRequest(raw, host, port, secure, error, httpMode, sni, timeoutMs, redirectMode, null);
+    }
+
+    /** As above; `timing`, when given, receives the host's timing of the
+     *  exchange (when the request went out, nanoseconds to the response's
+     *  first and last byte), or null where it was not measured. */
+    static byte[] sendRequest(byte[] raw, String host, int port, boolean secure, String[] error,
+                              String httpMode, String sni, Long timeoutMs, String redirectMode, Object[] timing) {
         int sid = NEXT_SID.getAndIncrement();
         CompletableFuture<Map<String, Object>> f = new CompletableFuture<>();
         PENDING.put(sid, f);
@@ -81,6 +91,12 @@ final class Wire {
         try {
             Map<String, Object> r = f.get(120, TimeUnit.SECONDS);
             Object resp = r.get("raw");
+            if (timing != null) {
+                timing[0] = r.get("timing");
+                // A second slot takes the whole reply: the request the HTTP
+                // handlers sent and the annotations they left.
+                if (timing.length > 1) timing[1] = r;
+            }
             if (resp instanceof String s) return unb64(s);
             error[0] = String.valueOf(r.getOrDefault("error", "no response"));
             return null;

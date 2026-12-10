@@ -5,9 +5,9 @@ use super::*;
 
 pub(crate) fn mr_table(ui: &mut Ui, app: &mut App, request_side: bool) {
     let saved = if request_side {
-        app.shared.mr_request.lock().rules().to_vec()
+        app.shared.mr.request.lock().rules().to_vec()
     } else {
-        app.shared.mr_response.lock().rules().to_vec()
+        app.shared.mr.response.lock().rules().to_vec()
     };
     let mut rules = saved.clone();
     crate::rules_ui::rules_editor(ui, &mut rules, request_side);
@@ -15,29 +15,11 @@ pub(crate) fn mr_table(ui: &mut Ui, app: &mut App, request_side: bool) {
     if rules != saved {
         let compiled = std::sync::Arc::new(webprobe_core::rules::CompiledMrRules::new(rules));
         if request_side {
-            *app.shared.mr_request.lock() = compiled;
+            *app.shared.mr.request.lock() = compiled;
         } else {
-            *app.shared.mr_response.lock() = compiled;
+            *app.shared.mr.response.lock() = compiled;
         }
     }
-}
-
-pub(crate) fn facts(ui: &mut Ui, rows: &[(&str, &str)]) {
-    egui::Grid::new("facts")
-        .num_columns(2)
-        .striped(true)
-        .show(ui, |ui| {
-            for (k, v) in rows {
-                ui.label(RichText::new(*k).size(12.5).color(theme::ink_faint()));
-                ui.label(
-                    RichText::new(*v)
-                        .monospace()
-                        .size(12.0)
-                        .color(theme::ink_dim()),
-                );
-                ui.end_row();
-            }
-        });
 }
 
 /// Burp's message area under the history table: Request over Response on the
@@ -48,6 +30,18 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
     // the proxy in absolute form.
     let req = entry.as_ref().map(|e| util::origin_form(&e.req_raw));
     let resp = entry.as_ref().and_then(|e| e.resp_raw.clone());
+    // #942: when rules or extensions changed the message, Burp offers the
+    // original beside the auto-modified one; the panes and the Inspector
+    // show the side picked.
+    let orig_req = entry
+        .as_ref()
+        .and_then(|e| e.orig_req.as_ref())
+        .map(|r| util::origin_form(r));
+    let orig_resp = entry.as_ref().and_then(|e| e.orig_resp.clone());
+    let (has_orig_req, has_orig_resp) = (orig_req.is_some(), orig_resp.is_some());
+    app.detail.follow_original_selection(app.hist.sel);
+    let req = shown_message(req, orig_req, app.detail.req_original);
+    let resp = shown_message(resp, orig_resp, app.detail.resp_original);
     // The editors' "Record an issue" submenu (burp.Zgmp), for a message with
     // a request and a response.
     let has_pair = req.is_some() && resp.is_some();
@@ -79,6 +73,11 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                                     record = Some(p);
                                 }
                             };
+                            let used = if has_orig_req {
+                                original_switch(ui, "request", &mut app.detail.req_original)
+                            } else {
+                                0.0
+                            };
                             crate::msgpane::message_pane_ex(
                                 ui,
                                 "hist_req",
@@ -86,7 +85,7 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                                 req.as_deref(),
                                 &mut app.detail.req_pane,
                                 false,
-                                full,
+                                full - used,
                                 has_pair.then_some(&mut menu as crate::msgpane::PaneMenu),
                             );
                         });
@@ -104,6 +103,11 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                                     record = Some(p);
                                 }
                             };
+                            let used = if has_orig_resp {
+                                original_switch(ui, "response", &mut app.detail.resp_original)
+                            } else {
+                                0.0
+                            };
                             crate::msgpane::message_pane_ex(
                                 ui,
                                 "hist_resp",
@@ -111,7 +115,7 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                                 resp.as_deref(),
                                 &mut app.detail.resp_pane,
                                 true,
-                                full,
+                                full - used,
                                 has_pair.then_some(&mut menu as crate::msgpane::PaneMenu),
                             );
                         });
@@ -176,8 +180,44 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
             });
         });
     if let (Some(pick), Some(e), Some(req)) = (record, &entry, &req) {
-        crate::manual_issue_ui::open_for_entry(app, pick, e, req);
+        crate::manual_issue_ui::open_for_entry(app, pick, e, req, resp.as_deref());
     }
+}
+
+/// #942: the message a history pane shows: the original when it was picked
+/// and one was kept, else the message as it went on (auto-modified).
+pub(crate) fn shown_message<T>(
+    modified: Option<T>,
+    original: Option<T>,
+    want_original: bool,
+) -> Option<T> {
+    match original {
+        Some(o) if want_original => Some(o),
+        _ => modified,
+    }
+}
+
+/// #942: Burp's "Original" / "Auto-modified" switch above a history pane
+/// whose message the proxy's rules or extensions changed. Returns the height
+/// it took.
+pub(crate) fn original_switch(ui: &mut Ui, what: &str, original: &mut bool) -> f32 {
+    let top = ui.cursor().top();
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        if ui
+            .selectable_label(*original, format!("Original {what}"))
+            .clicked()
+        {
+            *original = true;
+        }
+        if ui
+            .selectable_label(!*original, format!("Auto-modified {what}"))
+            .clicked()
+        {
+            *original = false;
+        }
+    });
+    ui.cursor().top() - top
 }
 
 pub(crate) fn scan_sev_color(sev: &str) -> egui::Color32 {
@@ -486,24 +526,8 @@ pub(crate) fn scanner_of(
     }
     app.dash.scan_sel = selected;
     if let Some((id, action)) = issue_action {
-        if action == crate::issue_view::IssueAction::CopyUrl {
-            if let Some(i) = issues.iter().find(|i| i.id == id) {
-                // Issues keep host and path; the scheme and port come from the
-                // item they were found on.
-                let entries = crate::engagement::site_entries(app);
-                let url = entries
-                    .iter()
-                    .find(|e| e.host == i.host && e.path.split('?').next() == Some(i.path.as_str()))
-                    .map(|e| format!("{}{}", crate::engagement::origin_of(e), i.path))
-                    .unwrap_or_else(|| format!("http://{}{}", i.host, i.path));
-                ui.ctx().copy_text(url);
-            }
-        } else {
-            if let Some(ids) =
-                crate::issue_view::apply_issue_action(&mut app.shared.issues.lock(), id, &action)
-            {
-                report_ids = Some(ids);
-            }
+        if let Some(ids) = run_issue_action(app, ui.ctx(), id, &action) {
+            report_ids = Some(ids);
         }
         if action == crate::issue_view::IssueAction::Delete && app.dash.scan_sel == Some(id) {
             app.dash.scan_sel = None;
@@ -532,5 +556,81 @@ pub(crate) fn scanner_of(
         {
             it.false_positive = !it.false_positive;
         }
+    }
+}
+
+/// Apply an issue menu action (the Issues table's and the Audit log's row
+/// menus); returns the issues to report for Report. Copy URL copies the
+/// issue's URL, Delete also logs Burp's "Issue deleted" (#1336 item 5).
+pub(crate) fn run_issue_action(
+    app: &mut App,
+    ctx: &egui::Context,
+    id: u64,
+    action: &crate::issue_view::IssueAction,
+) -> Option<Vec<u64>> {
+    if *action == crate::issue_view::IssueAction::CopyUrl {
+        let issue = app
+            .shared
+            .issues
+            .lock()
+            .iter()
+            .find(|i| i.id == id)
+            .cloned();
+        if let Some(i) = issue {
+            // Issues keep host and path; the scheme and port come from the
+            // item they were found on.
+            let entries = crate::engagement::site_entries(app);
+            let url = entries
+                .iter()
+                .find(|e| e.host == i.host && e.path.split('?').next() == Some(i.path.as_str()))
+                .map(|e| format!("{}{}", crate::engagement::origin_of(e), i.path))
+                .unwrap_or_else(|| format!("http://{}{}", i.host, i.path));
+            ctx.copy_text(url);
+        }
+        return None;
+    }
+    let gone: Vec<_> = if *action == crate::issue_view::IssueAction::Delete {
+        app.shared
+            .issues
+            .lock()
+            .iter()
+            .filter(|i| i.id == id)
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let report = crate::issue_view::apply_issue_action(&mut app.shared.issues.lock(), id, action);
+    // #1336 item 5: Burp's Audit log records a deleted issue.
+    crate::scan::audit_log_note_deleted(&app.shared, &gone);
+    report
+}
+
+#[cfg(test)]
+mod original_view_tests {
+    use super::shown_message;
+
+    /// #942: the pane shows the auto-modified message unless the original was
+    /// picked and one was kept.
+    #[test]
+    fn the_original_is_shown_only_when_picked_and_kept() {
+        assert_eq!(shown_message(Some("mod"), Some("orig"), true), Some("orig"));
+        assert_eq!(shown_message(Some("mod"), Some("orig"), false), Some("mod"));
+        assert_eq!(shown_message(Some("mod"), None, true), Some("mod"));
+        assert_eq!(shown_message::<&str>(None, None, false), None);
+    }
+
+    /// #942 review: Original picked for one item does not carry over to the
+    /// next; the same item keeps it.
+    #[test]
+    fn the_original_switch_resets_for_another_item() {
+        let mut d = crate::detail_view::DetailView::default();
+        d.follow_original_selection(Some(1));
+        d.req_original = true;
+        d.resp_original = true;
+        d.follow_original_selection(Some(1));
+        assert!(d.req_original && d.resp_original);
+        d.follow_original_selection(Some(2));
+        assert!(!d.req_original && !d.resp_original);
     }
 }

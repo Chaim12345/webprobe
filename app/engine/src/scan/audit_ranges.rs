@@ -34,7 +34,9 @@ pub fn before_scan(shared: &Shared, id: u64, entry: &HistEntry) -> Next {
         let has_response = entry.resp_raw.is_some();
         if has_response && let Some(hooks) = crate::net::scan_hooks() {
             let issues = hooks.passive_check_live(shared, entry);
-            hooks.add_passive_issues(shared, issues);
+            // The task's own findings (#1105): no scan is busy here, so
+            // add_issues would not record an owner.
+            crate::scan::add_passive_issues_owned(shared, issues, Some(id));
         }
         let note = if has_response {
             "Passive audit: no request was sent".to_string()
@@ -46,7 +48,7 @@ pub fn before_scan(shared: &Shared, id: u64, entry: &HistEntry) -> Next {
         return Next::Done;
     }
     let req = String::from_utf8_lossy(&entry.req_raw).into_owned();
-    let config = crate::scan_config::shared_config(shared).lock().clone();
+    let config = crate::scan_config::run_config(shared).lock().clone();
     let all = audit_points(&req, &config);
     let points = match &plan.ranges {
         Some(ranges) => restrict(&req, all, &text_ranges(&entry.req_raw, ranges)),
@@ -61,7 +63,7 @@ pub fn before_scan(shared: &Shared, id: u64, entry: &HistEntry) -> Next {
             "Extension audit: no insertion point overlaps the ranges given, nothing was attacked",
             &[],
         );
-        shared.log(&format!("Extension audit task {id}: {note}"));
+        shared.log_for_task(id, &format!("Extension audit task {id}: {note}"));
         update(shared, id, |p| {
             p.points = 0;
             p.note = note;
@@ -584,6 +586,7 @@ mod tests {
             ranges,
             points: 0,
             note: String::new(),
+            count: 0,
         };
         crate::tasks::enqueue_audit(shared, name, entry, plan)
     }
@@ -713,6 +716,7 @@ mod tests {
                     ranges: Some(vec![span]),
                     points: 0,
                     note: String::new(),
+                    count: 0,
                 },
             );
         }

@@ -242,7 +242,7 @@ impl PointCheck for JwtAttacks {
         ];
         for (name, variants, detail) in attacks {
             if !cx.runs(name)
-                || !crate::scan_config::shared_config(&cx.shared)
+                || !crate::scan_config::run_config(&cx.shared)
                     .lock()
                     .check_enabled(&jwt_issue_id(name))
             {
@@ -268,7 +268,7 @@ impl PointCheck for JwtAttacks {
         ] {
             if cx.stopped()
                 || !cx.runs(name)
-                || !crate::scan_config::shared_config(&cx.shared)
+                || !crate::scan_config::run_config(&cx.shared)
                     .lock()
                     .check_enabled(&jwt_issue_id(name))
             {
@@ -762,7 +762,7 @@ impl RequestCheck for HttpPutEnabled {
         // the directory of the audited request is tried after it: a server
         // may accept PUT in an upload directory only.
         let mut dirs = vec!["/".to_string()];
-        if cx.shared.scan_cfg.extra_checks.load(Ordering::SeqCst) {
+        if crate::scan_config::run_extra_checks(&cx.shared) {
             let p = cx.entry.path.split('?').next().unwrap_or("/");
             let dir = &p[..p.rfind('/').map(|i| i + 1).unwrap_or(1).min(p.len())];
             if !dir.is_empty() && dir != "/" {
@@ -948,7 +948,7 @@ impl RequestCheck for JwkSetDisclosed {
 /// Burp also returns, logging Zm8i.H2_DISABLED, when the project option
 /// project_options.http.http2.enable_http2 is off (Zps6.ZUp). WebProbe's
 /// upstream connections always offer HTTP/2, so that option gates only
-/// this check (`scan_config::shared_config().http.http2_enabled`).
+/// this check (`scan_config::run_config().http2_enabled`).
 /// After reporting, Zpfw.Zd marks the host in the scan task (Zggr.Z_o),
 /// which only the request smuggling check reads (burp.Zg3d.Zn, to pick its
 /// HTTP/2 techniques); WebProbe has no such check, so nothing is marked.
@@ -1387,7 +1387,7 @@ impl PointCheck for StaticJsReflected {
     }
     fn run(&self, cx: &ScanCtx, _st: &mut ScanState, pt: &mut PointRun) {
         let (on, budget) = {
-            let slot = crate::scan_config::shared_config(&cx.shared);
+            let slot = crate::scan_config::run_config(&cx.shared);
             let config = slot.lock();
             (config.static_js, config.static_js_budget())
         };
@@ -1413,7 +1413,7 @@ impl PointCheck for StaticJsReflected {
         let found = webprobe_js_static::js_static::report::analyse_reflected_page(
             &response,
             &payload,
-            &mut cx.shared.passive.scripts_of(&page_url),
+            &mut cx.shared.passive().scripts_of(&page_url),
             budget,
         );
         let issues: Vec<ScanIssue> = found

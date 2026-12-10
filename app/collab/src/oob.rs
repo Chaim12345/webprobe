@@ -29,7 +29,12 @@ struct Pending {
     /// payload <b>…</b> was submitted in the <b>q</b> parameter."), for the
     /// External service interaction text (burp.Zwfn.Zf).
     delivery: String,
+    /// The scan task that embedded the id (see [`OobState::set_owner_source`]).
+    owner: Option<u64>,
 }
+
+/// Says which scan task, if any, is registering a payload now.
+type OwnerSource = Box<dyn Fn() -> Option<u64> + Send + Sync>;
 
 #[derive(Default)]
 pub struct OobState {
@@ -52,9 +57,18 @@ pub struct OobState {
     /// Interactions seen by `match_new` (last 2000), for extensions'
     /// Collaborator clients (Montoya `getAllInteractions`).
     observed: Mutex<Vec<Interaction>>,
+    /// Which scan task registers a payload (set once by the engine).
+    owner_source: std::sync::OnceLock<OwnerSource>,
 }
 
 impl OobState {
+    /// How to tell which scan task is registering a payload: a finding it
+    /// proves later belongs to that task, whatever runs when the
+    /// interaction arrives. Set once; later calls are ignored.
+    pub fn set_owner_source(&self, source: impl Fn() -> Option<u64> + Send + Sync + 'static) {
+        let _ = self.owner_source.set(Box::new(source));
+    }
+
     /// Register an id a check embedded; `kind` is the interaction that
     /// proves it (None: any, raised per interaction type).
     pub fn register(&self, id: String, kind: Option<&'static str>, issue: ScanIssue) {
@@ -71,12 +85,14 @@ impl OobState {
         issue: ScanIssue,
         delivery: String,
     ) {
+        let owner = self.owner_source.get().and_then(|source| source());
         let mut pending = self.pending.lock();
         pending.push(Pending {
             id,
             kind,
             issue,
             delivery,
+            owner,
         });
         let excess = pending.len().saturating_sub(MAX_PENDING);
         pending.drain(..excess);
@@ -240,13 +256,22 @@ impl OobState {
     /// Match the interactions `collab` recorded since the last call (cheap
     /// every frame: only new ones are looked at). Returns the issues proved.
     pub fn match_new(&self, collab: &CollaboratorState) -> Vec<ScanIssue> {
+        self.match_new_owned(collab)
+            .into_iter()
+            .map(|(issue, _)| issue)
+            .collect()
+    }
+
+    /// [`OobState::match_new`] with each issue's scan task: the one that
+    /// registered the payload.
+    pub fn match_new_owned(&self, collab: &CollaboratorState) -> Vec<(ScanIssue, Option<u64>)> {
         let fresh = collab.interactions_since(self.seen.load(Ordering::SeqCst));
         let Some(last) = fresh.last().map(|i| i.id) else {
             return Vec::new();
         };
         self.seen.store(last, Ordering::SeqCst);
         self.observe(&fresh);
-        self.match_interactions(&fresh)
+        self.match_interactions_owned(&fresh)
     }
 
     /// Keep interactions for extensions' Collaborator clients.
@@ -274,6 +299,17 @@ impl OobState {
     /// Burp does ("External service interaction (DNS)" and "(HTTP)", high,
     /// certain), so its id stays pending until both have been seen.
     pub fn match_interactions(&self, interactions: &[Interaction]) -> Vec<ScanIssue> {
+        self.match_interactions_owned(interactions)
+            .into_iter()
+            .map(|(issue, _)| issue)
+            .collect()
+    }
+
+    /// [`OobState::match_interactions`] with each issue's scan task.
+    pub fn match_interactions_owned(
+        &self,
+        interactions: &[Interaction],
+    ) -> Vec<(ScanIssue, Option<u64>)> {
         let mut issues = Vec::new();
         let mut pending = self.pending.lock();
         if pending.is_empty() {
@@ -307,19 +343,20 @@ impl OobState {
                     issue.confidence = "Certain".into();
                     issue.type_id = 0;
                     issue.detail = interaction_detail(kind, &p.delivery, it);
-                    issues.push(issue);
+                    issues.push((issue, p.owner));
                 }
                 continue;
             };
             if pending[pos].kind.is_some() {
-                let mut issue = pending.remove(pos).issue;
+                let p = pending.remove(pos);
+                let (mut issue, owner) = (p.issue, p.owner);
                 issue.detail = format!(
                     "{}<br><br>Collaborator interaction observed: {} (source {}).",
                     issue.detail,
                     it.headline(),
                     it.source
                 );
-                issues.push(issue);
+                issues.push((issue, owner));
                 continue;
             }
             if !reported.insert(format!("{token}|{kind}")) {
@@ -330,7 +367,7 @@ impl OobState {
             issue.sev = "high".into();
             issue.confidence = "Certain".into();
             issue.detail = interaction_detail(kind, &pending[pos].delivery, it);
-            issues.push(issue);
+            issues.push((issue, pending[pos].owner));
             if reported.contains(&format!("{token}|DNS"))
                 && reported.contains(&format!("{token}|HTTP"))
             {

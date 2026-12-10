@@ -1,0 +1,7 @@
+Burp Suite Professional v2026.7.3, isolated profile, Xvfb :92, 2026-12-09. Same session as burp-sequencer-observed.txt.
+
+Dashboard > task "1. Live passive crawl from Proxy (all traffic)" (default task of a new project):
+- One sub-tab only: Summary. Panels: "Items added to site map" (columns Host, Method, URL, Status code, MIME type; "View site map" link; empty state "No items to show / Items found in the crawl will display here."), "Task configuration" (Task type: Live passive crawl; Scope: Proxy (all traffic); Configuration: Add links. Add item itself, same domain and URLs in suite scope.; Capturing switch; "View configuration" link), "Task progress" (Site map items added, Responses processed, Responses queued), "Task log".
+- With the project's task execution paused (banner "Task execution is paused" + Resume), 3 proxied responses showed as Responses queued 3, processed 0. Shot d01.
+- After Resume: Site map items added 1, Responses processed 3, Responses queued 0; the table lists 127.0.0.1 GET /rand 200 JSON; Task log "> Adding response http://127.0.0.1:18766/rand to site map". The live audit task's card shows one information issue and the status bar "All issues (1)". The pause button beside "New live task" changed to the paused-state icon. Shot d02.
+- Sub-tabs differ by task type: the live audit task has Summary, Audit items, Issues, Event log, Logger, Audit log (shot 01-Dashboard).

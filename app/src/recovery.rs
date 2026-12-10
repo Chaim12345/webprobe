@@ -18,6 +18,8 @@
 //! Nothing here runs when `WEBPROBE_NO_AUTOSAVE` is set (QA rigs), and the
 //! marker logic is pure over a directory so tests use temp dirs.
 
+pub(crate) use crate::project_io::temporary_project_path;
+
 use eframe::egui;
 
 use std::path::{Path, PathBuf};
@@ -137,11 +139,6 @@ pub fn backup_path(project: &Path, now: u64) -> PathBuf {
     project.with_file_name(name)
 }
 
-/// A project path in `dir` that is not the default project file.
-pub fn temporary_project_path(dir: &Path, pid: u32, now: u64) -> PathBuf {
-    dir.join(format!("webprobe-temporary-{pid}-{now}.json"))
-}
-
 /// The crash-recovery dialog.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prompt {
@@ -204,7 +201,7 @@ pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) {
             ui.label(format!(
                 "The previous session (process {}, started {}) ended without saving on exit. The autosaved project is:",
                 p.previous.pid,
-                crate::ui::history_time(p.previous.started)
+                crate::timefmt::history_time(p.previous.started)
             ));
             ui.monospace(&p.project);
             ui.label(format!(

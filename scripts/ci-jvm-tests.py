@@ -24,11 +24,13 @@ EXPECTED_TESTS = {
     "ext_host::tests::stage8_listener_interface_reports_the_listener_name",
 }
 
-# Tests that need the user-supplied Burp jar (its legacy burp.* interfaces).
-# CI does not run them and they are NOT in EXPECTED_TESTS: without the jar
-# they skip loudly, and an expected test that skips would fail the gate
-# (issue #636). The lane gate runs them locally; the run log is committed
-# at docs/specs/legacy-shim-lane-gate.md.
+# The legacy burp.* shim contracts (#636, #659). They compile against
+# PortSwigger's published legacy Extender API jar (burp-extender-api 2.3 on
+# Maven Central, the same licence as the Montoya API jar CI already fetches),
+# pinned by SHA-256 and named by WEBPROBE_BURP_LEGACY_JAR. Nothing of it is
+# committed. They are a required, skip-rejecting run of their own.
+LEGACY_FILTER = "ext_host::tests::legacy_"
+LEGACY_MIN_PASSED = 10
 JAR_DEPENDENT_TESTS = (
     "ext_host::tests::legacy_dual_entry_runs_callbacks_then_initialize",
     "ext_host::tests::legacy_entry_failure_does_not_stop_initialize",
@@ -75,6 +77,26 @@ def validate_demo_log(text):
         raise ValueError(f"expected the demo-ext test to pass alone, got {results[0]}")
 
 
+def validate_legacy_log(text):
+    """The legacy shim run must execute every named contract, for real."""
+    if re.search(r"\bskipping\s*:", text, re.IGNORECASE):
+        raise ValueError("a legacy shim test skipped its prerequisites")
+    executed = set(re.findall(r"^test (\S+) \.\.\.", text, re.MULTILINE))
+    missing = set(JAR_DEPENDENT_TESTS) - executed
+    if missing:
+        raise ValueError(f"required legacy shim contracts absent: {sorted(missing)}")
+    results = re.findall(
+        r"test result: ok\. (\d+) passed; (\d+) failed; (\d+) ignored;", text
+    )
+    if len(results) != 1:
+        raise ValueError("expected exactly one legacy shim test result")
+    passed, failed, ignored = map(int, results[0])
+    if passed < LEGACY_MIN_PASSED or failed or ignored:
+        raise ValueError(
+            f"expected at least {LEGACY_MIN_PASSED} passing legacy shim contracts, got {results[0]}"
+        )
+
+
 def main():
     java_home = os.environ.get("JAVA_HOME")
     if not java_home:
@@ -106,6 +128,18 @@ def main():
     if result.returncode:
         return result.returncode
     validate_demo_log(result.stdout)
+    legacy = Path(os.environ.get("WEBPROBE_BURP_LEGACY_JAR", ""))
+    if not legacy.is_file():
+        raise ValueError("WEBPROBE_BURP_LEGACY_JAR must name the pinned legacy Extender API jar")
+    result = subprocess.run(
+        ["cargo", "test", "-p", "webprobe-engine", "--locked", "--lib",
+         LEGACY_FILTER, "--", "--test-threads=1", "--nocapture"],
+        env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+    )
+    print(result.stdout, end="", flush=True)
+    if result.returncode:
+        return result.returncode
+    validate_legacy_log(result.stdout)
     return 0
 
 

@@ -8,7 +8,7 @@ PASS/FAIL with evidence.
 
 Layout (all overridable by env):
   display   Xvfb :97 (QA_DISPLAY)          proxy  127.0.0.1:16566 (QA_PORT)
-  HTTP plant 127.0.0.1:17668 (PLANT_HTTP)  WS echo 127.0.0.1:17669 (PLANT_WS)
+  HTTP plant 127.0.0.1:<free port> (PLANT_HTTP)  WS echo <free port> (PLANT_WS)
   jars      /home/sandbox/qa-bapps (BAPP_DIR), names and sha256 pinned below
   shots     qa/bapps/results-<date>/ (BAPP_RESULTS)
 
@@ -27,8 +27,10 @@ import atexit
 import fcntl
 import hashlib
 import json
+from urllib.parse import parse_qs
 import os
 import re
+import secrets
 import shutil
 import socket
 import stat
@@ -43,10 +45,22 @@ QA_SH = os.path.join(ROOT, "qa", "qa.sh")
 MCP = os.path.join(ROOT, "scripts", "uar", "mcp.py")
 PLANT = os.path.join(ROOT, "qa", "bapps", "planted_server.py")
 
+def _free_port():
+    """A loopback port nothing listens on right now. Per-run plant ports
+    keep other local traffic (another run, a stale plant) off this run's
+    plant log (#706 item 5); the token preflight covers the bind race."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
 DISPLAY = os.environ.get("QA_DISPLAY", ":97")
 PROXY = os.environ.get("QA_PORT", "16566")
-PLANT_HTTP = int(os.environ.get("PLANT_HTTP", "17668"))
-PLANT_WS = int(os.environ.get("PLANT_WS", "17669"))
+PLANT_HTTP = int(os.environ.get("PLANT_HTTP") or _free_port())
+PLANT_WS = int(os.environ.get("PLANT_WS") or _free_port())
+# Served by this run's plant on /__plant and in its WS handshake; the
+# preflight requires it, so only this run's plant passes (#706 item 12).
+PLANT_TOKEN = secrets.token_hex(16)
 BAPP_DIR = os.environ.get("BAPP_DIR", "/home/sandbox/qa-bapps")
 RESULTS = os.environ.get(
     "BAPP_RESULTS",
@@ -326,21 +340,30 @@ def shot(name, tag):
 XROOT = os.path.join(ROOT, "qa", "bapps", "xroot.py")
 
 
-def xroot_shot(name, tag):
+def xroot_shot(name, tag, settle=1):
     """X-root capture into RESULTS. MCP shots capture only the egui
     window; Swing windows shown by the Montoya bridge are separate X
     windows and need a root capture (see xroot.py)."""
     os.makedirs(RESULTS, exist_ok=True)
     out = os.path.join(RESULTS, f"{name}-{tag}.png")
-    r = sh("python3", XROOT, out, timeout=60)
+    args = [out] if settle <= 1 else [out, "--settle", str(settle)]
+    r = sh("python3", XROOT, *args, timeout=60 + 2 * settle)
     if r.returncode != 0:
         raise Harness(f"xroot capture failed: {(r.stdout + r.stderr)[-150:]}")
+
+
+def toggle_event_log():
+    """Open or close the Event log with its status-bar button, found by its
+    accessible label: the button toggles the window, so no fixed
+    coordinates for the button or the window's close box (#706 item 13)."""
+    if not mcp_click("Event log", exact=True, role="Button"):
+        raise Harness("no Event log button in the status bar")
 
 
 def load_check(name):
     """Positive load proof from the Event log: 'Sidecar JVM loaded Montoya
     extension: <name>' present, 'Sidecar JVM failed' absent."""
-    sh("bash", QA_SH, "click", "37", "880")  # Event log button
+    toggle_event_log()  # open
     time.sleep(1)
     shot(name, "eventlog-check")  # per-BApp name: one sweep keeps them all
     ok = mcp("call", "find_by_label",
@@ -348,7 +371,7 @@ def load_check(name):
              timeout=30)
     bad = mcp("call", "find_by_label",
               json.dumps({"pattern": "Sidecar JVM failed"}), timeout=30)
-    sh("bash", QA_SH, "click", "797", "118")  # Event log window close (X)
+    toggle_event_log()  # close
     time.sleep(0.5)
     if "Sidecar JVM failed" in bad:
         raise Harness("sidecar failed to load the jar (Event log)")
@@ -383,6 +406,61 @@ def shape_template(q):
     return re.sub(r"[a-z0-9]{3,}", "#", q.lower())
 
 
+def nonce_shapes(jar_raw, ctl_raw):
+    """Probe shapes with only the nonces normalised (#1071 item 5).
+
+    A token (a run of letters and digits) is a nonce when it does not occur
+    in both passes: the scanner's random canaries, digits, .local hosts and
+    tag names differ between any two runs, while the payload's fixed words
+    (hello, and, echo, windows, script, ...) occur in both. Nonces become
+    '#'; every other character, punctuation included, is kept exactly.
+    shape_template() collapsed every token of 3+ characters, which could
+    make two different payloads look the same. Returns (jar, control) sets.
+    """
+    tok = re.compile(r"[A-Za-z0-9]+")
+    vocab = ({t for q in jar_raw for t in tok.findall(q)}
+             & {t for q in ctl_raw for t in tok.findall(q)})
+
+    def shape(q):
+        return tok.sub(lambda m: m.group(0) if m.group(0) in vocab else "#", q)
+    return {shape(q) for q in jar_raw}, {shape(q) for q in ctl_raw}
+
+
+def issue_rows(tree_file):
+    """The All issues table as a set of 'issue @ path' strings, read from an
+    egui-mcp tree dump: the cells follow the Severity, Confidence, Issue,
+    Host and Path column headers, five labels per row (#1071 item 5:
+    findings compared by identity, not by count)."""
+    try:
+        tree = json.load(open(tree_file, errors="replace"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    seq = []
+
+    def walk(n):
+        if isinstance(n, dict):
+            if n.get("label") is not None:
+                seq.append((n.get("role"), n.get("label")))
+            for v in n.values():
+                walk(v)
+        elif isinstance(n, list):
+            for v in n:
+                walk(v)
+    walk(tree)
+    heads = [i for i, (role, lab) in enumerate(seq)
+             if role == "ColumnHeader" and lab == "Path"]
+    if not heads:
+        return None
+    rows, cells = set(), [lab for role, lab in seq[heads[0] + 1:]
+                          if role == "Label"]
+    for i in range(0, len(cells) - 4, 5):
+        sev, conf, issue, host, path = cells[i:i + 5]
+        if sev not in ("High", "Medium", "Low", "Information"):
+            break
+        rows.add(f"{issue} @ {path}")
+    return rows
+
+
 def backslash_evidence(name, control=False):
     """D1 #625 evidence as data: the probe shapes on /reflect and the
     scanner's issue count. Extension scanner checks only run inside a
@@ -405,9 +483,10 @@ def backslash_evidence(name, control=False):
         errs = [e for e in extensions_pane_errors() if UNSUPPORTED in e]
         if errs:
             raise Harness(f"unsupported calls logged: {errs[0][:120]}")
-    # Criterion 2 evidence: the Event log's scan.issues.reported lines in
-    # both passes; the All-issues view is captured on the jar pass only.
-    sh("bash", QA_SH, "click", "37", "880")  # Event log
+    # Criterion 2 evidence: the Event log's scan.issues.reported lines and
+    # the All issues table, in both passes: the gate compares the issues by
+    # identity (#1071 item 5); the counts are kept as information.
+    toggle_event_log()  # open
     time.sleep(1.5)
     rep = mcp("call", "find_by_label",
               json.dumps({"pattern": "scan.issues.reported"}), timeout=30)
@@ -419,26 +498,30 @@ def backslash_evidence(name, control=False):
                 n_reported += int(m.group(1))
     except json.JSONDecodeError:
         pass
-    sh("bash", QA_SH, "click", "797", "118")  # close Event log
+    toggle_event_log()  # close
     time.sleep(1)
-    if not control:
-        sh("bash", QA_SH, "click", "110", "881")  # All issues (bottom bar)
-        time.sleep(2)
-        shot(name, "all-issues")
-        # mcp() raises on a failed call or a tool error. The tree file must
-        # also be the one this call wrote: an older file left by an earlier
-        # step would be saved as this view's evidence.
-        tree_path = os.environ.get("UAR_TREE", "/tmp/uar/tree.json")
-        before = os.path.getmtime(tree_path) if os.path.exists(tree_path) else 0
-        mcp("tree", timeout=60)
-        captured = (os.path.exists(tree_path)
-                    and os.path.getmtime(tree_path) > before)
-        if captured:
-            with open(os.path.join(RESULTS, f"{name}-all-issues-tree.json"),
-                      "w") as fh:
-                fh.write(open(tree_path, errors="replace").read())
+    tag = "control-all-issues" if control else "all-issues"
+    issue_ids = None
+    if not mcp_click("All issues", exact=True, role="Button"):
+        raise Harness("no All issues button in the status bar")
+    time.sleep(2)
+    shot(name, tag)
+    # mcp() raises on a failed call or a tool error. The tree file must
+    # also be the one this call wrote: an older file left by an earlier
+    # step would be saved as this view's evidence.
+    tree_path = os.environ.get("UAR_TREE", "/tmp/uar/tree.json")
+    before = os.path.getmtime(tree_path) if os.path.exists(tree_path) else 0
+    mcp("tree", timeout=60)
+    captured = (os.path.exists(tree_path)
+                and os.path.getmtime(tree_path) > before)
+    if captured:
+        with open(os.path.join(RESULTS, f"{name}-{tag}-tree.json"),
+                  "w") as fh:
+            fh.write(open(tree_path, errors="replace").read())
+        issue_ids = issue_rows(tree_path)
     return {"shapes": shapes, "shapes_raw": raw, "issues": n_reported,
-            "tree_captured": captured}
+            "tree_captured": captured,
+            "issue_ids": sorted(issue_ids) if issue_ids is not None else None}
 
 
 def smuggler_clte_pred(r):
@@ -475,7 +558,7 @@ def smuggler_evidence(name, control=False):
         hits = wait_plant_best_effort(smuggler_clte_pred, 20, after=off)
         return {"flyout": None, "clte": len(hits), "window_s": 20,
                 "clte_samples": [smuggler_sample(r) for r in hits[:3]]}
-    if not open_history_extensions():
+    if not open_history_extensions(jar="smuggler.jar"):
         raise Harness("no Extensions flyout on the history row "
                       "(#622: smuggler contributes no usable items)")
     if find_label("uninitialised") > 0:
@@ -483,7 +566,13 @@ def smuggler_evidence(name, control=False):
         sh("xdotool", "key", "Escape", timeout=10)
         raise Harness("menu items render as 'uninitialised >...' "
                       "(#622: legacy globalSettings null)")
-    key("Return")  # invoke the first probe item
+    # The first item is "Parser discrepancy scan", which sends no CL+TE
+    # request; "Smuggle probe" is the CL.TE/TE.CL probe the gate measures.
+    if not mcp_click("HTTP Request Smuggler > Smuggle probe", exact=True):
+        shot(name, "no-smuggle-probe-item")
+        sh("xdotool", "key", "Escape", timeout=10)
+        raise Harness("no 'Smuggle probe' item in the Extensions flyout")
+    accept_swing_dialog(name)
     hits = wait_plant_best_effort(smuggler_clte_pred, 90, after=off)
     return {"flyout": True, "clte": len(hits), "window_s": 90,
             "clte_samples": [smuggler_sample(r) for r in hits[:3]]}
@@ -491,32 +580,38 @@ def smuggler_evidence(name, control=False):
 
 def gate_backslash(jar_ev, ctl_ev):
     """PASS only when the jar pass differs from the no-jar control in an
-    extension-attributable way (#666, #706 items 6-7)."""
-    extra = jar_ev["shapes"] - ctl_ev["shapes"]
-    if not jar_ev["shapes"]:
+    extension-attributable way (#666, #706 items 6-7): a probe shape the
+    control never sent (nonces normalised, nothing else; #1071 item 5) or an
+    issue (name and path) the control never reported. Issue counts alone
+    attribute nothing."""
+    jar_shapes, ctl_shapes = nonce_shapes(jar_ev["shapes_raw"],
+                                          ctl_ev["shapes_raw"])
+    extra = jar_shapes - ctl_shapes
+    ids_known = (jar_ev.get("issue_ids") is not None
+                 and ctl_ev.get("issue_ids") is not None)
+    new_ids = (sorted(set(jar_ev["issue_ids"]) - set(ctl_ev["issue_ids"]))
+               if ids_known else [])
+    if not jar_ev["shapes_raw"]:
         return False, ("no probe payloads on /reflect with the jar loaded "
                        "(the scan produced nothing; the no-jar control "
                        f"baseline is {len(ctl_ev['shapes'])} shape(s), "
                        f"issues={ctl_ev['issues']})")
-    if extra or jar_ev["issues"] > ctl_ev["issues"]:
+    ids_note = ("" if ids_known
+                else "; issue identities not captured in both passes")
+    if extra or new_ids:
         bits = []
         if extra:
             bits.append(f"{len(extra)} probe shape(s) the control never sent")
-        if jar_ev["issues"] > ctl_ev["issues"]:
-            bits.append(f"issues {ctl_ev['issues']} -> {jar_ev['issues']}")
+        if new_ids:
+            bits.append(f"{len(new_ids)} issue(s) the control never reported: "
+                        + "; ".join(new_ids[:3]))
         return True, ("attributable vs the no-jar control: "
                       + ", ".join(bits))
-    if (jar_ev["shapes"] == ctl_ev["shapes"]
-            and jar_ev["issues"] == ctl_ev["issues"]):
-        return None, (f"jar pass and no-jar control identical: "
-                      f"{len(jar_ev['shapes'])} probe shape(s) on /reflect, "
-                      f"issues={jar_ev['issues']} in each - nothing attributes "
-                      "to the extension (#625)")
-    return None, (f"jar pass weaker than the control (jar "
-                  f"{len(jar_ev['shapes'])} shape(s)/issues={jar_ev['issues']}, "
-                  f"control {len(ctl_ev['shapes'])} shape(s)/"
-                  f"issues={ctl_ev['issues']}); nothing attributes to the "
-                  "extension (#625)")
+    return None, (f"nothing attributes to the extension (#625): jar "
+                  f"{len(jar_shapes)} probe shape(s)/issues={jar_ev['issues']}, "
+                  f"control {len(ctl_shapes)} shape(s)/"
+                  f"issues={ctl_ev['issues']}, no shape or issue the control "
+                  f"lacks{ids_note}")
 
 
 def gate_smuggler(jar_ev, ctl_ev):
@@ -542,29 +637,42 @@ def gate_smuggler(jar_ev, ctl_ev):
                    "(#622); the no-jar control sent none either")
 
 
+def paramminer_narrowed_to_debug(r):
+    """Param Miner sends wordlist batches (dozens of params with random
+    values); only when a batch changes the response does it bisect, ending
+    with requests that carry `debug` and at most its cachebuster. Such a
+    request is the evidence that the guess identified the planted param,
+    not merely that the wordlist contained it."""
+    if r.get("kind") != "http" or r.get("path") != "/pm":
+        return False
+    keys = parse_qs(r.get("query", ""), keep_blank_values=True)
+    return "debug" in keys and len(keys) <= 2
+
+
 def drive_paramminer(name):
     """D1 #623 criterion: guess workflow identifies the planted hidden
     param. Pre-fix signature: the flyout has only 'Route requests via',
     no Guess items (M2's under-shaped ContextMenuEvent)."""
     seed_traffic(("/pm",))
     off = plant_offset()
-    if not open_history_extensions():
+    if not open_history_extensions(jar="paramminer.jar"):
         raise Harness("no Extensions flyout on the history row (#623)")
     if find_label("Guess") == 0:
         shot(name, "no-guess-items")
         sh("xdotool", "key", "Escape", timeout=10)
         raise Harness("no 'Guess ...' items in the flyout "
                       "(#623: editor context missing)")
-    # pick 'Guess everything!' when present, else the first Guess item
-    if find_label("Guess everything") > 0:
-        key("Down", find_label_count_guess_offset())
-    key("Return")
-    hits = wait_plant(
-        lambda r: r.get("kind") == "http"
-        and r.get("path") == "/pm"
-        and "debug=1" in r.get("query", ""),
-        240, "Param Miner guess hitting debug=1", after=off)
-    return f"hidden param found ({len(hits)} request(s) with debug=1)"
+    # The query-param guess is the one the planted debug param answers to.
+    if not mcp_click("Param Miner > Guess query params", exact=True):
+        shot(name, "no-guess-query-item")
+        sh("xdotool", "key", "Escape", timeout=10)
+        raise Harness("no 'Guess query params' item in the flyout")
+    accept_swing_dialog(name)
+    hits = wait_plant(paramminer_narrowed_to_debug, 240,
+                      "Param Miner narrowing its guess down to debug",
+                      after=off)
+    return (f"hidden param found: {len(hits)} request(s) isolate 'debug' "
+            "after the response changed")
 
 
 def find_label_count_guess_offset():
@@ -585,16 +693,26 @@ def drive_turbointruder(name):
     if not open_history_extensions():
         raise Harness("no Extensions flyout on the history row "
                       "(#624: legacy context-menu factory not bridged)")
-    key("Return")  # Send to turbo intruder
-    wid = activate_window(r"Turbo Intruder")
+    before = visible_app_window_ids()
+    click_flyout_item("Send to turbo intruder")
+    # Turbo Intruder starts Jython on first use: allow for a slow start.
+    wait_new_window(before, 90, "Turbo Intruder")
+    wid = activate_window(r"Turbo Intruder", timeout_s=30)
     shot(name, "ti-window")
     click_in_window(wid, None, None)  # Run button: bottom-center
-    sent = wait_count_at_least(lambda r: r.get("kind") == "http", 5, 20,
+    # The default script queues ten payloads: all ten must reach the plant,
+    # not the first five (#706 item 17). The table itself is Swing pixels,
+    # which the accessibility tree cannot read; the settled X-root capture
+    # below is its evidence.
+    sent = wait_count_at_least(lambda r: r.get("kind") == "http"
+                               and "/ti/" in (r.get("path") or ""), 10, 30,
                                "Turbo Intruder requests", after=off)
     # CTO follow-up: pixel proof the results table fills with responses.
     sh("xdotool", "windowactivate", wid, timeout=10)
     time.sleep(0.5)
-    xroot_shot(name, "results-table")
+    # The JTable repaint lags on Xvfb: capture once the screen stops
+    # changing, not at the first frame after "done" (#706 item 15).
+    xroot_shot(name, "results-table", settle=10)
     return f"{sent} requests sent by the script"
 
 
@@ -613,24 +731,56 @@ def drive_wsturbointruder(name):
     off = plant_offset()
     time.sleep(1)
     # the seed row lives under Proxy > WebSockets history
-    sh("bash", QA_SH, "click", "295", "88")
+    if not mcp_click("WebSockets history", exact=True):
+        raise Harness("no WebSockets history sub-tab")
     time.sleep(1)
     shot(name, "ws-history")
-    if not open_history_extensions():
+    # This run's socket: rows from earlier runs (the project persists)
+    # point at dead ports.
+    if not open_row_extensions_mcp(f"127.0.0.1:{PLANT_WS}/chat",
+                                   "wsturbointruder.jar"):
+        dump_tree(name)
         raise Harness("no Extensions flyout on the WS history row (#626)")
-    key("Return")
+    items = [e for e in mcp_elements("Turbo", role="Button")
+             if "(wsturbointruder.jar)" not in (e.get("label") or "")]
+    if not items:
+        dump_tree(name)
+        raise Harness("the WS Turbo Intruder submenu has no item (#626)")
+    at = mcp_center(items[0])
+    if at is None:
+        raise Harness("no bounds for the WS Turbo Intruder menu item")
+    sh("bash", QA_SH, "click", str(at[0]), str(at[1]))
     time.sleep(4)
-    activate_window(r"Turbo Intruder")
-    shot(name, "wsti-window")
+    wid = activate_window(r"Turbo Intruder")
+    xroot_shot(name, "wsti-window", settle=2)
+    # The script waits for its Attack button (bottom-center), as Turbo
+    # Intruder's Run does.
+    # The Attack bar is the last ~22 px; h-25 (Turbo Intruder's Run) lands
+    # on the script editor's scrollbar here.
+    g = sh("xdotool", "getwindowgeometry", "--shell", wid, timeout=10)
+    w = int(re.search(r"WIDTH=(\d+)", g.stdout).group(1))
+    h = int(re.search(r"HEIGHT=(\d+)", g.stdout).group(1))
+    click_in_window(wid, w // 2, h - 10)
+    time.sleep(2)
+    xroot_shot(name, "wsti-attack", settle=2)
     try:
-        hits = wait_plant(
-            lambda r: r.get("kind") == "ws_msg"
-            and not r.get("text", "").startswith(WS_SEED_MARKER),
-            60, "WS message from the extension", after=off)
+        # The driver sends nothing after `off`: a socket opened past it is
+        # the extension's. WSTI's default script replays the selected
+        # message verbatim, so its frames carry the seed marker too; the
+        # marker cannot tell them apart, the new socket does.
+        wait_plant(lambda r: r.get("kind") == "ws_open", 60,
+                   "a WS connection opened by the extension", after=off)
+        hits = wait_count_at_least(lambda r: r.get("kind") == "ws_msg", 5, 30,
+                                   "WS messages on the extension's socket",
+                                   after=off)
     except Harness:
+        xroot_shot(name, "wsti-after-wait", settle=2)
+        titles = [sh("xdotool", "getwindowname", w, timeout=10).stdout.strip()
+                  for w in app_windows(".")]
         raise Harness("extension sent no WS message in 60s "
-                      "(#626: websockets().createWebSocket unsupported)")
-    return f"extension opened a socket and sent {len(hits)} message(s)"
+                      f"(#626); app windows: {titles}")
+    return (f"extension opened its own socket and sent {hits} message(s) "
+            "to the planted echo")
 
 
 def drive_stepper(name):
@@ -648,17 +798,20 @@ def drive_stepper(name):
     if not open_history_extensions():
         raise Harness("no Extensions flyout on the history row (Stepper)")
     shot(name, "stepper-menu")
-    key("Return")
-    time.sleep(4)
+    before = visible_app_window_ids()
+    click_flyout_item("Add 1 item to Stepper > New Sequence")
+    # Type only once the name dialog exists and has the keyboard.
+    dialog = wait_new_window(before, 60, "Stepper's sequence-name dialog")
+    sh("xdotool", "windowactivate", "--sync", dialog, timeout=10)
+    time.sleep(0.5)
     sh("xdotool", "type", "--delay", "60", "m6seq", timeout=15)
     time.sleep(0.5)
     key("Return")
     time.sleep(2)
-    sh("bash", QA_SH, "click", "831", "44")  # Extensions tab
-    time.sleep(2)
-    sh("bash", QA_SH, "click", "340", "253")  # Installed row
-    time.sleep(1.5)
-    sh("bash", QA_SH, "click", "102", "601")  # Extension UI > Open
+    missing = open_extension_ui("stepper.jar")
+    if missing:
+        dump_tree(name)
+        raise Harness(f"Extensions > Installed > Open: no {missing} found by label")
     wid = activate_window(r"^Stepper")
     shot(name, "builder")  # MCP shot of the egui window behind it
     xroot_shot(name, "builder")
@@ -695,24 +848,20 @@ def drive_reshaper(name):
     errs = extensions_pane_errors()
     if errs:
         raise Harness(f"errors at load: {errs[0][:120]}")
-    sh("bash", QA_SH, "click", "831", "44")  # Extensions tab
-    time.sleep(2)
-    if find_label("BApp Store") == 0:
-        raise Harness("Extensions page did not open")
-    # The harness loads exactly one jar, so the first Installed row is it.
-    sh("bash", QA_SH, "click", "340", "253")  # Installed row
-    time.sleep(1.5)
-    if find_label("Open", exact=True) == 0:
+    missing = open_extension_ui("reshaper.jar")
+    if missing in ("tab", "row"):
+        dump_tree(name)
+        raise Harness(f"Extensions > Installed: no {missing} found by label")
+    if missing == "open":
+        dump_tree(name)
         raise Harness("REGISTRATION: no Extension UI section/Open button "
                       "after selecting the extension row (#607: the tab "
                       "never registered a show_window hook)")
     shot(name, "extension-ui")
-    sh("bash", QA_SH, "click", "102", "601")  # Open
     wid = None
     deadline = time.monotonic() + 15
     while time.monotonic() < deadline:
-        r = sh("xdotool", "search", "--onlyvisible", "--name", "[Rr]eshaper", timeout=10)
-        wins = [w for w in r.stdout.split() if w.strip()]
+        wins = app_windows("[Rr]eshaper")
         if wins:
             wid = wins[0]
             break
@@ -724,16 +873,58 @@ def drive_reshaper(name):
     sh("xdotool", "windowactivate", wid, timeout=10)
     time.sleep(0.5)
     xroot_shot(name, "swing-window")
+    ran = reshaper_rule_check(name)
     return (f"sidecar-load line in the Event log, Extension UI tab "
             f"registered, Reshaper Swing window rendered after Open "
-            f"(id {wid}), no errors at load")
+            f"(id {wid}), no errors at load; the saved rule set "
+            f"X-Reshaped on {ran} proxied request(s)")
+
+
+# One saved Reshaper rule, in the form Reshaper 2.5.3 stores under its
+# "Reshaper.rules" preference (generated with Reshaper's own Serializer, in a
+# network-less sandbox, from a Rule with one WhenEventDirection(Request) and
+# one ThenSetValue): on every request, set the header X-Reshaped: rule-ran.
+RESHAPER_RULES = "[{\"whens\":[{\"@class\":\".WhenEventDirection\",\"negate\":false,\"useOrCondition\":false,\"dataDirection\":\"Request\"}],\"thens\":[{\"@class\":\".ThenSetValue\",\"useMessageValue\":false,\"sourceIdentifierPlacement\":\"Last\",\"sourceMessageValueType\":\"Text\",\"useReplace\":false,\"text\":\"rule-ran\",\"destinationMessageValueType\":\"Text\",\"destinationMessageValue\":\"HttpRequestHeader\",\"destinationIdentifier\":\"X-Reshaped\",\"destinationIdentifierPlacement\":\"Only\"}],\"enabled\":true,\"autoRun\":true,\"name\":\"wp-harness-rule\"}]"
+
+
+def seed_reshaper_rule():
+    """Write the rule into Reshaper's preferences file before the app starts.
+    The file is the one WebProbe hands the sidecar: extension-preferences in
+    WEBPROBE_CONFIG_DIR (qa.sh sets it to QA_DATA_DIR/config). Both names the
+    bridge can pick are written: the extension's own name, and the jar's file
+    name for a preferences() call made before setName."""
+    cfg = os.path.join(os.environ.get("QA_DATA_DIR", "/tmp/webprobe-qa-data"),
+                       "config", "extension-preferences")
+    os.makedirs(cfg, exist_ok=True)
+    data = json.dumps({"String": {"Reshaper.rules": RESHAPER_RULES}})
+    for fname in ("Reshaper.json", "reshaper.jar.json"):
+        with open(os.path.join(cfg, fname), "w", encoding="utf-8") as fh:
+            fh.write(data)
+
+
+def reshaper_rule_check(name):
+    """#880/#881 functional check: the saved rule runs on proxied traffic. A
+    request sent through the proxy must reach the plant with the header the
+    rule sets; nothing else on the path adds it."""
+    off = plant_offset()
+    seed_traffic(("/reshaped",))
+    try:
+        hits = wait_plant(
+            lambda r: r.get("kind") == "http" and r.get("path") == "/reshaped"
+            and (r.get("headers") or {}).get("x-reshaped") == "rule-ran",
+            20, "a proxied request rewritten by the Reshaper rule", after=off)
+    except Harness:
+        raise Harness("FUNCTIONAL: the saved Reshaper rule did not run: the "
+                      "proxied /reshaped request reached the plant without "
+                      "X-Reshaped: rule-ran (#880, #881)")
+    return len(hits)
 
 
 def drive_sharpener(name):
     """D1 #627: Sharpener's own version gate rejects the bridge identity;
     it loads, runs the check, and unloads itself during init. PASS means it
     loads and stays loaded."""
-    sh("bash", QA_SH, "click", "37", "880")  # Event log
+    toggle_event_log()  # open
     time.sleep(1)
     shot(name, "eventlog")
     unloaded = mcp("call", "find_by_label",
@@ -744,7 +935,7 @@ def drive_sharpener(name):
     loaded = mcp("call", "find_by_label",
                  json.dumps({"pattern": "Sidecar JVM loaded Montoya extension"}),
                  timeout=30)
-    sh("bash", QA_SH, "click", "797", "118")  # close the Event log window
+    toggle_event_log()  # close
     if "Sidecar JVM loaded Montoya extension" not in loaded:
         raise Harness("no positive sidecar-load line in the Event log")
     if "extension unloaded itself" in unloaded:
@@ -827,6 +1018,87 @@ def find_label(pattern, role=None, exact=False):
     return len(els)
 
 
+def app_session():
+    """The app's session id: qa.sh starts it with setsid, so its PID (in
+    qa.sh's pid file) is the session every child, the sidecar JVM
+    included, belongs to."""
+    try:
+        with open(os.environ.get("QA_PIDFILE", "/tmp/webprobe-qa.pid")) as fh:
+            return int(fh.read().strip())
+    except (OSError, ValueError):
+        return None
+
+
+def owned_by_app(wid):
+    """True when X window WID belongs to a process in the app's session.
+    A title match alone accepts any window with that name on the display
+    (#706 item 18); Swing frames set _NET_WM_PID, which xdotool reads."""
+    sid = app_session()
+    if sid is None:
+        return False
+    r = sh("xdotool", "getwindowpid", wid, timeout=10)
+    try:
+        return os.getsid(int(r.stdout.strip())) == sid
+    except (ValueError, ProcessLookupError, PermissionError):
+        return False
+
+
+def visible_app_window_ids():
+    """Every visible window the app's session owns (Java dialogs can have
+    an empty title, so match on the class)."""
+    r = sh("xdotool", "search", "--onlyvisible", "--class", ".", timeout=10)
+    return {w for w in r.stdout.split() if w.strip() and owned_by_app(w)}
+
+
+def wait_new_window(before, timeout_s, desc):
+    """The first window that appears after BEFORE was taken. Swing start-up
+    under load can take far longer than a fixed sleep (2026-12-09 late
+    sweep: Stepper's name dialog appeared after the name had been typed,
+    and Turbo Intruder's window after the 15 s search ended)."""
+    deadline = time.monotonic() + timeout_s
+    while time.monotonic() < deadline:
+        new = visible_app_window_ids() - before
+        if new:
+            return sorted(new, key=int)[-1]
+        time.sleep(0.5)
+    raise Harness(f"no new window for {desc} within {timeout_s}s")
+
+
+def click_flyout_item(label):
+    """Activate an extension's menu item by its accessible label; Return
+    only if the label cannot be found (it activates the highlighted item)."""
+    if not mcp_click(label, exact=True, role="Button"):
+        key("Return")
+
+
+def app_windows(name_re):
+    """Visible windows matching NAME_RE that the app's session owns."""
+    r = sh("xdotool", "search", "--onlyvisible", "--name", name_re, timeout=10)
+    return [w for w in r.stdout.split() if w.strip() and owned_by_app(w)]
+
+
+def accept_swing_dialog(name, wait_s=10):
+    """A BApp menu action may open a Swing dialog (an attack's settings)
+    before it sends anything. Find a window of the app's session that is
+    not WebProbe's own, keep a root capture of it, and accept its defaults
+    with a real Return key (XTEST, after raising it). Returns the dialog's
+    title, or None when no dialog came up."""
+    deadline = time.monotonic() + wait_s
+    while time.monotonic() < deadline:
+        for w in app_windows("."):
+            title = sh("xdotool", "getwindowname", w, timeout=10).stdout.strip()
+            if title and not title.startswith("WebProbe"):
+                sh("xdotool", "windowactivate", w, timeout=10)
+                time.sleep(0.8)
+                xroot_shot(name, "dialog")
+                key("Return")
+                time.sleep(1)
+                return title
+        time.sleep(1)
+    xroot_shot(name, "no-dialog")
+    return None
+
+
 def activate_window(name_re, timeout_s=15):
     """Raise a Swing window for its screenshot; never fakes input into it.
     Swing startup can take seconds after the send-to click, so the search
@@ -834,13 +1106,12 @@ def activate_window(name_re, timeout_s=15):
     deadline = time.monotonic() + timeout_s
     ids = []
     while time.monotonic() < deadline:
-        r = sh("xdotool", "search", "--onlyvisible", "--name", name_re, timeout=10)
-        ids = [i for i in r.stdout.split() if i.strip()]
+        ids = app_windows(name_re)
         if ids:
             break
         time.sleep(1)
     if not ids:
-        raise Harness(f"no window matching /{name_re}/")
+        raise Harness(f"no window of the app's session matching /{name_re}/")
     sh("xdotool", "windowactivate", ids[0], timeout=10)
     time.sleep(0.5)
     return ids[0]
@@ -859,18 +1130,17 @@ def click_in_window(wid, x, y):
     sh("xdotool", "click", "1", timeout=10)
 
 
-def start_active_scan(row_y=217):
-    """History context menu item 4 is 'Active scan selected message'
-    (app/src/ui/history.rs)."""
+def start_active_scan():
+    """Right-click this run's history row and pick 'Active scan selected
+    message', both by accessible label (#706 item 13: no row position or
+    menu-item count)."""
     sh("xdotool", "key", "Escape", timeout=10)
     time.sleep(0.3)
-    sh("bash", QA_SH, "rclick", "300", str(row_y))
-    time.sleep(1)
-    if find_label("Active scan selected message") == 0:
+    if not (mcp_click(TARGET) and mcp_click(TARGET, button="rclick")):
+        raise Harness(f"no history row for {TARGET}")
+    if not mcp_click("Active scan selected message", exact=True):
         sh("xdotool", "key", "Escape", timeout=10)
         raise Harness("no 'Active scan selected message' in the history menu")
-    key("Down", 4)
-    key("Return")
     time.sleep(2)
 
 
@@ -885,15 +1155,119 @@ def wait_count_at_least(pred, n, timeout_s, desc, after=0):
                   f"within {timeout_s}s")
 
 
-def open_history_extensions(row_y=217):
-    """rclick the first 200-status history row and open the Extensions
-    submenu. Returns False when no extension contributes items (the
-    signature of the missing legacy shim, M1)."""
+def dump_tree(name):
+    """Save the accessibility tree next to the shots, for a failed lookup."""
+    try:
+        out = mcp("call", "get_ui_tree", "{}", timeout=60)
+        with open(os.path.join(RESULTS, f"{name}-tree.json"), "w") as fh:
+            fh.write(out)
+    except Harness:
+        pass
+
+
+def mcp_elements(pattern, exact=False, role=None):
+    """Elements whose accessible label matches `pattern` (AT-SPI through
+    egui-mcp), optionally of one role."""
+    tool = "find_by_label_exact" if exact else "find_by_label"
+    out = mcp("call", tool, json.dumps({"pattern": pattern}), timeout=30)
+    try:
+        els = json.loads(out).get("elements", [])
+    except (json.JSONDecodeError, AttributeError):
+        return []
+    if role is not None:
+        els = [e for e in els if e.get("role") == role]
+    return els
+
+
+def mcp_center(el):
+    """Window-relative centre of an element (get_bounds reads AT-SPI extents
+    in window coordinates, the same space qa.sh click uses)."""
+    out = mcp("call", "get_bounds", json.dumps({"id": str(el.get("id"))}), timeout=30)
+    try:
+        b = json.loads(out)
+        return int(b["x"] + b["width"] / 2), int(b["y"] + b["height"] / 2)
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return None
+
+
+def mcp_click(pattern, exact=False, role=None, button="click", index=0):
+    """Click the element labelled `pattern` at its real bounds: no fixed
+    coordinates, no keyboard counts. False when it is not on screen."""
+    els = mcp_elements(pattern, exact=exact, role=role)
+    if len(els) <= index:
+        return False
+    at = mcp_center(els[index])
+    if at is None:
+        return False
+    sh("bash", QA_SH, button, str(at[0]), str(at[1]))
+    time.sleep(0.6)
+    return True
+
+
+def open_row_extensions_mcp(row_pattern, jar):
+    """Right-click the history row whose cell reads `row_pattern`, then
+    open Extensions > the submenu of `jar`, all by accessible label. The
+    caller picks the item. False when a step finds nothing; the evidence
+    shot says which."""
     sh("xdotool", "key", "Escape", timeout=10)
     time.sleep(0.3)
-    sh("bash", QA_SH, "click", "300", str(row_y))  # select the row first
-    time.sleep(0.5)
-    sh("bash", QA_SH, "rclick", "300", str(row_y))
+    # A freshly seeded row can take a few frames to reach the table.
+    deadline = time.monotonic() + 10
+    while not mcp_elements(row_pattern) and time.monotonic() < deadline:
+        time.sleep(1)
+    if not mcp_click(row_pattern):
+        shot("menu", "no-row")
+        return False
+    if not mcp_click(row_pattern, button="rclick"):
+        return False
+    if not mcp_click("Extensions", exact=True, role="Button"):
+        shot("menu", "no-extensions")
+        sh("xdotool", "key", "Escape", timeout=10)
+        return False
+    shot("menu", "extensions-open")
+    if not mcp_click(f"({jar})"):
+        shot("menu", "no-jar-submenu")
+        sh("xdotool", "key", "Escape", timeout=10)
+        return False
+    shot("menu", "items-open")
+    return True
+
+
+def open_extension_ui(jar):
+    """Extensions > Installed > the row of `jar` > Extension UI > Open, by
+    accessible label (the fixed coordinates clicked the table header once
+    the list moved; 2026-12-09 sweep). Returns "tab", "row" or "open" for
+    the step that found nothing, None when Open was clicked."""
+    if not (mcp_click("Extensions", exact=True, role="PageTab")
+            or mcp_click("Extensions", exact=True)):
+        return "tab"
+    time.sleep(1.5)
+    if not mcp_click(f"({jar})"):
+        return "row"
+    time.sleep(1.5)
+    # "Open" alone would match any button of that name anywhere in the tree
+    # (#706 item 14): the Extension UI section must be showing too.
+    if find_label("Extension UI") == 0 or not mcp_click("Open", exact=True, role="Button"):
+        return "open"
+    return None
+
+
+def open_history_extensions(jar=None):
+    """rclick this run's history row and open the Extensions submenu, all by
+    accessible label (#706 item 13: no fixed coordinates). Returns False
+    when no extension contributes items (the signature of the missing
+    legacy shim, M1)."""
+    if jar is not None:
+        # By label: the row of THIS run's plant. The project persists across
+        # runs, so a fixed row position can hold a stale row whose port is
+        # dead (observed 2026-12-09: Param Miner probed :41331 while the
+        # plant listened on :58095).
+        return open_row_extensions_mcp(TARGET, jar)
+    sh("xdotool", "key", "Escape", timeout=10)
+    time.sleep(0.3)
+    if not (mcp_click(TARGET) and mcp_click(TARGET, button="rclick")):
+        # By label: this run's row, never a stale one from an earlier run.
+        return False
     time.sleep(1)
     if find_label("Extensions", role="Button", exact=True) == 0:
         shot("menu", "no-extensions")
@@ -988,6 +1362,8 @@ def run_bapp(name):
         return run_scan_type(name)
     try:
         jar = verify_jar(name)  # a bad jar fails THIS case, not the sweep
+        if name in PREPARE:
+            PREPARE[name]()
         up(name, jar)
         time.sleep(8)  # sidecar + extension settle
         if name != "sharpener":  # its own driver reads the #627 signature
@@ -1009,6 +1385,11 @@ def run_bapp(name):
         down()
 
 
+# Set-up before the app starts (saved extension state).
+PREPARE = {
+    "reshaper": seed_reshaper_rule,
+}
+
 DRIVERS = {
     "paramminer": drive_paramminer,
     "turbointruder": drive_turbointruder,
@@ -1017,6 +1398,41 @@ DRIVERS = {
     "reshaper": drive_reshaper,
     "sharpener": drive_sharpener,
 }
+
+
+def require_private_display():
+    """xroot.py captures the whole X root, so every window on the display
+    lands in evidence PNGs. The harness runs only on its own Xvfb display,
+    never a desktop one (#706 item 16)."""
+    if re.fullmatch(r":0(\.\d+)?", DISPLAY):
+        sys.exit(f"QA_DISPLAY {DISPLAY} is a desktop display; the harness "
+                 "captures the whole screen and runs only on its own Xvfb")
+    r = subprocess.run(["pgrep", "-f", rf"(^|/)Xvfb {re.escape(DISPLAY)}( |$)"],
+                       capture_output=True, text=True)
+    if r.returncode != 0:
+        sys.exit(f"no Xvfb serves {DISPLAY}; start the QA display first "
+                 "(qa/qa.sh up starts it)")
+
+
+def plant_owned():
+    """True when both plant ports answer with this run's token."""
+    direct = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    got = direct.open(f"http://127.0.0.1:{PLANT_HTTP}/__plant",
+                      timeout=1).read().decode()
+    if got != PLANT_TOKEN:
+        return False
+    with socket.create_connection(("127.0.0.1", PLANT_WS), timeout=1) as s:
+        s.sendall(b"GET /__plant HTTP/1.1\r\nHost: 127.0.0.1\r\n"
+                  b"Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                  b"Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                  b"Sec-WebSocket-Version: 13\r\n\r\n")
+        resp = b""
+        while b"\r\n\r\n" not in resp:
+            chunk = s.recv(4096)
+            if not chunk:
+                break
+            resp += chunk
+    return f"X-Plant-Token: {PLANT_TOKEN}".encode() in resp
 
 
 def main():
@@ -1039,6 +1455,7 @@ def main():
                  "satisfy a later run. Use a fresh directory, or set "
                  "BAPP_RESULTS_ALLOW_REUSE=1 to override.")
     os.makedirs(RESULTS, exist_ok=True)
+    require_private_display()
     start_dbus()
     # Kill only THIS clone's leftover plants (absolute path match): the QA
     # box is single-lane, but a pkill on the bare script name could still
@@ -1054,6 +1471,7 @@ def main():
                               str(PLANT_HTTP), str(PLANT_WS)],
                              stdout=open(os.path.join(RESULTS, "plant.out"), "w"),
                              stderr=subprocess.STDOUT,
+                             env=dict(os.environ, PLANT_TOKEN=PLANT_TOKEN),
                              start_new_session=True)
     try:
         # Preflight: THIS run's plant must own and serve BOTH ports. A
@@ -1067,17 +1485,16 @@ def main():
                 sys.exit(f"planted server exited rc={rc}; see plant.out in "
                          "the results dir - a stale plant may hold the ports")
             try:
-                urllib.request.urlopen(
-                    f"http://127.0.0.1:{PLANT_HTTP}/pm", timeout=1)
-                socket.create_connection(
-                    ("127.0.0.1", PLANT_WS), timeout=1).close()
-                live = True
-                break
+                if plant_owned():
+                    live = True
+                    break
             except Exception:
-                time.sleep(0.5)
+                pass
+            time.sleep(0.5)
         if not live:
-            sys.exit("planted server failed to start; see plant.out in the "
-                     "results dir - a stale plant may hold the ports")
+            sys.exit("planted server did not answer with this run's token; "
+                     "see plant.out in the results dir - a stale plant may "
+                     "hold the ports")
         rows = []
         for n in names:
             print(f"[{n}] running...", flush=True)

@@ -156,7 +156,7 @@ mod tests {
         let s = check(&good).unwrap();
         assert_eq!(
             (s.version, s.history, s.issues),
-            (crate::project::PROJECT_VERSION, 1, 0)
+            (crate::project::PROJECT_VERSION_PLAIN, 1, 0)
         );
         assert!(s.bytes > 0);
         // Truncated, wrong header, missing: all refused with a reason.

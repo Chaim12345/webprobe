@@ -7,7 +7,7 @@
 // (href / src / action / redirects), robots.txt rules and sitemap <loc>s,
 // staying on the start URL's origin.
 
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -86,7 +86,9 @@ fn fetch(
     let raw = format!(
         "GET {path} HTTP/1.1\r\nHost: {authority}\r\nAccept: */*\r\nUser-Agent: Mozilla/5.0\r\nConnection: close\r\n\r\n"
     );
-    fetch_raw(shared, https, host, port, "GET", path, raw.into_bytes(), id)
+    // #1154: the Application login's session, when the scan logged in.
+    let raw = crate::crawl_login::with_session(shared, raw.into_bytes(), host, https);
+    fetch_raw(shared, https, host, port, "GET", path, raw, id)
 }
 
 /// Why a request file cannot be sent.
@@ -152,6 +154,10 @@ fn fetch_raw(
     } else {
         net::send_raw(shared, host, port, &raw)
     };
+    // #1154: a logged-in crawl keeps the cookies the site sets.
+    if let Some(r) = &up.resp {
+        crate::crawl_login::remember(shared, host, path, r);
+    }
     let status = up
         .resp
         .as_ref()
@@ -187,15 +193,21 @@ fn fetch_raw(
     e
 }
 
+/// Whether the scan's detailed scope excludes `url` (#1027).
+pub fn excluded(shared: &Shared, url: &str) -> bool {
+    crate::scan_config::run_config(shared)
+        .lock()
+        .crawl
+        .excluded(url)
+}
+
 /// "Audit selected items": just the URL itself.
 pub fn crawl_single(shared: &Arc<Shared>, url: &str) -> Vec<HistEntry> {
-    let (https, rest) = if let Some(r) = url.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = url.strip_prefix("http://") {
-        (false, r)
-    } else {
-        (false, url)
-    };
+    // #1027: an excluded URL is not requested at all.
+    if excluded(shared, url) {
+        return Vec::new();
+    }
+    let (https, rest) = split_scheme(url);
     let (authority, path) = match rest.find('/') {
         Some(i) => (&rest[..i], &rest[i..]),
         None => (rest, "/"),
@@ -247,20 +259,34 @@ pub fn crawl_expanding(
 /// scheme-less start URL, an explicit default port and a query with no path
 /// all key the way the crawl itself does (#763, #827 review).
 pub fn origin_key(url: &str) -> String {
-    let (https, rest) = if let Some(r) = url.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = url.strip_prefix("http://") {
-        (false, r)
-    } else {
-        (false, url)
-    };
+    let (https, rest) = split_scheme(url);
     let end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let (host, port) = net::split_h_p(&rest[..end], if https { 443 } else { 80 });
+    // Host names are case-insensitive (RFC 3986 3.2.2): A.test and a.test
+    // are one origin with one robots.txt and sitemap.xml (#876).
+    let host = webprobe_crawl::crawl::lower_host(&host);
     let (scheme, default_port) = if https { ("https", 443) } else { ("http", 80) };
     if port == default_port {
         format!("{scheme}://{host}")
     } else {
         format!("{scheme}://{host}:{port}")
+    }
+}
+
+/// Whether a start URL is https, and the rest after its scheme. The scheme
+/// is case-insensitive (RFC 3986 3.1), so HTTPS://h is https, not a
+/// scheme-less URL whose host is "HTTPS:" (#876). No scheme means http.
+fn split_scheme(url: &str) -> (bool, &str) {
+    let has = |scheme: &str| {
+        url.get(..scheme.len())
+            .is_some_and(|p| p.eq_ignore_ascii_case(scheme))
+    };
+    if has("https://") {
+        (true, &url["https://".len()..])
+    } else if has("http://") {
+        (false, &url["http://".len()..])
+    } else {
+        (false, url)
     }
 }
 
@@ -275,13 +301,51 @@ pub fn crawl_expanding_with(
     start_url: &str,
     extras: bool,
 ) -> (Vec<HistEntry>, BTreeSet<String>) {
-    let (https, rest) = if let Some(r) = start_url.strip_prefix("https://") {
-        (true, r)
-    } else if let Some(r) = start_url.strip_prefix("http://") {
-        (false, r)
-    } else {
-        (false, start_url)
-    };
+    crawl_expanding_in(shared, start_url, extras, &mut CrawlMemory::default())
+}
+
+/// What the crawls of one run have already done, so a later crawl does not
+/// fetch a page again when an earlier crawl covered it (#828).
+///
+/// A page is covered when an earlier crawl fetched it and the later crawl
+/// would not follow its links (it is at the depth limit), or when an earlier
+/// crawl followed its links with at least as much depth left as the later
+/// crawl has. The depth limit counts from each start URL, so a page met
+/// nearer a later start is fetched again and taken further. Only a crawl
+/// that ran to its end (no time, request or location limit, no stop) counts
+/// for links followed: a crawl cut short did not reach everything its pages
+/// lead to.
+#[derive(Default, Debug)]
+pub struct CrawlMemory {
+    /// Every page a crawl of this run fetched, by [`location_id`].
+    fetched: BTreeSet<String>,
+    /// Pages whose links a complete crawl followed, with the depth left
+    /// when it did.
+    expanded: BTreeMap<String, usize>,
+    /// Pages a crawl did not fetch because an earlier one covered them.
+    pub skipped: usize,
+}
+
+impl CrawlMemory {
+    fn covers(&self, id: &str, depth_left: usize) -> bool {
+        if depth_left == 0 {
+            return self.fetched.contains(id);
+        }
+        self.expanded
+            .get(id)
+            .is_some_and(|left| *left >= depth_left)
+    }
+}
+
+/// [`crawl_expanding_with`], remembering what it did in `memory` and not
+/// fetching what an earlier crawl of the same run covered (#828).
+pub fn crawl_expanding_in(
+    shared: &Arc<Shared>,
+    start_url: &str,
+    extras: bool,
+    memory: &mut CrawlMemory,
+) -> (Vec<HistEntry>, BTreeSet<String>) {
+    let (https, rest) = split_scheme(start_url);
     // The authority ends at the first /, ? or #, the same split origin_key
     // uses: a start URL with a query but no path still requests the right
     // host, with the query kept on the start path (#827 review).
@@ -302,10 +366,7 @@ pub fn crawl_expanding_with(
     let (host, port) = net::split_h_p(authority, if https { 443 } else { 80 });
     let origin = origin_key(start_url);
 
-    let limits = crate::scan_config::shared_config(shared)
-        .lock()
-        .crawl
-        .clone();
+    let limits = crate::scan_config::run_config(shared).lock().crawl.clone();
     let started = std::time::Instant::now();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut queue: VecDeque<(String, usize)> = VecDeque::new();
@@ -313,6 +374,11 @@ pub fn crawl_expanding_with(
                 d: usize,
                 seen: &mut BTreeSet<String>,
                 queue: &mut VecDeque<(String, usize)>| {
+        // #1027: an excluded location is never queued, so never requested.
+        let url = format!("{}://{authority}{p}", if https { "https" } else { "http" });
+        if limits.excluded(&url) {
+            return;
+        }
         if seen.len() < limits.max_locations && seen.insert(location_key(&p)) {
             queue.push_back((p, d));
         }
@@ -328,6 +394,12 @@ pub fn crawl_expanding_with(
     .into_iter()
     .filter(|(_, on)| *on)
     .map(|(p, _)| p)
+    .filter(|p| {
+        !limits.excluded(&format!(
+            "{}://{authority}{p}",
+            if https { "https" } else { "http" }
+        ))
+    })
     .collect();
     for extra in extras {
         let e = fetch(
@@ -356,7 +428,11 @@ pub fn crawl_expanding_with(
             out.push(e);
         } else if extra == "/sitemap.xml" && ok && body.contains("<urlset") {
             for loc in sitemap_locs(&body) {
-                if let Some(p) = loc.strip_prefix(&origin) {
+                // On the start origin by the same rule as links (any case,
+                // and not a longer host that merely starts with it, #876).
+                if same_origin(&loc, &origin) {
+                    let rest = split_scheme(&loc).1;
+                    let p = rest.find(['/', '?', '#']).map_or("", |i| &rest[i..]);
                     push(
                         if p.is_empty() {
                             "/".into()
@@ -373,10 +449,21 @@ pub fn crawl_expanding_with(
             out.push(e);
         }
     }
+    // Whether this crawl reached everything it was going to (#828).
+    let mut complete = true;
+    let mut followed: Vec<(String, usize)> = Vec::new();
+    let skipped_before = memory.skipped;
     while let Some((path, depth)) = queue.pop_front() {
         // Maximum crawl time / request count (R-11).
         if shared.scan.stop.load(Ordering::SeqCst) || limits.exhausted(started, out.len()) {
+            complete = false;
             break;
+        }
+        let id = location_id("GET", https, &host, port, &path);
+        let depth_left = limits.max_depth.saturating_sub(depth);
+        if memory.covers(&id, depth_left) {
+            memory.skipped += 1;
+            continue;
         }
         let e = fetch(
             shared,
@@ -387,16 +474,38 @@ pub fn crawl_expanding_with(
             &path,
             shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst),
         );
+        memory.fetched.insert(id.clone());
         if depth < limits.max_depth
             && let Some(resp) = &e.resp_raw
         {
-            expanded.insert(location_id("GET", https, &host, port, &path));
+            expanded.insert(id.clone());
+            followed.push((id, depth_left));
             for link in crawl_links(&origin, &path, resp) {
                 push(link, depth + 1, &mut seen, &mut queue);
             }
         }
         out.push(e);
-        std::thread::sleep(std::time::Duration::from_millis(10));
+        // The pause between pages ends at once on a stop (AR-06).
+        shared.scan.stop.sleep(std::time::Duration::from_millis(10));
+    }
+    // A crawl that filled its location limit may have dropped links.
+    if complete && seen.len() < limits.max_locations {
+        for (id, left) in followed {
+            let slot = memory.expanded.entry(id).or_insert(0);
+            *slot = (*slot).max(left);
+        }
+    }
+    let skipped = memory.skipped - skipped_before;
+    if skipped > 0 {
+        shared.event(
+            webprobe_support::diagnostics::Level::Info,
+            "crawl.pages.skipped",
+            "Pages an earlier crawl of this run already covered were not fetched again",
+            &[webprobe_support::diagnostics::Field::Count(
+                "pages",
+                skipped as u64,
+            )],
+        );
     }
     (out, expanded)
 }
@@ -480,6 +589,90 @@ mod tests {
         ));
     }
 
+    /// #828: a later crawl of the run does not fetch a page an earlier crawl
+    /// covered, and fetches it again when it would take it further.
+    #[test]
+    fn later_crawls_skip_pages_an_earlier_crawl_covered() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let hits = Arc::new(webprobe_support::sync::Mutex::new(
+            std::collections::BTreeMap::<String, usize>::new(),
+        ));
+        let seen_hits = Arc::clone(&hits);
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let line = String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                *seen_hits.lock().entry(path.clone()).or_insert(0) += 1;
+                let body = match path.as_str() {
+                    "/a" | "/b" => "<a href=\"/s\">s</a>",
+                    "/s" | "/c" => "<a href=\"/t\">t</a>",
+                    "/t" => "<a href=\"/u\">u</a>",
+                    _ => "end",
+                };
+                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            }
+        });
+        let shared = Shared::new();
+        {
+            let cfg_slot = crate::scan_config::shared_config(&shared);
+            let mut c = cfg_slot.lock();
+            c.crawl = crate::scan_config::CrawlLimits {
+                max_depth: 2,
+                max_locations: 100,
+                robots: false,
+                sitemap: false,
+                ..Default::default()
+            };
+        }
+        let mut memory = CrawlMemory::default();
+        let url = |p: &str| format!("http://127.0.0.1:{port}{p}");
+        // /a -> /s (links followed, 1 left) -> /t (at the limit).
+        crawl_expanding_in(&shared, &url("/a"), false, &mut memory);
+        // /b -> /s: covered with as much depth left; /s and /t not fetched.
+        let (items, _) = crawl_expanding_in(&shared, &url("/b"), false, &mut memory);
+        let paths: Vec<&str> = items.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["/b"]);
+        // /c -> /t with 1 left: /t was only fetched at the limit before, so
+        // it is fetched again and its link /u is followed.
+        crawl_expanding_in(&shared, &url("/c"), false, &mut memory);
+        let hits = hits.lock().clone();
+        assert_eq!(hits.get("/s"), Some(&1), "{hits:?}");
+        assert_eq!(hits.get("/t"), Some(&2), "{hits:?}");
+        assert_eq!(hits.get("/u"), Some(&1), "{hits:?}");
+        assert_eq!(memory.skipped, 1);
+        assert!(
+            shared
+                .events
+                .lock()
+                .iter()
+                .any(|l| l.contains("already covered"))
+        );
+    }
+
+    /// A crawl cut short by a limit does not count for links followed: a
+    /// later crawl fetches what it reaches.
+    #[test]
+    fn a_crawl_cut_short_does_not_cover_pages() {
+        let mut memory = CrawlMemory::default();
+        memory.fetched.insert("GET x".into());
+        assert!(memory.covers("GET x", 0), "fetched at the limit");
+        assert!(!memory.covers("GET x", 1), "links never followed");
+        memory.expanded.insert("GET x".into(), 1);
+        assert!(memory.covers("GET x", 1));
+        assert!(
+            !memory.covers("GET x", 2),
+            "a later crawl has more depth left"
+        );
+    }
+
     /// #786: the pages a crawl took the links of are reported apart from the
     /// pages it fetched: at depth 1 the start page is expanded and the page
     /// it links to is fetched but not expanded.
@@ -526,6 +719,64 @@ mod tests {
         assert!(
             !expanded.contains(&id("/a")),
             "/a was fetched at the depth limit, its links were not followed: {expanded:?}"
+        );
+    }
+
+    /// #1027: a scan with an excluded path does not request it, whether the
+    /// path is linked from a page, listed in robots.txt, or is a start URL.
+    #[test]
+    fn an_excluded_path_is_never_requested() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let paths = Arc::new(webprobe_support::sync::Mutex::new(Vec::<String>::new()));
+        let log = paths.clone();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let line = String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                log.lock().push(path.clone());
+                let body = match path.as_str() {
+                    "/" => {
+                        "<a href=\"/admin/delete\">x</a><a href=\"/ok\">ok</a><a href=\"/Logout\">bye</a>"
+                    }
+                    "/robots.txt" => "User-agent: *\nDisallow: /admin/hidden\n",
+                    _ => "end",
+                };
+                let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+            }
+        });
+        let shared = Shared::in_memory();
+        {
+            let cfg_slot = crate::scan_config::shared_config(&shared);
+            let mut c = cfg_slot.lock();
+            c.crawl = crate::scan_config::CrawlLimits {
+                max_depth: 3,
+                max_locations: 100,
+                robots: true,
+                sitemap: false,
+                exclude: vec!["/admin".into(), format!("http://127.0.0.1:{port}/logout")],
+                ..Default::default()
+            };
+        }
+        let (items, _) = crawl_expanding(&shared, &format!("http://127.0.0.1:{port}/"));
+        let fetched: Vec<&str> = items.iter().map(|e| e.path.as_str()).collect();
+        assert!(fetched.contains(&"/ok"), "{fetched:?}");
+        assert!(crawl_single(&shared, &format!("http://127.0.0.1:{port}/admin/x")).is_empty());
+        let seen = paths.lock().clone();
+        assert!(seen.iter().any(|p| p == "/ok"), "{seen:?}");
+        assert!(
+            !seen
+                .iter()
+                .any(|p| p.to_ascii_lowercase().starts_with("/admin")
+                    || p.eq_ignore_ascii_case("/logout")),
+            "an excluded path reached the origin: {seen:?}"
         );
     }
 
@@ -595,6 +846,45 @@ mod tests {
         assert_eq!(origin_key("http://h.test:8080"), "http://h.test:8080");
         assert_eq!(origin_key("http://host?x=1"), "http://host");
         assert_eq!(origin_key("http://host?x=1"), origin_key("http://host/"));
+        // #876: the host and scheme are case-insensitive.
+        assert_eq!(origin_key("http://A.Test/x"), "http://a.test");
+        assert_eq!(origin_key("HTTPS://H.test:443/"), "https://h.test");
+        assert_eq!(origin_key("Http://h.test:8080"), "http://h.test:8080");
+        assert_eq!(split_scheme("HTTPS://h.test/p"), (true, "h.test/p"));
+        assert_eq!(split_scheme("hTtP://h.test"), (false, "h.test"));
+        assert_eq!(split_scheme("h.test"), (false, "h.test"));
+        assert_eq!(
+            split_scheme("é"),
+            (false, "é"),
+            "no panic on a short multibyte URL"
+        );
+        // #876 review: an IPv6 zone identifier keeps its case; links and
+        // sitemap locations match the origin in any case and port spelling.
+        assert_eq!(
+            origin_key("http://[FE80::1%Eth0]:8080/"),
+            "http://[fe80::1%Eth0]:8080"
+        );
+        assert!(same_origin(
+            "HTTP://H.test:80/x",
+            &origin_key("http://h.test")
+        ));
+        assert!(same_origin(
+            "https://h.test:443/x",
+            &origin_key("https://H.TEST")
+        ));
+        assert!(!same_origin(
+            "http://[fe80::1%eth1]/",
+            "http://[fe80::1%eth0]"
+        ));
+        assert!(!same_origin("http://h.test.evil.tld/", "http://h.test"));
+        assert_eq!(
+            crawl_links(
+                "http://h.test",
+                "/",
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<a href=\"HTTP://H.Test:80/next\">n</a>"
+            ),
+            vec!["/next".to_string()]
+        );
     }
 
     /// #827 review: a start URL with a query and no path requests the
@@ -1490,10 +1780,7 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> Result<Vec<SeenRe
         .map_err(|m| m.to_string())?
         .display()
         .to_string();
-    let limits = crate::scan_config::shared_config(shared)
-        .lock()
-        .crawl
-        .clone();
+    let limits = crate::scan_config::run_config(shared).lock().crawl.clone();
     let started = std::time::Instant::now();
     let (scheme, rest) = start_url.split_once("://").unwrap_or(("http", start_url));
     let authority = rest.split('/').next().unwrap_or("").to_string();
@@ -1556,6 +1843,28 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> Result<Vec<SeenRe
         let mut cdp = Cdp::connect(&ws_url.ok_or("browser DevTools endpoint did not come up")?)?;
         cdp.call("Page.enable", serde_json::json!({}))?;
         cdp.call("Network.enable", serde_json::json!({}))?;
+        // #1027: the browser does not load an excluded URL either.
+        let blocked: Vec<String> = crate::scan_config::run_config(shared)
+            .lock()
+            .crawl
+            .exclude
+            .iter()
+            .map(|p| p.trim())
+            .filter(|p| !p.is_empty())
+            .map(|p| {
+                if p.starts_with('/') {
+                    format!("*{p}*")
+                } else {
+                    format!("{p}*")
+                }
+            })
+            .collect();
+        if !blocked.is_empty() {
+            cdp.call(
+                "Network.setBlockedURLs",
+                serde_json::json!({ "urls": blocked }),
+            )?;
+        }
         let mut seen: BTreeSet<String> = BTreeSet::new();
         let mut queue: VecDeque<(String, usize)> = VecDeque::new();
         seen.insert(start_url.to_string());
@@ -1783,6 +2092,8 @@ pub fn replay_seen(shared: &Arc<Shared>, r: &SeenRequest) -> HistEntry {
             resp: Some(browser_response(h, b)),
             error: None,
             protocol: "HTTP/1.1",
+            timing: None,
+            handled: None,
         },
         (head, body) => {
             let missing = match (head.is_some(), body.is_some()) {

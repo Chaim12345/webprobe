@@ -558,7 +558,7 @@ fn owned_shared() -> std::sync::Arc<net::Shared> {
 fn repeater_body() {
     let mut capture = Capture::start();
     let shared = owned_shared();
-    let text = crate::ui::request_for_tools(&raw_request());
+    let text = crate::reqfmt::request_for_tools(&raw_request());
     let edited = text.replacen("POST /ar09", "POST /ar09?edited=1", 1);
     let service = crate::repeater_ops::Service::new("127.0.0.1", capture.port, false);
     let out = crate::repeater_ops::send_following(
@@ -604,7 +604,7 @@ fn repeater_body() {
 fn intruder_body() {
     let mut capture = Capture::start();
     let shared = owned_shared();
-    let text = crate::ui::request_for_tools(&raw_request());
+    let text = crate::reqfmt::request_for_tools(&raw_request());
     let template = text.replacen("POST /ar09", "POST /ar09\u{a7}p\u{a7}", 1);
     let state = intruder_run::start(
         shared.clone(),

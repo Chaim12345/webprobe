@@ -15,7 +15,7 @@ fn a_fresh_shared_starts_with_the_documented_defaults() {
     assert_eq!(shared.listen.generation.load(o), 0);
     assert!(shared.listen.all.lock().is_empty() && shared.listen.redirects.lock().is_empty());
     // Connections: no keep-alive, nothing open or pooled yet.
-    assert!(!shared.conn.keep_alive.load(o));
+    assert!(!crate::scan_config::keep_alive(&shared));
     assert_eq!(shared.conn.active.load(o), 0);
     assert_eq!(shared.conn.opened.load(o), 0);
     assert_eq!(shared.conn.pool_hits.load(o), 0);

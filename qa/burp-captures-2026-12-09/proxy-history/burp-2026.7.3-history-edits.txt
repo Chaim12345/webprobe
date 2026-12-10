@@ -1,0 +1,132 @@
+count 10
+h[0] url "http://127.0.0.1:18951/"
+h[0] method GET path "/" host 127.0.0.1 port true secure false
+h[0] svcString "http://127.0.0.1:P" svc "http://127.0.0.1:P"
+h[0] version HTTP/1.1 body "" edited false hasResponse true
+h[0] mime HTML idPositive true listenerPort>0 true time true timingDetail true
+h[0] ann ""/NONE
+h[0] reqHdrs Host=127.0.0.1:18951;User-Agent=curl/8.23.0;Accept=*/*;Connection=keep-alive;
+h[0] finalEqReq true finalSvc true reqSvc true
+h[0] resp 200 Server=BaseHTTP/0.6 Python/3.13.15;Date=Thu, DATE GMT;Content-Type=text/html;Content-Length=28; body="<html><body>ok</body></html>"
+h[0] origEqResp true
+h[0] contains true,true,true,true
+h[0] editMarks reqHasEdit=false finalHasEdit=false respHasEdit=false origHasEdit=false notesHit=false,false,false zone=Asia/Jerusalem millis=true
+h[0] timing present
+h[1] url "http://127.0.0.1:18951/search?q=a%20b&x=1"
+h[1] method GET path "/search?q=a%20b&x=1" host 127.0.0.1 port true secure false
+h[1] svcString "http://127.0.0.1:P" svc "http://127.0.0.1:P"
+h[1] version HTTP/1.1 body "" edited true hasResponse true
+h[1] mime HTML idPositive true listenerPort>0 true time true timingDetail true
+h[1] ann ""/NONE
+h[1] reqHdrs Host=127.0.0.1:18951;User-Agent=curl/8.23.0;Accept=*/*;Connection=keep-alive;X-Edited-Req=1;
+h[1] finalEqReq true finalSvc true reqSvc true
+h[1] resp 200 Server=BaseHTTP/0.6 Python/3.13.15;Date=Thu, DATE GMT;Content-Type=text/html;Content-Length=28; body="<html><body>ok</body></html>"
+h[1] origEqResp true
+h[1] contains true,true,true,true
+h[1] editMarks reqHasEdit=true finalHasEdit=true respHasEdit=false origHasEdit=false notesHit=false,false,false zone=Asia/Jerusalem millis=true
+h[1] timing present
+h[2] url "http://127.0.0.1:18951/login"
+h[2] method POST path "/login" host 127.0.0.1 port true secure false
+h[2] svcString "http://127.0.0.1:P" svc "http://127.0.0.1:P"
+h[2] version HTTP/1.1 body "user=alice&pw=x" edited false hasResponse true
+h[2] mime PLAIN_TEXT idPositive true listenerPort>0 true time true timingDetail true
+h[2] ann ""/NONE
+h[2] reqHdrs Host=127.0.0.1:18951;User-Agent=curl/8.23.0;Accept=*/*;Content-Length=15;Content-Type=application/x-www-form-urlencoded;Connection=keep-alive;
+h[2] finalEqReq true finalSvc true reqSvc true
+h[2] resp 200 Server=BaseHTTP/0.6 Python/3.13.15;Date=Thu, DATE GMT;Content-Type=text/plain;Content-Length=9; body="posted ok"
+h[2] origEqResp true
+h[2] contains true,true,true,true
+h[2] editMarks reqHasEdit=false finalHasEdit=false respHasEdit=false origHasEdit=false notesHit=false,false,false zone=Asia/Jerusalem millis=true
+h[2] timing present
+h[3] url "http://127.0.0.1:18951/api"
+h[3] method POST path "/api" host 127.0.0.1 port true secure false
+h[3] svcString "http://127.0.0.1:P" svc "http://127.0.0.1:P"
+h[3] version HTTP/1.1 body "{"k":"v"}" edited false hasResponse true
+h[3] mime PLAIN_TEXT idPositive true listenerPort>0 true time true timingDetail true
+h[3] ann ""/NONE
+h[3] reqHdrs Host=127.0.0.1:18951;User-Agent=curl/8.23.0;Accept=*/*;Content-Type=application/json;Content-Length=9;Connection=keep-alive;
+h[3] finalEqReq true finalSvc true reqSvc true
+h[3] resp 200 Server=BaseHTTP/0.6 Python/3.13.15;Date=Thu, DATE GMT;Content-Type=text/plain;Content-Length=9; body="posted ok"
+h[3] origEqResp true
+h[3] contains true,true,true,true
+h[3] editMarks reqHasEdit=false finalHasEdit=false respHasEdit=false origHasEdit=false notesHit=false,false,false zone=Asia/Jerusalem millis=true
+h[3] timing present
+h[4] url "http://127.0.0.1:18951/redir"
+h[4] method GET path "/redir" host 127.0.0.1 port true secure false
+h[4] svcString "http://127.0.0.1:P" svc "http://127.0.0.1:P"
+h[4] version HTTP/1.1 body "" edited false hasResponse true
+h[4] mime PLAIN_TEXT idPositive true listenerPort>0 true time true timingDetail true
+h[4] ann ""/NONE
+h[4] reqHdrs Host=127.0.0.1:18951;User-Agent=curl/8.23.0;Accept=*/*;Connection=keep-alive;
+h[4] finalEqReq true finalSvc true reqSvc true
+h[4] resp 302 Server=BaseHTTP/0.6 Python/3.13.15;Date=Thu, DATE GMT;Content-Type=text/plain;Content-Length=0;Location=/target; body=""
+h[4] origEqResp true
+h[4] contains true,true,false,false
+h[4] editMarks reqHasEdit=false finalHasEdit=false respHasEdit=false origHasEdit=false notesHit=false,false,false zone=Asia/Jerusalem millis=true
+h[4] timing present
+h[5] url "http://127.0.0.1:18951/missing"
+h[5] method GET path "/missing" host 127.0.0.1 port true secure false
+h[5] svcString "http://127.0.0.1:P" svc "http://127.0.0.1:P"
+h[5] version HTTP/1.1 body "" edited false hasResponse true
+h[5] mime PLAIN_TEXT idPositive true listenerPort>0 true time true timingDetail true
+h[5] ann ""/NONE
+h[5] reqHdrs Host=127.0.0.1:18951;User-Agent=curl/8.23.0;Accept=*/*;Connection=keep-alive;
+h[5] finalEqReq true finalSvc true reqSvc true
+h[5] resp 404 Server=BaseHTTP/0.6 Python/3.13.15;Date=Thu, DATE GMT;Content-Type=text/plain;Content-Length=12; body="no such page"
+h[5] origEqResp true
+h[5] contains true,true,false,false
+h[5] editMarks reqHasEdit=false finalHasEdit=false respHasEdit=false origHasEdit=false notesHit=false,false,false zone=Asia/Jerusalem millis=true
+h[5] timing present
+h[6] url "http://127.0.0.1:18951/json"
+h[6] method HEAD path "/json" host 127.0.0.1 port true secure false
+h[6] svcString "http://127.0.0.1:P" svc "http://127.0.0.1:P"
+h[6] version HTTP/1.1 body "" edited true hasResponse true
+h[6] mime JSON idPositive true listenerPort>0 true time true timingDetail true
+h[6] ann ""/NONE
+h[6] reqHdrs Host=127.0.0.1:18951;User-Agent=curl/8.23.0;Accept=*/*;Connection=keep-alive;
+h[6] finalEqReq true finalSvc true reqSvc true
+h[6] resp 200 Server=BaseHTTP/0.6 Python/3.13.15;Date=Thu, DATE GMT;Content-Type=application/json;Content-Length=7; body=""
+h[6] origEqResp true
+h[6] contains true,true,false,true
+h[6] editMarks reqHasEdit=false finalHasEdit=false respHasEdit=false origHasEdit=false notesHit=false,false,false zone=Asia/Jerusalem millis=true
+h[6] timing present
+h[7] url "http://127.0.0.1:18951/img"
+h[7] method GET path "/img" host 127.0.0.1 port true secure false
+h[7] svcString "http://127.0.0.1:P" svc "http://127.0.0.1:P"
+h[7] version HTTP/1.1 body "" edited false hasResponse true
+h[7] mime IMAGE_PNG idPositive true listenerPort>0 true time true timingDetail true
+h[7] ann ""/NONE
+h[7] reqHdrs Host=127.0.0.1:18951;User-Agent=curl/8.23.0;Accept=*/*;Connection=keep-alive;
+h[7] finalEqReq true finalSvc true reqSvc true
+h[7] resp 200 Server=BaseHTTP/0.6 Python/3.13.15;Date=Thu, DATE GMT;Content-Type=image/png;Content-Length=256; body="\u0000\u0001\u0002\u0003\u0004\u0005\u0006\u0007\u0008\u0009\u000a\u000b\u000c\u000d\u000e\u000f\u0010\u0011\u0012\u0013\u0014\u0015\u0016\u0017\u0018\u0019\u001a\u001b\u001c\u001d\u001e\u001f !"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u007f\u0080\u0081\u0082\u0083\u0084\u0085\u0086\u0087\u0088\u0089\u008a\u008b\u008c\u008d\u008e\u008f\u0090\u0091\u0092\u0093\u0094\u0095\u0096\u0097\u0098\u0099\u009a\u009b\u009c\u009d\u009e\u009f\u00a0\u00a1\u00a2\u00a3\u00a4\u00a5\u00a6\u00a7\u00a8\u00a9\u00aa\u00ab\u00ac\u00ad\u00ae\u00af\u00b0\u00b1\u00b2\u00b3\u00b4\u00b5\u00b6\u00b7\u00b8\u00b9\u00ba\u00bb\u00bc\u00bd\u00be\u00bf\u00c0\u00c1\u00c2\u00c3\u00c4\u00c5\u00c6\u00c7\u00c8\u00c9\u00ca\u00cb\u00cc\u00cd\u00ce\u00cf\u00d0\u00d1\u00d2\u00d3\u00d4\u00d5\u00d6\u00d7\u00d8\u00d9\u00da\u00db\u00dc\u00dd\u00de\u00df\u00e0\u00e1\u00e2\u00e3\u00e4\u00e5\u00e6\u00e7\u00e8\u00e9\u00ea\u00eb\u00ec\u00ed\u00ee\u00ef\u00f0\u00f1\u00f2\u00f3\u00f4\u00f5\u00f6\u00f7\u00f8\u00f9\u00fa\u00fb\u00fc\u00fd\u00fe\u00ff"
+h[7] origEqResp true
+h[7] contains true,true,false,true
+h[7] editMarks reqHasEdit=false finalHasEdit=false respHasEdit=false origHasEdit=false notesHit=false,false,false zone=Asia/Jerusalem millis=true
+h[7] timing present
+h[8] url "http://127.0.0.1:18951/json"
+h[8] method GET path "/json" host 127.0.0.1 port true secure false
+h[8] svcString "http://127.0.0.1:P" svc "http://127.0.0.1:P"
+h[8] version HTTP/1.1 body "" edited true hasResponse true
+h[8] mime JSON idPositive true listenerPort>0 true time true timingDetail true
+h[8] ann ""/NONE
+h[8] reqHdrs Host=127.0.0.1:18951;User-Agent=curl/8.23.0;Accept=*/*;Cookie=s=1; t=2;Connection=keep-alive;
+h[8] finalEqReq true finalSvc true reqSvc true
+h[8] resp 200 Server=BaseHTTP/0.6 Python/3.13.15;Date=Thu, DATE GMT;Content-Type=application/json;Content-Length=7; body="{"a":1}"
+h[8] origEqResp true
+h[8] contains true,true,true,true
+h[8] editMarks reqHasEdit=false finalHasEdit=false respHasEdit=false origHasEdit=false notesHit=false,false,false zone=Asia/Jerusalem millis=true
+h[8] timing present
+h[9] url "http://127.0.0.1:18951/notes"
+h[9] method GET path "/notes" host 127.0.0.1 port true secure false
+h[9] svcString "http://127.0.0.1:P" svc "http://127.0.0.1:P"
+h[9] version HTTP/1.1 body "" edited false hasResponse true
+h[9] mime HTML idPositive true listenerPort>0 true time true timingDetail true
+h[9] ann "needle in notes"/NONE
+h[9] reqHdrs Host=127.0.0.1:18951;User-Agent=curl/8.23.0;Accept=*/*;Connection=keep-alive;
+h[9] finalEqReq true finalSvc true reqSvc true
+h[9] resp 200 Server=BaseHTTP/0.6 Python/3.13.15;Date=Thu, DATE GMT;Content-Type=text/html;Content-Length=28; body="<html><body>ok</body></html>"
+h[9] origEqResp true
+h[9] contains true,true,true,true
+h[9] editMarks reqHasEdit=false finalHasEdit=false respHasEdit=false origHasEdit=false notesHit=true,true,true zone=Asia/Jerusalem millis=true
+h[9] timing present
+filter 2

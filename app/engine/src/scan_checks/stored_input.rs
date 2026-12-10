@@ -124,7 +124,7 @@ impl StoredCheck for OpenRedirectionStored {
             let chain = cx.send_following(&pair.retrieval, &pair.retrieval.req);
             record(chain.into_iter().next())
         };
-        let speed = ScanSpeed::from_u8(cx.shared.scan_cfg.speed.load(Ordering::SeqCst));
+        let speed = ScanSpeed::from_u8(crate::scan_config::run_speed(&cx.shared));
         if let Some(hit) = run_open_redirect_check(&ip.value, speed, send) {
             let log = log.borrow();
             let ev: Vec<ScanEvidence> = log.iter().rev().take(2).rev().cloned().collect();
@@ -157,9 +157,19 @@ impl StoredCheck for OpenRedirectionStored {
 /// (burp.Zppj.ZE): the quote series goes to the pair's injection request
 /// and the error test reads the response to the retrieval request replayed
 /// after each, against the retrieval response as it was before. Severity
-/// and confidence as in the reflected check. The boolean, time-based and
-/// Collaborator variants are not ported for stored input. Only a GET or
-/// HEAD retrieval is replayed.
+/// and confidence as in the reflected check.
+///
+/// Then the boolean half (burp.Zppj.Zi in the stored context): the same
+/// true and false condition pairs as the reflected check go to the
+/// injection request, and the differential engine compares the responses
+/// to the retrieval request replayed after each, with the retrieval
+/// response as it was before as the base. Burp builds the comparison on the
+/// retrieval side's base record (Zmaq over `Zo.ZB()`), so a retrieval page
+/// that changes with every stored payload is judged only on the attributes
+/// that stay apart between the true and the false side over every round;
+/// the OR/AND follow-up of the reflected check is skipped when stored
+/// (Zppj.ZO: `if ZC`). Time-based and Collaborator variants are not ported
+/// for stored input. Only a GET or HEAD retrieval is replayed.
 pub struct SqlInjectionSecondOrder;
 
 impl StoredCheck for SqlInjectionSecondOrder {
@@ -195,10 +205,10 @@ impl StoredCheck for SqlInjectionSecondOrder {
             }
             resp
         };
-        let Some(baseline) = retrieve(false) else {
+        let Some(baseline_raw) = retrieve(false) else {
             return;
         };
-        let baseline = String::from_utf8_lossy(&baseline).into_owned();
+        let baseline = String::from_utf8_lossy(&baseline_raw).into_owned();
         let send = |payload: &str| -> Option<String> {
             if cx.stopped() {
                 return None;
@@ -213,7 +223,7 @@ impl StoredCheck for SqlInjectionSecondOrder {
             resp?;
             Some(String::from_utf8_lossy(&retrieve(true)?).into_owned())
         };
-        let speed = ScanSpeed::from_u8(cx.shared.scan_cfg.speed.load(Ordering::SeqCst));
+        let speed = ScanSpeed::from_u8(crate::scan_config::run_speed(&cx.shared));
         if let Some(hit) = run_sql_error_check(&ip.value, &baseline, speed, send) {
             let general = hit.database == "General";
             let text = format!(
@@ -242,6 +252,65 @@ impl StoredCheck for SqlInjectionSecondOrder {
             cx.report(vec![
                 mk_point(self.issue(), "high", confidence, &pair.item.entry, ip, text)
                     .with_evidence(ev),
+            ]);
+            cx.progress();
+            return;
+        }
+        // The boolean half, through the retrieval page.
+        let accuracy =
+            webprobe_variations::Accuracy::from_u8(crate::scan_config::run_accuracy(&cx.shared));
+        let sent: std::cell::RefCell<Vec<(String, usize)>> = std::cell::RefCell::new(Vec::new());
+        let send_raw = |payload: &str| -> Option<Vec<u8>> {
+            if cx.stopped() {
+                return None;
+            }
+            let injected = inject_payload(&pair.item.req, ip, payload);
+            let (req, resp) = cx
+                .send_following(&pair.item, &injected)
+                .into_iter()
+                .last()?;
+            let at = log.borrow().len();
+            log.borrow_mut()
+                .push(cx.record_exchange(req.as_bytes(), resp.as_deref())?);
+            resp?;
+            let retrieved = retrieve(true)?;
+            sent.borrow_mut().push((payload.to_string(), at));
+            Some(retrieved)
+        };
+        if let Some(hit) =
+            run_sql_boolean_check(&ip.value, &baseline_raw, speed, accuracy, send_raw)
+        {
+            let text = format!(
+                "The {} appears to be vulnerable to second-order SQL injection attacks. The true condition {:?} and the false condition {:?} were submitted in the {} in previous requests, and the responses to the later request {:?} ({}) were consistently different over {} rounds (attributes: {:?}). You should review the application's handling of this input to confirm whether a vulnerability is present.",
+                ip.describe_short(true),
+                hit.positive,
+                hit.negative,
+                ip.describe_short(false),
+                pair.retrieval.req.lines().next().unwrap_or(""),
+                pair.retrieval.url(),
+                accuracy.rounds(),
+                hit.attributes
+            );
+            // The last injection and retrieval of each condition.
+            let ev: Vec<ScanEvidence> = {
+                let log = log.borrow();
+                let sent = sent.borrow();
+                [&hit.positive, &hit.negative]
+                    .iter()
+                    .filter_map(|p| sent.iter().rev().find(|(q, _)| q.starts_with(p.as_str())))
+                    .flat_map(|(_, at)| log.iter().skip(*at).take(2).cloned())
+                    .collect()
+            };
+            cx.report(vec![
+                mk_point(
+                    self.issue(),
+                    "high",
+                    "Tentative",
+                    &pair.item.entry,
+                    ip,
+                    text,
+                )
+                .with_evidence(ev),
             ]);
         }
         cx.progress();
@@ -362,7 +431,7 @@ impl StoredCheck for StaticJsStored {
     }
     fn run(&self, cx: &PairCtx) {
         let (on, budget) = {
-            let slot = crate::scan_config::shared_config(&cx.shared);
+            let slot = crate::scan_config::run_config(&cx.shared);
             let config = slot.lock();
             (config.static_js, config.static_js_budget())
         };
@@ -399,7 +468,7 @@ impl StoredCheck for StaticJsStored {
         let found = webprobe_js_static::js_static::report::analyse_stored_page(
             &response,
             &payload,
-            &mut cx.shared.passive.scripts_of(&page_url),
+            &mut cx.shared.passive().scripts_of(&page_url),
             budget,
         );
         let issues: Vec<ScanIssue> = found
@@ -616,11 +685,11 @@ impl PairCtx {
     }
 
     pub fn report(&self, mut issues: Vec<ScanIssue>) {
-        if !self.shared.scan_cfg.extra_checks.load(Ordering::SeqCst) {
+        if !crate::scan_config::run_extra_checks(&self.shared) {
             issues.retain(|i| is_burp_issue(&i.name));
         }
         {
-            let cfg_slot = crate::scan_config::shared_config(&self.shared);
+            let cfg_slot = crate::scan_config::run_config(&self.shared);
             let config = cfg_slot.lock();
             issues.retain(|i| config.issue_allowed(&i.name, true));
         }
@@ -747,11 +816,10 @@ fn retrievable(item: &webprobe_stored::stored::Item) -> bool {
 /// the other items' points.
 fn sweep_once(shared: &Arc<Shared>, collect_gen: u64) {
     let report = {
-        let slot = crate::scan_config::shared_config(shared);
+        let slot = crate::scan_config::run_config(shared);
         let config = slot.lock();
         config.check_enabled(STORED_INPUT_ID)
-            && (is_burp_issue(STORED_INPUT_ISSUE)
-                || shared.scan_cfg.extra_checks.load(Ordering::SeqCst))
+            && (is_burp_issue(STORED_INPUT_ISSUE) || crate::scan_config::run_extra_checks(shared))
             && config.issue_allowed(STORED_INPUT_ISSUE, true)
     };
     for (index, item) in shared.stored.items().into_iter().enumerate() {
@@ -786,7 +854,7 @@ pub fn run_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
     if pairs.is_empty() {
         return;
     }
-    let config = crate::scan_config::shared_config(shared).lock().clone();
+    let config = crate::scan_config::run_config(shared).lock().clone();
     shared.event(
         webprobe_support::diagnostics::Level::Info,
         "scan.stored.started",
@@ -800,7 +868,7 @@ pub fn run_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
         let cx = PairCtx::new(shared.clone(), pair.clone()).with_collect_gen(collect_gen);
         for check in STORED_CHECKS {
             let runs = (is_burp_issue(check.issue())
-                || shared.scan_cfg.extra_checks.load(Ordering::SeqCst))
+                || crate::scan_config::run_extra_checks(shared))
                 && config.issue_allowed(check.issue(), true);
             if runs
                 && check.applies_to(&pair.point)
@@ -843,7 +911,7 @@ pub fn run_stored_stage_budgeted(
     // Only the fixed registry selection crosses the configuration lock.
     // Do not clone arbitrary project sets/strings into the bounded stage.
     let enabled: [bool; 5] = {
-        let config_slot = crate::scan_config::shared_config(shared);
+        let config_slot = crate::scan_config::run_config(shared);
         let config = config_slot.lock();
         std::array::from_fn(|i| {
             config.issue_allowed(STORED_CHECKS[i].issue(), true)
@@ -890,7 +958,7 @@ pub fn run_stored_stage_budgeted(
             if permit.validate_shared(shared).is_err() || permit.ledger().reserve(&[]).is_err() {
                 return Finish::Incomplete;
             }
-            if (is_burp_issue(check.issue()) || shared.scan_cfg.extra_checks.load(Ordering::SeqCst))
+            if (is_burp_issue(check.issue()) || crate::scan_config::run_extra_checks(shared))
                 && enabled
                 && check.applies_to(&cx.pair.point)
                 && !(check.server_side() && cx.pair.point.skips_server_side())

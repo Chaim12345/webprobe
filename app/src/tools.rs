@@ -50,70 +50,226 @@ pub fn scope_editor(app: &mut App, ui: &mut Ui) {
     } else {
         simple_scope_editor(app, ui);
     }
+    ui.add_space(12.0);
+    out_of_scope_handling(app, ui);
 }
 
-/// The rule table of "Use advanced scope control": Enabled, include or
-/// exclude, Protocol, Host / IP range, Port and File (Burp's columns).
+/// Burp's "Out-of-scope request handling" (#831), off by default.
+fn out_of_scope_handling(app: &mut App, ui: &mut Ui) {
+    ui.label(
+        RichText::new("Out-of-scope request handling")
+            .strong()
+            .size(13.5),
+    );
+    let before = net::out_of_scope_requests(&app.shared);
+    let mut s = before.clone();
+    ui.checkbox(&mut s.drop_all, "Drop all out-of-scope requests")
+        .on_hover_text(
+            "Nothing is sent for a request outside the scope below: not from the Proxy, \
+         Repeater, Intruder, Scanner, Sequencer or an extension's HTTP calls. \
+         The browser's connection is closed and the event log says why.",
+        );
+    ui.add_enabled_ui(s.drop_all, |ui| {
+        ui.radio_value(&mut s.scope, net::OutOfScopeScope::Suite, "Use suite scope [defined above]");
+        ui.radio_value(&mut s.scope, net::OutOfScopeScope::Custom, "Use custom scope");
+        if s.scope == net::OutOfScopeScope::Custom {
+            let includes = s.custom.iter().filter(|r| r.include).count()
+                + s.custom.advanced_rules().iter().filter(|r| r.include).count();
+            let excludes = s.custom.len() + s.custom.advanced_rules().len() - includes;
+            ui.label(
+                RichText::new(format!(
+                    "{includes} include and {excludes} exclude rule(s), from a project options file \
+                     (connections.out_of_scope_requests). With no include rule, every request is dropped."
+                ))
+                .size(12.0)
+                .color(theme::ink_dim()),
+            );
+        }
+    });
+    ui.label(
+        RichText::new("Sockets that an extension opens itself are not covered.")
+            .size(12.0)
+            .color(theme::ink_hint()),
+    );
+    if s.drop_all != before.drop_all || s.scope != before.scope {
+        net::set_out_of_scope_requests(&app.shared, s);
+    }
+}
+
+/// #953: Paste URL waits this long (seconds) for the clipboard's text;
+/// after that the request lapses, so a later paste is not taken for it.
+const PASTE_WAIT: f64 = 2.0;
+
+/// What an import did, as the toast says it.
+pub(crate) fn import_message(
+    out: net::UrlListImport,
+    include: bool,
+    from: &str,
+) -> (crate::feedback::Level, String) {
+    use crate::feedback::Level;
+    let side = if include { "include" } else { "exclude" };
+    let bad = if out.bad > 0 {
+        format!("; {} line(s) were not http:// or https:// URLs", out.bad)
+    } else {
+        String::new()
+    };
+    let present = if out.present > 0 {
+        format!("; {} already in the table", out.present)
+    } else {
+        String::new()
+    };
+    match (out.added, out.present) {
+        (0, 0) => (Level::Warn, format!("No URL in the {from}{bad}")),
+        (0, n) => (
+            Level::Info,
+            format!("All {n} URL(s) in the {from} are already in the table{bad}"),
+        ),
+        (n, _) => (
+            if out.bad > 0 {
+                Level::Warn
+            } else {
+                Level::Success
+            },
+            format!("Added {n} {side} rule(s) from the {from}{present}{bad}"),
+        ),
+    }
+}
+
+/// Paste URL and Load: add a URL list's rules to the shared scope at once
+/// (not to this frame's copy, which a concurrent change could drop), then
+/// say what happened.
+pub(crate) fn import_url_list(
+    shared: &net::Shared,
+    text: &str,
+    include: bool,
+    from: &str,
+) -> net::UrlListImport {
+    let out = shared.scope.lock().import_url_list(text, include);
+    if out.added > 0 {
+        webprobe_core::ext_host::scope_changed(shared);
+    }
+    let (level, message) = import_message(out, include, from);
+    crate::feedback::toast(level, message);
+    out
+}
+
+/// The end of a Load: the file's text (read on a worker) imported, or why
+/// it could not be read.
+pub(crate) fn finish_load(
+    shared: &net::Shared,
+    read: std::io::Result<String>,
+    include: bool,
+    path: &str,
+) -> Option<net::UrlListImport> {
+    match read {
+        Ok(text) => Some(import_url_list(shared, &text, include, "file")),
+        Err(e) => {
+            crate::feedback::toast(
+                crate::feedback::Level::Error,
+                format!("Could not read {path}: {e}"),
+            );
+            None
+        }
+    }
+}
+
+/// Edit: the rule as it was when the dialog opened, and the draft.
+#[derive(Clone)]
+struct ScopeEdit {
+    index: usize,
+    original: net::AdvancedScopeRule,
+    draft: net::AdvancedScopeRule,
+}
+
+type LoadSlot = std::sync::Arc<std::sync::Mutex<Option<std::io::Result<String>>>>;
+
+/// What the scope tables are doing across frames: the row picked in each
+/// table, the rule open in Edit, a Paste URL waiting for the clipboard
+/// (since when), and the Load window with a read in progress.
+#[derive(Clone, Default)]
+struct ScopeTablesUi {
+    picked: [Option<usize>; 2],
+    editing: Option<ScopeEdit>,
+    paste: Option<(bool, f64)>,
+    load_into: Option<bool>,
+    load_path: String,
+    loading: Option<(bool, String, LoadSlot)>,
+}
+
+/// Write an edited rule into the shared scope, only if the rule at
+/// `index` is still the one the dialog opened with.
+fn replace_rule(shared: &net::Shared, edit: &ScopeEdit) -> bool {
+    let mut scope = shared.scope.lock();
+    let mut rules = scope.advanced_rules().to_vec();
+    if rules.get(edit.index) != Some(&edit.original) {
+        return false;
+    }
+    rules[edit.index] = edit.draft.clone();
+    *scope = net::ScopeRules::with_advanced(scope.rules().to_vec(), rules, scope.advanced_mode());
+    drop(scope);
+    webprobe_core::ext_host::scope_changed(shared);
+    true
+}
+
+/// The clipboard text Paste URL asked for: the first paste event, taken out
+/// of the frame's input so a focused text field does not get it too.
+fn take_paste(ui: &Ui) -> Option<String> {
+    ui.input_mut(|i| {
+        let at = i
+            .events
+            .iter()
+            .position(|e| matches!(e, egui::Event::Paste(_)))?;
+        match i.events.remove(at) {
+            egui::Event::Paste(text) => Some(text),
+            _ => None,
+        }
+    })
+}
+
+/// The rule tables of "Use advanced scope control": Burp's "Include in
+/// scope" and "Exclude from scope", each with Enabled, Protocol, Host / IP
+/// range, Port and File, and Add / Edit / Remove / Paste URL / Load (#953).
 fn advanced_scope_editor(app: &mut App, ui: &mut Ui) {
+    let state_id = egui::Id::unique("scope_adv_tables");
+    let mut st: ScopeTablesUi = ui.data(|d| d.get_temp(state_id)).unwrap_or_default();
+    // Imports first, into the shared scope, before this frame's copy.
+    if let Some((include, since)) = st.paste {
+        if let Some(text) = take_paste(ui) {
+            st.paste = None;
+            import_url_list(&app.shared, &text, include, "clipboard");
+        } else if ui.input(|i| i.time) - since > PASTE_WAIT {
+            st.paste = None;
+            crate::feedback::toast(
+                crate::feedback::Level::Warn,
+                "The clipboard gave no text to paste",
+            );
+        } else {
+            ui.ctx().request_repaint();
+        }
+    }
+    let read = st
+        .loading
+        .as_ref()
+        .and_then(|(_, _, slot)| slot.lock().ok().and_then(|mut g| g.take()));
+    if let Some(read) = read
+        && let Some((include, path, _)) = st.loading.take()
+    {
+        if finish_load(&app.shared, read, include, &path).is_some() {
+            st.load_into = None;
+        }
+    } else if st.loading.is_some() {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
+    }
     let saved = app.shared.scope.lock().advanced_rules().to_vec();
     let mut rules = saved.clone();
-    let mut remove = None;
-    let field = |ui: &mut Ui, text: &mut String, width: f32, hint: &str| {
-        ui.add(
-            egui::TextEdit::singleline(text)
-                .desired_width(width)
-                .hint_text(hint)
-                .font(egui::TextStyle::Monospace),
-        );
-    };
-    egui::Grid::new("scope_adv_grid")
-        .striped(true)
-        .num_columns(7)
-        .show(ui, |ui| {
-            for head in [
-                "Enabled",
-                "",
-                "Protocol",
-                "Host / IP range",
-                "Port",
-                "File",
-                "",
-            ] {
-                ui.label(RichText::new(head).size(12.0).color(theme::ink_faint()));
-            }
-            ui.end_row();
-            for (i, rule) in rules.iter_mut().enumerate() {
-                ui.checkbox(&mut rule.enabled, "");
-                let mode = if rule.include { "include" } else { "exclude" };
-                if ui
-                    .selectable_label(
-                        false,
-                        RichText::new(mode).size(12.0).color(theme::ink_faint()),
-                    )
-                    .clicked()
-                {
-                    rule.include = !rule.include;
-                }
-                egui::ComboBox::from_id_salt(("scope_adv_protocol", i))
-                    .selected_text(rule.protocol.label())
-                    .width(70.0)
-                    .show_ui(ui, |ui| {
-                        for p in net::ScopeProtocol::ALL {
-                            ui.selectable_value(&mut rule.protocol, p, p.label());
-                        }
-                    });
-                field(ui, &mut rule.host, 170.0, "regex or 10.0.0.0/24");
-                field(ui, &mut rule.port, 60.0, "regex");
-                field(ui, &mut rule.file, 150.0, "regex");
-                if ui.button("x").clicked() {
-                    remove = Some(i);
-                }
-                ui.end_row();
-            }
-        });
-    if let Some(i) = remove {
-        rules.remove(i);
+    for include in [true, false] {
+        scope_table(ui, &mut rules, &mut st, include);
+        ui.add_space(8.0);
     }
+    scope_rule_dialog(ui.ctx(), &app.shared, &mut st);
+    scope_load_window(ui.ctx(), &mut st);
+    ui.data_mut(|d| d.insert_temp(state_id, st));
     // An invalid expression never matches: say so, or the rule silently
     // selects nothing.
     for (i, rule) in rules.iter().enumerate().filter(|(_, r)| r.enabled) {
@@ -126,8 +282,13 @@ fn advanced_scope_editor(app: &mut App, ui: &mut Ui) {
                 ui.colored_label(
                     c(theme::ORANGE),
                     format!(
-                        "Rule {}: invalid {name} expression, {} ({e})",
-                        i + 1,
+                        "{} rule {}: invalid {name} expression, {} ({e})",
+                        if rule.include { "Include" } else { "Exclude" },
+                        rules[..i]
+                            .iter()
+                            .filter(|r| r.include == rule.include)
+                            .count()
+                            + 1,
                         if rule.include {
                             "never matches"
                         } else {
@@ -138,40 +299,6 @@ fn advanced_scope_editor(app: &mut App, ui: &mut Ui) {
             }
         }
     }
-    // Burp's "Paste URL": the rule for exactly that host and port and
-    // everything under that path.
-    let url_id = ui.scope_id().with("scope_adv_url");
-    let mut url: String = ui.data_mut(|d| d.get_temp(url_id).unwrap_or_default());
-    ui.horizontal(|ui| {
-        if ui.button("+ scope rule").clicked() {
-            rules.push(net::AdvancedScopeRule {
-                enabled: true,
-                include: true,
-                ..Default::default()
-            });
-        }
-        field(ui, &mut url, 260.0, "https://host/path");
-        for (label, include) in [("Include URL", true), ("Exclude URL", false)] {
-            if ui
-                .add_enabled(!url.trim().is_empty(), egui::Button::new(label))
-                .clicked()
-            {
-                match net::AdvancedScopeRule::from_url(&url, include) {
-                    Some(rule) => {
-                        if !rules.contains(&rule) {
-                            rules.push(rule);
-                        }
-                        url.clear();
-                    }
-                    None => crate::feedback::toast(
-                        crate::feedback::Level::Warn,
-                        "Not a URL: give http:// or https:// and a host".to_string(),
-                    ),
-                }
-            }
-        }
-    });
-    ui.data_mut(|d| d.insert_temp(url_id, url));
     // Recompile only on an actual edit: this runs every frame.
     if rules != saved {
         // The edit was made on `saved`. A rule added meanwhile (an
@@ -189,6 +316,255 @@ fn advanced_scope_editor(app: &mut App, ui: &mut Ui) {
         ui,
         "Every filled part of a rule must match; an empty part matches anything. Host, port and file are regular expressions searched without regard to case; a host may also be an IPv4 range (10.0.0.5, 10.0.0-3.1, 10.0.0.0/24), which selects IP-address hosts only. File is the path with its query string. With no enabled include rule nothing is in scope, as in Burp. A matching exclude rule always wins.",
     );
+}
+
+/// One of the two scope tables: the rules with this `include`, edited in
+/// place, and the table's buttons.
+fn scope_table(
+    ui: &mut Ui,
+    rules: &mut Vec<net::AdvancedScopeRule>,
+    st: &mut ScopeTablesUi,
+    include: bool,
+) {
+    let side = usize::from(!include);
+    let rows: Vec<usize> = (0..rules.len())
+        .filter(|&i| rules[i].include == include)
+        .collect();
+    if st.picked[side].is_some_and(|p| !rows.contains(&p)) {
+        st.picked[side] = None;
+    }
+    ui.label(
+        RichText::new(if include {
+            "Include in scope"
+        } else {
+            "Exclude from scope"
+        })
+        .strong()
+        .size(13.0),
+    );
+    let mut remove = None;
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(90.0);
+            if ui.button("Add").clicked() {
+                rules.push(net::AdvancedScopeRule {
+                    enabled: true,
+                    include,
+                    ..Default::default()
+                });
+                st.picked[side] = Some(rules.len() - 1);
+            }
+            let picked = st.picked[side];
+            if ui
+                .add_enabled(picked.is_some(), egui::Button::new("Edit"))
+                .clicked()
+                && let Some(i) = picked
+            {
+                st.editing = Some(ScopeEdit {
+                    index: i,
+                    original: rules[i].clone(),
+                    draft: rules[i].clone(),
+                });
+            }
+            if ui
+                .add_enabled(picked.is_some(), egui::Button::new("Remove"))
+                .clicked()
+            {
+                remove = picked;
+            }
+            if ui
+                .button("Paste URL")
+                .on_hover_text("Add a rule for each URL on the clipboard")
+                .clicked()
+            {
+                st.paste = Some((include, ui.input(|i| i.time)));
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            }
+            if ui
+                .button("Load ...")
+                .on_hover_text("Add a rule for each URL in a file, one per line")
+                .clicked()
+            {
+                st.load_into = Some(include);
+            }
+        });
+        let field = |ui: &mut Ui, text: &mut String, width: f32, hint: &str| {
+            ui.add(
+                egui::TextEdit::singleline(text)
+                    .desired_width(width)
+                    .hint_text(hint)
+                    .font(egui::TextStyle::Monospace),
+            );
+        };
+        egui::Grid::new(("scope_adv_grid", include))
+            .striped(true)
+            .num_columns(6)
+            .show(ui, |ui| {
+                for head in ["", "Enabled", "Protocol", "Host / IP range", "Port", "File"] {
+                    ui.label(RichText::new(head).size(12.0).color(theme::ink_faint()));
+                }
+                ui.end_row();
+                for &i in &rows {
+                    if ui.radio(st.picked[side] == Some(i), "").clicked() {
+                        st.picked[side] = Some(i);
+                    }
+                    let rule = &mut rules[i];
+                    ui.checkbox(&mut rule.enabled, "");
+                    egui::ComboBox::from_id_salt(("scope_adv_protocol", i))
+                        .selected_text(rule.protocol.label())
+                        .width(70.0)
+                        .show_ui(ui, |ui| {
+                            for p in net::ScopeProtocol::ALL {
+                                ui.selectable_value(&mut rule.protocol, p, p.label());
+                            }
+                        });
+                    field(ui, &mut rule.host, 170.0, "regex or 10.0.0.0/24");
+                    field(ui, &mut rule.port, 60.0, "regex");
+                    field(ui, &mut rule.file, 150.0, "regex");
+                    ui.end_row();
+                }
+                if rows.is_empty() {
+                    ui.label("");
+                    ui.label(
+                        RichText::new("No rules")
+                            .size(12.0)
+                            .color(theme::ink_faint()),
+                    );
+                    ui.end_row();
+                }
+            });
+    });
+    if let Some(i) = remove {
+        rules.remove(i);
+        st.picked = [None, None];
+        st.editing = None;
+    }
+}
+
+/// Edit: the picked rule in a window, its side (include or exclude)
+/// included; OK writes it to the shared scope if the rule has not changed
+/// since the dialog opened.
+fn scope_rule_dialog(ctx: &egui::Context, shared: &net::Shared, st: &mut ScopeTablesUi) {
+    let Some(mut edit) = st.editing.take() else {
+        return;
+    };
+    let mut open = true;
+    let mut done = None;
+    egui::Window::new("Edit scope rule")
+        .id(egui::Id::unique("scope_adv_edit"))
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            let rule = &mut edit.draft;
+            egui::Grid::new("scope_adv_edit_grid")
+                .num_columns(2)
+                .show(ui, |ui| {
+                    ui.label("Enabled");
+                    ui.checkbox(&mut rule.enabled, "");
+                    ui.end_row();
+                    ui.label("Table");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut rule.include, true, "Include in scope");
+                        ui.radio_value(&mut rule.include, false, "Exclude from scope");
+                    });
+                    ui.end_row();
+                    ui.label("Protocol");
+                    egui::ComboBox::from_id_salt("scope_adv_edit_protocol")
+                        .selected_text(rule.protocol.label())
+                        .show_ui(ui, |ui| {
+                            for p in net::ScopeProtocol::ALL {
+                                ui.selectable_value(&mut rule.protocol, p, p.label());
+                            }
+                        });
+                    ui.end_row();
+                    for (label, text) in [
+                        ("Host or IP range", &mut rule.host),
+                        ("Port", &mut rule.port),
+                        ("File", &mut rule.file),
+                    ] {
+                        ui.label(label);
+                        ui.add(egui::TextEdit::singleline(text).desired_width(260.0));
+                        ui.end_row();
+                    }
+                });
+            ui.horizontal(|ui| {
+                if ui.button("OK").clicked() {
+                    done = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    done = Some(false);
+                }
+            });
+        });
+    match done {
+        Some(true) if !replace_rule(shared, &edit) => {
+            crate::feedback::toast(
+                crate::feedback::Level::Warn,
+                "The rule changed while it was open; the edit was not saved",
+            );
+        }
+        Some(_) => {}
+        None if open => st.editing = Some(edit),
+        None => {}
+    }
+}
+
+/// Load: a file of URLs, one per line, into the table it was opened from.
+/// The file is read on a worker; Cancel stops waiting for it.
+fn scope_load_window(ctx: &egui::Context, st: &mut ScopeTablesUi) {
+    let Some(include) = st.load_into else {
+        return;
+    };
+    let mut open = true;
+    let mut close = false;
+    egui::Window::new(if include {
+        "Load include URLs"
+    } else {
+        "Load exclude URLs"
+    })
+    .id(egui::Id::unique("scope_adv_load"))
+    .collapsible(false)
+    .resizable(false)
+    .open(&mut open)
+    .show(ctx, |ui| {
+        ui.label("A text file with one URL per line; lines starting with # are skipped.");
+        ui.add_enabled(
+            st.loading.is_none(),
+            egui::TextEdit::singleline(&mut st.load_path)
+                .desired_width(360.0)
+                .hint_text("/path/to/scope.txt")
+                .font(egui::TextStyle::Monospace),
+        );
+        ui.horizontal(|ui| {
+            let path = st.load_path.trim().to_string();
+            if st.loading.is_some() {
+                ui.spinner();
+                ui.label("Reading ...");
+            } else if ui
+                .add_enabled(!path.is_empty(), egui::Button::new("Load"))
+                .clicked()
+            {
+                let slot = LoadSlot::default();
+                let (out, at) = (slot.clone(), path.clone());
+                webprobe_core::util::spawn_contained("scope-load", move || {
+                    let r = net::read_url_list(std::path::Path::new(&at));
+                    if let Ok(mut g) = out.lock() {
+                        *g = Some(r);
+                    }
+                });
+                st.loading = Some((include, path, slot));
+            }
+            if ui.button("Cancel").clicked() {
+                close = true;
+            }
+        });
+    });
+    if close || !open {
+        st.load_into = None;
+        st.loading = None;
+    }
 }
 
 fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
@@ -273,7 +649,7 @@ fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
     }
     hint(
         ui,
-        "With no include rules everything is in scope. A matching exclude rule always wins.",
+        "With no include rule nothing is in scope, as in Burp. A matching exclude rule always wins.",
     );
 }
 
@@ -346,7 +722,17 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
     if let Some(i) = remove {
         let mut certs = app.shared.egress.client_certs.lock();
         if i < certs.len() {
-            certs.remove(i);
+            let removed = certs.remove(i);
+            // #1022: the rule's keychain entry goes with it.
+            if let Err(e) = removed.release_key_reference(&certs) {
+                drop(certs);
+                crate::tools::log_orphaned_key(
+                    app,
+                    &removed.host_pattern,
+                    &removed.key_keychain,
+                    e,
+                );
+            }
         }
     }
     let form_id = ui.scope_id().with("client_cert_form");
@@ -369,22 +755,16 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
         }
         pick
     };
-    ui.horizontal(|ui| {
+    // #506 QA: the five controls are wider than the Settings dialog;
+    // they wrap instead of pushing Add off the right edge.
+    ui.horizontal_wrapped(|ui| {
         ui.add(
             egui::TextEdit::singleline(&mut host)
                 .hint_text("host or *.example.com")
                 .desired_width(170.0),
         );
-        ui.add(
-            egui::TextEdit::singleline(&mut cert_path)
-                .hint_text("certificate.pem or file.p12")
-                .desired_width(190.0),
-        );
-        ui.add(
-            egui::TextEdit::singleline(&mut key_path)
-                .hint_text("key.pem (blank: in the certificate file)")
-                .desired_width(230.0),
-        );
+        crate::file_chooser::path_field(ui, "client_cert_file", &mut cert_path, "certificate.pem or file.p12", 220.0, crate::file_chooser::Mode::Open);
+        crate::file_chooser::path_field(ui, "client_cert_key", &mut key_path, "key.pem (blank: in the certificate file)", 260.0, crate::file_chooser::Mode::Open);
         ui.add(
             egui::TextEdit::singleline(&mut password)
                 .password(true)
@@ -402,7 +782,7 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
                     let mut rule = rule;
                     #[cfg(feature = "keychain")]
                     if keychain_pick {
-                        match crate::project_io::move_rule_key_to_key_store(&mut rule) {
+                        match crate::tools::move_rule_key_to_key_store(&mut rule) {
                             Ok(()) => crate::feedback::toast(
                                 crate::feedback::Level::Success,
                                 "Private key kept in the OS keychain; the project stores only its reference",
@@ -415,10 +795,14 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
                     }
                     // An entry for this host that lost its key is replaced:
                     // the first matching rule wins (#698 h).
-                    let replaced = net::ClientCertRule::add_to(
+                    let added = net::ClientCertRule::add_to(
                         &mut app.shared.egress.client_certs.lock(),
                         rule,
                     );
+                    if let Some((reference, e)) = &added.orphaned {
+                        crate::tools::log_orphaned_key(app, host.trim(), reference, *e);
+                    }
+                    let replaced = added.replaced;
                     crate::feedback::toast(
                         crate::feedback::Level::Success,
                         if replaced {
@@ -782,15 +1166,20 @@ pub fn appearance_options(ui: &mut Ui) {
 /// `sendToIntruder` / `sendToComparer` / `sendToDecoder`). As in Burp, the
 /// current tab does not change.
 pub fn drain_tool_sends(app: &mut App) {
-    let sends = std::mem::take(&mut *app.shared.tool_sends.lock());
+    let sends = app.shared.ui_events.take_tool_sends();
     for send in sends {
         match send {
             webprobe_core::ext_calls::ToolSend::Intruder {
                 request,
                 target,
                 https,
+                tab_name,
             } => {
-                app.intr.req = crate::ui::request_for_tools(request.as_bytes());
+                // #663: a tab named as the extension asked, else the usual
+                // Send to Intruder tab.
+                app.intr
+                    .tab_for_send(Some(tab_name).filter(|n| !n.trim().is_empty()));
+                app.intr.req = crate::reqfmt::request_for_tools(request.as_bytes());
                 app.intr.https = https;
                 if !target.is_empty() {
                     app.intr.target = target;
@@ -824,10 +1213,13 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 .size(12.0)
                 .color(theme::ink_faint()),
         );
-        ui.add(
-            egui::TextEdit::singleline(&mut opts_path)
-                .desired_width(330.0)
-                .font(egui::TextStyle::Monospace),
+        crate::file_chooser::path_field(
+            ui,
+            "project_options_file",
+            &mut opts_path,
+            "project options .json",
+            360.0,
+            crate::file_chooser::Mode::Any,
         );
     });
     ui.horizontal(|ui| {
@@ -844,16 +1236,63 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 webprobe_core::burp_config::add_scope_options(&mut json, &scope);
                 webprobe_core::burp_config::scope_export_notes(&scope)
             };
+            webprobe_core::burp_config::add_out_of_scope_options(
+                &mut json,
+                &webprobe_core::net::out_of_scope_requests(&app.shared),
+            );
             webprobe_core::burp_config::add_repeater_options(
                 &mut json,
                 &app.rops.options_snapshot(),
             );
+            {
+                let request = app.shared.mr.request.lock().clone();
+                let response = app.shared.mr.response.lock().clone();
+                webprobe_core::burp_config::add_match_replace_options(
+                    &mut json,
+                    request.rules(),
+                    response.rules(),
+                );
+            }
+            if let Some(proxy) = json.get_mut("proxy").and_then(serde_json::Value::as_object_mut) {
+                proxy.insert(
+                    "http_history_display_filter".to_string(),
+                    app.hist.filter.to_burp_options(),
+                );
+                proxy.insert(
+                    "web_sockets_history_display_filter".to_string(),
+                    app.rops.ws_filter.to_burp_options(),
+                );
+            }
+            {
+                let macros = app.shared.session.macros.lock().clone();
+                let sessions = serde_json::json!({ "macros": webprobe_core::burp_config::export_macros(&macros) });
+                if let Some(po) = json
+                    .as_object_mut()
+                    .map(|root| root.entry("project_options").or_insert_with(|| serde_json::json!({})))
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    po.insert("sessions".to_string(), sessions);
+                }
+            }
+            if let Some(root) = json.as_object_mut() {
+                let l = &app.log.logger;
+                root.insert(
+                    "logger".to_string(),
+                    serde_json::json!({ "capture_filter": {
+                        "capture_memory_limit_mb": l.memory_limit / (1024 * 1024),
+                        "limit_request_response_size": {
+                            "capture_requests_up_to": crate::logger::size_label(l.request_cap),
+                            "capture_responses_up_to": crate::logger::size_label(l.response_cap)
+                        }
+                    }}),
+                );
+            }
+            // Burp's layout and printing (sections under project_options).
+            webprobe_core::burp_config::nest_project_options(&mut json);
             // The file holds the REST API keys: private from the first write.
             match webprobe_core::util::write_private(
                 std::path::Path::new(opts_path.trim()),
-                serde_json::to_string_pretty(&json)
-                    .unwrap_or_default()
-                    .as_bytes(),
+                webprobe_core::burp_config::burp_json(&json).as_bytes(),
             ) {
                 Ok(()) => {
                     // The notes describe the file; log them only once the
@@ -869,7 +1308,14 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 Err(e) => toast(Level::Error, format!("Could not save project options: {e}")),
             }
         }
-        if ui.button("Load project options").clicked() {
+        if ui
+            .add_enabled(
+                crate::file_chooser::names_a_file(ui, "project_options_file", &opts_path),
+                egui::Button::new("Load project options"),
+            )
+            .on_disabled_hover_text("Load needs an existing options file")
+            .clicked()
+        {
             let loaded = std::fs::read_to_string(opts_path.trim())
                 .map_err(|e| e.to_string())
                 .and_then(|t| {
@@ -895,6 +1341,62 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     {
                         *app.shared.scope.lock() = scope;
                         webprobe_core::ext_host::scope_changed(&app.shared);
+                    }
+                    if let Some(oos) =
+                        webprobe_core::burp_config::out_of_scope_from_options(&json, &mut notes)
+                    {
+                        webprobe_core::net::set_out_of_scope_requests(&app.shared, oos);
+                    }
+                    if let Some(f) = json
+                        .pointer("/proxy/http_history_display_filter")
+                        .or_else(|| json.pointer("/project_options/proxy/http_history_display_filter"))
+                    {
+                        app.hist.filter.apply_burp_options(f, &mut notes);
+                        app.hist.cache_key.clear();
+                    }
+                    {
+                        let cf = json
+                            .pointer("/logger/capture_filter")
+                            .or_else(|| json.pointer("/project_options/logger/capture_filter"));
+                        let l = &mut app.log.logger;
+                        if let Some(mb) = cf.and_then(|c| c.get("capture_memory_limit_mb")).and_then(serde_json::Value::as_u64) {
+                            l.memory_limit = usize::try_from(mb).unwrap_or(usize::MAX / (1024 * 1024)).saturating_mul(1024 * 1024);
+                        }
+                        for (key, slot) in [
+                            ("capture_requests_up_to", &mut l.request_cap),
+                            ("capture_responses_up_to", &mut l.response_cap),
+                        ] {
+                            if let Some(s) = cf
+                                .and_then(|c| c.pointer(&format!("/limit_request_response_size/{key}")))
+                                .and_then(serde_json::Value::as_str)
+                            {
+                                match crate::logger::parse_size_label(s) {
+                                    Some(n) => *slot = n,
+                                    None => notes.push(format!("logger.capture_filter.limit_request_response_size.{key} {s:?} is not a size; ignored")),
+                                }
+                            }
+                        }
+                    }
+                    if let Some(f) = json
+                        .pointer("/proxy/web_sockets_history_display_filter")
+                        .or_else(|| json.pointer("/project_options/proxy/web_sockets_history_display_filter"))
+                    {
+                        app.rops.ws_filter.apply_burp_options(f, &mut notes);
+                    }
+                    if let Some(m) = json.pointer("/project_options/sessions/macros") {
+                        let mut macros = app.shared.session.macros.lock().clone();
+                        webprobe_core::burp_config::apply_macros(m, &mut macros, &mut notes);
+                        *app.shared.session.macros.lock() = macros;
+                    }
+                    if let Some((request, response)) =
+                        webprobe_core::burp_config::match_replace_from_options(&json, &mut notes)
+                    {
+                        *app.shared.mr.request.lock() = std::sync::Arc::new(
+                            webprobe_core::rules::CompiledMrRules::new(request),
+                        );
+                        *app.shared.mr.response.lock() = std::sync::Arc::new(
+                            webprobe_core::rules::CompiledMrRules::new(response),
+                        );
                     }
                     let mut repeater =
                         webprobe_core::burp_config::RepeaterOptions::default();
@@ -946,8 +1448,21 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         if ui.button("Save user options").clicked() {
             let api = webprobe_core::burp_config::api_state(&app.shared).config.lock().clone();
-            let json = webprobe_core::burp_config::export_user_options(&api);
-            // The file holds the REST API keys: private from the first write.
+            let mut json = webprobe_core::burp_config::export_user_options(&api);
+            let mut conn_notes = Vec::new();
+            let connections = webprobe_core::burp_config::export_connections(
+                &app.shared.egress.rules.lock(),
+                &app.shared.egress.upstream.lock(),
+                &mut conn_notes,
+            );
+            if let Some(user) = json.get_mut("user_options").and_then(serde_json::Value::as_object_mut) {
+                user.insert("connections".to_string(), connections);
+            }
+            for n in conn_notes {
+                app.shared.log(&format!("Save user options: {n}"));
+            }
+            // The file holds the REST API keys and upstream proxy passwords:
+            // private from the first write.
             match webprobe_core::util::write_private(
                 std::path::Path::new(opts_path.trim()),
                 serde_json::to_string_pretty(&json)
@@ -961,7 +1476,14 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 Err(e) => toast(Level::Error, format!("Could not save user options: {e}")),
             }
         }
-        if ui.button("Load user options").clicked() {
+        if ui
+            .add_enabled(
+                crate::file_chooser::names_a_file(ui, "project_options_file", &opts_path),
+                egui::Button::new("Load user options"),
+            )
+            .on_disabled_hover_text("Load needs an existing options file")
+            .clicked()
+        {
             let loaded = std::fs::read_to_string(opts_path.trim())
                 .map_err(|e| e.to_string())
                 .and_then(|t| {
@@ -973,6 +1495,7 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     let mut notes = Vec::new();
                     webprobe_core::burp_config::apply_user_options(&json, &mut api, &mut notes);
                     *webprobe_core::burp_config::api_state(&app.shared).config.lock() = api.clone();
+                    webprobe_core::burp_config::apply_user_connections(&json, &app.shared, &mut notes);
                     // Apply a freshly enabled API at once; the server has no
                     // shutdown, so disabling takes effect on the next start.
                     if api.enabled && !webprobe_core::burp_config::api_state(&app.shared).started.swap(true, Ordering::SeqCst) {
@@ -1014,14 +1537,14 @@ mod tests {
         let mut app = crate::App::new(net::Shared::in_memory());
         let raw = vec![0xff, 0x00, b'a', 0xfe];
         app.shared
-            .tool_sends
-            .lock()
-            .push(webprobe_core::ext_calls::ToolSend::Comparer(raw.clone()));
+            .ui_events
+            .push(webprobe_core::net::EngineEvent::ToolSend(
+                webprobe_core::ext_calls::ToolSend::Comparer(raw.clone()),
+            ));
         app.shared
-            .tool_sends
-            .lock()
-            .push(webprobe_core::ext_calls::ToolSend::Comparer(
-                b"plain".to_vec(),
+            .ui_events
+            .push(webprobe_core::net::EngineEvent::ToolSend(
+                webprobe_core::ext_calls::ToolSend::Comparer(b"plain".to_vec()),
             ));
         drain_tool_sends(&mut app);
         assert_eq!(app.comparer.items.len(), 2);
@@ -1214,7 +1737,6 @@ mod save_restore_tests {
             app.proj.path = p2;
             webprobe_core::scan_config::shared_config(&app.shared)
                 .lock()
-                .http
                 .http2_enabled = false;
             save_project(&mut app, true).expect("project saves");
             let mut fresh = crate::App::new(net::Shared::in_memory());
@@ -1223,7 +1745,6 @@ mod save_restore_tests {
             let _ = tx.send((
                 webprobe_core::scan_config::shared_config(&fresh.shared)
                     .lock()
-                    .http
                     .http2_enabled,
                 fresh.proj.status.clone(),
             ));
@@ -1249,7 +1770,21 @@ mod save_restore_tests {
             let mut app = crate::App::new(net::Shared::in_memory());
             app.proj.path = path;
             app.intr.sets = vec![String::new()];
-            app.intr.sources = vec![PayloadSource::NullPayloads { count: 7 }];
+            app.intr.sources = vec![PayloadSource::NullPayloads {
+                count: 7,
+                indefinite: false,
+            }];
+            // #891: the set's processing rules, one of them off.
+            app.intr.rules = vec![vec![
+                webprobe_core::intruder::ProcessingRule {
+                    enabled: false,
+                    rule: webprobe_core::intruder::Processor::AddPrefix("p".into()),
+                },
+                webprobe_core::intruder::ProcessingRule::new(
+                    webprobe_core::intruder::Processor::Md5,
+                ),
+            ]];
+            let rules = app.intr.rules.clone();
             app.intr.x.settings.pool.max_concurrent = 2;
             app.intr.x.settings.grep_match.enabled = true;
             app.intr.update_host = false;
@@ -1258,14 +1793,16 @@ mod save_restore_tests {
                 replacement: "b".into(),
                 ..MrRule::new(MrScope::RequestBody)
             };
-            *app.shared.mr_request.lock() = std::sync::Arc::new(CompiledMrRules::new(vec![rule]));
+            *app.shared.mr.request.lock() = std::sync::Arc::new(CompiledMrRules::new(vec![rule]));
             save_project(&mut app, true).expect("project saves");
             let mut fresh = crate::App::new(net::Shared::in_memory());
             fresh.proj.path = app.proj.path.clone();
             restore_project(&mut fresh, true);
+            assert_eq!(fresh.intr.rules, rules, "processing rules saved");
             let scope = fresh
                 .shared
-                .mr_request
+                .mr
+                .request
                 .lock()
                 .rules()
                 .first()
@@ -1283,7 +1820,10 @@ mod save_restore_tests {
             .expect("save/restore finished");
         assert_eq!(
             sources,
-            [PayloadSource::NullPayloads { count: 7 }],
+            [PayloadSource::NullPayloads {
+                count: 7,
+                indefinite: false
+            }],
             "{status}"
         );
         assert_eq!(settings.pool.max_concurrent, 2);
@@ -2033,7 +2573,7 @@ mod save_restore_tests {
             named.key_pem.is_empty(),
             "a project-named key file was embedded"
         );
-        assert!(!project::has_private_key(&named.certificate_pem));
+        assert!(!crate::project::has_private_key(&named.certificate_pem));
         assert_eq!(named.key_path, key_path);
         let own = &saved.proxy.client_certificates[1];
         assert_eq!(
@@ -2103,7 +2643,8 @@ mod save_restore_tests {
     fn a_keychain_backed_key_saves_the_reference_not_the_secret() {
         let mut app = crate::App::new(net::Shared::in_memory());
         let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
-        let reference = webprobe_core::keystore::client_cert_key_reference("kc.test");
+        let reference =
+            webprobe_core::keystore::new_client_cert_key_reference("kc.test", &cert_pem).unwrap();
         webprobe_core::keystore::key_store()
             .set(&reference, &key_pem)
             .unwrap();
@@ -2126,12 +2667,18 @@ mod save_restore_tests {
         let entry = &data.proxy.client_certificates[0];
         assert_eq!(entry.key_keychain, reference);
         assert!(entry.key_pem.is_empty(), "keychain-backed key embedded");
-        assert!(!project::has_private_key(&entry.certificate_pem));
+        assert!(!crate::project::has_private_key(&entry.certificate_pem));
         let text = serde_json::to_string(&data).unwrap();
         assert!(!text.contains("PRIVATE KEY"), "secret in the project text");
-        // Opening resolves the reference through the store again.
+        // Opening the saved text resolves the reference through the store
+        // again (#1025: the text, re-parsed, not the in-memory snapshot).
+        let reparsed: project::ProjectData = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            reparsed.proxy.client_certificates[0].key_keychain,
+            reference
+        );
         let mut fresh = crate::App::new(net::Shared::in_memory());
-        apply_project(&mut fresh, &data, true);
+        apply_project(&mut fresh, &reparsed, true);
         assert_eq!(fresh.shared.egress.client_certs.lock()[0].key_pem, key_pem);
     }
 
@@ -2153,13 +2700,13 @@ mod save_restore_tests {
         let mut app = crate::App::new(net::Shared::in_memory());
         let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
         let combined = format!("{cert_pem}\n{key_pem}");
-        assert!(project::has_private_key(&combined));
+        assert!(crate::project::has_private_key(&combined));
         let file = dir.join("both.pem");
         std::fs::write(&file, &combined).unwrap();
         let rule = net::ClientCertRule::from_files("mtls.test", file.to_str().unwrap(), "", "")
             .expect("a combined file loads");
         assert!(rule.key_pem.is_empty() && rule.key_path.is_empty());
-        assert!(project::has_private_key(&rule.cert_pem));
+        assert!(crate::project::has_private_key(&rule.cert_pem));
         *app.shared.egress.client_certs.lock() = vec![rule];
 
         // Default: the saved project has no private key block anywhere.
@@ -2190,7 +2737,7 @@ mod save_restore_tests {
             .embed_client_keys
             .store(true, Ordering::SeqCst);
         let embedded = project_snapshot(&mut app);
-        assert!(project::has_private_key(
+        assert!(crate::project::has_private_key(
             &embedded.proxy.client_certificates[0].certificate_pem
         ));
 
@@ -2220,12 +2767,13 @@ mod save_restore_tests {
             key_from_project_path: false,
             key_keychain: String::new(),
         };
-        crate::project_io::move_rule_key_to_key_store(&mut rule).unwrap();
+        crate::tools::move_rule_key_to_key_store(&mut rule).unwrap();
         assert!(rule.key_path.is_empty());
-        assert_eq!(
-            rule.key_keychain,
-            webprobe_core::keystore::client_cert_key_reference("mtls.test")
-        );
+        assert!(webprobe_core::keystore::client_cert_key_reference_matches(
+            &rule.key_keychain,
+            "mtls.test",
+            &rule.cert_pem
+        ));
         // The store holds the secret; the in-memory rule keeps its copy.
         assert_eq!(
             webprobe_core::keystore::key_store()
@@ -2234,6 +2782,330 @@ mod save_restore_tests {
             Some(key_pem.as_str())
         );
         assert_eq!(rule.key_pem, key_pem);
+    }
+
+    /// #1021: a combined PEM (certificate and key in one file) is split:
+    /// the key goes to the store, the rule keeps only the certificate, and
+    /// a saved project carries neither key block nor secret.
+    #[test]
+    fn a_combined_pem_moves_its_key_to_the_store() {
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        let mut rule = net::ClientCertRule {
+            host_pattern: "combined.test".into(),
+            cert_pem: format!("{cert_pem}\n{key_pem}"),
+            cert_path: "/c/combined.pem".into(),
+            ..Default::default()
+        };
+        crate::tools::move_rule_key_to_key_store(&mut rule).unwrap();
+        assert!(!crate::project::has_private_key(&rule.cert_pem));
+        assert!(crate::project::has_private_key(&rule.key_pem));
+        let stored = webprobe_core::keystore::key_store()
+            .get(&rule.key_keychain)
+            .expect("key stored");
+        assert!(crate::tls::client_identity(&rule.cert_pem, &stored).is_ok());
+        app.shared.egress.client_certs.lock().push(rule.clone());
+        let data = project_snapshot(&mut app);
+        let text = serde_json::to_string(&data).unwrap();
+        assert!(!text.contains("PRIVATE KEY"), "secret in the project text");
+        let reparsed: project::ProjectData = serde_json::from_str(&text).unwrap();
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &reparsed, false);
+        let back = fresh.shared.egress.client_certs.lock()[0].clone();
+        assert!(crate::tls::client_identity(&back.cert_pem, &back.key_pem).is_ok());
+        // An entry with no key at all is refused.
+        let mut keyless = net::ClientCertRule {
+            host_pattern: "nokey.test".into(),
+            cert_pem,
+            ..Default::default()
+        };
+        assert_eq!(
+            crate::tools::move_rule_key_to_key_store(&mut keyless),
+            Err(webprobe_core::keystore::KeyStoreError::NoSecret)
+        );
+    }
+
+    /// #690: a PKCS#12 archive's key moves to the key store, so the project
+    /// opens again with the archive gone and no password asked: the saved
+    /// file carries the certificate and the reference, never the key or the
+    /// archive password.
+    #[test]
+    fn a_pkcs12_key_in_the_store_reopens_without_the_archive_or_its_password() {
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let dir = std::env::temp_dir().join(format!("wp-690-p12-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // The key and certificate come from openssl itself, as in the engine's
+        // PKCS#12 test: an older openssl (CI's) cannot read every PKCS#8 shape
+        // the CA helper writes.
+        let openssl = |args: &[&str]| {
+            let out = std::process::Command::new("openssl")
+                .current_dir(&dir)
+                .args(args)
+                .output()
+                .expect("openssl runs");
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        openssl(&[
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-sha256",
+            "-nodes",
+            "-keyout",
+            "key.pem",
+            "-out",
+            "cert.pem",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=p12.test",
+        ]);
+        openssl(&[
+            "pkcs12",
+            "-export",
+            "-inkey",
+            "key.pem",
+            "-in",
+            "cert.pem",
+            "-out",
+            "client.p12",
+            "-passout",
+            "pass:p12-archive-pass",
+        ]);
+        let p12 = dir.join("client.p12");
+        let mut rule = net::ClientCertRule::from_files(
+            "p12.test",
+            p12.to_str().unwrap(),
+            "",
+            "p12-archive-pass",
+        )
+        .unwrap();
+        crate::tools::move_rule_key_to_key_store(&mut rule).unwrap();
+        app.shared.egress.client_certs.lock().push(rule);
+        let text = serde_json::to_string(&project_snapshot(&mut app)).unwrap();
+        assert!(!text.contains("PRIVATE KEY"), "key in the project text");
+        assert!(
+            !text.contains("p12-archive-pass"),
+            "password in the project text"
+        );
+        // The archive is gone; the store still has the key.
+        std::fs::remove_dir_all(&dir).unwrap();
+        let reparsed: project::ProjectData = serde_json::from_str(&text).unwrap();
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &reparsed, false);
+        let back = fresh.shared.egress.client_certs.lock()[0].clone();
+        assert_eq!(back.host_pattern, "p12.test");
+        assert!(crate::tls::client_identity(&back.cert_pem, &back.key_pem).is_ok());
+    }
+
+    /// #886 items 5 and 7: a reset that left the rules in place (another
+    /// page's) adds no copy of a kept rule, and a key the user picked stays
+    /// user-picked after the reset re-read it.
+    #[test]
+    fn restoring_kept_keys_adds_no_copy_and_keeps_the_key_source() {
+        let app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        {
+            let mut rules = app.shared.egress.client_certs.lock();
+            rules.push(net::ClientCertRule {
+                host_pattern: "p12.test".into(),
+                cert_pem: cert_pem.clone(),
+                key_pem: key_pem.clone(),
+                cert_path: "/c/client.p12".into(),
+                ..Default::default()
+            });
+            rules.push(net::ClientCertRule {
+                host_pattern: "picked.test".into(),
+                cert_pem: cert_pem.clone(),
+                key_pem: key_pem.clone(),
+                key_path: "/c/picked-key.pem".into(),
+                key_from_project_path: false,
+                ..Default::default()
+            });
+        }
+        let (other_cert, _) = app.shared.mitm.client_certificate("other").unwrap();
+        {
+            let mut rules = app.shared.egress.client_certs.lock();
+            // #1107 review: a user-picked certificate file that carries its key.
+            rules.push(net::ClientCertRule {
+                host_pattern: "both.test".into(),
+                cert_pem: format!("{cert_pem}\n{key_pem}"),
+                cert_path: "/c/both.pem".into(),
+                ..Default::default()
+            });
+            // Same host and key path, another certificate, from the project.
+            rules.push(net::ClientCertRule {
+                host_pattern: "picked.test".into(),
+                cert_pem: other_cert.clone(),
+                key_pem: key_pem.clone(),
+                key_path: "/c/picked-key.pem".into(),
+                key_from_project_path: true,
+                ..Default::default()
+            });
+        }
+        let kept = crate::project_io::keep_unrecoverable_client_keys(&app);
+        // The reset re-read the picked keys through the project path.
+        app.shared.egress.client_certs.lock()[1].key_from_project_path = true;
+        app.shared.egress.client_certs.lock()[2].key_from_project_path = true;
+        for _ in 0..2 {
+            let again = crate::project_io::keep_unrecoverable_client_keys(&app);
+            assert_eq!(crate::project_io::restore_kept_client_keys(&app, again), 0);
+        }
+        assert_eq!(crate::project_io::restore_kept_client_keys(&app, kept), 0);
+        let rules = app.shared.egress.client_certs.lock();
+        assert_eq!(rules.len(), 4, "no copies after repeated resets");
+        assert!(
+            !rules[1].key_from_project_path,
+            "the picked key stays user-picked"
+        );
+        assert!(
+            !rules[2].key_from_project_path,
+            "a picked certificate file with its key stays user-picked"
+        );
+        assert!(
+            rules[3].key_from_project_path,
+            "another certificate with the same host and key path stays the project's"
+        );
+    }
+
+    /// #1024: a keychain-backed rule survives a settings reset with its
+    /// reference, and putting it back never replaces a keyless rule for the
+    /// same host that has another certificate (#1107 review).
+    #[test]
+    fn restore_defaults_keeps_a_keychain_rule_and_other_certificates() {
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        let (other_cert, _) = app.shared.mitm.client_certificate("other").unwrap();
+        let reference = "keychain:client-cert-key/kc.test/ab/cd".to_string();
+        app.shared
+            .egress
+            .client_certs
+            .lock()
+            .push(net::ClientCertRule {
+                host_pattern: "kc.test".into(),
+                cert_pem: cert_pem.clone(),
+                key_pem: key_pem.clone(),
+                key_keychain: reference.clone(),
+                ..Default::default()
+            });
+        let kept = crate::project_io::keep_unrecoverable_client_keys(&app);
+        assert_eq!(kept.len(), 1);
+        let current = crate::project_io::project_snapshot(&mut app);
+        let reset = crate::project::with_section_defaults(
+            &current,
+            crate::project::SettingsSection::Network,
+        );
+        crate::project_io::apply_project(&mut app, &reset, false);
+        // A keyless rule for the same host with another certificate, as a
+        // config file installs.
+        app.shared
+            .egress
+            .client_certs
+            .lock()
+            .push(net::ClientCertRule {
+                host_pattern: "KC.test".into(),
+                cert_pem: other_cert.clone(),
+                ..Default::default()
+            });
+        assert_eq!(crate::project_io::restore_kept_client_keys(&app, kept), 1);
+        let rules = app.shared.egress.client_certs.lock();
+        assert_eq!(rules.len(), 2, "{} rules", rules.len());
+        assert!(
+            rules.iter().any(|r| r.cert_pem == other_cert),
+            "the other certificate stays"
+        );
+        let back = rules.iter().find(|r| r.cert_pem == cert_pem).unwrap();
+        assert_eq!(back.key_keychain, reference);
+        assert!(!back.key_pem.is_empty());
+    }
+
+    /// #1112: a reset publishes the certificate list with the kept rules
+    /// already in it: a connection looking the host up while resets run
+    /// always finds the kept key.
+    #[test]
+    fn a_reset_never_publishes_the_list_without_the_kept_keys() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        // No file to come back from: kept across a reset.
+        app.shared
+            .egress
+            .client_certs
+            .lock()
+            .push(net::ClientCertRule {
+                host_pattern: "kept.test".into(),
+                cert_pem,
+                key_pem,
+                ..Default::default()
+            });
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let (looks, misses) = (
+            std::sync::Arc::new(AtomicUsize::new(0)),
+            std::sync::Arc::new(AtomicUsize::new(0)),
+        );
+        let looking = std::sync::Arc::new(AtomicBool::new(false));
+        let reader = {
+            let (shared, stop, looks, misses, looking) = (
+                app.shared.clone(),
+                stop.clone(),
+                looks.clone(),
+                misses.clone(),
+                looking.clone(),
+            );
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    looking.store(true, Ordering::SeqCst);
+                    let rule = net::client_cert_rule_for(&shared, "kept.test");
+                    looking.store(false, Ordering::SeqCst);
+                    if rule.is_none_or(|r| r.key_pem.is_empty()) {
+                        misses.fetch_add(1, Ordering::SeqCst);
+                    }
+                    looks.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        };
+        // Review: every reset holds its window open until the reader is in a
+        // lookup, so each window is sampled (with the gate the lookup waits
+        // for the reset; without it, it runs and sees the reset list).
+        let reader_in_a_lookup = || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !looking.load(Ordering::SeqCst) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the reader never looked"
+                );
+                std::thread::yield_now();
+            }
+        };
+        for _ in 0..25 {
+            let n = crate::project_io::reset_keeping_client_keys(&mut app, |app| {
+                let current = crate::project_io::project_snapshot(app);
+                let reset = crate::project::with_section_defaults(
+                    &current,
+                    crate::project::SettingsSection::Network,
+                );
+                crate::project_io::apply_project(app, &reset, false);
+                reader_in_a_lookup();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(n, 1, "the key is put back each time");
+        }
+        stop.store(true, Ordering::SeqCst);
+        reader.join().unwrap();
+        assert!(looks.load(Ordering::SeqCst) > 0);
+        assert_eq!(
+            misses.load(Ordering::SeqCst),
+            0,
+            "a lookup saw the list without the kept key"
+        );
     }
 
     /// #698 c: Restore defaults keeps the in-memory client-certificate keys
@@ -2255,7 +3127,12 @@ mod save_restore_tests {
         {
             let mut rules = app.shared.egress.client_certs.lock();
             rules.push(rule("p12.test", "/c/client.p12", ""));
-            rules.push(rule("file.test", "/c/cert.pem", "/c/key.pem"));
+            // #886 item 1: a key file that is there and holds the key.
+            let dir = std::env::temp_dir().join(format!("wp-reset-keys-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let key_file = dir.join("key.pem");
+            std::fs::write(&key_file, &key_pem).unwrap();
+            rules.push(rule("file.test", "/c/cert.pem", key_file.to_str().unwrap()));
         }
         let kept = crate::project_io::keep_unrecoverable_client_keys(&app);
         assert_eq!(kept.len(), 1);
@@ -2504,6 +3381,7 @@ mod save_restore_tests {
 
         let mut app = crate::App::new(net::Shared::in_memory());
         app.comparer.window = Some((0, 1, false));
+        app.comparer.diff_cursor = [None; 2];
         app.comparer.result = Some(crate::compare::compare(
             b"one two",
             b"one three",
@@ -2533,14 +3411,20 @@ mod save_restore_tests {
                 provider: "gen".into(),
                 payloads: Vec::new(),
             },
-            PayloadSource::NullPayloads { count: 2 },
+            PayloadSource::NullPayloads {
+                count: 2,
+                indefinite: false,
+            },
         ];
         let fetched = vec![
             PayloadSource::Extension {
                 provider: "gen".into(),
                 payloads: vec!["alpha".into(), "beta".into()],
             },
-            PayloadSource::NullPayloads { count: 2 },
+            PayloadSource::NullPayloads {
+                count: 2,
+                indefinite: false,
+            },
         ];
         intruder::remember_extension_payloads(&mut app.intr.sources, &fetched);
         let data = project_snapshot(&mut app);
@@ -2553,7 +3437,10 @@ mod save_restore_tests {
                     provider: "gen".into(),
                     payloads: vec!["alpha".into(), "beta".into()],
                 },
-                PayloadSource::NullPayloads { count: 2 },
+                PayloadSource::NullPayloads {
+                    count: 2,
+                    indefinite: false
+                },
             ]
         );
     }
@@ -2659,4 +3546,197 @@ mod save_restore_tests {
         );
         assert_eq!(response, "200 OK", "response evidence preserved");
     }
+}
+
+#[cfg(test)]
+mod scope_table_tests {
+    use crate::net;
+
+    fn fresh_file(name: &str, body: &[u8]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("wp-scope-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scope.txt");
+        std::fs::write(&path, body).unwrap();
+        path
+    }
+
+    /// #953 acceptance, through the Load path (the worker's read, then the
+    /// import into the shared scope): a 3-URL file adds 3 include rules (a
+    /// byte-order mark, a comment, a blank line and a non-URL are not
+    /// rules), loading it again adds none, and a matching exclude rule
+    /// still wins.
+    #[test]
+    fn loading_a_url_file_adds_one_rule_per_url_and_exclude_wins() {
+        let shared = net::Shared::in_memory();
+        let path = fresh_file(
+            "load",
+            "\u{feff}https://app.test/api\n# engagement scope\n\nhttp://10.0.0.5:8080/\nhttps://cdn.test\nnot a url\n".as_bytes(),
+        );
+        let p = path.display().to_string();
+        let out = super::finish_load(&shared, net::read_url_list(&path), true, &p).unwrap();
+        assert_eq!(
+            out,
+            net::UrlListImport {
+                added: 3,
+                present: 0,
+                bad: 1
+            }
+        );
+        let again = super::finish_load(&shared, net::read_url_list(&path), true, &p).unwrap();
+        assert_eq!((again.added, again.present), (0, 3));
+        assert_eq!(
+            super::import_message(again, true, "file").0,
+            crate::feedback::Level::Info
+        );
+
+        let ex = super::import_url_list(&shared, "https://app.test/api/admin", false, "clipboard");
+        assert_eq!(ex.added, 1);
+        let scope = shared.scope.lock();
+        assert_eq!(scope.advanced_rules().len(), 4);
+        let adv = net::ScopeRules::with_advanced(Vec::new(), scope.advanced_rules().to_vec(), true);
+        assert!(adv.in_scope("https://app.test/api/users"));
+        assert!(
+            !adv.in_scope("https://app.test/api/admin/x"),
+            "exclude wins"
+        );
+        assert!(!adv.in_scope("https://other.test/"));
+        drop(scope);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+
+        assert!(
+            super::finish_load(
+                &shared,
+                net::read_url_list(std::path::Path::new("/nonexistent/x")),
+                true,
+                "x"
+            )
+            .is_none()
+        );
+    }
+
+    /// #953 review: an imported URL whose rule is there but disabled stays
+    /// disabled; the rule's side is part of what makes it the same.
+    #[test]
+    fn importing_a_present_url_keeps_its_rule_disabled() {
+        let shared = net::Shared::in_memory();
+        let mut off = net::AdvancedScopeRule::from_url("https://a.test/x", true).unwrap();
+        off.enabled = false;
+        *shared.scope.lock() = net::ScopeRules::with_advanced(Vec::new(), vec![off.clone()], true);
+        let out = super::import_url_list(&shared, "https://a.test/x\n", true, "clipboard");
+        assert_eq!((out.added, out.present), (0, 1));
+        assert_eq!(shared.scope.lock().advanced_rules(), [off]);
+        let out = super::import_url_list(&shared, "https://a.test/x\n", false, "clipboard");
+        assert_eq!(out.added, 1, "the exclude rule is a different rule");
+    }
+
+    /// #953 review: Edit writes only onto the rule it opened with.
+    #[test]
+    fn an_edit_is_not_saved_over_a_changed_rule() {
+        let shared = net::Shared::in_memory();
+        let rule = net::AdvancedScopeRule::from_url("https://a.test/", true).unwrap();
+        *shared.scope.lock() = net::ScopeRules::with_advanced(Vec::new(), vec![rule.clone()], true);
+        let mut draft = rule.clone();
+        draft.include = false;
+        let edit = super::ScopeEdit {
+            index: 0,
+            original: rule.clone(),
+            draft: draft.clone(),
+        };
+        assert!(super::replace_rule(&shared, &edit));
+        assert_eq!(
+            shared.scope.lock().advanced_rules(),
+            [draft.clone()],
+            "moved to Exclude"
+        );
+        assert!(
+            !super::replace_rule(&shared, &edit),
+            "the rule is no longer the original"
+        );
+    }
+
+    /// #953 review: a file past the limit is refused.
+    #[test]
+    fn an_oversized_url_file_is_refused() {
+        let path = fresh_file(
+            "big",
+            &vec![b'a'; usize::try_from(net::URL_LIST_MAX_BYTES).unwrap() + 1],
+        );
+        assert!(net::read_url_list(&path).is_err());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}
+
+pub(crate) fn facts(ui: &mut Ui, rows: &[(&str, &str)]) {
+    egui::Grid::new("facts")
+        .num_columns(2)
+        .striped(true)
+        .show(ui, |ui| {
+            for (k, v) in rows {
+                ui.label(RichText::new(*k).size(12.5).color(theme::ink_faint()));
+                ui.label(
+                    RichText::new(*v)
+                        .monospace()
+                        .size(12.0)
+                        .color(theme::ink_dim()),
+                );
+                ui.end_row();
+            }
+        });
+}
+
+/// Logs a client-certificate keychain entry the store could not delete.
+/// The host and the reference can come from a project file, so control
+/// characters are escaped and cannot forge extra event-log lines (review of
+/// #1096).
+pub(crate) fn log_orphaned_key(
+    app: &App,
+    host: &str,
+    reference: &str,
+    e: webprobe_core::keystore::KeyStoreError,
+) {
+    app.shared.log(&format!(
+        "Client certificate for {}: {e}; remove keychain entry {} by hand",
+        host.escape_debug(),
+        reference.escape_debug()
+    ));
+}
+
+/// #690: the desktop add-certificate flow's keychain option. Moves the
+/// rule's private key into the active key store, marks the rule with the
+/// reference (saved projects carry the reference, not the key) and drops
+/// the key's file path. The in-memory copy stays for the run. Compiled
+/// for feature builds and tests: the checkbox that calls it is a
+/// `keychain`-feature UI element.
+///
+/// A combined PEM (certificate and key in one file) is split first: the key
+/// blocks move to the store and the rule keeps only the certificate (#1021).
+/// The reference is per rule, from the host and the certificate's SHA-256,
+/// so two rules for one host keep separate entries (#1023).
+#[cfg(any(feature = "keychain", test))]
+pub(crate) fn move_rule_key_to_key_store(
+    rule: &mut net::ClientCertRule,
+) -> Result<(), webprobe_core::keystore::KeyStoreError> {
+    let combined = rule.key_pem.is_empty() && crate::project::has_private_key(&rule.cert_pem);
+    let key_pem = if combined {
+        crate::project::private_key_blocks(&rule.cert_pem)
+    } else {
+        rule.key_pem.clone()
+    };
+    if key_pem.is_empty() {
+        return Err(webprobe_core::keystore::KeyStoreError::NoSecret);
+    }
+    let cert_pem = if combined {
+        crate::project::strip_private_keys(&rule.cert_pem)
+    } else {
+        rule.cert_pem.clone()
+    };
+    let reference =
+        webprobe_core::keystore::new_client_cert_key_reference(&rule.host_pattern, &cert_pem)
+            .ok_or(webprobe_core::keystore::KeyStoreError::NoCertificate)?;
+    webprobe_core::keystore::key_store().set(&reference, &key_pem)?;
+    rule.cert_pem = cert_pem;
+    rule.key_pem = key_pem;
+    rule.key_keychain = reference;
+    rule.key_path.clear();
+    Ok(())
 }

@@ -1,35 +1,57 @@
-name: Pinned Montoya API
-description: Restore or fetch the test API, verifying its SHA256 on every use.
+name: Pinned API jar
+description: Restore or fetch a pinned test API jar from the cross-run cache or upstream, verifying its SHA256 on every use.
 inputs:
   url:
-    description: Existing pinned upstream URL used by the calling job.
+    description: Pinned upstream URL of the jar.
     required: false
     default: https://repo.maven.apache.org/maven2/net/portswigger/burp/extensions/montoya-api/2026.7/montoya-api-2026.7.jar
+  sha256:
+    description: Pinned SHA-256 of the jar; the cache key and the verification on every use.
+    required: false
+    default: cb852b7b883290fcc1d21b13d80fa10f5b13a0f57335d710d2b1e5956ecb2a94
+  name:
+    description: Cache key prefix, identifying the jar family.
+    required: false
+    default: montoya-api
+  dest:
+    description: Where the verified jar lands. Defaults to runner.temp/montoya-api.jar for the Montoya API callers that predate this input.
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
     - name: Test cache integrity failure paths (offline)
       shell: bash
       run: python3 "$GITHUB_WORKSPACE/scripts/test-ci-montoya-cache.py"
-    - name: Restore pinned Montoya API cache
+    - name: Restore pinned jar cache
       id: restore
       uses: actions/cache/restore@v4
       with:
-        path: ${{ runner.temp }}/montoya-api.jar
+        path: ${{ runner.temp }}/pinned-jars/${{ inputs.sha256 }}.jar
         # No broad restore keys. Version and checksum identify immutable bytes.
-        key: montoya-api-v1-${{ runner.os }}-2026.7-cb852b7b883290fcc1d21b13d80fa10f5b13a0f57335d710d2b1e5956ecb2a94
-    - name: Verify cached API or fetch and verify on miss
+        key: ${{ inputs.name }}-v1-${{ runner.os }}-${{ inputs.sha256 }}
+    - name: Verify cached jar or fetch and verify on miss
       shell: bash
       env:
-        MONTOYA_URL: ${{ inputs.url }}
-        MONTOYA_FETCH_SCRIPT: ${{ github.action_path }}/fetch.sh
+        JAR_URL: ${{ inputs.url }}
+        JAR_SHA256: ${{ inputs.sha256 }}
+        JAR_DEST: ${{ inputs.dest }}
+        FETCH_SCRIPT: ${{ github.action_path }}/fetch.sh
       run: |
-        bash "$MONTOYA_FETCH_SCRIPT" "$MONTOYA_URL" \
-          cb852b7b883290fcc1d21b13d80fa10f5b13a0f57335d710d2b1e5956ecb2a94 \
-          "$RUNNER_TEMP/montoya-api.jar"
-    - name: Save verified pinned Montoya API
+        set -euo pipefail
+        mkdir -p "$RUNNER_TEMP/pinned-jars"
+        cache_file="$RUNNER_TEMP/pinned-jars/$JAR_SHA256.jar"
+        # fetch.sh verifies an existing file and only downloads on a miss.
+        bash "$FETCH_SCRIPT" "$JAR_URL" "$JAR_SHA256" "$cache_file"
+        dest="${JAR_DEST:-$RUNNER_TEMP/montoya-api.jar}"
+        if [ "$cache_file" != "$dest" ]; then
+          cp "$cache_file" "$dest"
+          # The copy is verified again at its real path.
+          printf '%s  %s\n' "$JAR_SHA256" "$dest" | sha256sum --check -
+        fi
+    - name: Save verified pinned jar
       if: steps.restore.outputs.cache-hit != 'true'
       uses: actions/cache/save@v4
       with:
-        path: ${{ runner.temp }}/montoya-api.jar
-        key: montoya-api-v1-${{ runner.os }}-2026.7-cb852b7b883290fcc1d21b13d80fa10f5b13a0f57335d710d2b1e5956ecb2a94
+        path: ${{ runner.temp }}/pinned-jars/${{ inputs.sha256 }}.jar
+        key: ${{ inputs.name }}-v1-${{ runner.os }}-${{ inputs.sha256 }}

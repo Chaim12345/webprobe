@@ -17,13 +17,22 @@ pub struct ExtView {
     pub loading: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// Set when a load from the Add dialog succeeded (closes the dialog).
     pub add_done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Add dialog: where output and errors go, and auto-reload (#1002).
+    pub add_routing: webprobe_core::ext_store::OutputRouting,
+    pub add_auto_reload: bool,
+    /// Add dialog: the result screen of the last load (#1002).
+    pub add_result: std::sync::Arc<std::sync::Mutex<Option<crate::extensions_ui::AddResult>>>,
     /// A tab refresh is in flight / when the last one started (UI time).
     pub tab_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// F-21: unanswered "may this extension use WebProbe AI?" questions.
+    pub ai_consent: crate::extensions_ui::AiConsent,
     pub tab_at: f64,
     /// Extensions > Custom scan checks: path of the BCheck file to load.
     pub bcheck_load_path: String,
     /// Extensions > Custom scan checks: cached parse summaries (R-14).
     pub bcheck_ui_cache: crate::extensions_ui::BcheckUiCache,
+    /// #1003: the Installed table's Search text (matches names).
+    pub search: String,
 }
 
 impl ExtView {
@@ -35,6 +44,9 @@ impl ExtView {
         // A click while the dialog is already open keeps what was typed.
         if !self.add_open {
             self.add_path.clear();
+            if let Ok(mut r) = self.add_result.lock() {
+                *r = None;
+            }
         }
         self.add_open = true;
     }
@@ -56,10 +68,15 @@ impl Default for ExtView {
             add_kind: webprobe_core::ext_store::Kind::Process,
             loading: Default::default(),
             add_done: Default::default(),
+            add_routing: Default::default(),
+            add_auto_reload: false,
+            add_result: Default::default(),
             tab_busy: Default::default(),
             tab_at: 0.0,
             bcheck_load_path: String::new(),
             bcheck_ui_cache: Default::default(),
+            search: String::new(),
+            ai_consent: crate::extensions_ui::AiConsent::default(),
         }
     }
 }

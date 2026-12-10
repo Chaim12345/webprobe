@@ -180,13 +180,13 @@ impl CompareUi {
             Items::Branch => v
                 .into_iter()
                 .filter(|e| {
-                    crate::engagement::origin_of(e) == self.origin
+                    crate::site_index::origin_of(e) == self.origin
                         && smc::path_in_branch(&e.path, &self.branch)
                 })
                 .collect(),
             Items::InScope => v
                 .into_iter()
-                .filter(|e| webprobe_core::net::in_scope(shared, &crate::engagement::url_of(e)))
+                .filter(|e| webprobe_core::net::in_scope(shared, &crate::site_index::url_of(e)))
                 .collect(),
         }
     }
@@ -242,6 +242,7 @@ impl CompareUi {
 
 fn source_picker(
     ui: &mut egui::Ui,
+    id: &str,
     title: &str,
     src: &mut Source,
     path: &mut String,
@@ -256,12 +257,16 @@ fn source_picker(
     ui.radio_value(src, Source::Current, "Use current site map");
     ui.horizontal(|ui| {
         ui.radio_value(src, Source::Project, "Load from project file");
-        ui.add_enabled(
-            *src == Source::Project,
-            egui::TextEdit::singleline(path)
-                .hint_text("/path/to/project.json")
-                .desired_width(320.0),
-        );
+        ui.add_enabled_ui(*src == Source::Project, |ui| {
+            crate::file_chooser::path_field(
+                ui,
+                id,
+                path,
+                "/path/to/project.json",
+                350.0,
+                crate::file_chooser::Mode::Open,
+            );
+        });
     });
     if allow_rerequest {
         ui.radio_value(
@@ -290,7 +295,7 @@ pub fn window(app: &mut crate::App, ctx: &egui::Context) {
     if !app.eng.compare.open {
         return;
     }
-    let current = crate::engagement::site_entries(app);
+    let current = crate::site_index::site_entries(app);
     let shared = app.shared.clone();
     let st = &mut app.eng.compare;
     // Pick up a finished job.
@@ -327,10 +332,10 @@ pub fn window(app: &mut crate::App, ctx: &egui::Context) {
             0 => {
                 ui.label(RichText::new("Choose the two site maps. Site map 2 can be site map 1 requested again in another session context: configure session handling rules for the Target tool first.").size(12.5).color(theme::ink_dim()));
                 ui.add_space(6.0);
-                source_picker(ui, "Site map 1", &mut st.src[0], &mut st.path[0], false);
+                source_picker(ui, "sitemap_compare_project_1", "Site map 1", &mut st.src[0], &mut st.path[0], false);
                 ui.add_space(6.0);
                 let (s2, p2) = (&mut st.src[1], &mut st.path[1]);
-                source_picker(ui, "Site map 2", s2, p2, true);
+                source_picker(ui, "sitemap_compare_project_2", "Site map 2", s2, p2, true);
                 ui.add_space(6.0);
                 ui.label(RichText::new("Items").strong().size(13.0).color(c(theme::ORANGE)));
                 ui.radio_value(&mut st.items, Items::All, "All site map items");
@@ -484,7 +489,7 @@ fn results(ui: &mut egui::Ui, st: &mut CompareUi) {
                             RichText::new((n + 1).to_string()).font(font.clone()),
                         );
                         for t in [
-                            crate::engagement::origin_of(e),
+                            crate::site_index::origin_of(e),
                             e.method.clone(),
                             e.path.clone(),
                             s1,

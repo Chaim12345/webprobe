@@ -18,12 +18,17 @@ pub enum Function {
     /// S-03: an active scan check, run once per audited request.
     #[serde(rename = "SCAN_CHECK_ACTIVE_PER_REQUEST")]
     ScanCheckActivePerRequest,
+    /// #1205: a Repeater custom action, run on demand against the selected
+    /// message; what it logs is its output.
+    #[serde(rename = "CUSTOM_ACTION")]
+    CustomAction,
 }
 impl Function {
     pub fn kind(self) -> crate::bambda::Kind {
         match self {
             Self::ViewFilter => crate::bambda::Kind::Filter,
             Self::CustomColumn => crate::bambda::Kind::Column,
+            Self::CustomAction => crate::bambda::Kind::CustomAction,
             // An active check is not run by the one-shot runner (see
             // `bambda_active`); callers ask `is_active` first.
             Self::ScanCheckPassive | Self::ScanCheckActive | Self::ScanCheckActivePerRequest => {
@@ -38,6 +43,16 @@ impl Function {
             Self::ScanCheckActive | Self::ScanCheckActivePerRequest
         )
     }
+    /// Where Burp files a script of this function.
+    pub fn location(self) -> Location {
+        if self.is_scan_check() {
+            Location::Scanner
+        } else if self == Self::CustomAction {
+            Location::Repeater
+        } else {
+            Location::ProxyHttpHistory
+        }
+    }
     /// Any kind of scan check.
     pub fn is_scan_check(self) -> bool {
         self == Self::ScanCheckPassive || self.is_active()
@@ -49,6 +64,7 @@ impl Function {
             Self::ScanCheckPassive => "Passive scan check",
             Self::ScanCheckActive => "Active scan check (per insertion point)",
             Self::ScanCheckActivePerRequest => "Active scan check (per request)",
+            Self::CustomAction => "Custom action",
         }
     }
 }
@@ -59,6 +75,9 @@ pub enum Location {
     /// Where Burp files scan-check Bambdas.
     #[serde(rename = "SCANNER")]
     Scanner,
+    /// Where Burp files custom actions (#1205).
+    #[serde(rename = "REPEATER")]
+    Repeater,
 }
 
 impl Location {
@@ -66,6 +85,7 @@ impl Location {
         match self {
             Self::ProxyHttpHistory => "HTTP history",
             Self::Scanner => "Scanner",
+            Self::Repeater => "Repeater",
         }
     }
 }
@@ -155,6 +175,52 @@ impl Script {
     }
 }
 
+/// What Burp 2026.7.1 reports for a Bambda file an extension imports
+/// (`importBambda`; burp.Zsue, burp.Zch9, burp.Zbgj): text that is not a
+/// YAML mapping is read as a script whose source is the whole text, then
+/// each blank or missing required field is named, in Burp's order. A
+/// function or location that is not one of the known values counts as
+/// missing. Empty when every field is present.
+pub fn import_field_errors(text: &str) -> Vec<String> {
+    let parsed = yaml_serde::from_str::<yaml_serde::Value>(text).ok();
+    let map = parsed.as_ref().filter(|v| v.as_mapping().is_some());
+    let field = |key: &str| -> Option<String> {
+        match map?.get(key)? {
+            yaml_serde::Value::String(s) => Some(s.clone()),
+            yaml_serde::Value::Number(n) => Some(n.to_string()),
+            yaml_serde::Value::Bool(b) => Some(b.to_string()),
+            _ => None,
+        }
+    };
+    let blank = |v: &Option<String>| v.as_deref().is_none_or(|s| s.trim().is_empty());
+    let source = if map.is_some() {
+        field("source")
+    } else {
+        Some(text.to_string())
+    };
+    let function = field("function")
+        .and_then(|f| yaml_serde::from_value::<Function>(yaml_serde::Value::String(f)).ok());
+    let location = field("location")
+        .and_then(|l| yaml_serde::from_value::<Location>(yaml_serde::Value::String(l)).ok());
+    let mut errors = Vec::new();
+    if blank(&field("id")) {
+        errors.push("id is required".to_string());
+    }
+    if blank(&field("name")) {
+        errors.push("name is required".to_string());
+    }
+    if blank(&source) {
+        errors.push("source is required".to_string());
+    }
+    if function.is_none() {
+        errors.push("function is required".to_string());
+    }
+    if location.is_none() {
+        errors.push("location is required".to_string());
+    }
+    errors
+}
+
 #[derive(Default, Debug)]
 pub struct LoadReport {
     pub scripts: Vec<Script>,
@@ -230,6 +296,21 @@ impl Store {
         let destination = self.dir.join(format!("{}.bambda", script.id));
         regular_if_exists(&destination)?;
         atomic_write(&destination, yaml.as_bytes(), overwrite)
+    }
+    /// When the script's library file was last written (Burp's "Date last
+    /// modified"); None when it is not saved or cannot be read (#1008).
+    pub fn modified(&self, script: &Script) -> Option<std::time::SystemTime> {
+        std::fs::metadata(self.dir.join(format!("{}.bambda", script.id)))
+            .and_then(|m| m.modified())
+            .ok()
+    }
+    /// Burp's Import: read a .bambda file and save it into the library as
+    /// it is (never run). A script whose id is already saved is refused
+    /// with [`Error::Conflict`]; nothing is replaced (#1008).
+    pub fn import(&self, path: &std::path::Path) -> Result<Script, Error> {
+        let script = Script::load(path)?;
+        self.save(&script, false)?;
+        Ok(script)
     }
     pub fn delete(&self, script: &Script) -> Result<(), Error> {
         script.validate()?;
@@ -384,5 +465,65 @@ fn regular_if_exists(path: &std::path::Path) -> Result<bool, Error> {
         )),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(e.into()),
+    }
+}
+
+#[cfg(test)]
+mod import_tests {
+    /// #1008 acceptance: two saved scripts are two rows; Import of a
+    /// .bambda file adds a row; importing it again replaces nothing.
+    #[test]
+    fn import_adds_a_saved_script_and_never_replaces() {
+        let root = std::env::temp_dir().join(format!("wp-bambda-import-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let store = super::Store::new(root.join("lib"));
+        for name in ["first", "second"] {
+            let script = super::Script::new(
+                name.into(),
+                super::Function::ViewFilter,
+                "return true;".into(),
+            );
+            store.save(&script, false).unwrap();
+        }
+        assert_eq!(store.load().unwrap().scripts.len(), 2);
+        let outside = super::Script::new(
+            "third".into(),
+            super::Function::CustomColumn,
+            "return \"\";".into(),
+        );
+        std::fs::create_dir_all(&root).unwrap();
+        let file = root.join("third.bambda");
+        outside.export(&file).unwrap();
+        let imported = store.import(&file).unwrap();
+        assert_eq!(imported.id, outside.id);
+        assert_eq!(store.load().unwrap().scripts.len(), 3);
+        assert!(store.modified(&imported).is_some());
+        assert!(matches!(store.import(&file), Err(super::Error::Conflict)));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// #1205: a custom action is filed under Repeater, in Burp's YAML names.
+    #[test]
+    fn a_custom_action_round_trips_as_burp_writes_it() {
+        assert_eq!(
+            serde_json::to_value(super::Function::CustomAction).unwrap(),
+            "CUSTOM_ACTION"
+        );
+        assert_eq!(
+            serde_json::to_value(super::Location::Repeater).unwrap(),
+            "REPEATER"
+        );
+        assert_eq!(
+            super::Function::CustomAction.location(),
+            super::Location::Repeater
+        );
+        assert_eq!(
+            super::Function::ScanCheckActive.location(),
+            super::Location::Scanner
+        );
+        assert_eq!(
+            super::Function::ViewFilter.location(),
+            super::Location::ProxyHttpHistory
+        );
     }
 }

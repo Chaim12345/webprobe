@@ -26,7 +26,14 @@ pub fn run_single_connection(
         return SequenceEnd::Cancelled(0);
     }
     let _tool = crate::net::tool_scope("Repeater");
-    let conn = match group_exchange::open_conn(shared, &first.host, first.port, first.https, true) {
+    let conn = match group_exchange::open_conn(
+        shared,
+        &first.host,
+        first.port,
+        first.https,
+        true,
+        first.sni.as_deref(),
+    ) {
         Ok(c) => c,
         Err(e) => {
             on_result(
@@ -155,23 +162,30 @@ pub fn run_parallel_single_packet(
             return SequenceEnd::Completed;
         }
     };
-    let run = group_exchange::open_conn(shared, &first.host, first.port, first.https, true)
-        .map_err(String::from)
-        .and_then(|conn| {
-            let mut conn = Conn::new(conn);
-            let burst = conn.burst_frames(&reqs).map_err(|e| e.message())?;
-            // The single packet: every stream's request in one write.
-            conn.get_mut()
-                .write_all(&burst)
-                .and_then(|()| conn.get_mut().flush())
-                .map_err(|e| format!("write: {e}"))?;
-            let arrival = conn.pump_all().map_err(|e| e.message())?;
-            let mut responses = Vec::with_capacity(total);
-            for sid in (0..total).map(|n| 2 * n as u32 + 1) {
-                responses.push(conn.finish_stream(sid).map_err(|e| e.message()));
-            }
-            Ok((arrival, responses))
-        });
+    let run = group_exchange::open_conn(
+        shared,
+        &first.host,
+        first.port,
+        first.https,
+        true,
+        first.sni.as_deref(),
+    )
+    .map_err(String::from)
+    .and_then(|conn| {
+        let mut conn = Conn::new(conn);
+        let burst = conn.burst_frames(&reqs).map_err(|e| e.message())?;
+        // The single packet: every stream's request in one write.
+        conn.get_mut()
+            .write_all(&burst)
+            .and_then(|()| conn.get_mut().flush())
+            .map_err(|e| format!("write: {e}"))?;
+        let arrival = conn.pump_all().map_err(|e| e.message())?;
+        let mut responses = Vec::with_capacity(total);
+        for sid in (0..total).map(|n| 2 * n as u32 + 1) {
+            responses.push(conn.finish_stream(sid).map_err(|e| e.message()));
+        }
+        Ok((arrival, responses))
+    });
     let (arrival, responses) = match run {
         Ok(ok) => ok,
         Err(e) => {
@@ -217,7 +231,13 @@ mod tests {
     /// of passing.
     #[test]
     fn parallel_single_packet_one_connection_all_at_once() {
-        const N: usize = 6;
+        // F-10 acceptance scale: a 20-request single-packet group.
+        for n in [6usize, 10, 20] {
+            single_packet_one_connection_all_at_once(n);
+        }
+    }
+
+    fn single_packet_one_connection_all_at_once(n: usize) {
         let mut shared = Shared::new();
         // Trust the lab's CA for the upstream side (the pattern of
         // net::tests::tls_alpn_h2_roundtrip).
@@ -234,20 +254,25 @@ mod tests {
             .unwrap();
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
-        let gate = Arc::new(Barrier::new(N));
+        let gate = Arc::new(Barrier::new(n));
         let server = std::thread::spawn(move || {
             // ONE connection is all the lab serves; a second would hang.
             let (s, _) = l.accept().unwrap();
-            s.set_read_timeout(Some(std::time::Duration::from_secs(60)))
-                .ok();
             let conn = rustls::ServerConnection::new(server_config).unwrap();
             let mut tls = rustls::StreamOwned::new(conn, s);
-            tls.conn.complete_io(&mut tls.sock).ok();
+            while tls.conn.is_handshaking() {
+                tls.conn.complete_io(&mut tls.sock).ok();
+            }
             assert_eq!(
                 tls.conn.alpn_protocol(),
                 Some(b"h2".as_slice()),
                 "the group must negotiate h2"
             );
+            // Nonblocking, as the proxy's own h2 serving runs (engine's
+            // serve_h2_client sets nonblocking io): a blocking read here
+            // stalls the response pump behind the read timeout once the
+            // handlers fan out.
+            tls.sock.set_nonblocking(true).ok();
             let handler: crate::h2_server::Handler = Arc::new(move |raw, mut out| {
                 let path = String::from_utf8_lossy(&raw)
                     .lines()
@@ -269,7 +294,7 @@ mod tests {
             });
             crate::h2_server::serve(&mut tls, handler);
         });
-        let items: Vec<GroupItem> = (0..N)
+        let items: Vec<GroupItem> = (0..n)
             .map(|i| GroupItem {
                 tab: i as u64,
                 host: "localhost".into(),
@@ -278,6 +303,7 @@ mod tests {
                 request: format!("GET /r{i} HTTP/1.1\r\nHost: localhost\r\n\r\n").into_bytes(),
                 http2: true,
                 websocket: false,
+                sni: None,
             })
             .collect();
         let cancel = AtomicBool::new(false);
@@ -289,7 +315,7 @@ mod tests {
         assert_eq!(end, SequenceEnd::Completed);
         server.join().unwrap();
         let got = got.lock();
-        assert_eq!(got.len(), N);
+        assert_eq!(got.len(), n);
         for (n, r) in got.iter() {
             let body = String::from_utf8_lossy(
                 r.response
@@ -309,12 +335,12 @@ mod tests {
         arrivals.sort_unstable();
         assert_eq!(
             arrivals,
-            (1..=N).collect::<Vec<_>>(),
+            (1..=n).collect::<Vec<_>>(),
             "every stream has its arrival number"
         );
         assert!(
             got.iter()
-                .all(|(_, r)| r.arrival.is_some_and(|(_, total)| total == N))
+                .all(|(_, r)| r.arrival.is_some_and(|(_, total)| total == n))
         );
     }
 }

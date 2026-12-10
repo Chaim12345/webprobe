@@ -233,6 +233,159 @@ pub struct AttackSettings {
     pub grep_payloads: GrepPayloads,
     pub encoding: PayloadEncoding,
     pub auto_pause: AutoPause,
+    pub capture_filter: CaptureFilter,
+}
+
+/// Burp's Intruder capture filter (its "Apply capture filter" toggle and
+/// the dialog behind it, build 51467): with the filter applied, only the
+/// results that match it are kept in the attack's results. The others are
+/// still sent and counted; they are just not stored, which keeps long
+/// attacks small. Burp's annotation condition is not modelled: a result
+/// has no annotation when it is captured.
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct CaptureFilter {
+    /// "Apply capture filter".
+    pub enabled: bool,
+    /// "Capture by status code": 2xx, 3xx, 4xx, 5xx.
+    pub status_2xx: bool,
+    pub status_3xx: bool,
+    pub status_4xx: bool,
+    pub status_5xx: bool,
+    /// "Capture by search term", over the request and the response.
+    pub search: String,
+    pub regex: bool,
+    pub case_sensitive: bool,
+    /// "Negative search": keep the results that do not contain the term.
+    pub negative: bool,
+    /// "Discard items without responses".
+    pub discard_without_response: bool,
+    /// "Capture by response type", Burp's MIME groups as in the history
+    /// filter: HTML, Script, XML, CSS, Other text, Images, Flash, Other binary.
+    pub mime_html: bool,
+    pub mime_script: bool,
+    pub mime_xml: bool,
+    pub mime_css: bool,
+    pub mime_other_text: bool,
+    pub mime_images: bool,
+    pub mime_flash: bool,
+    pub mime_other_binary: bool,
+}
+
+impl Default for CaptureFilter {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            status_2xx: true,
+            status_3xx: true,
+            status_4xx: true,
+            status_5xx: true,
+            search: String::new(),
+            regex: false,
+            case_sensitive: false,
+            negative: false,
+            discard_without_response: false,
+            mime_html: true,
+            mime_script: true,
+            mime_xml: true,
+            mime_css: true,
+            mime_other_text: true,
+            mime_images: true,
+            mime_flash: true,
+            mime_other_binary: true,
+        }
+    }
+}
+
+impl CaptureFilter {
+    /// The search term as a pattern; `Err` names why a regex does not
+    /// compile (Burp's dialog says "Invalid regex").
+    pub fn pattern(&self) -> Result<Option<regex::bytes::Regex>, regex::Error> {
+        if self.search.is_empty() {
+            return Ok(None);
+        }
+        let source = if self.regex {
+            self.search.clone()
+        } else {
+            regex::escape(&self.search)
+        };
+        regex::bytes::RegexBuilder::new(&source)
+            .case_insensitive(!self.case_sensitive)
+            .size_limit(1 << 20)
+            .build()
+            .map(Some)
+    }
+}
+
+/// [`CaptureFilter`] with its search term compiled once for an attack. A
+/// term that does not compile filters nothing, so no result is lost to a
+/// typo.
+pub struct CompiledCapture {
+    filter: CaptureFilter,
+    term: Option<regex::bytes::Regex>,
+}
+
+impl CompiledCapture {
+    pub fn new(filter: &CaptureFilter) -> Self {
+        Self {
+            filter: filter.clone(),
+            term: filter.pattern().ok().flatten(),
+        }
+    }
+
+    /// Whether this result is kept in the attack's results.
+    pub fn keeps(&self, row: &ResultRow) -> bool {
+        let f = &self.filter;
+        if !f.enabled {
+            return true;
+        }
+        let Some(response) = row.response.as_deref() else {
+            return !f.discard_without_response;
+        };
+        let code: u16 = row.status.trim().parse().unwrap_or_else(|_| {
+            String::from_utf8_lossy(response.split(|b| *b == b' ').nth(1).unwrap_or_default())
+                .trim()
+                .parse()
+                .unwrap_or(0)
+        });
+        let class_kept = match code / 100 {
+            2 => f.status_2xx,
+            3 => f.status_3xx,
+            4 => f.status_4xx,
+            5 => f.status_5xx,
+            _ => true,
+        };
+        if !class_kept {
+            return false;
+        }
+        let parts = webprobe_support::util::parse_http(response);
+        let content_type =
+            webprobe_support::util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
+        let family = webprobe_support::mime::burp_mime(
+            &content_type,
+            &response[parts.head_len.min(response.len())..],
+        );
+        let type_kept = match family {
+            "HTML" => f.mime_html,
+            "script" => f.mime_script,
+            "XML" => f.mime_xml,
+            "CSS" => f.mime_css,
+            // Burp files JSON under script (burp.Zsvz), and RTF with other text.
+            "JSON" => f.mime_script,
+            "text" | "RTF" => f.mime_other_text,
+            "PNG" | "JPEG" | "GIF" | "BMP" | "TIFF" | "image" => f.mime_images,
+            "flash" => f.mime_flash,
+            "app" | "sound" | "video" | "woff" => f.mime_other_binary,
+            _ => true,
+        };
+        if !type_kept {
+            return false;
+        }
+        match &self.term {
+            Some(re) => (re.is_match(&row.request) || re.is_match(response)) != f.negative,
+            None => true,
+        }
+    }
 }
 
 /// Burp's "Auto-pause attack" (burp.Zru1): the attack pauses itself when a
@@ -337,7 +490,8 @@ impl PayloadEncoding {
     }
 
     /// `payload` with every character of the set percent-encoded (each of
-    /// its UTF-8 bytes, upper-case hex), the rest unchanged.
+    /// its UTF-8 bytes, lowercase hex as Burp sends it, #894), the rest
+    /// unchanged.
     pub fn apply(&self, payload: &str) -> String {
         if !self.enabled {
             return payload.to_string();
@@ -347,7 +501,7 @@ impl PayloadEncoding {
             if self.chars.contains(ch) {
                 let mut buf = [0u8; 4];
                 for b in ch.encode_utf8(&mut buf).bytes() {
-                    out.push_str(&format!("%{b:02X}"));
+                    out.push_str(&format!("%{b:02x}"));
                 }
             } else {
                 out.push(ch);
@@ -950,6 +1104,8 @@ pub struct RunState {
     pub grep: CompiledGrep,
     /// "Auto-pause attack", compiled once for this attack.
     auto_pause: CompiledAutoPause,
+    /// The capture filter, compiled once for this attack.
+    capture: CompiledCapture,
     pub sets: usize,
     pub kind: AttackType,
     pub target: (String, u16, bool),
@@ -994,6 +1150,12 @@ impl RunState {
             (true, _, _) if self.stop.load(Ordering::SeqCst) => {
                 format!("Stopping: {done} requests completed; waiting for in-flight work")
             }
+            // The dispatcher ended on a processor failure, but a call that
+            // timed out has not returned yet (#1121 review).
+            (true, _, _) if self.error.lock().is_some() => format!(
+                "Stopping: payload processor failed: {}; waiting for the call to return",
+                self.error.lock().clone().unwrap_or_default()
+            ),
             (true, true, _) => format!(
                 "Paused: {done} of {}",
                 total.map(|t| t.to_string()).unwrap_or_else(|| "?".into())
@@ -1025,7 +1187,10 @@ impl RunState {
         };
         let mut rows = self.rows.lock();
         while let Ok(row) = rx.try_recv() {
-            rows.push(row);
+            // The capture filter decides what is stored, not what is sent.
+            if self.capture.keeps(&row) {
+                rows.push(row);
+            }
         }
     }
 
@@ -1059,6 +1224,7 @@ impl RunState {
             settings: settings.clone(),
             grep: CompiledGrep::new(&settings.grep_match, &settings.grep_extract),
             auto_pause: CompiledAutoPause::new(&settings.auto_pause),
+            capture: CompiledCapture::new(&settings.capture_filter),
             sets: kind.sets_needed(template.positions()),
             kind,
             target,
@@ -1079,6 +1245,9 @@ enum Source {
         walk: Mutex<RecursiveWalk>,
         made: AtomicUsize,
         processor: Option<RecursiveProcessor>,
+        /// How long a probe waits for `processor` (see
+        /// [`RECURSIVE_PROCESSOR_TIMEOUT`]).
+        processor_timeout: Duration,
     },
 }
 
@@ -1087,6 +1256,37 @@ enum Source {
 /// and returns the payload to send. An `Err` ends the attack.
 pub type RecursiveProcessor =
     Arc<dyn Fn(&str, usize) -> Result<String, intruder::PayloadProcessError> + Send + Sync>;
+
+/// `processor` with the recursive-grep set's own processing rules (#891) run
+/// first on each probe's payload. A skip rule does not apply: every probe
+/// sends one payload. A "Replace placeholder with base value" rule resolves
+/// `{base}` to the probe's position's base value from `bases` (#1118).
+/// Unchanged when that set has no enabled rule.
+pub fn with_processing_rules(
+    processor: Option<RecursiveProcessor>,
+    specs: &[SetSpec],
+    rules: &[Vec<intruder::ProcessingRule>],
+    bases: &[String],
+) -> Option<RecursiveProcessor> {
+    let own = specs
+        .iter()
+        .zip(rules)
+        .find(|(spec, _)| matches!(spec, SetSpec::Recursive { .. }))
+        .map(|(_, r)| intruder::enabled_rules(r))
+        .filter(|r| !r.is_empty());
+    let Some(own) = own else {
+        return processor;
+    };
+    let bases = bases.to_vec();
+    Some(Arc::new(move |payload, at| {
+        let base = bases.get(at).map_or("", String::as_str);
+        let payload = intruder::one_for_one_in(payload, &own, base);
+        match &processor {
+            Some(next) => next(&payload, at),
+            None => Ok(payload),
+        }
+    }))
+}
 
 /// How long one recursive-grep probe waits for its payload processor. The
 /// extension bridge has its own, longer-lived timeout; this one ends the
@@ -1178,6 +1378,28 @@ pub fn start_with_processor(
     settings: AttackSettings,
     processor: Option<RecursiveProcessor>,
 ) -> Result<Arc<RunState>, StartError> {
+    start_with_processor_within(
+        shared,
+        template_text,
+        kind,
+        specs,
+        target,
+        settings,
+        (processor, RECURSIVE_PROCESSOR_TIMEOUT),
+    )
+}
+
+/// [`start_with_processor`] with the processor's per-probe timeout given
+/// (tests use a short one).
+pub(crate) fn start_with_processor_within(
+    shared: Arc<net::Shared>,
+    template_text: &str,
+    kind: AttackType,
+    specs: Vec<SetSpec>,
+    target: (String, u16, bool),
+    settings: AttackSettings,
+    (processor, processor_timeout): (Option<RecursiveProcessor>, Duration),
+) -> Result<Arc<RunState>, StartError> {
     let template = Template::parse(template_text)?;
     let positions = template.positions();
     if positions == 0 {
@@ -1201,6 +1423,7 @@ pub fn start_with_processor(
                     walk: Mutex::new(walk),
                     made: AtomicUsize::new(0),
                     processor,
+                    processor_timeout,
                 },
                 None,
                 1,
@@ -1230,6 +1453,7 @@ pub fn start_with_processor(
     let (row_tx, row_rx) = tokio::sync::mpsc::unbounded_channel();
     let grep = CompiledGrep::new(&settings.grep_match, &settings.grep_extract);
     let auto_pause = CompiledAutoPause::new(&settings.auto_pause);
+    let capture = CompiledCapture::new(&settings.capture_filter);
     let state = Arc::new(RunState {
         running: AtomicBool::new(true),
         blocking: AtomicUsize::new(0),
@@ -1242,6 +1466,7 @@ pub fn start_with_processor(
         settings,
         grep,
         auto_pause,
+        capture,
         sets,
         kind,
         target,
@@ -1458,8 +1683,9 @@ impl Dispatch<'_> {
                     walk,
                     made,
                     processor,
+                    processor_timeout,
                 } => {
-                    self.recursive(template, walk, made, processor.as_ref())
+                    self.recursive(template, walk, made, processor.as_ref(), *processor_timeout)
                         .await
                 }
             }
@@ -1525,8 +1751,9 @@ impl Dispatch<'_> {
                 walk,
                 made,
                 processor,
+                processor_timeout,
             } => {
-                self.recursive(template, walk, made, processor.as_ref())
+                self.recursive(template, walk, made, processor.as_ref(), *processor_timeout)
                     .await
             }
         }
@@ -1650,14 +1877,27 @@ impl Dispatch<'_> {
         template: &Template,
         walk: &Mutex<RecursiveWalk>,
         process: &RecursiveProcessor,
+        timeout: Duration,
     ) -> Result<Option<Attack>, intruder::PayloadProcessError> {
+        // A copy, so a failed call leaves the walk as it was; the specs in
+        // it are shared, so the copy is a few fields (#708 item 6).
         let mut probe = walk.lock().clone();
         let (template, process) = (template.clone(), process.clone());
+        // Counted until the call returns, not until the wait gives up: a
+        // timed-out call still holds a blocking-pool thread, and the run
+        // stays claimed (is_running) until it is back, so no new attack
+        // can pile more stuck calls on the pool (#1121 review).
+        let busy = BlockingProbe::new(self.state.clone());
         let job = tokio::task::spawn_blocking(move || {
+            let _busy = busy;
             let made = probe.next_attack_with(&template, &mut |p, at| process(p, at));
             (probe, made)
         });
-        match tokio::time::timeout(RECURSIVE_PROCESSOR_TIMEOUT, job).await {
+        // A job that times out cannot be cancelled (`spawn_blocking`): it
+        // runs to its end on its own copy of the walk, and what it makes is
+        // dropped, so the walk does not move and nothing more is sent
+        // (#708 item 5).
+        match tokio::time::timeout(timeout, job).await {
             Ok(Ok((probe, made))) => {
                 let attack = made?;
                 *walk.lock() = probe;
@@ -1667,8 +1907,13 @@ impl Dispatch<'_> {
                 "the payload processor call panicked".to_string(),
             )),
             Err(_) => Err(intruder::PayloadProcessError(format!(
-                "the payload processor did not answer within {} s",
-                RECURSIVE_PROCESSOR_TIMEOUT.as_secs()
+                "the payload processor did not answer within {}",
+                if timeout >= Duration::from_secs(1) {
+                    // 1.5 s stays 1.5 s; 2 s prints as 2 s.
+                    format!("{} s", timeout.as_secs_f64())
+                } else {
+                    format!("{} ms", timeout.as_millis())
+                }
             ))),
         }
     }
@@ -1683,6 +1928,7 @@ impl Dispatch<'_> {
         walk: &Mutex<RecursiveWalk>,
         made: &AtomicUsize,
         processor: Option<&RecursiveProcessor>,
+        processor_timeout: Duration,
     ) {
         loop {
             if self.paused_out().await {
@@ -1694,7 +1940,10 @@ impl Dispatch<'_> {
             let attack = match processor {
                 // A short critical section, never held across an `.await`.
                 None => walk.lock().next_attack(template),
-                Some(process) => match self.processed_attack(template, walk, process).await {
+                Some(process) => match self
+                    .processed_attack(template, walk, process, processor_timeout)
+                    .await
+                {
                     Ok(attack) => attack,
                     Err(why) => {
                         // The attack ends here: the payload was not sent, and
@@ -1910,9 +2159,9 @@ mod tests {
     #[test]
     fn payload_encoding_follows_burps_default_set() {
         let enc = PayloadEncoding::default();
-        assert_eq!(enc.apply("a b&c=d/é"), "a%20b%26c%3Dd%2Fé");
+        assert_eq!(enc.apply("a b&c=d/é"), "a%20b%26c%3dd%2fé");
         assert_eq!(enc.apply("ok-_~"), "ok-_~");
-        assert_eq!(enc.apply("\"{}|^`#"), "%22%7B%7D%7C%5E%60%23");
+        assert_eq!(enc.apply("\"{}|^`#"), "%22%7b%7d%7c%5e%60%23");
         assert_eq!(
             PayloadEncoding {
                 enabled: false,
@@ -2433,6 +2682,160 @@ mod tests {
         assert_eq!(run.progress(), (4, None));
     }
 
+    /// #891: rules are saved as data; an entry without `enabled` is on.
+    #[test]
+    fn processing_rules_round_trip_and_read_as_burp_labels() {
+        let rules = vec![
+            intruder::ProcessingRule::new(intruder::Processor::MatchReplace {
+                regex: "(l+)".into(),
+                replacement: "$1x".into(),
+            }),
+            intruder::ProcessingRule {
+                enabled: false,
+                rule: intruder::Processor::Substring { start: 1, end: -1 },
+            },
+        ];
+        let text = serde_json::to_string(&rules).unwrap();
+        let back: Vec<intruder::ProcessingRule> = serde_json::from_str(&text).unwrap();
+        assert_eq!(back, rules);
+        let bare: intruder::ProcessingRule = serde_json::from_str(r#"{"rule":"Md5"}"#).unwrap();
+        assert!(bare.enabled);
+        assert_eq!(rules[0].rule.label(), "Match/replace: (l+) -> $1x");
+        assert_eq!(intruder::Processor::Sha256.label(), "Hash: SHA-256");
+        assert_eq!(
+            intruder::one_for_one(
+                "x1",
+                &[
+                    intruder::Processor::SkipIfMatches { regex: "x".into() },
+                    intruder::Processor::Uppercase
+                ]
+            ),
+            "X1",
+            "one for one: a skip rule does not apply"
+        );
+    }
+
+    /// #891: a set's processing rules decide what goes on the wire.
+    #[test]
+    fn processing_rules_change_the_payloads_sent() {
+        use std::io::{Read, Write};
+        let origin = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = origin.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        std::thread::spawn(move || {
+            for conn in origin.incoming() {
+                let Ok(mut s) = conn else { break };
+                s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                seen2.lock().push(head);
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                );
+            }
+        });
+        let template = format!("GET /?t=§x§ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let parsed = Template::parse(&template).unwrap();
+        let sources = [intruder::PayloadSource::SimpleList {
+            items: vec!["7".into(), "skip-me".into(), "8".into()],
+        }];
+        let mut specs = intruder::resolve_specs(&parsed, AttackType::Sniper, &sources).unwrap();
+        intruder::apply_processing_rules(
+            &mut specs,
+            &[vec![
+                intruder::ProcessingRule::new(intruder::Processor::SkipIfMatches {
+                    regex: "^skip".into(),
+                }),
+                intruder::ProcessingRule::new(intruder::Processor::AddPrefix("PRE-".into())),
+                intruder::ProcessingRule::new(intruder::Processor::AddSuffix("-SUF".into())),
+            ]],
+        )
+        .unwrap();
+        let settings = AttackSettings {
+            retry: RetryConfig {
+                retries: 0,
+                pause_ms: 0,
+            },
+            ..Default::default()
+        };
+        let run = start(
+            net::Shared::new(),
+            &template,
+            AttackType::Sniper,
+            specs,
+            ("127.0.0.1".into(), port, false),
+            settings,
+        )
+        .unwrap();
+        for _ in 0..1500 {
+            if !run.is_running() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        let mut sent = seen.lock().clone();
+        sent.sort();
+        assert_eq!(
+            sent,
+            [
+                "GET /?t=PRE-7-SUF HTTP/1.1",
+                "GET /?t=PRE-8-SUF HTTP/1.1",
+                "GET /?t=x HTTP/1.1",
+            ]
+        );
+    }
+
+    /// #891: a recursive-grep set's rules run on each probe, before its
+    /// extension processor; no rules leave the processor as it was.
+    #[test]
+    fn recursive_probes_run_their_rules_before_the_extension_processor() {
+        let specs = vec![SetSpec::Recursive {
+            initial: "start".into(),
+            extract_index: 0,
+            stop_on_duplicate: true,
+        }];
+        let rules = vec![vec![
+            intruder::ProcessingRule::new(intruder::Processor::Uppercase),
+            intruder::ProcessingRule::new(intruder::Processor::SkipIfMatches {
+                regex: "TOK".into(),
+            }),
+        ]];
+        // The extension adds lowercase text: had the rules run after it,
+        // Uppercase would have changed it.
+        let ext: RecursiveProcessor = Arc::new(|p, at| Ok(format!("{p}@x{at}")));
+        let both = with_processing_rules(Some(ext.clone()), &specs, &rules, &[]).unwrap();
+        assert_eq!(both("tok1", 0).unwrap(), "TOK1@x0");
+        let own = with_processing_rules(None, &specs, &rules, &[]).unwrap();
+        assert_eq!(own("tok1", 0).unwrap(), "TOK1");
+        assert!(with_processing_rules(None, &specs, &[vec![]], &[]).is_none());
+        let kept = with_processing_rules(Some(ext), &specs, &[], &[]).unwrap();
+        assert_eq!(kept("a", 1).unwrap(), "a@x1");
+    }
+
+    /// #1118: a recursive probe's "Replace placeholder with base value"
+    /// rule resolves `{base}` to the probe's position's base value.
+    #[test]
+    fn recursive_probes_base_value_rule_uses_the_probes_position() {
+        let specs = vec![SetSpec::Recursive {
+            initial: "start".into(),
+            extract_index: 0,
+            stop_on_duplicate: true,
+        }];
+        let rules = vec![vec![intruder::ProcessingRule::new(
+            intruder::Processor::ReplaceBase,
+        )]];
+        let bases = ["first".to_string(), "second".to_string()];
+        let probe = with_processing_rules(None, &specs, &rules, &bases).unwrap();
+        assert_eq!(probe("{base}-x", 1).unwrap(), "second-x");
+        assert_eq!(probe("{base}", 0).unwrap(), "first");
+    }
+
     /// Issue #42: the probe pool bounds in-flight requests at
     /// `max_concurrent`, every delivered row drains through the channel,
     /// and Stop ends the attack early with the requests so far.
@@ -2658,6 +3061,178 @@ mod tests {
         assert_eq!(off.trigger(resp), None);
     }
 
+    /// The capture filter keeps the results that match: status classes, a
+    /// search term over request and response (negative too), and results
+    /// without a response.
+    #[test]
+    fn capture_filter_keeps_only_matching_results() {
+        let with = |status: &str, resp: Option<&[u8]>| ResultRow {
+            status: status.into(),
+            request: b"GET /?q=needle HTTP/1.1\r\n\r\n".to_vec(),
+            response: resp.map(<[u8]>::to_vec),
+            ..Default::default()
+        };
+        let ok = with("200", Some(b"HTTP/1.1 200 OK\r\n\r\nWelcome"));
+        let missing = with("404", Some(b"HTTP/1.1 404 Not Found\r\n\r\nnope"));
+        let none = with("", None);
+        let filter = |f: CaptureFilter| CompiledCapture::new(&CaptureFilter { enabled: true, ..f });
+        // Off: everything is kept.
+        let off = CompiledCapture::new(&CaptureFilter {
+            status_4xx: false,
+            ..Default::default()
+        });
+        assert!(off.keeps(&missing));
+        // Status classes.
+        let no4 = filter(CaptureFilter {
+            status_4xx: false,
+            ..Default::default()
+        });
+        assert!(no4.keeps(&ok) && !no4.keeps(&missing) && no4.keeps(&none));
+        // Search term: the response, then the request; case-insensitive by default.
+        let term = filter(CaptureFilter {
+            search: "WELCOME".into(),
+            ..Default::default()
+        });
+        assert!(term.keeps(&ok) && !term.keeps(&missing));
+        let req_term = filter(CaptureFilter {
+            search: "needle".into(),
+            ..Default::default()
+        });
+        assert!(req_term.keeps(&missing), "the request is searched too");
+        let cased = filter(CaptureFilter {
+            search: "WELCOME".into(),
+            case_sensitive: true,
+            ..Default::default()
+        });
+        assert!(!cased.keeps(&ok));
+        let neg = filter(CaptureFilter {
+            search: "welcome".into(),
+            negative: true,
+            ..Default::default()
+        });
+        assert!(!neg.keeps(&ok) && neg.keeps(&missing));
+        let re = filter(CaptureFilter {
+            search: "Wel.ome$".into(),
+            regex: true,
+            ..Default::default()
+        });
+        assert!(re.keeps(&ok) && !re.keeps(&missing));
+        // A regex that does not compile filters nothing.
+        let bad = CaptureFilter {
+            enabled: true,
+            search: "(".into(),
+            regex: true,
+            ..Default::default()
+        };
+        assert!(bad.pattern().is_err() && CompiledCapture::new(&bad).keeps(&missing));
+        // Response type: Burp's MIME groups.
+        let html = with(
+            "200",
+            Some(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html></html>"),
+        );
+        let json = with(
+            "200",
+            Some(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{}"),
+        );
+        let no_html = filter(CaptureFilter {
+            mime_html: false,
+            ..Default::default()
+        });
+        assert!(!no_html.keeps(&html) && no_html.keeps(&json));
+        // Burp files JSON under script, not other text.
+        let no_script = filter(CaptureFilter {
+            mime_script: false,
+            ..Default::default()
+        });
+        assert!(no_script.keeps(&html) && !no_script.keeps(&json));
+        let no_text = filter(CaptureFilter {
+            mime_other_text: false,
+            ..Default::default()
+        });
+        assert!(no_text.keeps(&json));
+        // Items without responses.
+        let discard = filter(CaptureFilter {
+            discard_without_response: true,
+            ..Default::default()
+        });
+        assert!(!discard.keeps(&none) && discard.keeps(&ok));
+    }
+
+    /// An attack with the capture filter sends every request but keeps only
+    /// the results that match.
+    #[test]
+    fn an_attack_stores_only_captured_results() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for conn in listener.incoming() {
+                let Ok(mut s) = conn else { return };
+                std::thread::spawn(move || {
+                    use std::io::{Read, Write};
+                    let mut req = Vec::new();
+                    let mut b = [0u8; 1];
+                    while !req.ends_with(b"\r\n\r\n") {
+                        match s.read(&mut b) {
+                            Ok(1) => req.push(b[0]),
+                            _ => return,
+                        }
+                    }
+                    // Odd payloads are found, even ones are not.
+                    let found = String::from_utf8_lossy(&req).contains("t=p1")
+                        || String::from_utf8_lossy(&req).contains("t=p3");
+                    let resp: &[u8] = if found {
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    } else {
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 2\r\nConnection: close\r\n\r\nno"
+                    };
+                    let _ = s.write_all(resp);
+                });
+            }
+        });
+        let template = &format!("GET /x?t=§x§ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let parsed = Template::parse(template).unwrap();
+        let specs = intruder::resolve_specs(
+            &parsed,
+            AttackType::Sniper,
+            &[intruder::PayloadSource::SimpleList {
+                items: (0..4).map(|i| format!("p{i}")).collect(),
+            }],
+        )
+        .unwrap();
+        let settings = AttackSettings {
+            capture_filter: CaptureFilter {
+                enabled: true,
+                status_4xx: false,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let shared = net::Shared::in_memory();
+        let run = start(
+            shared.clone(),
+            template,
+            AttackType::Sniper,
+            specs,
+            ("127.0.0.1".into(), port, false),
+            settings,
+        )
+        .unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while run.is_running() {
+            assert!(Instant::now() < until, "the attack finished");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let rows = run.snapshot_rows();
+        let mut kept: Vec<String> = rows.iter().map(|r| r.payload_text()).collect();
+        kept.sort();
+        assert_eq!(kept, ["p1", "p3"], "only the 200 results are stored");
+        assert_eq!(
+            run.progress().0,
+            5,
+            "the baseline and all four payloads were sent"
+        );
+    }
+
     /// The attack pauses itself on the first response that meets the
     /// condition, and again after Resume.
     #[test]
@@ -2808,6 +3383,153 @@ mod tests {
         );
     }
 
+    /// #708 item 5: through the runner, a processor that does not answer in
+    /// time ends the attack with that reason; the late call, which cannot be
+    /// cancelled, finishes on its own and changes nothing: no further call,
+    /// no further row. Until it returns, the run stays claimed (#1121
+    /// review). The processor waits for the test's go-ahead instead of a
+    /// fixed sleep, so a slow machine cannot let it answer before the
+    /// timeout is seen.
+    #[test]
+    fn a_recursive_processor_that_times_out_ends_the_attack_and_its_late_answer_is_dropped() {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let template = &format!("GET /?t=§x§ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let parsed = Template::parse(template).unwrap();
+        let specs = intruder::resolve_specs(
+            &parsed,
+            AttackType::Sniper,
+            &[intruder::PayloadSource::RecursiveGrep {
+                initial: "i0".into(),
+                extract_index: 0,
+                stop_on_duplicate: true,
+            }],
+        )
+        .unwrap();
+        let mut settings = AttackSettings::default();
+        settings.grep_extract.enabled = true;
+        settings.grep_extract.items = vec![Default::default()];
+        let calls = Arc::new(AtomicUsize::new(0));
+        let finished = Arc::new(AtomicBool::new(false));
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Arc::new(Mutex::new(wait));
+        let processor: RecursiveProcessor = {
+            let (calls, finished) = (calls.clone(), finished.clone());
+            Arc::new(move |p, _| {
+                calls.fetch_add(1, Ordering::SeqCst);
+                let _ = wait.lock().recv_timeout(Duration::from_secs(30));
+                finished.store(true, Ordering::SeqCst);
+                Ok(format!("late-{p}"))
+            })
+        };
+        let run = start_with_processor_within(
+            net::Shared::new(),
+            template,
+            AttackType::Sniper,
+            specs,
+            ("127.0.0.1".into(), port, false),
+            settings,
+            (Some(processor), Duration::from_millis(150)),
+        )
+        .unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while run.running.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < until,
+                "the dispatcher ended on the timeout"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!finished.load(Ordering::SeqCst), "the call is still parked");
+        assert_eq!(
+            run.error.lock().as_deref(),
+            Some("the payload processor did not answer within 150 ms")
+        );
+        assert!(
+            run.is_running(),
+            "the parked call still holds its blocking thread, so the run is claimed"
+        );
+        assert_eq!(
+            run.status_text(),
+            "Stopping: payload processor failed: the payload processor did not answer within 150 ms; waiting for the call to return"
+        );
+        // Let the late call finish; nothing follows from it.
+        go.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while run.is_running() {
+            assert!(Instant::now() < until, "the late call returned");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(finished.load(Ordering::SeqCst));
+        assert_eq!(
+            run.status_text(),
+            "Stopped: payload processor failed: the payload processor did not answer within 150 ms"
+        );
+        assert_eq!(calls.load(Ordering::SeqCst), 1, "no further call");
+        assert_eq!(run.snapshot_rows().len(), 1, "only the baseline row");
+        assert_eq!(run.progress().0, 1);
+    }
+
+    /// #1121 review: a whole-second timeout with a fraction keeps it.
+    #[test]
+    fn processor_timeout_message_keeps_the_fraction_of_a_second() {
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let template = &format!("GET /?t=§x§ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let parsed = Template::parse(template).unwrap();
+        let specs = intruder::resolve_specs(
+            &parsed,
+            AttackType::Sniper,
+            &[intruder::PayloadSource::RecursiveGrep {
+                initial: "i0".into(),
+                extract_index: 0,
+                stop_on_duplicate: true,
+            }],
+        )
+        .unwrap();
+        let mut settings = AttackSettings::default();
+        settings.grep_extract.enabled = true;
+        settings.grep_extract.items = vec![Default::default()];
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let wait = Arc::new(Mutex::new(wait));
+        let processor: RecursiveProcessor = Arc::new(move |p, _| {
+            let _ = wait.lock().recv_timeout(Duration::from_secs(30));
+            Ok(p.to_string())
+        });
+        let run = start_with_processor_within(
+            net::Shared::new(),
+            template,
+            AttackType::Sniper,
+            specs,
+            ("127.0.0.1".into(), port, false),
+            settings,
+            (Some(processor), Duration::from_millis(1500)),
+        )
+        .unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while run.running.load(Ordering::SeqCst) {
+            assert!(
+                Instant::now() < until,
+                "the dispatcher ended on the timeout"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(
+            run.error.lock().as_deref(),
+            Some("the payload processor did not answer within 1.5 s")
+        );
+        go.send(()).unwrap();
+        let until = Instant::now() + Duration::from_secs(10);
+        while run.is_running() {
+            assert!(Instant::now() < until, "the late call returned");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+
     /// A recursive-grep payload processor that fails ends the attack before
     /// attack request is sent, says so in the event log, and the status line
     /// reports it instead of "Finished".
@@ -2867,5 +3589,18 @@ mod tests {
             )),
             "the event log says why and that nothing more was sent"
         );
+    }
+
+    /// Burp Suite Professional 2026.7.3, 2026-12-09 (#894): an attack with
+    /// no processing rule and the default payload encoding sent this to a
+    /// loopback listener for the payload below.
+    #[test]
+    fn default_payload_encoding_matches_burp() {
+        let enc = PayloadEncoding::default();
+        assert_eq!(
+            enc.apply("!\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~"),
+            "!%22%23$%%26'()%2a%2b,-%2e%2f09%3a%3b%3c%3d%3e%3f@AZ[%5c]%5e_%60az%7b%7c%7d~"
+        );
+        assert_eq!(enc.apply("a b"), "a%20b");
     }
 }

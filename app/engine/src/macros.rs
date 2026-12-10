@@ -11,9 +11,14 @@
 //     user=a&csrf=placeholder
 //
 // `https` sends the step over TLS. `derive=` lists parameters whose values
-// are taken from the previous step's response (Burp's "Derive from prior
-// response"): a hidden form field, a JSON value or a Set-Cookie of that name
-// replaces the parameter in this step's query string, form body or JSON body.
+// are taken from a prior response (Burp's "Derive from prior response"): a
+// hidden form field, a JSON value or a Set-Cookie of that name replaces the
+// parameter in this step's query string, form body or JSON body. `csrf`
+// reads the previous step's response, `csrf@1` step 1's. `preset=user:bob`
+// sets a parameter to a fixed value (Burp's "Use preset value"; no spaces).
+// `nocookies` sends the step without the session cookie jar's cookies and
+// `noaccept` keeps its response's cookies out of the jar (Burp's two per-item
+// cookie switches, both on by default).
 
 /// One request of a macro.
 #[derive(Clone, Debug, PartialEq)]
@@ -21,8 +26,17 @@ pub struct Step {
     /// The request with CRLF line ends and a terminated head.
     pub request: Vec<u8>,
     pub https: bool,
-    /// Parameter names to fill from the previous response.
-    pub derive: Vec<String>,
+    /// Parameters filled from a prior response (Burp's "Derive from prior
+    /// response"): the name, and the 1-based number of the step whose
+    /// response is read, or None for the step just before this one.
+    pub derive: Vec<(String, Option<usize>)>,
+    /// Parameters set to a fixed value (Burp's "Use preset value").
+    pub preset: Vec<(String, String)>,
+    /// Burp's per-item "Use cookies from the session handling cookie jar".
+    pub use_cookies: bool,
+    /// Burp's per-item "Add cookies received in responses to the session
+    /// handling cookie jar".
+    pub accept_cookies: bool,
 }
 
 const STEP_MARK: &str = "###";
@@ -37,38 +51,175 @@ fn normalise(text: &str) -> Vec<u8> {
     format!("{}\r\n\r\n{}", head.replace('\n', "\r\n"), body).into_bytes()
 }
 
+/// The options on a step line: `https`, `derive=a,b@1`, `preset=name:value`,
+/// `nocookies`, `noaccept`. Unknown words are ignored.
+fn step_options(rest: &str) -> Step {
+    let mut s = Step {
+        request: Vec::new(),
+        https: false,
+        derive: Vec::new(),
+        preset: Vec::new(),
+        use_cookies: true,
+        accept_cookies: true,
+    };
+    for word in rest.split_whitespace() {
+        if word.eq_ignore_ascii_case("https") {
+            s.https = true;
+        } else if word.eq_ignore_ascii_case("nocookies") {
+            s.use_cookies = false;
+        } else if word.eq_ignore_ascii_case("noaccept") {
+            s.accept_cookies = false;
+        } else if let Some(list) = word.strip_prefix("derive=") {
+            for item in list.split(',').map(str::trim).filter(|n| !n.is_empty()) {
+                let (name, at) = match item.rsplit_once('@') {
+                    Some((n, i)) if i.parse::<usize>().is_ok_and(|i| i > 0) => (n, i.parse().ok()),
+                    _ => (item, None),
+                };
+                s.derive.push((name.to_string(), at));
+            }
+        } else if let Some(list) = word.strip_prefix("preset=") {
+            for item in list.split(',').filter(|n| !n.is_empty()) {
+                if let Some((name, value)) = item.split_once(':') {
+                    s.preset.push((name.to_string(), percent_decode(value)));
+                }
+            }
+        }
+    }
+    s
+}
+
+/// `%XX` sequences decoded (a preset value in the text form carries spaces
+/// and commas that way); invalid sequences stay as written.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |c: u8| (c as char).to_digit(16);
+        if b[i] == b'%'
+            && i + 2 < b.len()
+            && let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2]))
+        {
+            out.push((h * 16 + l) as u8);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// A preset value as the text form writes it: `%`, `,`, whitespace and
+/// control characters are percent-encoded so the step line stays one word.
+fn percent_encode_preset(s: &str) -> String {
+    let mut out = String::new();
+    for ch in s.chars() {
+        if (ch as u32) <= 0x20 || ch == ',' || ch == '%' || ch == '\u{7f}' {
+            out.push_str(&format!("%{:02X}", ch as u32));
+        } else {
+            out.push(ch);
+        }
+    }
+    out
+}
+
+/// Where `name` sits in `request`, as Burp's macro parameter types name it,
+/// with its current value: the query string (`url`), a URL-encoded form body
+/// (`body_url_encoded`) or a JSON body member (`json`). None when the
+/// request does not carry it in any of those.
+pub fn param_location(request: &[u8], name: &str) -> Option<(&'static str, String)> {
+    let parts = webprobe_support::util::parse_http(request);
+    let head_len = parts.head_len.min(request.len());
+    let head = String::from_utf8_lossy(&request[..head_len]);
+    let pair_value = |pairs: &str| {
+        pairs.split('&').find_map(|p| {
+            let (k, v) = p.split_once('=').unwrap_or((p, ""));
+            (k == name).then(|| v.to_string())
+        })
+    };
+    if let Some(target) = head.lines().next().and_then(|l| l.split(' ').nth(1))
+        && let Some((_, query)) = target.split_once('?')
+        && let Some(v) = pair_value(query)
+    {
+        return Some(("url", v));
+    }
+    let ct = webprobe_support::util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
+    let media = ct
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let body = String::from_utf8_lossy(&request[head_len..]);
+    if media == "application/x-www-form-urlencoded" {
+        return pair_value(&body).map(|v| ("body_url_encoded", v));
+    }
+    if media == "application/json" || media.ends_with("+json") {
+        let json: serde_json::Value = serde_json::from_str(&body).ok()?;
+        return json.get(name).map(|v| {
+            (
+                "json",
+                v.as_str().map_or_else(|| v.to_string(), str::to_string),
+            )
+        });
+    }
+    None
+}
+
+/// A whole step in the text form: its step line and request.
+pub fn step_block(step: &Step) -> String {
+    let mut mark = String::from(STEP_MARK);
+    if step.https {
+        mark.push_str(" https");
+    }
+    if !step.derive.is_empty() {
+        let list: Vec<String> = step
+            .derive
+            .iter()
+            .map(|(n, at)| match at {
+                Some(i) => format!("{n}@{i}"),
+                None => n.clone(),
+            })
+            .collect();
+        mark.push_str(&format!(" derive={}", list.join(",")));
+    }
+    if !step.preset.is_empty() {
+        let list: Vec<String> = step
+            .preset
+            .iter()
+            .map(|(n, v)| format!("{n}:{}", percent_encode_preset(v)))
+            .collect();
+        mark.push_str(&format!(" preset={}", list.join(",")));
+    }
+    if !step.use_cookies {
+        mark.push_str(" nocookies");
+    }
+    if !step.accept_cookies {
+        mark.push_str(" noaccept");
+    }
+    let body = String::from_utf8_lossy(&step.request).replace("\r\n", "\n");
+    format!("{mark}\n{}\n", body.trim_end_matches('\n'))
+}
+
 /// The steps of a macro text. Text without a step line is one plain step.
 pub fn parse(text: &str) -> Vec<Step> {
     let mut steps = Vec::new();
-    let mut current: Option<(bool, Vec<String>, String)> = None;
+    let mut current: Option<(Step, String)> = None;
     let mut plain = String::new();
+    let finish = |current: Option<(Step, String)>, steps: &mut Vec<Step>| {
+        if let Some((mut s, body)) = current
+            && !body.trim().is_empty()
+        {
+            s.request = normalise(&body);
+            steps.push(s);
+        }
+    };
     for line in text.replace("\r\n", "\n").split('\n') {
         if let Some(rest) = line.strip_prefix(STEP_MARK) {
-            if let Some((https, derive, body)) = current.take()
-                && !body.trim().is_empty()
-            {
-                steps.push(Step {
-                    request: normalise(&body),
-                    https,
-                    derive,
-                });
-            }
-            let mut https = false;
-            let mut derive = Vec::new();
-            for word in rest.split_whitespace() {
-                if word.eq_ignore_ascii_case("https") {
-                    https = true;
-                } else if let Some(list) = word.strip_prefix("derive=") {
-                    derive = list
-                        .split(',')
-                        .map(str::trim)
-                        .filter(|n| !n.is_empty())
-                        .map(str::to_string)
-                        .collect();
-                }
-            }
-            current = Some((https, derive, String::new()));
-        } else if let Some((_, _, body)) = &mut current {
+            finish(current.take(), &mut steps);
+            current = Some((step_options(rest), String::new()));
+        } else if let Some((_, body)) = &mut current {
             body.push_str(line);
             body.push('\n');
         } else {
@@ -76,31 +227,12 @@ pub fn parse(text: &str) -> Vec<Step> {
             plain.push('\n');
         }
     }
-    if let Some((https, derive, body)) = current
-        && !body.trim().is_empty()
-    {
-        steps.push(Step {
-            request: normalise(&body),
-            https,
-            derive,
-        });
-    }
-    if steps.is_empty() && !plain.trim().is_empty() {
-        steps.push(Step {
-            request: normalise(&plain),
-            https: false,
-            derive: Vec::new(),
-        });
-    } else if !plain.trim().is_empty() {
-        // Text before the first step line is the first step.
-        steps.insert(
-            0,
-            Step {
-                request: normalise(&plain),
-                https: false,
-                derive: Vec::new(),
-            },
-        );
+    finish(current, &mut steps);
+    if !plain.trim().is_empty() {
+        // Text before the first step line (or with none) is the first step.
+        let mut s = step_options("");
+        s.request = normalise(&plain);
+        steps.insert(0, s);
     }
     steps
 }
@@ -176,13 +308,19 @@ pub fn extract_value(response: &[u8], name: &str) -> Option<String> {
     None
 }
 
+/// A derived value as Burp writes it into the request a session-handling
+/// macro updates (#894, Burp Suite Professional 2026.7.3, 2026-12-09):
+/// `A-Z a-z 0-9 * - . _ @` stay as they are, a space becomes `+`, and
+/// every other byte becomes lowercase `%xx`.
 fn url_encode(value: &str) -> String {
     let mut out = String::new();
     for b in value.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+        if b.is_ascii_alphanumeric() || matches!(b, b'*' | b'-' | b'.' | b'_' | b'@') {
             out.push(b as char);
+        } else if b == b' ' {
+            out.push('+');
         } else {
-            out.push_str(&format!("%{b:02X}"));
+            out.push_str(&format!("%{b:02x}"));
         }
     }
     out
@@ -294,17 +432,31 @@ pub fn substitute_param(request: &[u8], name: &str, value: &str) -> Vec<u8> {
 /// The request to send for `step`, given the previous step's response, and
 /// the values that were derived (name, value).
 pub fn prepare(step: &Step, previous: Option<&[u8]>) -> (Vec<u8>, Vec<(String, String)>) {
+    let prior: Vec<Option<&[u8]>> = previous.into_iter().map(Some).collect();
+    prepare_with(step, &prior)
+}
+
+/// [`prepare`] with every earlier step's response, in order (None for a
+/// step that got none): `name` reads the last one, `name@N` step N's.
+/// Preset values are set after the derived ones.
+pub fn prepare_with(step: &Step, prior: &[Option<&[u8]>]) -> (Vec<u8>, Vec<(String, String)>) {
     let mut request = step.request.clone();
-    let mut derived = Vec::new();
-    if let Some(prev) = previous {
-        for name in &step.derive {
-            if let Some(value) = extract_value(prev, name) {
-                request = substitute_param(&request, name, &value);
-                derived.push((name.clone(), value));
-            }
+    let mut filled = Vec::new();
+    for (name, at) in &step.derive {
+        let source = match at {
+            Some(n) => prior.get(n - 1).copied().flatten(),
+            None => prior.last().copied().flatten(),
+        };
+        if let Some(value) = source.and_then(|r| extract_value(r, name)) {
+            request = substitute_param(&request, name, &value);
+            filled.push((name.clone(), value));
         }
     }
-    (request, derived)
+    for (name, value) in &step.preset {
+        request = substitute_param(&request, name, value);
+        filled.push((name.clone(), value.clone()));
+    }
+    (request, filled)
 }
 
 #[cfg(test)]
@@ -334,7 +486,10 @@ mod tests {
             "GET /form HTTP/1.1\r\nHost: app.test\r\n\r\n"
         );
         assert!(multi[1].https);
-        assert_eq!(multi[1].derive, ["csrf", "token"]);
+        assert_eq!(
+            multi[1].derive,
+            [("csrf".to_string(), None), ("token".to_string(), None)]
+        );
         assert_eq!(
             text(&multi[1].request),
             "POST /login HTTP/1.1\r\nHost: app.test\r\nContent-Length: 13\r\n\r\nuser=a&csrf=x"
@@ -359,9 +514,48 @@ mod tests {
             Step {
                 request: req.to_vec(),
                 https: true,
-                derive: vec!["b".into()]
+                derive: vec![("b".into(), None)],
+                preset: Vec::new(),
+                use_cookies: true,
+                accept_cookies: true,
             }
         );
+    }
+
+    #[test]
+    fn step_options_cover_burps_item_settings() {
+        let steps = parse(
+            "### derive=csrf@1,token preset=user:bob,role:a:b nocookies noaccept\nPOST /x?user=a&role=r&csrf=c&token=t HTTP/1.1\nHost: h\n",
+        );
+        let s = &steps[0];
+        assert_eq!(
+            s.derive,
+            [("csrf".to_string(), Some(1)), ("token".to_string(), None)]
+        );
+        assert_eq!(
+            s.preset,
+            [
+                ("user".to_string(), "bob".to_string()),
+                ("role".to_string(), "a:b".to_string())
+            ]
+        );
+        assert!(!s.use_cookies && !s.accept_cookies);
+        // csrf from step 1's response, token from the last one, presets after.
+        let first = b"HTTP/1.1 200 OK\r\n\r\n<input name=\"csrf\" value=\"one\">".as_slice();
+        let second = b"HTTP/1.1 200 OK\r\n\r\n<input name=\"csrf\" value=\"two\"><input name=\"token\" value=\"tk\">".as_slice();
+        let (req, filled) = prepare_with(s, &[Some(first), Some(second)]);
+        assert!(
+            text(&req).starts_with("POST /x?user=bob&role=a%3ab&csrf=one&token=tk "),
+            "{}",
+            text(&req)
+        );
+        assert_eq!(filled.len(), 4);
+        // A step number with no response, or out of range, fills nothing.
+        let (_, none) = prepare_with(s, &[None]);
+        assert_eq!(none.len(), 2, "only the presets: {none:?}");
+        // Defaults: Burp's per-item cookie switches are on.
+        let plain = parse("GET / HTTP/1.1\nHost: h\n");
+        assert!(plain[0].use_cookies && plain[0].accept_cookies && plain[0].preset.is_empty());
     }
 
     #[test]
@@ -386,7 +580,7 @@ mod tests {
         );
         assert_eq!(
             text(&get),
-            "GET /p?a=1&csrf=n%20w&z=3 HTTP/1.1\r\nHost: h\r\n\r\n"
+            "GET /p?a=1&csrf=n+w&z=3 HTTP/1.1\r\nHost: h\r\n\r\n"
         );
         let form = substitute_param(b"POST /p HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 13\r\n\r\nuser=a&csrf=x", "csrf", "long-token");
         assert_eq!(
@@ -415,7 +609,10 @@ mod tests {
             request: b"POST /login HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 13\r\n\r\nuser=a&csrf=x"
                 .to_vec(),
             https: false,
-            derive: vec!["csrf".into(), "absent".into()],
+            derive: vec![("csrf".into(), None), ("absent".into(), None)],
+            preset: Vec::new(),
+            use_cookies: true,
+            accept_cookies: true,
         };
         let prev = b"HTTP/1.1 200 OK\r\n\r\n<input name=\"csrf\" value=\"fresh\">";
         let (req, derived) = prepare(&step, Some(prev));
@@ -426,8 +623,15 @@ mod tests {
         assert_eq!(first, step.request);
         assert!(none.is_empty());
     }
-}
 
-#[cfg(test)]
-#[path = "macro_safety_tests.rs"]
-mod safety_tests;
+    /// Burp, Settings > Sessions: a rule running a macro whose response
+    /// carries `<input name="q" value="...">` rewrote a Repeater
+    /// request's `q=x` to the value below (#894, 2026-12-09).
+    #[test]
+    fn derived_values_are_encoded_as_burps_macros_do() {
+        assert_eq!(
+            url_encode("!\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~ a b"),
+            "%21%22%23%24%25%26%27%28%29*%2b%2c-.%2f09%3a%3b%3c%3d%3e%3f@AZ%5b%5c%5d%5e_%60az%7b%7c%7d%7e+a+b"
+        );
+    }
+}

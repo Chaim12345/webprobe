@@ -68,7 +68,7 @@ pub fn start_active_scan_collecting(
         return;
     }
     let (host, port) = net::split_h_p(&host_header, entry.port);
-    let config = crate::scan_config::shared_config(&shared).lock().clone();
+    let config = crate::scan_config::run_config(&shared).lock().clone();
     let points: Vec<InsertionPoint> = crate::scan::audit_ranges::restrict_running(
         &shared,
         &entry.req_raw,
@@ -97,6 +97,13 @@ pub fn start_active_scan_collecting(
         return;
     };
     super::bcheck_checks::reset_scan_state(&shared);
+    // #1031: the Dashboard's Active phase and Insertion points for the item.
+    let audit_id = entry.id;
+    let records = super::audit_record::AuditRecords::of(&shared);
+    records.update(audit_id, |r| {
+        r.active = Some(super::audit_record::Phase::Running);
+        r.points = points.iter().map(|p| p.describe()).collect();
+    });
     // The stored-input store lives for one scan run: this scan, or the
     // batch (task, crawl) it belongs to.
     if !shared.stored.in_batch() {
@@ -128,10 +135,8 @@ pub fn start_active_scan_collecting(
     );
 
     let settings = checks::Settings {
-        speed: ScanSpeed::from_u8(shared.scan_cfg.speed.load(Ordering::SeqCst)),
-        accuracy: webprobe_variations::Accuracy::from_u8(
-            shared.scan_cfg.accuracy.load(Ordering::SeqCst),
-        ),
+        speed: ScanSpeed::from_u8(crate::scan_config::run_speed(&shared)),
+        accuracy: webprobe_variations::Accuracy::from_u8(crate::scan_config::run_accuracy(&shared)),
     };
     let (oob, smtp) = (oob.to_vec(), smtp.to_vec());
     // Async Phase 1 (issue #42): the scan body is one engine task on the
@@ -188,6 +193,14 @@ pub fn start_active_scan_collecting(
                     checks::run_stored_stage(&shared, collect_gen);
                 }
             }));
+            let stopped = run.is_err() || shared.scan.stop.load(Ordering::SeqCst);
+            records.update(audit_id, |r| {
+                r.active = Some(if stopped {
+                    super::audit_record::Phase::Stopped
+                } else {
+                    super::audit_record::Phase::Done
+                });
+            });
             if run.is_err() {
                 shared.event(
                     Level::Error,
@@ -398,13 +411,13 @@ impl ExperimentalEngine {
         };
         let _tool = net::tool_scope("Scanner");
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let config = crate::scan_config::shared_config(shared).lock().clone();
+            let config = crate::scan_config::run_config(shared).lock().clone();
             let points = audit_points(&req, &config);
             let settings = checks::Settings {
-                speed: ScanSpeed::from_u8(shared.scan_cfg.speed.load(Ordering::SeqCst)),
-                accuracy: webprobe_variations::Accuracy::from_u8(
-                    shared.scan_cfg.accuracy.load(Ordering::SeqCst),
-                ),
+                speed: ScanSpeed::from_u8(crate::scan_config::run_speed(shared)),
+                accuracy: webprobe_variations::Accuracy::from_u8(crate::scan_config::run_accuracy(
+                    shared,
+                )),
             };
             let cx = checks::ScanCtx::start(
                 shared.clone(),
@@ -1055,7 +1068,7 @@ fn missing_scripts(
     e: &HistEntry,
     seen: &mut std::collections::HashSet<(String, u16, String)>,
 ) -> Vec<HistEntry> {
-    if !crate::scan_config::shared_config(shared).lock().static_js {
+    if !crate::scan_config::run_config(shared).lock().static_js {
         return Vec::new();
     }
     let Some(response) = e.resp_raw.as_ref() else {
@@ -1117,12 +1130,29 @@ pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: 
     crawl_and_audit_collecting(shared, start_urls, audit_only, 0);
 }
 
+/// New scan > Crawl (#1153): crawl from each URL as Crawl and audit does and
+/// add what it finds to the site map; nothing is audited, passively or
+/// actively.
+pub fn crawl_only(shared: &Arc<Shared>, start_urls: &[String]) {
+    crawl_run(shared, start_urls, false, true, 0);
+}
+
 /// `collect_gen` is the REST API collection this crawl may write, or 0 when
 /// the crawl is not an API task.
 pub fn crawl_and_audit_collecting(
     shared: &Arc<Shared>,
     start_urls: &[String],
     audit_only: bool,
+    collect_gen: u64,
+) {
+    crawl_run(shared, start_urls, audit_only, false, collect_gen);
+}
+
+fn crawl_run(
+    shared: &Arc<Shared>,
+    start_urls: &[String],
+    audit_only: bool,
+    crawl_only: bool,
     collect_gen: u64,
 ) {
     // Started outside the task queue (the REST API, headless): a stop left
@@ -1133,6 +1163,21 @@ pub fn crawl_and_audit_collecting(
     // Ask the UI thread for Collaborator payloads for the whole run, so the
     // out-of-band checks work here as they do for a scan started on one item.
     let _wanted = OobWanted::new(shared);
+    // #1154: log in to each origin once, before its crawl; the session is
+    // this run's only.
+    struct LoginGuard<'a>(&'a Shared);
+    impl Drop for LoginGuard<'_> {
+        fn drop(&mut self) {
+            crate::crawl_login::clear(self.0);
+        }
+    }
+    let login = crate::scan_config::run_config(shared)
+        .lock()
+        .crawl
+        .login
+        .clone();
+    let _login = LoginGuard(shared);
+    let mut logged_in = std::collections::BTreeSet::new();
     // Scope and dedup publication is atomic at batch admission above.
     // Items already audited in this run, by location: a page that several
     // start URLs lead to is audited once (#763).
@@ -1142,7 +1187,15 @@ pub fn crawl_and_audit_collecting(
     // Origins whose robots.txt and sitemap.xml an earlier crawl of this run
     // already fetched (#763), keyed as the crawler keys them (#827 review).
     let mut extras_done = std::collections::BTreeSet::new();
-    for url in start_urls {
+    // Pages the run's crawls fetched and expanded, so a later crawl does not
+    // fetch what an earlier one covered (#828).
+    let mut memory = crate::crawl::CrawlMemory::default();
+    // #1154: a login's landing page joins the start URLs.
+    let mut starts: Vec<String> = start_urls.to_vec();
+    let mut next = 0;
+    while next < starts.len() {
+        let url = &starts[next].clone();
+        next += 1;
         // A start URL is not fetched again when an earlier one already did
         // what it would do: see `seed_is_covered`.
         if seed_location(url)
@@ -1156,18 +1209,26 @@ pub fn crawl_and_audit_collecting(
             );
             continue;
         }
+        if let Some(creds) = &login
+            && logged_in.insert(crate::crawl::origin_key(url))
+            && let Some(landing) = crate::crawl_login::log_in(shared, url, creds)
+            && !starts.contains(&landing)
+        {
+            starts.push(landing);
+        }
         let mut items = if audit_only {
             crate::crawl::crawl_single(shared, url)
         } else {
             let first_of_origin = extras_done.insert(crate::crawl::origin_key(url));
-            let (items, pages) = crate::crawl::crawl_expanding_with(shared, url, first_of_origin);
+            let (items, pages) =
+                crate::crawl::crawl_expanding_in(shared, url, first_of_origin, &mut memory);
             expanded.extend(pages);
             items
         };
         // Browser-driven crawl (Burp's crawler drives Chromium): picks up
         // client-side routes and the API calls pages make; each observed
         // same-origin request is re-issued as a crawl item.
-        let engine = crate::scan_config::shared_config(shared)
+        let engine = crate::scan_config::run_config(shared)
             .lock()
             .crawl
             .engine
@@ -1235,10 +1296,10 @@ pub fn crawl_and_audit_collecting(
                     // Only the start origin is crawled and audited, whatever
                     // the browser was led to request.
                     let start = crate::crawl::origin_of(url).unwrap_or_default();
-                    for r in seen
-                        .into_iter()
-                        .filter(|r| crate::crawl::same_origin(&r.url, &start))
-                    {
+                    for r in seen.into_iter().filter(|r| {
+                        crate::crawl::same_origin(&r.url, &start)
+                            && !crate::crawl::excluded(shared, &r.url)
+                    }) {
                         let path = r
                             .url
                             .split_once("://")
@@ -1263,6 +1324,19 @@ pub fn crawl_and_audit_collecting(
             }
         }
         let items = first_seen_items(&mut audited, items);
+        if crawl_only {
+            shared.event(
+                Level::Info,
+                "crawl.finished",
+                "Crawl finished",
+                &[Field::Count("items", items.len() as u64)],
+            );
+            shared.add_crawl_items(items);
+            if shared.scan.stop.load(Ordering::SeqCst) {
+                return;
+            }
+            continue;
+        }
         if !audit_items(shared, items, collect_gen) {
             return;
         }
@@ -1270,7 +1344,11 @@ pub fn crawl_and_audit_collecting(
     shared.event(
         Level::Info,
         "scan.crawl.finished",
-        "Crawl and audit finished",
+        if crawl_only {
+            "Crawl finished"
+        } else {
+            "Crawl and audit finished"
+        },
         &[],
     );
 }
@@ -1373,13 +1451,25 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
         .map(|e| (e.host.clone(), e.port, e.path.clone()))
         .collect();
     let mut fetched = known.clone();
-    for e in items
+    let audited: Vec<HistEntry> = items
         .into_iter()
         .filter(|e| crate::crawl::auditable(e) || crate::crawl::referenced_static(e, &static_refs))
-    {
+        .collect();
+    // #1031: every item is queued for both phases before the first runs.
+    let records = super::audit_record::AuditRecords::of(shared);
+    for e in &audited {
+        records.update(e.id, |r| {
+            r.passive = Some(super::audit_record::Phase::Queued);
+            r.active = Some(super::audit_record::Phase::Queued);
+        });
+    }
+    for e in audited {
         if shared.scan.stop.load(Ordering::SeqCst) {
             return false;
         }
+        records.update(e.id, |r| {
+            r.passive = Some(super::audit_record::Phase::Running)
+        });
         // S-04: the page's external scripts first, so the page is
         // analysed with them.
         let mut passive = Vec::new();
@@ -1389,11 +1479,12 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
         }
         passive.extend(passive_check_for(shared, &e));
         // The same visibility rule add_passive_issues applies.
-        if !shared.scan_cfg.extra_checks.load(Ordering::SeqCst) {
+        if !crate::scan_config::run_extra_checks(shared) {
             passive.retain(burp_visible);
         }
         shared.scan.collect(collect_gen, &passive);
         add_passive_issues(shared, passive);
+        records.update(e.id, |r| r.passive = Some(super::audit_record::Phase::Done));
         let oob = pooled_oob(shared, &e.req_raw);
         start_active_scan_collecting(shared.clone(), e, &oob, &[], collect_gen);
         // start_active_scan claims the scanner before it returns.

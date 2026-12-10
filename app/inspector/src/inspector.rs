@@ -140,15 +140,21 @@ fn decode_pairs(q: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-/// Encode a name or value for a query string or form body: the characters
-/// that would change its meaning there, controls and non-ASCII.
+/// Encode a name or value for a query string or form body as Burp's
+/// Inspector does when a decoded value is applied (#894, Burp Suite
+/// Professional 2026.7.3, 2026-12-09, query and body parameters alike):
+/// `A-Z a-z 0-9 - _ . ! ~ * ' ( )` and non-ASCII bytes stay as they are,
+/// every other byte becomes lowercase `%xx` (a space is `%20`).
 pub fn encode_param(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
-    for b in s.bytes() {
-        if b.is_ascii_graphic() && !matches!(b, b'&' | b'=' | b'+' | b'#' | b'%' | b';' | b'?') {
-            out.push(b as char);
+    for ch in s.chars() {
+        let kept = !ch.is_ascii()
+            || ch.is_ascii_alphanumeric()
+            || matches!(ch, '-' | '_' | '.' | '!' | '~' | '*' | '\'' | '(' | ')');
+        if kept {
+            out.push(ch);
         } else {
-            out.push_str(&format!("%{b:02X}"));
+            out.push_str(&format!("%{:02x}", ch as u32));
         }
     }
     out
@@ -221,9 +227,9 @@ pub fn sections(req: &[u8], resp: Option<&[u8]>) -> Vec<(Section, Vec<(String, S
         .into_iter()
         .flat_map(|(_, l)| l)
         .collect();
-    if !ck.is_empty() {
-        out.push((Section::Cookies, ck));
-    }
+    // Always listed, with its count even at 0, as Burp shows it (#976);
+    // an empty section still takes an added cookie.
+    out.push((Section::Cookies, ck));
     let hs = p
         .headers
         .iter()
@@ -392,6 +398,29 @@ mod tests {
         );
     }
 
+    /// #976: a request without cookies still lists "Request cookies" (0),
+    /// and adding one there writes a Cookie header.
+    #[test]
+    fn cookies_section_is_listed_at_zero() {
+        let req = b"GET /a HTTP/1.1\r\nHost: h\r\n\r\n";
+        let s = sections(req, None);
+        let cookies = s
+            .iter()
+            .find(|(k, _)| *k == Section::Cookies)
+            .expect("listed");
+        assert!(cookies.1.is_empty());
+        let e = Edit {
+            section: Section::Cookies,
+            index: 0,
+            item: Some(("sid".into(), "1".into())),
+        };
+        let out = String::from_utf8(apply(req, &e).expect("adds")).unwrap();
+        assert!(
+            out.lines().any(|l| l.trim_end() == "Cookie: sid=1"),
+            "a request Cookie header line: {out}"
+        );
+    }
+
     #[test]
     fn query_edits_encode_and_keep_the_rest() {
         assert!(
@@ -494,5 +523,17 @@ mod tests {
         )
         .unwrap();
         assert_eq!(r, b"GET /?a=1 HTTP/1.1\nHost: x\n\n");
+    }
+
+    /// Burp Suite Professional 2026.7.3, Repeater > Inspector, 2026-12-09
+    /// (#894): the decoded value below applied to a query parameter and to
+    /// a form body parameter gave the same encoding.
+    #[test]
+    fn encode_param_matches_burps_inspector() {
+        assert_eq!(
+            encode_param("!\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~ a b"),
+            "!%22%23%24%25%26'()*%2b%2c-.%2f09%3a%3b%3c%3d%3e%3f%40AZ%5b%5c%5d%5e_%60az%7b%7c%7d~%20a%20b"
+        );
+        assert_eq!(encode_param("é"), "é");
     }
 }

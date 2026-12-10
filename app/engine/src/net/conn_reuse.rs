@@ -250,7 +250,7 @@ pub fn send_inner(
     port: u16,
     req: &[u8],
     sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
-) -> Result<(Vec<u8>, &'static str), String> {
+) -> Result<Answered, String> {
     #[cfg(test)]
     scanner_send_admission(shared)?;
     #[cfg(test)]
@@ -259,7 +259,7 @@ pub fn send_inner(
             .inspect_err(|_| permit.mark_incomplete())?;
         let outcome = scanner_io::exchange(shared, ctx, &permit, host, port, req);
         return if outcome.status == scanner_io::ExchangeStatus::Complete {
-            Ok((outcome.response, "HTTP/1.1"))
+            Ok((outcome.response, "HTTP/1.1", None))
         } else {
             Err(outcome.diagnostic.unwrap_or_else(|| "incomplete".into()))
         };
@@ -294,6 +294,8 @@ pub fn send_inner(
             UpstreamConn::Plain(tcp)
         }
     };
+    // A stopped scan can cut this send short (AR-06).
+    let _in_flight = super::send_abort::register(shared, ctx, &stream);
     // h2c upgrade (RFC 7540 §3.2) on direct plain connections. Burp never
     // sends one (cleartext traffic stays HTTP/1.1), and servers such as Node's
     // http module drop the socket on an unhandled `Upgrade: h2c`, so it is
@@ -324,7 +326,7 @@ pub fn send_inner(
                 // pooled either: its reply was read without the authoritative
                 // method-aware read_message outcome, so completeness is
                 // unproven. A fresh connection costs one handshake.
-                return Ok((resp, HTTP2_WITHOUT_ALPN));
+                return Ok((resp, HTTP2_WITHOUT_ALPN, None));
             }
             Ok(None) => {}
             // The upgrade includes the full request, potentially with effects.
@@ -341,7 +343,7 @@ pub fn send_inner(
     scanner_send_admission(shared)?;
     let mut conn = SendConn::for_send(&mut stream, ctx)
         .map_err(|e| format!("response timeout not applied: {e}"))?;
-    let (resp, reusable) = exchange(&mut conn, &routed, sink)?;
+    let (resp, reusable, timing) = exchange(&mut conn, &routed, sink)?;
     if keep_alive && reusable && response_headers_allow_reuse(&resp) {
         restore_read_timeout(&stream, ctx);
         shared.egress.pool.lock().put(key, stream);
@@ -349,7 +351,7 @@ pub fn send_inner(
             shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
         }
     }
-    Ok((resp, "HTTP/1.1"))
+    Ok((resp, "HTTP/1.1", Some(timing)))
 }
 
 pub fn send_tls_raw(shared: &Shared, host: &str, port: u16, request: &[u8]) -> Upstream {
@@ -365,6 +367,12 @@ pub fn send_tls_raw_with(
     request: &[u8],
     sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
 ) -> Upstream {
+    // #831: Drop all out-of-scope requests, before anything leaves.
+    if let Some(dropped) =
+        super::out_of_scope::refuse_out_of_scope(shared, true, host, port, request)
+    {
+        return dropped;
+    }
     #[cfg(test)]
     if let Err(error) = scanner_send_admission(shared) {
         return Upstream {
@@ -393,17 +401,41 @@ pub fn send_tls_raw_with(
             };
         }
     };
+    // Extension HTTP handlers on tool traffic, after session handling
+    // (see `tool_hooks`).
+    let mut hook_ann = webprobe_support::ext::Annotations::default();
+    let hook_tool = super::tool_hooks::tool_for(ctx, sink.is_some());
+    let hook_svc = webprobe_support::ext::HttpService::new(host, port, true);
+    let mut request = request;
+    if let Some(tool) = hook_tool {
+        let mut owned = request.into_owned();
+        if let Some(up) =
+            super::tool_hooks::before_send(shared, tool, &hook_svc, &mut owned, &mut hook_ann)
+        {
+            log_tool_exchange(shared, ctx, host, port, true, &owned, &up);
+            return Upstream {
+                handled: Some(webprobe_support::ext::HandledExchange {
+                    request: owned,
+                    annotations: hook_ann,
+                }),
+                ..up
+            };
+        }
+        request = std::borrow::Cow::Owned(owned);
+    }
     let mut tool_sink = tool_sink(shared, ctx, host, port, true, &request);
     let sent = match (sink, tool_sink.as_mut()) {
         (Some(s), _) => send_tls_inner(shared, ctx, host, port, &request, Some(s)),
         (None, Some(t)) => send_tls_inner(shared, ctx, host, port, &request, Some(t)),
         (None, None) => send_tls_inner(shared, ctx, host, port, &request, None),
     };
-    let up = match sent {
-        Ok((resp, protocol)) => Upstream {
+    let mut up = match sent {
+        Ok((resp, protocol, timing)) => Upstream {
             resp: Some(resp),
             error: None,
             protocol,
+            timing,
+            handled: None,
         },
         Err(e) => Upstream {
             resp: None,
@@ -411,6 +443,13 @@ pub fn send_tls_raw_with(
             ..Upstream::default()
         },
     };
+    if let Some(tool) = hook_tool {
+        super::tool_hooks::after_receive(shared, tool, &hook_svc, &request, &mut up, &mut hook_ann);
+        up.handled = Some(webprobe_support::ext::HandledExchange {
+            request: request.to_vec(),
+            annotations: hook_ann,
+        });
+    }
     jar_response(shared, ctx, host, &request, &up);
     session_after(shared, ctx, host);
     log_tool_exchange(shared, ctx, host, port, true, &request, &up);
@@ -468,7 +507,7 @@ pub fn send_tls_inner(
     port: u16,
     req: &[u8],
     mut sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
-) -> Result<(Vec<u8>, &'static str), String> {
+) -> Result<Answered, String> {
     #[cfg(test)]
     scanner_send_admission(shared)?;
     #[cfg(test)]
@@ -537,11 +576,12 @@ pub fn send_tls_inner(
         match conn.exchange(&h2req, sink.as_deref_mut()) {
             Ok(resp) => {
                 shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
+                let timing = conn.last_timing();
                 if keep_h2 && conn.idle() {
                     restore_after_stream(&mut conn);
                     shared.egress.h2_pool.lock().insert(h2key, conn);
                 }
-                return Ok((resp, "HTTP/2"));
+                return Ok((resp, "HTTP/2", timing));
             }
             Err(e) if e.retryable() || !conn.committed() => {
                 // Proven not processed (typed GOAWAY/REFUSED_STREAM) or the
@@ -583,6 +623,8 @@ pub fn send_tls_inner(
             UpstreamConn::Tls(Box::new(rustls::StreamOwned::new(conn, tcp)))
         }
     };
+    // A stopped scan can cut this send short (AR-06).
+    let _in_flight = super::send_abort::register(shared, ctx, &stream);
     // Fresh connections settle ALPN during the handshake; if the server chose
     // h2, run this request through the HTTP/2 client (pooled connections are
     // always HTTP/1.x — the h2 path returns without pooling).
@@ -618,12 +660,13 @@ pub fn send_tls_inner(
         scanner_send_admission(shared)?;
         match conn.exchange(&h2req, sink.as_deref_mut()) {
             Ok(resp) => {
+                let timing = conn.last_timing();
                 // Pool the connection for the next request to this origin.
                 if keep_h2 && !custom_sni && !force_h2 && conn.idle() {
                     restore_after_stream(&mut conn);
                     shared.egress.h2_pool.lock().insert(h2key, conn);
                 }
-                return Ok((resp, protocol));
+                return Ok((resp, protocol, timing));
             }
             Err(e) if e.retryable() => {
                 // The server never processed the stream (GOAWAY/
@@ -640,7 +683,9 @@ pub fn send_tls_inner(
                                 .on_stream_idle(stream_idle);
                             #[cfg(test)]
                             scanner_send_admission(shared)?;
-                            let r = retry_conn.exchange(&h2req, sink.as_deref_mut());
+                            let r = retry_conn
+                                .exchange(&h2req, sink.as_deref_mut())
+                                .map(|resp| (resp, retry_conn.last_timing()));
                             if r.is_ok() && keep_h2 && !custom_sni && !force_h2 && retry_conn.idle()
                             {
                                 restore_after_stream(&mut retry_conn);
@@ -653,7 +698,7 @@ pub fn send_tls_inner(
                     }
                     _ => Err(e.message()),
                 };
-                return retried.map(|r| (r, protocol));
+                return retried.map(|(r, timing)| (r, protocol, timing));
             }
             Err(e) => return Err(e.message()),
         }
@@ -666,7 +711,7 @@ pub fn send_tls_inner(
     scanner_send_admission(shared)?;
     let mut conn = SendConn::for_send(&mut stream, ctx)
         .map_err(|e| format!("response timeout not applied: {e}"))?;
-    let (result, reusable) = exchange(&mut conn, &req, sink)?;
+    let (result, reusable, timing) = exchange(&mut conn, &req, sink)?;
     if keep_alive && reusable && !custom_sni && response_headers_allow_reuse(&result) {
         restore_read_timeout(&stream, ctx);
         shared.egress.tls_pool.lock().put(key, stream);
@@ -674,7 +719,7 @@ pub fn send_tls_inner(
             shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
         }
     }
-    Ok((result, protocol))
+    Ok((result, protocol, Some(timing)))
 }
 
 pub fn new_tls_conn(
@@ -721,7 +766,7 @@ pub fn exchange<S: Read + Write + ResponseRead>(
     stream: &mut S,
     req: &[u8],
     sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
-) -> Result<(Vec<u8>, bool), String> {
+) -> Result<(Vec<u8>, bool, Timing), String> {
     #[cfg(test)]
     if let Some(crate::scan_lifecycle::ExecutionContext::Budgeted(permit)) =
         crate::scan_lifecycle::captured()
@@ -731,6 +776,9 @@ pub fn exchange<S: Read + Write + ResponseRead>(
     }
     stream.write_all(req).map_err(|e| format!("write: {e}"))?;
     stream.flush().ok();
+    // Burp's TimingData starts when the request has been sent.
+    let sent_ms = webprobe_support::util::now_millis();
+    let sent = std::time::Instant::now();
     // A reused connection otherwise delays its ACKs (see `quick_ack`).
     stream.quick_ack();
     let method = req
@@ -739,9 +787,62 @@ pub fn exchange<S: Read + Write + ResponseRead>(
         .map(String::from_utf8_lossy)
         .unwrap_or_default();
     let mut buffer = Vec::new();
-    let (resp, reusable) = webprobe_codec::codec::read_message(stream, &mut buffer, &method, sink)
-        .map_err(|e| format!("{READ_ERROR_PREFIX}{e}"))?;
+    let mut timed = FirstByte {
+        inner: stream,
+        first: None,
+    };
+    let (resp, reusable) =
+        webprobe_codec::codec::read_message(&mut timed, &mut buffer, &method, sink)
+            .map_err(|e| format!("{READ_ERROR_PREFIX}{e}"))?;
+    let end = sent.elapsed();
     let reusable = reusable && buffer.is_empty();
     LAST_EXCHANGE_REUSABLE.with(|c| c.set(reusable));
-    Ok((resp, reusable))
+    let timing = Timing {
+        sent_ms,
+        start_nanos: timed.first.map(|t| nanos(t.duration_since(sent))),
+        end_nanos: Some(nanos(end)),
+    };
+    Ok((resp, reusable, timing))
+}
+
+use webprobe_support::hist::Timing;
+
+/// What [`exchange`] and the HTTP/2 sends return: the response, the
+/// protocol the exchange used, and its timing where it was measured.
+pub type Answered = (Vec<u8>, &'static str, Option<Timing>);
+
+fn nanos(d: std::time::Duration) -> u64 {
+    u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
+}
+
+/// A response reader that notes when the first byte arrived (Burp's
+/// "time between request sent and start of response").
+struct FirstByte<'a, S> {
+    inner: &'a mut S,
+    first: Option<std::time::Instant>,
+}
+
+impl<S: Read> Read for FirstByte<'_, S> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if n > 0 && self.first.is_none() {
+            self.first = Some(std::time::Instant::now());
+        }
+        Ok(n)
+    }
+}
+
+impl<S: ResponseRead> ResponseRead for FirstByte<'_, S> {
+    fn set_read_timeout_ms(&self, ms: u64) -> std::io::Result<()> {
+        self.inner.set_read_timeout_ms(ms)
+    }
+    fn set_open_ended_timeout(&self) -> std::io::Result<()> {
+        self.inner.set_open_ended_timeout()
+    }
+    fn send_timeout_ms(&self) -> Option<u64> {
+        self.inner.send_timeout_ms()
+    }
+    fn quick_ack(&self) {
+        self.inner.quick_ack()
+    }
 }

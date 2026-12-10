@@ -13,7 +13,10 @@ use crate::ext_host::LoadedExtension;
 use crate::net::Shared;
 use webprobe_support::ext::ProxyHooks as _;
 
-pub use webprobe_support::ext::{Installed, Kind};
+pub use webprobe_support::ext::{
+    ExtSettings, ext_settings_file, load_ext_settings, save_ext_settings,
+};
+pub use webprobe_support::ext::{Installed, Kind, OutputRouting, OutputTo, Stream};
 
 /// Per-call deadline for process extensions.
 pub const HOOK_TIMEOUT: Duration = Duration::from_secs(2);
@@ -25,26 +28,98 @@ pub fn store_file() -> Option<PathBuf> {
     crate::tls::default_ca_dir().map(|d| d.join("extensions.json"))
 }
 
-pub fn load() -> Vec<Installed> {
+/// The saved extension list as read: the entries this build understands,
+/// plus the raw JSON of entries it does not (a kind or fields a newer build
+/// wrote), kept verbatim so saving the list never drops them (F-25). Same
+/// idea as `ext_host`'s `not_loaded`, which keeps known entries that failed
+/// to start: what this build cannot use, it still owes safe-keeping.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InstalledList {
+    /// Entries that parsed as an [`Installed`] this build knows.
+    pub known: Vec<Installed>,
+    /// Entries that did not parse, exactly as they stood in the file.
+    pub unknown: Vec<serde_json::Value>,
+    /// The file this list was read from exists but could not be read or
+    /// parsed: the list then holds less than the file, so saving it would
+    /// overwrite good data with nothing (F-25 review). A list carrying
+    /// this is refused by [`save_to`].
+    pub load_error: Option<String>,
+    /// The startup load is still starting extensions in the background:
+    /// the list holds only what has started so far, so [`save_to`]
+    /// refuses it too.
+    pub loading: bool,
+}
+
+impl InstalledList {
+    /// A list that could not be read, carrying only the reason.
+    fn failed(reason: String) -> Self {
+        InstalledList {
+            load_error: Some(reason),
+            ..Default::default()
+        }
+    }
+    /// Parse the file's text entry by entry: the top level must be a JSON
+    /// array (anything else is a whole-file error), then each entry is an
+    /// [`Installed`] this build knows or is kept aside verbatim.
+    fn parse(text: &str) -> Result<Self, serde_json::Error> {
+        let entries: Vec<serde_json::Value> = serde_json::from_str(text)?;
+        let mut out = InstalledList::default();
+        for entry in entries {
+            match serde_json::from_value::<Installed>(entry.clone()) {
+                Ok(known) => out.known.push(known),
+                Err(_) => out.unknown.push(entry),
+            }
+        }
+        Ok(out)
+    }
+
+    /// The entries as one JSON array: the known ones in their current
+    /// state, then the unknown ones verbatim (appended like `not_loaded`
+    /// entries are: the file's order is the load order, and an entry no
+    /// build here loads has no order to keep).
+    fn to_json(&self) -> Result<Vec<u8>, serde_json::Error> {
+        let mut entries: Vec<serde_json::Value> = self
+            .known
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<_, _>>()?;
+        entries.extend(self.unknown.iter().cloned());
+        serde_json::to_vec_pretty(&entries)
+    }
+}
+
+pub fn load() -> InstalledList {
     store_file().map(|f| load_from(&f)).unwrap_or_default()
 }
 
 /// The saved list, with the reason when it cannot be had: a list that exists
 /// but cannot be read or parsed is an error here, not an empty list (a batch
 /// run that asked for the installed extensions must not quietly start
-/// without them). No file means nothing was ever installed.
-pub fn try_load() -> Result<Vec<Installed>, StoreError> {
+/// without them). No file means nothing was ever installed. An entry this
+/// build does not understand is an error too: the batch must not quietly
+/// start with a subset of what the operator installed.
+pub fn try_load() -> Result<InstalledList, StoreError> {
     try_load_from(&store_file().ok_or(StoreError::NoConfigDir)?)
 }
 
 /// [`try_load`] for a given file.
-pub fn try_load_from(file: &std::path::Path) -> Result<Vec<Installed>, StoreError> {
+pub fn try_load_from(file: &std::path::Path) -> Result<InstalledList, StoreError> {
     if !file.exists() {
-        return Ok(Vec::new());
+        return Ok(InstalledList::default());
     }
     let text = crate::util::read_text_file_capped(file, crate::util::MAX_TEXT_FILE_BYTES)
         .map_err(|e| StoreError::Read(format!("{}: {e}", file.display())))?;
-    serde_json::from_str(&text).map_err(|e| StoreError::Parse(format!("{}: {e}", file.display())))
+    let list = InstalledList::parse(&text)
+        .map_err(|e| StoreError::Parse(format!("{}: {e}", file.display())))?;
+    if !list.unknown.is_empty() {
+        return Err(StoreError::Parse(format!(
+            "{}: {} extension entr{} this build does not understand (written by a newer WebProbe?)",
+            file.display(),
+            list.unknown.len(),
+            if list.unknown.len() == 1 { "y" } else { "ies" },
+        )));
+    }
+    Ok(list)
 }
 
 /// Why the list of installed extensions could not be saved.
@@ -64,6 +139,16 @@ pub enum StoreError {
     /// The saved list is not a valid list of extensions.
     #[error("{0}")]
     Parse(String),
+    /// The file the list came from could not be read; saving would
+    /// overwrite it with less than it holds (F-25 review).
+    #[error(
+        "not saving extensions.json: it could not be read ({0}); fix or remove it and restart WebProbe"
+    )]
+    LoadFailed(String),
+    /// The startup load is still starting extensions; a save now would
+    /// drop the entries not yet started (F-25 review).
+    #[error("not saving extensions.json: extensions are still loading; try again in a moment")]
+    LoadInProgress,
 }
 
 /// Why an extension did not start.
@@ -77,6 +162,15 @@ pub enum StartError {
     Process(#[from] crate::ext_process::ProcessError),
     #[error("empty command")]
     EmptyCommand,
+    /// The Wasm extension's manifest or module did not verify (F-25).
+    /// Carried as text like the other store errors: WasmExtError holds an
+    /// io::Error, which is neither Clone nor Eq.
+    #[error("{0}")]
+    Wasm(String),
+    /// The Wasm extension verified, but the wasmtime runtime is not in
+    /// this build (the `wasm-ext` feature lands with F-25 slice c).
+    #[error("Wasm extensions verify but cannot run yet: this build has no Wasm runtime (F-25)")]
+    WasmUnavailable,
 }
 
 /// Callers that still carry errors as text keep working with `?`.
@@ -86,22 +180,43 @@ impl From<StartError> for String {
     }
 }
 
-pub fn save(list: &[Installed]) -> Result<(), StoreError> {
+pub fn save(list: &InstalledList) -> Result<(), StoreError> {
     save_to(&store_file().ok_or(StoreError::NoConfigDir)?, list)
 }
 
-pub fn load_from(f: &std::path::Path) -> Vec<Installed> {
-    crate::util::read_text_file_capped(f, crate::util::MAX_TEXT_FILE_BYTES)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+pub fn load_from(f: &std::path::Path) -> InstalledList {
+    // A missing file means nothing was ever installed; a file that exists
+    // but cannot be read or parsed is a failed load, marked so no save
+    // overwrites it (F-25 review).
+    if !f.exists() {
+        return InstalledList::default();
+    }
+    match crate::util::read_text_file_capped(f, crate::util::MAX_TEXT_FILE_BYTES) {
+        Ok(text) => match InstalledList::parse(&text) {
+            Ok(list) => list,
+            Err(e) => InstalledList::failed(format!("{}: {e}", f.display())),
+        },
+        Err(e) => InstalledList::failed(format!("{}: {e}", f.display())),
+    }
 }
 
-pub fn save_to(f: &std::path::Path, list: &[Installed]) -> Result<(), StoreError> {
+/// [`save`] for a given file. A list that stands for less than the file
+/// on disk (the file could not be read, or the startup load is still
+/// running) is refused: saving it would overwrite extensions.json with
+/// less than it holds.
+pub fn save_to(f: &std::path::Path, list: &InstalledList) -> Result<(), StoreError> {
+    if let Some(reason) = &list.load_error {
+        return Err(StoreError::LoadFailed(reason.clone()));
+    }
+    if list.loading {
+        return Err(StoreError::LoadInProgress);
+    }
     if let Some(d) = f.parent() {
         std::fs::create_dir_all(d).map_err(|e| StoreError::Io(e.to_string()))?;
     }
-    let json = serde_json::to_vec_pretty(list).map_err(|e| StoreError::Encode(e.to_string()))?;
+    let json = list
+        .to_json()
+        .map_err(|e| StoreError::Encode(e.to_string()))?;
     std::fs::write(f, json).map_err(|e| StoreError::Io(format!("{}: {e}", f.display())))
 }
 
@@ -193,6 +308,7 @@ pub fn start_with(
             let mut opts = crate::ext_host::SidecarOptions {
                 startup,
                 data,
+                tap: routing_tap(shared, &item.routing),
                 ..crate::ext_host::SidecarOptions::for_this_session()
             };
             opts.headless |= headless;
@@ -208,16 +324,342 @@ pub fn start_with(
         Kind::Process => {
             let words = absolutize(split_command(&item.source));
             let (program, args) = words.split_first().ok_or(StartError::EmptyCommand)?;
-            LoadedExtension::new(crate::ext_process::ProcessExtension::spawn(
+            LoadedExtension::new(crate::ext_process::ProcessExtension::spawn_tapped(
                 program,
                 args,
                 HOOK_TIMEOUT,
+                routing_tap(shared, &item.routing),
             )?)
+        }
+        Kind::Wasm => {
+            // F-25: with the default `wasm-ext` feature the manifest
+            // parses and the module's SHA-256 verifies here, so a
+            // malformed or tampered extension reports its real error;
+            // a verified module starts in the wasmtime host (slice c).
+            // A build without the feature fails closed the same way.
+            #[cfg(feature = "wasm-ext")]
+            {
+                let verified =
+                    webprobe_wasmext::load_verified(std::path::Path::new(item.source.trim()))
+                        .map_err(|e| StartError::Wasm(e.to_string()))?;
+                LoadedExtension::new(
+                    crate::ext_wasm::WasmExtension::load(&verified)
+                        .map_err(|e| StartError::Wasm(e.to_string()))?,
+                )
+            }
+            #[cfg(not(feature = "wasm-ext"))]
+            return Err(StartError::WasmUnavailable);
         }
     };
     loaded.enabled = item.enabled;
     loaded.source = Some(item.clone());
+    // #1002 review: an auto-reload starts it the same way again.
+    loaded.launch = crate::ext_host::Launch { startup, headless };
     Ok(loaded)
+}
+
+/// App exit (#881): every loaded extension unloads while WebProbe is still
+/// running, so its unloading handlers run, as when Burp exits. Reshaper,
+/// for one, saves its rules only from its unloading handler; before this,
+/// the sidecars were never dropped at exit and the handlers ran, if at all,
+/// in an orphaned JVM after the window was gone. Each extension unloads on
+/// its own thread (a sidecar waits up to 5 s for its JVM), all joined here.
+pub fn unload_all(shared: &Shared) {
+    let all: Vec<_> = crate::ext_host::with_host(shared, |h| {
+        h.extensions.iter().map(|e| e.hooks.clone()).collect()
+    });
+    std::thread::scope(|s| {
+        for hooks in &all {
+            s.spawn(move || hooks.unload());
+        }
+    });
+}
+
+/// #1002: the tap that copies an extension's lines where its routing
+/// says: appended to a file, or to WebProbe's standard error ("system
+/// console"). None when both streams stay in the UI. A file that cannot be
+/// written is reported once in the event log.
+pub fn routing_tap(
+    shared: &Arc<Shared>,
+    routing: &webprobe_support::ext::OutputRouting,
+) -> Option<webprobe_support::ext::LineTap> {
+    use std::io::Write as _;
+    use webprobe_support::ext::{OutputTo, Stream};
+    if routing.is_ui() {
+        return None;
+    }
+    let routing = routing.clone();
+    // Weak: the tap lives in the extension, which the host in Shared owns.
+    let shared = Arc::downgrade(shared);
+    let files: std::sync::Mutex<std::collections::HashMap<String, std::fs::File>> =
+        Default::default();
+    let reported = std::sync::atomic::AtomicBool::new(false);
+    Some(webprobe_support::ext::LineTap(Arc::new(
+        move |stream, line| {
+            let (to, file) = match stream {
+                Stream::Output => (routing.output, routing.output_file.trim()),
+                Stream::Errors => (routing.errors, routing.errors_file.trim()),
+            };
+            match to {
+                OutputTo::Ui => {}
+                // The user chose the console for this stream.
+                OutputTo::Console => {
+                    let _ = writeln!(std::io::stderr(), "{line}");
+                }
+                OutputTo::File => {
+                    let Ok(mut open) = files.lock() else { return };
+                    let written = match open.entry(file.to_string()) {
+                        std::collections::hash_map::Entry::Occupied(e) => Ok(e.into_mut()),
+                        std::collections::hash_map::Entry::Vacant(v) => std::fs::OpenOptions::new()
+                            .create(true)
+                            .append(true)
+                            .open(file)
+                            .map(|f| v.insert(f)),
+                    }
+                    .and_then(|f| writeln!(f, "{line}"));
+                    if let Err(e) = written
+                        && !reported.swap(true, std::sync::atomic::Ordering::SeqCst)
+                        && let Some(shared) = shared.upgrade()
+                    {
+                        shared.log(&format!(
+                            "Extension output could not be saved to {file}: {e}"
+                        ));
+                    }
+                }
+            }
+        },
+    )))
+}
+
+/// One watched file as the auto-reload watcher saw it: modification time,
+/// size and a hash of its content (an edit that keeps both the size and the
+/// time is still seen); None while the file is missing.
+pub type FileSig = Option<(std::time::SystemTime, u64, u64)>;
+
+/// Ticks (seconds) before a failed reload is tried again while the files
+/// stay as they are; doubled after each failure up to [`RETRY_MAX`].
+const RETRY_FIRST: u32 = 5;
+const RETRY_MAX: u32 = 60;
+
+/// #1002: what the auto-reload watcher knows of one loaded extension: the
+/// files it watches, their last signature, whether a change is waiting to
+/// settle, and when a failed reload is tried again.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FileWatch {
+    files: Vec<PathBuf>,
+    sig: Option<Vec<FileSig>>,
+    changed: bool,
+    retry_in: u32,
+    backoff: u32,
+}
+
+impl FileWatch {
+    /// A watch over `files`, kept for the watch's life: a file deleted
+    /// later is seen as missing, not dropped from the list.
+    pub fn new(files: Vec<PathBuf>) -> Self {
+        Self {
+            files,
+            ..Self::default()
+        }
+    }
+
+    pub fn files(&self) -> &[PathBuf] {
+        &self.files
+    }
+
+    /// Take this tick's signature; true when the files changed (or went
+    /// missing) and have now stayed the same for a tick (a jar still being
+    /// written is not loaded half-done), or when a failed reload is due
+    /// again. The first signature only starts the watch.
+    pub fn step(&mut self, sig: Vec<FileSig>) -> bool {
+        let Some(before) = &self.sig else {
+            self.sig = Some(sig);
+            return false;
+        };
+        if *before != sig {
+            self.sig = Some(sig);
+            self.changed = true;
+            self.retry_in = 0;
+            self.backoff = 0;
+            return false;
+        }
+        if std::mem::take(&mut self.changed) {
+            return true;
+        }
+        if self.retry_in > 0 {
+            self.retry_in -= 1;
+            return self.retry_in == 0;
+        }
+        false
+    }
+
+    /// The reload this watch asked for failed: try again later while the
+    /// files stay as they are, waiting longer each time. True for the first
+    /// failure since the files changed (the one worth logging).
+    pub fn failed(&mut self) -> bool {
+        let first = self.backoff == 0;
+        self.backoff = if first {
+            RETRY_FIRST
+        } else {
+            (self.backoff * 2).min(RETRY_MAX)
+        };
+        self.retry_in = self.backoff;
+        first
+    }
+}
+
+/// The files an installed extension is loaded from: the jar, each word
+/// of a process command that names a file (its script), or the Wasm
+/// extension's manifest and module.
+pub fn watched_files(item: &Installed) -> Vec<PathBuf> {
+    match item.kind {
+        Kind::Java => vec![PathBuf::from(item.source.trim())],
+        Kind::Process => absolutize(split_command(&item.source))
+            .into_iter()
+            .map(PathBuf::from)
+            .filter(|p| p.is_file())
+            .collect(),
+        Kind::Wasm => {
+            let manifest = PathBuf::from(item.source.trim());
+            #[cfg(feature = "wasm-ext")]
+            {
+                let mut files = vec![manifest.clone()];
+                if let Ok(module) = webprobe_wasmext::module_path_for(&manifest) {
+                    files.push(module);
+                }
+                files
+            }
+            #[cfg(not(feature = "wasm-ext"))]
+            {
+                vec![manifest]
+            }
+        }
+    }
+}
+
+/// Each file's [`FileSig`], in order.
+pub fn signature(files: &[PathBuf]) -> Vec<FileSig> {
+    use std::hash::{Hash as _, Hasher as _};
+    files
+        .iter()
+        .map(|f| {
+            let m = std::fs::metadata(f).ok()?;
+            let t = m.modified().ok()?;
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            std::fs::read(f).ok()?.hash(&mut h);
+            Some((t, m.len(), h.finish()))
+        })
+        .collect()
+}
+
+/// The key a loaded extension's watch is kept under: its hooks' address,
+/// so each loaded instance (the same source can be loaded twice) has its
+/// own watch and is the one replaced.
+fn instance_key(hooks: &Arc<dyn webprobe_support::ext::ProxyHooks>) -> usize {
+    Arc::as_ptr(hooks).cast::<()>() as usize
+}
+
+/// One auto-reload tick: each loaded extension with "Reload extension
+/// automatically when file changes" whose files changed and settled is
+/// started again, the way it was first started (at startup, headless), and
+/// takes that instance's place (the old one is unloaded). A reload that
+/// fails keeps the running one, says why in the event log once, and is
+/// tried again while the files stay as they are. Returns how many were
+/// reloaded.
+pub fn reload_changed(
+    shared: &Arc<Shared>,
+    watches: &mut std::collections::HashMap<usize, FileWatch>,
+) -> usize {
+    type Watched = (
+        Arc<dyn webprobe_support::ext::ProxyHooks>,
+        Installed,
+        crate::ext_host::Launch,
+    );
+    let watched: Vec<Watched> = crate::ext_host::with_host(shared, |h| {
+        h.extensions
+            .iter()
+            .filter_map(|e| {
+                let s = e.source.clone().filter(|s| s.auto_reload)?;
+                Some((Arc::clone(&e.hooks), s, e.launch))
+            })
+            .collect()
+    });
+    watches.retain(|k, _| watched.iter().any(|(h, ..)| instance_key(h) == *k));
+    let mut reloaded = 0;
+    for (hooks, item, launch) in watched {
+        let watch = watches
+            .entry(instance_key(&hooks))
+            .or_insert_with(|| FileWatch::new(watched_files(&item)));
+        if !watch.step(signature(watch.files())) {
+            continue;
+        }
+        match start_with(&item, shared, launch.startup, launch.headless) {
+            Ok(fresh) => {
+                let name = fresh.hooks.extension_name().to_string();
+                let swapped = crate::ext_host::with_host(shared, |h| {
+                    match h
+                        .extensions
+                        .iter()
+                        .position(|e| Arc::ptr_eq(&e.hooks, &hooks))
+                    {
+                        Some(i) => {
+                            let mut fresh = fresh;
+                            fresh.enabled = h.extensions[i].enabled;
+                            Ok(std::mem::replace(&mut h.extensions[i], fresh))
+                        }
+                        // Unloaded meanwhile: the fresh one is not wanted.
+                        None => Err(fresh),
+                    }
+                });
+                let gone = swapped.is_err();
+                // Unloaded outside the host lock: an unload can take time.
+                drop(swapped);
+                if !gone {
+                    shared.log(&format!(
+                        "Extension reloaded after its file changed: {name} ({} {})",
+                        item.kind.label(),
+                        item.source
+                    ));
+                    reloaded += 1;
+                }
+            }
+            Err(e) => {
+                if watch.failed() {
+                    shared.log(&format!(
+                        "Extension reload failed, the loaded one keeps running and it is \
+                         tried again while the file stays as it is ({} {}): {e}",
+                        item.kind.label(),
+                        item.source
+                    ));
+                }
+            }
+        }
+        shared.wake();
+    }
+    reloaded
+}
+
+/// Start the auto-reload watcher once per session: a tick a second while
+/// any extension asks for it. It ends with the session (the Shared it
+/// holds weakly is gone).
+pub fn watch_for_changes(shared: &Arc<Shared>) {
+    #[derive(Default, Clone)]
+    struct Watching(Arc<std::sync::atomic::AtomicBool>);
+    let flag = shared.tool_state.get_or_insert::<Watching>();
+    if flag.0.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        return;
+    }
+    let weak = Arc::downgrade(shared);
+    crate::util::spawn_contained("ext-auto-reload", move || {
+        let (_keep, tick) = std::sync::mpsc::channel::<()>();
+        let mut watches = std::collections::HashMap::new();
+        while let Err(std::sync::mpsc::RecvTimeoutError::Timeout) =
+            tick.recv_timeout(Duration::from_secs(1))
+        {
+            let Some(shared) = weak.upgrade() else { break };
+            reload_changed(&shared, &mut watches);
+        }
+    });
 }
 
 /// Load an extension in the background and append it to the host; the
@@ -227,19 +669,35 @@ pub fn start_in_background(
     item: Installed,
     done: impl FnOnce(Result<String, String>) + Send + 'static,
 ) {
+    start_in_background_live(shared, item, move |r| {
+        done(r.map(|(name, _)| name).map_err(|e| e.to_string()))
+    });
+}
+
+/// [`start_in_background`], with the loaded instance's hooks (held weakly)
+/// so a caller can keep reading that very instance's lines (#1002 review).
+pub fn start_in_background_live(
+    shared: &Arc<Shared>,
+    item: Installed,
+    done: impl FnOnce(Result<(String, LiveHooks), StartError>) + Send + 'static,
+) {
     let shared = Arc::clone(shared);
     crate::util::spawn_contained("ext_store", move || {
         let source = item.source.clone();
+        if item.auto_reload {
+            watch_for_changes(&shared);
+        }
         let result = start(&item, &shared, false).map(|ext| {
             crate::ext_host::with_host(&shared, move |host| {
                 let name = ext.hooks.extension_name().to_string();
+                let live = LiveHooks(Arc::downgrade(&ext.hooks));
                 host.not_loaded.retain(|i| i.source != source);
                 host.extensions.push(ext);
-                name
+                (name, live)
             })
         });
         match &result {
-            Ok(name) => shared.log(&format!(
+            Ok((name, _)) => shared.log(&format!(
                 "Extension loaded: {name} ({} {})",
                 item.kind.label(),
                 item.source
@@ -251,15 +709,42 @@ pub fn start_in_background(
             )),
         }
         shared.wake();
-        done(result.map_err(|e| e.to_string()));
+        done(result);
     });
 }
 
+/// One loaded extension instance, held weakly: its kept lines as they
+/// arrive, for as long as it stays loaded.
+#[derive(Clone)]
+pub struct LiveHooks(pub std::sync::Weak<dyn webprobe_support::ext::ProxyHooks>);
+
+impl LiveHooks {
+    /// The instance's kept lines now; empty once it is unloaded.
+    pub fn lines(&self) -> Vec<String> {
+        self.0.upgrade().map(|h| h.errors()).unwrap_or_default()
+    }
+}
+
+impl std::fmt::Debug for LiveHooks {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LiveHooks")
+    }
+}
+
+impl PartialEq for LiveHooks {
+    fn eq(&self, other: &Self) -> bool {
+        std::sync::Weak::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl Eq for LiveHooks {}
+
 /// The host's extensions that came from the store, in host order, with
 /// their current enabled state (what `save` should write).
-pub fn current(shared: &Shared) -> Vec<Installed> {
-    crate::ext_host::with_host(shared, |host| {
-        host.extensions
+pub fn current(shared: &Shared) -> InstalledList {
+    crate::ext_host::with_host(shared, |host| InstalledList {
+        known: host
+            .extensions
             .iter()
             .filter_map(|e| {
                 e.source.clone().map(|s| Installed {
@@ -270,18 +755,69 @@ pub fn current(shared: &Shared) -> Vec<Installed> {
             // Entries that failed to load stay remembered: saving after any other
             // change used to drop them from extensions.json.
             .chain(host.not_loaded.iter().cloned())
-            .collect()
+            .collect(),
+        // Entries this build does not understand stay verbatim (F-25).
+        unknown: host.unknown_entries.clone(),
+        load_error: host.load_error.clone(),
+        loading: host.startup_loading,
     })
 }
 
 /// Load every remembered extension, one after another, in order.
 pub fn load_all(shared: &Arc<Shared>) {
-    let list = load();
+    load_all_with(shared, load(), &webprobe_support::ext::load_ext_settings());
+}
+
+/// [`load_all`] for a given list and settings. With "Automatically reload
+/// extensions on startup" off (#1009), every extension is listed as not
+/// loaded and none is started.
+pub fn load_all_with(
+    shared: &Arc<Shared>,
+    list: InstalledList,
+    settings: &webprobe_support::ext::ExtSettings,
+) {
+    // Entries this build does not understand are kept for the next save
+    // before anything else can return early (F-25). A load error goes to
+    // the host the same way, so every later save is refused instead of
+    // overwriting the unreadable file (F-25 review).
+    if let Some(reason) = &list.load_error {
+        shared.log(&format!(
+            "extensions.json could not be read ({reason}): no extensions loaded, and saving is refused until the file is fixed or removed"
+        ));
+    }
+    crate::ext_host::with_host(shared, |h| {
+        h.load_error = list.load_error.clone();
+        h.unknown_entries.extend(list.unknown.clone());
+    });
+    if !list.unknown.is_empty() {
+        shared.log(&format!(
+            "{} installed extension entr{} in extensions.json this build does not understand (written by a newer WebProbe?): kept in the file, not loaded",
+            list.unknown.len(),
+            if list.unknown.len() == 1 { "y" } else { "ies" },
+        ));
+    }
+    let list = list.known;
     if list.is_empty() {
         return;
     }
+    if !settings.reload_on_startup {
+        shared.log(&format!(
+            "{} installed extension(s) not loaded: \"Automatically reload extensions on startup\" is off",
+            list.len()
+        ));
+        crate::ext_host::with_host(shared, |h| h.not_loaded.extend(list));
+        shared.wake();
+        return;
+    }
     let shared = Arc::clone(shared);
+    crate::ext_host::with_host(&shared, |h| h.startup_loading = true);
     crate::util::spawn_contained("ext_store", move || {
+        // Clears the flag even if a start panics (F-25 review): saves
+        // must not stay refused until WebProbe restarts.
+        let _settles = SettlesOnDrop(Arc::clone(&shared));
+        if list.iter().any(|i| i.auto_reload) {
+            watch_for_changes(&shared);
+        }
         for item in list {
             match start(&item, &shared, true) {
                 Ok(ext) => {
@@ -306,6 +842,17 @@ pub fn load_all(shared: &Arc<Shared>) {
             shared.wake();
         }
     });
+}
+
+/// Clears the startup-loading flag when the load loop ends, however it
+/// ends (F-25 review).
+struct SettlesOnDrop(Arc<Shared>);
+
+impl Drop for SettlesOnDrop {
+    fn drop(&mut self) {
+        crate::ext_host::with_host(&self.0, |h| h.startup_loading = false);
+        self.0.wake();
+    }
 }
 
 /// What a batch run (`webprobe-headless`) asked to load before it starts
@@ -338,7 +885,7 @@ impl HeadlessExtensions {
             .map(|jar| Installed {
                 kind: Kind::Java,
                 source: jar.clone(),
-                enabled: true,
+                ..Default::default()
             })
             .collect();
         if self.installed {
@@ -352,7 +899,7 @@ impl HeadlessExtensions {
     /// cannot be read is an error.
     pub fn prepare(&self) -> Result<Vec<Installed>, StoreError> {
         let installed = if self.is_requested() && self.installed {
-            try_load()?
+            try_load()?.known
         } else {
             Vec::new()
         };
@@ -402,6 +949,11 @@ pub fn load_headless(
         .collect();
     if !failures.is_empty() {
         return Err(failures);
+    }
+    // #1002: installed extensions with auto-reload reload in a long batch
+    // run (headless proxy) too.
+    if plan.iter().any(|i| i.auto_reload) {
+        watch_for_changes(shared);
     }
     for item in plan {
         let what = format!("{} {}", item.kind.label(), item.source);
@@ -526,17 +1078,17 @@ impl CatalogueEntry {
         let d = dir.to_string_lossy();
         // A process command is split like a shell line, so the directory is
         // quoted (installations live under paths with spaces); a jar path
-        // is used as it is.
+        // or Wasm manifest path is used as it is.
         let filled = match self.kind {
             Kind::Process => self
                 .command
                 .replace("{dir}", &format!("'{}'", d.replace('\'', "'\\''"))),
-            Kind::Java => self.command.replace("{dir}", &d),
+            Kind::Java | Kind::Wasm => self.command.replace("{dir}", &d),
         };
         Installed {
             kind: self.kind,
             source: filled,
-            enabled: true,
+            ..Default::default()
         }
     }
 }
@@ -570,20 +1122,89 @@ pub fn program_available(program: &str) -> bool {
 }
 
 /// The runtime an installed extension depends on: the process command's
-/// program, or java for a Montoya jar.
-pub fn runtime_of(item: &Installed) -> String {
+/// program, or java for a Montoya jar. A Wasm extension's runtime is the
+/// wasmtime embedded in WebProbe, so there is nothing to find on PATH.
+pub fn runtime_of(item: &Installed) -> Option<String> {
     match item.kind {
-        Kind::Java => "java".into(),
-        Kind::Process => split_command(&item.source)
-            .into_iter()
-            .next()
-            .unwrap_or_default(),
+        Kind::Java => Some("java".into()),
+        Kind::Process => Some(
+            split_command(&item.source)
+                .into_iter()
+                .next()
+                .unwrap_or_default(),
+        ),
+        Kind::Wasm => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
+    /// #1009: with "Automatically reload extensions on startup" off, the
+    /// installed extensions are listed as not loaded and none is started.
+    #[test]
+    fn startup_reload_off_lists_without_loading() {
+        let shared = Arc::new(Shared::in_memory());
+        let item = Installed {
+            kind: Kind::Process,
+            source: "/nonexistent/wp-ext-should-not-start".into(),
+            enabled: true,
+            ..serde_json::from_value(serde_json::json!({"kind": "process", "source": ""})).unwrap()
+        };
+        let off = ExtSettings {
+            reload_on_startup: false,
+            ..Default::default()
+        };
+        load_all_with(
+            &shared,
+            InstalledList {
+                known: vec![item.clone()],
+                unknown: Vec::new(),
+                ..Default::default()
+            },
+            &off,
+        );
+        let (loaded, not_loaded) =
+            crate::ext_host::with_host(&shared, |h| (h.extensions.len(), h.not_loaded.clone()));
+        assert_eq!(loaded, 0);
+        assert_eq!(not_loaded, [item]);
+        assert!(
+            ExtSettings::default().reload_on_startup,
+            "Burp's default is on"
+        );
+    }
+
     use super::*;
+
+    /// #881: a fake extension that counts how often it was unloaded.
+    struct CountsUnloads(std::sync::atomic::AtomicUsize);
+
+    impl webprobe_support::ext::ProxyHooks for CountsUnloads {
+        fn extension_name(&self) -> &str {
+            "counts unloads"
+        }
+        fn unload(&self) {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn unload_all_unloads_every_extension_and_keeps_the_list() {
+        let shared = Shared::in_memory();
+        let a = Arc::new(CountsUnloads(Default::default()));
+        let b = Arc::new(CountsUnloads(Default::default()));
+        crate::ext_host::with_host(&shared, |h| {
+            for x in [&a, &b] {
+                let mut e = LoadedExtension::new(CountsUnloads(Default::default()));
+                e.hooks = x.clone();
+                h.extensions.push(e);
+            }
+        });
+        unload_all(&shared);
+        let n = |x: &CountsUnloads| x.0.load(std::sync::atomic::Ordering::SeqCst);
+        assert_eq!((n(&a), n(&b)), (1, 1));
+        // The list stays, so the extension list saved after this is whole.
+        crate::ext_host::with_host(&shared, |h| assert_eq!(h.extensions.len(), 2));
+    }
 
     fn jar_request(jars: &[&str]) -> HeadlessExtensions {
         HeadlessExtensions {
@@ -597,6 +1218,7 @@ mod tests {
             kind,
             source: source.into(),
             enabled,
+            ..Default::default()
         }
     }
 
@@ -745,15 +1367,185 @@ mod tests {
         let file = dir.join("extensions.json");
         assert_eq!(
             try_load_from(&file),
-            Ok(Vec::new()),
+            Ok(InstalledList::default()),
             "no file: nothing installed"
         );
         std::fs::write(&file, "{ not json").unwrap();
         assert!(matches!(try_load_from(&file), Err(StoreError::Parse(_))));
         let list = vec![item(Kind::Java, "/x/a.jar", true)];
         std::fs::write(&file, serde_json::to_string(&list).unwrap()).unwrap();
-        assert_eq!(try_load_from(&file), Ok(list));
+        assert_eq!(
+            try_load_from(&file),
+            Ok(InstalledList {
+                known: list,
+                unknown: Vec::new(),
+                ..Default::default()
+            })
+        );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F-25: an entry a newer build wrote (a kind or fields this build does
+    /// not know) is not a whole-file error for the desktop load, and saving
+    /// the list writes it back verbatim instead of dropping it.
+    #[test]
+    fn entries_from_a_newer_build_are_kept_and_rewritten_verbatim() {
+        let dir = std::env::temp_dir().join(format!("wp-ext-unknown-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("extensions.json");
+        let future = serde_json::json!({
+            "kind": "wasm",
+            "source": "/x/sample.wasm",
+            "enabled": true,
+            "grants": ["log"]
+        });
+        let list = vec![item(Kind::Java, "/x/a.jar", true)];
+        let mut entries: Vec<serde_json::Value> = list
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<_, _>>()
+            .unwrap();
+        entries.push(future.clone());
+        std::fs::write(&file, serde_json::to_string(&entries).unwrap()).unwrap();
+
+        let read = load_from(&file);
+        assert_eq!(read.known, list);
+        assert_eq!(read.unknown, vec![future.clone()], "kept verbatim");
+
+        // Saving after a change to a known entry keeps the unknown entry.
+        let mut changed = read.clone();
+        changed.known[0].enabled = false;
+        save_to(&file, &changed).unwrap();
+        let reread = load_from(&file);
+        assert!(!reread.known[0].enabled);
+        assert_eq!(reread.unknown, vec![future.clone()]);
+        let on_disk: Vec<serde_json::Value> =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(on_disk.last(), Some(&future), "verbatim on disk");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F-25: the same tolerance covers fields this build does not know, and
+    /// a batch run still refuses a list it can only partially understand.
+    #[test]
+    fn unknown_fields_keep_the_entry_aside_and_batches_refuse_a_subset() {
+        let dir = std::env::temp_dir().join(format!("wp-ext-fields-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("extensions.json");
+        let entries = vec![
+            serde_json::json!({"kind": "process", "source": "/x/a.py"}),
+            serde_json::json!({"kind": "process", "source": "/x/b.py", "future_field": 1}),
+        ];
+        std::fs::write(&file, serde_json::to_string(&entries).unwrap()).unwrap();
+        let read = load_from(&file);
+        assert_eq!(read.known.len(), 1, "the entry this build knows");
+        assert_eq!(read.unknown, vec![entries[1].clone()]);
+        assert!(
+            matches!(try_load_from(&file), Err(StoreError::Parse(_))),
+            "a batch must not quietly start with a subset"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F-25 review finding 1: a whole-file parse failure must not become
+    /// an empty list the next save writes over the file.
+    #[test]
+    fn a_failed_load_refuses_to_save_over_the_file() {
+        let dir = std::env::temp_dir().join(format!("wp-ext-failed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("extensions.json");
+        std::fs::write(&file, "{ not json").unwrap();
+
+        let list = load_from(&file);
+        assert!(list.known.is_empty() && list.unknown.is_empty());
+        let reason = list.load_error.clone().expect("marked as a failed load");
+        assert!(reason.contains("extensions.json"), "{reason}");
+
+        let err = save_to(&file, &list).unwrap_err();
+        assert!(matches!(err, StoreError::LoadFailed(_)), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "{ not json",
+            "the unreadable file is left exactly as it was"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A missing file is not a failed load: nothing was ever installed,
+    /// and saving an empty list there is fine.
+    #[test]
+    fn a_missing_file_loads_empty_and_saves() {
+        let dir = std::env::temp_dir().join(format!("wp-ext-missing-{}", std::process::id()));
+        let file = dir.join("extensions.json");
+        let list = load_from(&file);
+        assert_eq!(list, InstalledList::default());
+        assert!(list.load_error.is_none());
+        save_to(&file, &list).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F-25 review finding 2: while the startup load is still starting
+    /// extensions in the background, a save would write only the entries
+    /// started so far, so it is refused.
+    #[test]
+    fn a_save_during_the_startup_load_is_refused() {
+        let shared = Shared::in_memory();
+        crate::ext_host::with_host(&shared, |h| h.startup_loading = true);
+        let list = current(&shared);
+        assert!(list.loading);
+        let dir = std::env::temp_dir().join(format!("wp-ext-loading-{}", std::process::id()));
+        let file = dir.join("extensions.json");
+        let err = save_to(&file, &list).unwrap_err();
+        assert!(matches!(err, StoreError::LoadInProgress), "{err}");
+        assert!(!file.exists(), "nothing was written");
+        crate::ext_host::with_host(&shared, |h| h.startup_loading = false);
+    }
+
+    /// The startup load carries a failed read into the host, so the
+    /// refusal above reaches the list `current` builds for a save.
+    #[test]
+    fn load_all_with_carries_a_load_error_into_saves() {
+        let shared = Shared::in_memory();
+        let failed = InstalledList::failed("test: unreadable".into());
+        load_all_with(&shared, failed, &ExtSettings::default());
+        let list = current(&shared);
+        assert_eq!(list.load_error.as_deref(), Some("test: unreadable"));
+        assert!(
+            !list.loading,
+            "an empty known list starts nothing, so loading is done"
+        );
+    }
+
+    /// F-25 review note 4: the flag really clears when the background
+    /// load finishes, even with every start failing (a moved jar), so a
+    /// save stops being refused.
+    #[test]
+    fn startup_loading_clears_when_the_load_finishes() {
+        let shared = Shared::in_memory();
+        let item = item(Kind::Java, "/nonexistent/wp-ext-missing.jar", true);
+        load_all_with(
+            &shared,
+            InstalledList {
+                known: vec![item],
+                ..Default::default()
+            },
+            &ExtSettings::default(),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let loading = crate::ext_host::with_host(&shared, |h| h.startup_loading);
+            if !loading {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the startup load did not finish in 30 s"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let failed = crate::ext_host::with_host(&shared, |h| h.not_loaded.len());
+        assert_eq!(failed, 1, "the missing jar is kept as not loaded");
+        assert!(!current(&shared).loading, "a save is allowed again");
     }
 
     #[test]
@@ -843,7 +1635,7 @@ mod tests {
                 .source,
         );
         assert_eq!(words, ["python3", "-I", "/opt/Craft Anything/it's/a.py"]);
-        assert_eq!(runtime_of(&item), "python3");
+        assert_eq!(runtime_of(&item).as_deref(), Some("python3"));
         assert!(program_available("sh"));
         assert!(!program_available("definitely-not-a-program-xyz"));
     }
@@ -857,17 +1649,463 @@ mod tests {
                 kind: Kind::Process,
                 source: "python3 -I a.py".into(),
                 enabled: true,
+                ..Default::default()
             },
             Installed {
                 kind: Kind::Java,
                 source: "/x/b.jar".into(),
                 enabled: false,
+                routing: webprobe_support::ext::OutputRouting {
+                    output: webprobe_support::ext::OutputTo::File,
+                    output_file: "/tmp/out.txt".into(),
+                    ..Default::default()
+                },
+                auto_reload: true,
             },
         ];
+        let list = InstalledList {
+            known: list,
+            unknown: Vec::new(),
+            ..Default::default()
+        };
         save_to(&file, &list).unwrap();
         assert_eq!(load_from(&file), list);
         let text = std::fs::read_to_string(&file).unwrap();
         assert!(text.contains("\"kind\": \"process\""), "{text}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1002: a changed file reloads only once it has stayed the same for a
+    /// tick; the first look only starts the watch.
+    #[test]
+    fn a_changed_file_reloads_once_it_settles() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let t = |s| vec![Some((UNIX_EPOCH + Duration::from_secs(s), 10, 7))];
+        let mut w = FileWatch::default();
+        assert!(!w.step(t(1)), "first look");
+        assert!(!w.step(t(1)), "unchanged");
+        assert!(!w.step(t(2)), "changed: wait");
+        assert!(!w.step(t(3)), "still changing");
+        assert!(w.step(t(3)), "settled: reload");
+        assert!(!w.step(t(3)), "once");
+        // #1002 review: a deleted file is a change too (the reload then
+        // fails and says so).
+        assert!(!w.step(vec![None]), "deleted: wait");
+        assert!(w.step(vec![None]), "deleted and settled: try the reload");
+    }
+
+    /// #1002 review: a failed reload is tried again while the file stays
+    /// as it is, waiting longer each time, and logged only the first time.
+    #[test]
+    fn a_failed_reload_is_retried_with_a_growing_wait() {
+        use std::time::{Duration, UNIX_EPOCH};
+        let t = |s| vec![Some((UNIX_EPOCH + Duration::from_secs(s), 10, 7))];
+        let mut w = FileWatch::default();
+        w.step(t(1));
+        w.step(t(2));
+        assert!(w.step(t(2)));
+        assert!(w.failed(), "the first failure is logged");
+        let due = |w: &mut FileWatch| (1..=120).find(|_| w.step(t(2)));
+        assert_eq!(due(&mut w), Some(RETRY_FIRST as usize));
+        assert!(!w.failed(), "a retry's failure is not logged again");
+        assert_eq!(due(&mut w), Some(2 * RETRY_FIRST as usize));
+        // A new change starts over.
+        assert!(!w.step(t(3)));
+        assert!(w.step(t(3)));
+        assert!(w.failed());
+    }
+
+    /// #1002 review: an edit that keeps the size and the modification time
+    /// still changes the signature (the content hash), and a missing file
+    /// stays in the list as None.
+    #[test]
+    fn the_signature_sees_content_and_missing_files() {
+        let dir = std::env::temp_dir().join(format!("wp-ext-sig-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let f = dir.join("ext.py");
+        std::fs::write(&f, "print('a')\n").unwrap();
+        let when = std::fs::metadata(&f).unwrap().modified().unwrap();
+        let before = signature(std::slice::from_ref(&f));
+        std::fs::write(&f, "print('b')\n").unwrap();
+        std::fs::File::options()
+            .write(true)
+            .open(&f)
+            .unwrap()
+            .set_modified(when)
+            .unwrap();
+        let after = signature(std::slice::from_ref(&f));
+        assert_eq!(before[0].map(|s| (s.0, s.1)), after[0].map(|s| (s.0, s.1)));
+        assert_ne!(before, after, "same size and time, other content");
+        std::fs::remove_file(&f).unwrap();
+        assert_eq!(signature(std::slice::from_ref(&f)), vec![None]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #1002 review: each loaded instance of the same file is reloaded in
+    /// its own place, started the way it was first started.
+    #[test]
+    fn every_instance_reloads_and_keeps_its_launch_mode() {
+        if !program_available("python3") {
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stderr(), "skipping: no python3");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("wp-ext-dup-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("ext.py");
+        let body = |name: &str| {
+            format!(
+                "import json,sys\nprint(json.dumps({{'type':'register','name':'{name}','hooks':[]}}),flush=True)\nfor _ in sys.stdin: pass\n"
+            )
+        };
+        std::fs::write(&script, body("v1")).unwrap();
+        let shared = Arc::new(Shared::in_memory());
+        let item = Installed {
+            kind: Kind::Process,
+            source: format!("python3 -I {}", script.display()),
+            auto_reload: true,
+            ..Default::default()
+        };
+        for _ in 0..2 {
+            let ext = start_with(&item, &shared, true, true).expect("v1 loads");
+            crate::ext_host::with_host(&shared, |h| h.extensions.push(ext));
+        }
+        let mut watches = std::collections::HashMap::new();
+        assert_eq!(reload_changed(&shared, &mut watches), 0, "first look");
+        std::fs::write(&script, body("v2-new")).unwrap();
+        assert_eq!(reload_changed(&shared, &mut watches), 0, "changed: settle");
+        assert_eq!(reload_changed(&shared, &mut watches), 2, "both reloaded");
+        crate::ext_host::with_host(&shared, |h| {
+            assert_eq!(h.extensions.len(), 2);
+            for e in &h.extensions {
+                assert_eq!(e.hooks.extension_name(), "v2-new");
+                assert_eq!(
+                    e.launch,
+                    crate::ext_host::Launch {
+                        startup: true,
+                        headless: true
+                    }
+                );
+            }
+        });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #1002 review: a process extension's non-protocol standard output is
+    /// its output (kept and routed), and a failed registration carries what
+    /// it wrote to standard error.
+    #[test]
+    fn process_output_is_routed_and_a_failed_start_keeps_its_traceback() {
+        use webprobe_support::ext::{OutputRouting, OutputTo};
+        if !program_available("python3") {
+            use std::io::Write as _;
+            let _ = writeln!(std::io::stderr(), "skipping: no python3");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("wp-ext-out-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (script, out) = (dir.join("ext.py"), dir.join("out.txt"));
+        std::fs::write(
+            &script,
+            "import json,sys\nprint('hello from the extension',flush=True)\nprint(json.dumps({'type':'register','name':'p','hooks':[]}),flush=True)\nfor _ in sys.stdin: pass\n",
+        )
+        .unwrap();
+        let shared = Arc::new(Shared::in_memory());
+        let item = Installed {
+            kind: Kind::Process,
+            source: format!("python3 -I {}", script.display()),
+            routing: OutputRouting {
+                output: OutputTo::File,
+                output_file: out.display().to_string(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let ext = start(&item, &shared, false).expect("loads");
+        assert!(
+            ext.hooks
+                .errors()
+                .contains(&"[out] hello from the extension".to_string())
+        );
+        assert_eq!(
+            std::fs::read_to_string(&out).unwrap(),
+            "hello from the extension\n"
+        );
+        drop(ext);
+        let bad = dir.join("bad.py");
+        std::fs::write(
+            &bad,
+            "import sys\nsys.stderr.write('Traceback: boom\\n');sys.stderr.flush()\nsys.exit(1)\n",
+        )
+        .unwrap();
+        let item = Installed {
+            kind: Kind::Process,
+            source: format!("python3 -I {}", bad.display()),
+            ..Default::default()
+        };
+        let e = start(&item, &shared, false)
+            .err()
+            .expect("fails")
+            .to_string();
+        assert!(e.contains(" | Traceback: boom"), "{e}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #1002: "Save to file" appends each stream's lines to its file.
+    #[test]
+    fn routed_lines_are_saved_to_their_files() {
+        use webprobe_support::ext::{OutputRouting, OutputTo, Stream};
+        let dir = std::env::temp_dir().join(format!("wp-ext-route-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (out, err) = (dir.join("out.txt"), dir.join("err.txt"));
+        let shared = Arc::new(Shared::in_memory());
+        let routing = OutputRouting {
+            output: OutputTo::File,
+            output_file: out.display().to_string(),
+            errors: OutputTo::File,
+            errors_file: err.display().to_string(),
+        };
+        assert!(routing_tap(&shared, &OutputRouting::default()).is_none());
+        let tap = routing_tap(&shared, &routing).unwrap();
+        tap.sidecar_line("[out] hello");
+        tap.sidecar_line("[error] oops");
+        (tap.0)(Stream::Errors, "process stderr");
+        assert_eq!(std::fs::read_to_string(&out).unwrap(), "hello\n");
+        assert_eq!(
+            std::fs::read_to_string(&err).unwrap(),
+            "oops\nprocess stderr\n"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// #1002 acceptance (with a process extension, which needs no JDK):
+    /// with auto-reload on, replacing the extension's file reloads it in
+    /// its place, and the new load's output is what it keeps.
+    #[test]
+    fn auto_reload_replaces_a_changed_extension() {
+        if !program_available("python3") {
+            eprintln!("skipping: no python3");
+            return;
+        }
+        let dir = std::env::temp_dir().join(format!("wp-ext-reload-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let script = dir.join("ext.py");
+        let body = |name: &str| {
+            format!(
+                "import json,sys\nsys.stderr.write('loaded {name}\\n');sys.stderr.flush()\nprint(json.dumps({{'type':'register','name':'{name}','hooks':[]}}),flush=True)\nfor _ in sys.stdin: pass\n"
+            )
+        };
+        std::fs::write(&script, body("v1")).unwrap();
+        let shared = Arc::new(Shared::in_memory());
+        let item = Installed {
+            kind: Kind::Process,
+            source: format!("python3 -I {}", script.display()),
+            auto_reload: true,
+            ..Default::default()
+        };
+        let ext = start(&item, &shared, false).expect("v1 loads");
+        crate::ext_host::with_host(&shared, |h| h.extensions.push(ext));
+        let mut watches = std::collections::HashMap::new();
+        assert_eq!(reload_changed(&shared, &mut watches), 0, "first look");
+        // A different size is a change even within the same mtime second.
+        std::fs::write(&script, body("v2-new")).unwrap();
+        assert_eq!(reload_changed(&shared, &mut watches), 0, "changed: settle");
+        assert_eq!(
+            reload_changed(&shared, &mut watches),
+            1,
+            "settled: reloaded"
+        );
+        let names = crate::ext_host::with_host(&shared, |h| {
+            h.extensions
+                .iter()
+                .map(|e| e.hooks.extension_name().to_string())
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(names, ["v2-new"], "reloaded in its place");
+        // The new process's stderr line arrives on its reader thread.
+        let (_keep, tick) = std::sync::mpsc::channel::<()>();
+        let mut lines = Vec::new();
+        for _ in 0..100 {
+            lines = crate::ext_host::with_host(&shared, |h| h.extensions[0].hooks.errors());
+            if lines.iter().any(|l| l.contains("loaded v2-new")) {
+                break;
+            }
+            let _ = tick.recv_timeout(Duration::from_millis(20));
+        }
+        assert!(
+            lines.iter().any(|l| l.contains("loaded v2-new")),
+            "{lines:?}"
+        );
+        crate::ext_host::with_host(&shared, |h| h.extensions.clear());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// F-25 slice b: a Wasm extension directory (extension.toml + module)
+    /// with the manifest's SHA-256 matching the module.
+    #[cfg(feature = "wasm-ext")]
+    fn wasm_extension_dir(tag: &str, tamper: bool) -> std::path::PathBuf {
+        use sha2::Digest as _;
+        let dir = std::env::temp_dir().join(format!(
+            "webprobe-core-wasmext-test-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let module: &[u8] = if tamper { b"tampered" } else { b"\0asm demo" };
+        // The manifest always names the untampered hash, so `tamper`
+        // produces a module whose bytes no longer match.
+        let sha = sha2::Sha256::digest(b"\0asm demo")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        std::fs::write(
+            dir.join(webprobe_wasmext::MANIFEST_FILE),
+            format!(
+                "version = 1\nname = \"demo\"\nmodule = \"demo.wasm\"\nsha256 = \"{sha}\"\ngrants = [\"log\"]\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("demo.wasm"), module).unwrap();
+        dir
+    }
+
+    #[cfg(feature = "wasm-ext")]
+    #[test]
+    fn wasm_extension_with_an_unparseable_module_reports_the_error() {
+        let dir = wasm_extension_dir("verified", false);
+        let item = item(
+            Kind::Wasm,
+            dir.join(webprobe_wasmext::MANIFEST_FILE).to_str().unwrap(),
+            true,
+        );
+        let shared = Shared::in_memory();
+        let err = start_with(&item, &shared, true, true)
+            .err()
+            .expect("fails closed");
+        assert!(
+            matches!(&err, StartError::Wasm(reason) if reason.contains("does not parse")),
+            "a verified module that does not parse is a load error: {err}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// F-25 slice c: a verified Wasm extension starts in the wasmtime host
+    /// and its registered checks show on the UI surface (design §7.1).
+    #[cfg(feature = "wasm-ext")]
+    #[test]
+    fn wasm_extension_starts_and_registers_its_checks() {
+        use sha2::Digest as _;
+
+        let dir = wasm_extension_dir("starts", false);
+        let module = wat::parse_str(
+            r#"
+(module
+  (import "webprobe.v1" "register_passive_check" (func $register (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "Wasm sample: start wiring")
+  (func (export "register")
+    (drop (call $register (i32.const 0) (i32.const 24) (i32.const 1) (i32.const 2))))
+  (func (export "check") (param i32)))
+"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("demo.wasm"), &module).unwrap();
+        let sha = sha2::Sha256::digest(&module)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let manifest = std::fs::read_to_string(dir.join(webprobe_wasmext::MANIFEST_FILE)).unwrap();
+        let manifest = manifest.replacen(
+            &sha2::Sha256::digest(b"\0asm demo")
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
+            &sha,
+            1,
+        );
+        std::fs::write(dir.join(webprobe_wasmext::MANIFEST_FILE), manifest).unwrap();
+        let item = item(
+            Kind::Wasm,
+            dir.join(webprobe_wasmext::MANIFEST_FILE).to_str().unwrap(),
+            true,
+        );
+        let shared = Shared::in_memory();
+        let loaded = start_with(&item, &shared, true, true).expect("a verified guest starts");
+        let ui = loaded.hooks.ui().expect("a Wasm extension reports a UI");
+        assert_eq!(ui.passive_checks, 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(feature = "wasm-ext")]
+    #[test]
+    fn wasm_extension_with_a_tampered_module_reports_the_mismatch() {
+        let dir = wasm_extension_dir("tampered", true);
+        let item = item(
+            Kind::Wasm,
+            dir.join(webprobe_wasmext::MANIFEST_FILE).to_str().unwrap(),
+            true,
+        );
+        let shared = Shared::in_memory();
+        let err = start_with(&item, &shared, true, true)
+            .err()
+            .expect("fails closed");
+        assert!(
+            matches!(err, StartError::Wasm(_)),
+            "a tampered module is a verification error, not 'unavailable': {err}"
+        );
+        assert!(err.to_string().contains("sha256"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(feature = "wasm-ext")]
+    #[test]
+    fn wasm_watched_files_cover_the_manifest_and_module() {
+        let dir = wasm_extension_dir("watched", false);
+        let item = item(
+            Kind::Wasm,
+            dir.join(webprobe_wasmext::MANIFEST_FILE).to_str().unwrap(),
+            true,
+        );
+        let files = watched_files(&item);
+        assert_eq!(files.len(), 2, "{files:?}");
+        assert!(files[0].ends_with(webprobe_wasmext::MANIFEST_FILE));
+        assert!(files[1].ends_with("demo.wasm"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A build without the `wasm-ext` feature verifies nothing and fails
+    /// every Wasm extension closed.
+    #[cfg(not(feature = "wasm-ext"))]
+    #[test]
+    fn without_the_feature_a_wasm_extension_fails_closed() {
+        let item = item(Kind::Wasm, "/x/extension.toml", true);
+        let shared = Shared::in_memory();
+        let err = start_with(&item, &shared, true, true)
+            .err()
+            .expect("fails closed");
+        assert!(matches!(err, StartError::WasmUnavailable), "{err}");
+    }
+
+    #[test]
+    fn wasm_runtime_is_embedded_not_on_path() {
+        let item = item(Kind::Wasm, "/x/extension.toml", true);
+        assert_eq!(runtime_of(&item), None);
+    }
+
+    #[test]
+    fn catalogue_wasm_entry_uses_its_manifest_path_as_is() {
+        let entry = CatalogueEntry {
+            name: "demo".into(),
+            description: String::new(),
+            kind: Kind::Wasm,
+            command: "{dir}/demo/extension.toml".into(),
+            requires: vec![],
+        };
+        let installed = entry.installed(std::path::Path::new("/cat dir"));
+        assert_eq!(installed.kind, Kind::Wasm);
+        assert_eq!(installed.source, "/cat dir/demo/extension.toml");
     }
 }

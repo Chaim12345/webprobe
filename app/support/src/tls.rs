@@ -859,9 +859,50 @@ pub fn client_auth_config(
     Ok(Arc::new(config))
 }
 
+/// Largest key or certificate file read from a recorded path.
+pub const PEM_FILE_MAX: u64 = 1 << 20;
+
+/// Read a PEM file a rule or project names: only an absolute path to a
+/// regular file (a FIFO or device could block for ever), and at most `max`
+/// bytes. Anything else reads as no file.
+pub fn read_pem_file(path: &str, max: u64) -> Option<String> {
+    use std::io::Read;
+    let path = std::path::Path::new(path);
+    if !path.is_absolute() {
+        return None;
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > max {
+        return None;
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(max + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= max).then_some(text)
+}
+
 /// A client certificate and its key from PEM text. The certificate text may
 /// hold a chain (leaf first). The key is PKCS#8, PKCS#1 (RSA) or SEC1 (EC),
 /// and may sit in the certificate text when no separate key is given.
+/// The DER public key (SubjectPublicKeyInfo) of the first private key in
+/// `pem`, or None when it holds no key or the key's public half cannot be
+/// worked out. Two keys are one key pair exactly when these are equal,
+/// whatever PEM encoding each file used (#845, #1108 review).
+pub fn private_key_public_half(pem: &str) -> Option<Vec<u8>> {
+    use rustls::pki_types::PrivateKeyDer;
+    use rustls::pki_types::pem::PemObject;
+    let pem = pem.replace("\\n", "\n");
+    let key = PrivateKeyDer::from_pem_slice(pem.as_bytes()).ok()?;
+    let signing = rustls::crypto::ring::default_provider()
+        .key_provider
+        .load_private_key(key)
+        .ok()?;
+    signing.public_key().map(|spki| spki.as_ref().to_vec())
+}
+
 pub fn client_identity(
     cert_pem: &str,
     key_pem: &str,
@@ -890,6 +931,18 @@ pub fn client_identity(
     };
     let key = PrivateKeyDer::from_pem_slice(key_text.as_bytes())
         .map_err(|e| format!("private key: {e} (a PEM PKCS#8, RSA or EC private key is needed)"))?;
+    // The key must be the leaf certificate's: one that parses but belongs
+    // to another certificate fails every handshake with no word why
+    // (review of #1096). A key whose public half cannot be worked out is
+    // left to the handshake.
+    let signing = rustls::crypto::ring::default_provider()
+        .key_provider
+        .load_private_key(key.clone_key())
+        .map_err(|e| format!("private key: {e}"))?;
+    match rustls::sign::CertifiedKey::new(chain.clone(), signing).keys_match() {
+        Ok(()) | Err(rustls::Error::InconsistentKeys(rustls::InconsistentKeys::Unknown)) => {}
+        Err(_) => return Err("private key: it does not belong to the certificate".into()),
+    }
     Ok((chain, key))
 }
 
@@ -1333,6 +1386,21 @@ mod tests {
                 .unwrap_err()
                 .starts_with("private key")
         );
+    }
+
+    /// Review of #1096: a key that parses but is another certificate's is
+    /// refused, separate or combined, so a wrong stored key is reported.
+    #[test]
+    fn a_key_from_another_certificate_is_refused() {
+        let (cert, _) = client_pair();
+        let (_, other_key) = client_pair();
+        let err = super::client_identity(&cert, &other_key).unwrap_err();
+        assert!(err.contains("does not belong"), "{err}");
+        assert!(super::client_identity(&format!("{other_key}{cert}"), "").is_err());
+        let (leaf, key) = client_pair();
+        let (issuer, _) = client_pair();
+        // Only the leaf has to match.
+        assert!(super::client_identity(&format!("{leaf}{issuer}"), &key).is_ok());
     }
 
     #[test]

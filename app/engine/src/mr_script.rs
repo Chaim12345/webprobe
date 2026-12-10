@@ -1,0 +1,452 @@
+//! #1191: Script-mode match and replace rules.
+//!
+//! A Script-mode rule is a Java Bambda that gets `requestResponse` (a
+//! `ProxyHttpRequestResponse`) and `utilities`, and returns the edited
+//! `HttpRequest` (request list) or `HttpResponse` (response list), as in
+//! Burp. It runs where extensions run: the script is wrapped in a small
+//! Montoya extension, compiled once per source, and loaded in its own
+//! sidecar. The extension registers a payload processor, the one batch call
+//! the sidecar already has, and the rule engine calls it synchronously at
+//! the rule's place in the list, with the messages base64-encoded so binary
+//! bodies come back intact.
+//!
+//! A script runs only when its source is in the user's trusted list
+//! ([`trust`]), kept in WebProbe's data directory, never in a project: a
+//! project file from someone else cannot run code on this machine.
+
+use crate::ext_host::{JavaSidecar, LoadedExtension, SidecarOptions};
+use std::collections::{BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
+use webprobe_analysis::rules::MessageContext;
+use webprobe_support::util::{b64_decode, b64_encode};
+
+const CLASS: &str = "WebProbeMatchReplaceScript";
+const PROCESSOR: &str = "webprobe-match-replace-script";
+
+/// Largest script accepted, as for Bambdas.
+pub const MAX_SOURCE: usize = 128 * 1024;
+
+/// Why a script could not be compiled or started.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum ScriptError {
+    #[error("the script is longer than 128 KiB")]
+    TooLarge,
+    #[error("{0}")]
+    Tools(String),
+    #[error("{0}")]
+    Io(String),
+    /// The Java compiler's messages.
+    #[error("{0}")]
+    Compile(String),
+    #[error("{0}")]
+    Start(String),
+}
+
+/// The SHA-256 of a script's source, as the trusted list stores it.
+pub fn fingerprint(source: &str) -> String {
+    webprobe_codec::decoder_ops::hash_bytes_hex(
+        webprobe_codec::decoder_ops::Op::Sha256,
+        source.as_bytes().to_vec(),
+    )
+    .unwrap_or_default()
+}
+
+fn trust_file() -> PathBuf {
+    webprobe_support::paths::Lookup::process()
+        .data_dir()
+        .join("match-replace-scripts-trusted.json")
+}
+
+fn trusted_set() -> &'static Mutex<Option<BTreeSet<String>>> {
+    static SET: OnceLock<Mutex<Option<BTreeSet<String>>>> = OnceLock::new();
+    SET.get_or_init(|| Mutex::new(None))
+}
+
+fn with_trusted<T>(f: impl FnOnce(&mut BTreeSet<String>) -> T) -> T {
+    let mut guard = trusted_set().lock().unwrap_or_else(|p| p.into_inner());
+    let set = guard.get_or_insert_with(|| {
+        std::fs::read_to_string(trust_file())
+            .ok()
+            .and_then(|t| serde_json::from_str::<BTreeSet<String>>(&t).ok())
+            .unwrap_or_default()
+    });
+    f(set)
+}
+
+/// True when the user has trusted this exact source on this machine.
+pub fn is_trusted(source: &str) -> bool {
+    let fp = fingerprint(source);
+    with_trusted(|s| s.contains(&fp))
+}
+
+/// Trust `source` for this process only, without touching the user's list.
+#[cfg(test)]
+fn trust_for_test(source: &str) {
+    let fp = fingerprint(source);
+    with_trusted(|s| {
+        s.insert(fp);
+    });
+}
+
+/// Record that the user trusts `source` (the rule dialog's "I trust this
+/// Java code" box). Editing the source makes it untrusted again.
+pub fn trust(source: &str) -> Result<(), ScriptError> {
+    let fp = fingerprint(source);
+    with_trusted(|s| {
+        s.insert(fp);
+        let path = trust_file();
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| ScriptError::Io(e.to_string()))?;
+        }
+        let text = serde_json::to_string_pretty(&*s).map_err(|e| ScriptError::Io(e.to_string()))?;
+        std::fs::write(&path, text).map_err(|e| ScriptError::Io(format!("{}: {e}", path.display())))
+    })
+}
+
+/// The Montoya extension that runs `source` as a match and replace script.
+pub fn extension_source(source: &str) -> String {
+    format!(
+        r#"import burp.api.montoya.BurpExtension;
+import burp.api.montoya.MontoyaApi;
+import burp.api.montoya.core.ByteArray;
+import burp.api.montoya.http.HttpService;
+import burp.api.montoya.http.message.requests.HttpRequest;
+import burp.api.montoya.http.message.responses.HttpResponse;
+import burp.api.montoya.intruder.PayloadData;
+import burp.api.montoya.intruder.PayloadProcessingResult;
+import burp.api.montoya.intruder.PayloadProcessor;
+import burp.api.montoya.proxy.ProxyHttpRequestResponse;
+import burp.api.montoya.utilities.Utilities;
+import java.lang.reflect.Proxy;
+import java.util.Base64;
+
+public final class {CLASS} implements BurpExtension {{
+    private static MontoyaApi API;
+
+    static MontoyaApi api() {{
+        return API;
+    }}
+
+    static Object script(ProxyHttpRequestResponse requestResponse, Utilities utilities) throws Exception {{
+{source}
+    }}
+
+    static ProxyHttpRequestResponse exchange(HttpRequest request, HttpResponse response) {{
+        return (ProxyHttpRequestResponse) Proxy.newProxyInstance(
+            {CLASS}.class.getClassLoader(),
+            new Class<?>[] {{ ProxyHttpRequestResponse.class }},
+            (proxy, method, args) -> {{
+                switch (method.getName()) {{
+                    case "request": case "finalRequest": return request;
+                    case "response": case "originalResponse": return response;
+                    case "hasResponse": return response != null;
+                    case "httpService": return request.httpService();
+                    case "url": return request.url();
+                    case "method": return request.method();
+                    case "path": return request.path();
+                    case "host": return request.httpService().host();
+                    case "port": return request.httpService().port();
+                    case "secure": return request.httpService().secure();
+                    case "httpServiceString": return request.httpService().toString();
+                    case "requestHttpVersion": return request.httpVersion();
+                    case "requestBody": return request.bodyToString();
+                    case "toString": return "match and replace script exchange";
+                    case "hashCode": return System.identityHashCode(proxy);
+                    case "equals": return proxy == args[0];
+                    default: throw new UnsupportedOperationException(method.getName() + " is not available in a match and replace script");
+                }}
+            }});
+    }}
+
+    @Override
+    public void initialize(MontoyaApi api) {{
+        API = api;
+        api.extension().setName("Match and replace script");
+        api.intruder().registerPayloadProcessor(new PayloadProcessor() {{
+            @Override
+            public String displayName() {{ return "{PROCESSOR}"; }}
+
+            @Override
+            public PayloadProcessingResult processPayload(PayloadData data) {{
+                // side, request, response (base64), host, port, secure.
+                String[] f = data.currentPayload().toString().split("\n", -1);
+                try {{
+                    boolean responseSide = "response".equals(f[0]);
+                    Base64.Decoder d = Base64.getDecoder();
+                    HttpService service = HttpService.httpService(f[3], Integer.parseInt(f[4]), "true".equals(f[5]));
+                    HttpRequest request = HttpRequest.httpRequest(service, ByteArray.byteArray(d.decode(f[1])));
+                    HttpResponse response = f[2].isEmpty() ? null : HttpResponse.httpResponse(ByteArray.byteArray(d.decode(f[2])));
+                    Object out = script(exchange(request, response), api.utilities());
+                    byte[] bytes;
+                    if (responseSide && out instanceof HttpResponse r) bytes = r.toByteArray().getBytes();
+                    else if (!responseSide && out instanceof HttpRequest r) bytes = r.toByteArray().getBytes();
+                    else return PayloadProcessingResult.usePayload(ByteArray.byteArray(""));
+                    return PayloadProcessingResult.usePayload(ByteArray.byteArray(Base64.getEncoder().encodeToString(bytes)));
+                }} catch (Exception failure) {{
+                    api.logging().logToError("Match and replace script failed: " + failure);
+                    return PayloadProcessingResult.usePayload(ByteArray.byteArray(""));
+                }}
+            }}
+        }});
+    }}
+}}
+"#
+    )
+}
+
+/// Compile `source` into `out` as a loadable extension directory.
+pub fn build(java: &Path, api: &Path, source: &str, out: &Path) -> Result<(), ScriptError> {
+    if source.len() > MAX_SOURCE {
+        return Err(ScriptError::TooLarge);
+    }
+    let io = |e: std::io::Error| ScriptError::Io(format!("{}: {e}", out.display()));
+    std::fs::create_dir_all(out.join("META-INF/services")).map_err(io)?;
+    let file = out.join(format!("{CLASS}.java"));
+    std::fs::write(&file, extension_source(source)).map_err(io)?;
+    let done = std::process::Command::new(java)
+        .args([
+            "-Xmx256m",
+            "-m",
+            "jdk.compiler/com.sun.tools.javac.Main",
+            "-proc:none",
+            "-nowarn",
+            "-encoding",
+            "UTF-8",
+            "-cp",
+        ])
+        .arg(api)
+        .arg("-d")
+        .arg(out)
+        .arg(&file)
+        .output()
+        .map_err(|e| ScriptError::Io(format!("could not start the Java compiler: {e}")))?;
+    if !done.status.success() {
+        return Err(ScriptError::Compile(
+            String::from_utf8_lossy(&done.stderr).trim().to_string(),
+        ));
+    }
+    std::fs::write(
+        out.join("META-INF/services/burp.api.montoya.BurpExtension"),
+        format!("{CLASS}\n"),
+    )
+    .map_err(io)
+}
+
+/// Compile `source` without loading it: the rule dialog's check, which
+/// runs no code.
+pub fn compile_check(source: &str) -> Result<(), ScriptError> {
+    let java = webprobe_support::paths::java().map_err(|e| ScriptError::Tools(e.to_string()))?;
+    let api =
+        webprobe_support::paths::montoya_jar().map_err(|e| ScriptError::Tools(e.to_string()))?;
+    let dir = std::env::temp_dir().join(format!(
+        "webprobe-mr-script-check-{}-{}",
+        std::process::id(),
+        &fingerprint(source)[..16]
+    ));
+    let result = build(&java, &api, source, &dir);
+    let _ = std::fs::remove_dir_all(&dir);
+    result
+}
+
+fn build_dir(source: &str) -> PathBuf {
+    let fp = fingerprint(source);
+    webprobe_support::paths::Lookup::process()
+        .data_dir()
+        .join("match-replace-scripts")
+        .join(&fp[..fp.len().min(24)])
+}
+
+/// The running scripts, by source fingerprint.
+fn loaded() -> &'static Mutex<HashMap<String, Arc<LoadedExtension>>> {
+    static LOADED: OnceLock<Mutex<HashMap<String, Arc<LoadedExtension>>>> = OnceLock::new();
+    LOADED.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+/// The loaded extension for `source`, compiled and started on first use.
+fn extension_for(source: &str) -> Result<Arc<LoadedExtension>, ScriptError> {
+    let fp = fingerprint(source);
+    if let Some(ext) = loaded().lock().unwrap_or_else(|p| p.into_inner()).get(&fp) {
+        return Ok(ext.clone());
+    }
+    let java = webprobe_support::paths::java().map_err(|e| ScriptError::Tools(e.to_string()))?;
+    let api =
+        webprobe_support::paths::montoya_jar().map_err(|e| ScriptError::Tools(e.to_string()))?;
+    let dir = build_dir(source);
+    if !dir
+        .join("META-INF/services/burp.api.montoya.BurpExtension")
+        .is_file()
+    {
+        build(&java, &api, source, &dir)?;
+    }
+    let sidecar = JavaSidecar::spawn_opts(
+        &dir.to_string_lossy(),
+        None,
+        SidecarOptions::for_this_session(),
+    )
+    .map_err(|e| ScriptError::Start(e.to_string()))?;
+    let ext = Arc::new(LoadedExtension::new(sidecar));
+    loaded()
+        .lock()
+        .unwrap_or_else(|p| p.into_inner())
+        .insert(fp, ext.clone());
+    Ok(ext)
+}
+
+/// The service a message without context goes to: its Host header.
+fn service_of(request: &[u8]) -> (String, u16, bool) {
+    let parts = webprobe_support::util::parse_http(request);
+    let host = webprobe_support::util::get_header(&parts.headers, "Host").unwrap_or_default();
+    match host.rsplit_once(':') {
+        Some((h, p)) if p.parse::<u16>().is_ok() => (h.to_string(), p.parse().unwrap_or(80), false),
+        _ => (host, 80, false),
+    }
+}
+
+/// Run `source` on `message`, once trusted. `None` leaves the message as it
+/// is: untrusted, no JDK, a compile or start failure, an exception, or a
+/// null or wrongly typed result (the sidecar logs the failure).
+pub fn run(
+    source: &str,
+    message: &[u8],
+    response: bool,
+    ctx: Option<&MessageContext>,
+) -> Option<Vec<u8>> {
+    if !is_trusted(source) {
+        return None;
+    }
+    let request = if response {
+        ctx.and_then(|c| c.request)?
+    } else {
+        message
+    };
+    let (host, port, secure) = match ctx {
+        Some(c) => (c.host.to_string(), c.port, c.secure),
+        None => service_of(request),
+    };
+    let payload = format!(
+        "{}\n{}\n{}\n{host}\n{port}\n{secure}",
+        if response { "response" } else { "request" },
+        b64_encode(request),
+        if response {
+            b64_encode(message)
+        } else {
+            String::new()
+        },
+    );
+    let ext = extension_for(source).ok()?;
+    let out = ext.hooks.process_payloads(PROCESSOR, &[payload], "").ok()?;
+    let encoded = out.into_iter().next().filter(|s| !s.is_empty())?;
+    b64_decode(&encoded).ok()
+}
+
+/// Register [`run`] as the rule engine's script runner (once per process).
+pub fn install() {
+    webprobe_analysis::rules::register_script_runner(run);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use webprobe_analysis::rules::{CompiledMrRules, MrRule, MrScope};
+
+    fn java_ready() -> bool {
+        let ok = webprobe_support::paths::java().is_ok()
+            && webprobe_support::paths::montoya_jar().is_ok();
+        if !ok && std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_some() {
+            panic!("WEBPROBE_REQUIRE_JAVA is set but no JDK or Montoya jar was found");
+        }
+        ok
+    }
+
+    fn script_rule(scope: MrScope, source: &str) -> MrRule {
+        MrRule {
+            script: Some(source.into()),
+            ..MrRule::new(scope)
+        }
+    }
+
+    /// #1191: a trusted request script and a response script edit the
+    /// message at their place among Settings-mode rules; an untrusted
+    /// script changes nothing.
+    #[test]
+    fn script_rules_run_in_order_once_trusted() {
+        if !java_ready() {
+            eprintln!("skipping: no JDK or Montoya jar");
+            return;
+        }
+        install();
+        let add_header = "return requestResponse.request().withAddedHeader(\"X-Script\", requestResponse.request().headerValue(\"X-Before\") + \"-\" + requestResponse.host());";
+        trust_for_test(add_header);
+        let before = MrRule {
+            match_: String::new(),
+            replacement: "X-Before: one".into(),
+            ..MrRule::new(MrScope::RequestHeader)
+        };
+        let rules = CompiledMrRules::new(vec![
+            before,
+            script_rule(MrScope::RequestHeader, add_header),
+        ]);
+        let request = b"GET /a HTTP/1.1\r\nHost: shop.test\r\n\r\n";
+        let ctx = MessageContext {
+            host: "shop.test",
+            port: 443,
+            secure: true,
+            request: None,
+        };
+        let out = String::from_utf8(rules.apply_in(request, &ctx)).unwrap();
+        assert!(out.contains("X-Script: one-shop.test"), "{out}");
+        let response_script = "if (requestResponse.request().path().equals(\"/a\")) return requestResponse.response().withBody(\"edited\"); return requestResponse.response();";
+        trust_for_test(response_script);
+        let rules = CompiledMrRules::new(vec![script_rule(MrScope::ResponseBody, response_script)]);
+        let response = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+        let ctx = MessageContext {
+            request: Some(request),
+            ..ctx
+        };
+        let out = String::from_utf8(rules.apply_in(response, &ctx)).unwrap();
+        assert!(
+            out.ends_with("edited") && out.contains("Content-Length: 6"),
+            "{out}"
+        );
+        // Not trusted: never compiled or run.
+        let untrusted = "return requestResponse.request().withAddedHeader(\"X-No\", \"1\");";
+        let rules = CompiledMrRules::new(vec![script_rule(MrScope::RequestHeader, untrusted)]);
+        assert_eq!(
+            rules.apply_in(
+                request,
+                &MessageContext {
+                    request: None,
+                    ..ctx
+                }
+            ),
+            request.to_vec()
+        );
+        // A script that throws leaves the message as it was.
+        let throws = "throw new IllegalStateException(\"boom\");";
+        trust_for_test(throws);
+        let rules = CompiledMrRules::new(vec![script_rule(MrScope::RequestHeader, throws)]);
+        assert_eq!(
+            rules.apply_in(
+                request,
+                &MessageContext {
+                    request: None,
+                    ..ctx
+                }
+            ),
+            request.to_vec()
+        );
+    }
+
+    #[test]
+    fn a_script_that_does_not_compile_reports_the_compiler() {
+        if !java_ready() {
+            return;
+        }
+        match compile_check("return nope(;") {
+            Err(ScriptError::Compile(msg)) => assert!(msg.contains("error"), "{msg}"),
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(compile_check("return requestResponse.request();"), Ok(()));
+    }
+}

@@ -40,7 +40,17 @@ fn colour(i: u8) -> egui::Color32 {
     egui::Color32::from_rgb(r, g, b)
 }
 
-/// The create/edit group dialog's state (`App::rep_group_dialog`).
+/// Repeater tab groups (R-12): membership, colours and bar order, persisted
+/// in the project file and sent through core's send_group; the create/edit
+/// dialog, when open; and the group send in flight, if any.
+#[derive(Default)]
+pub struct RepGroupState {
+    pub groups: Vec<RepGroup>,
+    pub dialog: Option<GroupDialog>,
+    pub send: Option<GroupSend>,
+}
+
+/// The create/edit group dialog's state (`RepGroupState::dialog`).
 pub struct GroupDialog {
     /// None: creating a group around `tab`; Some(id): editing group id.
     pub group: Option<u64>,
@@ -80,7 +90,7 @@ fn apply_order(app: &crate::App, order: &[u64]) {
 /// follow the tab bar. Call after any close/reorder.
 pub fn prune(app: &mut crate::App) {
     let order = bar_order(app);
-    send_group::prune(&mut app.rep_groups, &order);
+    send_group::prune(&mut app.repeater.groups.groups, &order);
 }
 
 /// The group chip in the tab strip: a small square of the group's colour
@@ -111,25 +121,30 @@ pub fn menu_section(ui: &mut Ui, app: &mut crate::App, idx: usize) {
         .clicked()
     };
     ui.separator();
-    match send_group::group_of(&app.rep_groups, tab).map(|g| (g.id, g.name.clone())) {
+    match send_group::group_of(&app.repeater.groups.groups, tab).map(|g| (g.id, g.name.clone())) {
         None => {
             if item(ui, "Add tab to new group...", true) {
                 ui.close();
-                let colour = send_group::next_colour(&app.rep_groups);
-                app.rep_group_dialog = Some(GroupDialog {
+                let colour = send_group::next_colour(&app.repeater.groups.groups);
+                app.repeater.groups.dialog = Some(GroupDialog {
                     group: None,
                     tab,
                     name: String::new(),
                     colour,
                 });
             }
-            if !app.rep_groups.is_empty() {
+            if !app.repeater.groups.groups.is_empty() {
                 ui.menu_button(RichText::new("Add tab to group").size(13.0), |ui| {
-                    for g in app.rep_groups.clone() {
+                    for g in app.repeater.groups.groups.clone() {
                         if item(ui, &g.name, true) {
                             ui.close();
                             let mut order = bar_order(app);
-                            send_group::add_to_group(&mut app.rep_groups, &mut order, g.id, tab);
+                            send_group::add_to_group(
+                                &mut app.repeater.groups.groups,
+                                &mut order,
+                                g.id,
+                                tab,
+                            );
                             apply_order(app, &order);
                         }
                     }
@@ -139,17 +154,19 @@ pub fn menu_section(ui: &mut Ui, app: &mut crate::App, idx: usize) {
         Some((gid, gname)) => {
             if item(ui, "Remove tab from group", true) {
                 ui.close();
-                send_group::remove_from_group(&mut app.rep_groups, tab);
+                send_group::remove_from_group(&mut app.repeater.groups.groups, tab);
             }
             if item(ui, &format!("Edit group \"{gname}\"..."), true) {
                 ui.close();
                 let (name, col) = app
-                    .rep_groups
+                    .repeater
+                    .groups
+                    .groups
                     .iter()
                     .find(|g| g.id == gid)
                     .map(|g| (g.name.clone(), g.colour))
                     .unwrap_or_default();
-                app.rep_group_dialog = Some(GroupDialog {
+                app.repeater.groups.dialog = Some(GroupDialog {
                     group: Some(gid),
                     tab,
                     name,
@@ -158,7 +175,7 @@ pub fn menu_section(ui: &mut Ui, app: &mut crate::App, idx: usize) {
             }
             if item(ui, "Ungroup tabs", true) {
                 ui.close();
-                send_group::ungroup(&mut app.rep_groups, gid);
+                send_group::ungroup(&mut app.repeater.groups.groups, gid);
             }
             if item(ui, "Close all tabs in group", true) {
                 ui.close();
@@ -171,7 +188,9 @@ pub fn menu_section(ui: &mut Ui, app: &mut crate::App, idx: usize) {
                     .color(theme::ink_dim()),
             );
             let busy = app
-                .rep_group_send
+                .repeater
+                .groups
+                .send
                 .as_ref()
                 .is_some_and(|s| s.running.load(Ordering::SeqCst));
             for (label, mode) in [
@@ -194,14 +213,14 @@ pub fn menu_section(ui: &mut Ui, app: &mut crate::App, idx: usize) {
 /// "Close all tabs in group" (burp.Zio9): the tabs go the way of any
 /// closed tab (reopenable), the group goes.
 fn close_group_tabs(app: &mut crate::App, group: u64) {
-    let ids = send_group::delete_group(&mut app.rep_groups, group);
+    let ids = send_group::delete_group(&mut app.repeater.groups.groups, group);
     let mut reps = app.shared.repeaters.lock();
     for id in ids {
         if let Some(pos) = reps.iter().position(|r| r.id == id) {
-            crate::repeater_ops::close_tabs(
+            close_tabs(
                 &mut reps,
                 pos,
-                crate::repeater_ops::CloseWhich::This,
+                CloseWhich::This,
                 &mut app.rops.closed,
                 || app.shared.rep.new_tab_id(),
             );
@@ -215,7 +234,7 @@ fn close_group_tabs(app: &mut crate::App, group: u64) {
 
 /// The create/edit group dialog window; call once per frame.
 pub fn dialog(app: &mut crate::App, ctx: &egui::Context) {
-    let Some(d) = &mut app.rep_group_dialog else {
+    let Some(d) = &mut app.repeater.groups.dialog else {
         return;
     };
     let creating = d.group.is_none();
@@ -233,7 +252,7 @@ pub fn dialog(app: &mut crate::App, ctx: &egui::Context) {
         .collapsible(false)
         .resizable(false)
         .show(ctx, |ui| {
-            let Some(d) = app.rep_group_dialog.as_mut() else {
+            let Some(d) = app.repeater.groups.dialog.as_mut() else {
                 return;
             };
             egui::Grid::new("rep_group").num_columns(2).show(ui, |ui| {
@@ -261,12 +280,56 @@ pub fn dialog(app: &mut crate::App, ctx: &egui::Context) {
                 });
                 ui.end_row();
             });
+            // #969: Burp's "Add tabs to group" checklist of the open tabs
+            // not yet in a group, the current tab ticked.
+            if creating {
+                let tab = d.tab;
+                let tabs = eligible_tabs(&app.shared, &app.repeater.groups.groups);
+                let ids: Vec<u64> = tabs.iter().map(|(id, _)| *id).collect();
+                // Re-checked every frame: a tab closed or grouped elsewhere
+                // while the dialog is open drops out of the selection.
+                let stored: Option<Vec<u64>> = ui.data_mut(|m| m.get_temp(pick_id(tab)));
+                let mut picked = members_to_create(stored.as_deref(), &ids, tab);
+                ui.add_space(6.0);
+                ui.label("Add tabs to group:");
+                let mut all = tabs.iter().all(|(id, _)| picked.contains(id));
+                if ui.checkbox(&mut all, "Select all").changed() {
+                    picked = if all {
+                        tabs.iter().map(|(id, _)| *id).collect()
+                    } else {
+                        Vec::new()
+                    };
+                }
+                egui::ScrollArea::vertical()
+                    .max_height(180.0)
+                    .show(ui, |ui| {
+                        for (id, name) in &tabs {
+                            let mut on = picked.contains(id);
+                            if ui.checkbox(&mut on, name.as_str()).changed() {
+                                if on {
+                                    picked.push(*id);
+                                } else {
+                                    picked.retain(|p| p != id);
+                                }
+                            }
+                        }
+                    });
+                ui.data_mut(|m| m.insert_temp(pick_id(tab), picked));
+            }
             ui.add_space(6.0);
             ui.horizontal(|ui| {
-                let Some(d) = app.rep_group_dialog.as_ref() else {
+                let Some(d) = app.repeater.groups.dialog.as_ref() else {
                     return;
                 };
-                let valid = !d.name.trim().is_empty();
+                let picked_any = !creating || {
+                    let ids: Vec<u64> = eligible_tabs(&app.shared, &app.repeater.groups.groups)
+                        .into_iter()
+                        .map(|(id, _)| id)
+                        .collect();
+                    let stored: Option<Vec<u64>> = ui.data(|m| m.get_temp(pick_id(d.tab)));
+                    !members_to_create(stored.as_deref(), &ids, d.tab).is_empty()
+                };
+                let valid = !d.name.trim().is_empty() && picked_any;
                 if ui
                     .add_enabled(
                         valid,
@@ -281,53 +344,105 @@ pub fn dialog(app: &mut crate::App, ctx: &egui::Context) {
                 }
             });
         });
+    let dialog_tab = app
+        .repeater
+        .groups
+        .dialog
+        .as_ref()
+        .map(|d| d.tab)
+        .unwrap_or_default();
+    let picked: Option<Vec<u64>> = ctx.data(|m| m.get_temp(pick_id(dialog_tab)));
+    if done || !open || cancelled {
+        ctx.data_mut(|m| m.remove::<Vec<u64>>(pick_id(dialog_tab)));
+    }
     if done {
-        let Some(d) = app.rep_group_dialog.take() else {
+        let Some(d) = app.repeater.groups.dialog.take() else {
             return;
         };
         match d.group {
             None => {
                 let mut order = bar_order(app);
                 let id = app.shared.rep.new_tab_id();
+                // Only tabs still open and ungrouped; create_group keeps
+                // them in tab-bar order.
+                let ids: Vec<u64> = eligible_tabs(&app.shared, &app.repeater.groups.groups)
+                    .into_iter()
+                    .map(|(id, _)| id)
+                    .collect();
+                let tabs = members_to_create(picked.as_deref(), &ids, d.tab);
+                if tabs.is_empty() {
+                    return;
+                }
                 send_group::create_group(
-                    &mut app.rep_groups,
+                    &mut app.repeater.groups.groups,
                     &mut order,
                     id,
                     &d.name,
                     d.colour,
-                    &[d.tab],
+                    &tabs,
                 );
                 apply_order(app, &order);
             }
             Some(gid) => {
-                send_group::edit_group(&mut app.rep_groups, gid, &d.name, d.colour);
+                send_group::edit_group(&mut app.repeater.groups.groups, gid, &d.name, d.colour);
             }
         }
     } else if !open || cancelled {
-        app.rep_group_dialog = None;
+        app.repeater.groups.dialog = None;
     }
 }
 
-/// The group's items in tab-bar order, targets filled from the Host header
-/// for tabs without one (what a plain Send does).
+/// Where the create dialog for `tab` keeps its ticked tabs between
+/// frames (#969); each dialog has its own.
+fn pick_id(tab: u64) -> egui::Id {
+    egui::Id::unique(("rep_group_dialog_picked", tab))
+}
+
+/// The tabs a new group may take: open and in no group, with their labels.
+fn eligible_tabs(shared: &net::Shared, groups: &[RepGroup]) -> Vec<(u64, String)> {
+    shared
+        .repeaters
+        .lock()
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| send_group::group_of(groups, r.id).is_none())
+        .map(|(i, r)| {
+            let label = if r.name.is_empty() {
+                (i + 1).to_string()
+            } else {
+                r.name.clone()
+            };
+            (r.id, label)
+        })
+        .collect()
+}
+
+/// The tabs the create dialog will put in the new group: the ticked ones
+/// (the dialog's own tab before anything was ticked), kept only while they
+/// are still eligible.
+pub(crate) fn members_to_create(picked: Option<&[u64]>, eligible: &[u64], tab: u64) -> Vec<u64> {
+    let own = [tab];
+    picked
+        .unwrap_or(&own)
+        .iter()
+        .copied()
+        .filter(|t| eligible.contains(t))
+        .collect()
+}
+
+/// The group's items in tab-bar order, each with its tab's target (a tab
+/// with none is refused before the send, #972).
 pub(crate) fn group_items(app: &crate::App, group: u64) -> Vec<GroupItem> {
     let reps = app.shared.repeaters.lock();
     reps.iter()
-        .filter(|r| send_group::group_of(&app.rep_groups, r.id).is_some_and(|g| g.id == group))
+        .filter(|r| {
+            send_group::group_of(&app.repeater.groups.groups, r.id).is_some_and(|g| g.id == group)
+        })
         .map(|r| {
-            let mut host = r.host.clone();
-            let mut port = r.port;
-            if host.trim().is_empty() {
-                let parts = crate::util::parse_http(r.request.as_bytes());
-                let h = crate::util::get_header(&parts.headers, "Host").unwrap_or_default();
-                let (h, p) = net::split_h_p(&h, if r.https { 443 } else { 80 });
-                host = h;
-                port = p;
-            }
             GroupItem {
                 tab: r.id,
-                host,
-                port,
+                host: r.host.clone(),
+                port: r.port,
                 https: r.https,
                 // AR-09: a binary body goes out as its bytes, not as
                 // the editor's lossy text.
@@ -337,18 +452,69 @@ pub(crate) fn group_items(app: &crate::App, group: u64) -> Vec<GroupItem> {
                     &r.request,
                     app.rops.normalize_line_endings && r.ws.is_none(),
                 ),
-                http2: crate::repeater_ops::is_http2(&r.request),
+                http2: crate::reqfmt::is_http2(&r.request),
+                // #972: the tab's "Override SNI", given to the connection.
+                sni: app.repeater.sni.get(&r.id).cloned(),
                 websocket: r.ws.is_some(),
             }
         })
         .collect()
 }
 
+/// The "Override SNI" name a group send uses (#972), or why the group's tabs
+/// cannot go as they are: a tab with no target, or tabs whose SNI overrides
+/// differ.
+pub(crate) fn group_sni(app: &crate::App, group: u64) -> Result<Option<String>, String> {
+    let reps = app.shared.repeaters.lock();
+    let members: Vec<&net::RepTab> = reps
+        .iter()
+        .filter(|r| {
+            send_group::group_of(&app.repeater.groups.groups, r.id).is_some_and(|g| g.id == group)
+        })
+        .collect();
+    if let Some(r) = members.iter().find(|r| r.host.trim().is_empty()) {
+        return Err(format!(
+            "tab \"{}\" has no target; send it on its own once to set one",
+            r.name
+        ));
+    }
+    let mut names = members.iter().map(|r| app.repeater.sni.get(&r.id).cloned());
+    let first = names.next().flatten();
+    if names.any(|n| n != first) {
+        return Err("the tabs' Override SNI settings differ".to_string());
+    }
+    Ok(first)
+}
+
 /// "Send group": validate the group's items for the mode (burp.Zr4d), then
 /// run the matching sender on a worker thread, updating each tab with its
 /// result as it lands. Problems refuse the send with a toast naming them.
 pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
-    let keep_alive = app.shared.conn.keep_alive.load(Ordering::SeqCst);
+    // #971 review: one send at a time. A tab send in flight and a group send
+    // would both write the same tab's response and history.
+    if app.shared.rep.is_busy() || is_sending(app) {
+        feedback::toast(
+            feedback::Level::Error,
+            "Send group: wait for the send in progress, or cancel it",
+        );
+        return;
+    }
+    // #972: every tab sends to its own target, so one with none is named
+    // and nothing goes (and nothing is edited); the tabs' "Override SNI"
+    // must agree (one ClientHello name per group send).
+    if let Err(problem) = group_sni(app, group) {
+        feedback::toast(
+            feedback::Level::Error,
+            format!("Send group refused: {problem}"),
+        );
+        return;
+    }
+    // #971 review: "Update Content-Length" applies to each grouped request,
+    // as Send does for a single tab.
+    if app.repeater.update_cl {
+        update_group_lengths(app, group);
+    }
+    let keep_alive = webprobe_core::scan_config::keep_alive(&app.shared);
     let items = group_items(app, group);
     let problems = send_group::validate(mode, &items, keep_alive);
     if !problems.is_empty() {
@@ -360,7 +526,9 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
         return;
     }
     let name = app
-        .rep_groups
+        .repeater
+        .groups
+        .groups
         .iter()
         .find(|g| g.id == group)
         .map(|g| g.name.clone())
@@ -368,7 +536,7 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
     let tabs: Vec<u64> = items.iter().map(|i| i.tab).collect();
     let cancel = Arc::new(AtomicBool::new(false));
     let running = Arc::new(AtomicBool::new(true));
-    app.rep_group_send = Some(GroupSend {
+    app.repeater.groups.send = Some(GroupSend {
         cancel: cancel.clone(),
         running: running.clone(),
         name: name.clone(),
@@ -439,16 +607,30 @@ pub fn send(app: &mut crate::App, group: u64, mode: GroupMode) {
     });
 }
 
+/// Rewrite Content-Length on every tab of `group` from its own body bytes,
+/// as `repeater_send` does for the selected tab (AR-09 body sync first).
+pub(crate) fn update_group_lengths(app: &mut crate::App, group: u64) {
+    let mut reps = app.shared.repeaters.lock();
+    for r in reps.iter_mut() {
+        if send_group::group_of(&app.repeater.groups.groups, r.id).is_some_and(|g| g.id == group) {
+            app.repeater.sync_body(r.id, &r.request);
+            r.request = crate::reqfmt::update_content_length(&r.request);
+        }
+    }
+}
+
 /// Cancel the running group send, if any (the toolbar's Cancel button).
 pub fn cancel(app: &mut crate::App) {
-    if let Some(s) = &app.rep_group_send {
+    if let Some(s) = &app.repeater.groups.send {
         s.cancel.store(true, Ordering::SeqCst);
     }
 }
 
 /// The group send in flight, if it is still running.
 pub fn is_sending(app: &crate::App) -> bool {
-    app.rep_group_send
+    app.repeater
+        .groups
+        .send
         .as_ref()
         .is_some_and(|s| s.running.load(Ordering::SeqCst))
 }
@@ -456,10 +638,250 @@ pub fn is_sending(app: &crate::App) -> bool {
 /// Clear the slot of a finished send; call once per frame.
 pub fn tick(app: &mut crate::App) {
     if app
-        .rep_group_send
+        .repeater
+        .groups
+        .send
         .as_ref()
         .is_some_and(|s| !s.running.load(Ordering::SeqCst))
     {
-        app.rep_group_send = None;
+        app.repeater.groups.send = None;
+    }
+}
+
+/// Which tabs a close command removes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CloseWhich {
+    This,
+    Others,
+    Left,
+    Right,
+    /// Every tab ("Close all tabs" on the "+" menu, #973).
+    All,
+}
+
+/// Close tabs relative to `idx`; returns the new selection. The closed tabs
+/// go on the reopen stack. Repeater always keeps one tab: closing the last
+/// one leaves a fresh empty tab with `fresh_id`.
+pub fn close_tabs(
+    reps: &mut Vec<net::RepTab>,
+    idx: usize,
+    which: CloseWhich,
+    closed: &mut Vec<ClosedTab>,
+    fresh_id: impl FnOnce() -> u64,
+) -> usize {
+    if idx >= reps.len() {
+        return reps.len().saturating_sub(1);
+    }
+    let keep = |i: usize| match which {
+        CloseWhich::This => i != idx,
+        CloseWhich::Others => i == idx,
+        CloseWhich::Left => i >= idx,
+        CloseWhich::Right => i <= idx,
+        CloseWhich::All => false,
+    };
+    let selected_id = reps[idx].id;
+    let mut kept = Vec::with_capacity(reps.len());
+    for (i, t) in std::mem::take(reps).into_iter().enumerate() {
+        if keep(i) {
+            kept.push(t);
+        } else {
+            closed.push(ClosedTab::of(t));
+        }
+    }
+    // Burp's reopen list is short; keep the last 20.
+    if closed.len() > 20 {
+        let n = closed.len() - 20;
+        closed.drain(..n);
+    }
+    *reps = kept;
+    if reps.is_empty() {
+        reps.push(new_tab(fresh_id(), "", 80, false, String::new()));
+        return 0;
+    }
+    match reps.iter().position(|t| t.id == selected_id) {
+        Some(i) => i,
+        None => idx.saturating_sub(1).min(reps.len() - 1),
+    }
+}
+
+/// A fresh Repeater tab.
+pub fn new_tab(id: u64, host: &str, port: u16, https: bool, request: String) -> net::RepTab {
+    net::RepTab {
+        id,
+        name: id.to_string(),
+        host: host.to_string(),
+        port,
+        https,
+        request,
+        response: None,
+        result_line: String::new(),
+        history: Vec::new(),
+        response_sources: Vec::new(),
+        hist_pos: 0,
+        ws: None,
+    }
+}
+
+/// A closed tab, kept for "Reopen closed tab".
+pub struct ClosedTab {
+    pub name: String,
+    pub host: String,
+    pub port: u16,
+    pub https: bool,
+    pub request: String,
+    pub response: Option<Vec<u8>>,
+    pub result_line: String,
+    pub history: Vec<net::RepHistoryEntry>,
+    pub response_sources: Vec<Option<net::RepResponseSource>>,
+    /// Its "Override SNI" (#972), restored with the tab.
+    pub sni: Option<String>,
+    /// A WebSocket tab's upgrade request (#1131): reopening makes a new,
+    /// disconnected session with it.
+    pub ws_handshake: Option<String>,
+}
+
+impl ClosedTab {
+    fn of(t: net::RepTab) -> Self {
+        Self {
+            name: t.name,
+            host: t.host,
+            port: t.port,
+            https: t.https,
+            request: t.request,
+            response: t.response,
+            result_line: t.result_line,
+            history: t.history,
+            response_sources: t.response_sources,
+            sni: None,
+            ws_handshake: None,
+        }
+    }
+
+    pub(crate) fn reopen(self, id: u64) -> net::RepTab {
+        let hist_pos = self.history.len().saturating_sub(1);
+        net::RepTab {
+            id,
+            name: self.name,
+            host: self.host,
+            port: self.port,
+            https: self.https,
+            request: self.request,
+            response: self.response,
+            result_line: self.result_line,
+            history: self.history,
+            response_sources: self.response_sources,
+            hist_pos,
+            ws: None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #969: three of five tabs ticked, in any order, make a group that
+    /// holds those three in tab order.
+    #[test]
+    fn ticked_tabs_join_the_new_group_in_tab_order() {
+        let mut groups = Vec::new();
+        let mut order = vec![1, 2, 3, 4, 5];
+        let id =
+            send_group::create_group(&mut groups, &mut order, 100, "g", 0, &[5, 2, 4]).unwrap();
+        let g = send_group::group_of(&groups, 2).unwrap();
+        assert_eq!(g.id, id);
+        let members: Vec<u64> = order
+            .iter()
+            .copied()
+            .filter(|t| send_group::group_of(&groups, *t).is_some())
+            .collect();
+        assert_eq!(members, [2, 4, 5]);
+        assert!(
+            send_group::group_of(&groups, 1).is_none()
+                && send_group::group_of(&groups, 3).is_none()
+        );
+    }
+
+    /// #969 review: the dialog's create path takes the ticked tabs that are
+    /// still eligible; a tab closed or grouped elsewhere meanwhile drops out.
+    #[test]
+    fn create_takes_only_ticked_tabs_still_eligible() {
+        // Nothing ticked yet: the dialog's own tab.
+        assert_eq!(members_to_create(None, &[1, 2, 3], 2), [2]);
+        // Its own tab joined another group: nothing.
+        assert!(members_to_create(None, &[1, 3], 2).is_empty());
+        // Ticked 5, 2, 4; tab 4 was closed and 5 grouped elsewhere.
+        assert_eq!(members_to_create(Some(&[5, 2, 4]), &[1, 2, 3], 2), [2]);
+        // The create path end to end, minus the window: ticked and still
+        // eligible tabs become the group, in tab order.
+        let picked = members_to_create(Some(&[5, 2, 4]), &[1, 2, 4, 5], 2);
+        let mut groups = Vec::new();
+        let mut order = vec![1, 2, 3, 4, 5];
+        send_group::create_group(&mut groups, &mut order, 100, "g", 0, &picked).unwrap();
+        let members: Vec<u64> = order
+            .iter()
+            .copied()
+            .filter(|t| send_group::group_of(&groups, *t).is_some())
+            .collect();
+        assert_eq!(members, [2, 4, 5]);
+    }
+
+    /// #971 review: a group send refuses to start while a tab send is in
+    /// flight, and a tab send refuses while a group send runs, so the two
+    /// never write the same tab's response and history.
+    #[test]
+    fn group_and_tab_sends_do_not_overlap() {
+        let mut app = crate::App::new(crate::net::Shared::in_memory());
+        let _gen = app.shared.rep.begin(1);
+        send(&mut app, 1, GroupMode::Parallel);
+        assert!(
+            app.repeater.groups.send.is_none(),
+            "a tab send is in flight"
+        );
+
+        let _ = app.shared.rep.cancel();
+        app.repeater.groups.send = Some(GroupSend {
+            cancel: Arc::new(AtomicBool::new(false)),
+            running: Arc::new(AtomicBool::new(true)),
+            name: "g".into(),
+        });
+        crate::ui::repeater_send(&mut app);
+        assert!(!app.shared.rep.is_busy(), "the group send owns the tabs");
+    }
+
+    /// #971 review: with "Update Content-Length" on, a group send fixes each
+    /// member's length from its own body, and leaves other tabs alone.
+    #[test]
+    fn group_send_updates_each_members_content_length() {
+        let mut app = crate::App::new(crate::net::Shared::in_memory());
+        let req = "POST / HTTP/1.1\r\nHost: h.test\r\nContent-Length: 1\r\n\r\nabcd".to_string();
+        {
+            let mut reps = app.shared.repeaters.lock();
+            reps.clear();
+            for id in [10, 11, 12] {
+                reps.push(new_tab(id, "h.test", 80, false, req.clone()));
+            }
+        }
+        let mut order = vec![10, 11, 12];
+        send_group::create_group(
+            &mut app.repeater.groups.groups,
+            &mut order,
+            7,
+            "g",
+            0,
+            &[10, 12],
+        )
+        .unwrap();
+        update_group_lengths(&mut app, 7);
+        let reps = app.shared.repeaters.lock();
+        let len = |i: usize| {
+            crate::util::get_header(
+                &crate::util::parse_http(reps[i].request.as_bytes()).headers,
+                "Content-Length",
+            )
+        };
+        assert_eq!(len(0).as_deref(), Some("4"));
+        assert_eq!(len(1).as_deref(), Some("1"), "not in the group");
+        assert_eq!(len(2).as_deref(), Some("4"));
     }
 }

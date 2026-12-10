@@ -306,14 +306,19 @@ pub fn library_page(app: &mut App, ui: &mut Ui) {
     });
     ui.horizontal(|ui| {
         ui.label("File");
-        ui.add(
-            egui::TextEdit::singleline(&mut app.dash.scan_lib.path)
-                .desired_width(330.0)
-                .font(egui::TextStyle::Monospace)
-                .hint_text("/path/to/config.json"),
+        crate::file_chooser::path_field(
+            ui,
+            "scan_library_import",
+            &mut app.dash.scan_lib.path,
+            "/path/to/config.json",
+            360.0,
+            crate::file_chooser::Mode::Any,
         );
+        let existing =
+            crate::file_chooser::names_a_file(ui, "scan_library_import", &app.dash.scan_lib.path);
         if ui
-            .button("Import")
+            .add_enabled(existing, egui::Button::new("Import"))
+            .on_disabled_hover_text("Import needs an existing file")
             .on_hover_text("Import a Burp scan configuration (JSON) into your library")
             .clicked()
         {
@@ -521,7 +526,7 @@ fn edit_window(app: &mut App, ctx: &egui::Context) {
                 .id_salt("lib_editor")
                 .max_height(460.0)
                 .show(ui, |ui| {
-                    crate::settings_dialog::scan_config_editor(ui, &mut ed.config, "library");
+                    crate::scan_config_ui::scan_config_editor(ui, &mut ed.config, "library");
                 });
             ui.horizontal(|ui| {
                 if ui.button("Save").clicked() {
@@ -666,9 +671,12 @@ pub fn launch_picker(app: &mut App, ui: &mut Ui) {
     }
 }
 
-/// Apply the launch selection to the scan settings (called when the scan
-/// starts). Returns the names applied.
-pub fn apply_launch(app: &mut App) -> Vec<String> {
+/// The scanner settings a New scan runs with: the launch selection applied
+/// over the current settings, and the names applied. They go with the task
+/// and are put in force when it starts (#875), so a scan still running is
+/// not switched to them, and a scan queued earlier keeps its own.
+pub fn launch_settings(app: &App) -> (webprobe_core::tasks::TaskScanSettings, Vec<String>) {
+    let current = webprobe_core::tasks::TaskScanSettings::current(&app.shared);
     let chosen: Vec<LibraryConfig> = app
         .dash
         .scan_lib
@@ -677,19 +685,20 @@ pub fn apply_launch(app: &mut App) -> Vec<String> {
         .filter_map(|n| app.dash.scan_lib.find(n).map(|(_, c)| c.clone()))
         .collect();
     if chosen.is_empty() {
-        return Vec::new();
+        return (current, Vec::new());
     }
-    let (cur, speed, accuracy) = current(app);
     let refs: Vec<&LibraryConfig> = chosen.iter().collect();
-    let a = lib::apply(&refs, &cur, speed, accuracy);
-    *webprobe_core::scan_config::shared_config(&app.shared).lock() = a.config;
-    app.shared.scan_cfg.speed.store(a.speed, Ordering::SeqCst);
-    app.shared
-        .scan_cfg
-        .accuracy
-        .store(a.accuracy, Ordering::SeqCst);
+    let a = lib::apply(&refs, &current.config, current.speed, current.accuracy);
     for l in lib::not_applied(&refs) {
         app.shared.log(&format!("Scan configuration: {l}"));
     }
-    chosen.into_iter().map(|c| c.name).collect()
+    (
+        webprobe_core::tasks::TaskScanSettings {
+            config: a.config,
+            speed: a.speed,
+            accuracy: a.accuracy,
+            ..current
+        },
+        chosen.into_iter().map(|c| c.name).collect(),
+    )
 }

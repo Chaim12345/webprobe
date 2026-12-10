@@ -108,7 +108,7 @@ fn tool_log_ignores_untagged_threads_and_handles_missing_responses() {
         b"GET / HTTP/1.1\r\n\r\n",
         &up(None),
     );
-    assert!(shared.tool_log.lock().is_empty());
+    assert!(shared.ui_events.tool_exchanges().is_empty());
     let _t = tool_scope("Sequencer");
     log_tool_exchange(
         &shared,
@@ -119,7 +119,7 @@ fn tool_log_ignores_untagged_threads_and_handles_missing_responses() {
         b"POST /x?y HTTP/1.1\r\n\r\nbody",
         &up(None),
     );
-    let log = shared.tool_log.lock();
+    let log = shared.ui_events.tool_exchanges();
     let e = &log[0];
     assert_eq!(
         (e.tool, e.method.as_str(), e.path.as_str()),
@@ -152,7 +152,7 @@ fn tool_log_is_a_ring_and_truncates_stored_messages() {
         &up(Some(&big)),
     );
     {
-        let log = shared.tool_log.lock();
+        let log = shared.ui_events.tool_exchanges();
         assert_eq!(log[0].resp_len, big.len(), "length is the real size");
         assert_eq!(
             log[0].response.as_ref().unwrap().len(),
@@ -174,7 +174,7 @@ fn tool_log_is_a_ring_and_truncates_stored_messages() {
             &up(None),
         );
     }
-    let log = shared.tool_log.lock();
+    let log = shared.ui_events.tool_exchanges();
     assert_eq!(log.len(), TOOL_LOG_MAX);
     assert_eq!(log.last().unwrap().path, format!("/{}", TOOL_LOG_MAX + 9));
     assert_eq!(
@@ -234,7 +234,7 @@ fn log_tool_exchange_uses_the_explicit_context_not_the_thread() {
         ctx.tool = Some("Intruder");
         log_tool_exchange(&shared, &ctx, "h", 80, false, req, &up(None));
     }
-    let log = shared.tool_log.lock();
+    let log = shared.ui_events.tool_exchanges();
     assert_eq!(log.len(), 2);
     assert_eq!(
         log[0].tool, "Scanner",
@@ -317,7 +317,7 @@ fn tool_sink_buffers_normal_responses_without_logging() {
     .unwrap();
     let normal = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 2\r\n\r\n";
     assert!(matches!(sink.head(normal), BodyMode::Buffer));
-    assert!(shared.tool_log.lock().is_empty());
+    assert!(shared.ui_events.tool_exchanges().is_empty());
     sink.wire(b"x").unwrap();
     sink.payload(b"x");
     sink.end(true);

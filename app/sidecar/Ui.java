@@ -47,6 +47,7 @@ import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import javax.swing.AbstractButton;
 import javax.swing.JComponent;
+import javax.swing.JPanel;
 import javax.swing.JFrame;
 import javax.swing.JMenu;
 import javax.swing.JScrollPane;
@@ -166,6 +167,23 @@ final class Ui {
      *  switching to the tab). */
     static Tab addTab(String title, Component c) {
         return add(new Tab(title, c, false));
+    }
+
+    /** One settings panel per extension (Burp's Zeed). */
+    static boolean settingsPanelRegistered;
+
+    /** A holder that asks for its content the first time it is shown. */
+    static javax.swing.JPanel lazy(java.util.function.Supplier<? extends Component> content) {
+        javax.swing.JPanel holder = new javax.swing.JPanel(new java.awt.BorderLayout());
+        holder.addHierarchyListener(new java.awt.event.HierarchyListener() {
+            @Override public void hierarchyChanged(java.awt.event.HierarchyEvent e) {
+                if ((e.getChangeFlags() & java.awt.event.HierarchyEvent.SHOWING_CHANGED) == 0 || !holder.isShowing()) return;
+                holder.removeHierarchyListener(this);
+                holder.add(content.get(), java.awt.BorderLayout.CENTER);
+                holder.revalidate();
+            }
+        });
+        return holder;
     }
 
     /** An editor tab: it belongs to `owner`, the provider that made the editor. */
@@ -335,7 +353,18 @@ final class Ui {
                 .on("menuBar", a -> menuBar())
                 // Burp's Settings dialog: the panel is a tab of the extension's window.
                 .on("registerSettingsPanel", a -> {
-                    Tab tab = addTab("Settings", ((burp.api.montoya.ui.settings.SettingsPanel) a[0]).uiComponent());
+                    // Burp's Zeed: one settings panel per extension.
+                    if (settingsPanelRegistered) throw new IllegalStateException("Can only register a single settings panel.");
+                    settingsPanelRegistered = true;
+                    String label = "Settings";
+                    burp.api.montoya.ui.settings.SettingsPanel panel = (burp.api.montoya.ui.settings.SettingsPanel) a[0];
+                    if (a[0] instanceof Settings.Panel sp) {
+                        sp.attach(Bridge.name.isEmpty() ? "extension" : Bridge.name);
+                        if (sp.title != null && !sp.title.isEmpty()) label = sp.title;
+                    }
+                    // Burp builds the panel (and stores its defaults) only when
+                    // it is first shown, so the tab holds it until then.
+                    Tab tab = addTab(label, lazy(panel::uiComponent));
                     pushState();
                     return Api.registration(() -> removeTab(tab));
                 })
@@ -384,8 +413,10 @@ final class Ui {
     static burp.api.montoya.ui.menu.Menu menu(String caption, List<burp.api.montoya.ui.menu.MenuItem> items) {
         Api.Obj o = Api.obj();
         o.on("caption", a -> caption).on("menuItems", a -> items)
-         .on("withCaption", a -> menu(String.valueOf(a[0]), items))
+         .on("withCaption", a -> menu((String) a[0], items))
          .on("withMenuItems", a -> {
+             // Burp copies the items with Arrays.asList / the list given: null throws.
+             if (a[0] == null) throw new NullPointerException();
              List<burp.api.montoya.ui.menu.MenuItem> l = new ArrayList<>();
              for (Object x : Messages.many(a)) l.add((burp.api.montoya.ui.menu.MenuItem) x);
              return menu(caption, l);
@@ -397,7 +428,7 @@ final class Ui {
         return Api.obj().on("caption", a -> caption)
                 .on("action", a -> { if (action != null) action.run(); return null; })
                 .on("withAction", a -> basicMenuItem(caption, (Runnable) a[0]))
-                .on("withCaption", a -> basicMenuItem(String.valueOf(a[0]), action))
+                .on("withCaption", a -> basicMenuItem((String) a[0], action))
                 .as(burp.api.montoya.ui.menu.BasicMenuItem.class);
     }
 
@@ -690,12 +721,20 @@ final class Ui {
     }
 
     static Range range(int start, int end) {
-        return Api.obj()
-                .on("startIndexInclusive", a -> start)
-                .on("endIndexExclusive", a -> end)
-                .on("contains", a -> { int i = ((Number) a[0]).intValue(); return i >= start && i < end; })
-                .text(start + ".." + end)
-                .as(Range.class);
+        return new RangeV(start, end);
+    }
+
+    /** burp.Zx4t: a value, printed as "[start, end]". */
+    record RangeV(int start, int end) implements Range {
+        @Override public int startIndexInclusive() { return start; }
+        @Override public int endIndexExclusive() { return end; }
+        @Override public boolean contains(int i) { return start <= i && i < end; }
+        @Override public String toString() { return "[" + start + ", " + end + "]"; }
+    }
+
+    /** burp.Zg9_: a record over its range. */
+    record MarkerV(Range range) implements burp.api.montoya.core.Marker {
+        @Override public String toString() { return "Marker{range=" + range + "}"; }
     }
 
     // ------------------------------------------------------------ extension-provided editors
@@ -766,23 +805,49 @@ final class Ui {
 
     // ------------------------------------------------------------ editors WebProbe creates for extensions
 
-    /** Plain text-area editors (createRawEditor / createHttpRequestEditor
-     *  / ...): what extensions embed in their own panels. */
+    /** Text-area editors (createRawEditor / createHttpRequestEditor /
+     *  ...): what extensions embed in their own panels. They behave as
+     *  Burp 2026.7.1's do (golden qa/burp-captures-2026-12-09/montoya-editors/):
+     *  null options throw, setting a message leaves the editor unmodified, a
+     *  user's edit marks it modified, the caret is clamped to the text,
+     *  setRequest(null) empties it (getRequest() is then null), a request
+     *  keeps its own service (none when it has none), and setContents(null)
+     *  empties it. */
     static final class TextEditor {
         static Object create(Class<?> iface, Object[] a) {
+            // Burp's messages (List.of over the varargs array).
+            if (a.length == 1 && a[0] == null)
+                throw new NullPointerException("Cannot read the array length because \"elements\" is null");
             boolean readOnly = false;
-            for (Object o : Messages.many(a)) if (o == EditorOptions.READ_ONLY) readOnly = true;
+            for (Object o : Messages.many(a)) {
+                if (o == null) throw new NullPointerException();
+                if (o == EditorOptions.READ_ONLY) readOnly = true;
+            }
             JTextArea area = new JTextArea();
             area.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 13));
             area.setEditable(!readOnly);
-            JComponent ui = new JScrollPane(area);
+            JScrollPane scroll = new JScrollPane(area);
+            // Burp's names: the text area is "syntaxTextArea" inside a
+            // "messageEditor"; an HTTP or WebSocket editor's own component is
+            // the "messageAnalyser" around it, a raw editor's is unnamed.
+            // Extensions look the text area up by name: InQL's initialize()
+            // fails without it (#606).
+            area.setName("syntaxTextArea");
+            scroll.setName("messageEditor");
+            JPanel ui = new JPanel(new java.awt.BorderLayout());
+            ui.add(scroll, java.awt.BorderLayout.CENTER);
+            if (iface != burp.api.montoya.ui.editor.RawEditor.class) ui.setName("messageAnalyser");
             String[] original = { "" };
-            Messages.Svc[] svc = { new Messages.Svc("", 80, false) };
+            Messages.Svc[] svc = { null };
             Api.Obj o = Api.obj()
                     .on("uiComponent", x -> ui)
                     .on("isModified", x -> !area.getText().equals(original[0]))
                     .on("caretPosition", x -> area.getCaretPosition())
-                    .on("setCaretPosition", x -> { area.setCaretPosition(((Number) x[0]).intValue()); return null; })
+                    .on("setCaretPosition", x -> {
+                        int at = ((Number) x[0]).intValue();
+                        onEdt(() -> area.setCaretPosition(Math.max(0, Math.min(at, area.getDocument().getLength()))));
+                        return null;
+                    })
                     .on("setSearchExpression", x -> null)
                     .on("setEditable", x -> { area.setEditable((Boolean) x[0]); return null; })
                     .on("selection", x -> {
@@ -792,11 +857,16 @@ final class Ui {
                         return Optional.of(selection(Messages.bytes(b), s, e));
                     })
                     .on("getContents", x -> Messages.bytes(area.getText().getBytes(Messages.L1)))
-                    .on("setContents", x -> { set(area, original, new String(((burp.api.montoya.core.ByteArray) x[0]).getBytes(), Messages.L1)); return null; })
-                    .on("getRequest", x -> Messages.request(area.getText().getBytes(Messages.L1), svc[0], null, HttpRequest.class))
+                    .on("setContents", x -> {
+                        burp.api.montoya.core.ByteArray b = (burp.api.montoya.core.ByteArray) x[0];
+                        set(area, original, b == null ? "" : new String(b.getBytes(), Messages.L1));
+                        return null;
+                    })
+                    .on("getRequest", x -> area.getText().isEmpty() ? null
+                            : Messages.request(area.getText().getBytes(Messages.L1), svc[0], null, HttpRequest.class))
                     .on("setRequest", x -> {
                         HttpRequest q = (HttpRequest) x[0];
-                        if (q != null && q.httpService() != null) svc[0] = Messages.svcOf(q.httpService());
+                        svc[0] = q == null || q.httpService() == null ? null : Messages.svcOf(q.httpService());
                         set(area, original, q == null ? "" : new String(Messages.rawOf(q), Messages.L1));
                         return null;
                     })
@@ -813,6 +883,7 @@ final class Ui {
 
     static Selection selection(burp.api.montoya.core.ByteArray contents, int start, int end) {
         Range r = range(start, end);
-        return Api.obj().on("contents", a -> contents).on("offsets", a -> r).as(Selection.class);
+        return (Selection) Factory.value(Api.obj().on("contents", a -> contents).on("offsets", a -> r), Selection.class,
+                "Selection{selectionContents=" + contents + ", startIndexInclusive=" + start + ", endIndexExclusive=" + end + "}", contents, start, end);
     }
 }

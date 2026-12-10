@@ -1,0 +1,198 @@
+{
+  "comment": "BApp registry (roadmap F-23). The four QA-verified BApps plus the ten from the 2026-12-06 load check. sha256 pins the OUTER store bundle (the zip DownloadBapp serves), the same pins qa/bapps/verify.py uses; the bridge unpacks the nested jar when discovering extensions. Bundles are downloaded at test time, never vendored. baseline is what the headless bapp_compat_survey measures on parity; scripts/bapp_registry_check.py files CI drift against it. InQL left the BApp Store between 2026-12-06 and 2026-12-09 and stays recorded as store_missing.",
+  "bapps": [
+    {
+      "key": "jwtmonitor",
+      "name": "JWT Monitor",
+      "uuid": "0f647199e97247b68a0e2248a8346c7d",
+      "serial": 10,
+      "screen_version": "1.1.1",
+      "sha256": "f9c5027af3991e7d4afe13fb93731050a6cc0b429bf9c24fc4d41336ed431b16",
+      "verified": true,
+      "baseline": {
+        "status": "loaded",
+        "unsupported": [],
+        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7"
+      }
+    },
+    {
+      "key": "jwt4b",
+      "name": "JSON Web Tokens",
+      "uuid": "f923cbf91698420890354c1d8958fee6",
+      "serial": 33,
+      "screen_version": "2.8.2",
+      "sha256": "089cfa7973047053be0a3d67f159da419213c1d3e7d2ae59e67f19feb5f80df0",
+      "verified": true,
+      "baseline": {
+        "status": "load_failed",
+        "unsupported": [],
+        "note": "headless: its own Config.loadConfig NPEs on an IOException with a null cause during initialize()",
+        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7",
+        "failure_signature": "Config.loadConfig"
+      }
+    },
+    {
+      "key": "jwteditor",
+      "name": "JWT Editor",
+      "uuid": "26aaa5ded2f74beea19e2ed8345a93dd",
+      "serial": 22,
+      "screen_version": "2.6.2",
+      "sha256": "5c1ee3d54ef6be834c62abc52999c394668ebe8f1eb8d8cdf4789b5ec8f49e3b",
+      "verified": true,
+      "baseline": {
+        "status": "load_failed",
+        "unsupported": [],
+        "note": "headless: calls suiteFrame() at initialize; the headless bridge frame NPEs through the proxy (JWTEditorExtension.java:55)",
+        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7",
+        "failure_signature": "suiteFrame"
+      }
+    },
+    {
+      "key": "mcpserver",
+      "name": "MCP Server",
+      "uuid": "9952290f04ed4f628e624d0aa9dccebc",
+      "serial": 12,
+      "screen_version": "1.4.0",
+      "sha256": "fe7b40d5b5ed13ab6e40907bddef5df4f4a0685de13cff13f416acac8e4c045d",
+      "verified": true,
+      "baseline": {
+        "status": "loaded",
+        "unsupported": [],
+        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7"
+      }
+    },
+    {
+      "key": "paramminer",
+      "name": "Param Miner",
+      "uuid": "17d2949a985c4b7ca092728dba871943",
+      "serial": 39,
+      "screen_version": "1.59",
+      "sha256": "5986e85411e39d3361d2adde3f251202482f978965f627b431eb5b607d72597a",
+      "baseline": {
+        "status": "loaded",
+        "unsupported": [],
+        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7"
+      }
+    },
+    {
+      "key": "reshaper",
+      "name": "Reshaper",
+      "uuid": "7bcec7656b5746e9a85c427f243e6d5a",
+      "serial": 28,
+      "screen_version": "2.5.3",
+      "sha256": "e68ca6ebf9f7c681ca282743e45683b18fcbb1c271ad3249e21b6e793ce04a66",
+      "baseline": {
+        "status": "load_failed",
+        "unsupported": [],
+        "note": "headless: builds Swing components in UI init (HeadlessException); loads in the GUI",
+        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7",
+        "failure_signature": "ReshaperComponent"
+      }
+    },
+    {
+      "key": "hackvertor",
+      "name": "Hackvertor",
+      "uuid": "65033cbd2c344fbabe57ac060b5dd100",
+      "serial": 68,
+      "screen_version": "2.2.69",
+      "sha256": "8229c65831eb11ffb732b5f1f0fb6f759cdbef17127983a3f36de0b9eadaf3e6",
+      "baseline": {
+        "status": "loaded",
+        "unsupported": [
+          "IBurpExtenderCallbacks.registerMessageEditorTabFactory"
+        ],
+        "note": "loads through the legacy shim when the legacy Extender API jar is on the class path (the survey reads it from WEBPROBE_BURP_LEGACY_JAR)",
+        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7"
+      }
+    },
+    {
+      "key": "turbointruder",
+      "name": "Turbo Intruder",
+      "uuid": "9abaa233088242e8be252cd4ff534988",
+      "serial": 69,
+      "screen_version": "2.0.1",
+      "sha256": "71cda5904d7f857e1cbc8ccde6bf4df18190f48f16629fdc9e6f1433a807fd4a",
+      "baseline": {
+        "status": "loaded",
+        "unsupported": [],
+        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7"
+      }
+    },
+    {
+      "key": "smuggler",
+      "name": "HTTP Request Smuggler",
+      "uuid": "aaaa60ef945341e8a450217a54a11646",
+      "serial": 52,
+      "screen_version": "3.1.0",
+      "sha256": "01a3f7b99eae649df84e0823573cc15a93791b025545266c5a4f5f1b98464beb",
+      "baseline": {
+        "status": "loaded",
+        "unsupported": [],
+        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7"
+      }
+    },
+    {
+      "key": "stepper",
+      "name": "Stepper",
+      "uuid": "065d156ecefd480fa3efa36e05d55f77",
+      "serial": 10,
+      "screen_version": "2.3.4",
+      "sha256": "6ed797417d9b73b63825adaa61e44a982f21c52f4d5315dbd519e9147857aa72",
+      "baseline": {
+        "status": "loaded",
+        "unsupported": [],
+        "note": "logs a headless UI tab-registration error but loads healthy",
+        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7"
+      }
+    },
+    {
+      "key": "backslash",
+      "name": "Backslash Powered Scanner",
+      "uuid": "9cff8c55432a45808432e26dbb2b41d8",
+      "serial": 29,
+      "screen_version": "1.30",
+      "pro_only": true,
+      "sha256": "f75300645d1db9c629cc11fe6749e82cdf88c26d8db802e87da0d1d88c376c92",
+      "baseline": {
+        "status": "loaded",
+        "unsupported": [],
+        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7"
+      }
+    },
+    {
+      "key": "sharpener",
+      "name": "Sharpener",
+      "uuid": "3c5025b0e19d419a8f339ee0c30391dd",
+      "serial": 45,
+      "screen_version": "4.92",
+      "sha256": "8ee5dbf94c6325bbcb86e0d5dada32abda068eb70369f3637db5b881ff26bd34",
+      "baseline": {
+        "status": "load_failed",
+        "unsupported": [],
+        "note": "headless: walks Burp's root tabbed pane at startup and NPEs when the bridge frame has none; loads in the GUI since #637",
+        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7",
+        "failure_signature": "get_rootTabbedPaneUsingMontoya"
+      }
+    },
+    {
+      "key": "wsturbointruder",
+      "name": "WebSocket Turbo Intruder",
+      "uuid": "ba292c5982ea426c95c9d7325d9a1066",
+      "serial": 5,
+      "screen_version": "2.0.0",
+      "sha256": "4e8f16a48c9ea8966ab5fb6af1d0f3a634145a08d39e31e8b92be2163a709215",
+      "baseline": {
+        "status": "loaded",
+        "unsupported": [],
+        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7"
+      }
+    },
+    {
+      "key": "inql",
+      "name": "InQL",
+      "uuid": null,
+      "store_missing": true,
+      "note": "Delisted from the BApp Store between the 2026-12-06 load check and 2026-12-09. Legacy-only entry class (NoClassDefFoundError: burp/IBurpExtender before the legacy shim). The load check re-enables if it returns to the store."
+    }
+  ]
+}

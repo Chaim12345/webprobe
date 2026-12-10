@@ -193,6 +193,7 @@ fn live_lab_scan() {
             .unwrap_or("/")
             .to_string();
         let entry = HistEntry {
+            item_uuid: None,
             id: 1,
             ts: 0,
             method: parts
@@ -214,12 +215,15 @@ fn live_lab_scan() {
             audited: false,
             params: true,
             edited: false,
+            orig_req: None,
+            orig_resp: None,
             extension: String::new(),
             title: String::new(),
             cookies: String::new(),
             listener_port: 0,
             ip: String::new(),
             diffs: 0,
+            timing: None,
         };
         start_active_scan(shared.clone(), entry, &[], &[]);
         let t0 = std::time::Instant::now();
@@ -335,6 +339,7 @@ fn live_juice_scan() {
         );
         let resp = net::send_raw(&shared, th, port, raw.as_bytes()).resp;
         let mut entry = HistEntry {
+            item_uuid: None,
             id: 1,
             ts: 0,
             method: "GET".into(),
@@ -351,12 +356,15 @@ fn live_juice_scan() {
             audited: false,
             params: path.contains('?'),
             edited: false,
+            orig_req: None,
+            orig_resp: None,
             extension: String::new(),
             title: String::new(),
             cookies: String::new(),
             listener_port: 0,
             ip: String::new(),
             diffs: 0,
+            timing: None,
         };
         entry.host = format!("{th}:{port}");
         let passive = passive_check(&entry);
@@ -519,6 +527,7 @@ fn active_scan_reports_traversal_against_a_vulnerable_server() {
     let shared = net::Shared::new();
     let req = format!("GET /read?file=about.txt HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     let entry = HistEntry {
+        item_uuid: None,
         id: 1,
         ts: 0,
         method: "GET".into(),
@@ -535,12 +544,15 @@ fn active_scan_reports_traversal_against_a_vulnerable_server() {
         audited: false,
         params: true,
         edited: false,
+        orig_req: None,
+        orig_resp: None,
         extension: "txt".into(),
         title: String::new(),
         cookies: String::new(),
         listener_port: 0,
         ip: String::new(),
         diffs: 0,
+        timing: None,
     };
     start_active_scan(shared.clone(), entry, &[], &[]);
     let t0 = std::time::Instant::now();
@@ -1350,6 +1362,7 @@ fn live_smtp_injection_end_to_end() {
     let path = "/contact?email=a@b.c";
     let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     let entry = HistEntry {
+        item_uuid: None,
         id: 1,
         ts: 0,
         method: "GET".into(),
@@ -1366,12 +1379,15 @@ fn live_smtp_injection_end_to_end() {
         audited: false,
         params: true,
         edited: false,
+        orig_req: None,
+        orig_resp: None,
         extension: String::new(),
         title: String::new(),
         cookies: String::new(),
         listener_port: 0,
         ip: String::new(),
         diffs: 0,
+        timing: None,
     };
     let a = collab.generate_payload();
     let b = collab.generate_payload();
@@ -1696,6 +1712,7 @@ fn entry_origin(path: &str, https: bool, origin: Option<&str>, resp: &str) -> Hi
     }
     req.push_str("\r\n");
     HistEntry {
+        item_uuid: None,
         id: 1,
         ts: 0,
         method: "GET".into(),
@@ -1712,12 +1729,15 @@ fn entry_origin(path: &str, https: bool, origin: Option<&str>, resp: &str) -> Hi
         audited: false,
         params: false,
         edited: false,
+        orig_req: None,
+        orig_resp: None,
         extension: String::new(),
         title: String::new(),
         cookies: String::new(),
         listener_port: 0,
         ip: String::new(),
         diffs: 0,
+        timing: None,
     }
 }
 
@@ -4005,6 +4025,48 @@ fn guestbook(post_only: bool) -> (u16, std::sync::Arc<std::sync::atomic::AtomicU
                 } else {
                     "<html><body>report ready</body></html>".to_string()
                 })
+            } else if head.starts_with("GET /lookup") {
+                // The newest comment goes into `WHERE name = '<c>'`
+                // unescaped and the page lists the matching rows (the
+                // stored boolean SQL lab). A visit counter makes the page
+                // change on every request.
+                // The original comment "hi" matches its own row.
+                let newest = comments
+                    .lock()
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| "hi".into());
+                // The query the app builds; a comment ends it. A side is a
+                // quoted literal ('' escapes a quote) or digits; anything
+                // else is a syntax error, which matches nothing.
+                let sql = format!("{newest}'");
+                let literal = |s: &str| -> Option<String> {
+                    let s = s.trim();
+                    match s.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+                        Some(inner) if !inner.replace("''", "").contains('\'') => {
+                            Some(inner.replace("''", "'"))
+                        }
+                        Some(_) => None,
+                        None => (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                            .then(|| s.to_string()),
+                    }
+                };
+                let condition = sql.split_once(" or ").map(|(_, cond)| {
+                    let cond = cond.split("-- ").next().unwrap_or(cond);
+                    let (l, r) = cond.split_once('=').unwrap_or((cond, ""));
+                    matches!((literal(l), literal(r)), (Some(a), Some(b)) if a == b)
+                });
+                let visits = comments.lock().len();
+                let rows = if condition == Some(true) {
+                    "<tr><td>alice</td></tr><tr><td>bob</td></tr><tr><td>hi</td></tr>"
+                } else if newest == "hi" {
+                    "<tr><td>hi</td></tr>"
+                } else {
+                    "<tr><td>No matching entries</td></tr>"
+                };
+                Some(format!(
+                    "<html><body><p>visit {visits}</p><table>{rows}</table></body></html>"
+                ))
             } else if head.starts_with("GET /widget") {
                 // The newest comment as a JavaScript string that a
                 // script writes into the page (the stored static
@@ -4513,7 +4575,30 @@ fn stage_a4_finds_second_order_sql_injection() {
     assert_eq!(h.evidence.len(), 2, "injection and retrieval exchanges");
     assert!(
         run("/list").is_empty(),
-        "a page that shows the input has no SQL error"
+        "a page that shows the input has no SQL error, and the true and false conditions do not tell apart"
+    );
+    // The boolean half: no error anywhere, but the page behind GET /lookup
+    // lists every row for a true condition and none for a false one.
+    let hits = run("/lookup");
+    let h = hits
+        .iter()
+        .find(|i| i.path == "/comment")
+        .expect("stored boolean SQL injection");
+    assert_eq!(
+        (h.sev.as_str(), h.confidence.as_str()),
+        ("high", "Tentative")
+    );
+    assert!(
+        h.detail
+            .contains("the later request \"GET /lookup HTTP/1.1\"")
+            && h.detail.contains("consistently different"),
+        "{}",
+        h.detail
+    );
+    assert_eq!(
+        h.evidence.len(),
+        4,
+        "injection and retrieval of each condition"
     );
 }
 
@@ -5286,6 +5371,50 @@ fn issues_are_attributed_to_the_scan_that_reported_them() {
     assert!(issue_owners(&shared).is_empty());
 }
 
+/// #1105 review: a Collaborator finding belongs to the scan that embedded
+/// the payload, also when its interaction arrives after that scan ended
+/// and while another runs.
+#[test]
+fn a_late_collaborator_finding_belongs_to_the_scan_that_sent_the_payload() {
+    use webprobe_collab::collaborator::{DnsInteraction, Interaction, InteractionDetail};
+    let shared = net::Shared::in_memory();
+    let base = ScanIssue {
+        host: "127.0.0.1:1".into(),
+        path: "/".into(),
+        ..Default::default()
+    };
+    {
+        let _scan = webprobe_scan_state::scan_run::try_claim(&shared.scan).unwrap();
+        shared.scan.running_task.store(7, Ordering::SeqCst);
+        shared.oob.register("tok7".to_string(), None, base.clone());
+        shared.scan.running_task.store(0, Ordering::SeqCst);
+    }
+    shared.oob.register("tokidle".to_string(), None, base);
+    let dns = |id, token: &str| Interaction {
+        id,
+        at: 0,
+        source: "127.0.0.1".into(),
+        token: Some(token.into()),
+        detail: InteractionDetail::Dns(DnsInteraction {
+            qname: format!("{token}.oob.invalid"),
+            qtype: 1,
+            raw_query: Vec::new(),
+        }),
+    };
+    // Another scan runs when the interactions arrive.
+    let _scan = webprobe_scan_state::scan_run::try_claim(&shared.scan).unwrap();
+    shared.scan.running_task.store(9, Ordering::SeqCst);
+    assert_eq!(
+        match_oob_interactions(&shared, &[dns(1, "tok7"), dns(2, "tokidle")]),
+        2
+    );
+    let owners = issue_owners(&shared);
+    let issues = shared.issues.lock().clone();
+    assert_eq!(issues.len(), 2);
+    assert_eq!(owners.get(&issues[0].id), Some(&7), "the sending scan's");
+    assert_eq!(owners.get(&issues[1].id), None, "sent outside a scan");
+}
+
 /// A page that prints the request URL echoes the payload URL-encoded. The
 /// boolean checks compare responses with the payload's echo removed, in
 /// whichever form it comes back, so an echo alone is no finding.
@@ -5376,13 +5505,270 @@ fn crawl_and_audit_runs_after_a_cancelled_scan_left_the_stop_flag_set() {
             .wait_idle(Some(std::time::Duration::from_secs(60)))
     );
     let paths: Vec<String> = shared
-        .tool_log
-        .lock()
+        .ui_events
+        .tool_exchanges()
         .iter()
         .map(|e| e.path.clone())
         .collect();
     assert!(
         paths.iter().filter(|p| p.starts_with("/page")).count() > 1,
         "the page was not audited: {paths:?}"
+    );
+}
+
+/// #1031 acceptance: auditing a request with two parameters records both
+/// insertion points, and both phases end Done.
+#[test]
+fn an_audit_records_its_phases_and_insertion_points() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 16384];
+            let _ = s.read(&mut buf);
+            let body = "<html><body>ok</body></html>";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let shared = net::Shared::in_memory();
+    let req = format!("GET /p?alpha=1&beta=2 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 28\r\n\r\n<html><body>ok</body></html>";
+    let entry = HistEntry {
+        item_uuid: None,
+        id: 31,
+        ts: 0,
+        method: "GET".into(),
+        host: "127.0.0.1".into(),
+        port,
+        https: false,
+        path: "/p?alpha=1&beta=2".into(),
+        status: "200".into(),
+        resp_len: 28,
+        req_raw: req.into_bytes().into(),
+        resp_raw: Some(resp.as_bytes().to_vec().into()),
+        note: None,
+        highlight: None,
+        audited: false,
+        params: true,
+        edited: false,
+        orig_req: None,
+        orig_resp: None,
+        extension: String::new(),
+        title: String::new(),
+        cookies: String::new(),
+        listener_port: 0,
+        ip: String::new(),
+        diffs: 0,
+        timing: None,
+    };
+    audit_requests(&shared, vec![entry]);
+    let record = audit_record::AuditRecords::of(&shared)
+        .get(31)
+        .expect("recorded");
+    assert_eq!(record.passive, Some(audit_record::Phase::Done));
+    assert_eq!(record.active, Some(audit_record::Phase::Done));
+    for name in ["alpha", "beta"] {
+        assert!(
+            record.points.iter().any(|p| p.contains(name)),
+            "{name} not in {:?}",
+            record.points
+        );
+    }
+}
+
+/// #1153 acceptance: New scan > Crawl adds the pages it finds to the site
+/// map, and no audit request reaches the origin.
+#[test]
+fn a_crawl_only_scan_fills_the_site_map_and_audits_nothing() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Arc::new(webprobe_support::sync::Mutex::new(Vec::<String>::new()));
+    let log = seen.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { break };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = [0u8; 8192];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).into_owned();
+            let target = head
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_string();
+            log.lock().push(target.clone());
+            let body = if target == "/" {
+                "<html><body><a href=\"/a?id=1\">a</a> <a href=\"/b\">b</a></body></html>"
+            } else {
+                "<html><body>page</body></html>"
+            };
+            let _ = s.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    let shared = Arc::new(net::Shared::in_memory());
+    // A static crawl: no browser is started.
+    crate::scan_config::shared_config(&shared)
+        .lock()
+        .crawl
+        .engine = "none".into();
+    crawl_only(&shared, &[format!("http://127.0.0.1:{port}/")]);
+    assert!(
+        shared
+            .scan
+            .wait_idle(Some(std::time::Duration::from_secs(60)))
+    );
+    let mapped: Vec<String> = shared
+        .crawl
+        .items
+        .snapshot()
+        .iter()
+        .map(|e| e.path.clone())
+        .collect();
+    for path in ["/", "/a?id=1", "/b"] {
+        assert!(
+            mapped.iter().any(|p| p == path),
+            "{path} not in the site map: {mapped:?}"
+        );
+    }
+    let requests = seen.lock().clone();
+    let crawl = [
+        "/",
+        "/a?id=1",
+        "/b",
+        "/robots.txt",
+        "/sitemap.xml",
+        "/favicon.ico",
+    ];
+    assert!(
+        requests.iter().all(|r| crawl.contains(&r.as_str())),
+        "an audit request reached the origin: {requests:?}"
+    );
+}
+
+/// #1154 acceptance: a scan with login credentials logs in through the
+/// site's form and reaches a page behind the login; the crawled requests
+/// carry the session, so the audit replays them logged in.
+#[test]
+fn a_scan_with_login_credentials_reaches_a_page_behind_the_login() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { break };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut got = Vec::new();
+            let mut buf = [0u8; 4096];
+            while let Ok(n) = s.read(&mut buf) {
+                if n == 0 {
+                    break;
+                }
+                got.extend_from_slice(&buf[..n]);
+                let text = String::from_utf8_lossy(&got);
+                if let Some(h) = text.find("\r\n\r\n") {
+                    let len = text[..h]
+                        .lines()
+                        .find_map(|l| {
+                            l.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|v| v.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if got.len() >= h + 4 + len {
+                        break;
+                    }
+                }
+            }
+            let req = String::from_utf8_lossy(&got).into_owned();
+            let target = req
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or_default()
+                .to_string();
+            let logged_in = req
+                .lines()
+                .any(|l| l.to_ascii_lowercase().starts_with("cookie:") && l.contains("sid=ok"));
+            let page = |body: &str| {
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+            };
+            let resp = match target.as_str() {
+                "/" => page("<html><body><a href=\"/login\">Log in</a></body></html>"),
+                "/login" => page(
+                    "<html><body><form method=\"post\" action=\"/session\">\
+                     <input type=\"hidden\" name=\"csrf\" value=\"t0k\">\
+                     <input type=\"text\" name=\"username\">\
+                     <input type=\"password\" name=\"password\">\
+                     </form></body></html>",
+                ),
+                "/session"
+                    if req.ends_with("csrf=t0k&username=alice&password=pw") =>
+                {
+                    "HTTP/1.1 302 Found\r\nLocation: /account\r\nSet-Cookie: sid=ok; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                }
+                "/account" | "/account/settings" if logged_in => page(
+                    "<html><body>secret area <a href=\"/account/settings\">settings</a></body></html>",
+                ),
+                "/account" | "/account/settings" => {
+                    "HTTP/1.1 302 Found\r\nLocation: /login\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string()
+                }
+                _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".to_string(),
+            };
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let shared = Arc::new(net::Shared::in_memory());
+    {
+        let slot = crate::scan_config::shared_config(&shared);
+        let mut c = slot.lock();
+        c.crawl.engine = "none".into();
+        c.crawl.login = Some(crate::crawl_login::LoginCredentials {
+            username: "alice".into(),
+            password: "pw".into(),
+        });
+    }
+    crawl_only(&shared, &[format!("http://127.0.0.1:{port}/")]);
+    let items = shared.crawl.items.snapshot();
+    let settings = items
+        .iter()
+        .find(|e| e.path == "/account/settings")
+        .unwrap_or_else(|| {
+            panic!(
+                "the page behind the login was not reached: {:?}",
+                items
+                    .iter()
+                    .map(|e| (&e.path, &e.status))
+                    .collect::<Vec<_>>()
+            )
+        });
+    assert_eq!(settings.status, "200");
+    assert!(
+        String::from_utf8_lossy(&settings.req_raw).contains("sid=ok"),
+        "the crawled request carries the session for the audit"
+    );
+    // The session was this scan's only.
+    assert!(
+        crate::crawl_login::with_session(
+            &shared,
+            b"GET / HTTP/1.1\r\n\r\n".to_vec(),
+            "127.0.0.1",
+            false
+        ) == b"GET / HTTP/1.1\r\n\r\n".to_vec()
     );
 }

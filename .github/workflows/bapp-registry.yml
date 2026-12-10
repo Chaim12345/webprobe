@@ -1,0 +1,214 @@
+name: bapp-registry
+
+# Roadmap F-23: extension registry CI. Every night each BApp in
+# qa/bapps/registry.json (the four QA-verified BApps plus the ten from the
+# 2026-12-06 load check) is downloaded from the BApp Store at test time
+# (never vendored), checked against its pinned bundle SHA-256 and loaded
+# headless against the Montoya sidecar. A regression against the recorded
+# baseline - or a store update - files or updates an issue naming the
+# unsupported Montoya call. The published compatibility table is
+# docs/BAPP-REGISTRY.md; the nightly refreshes it in the run summary.
+#
+# Third-party jars run sandboxed (scripts/bapp_registry_check.py): under
+# bubblewrap with /home and /root empty, a cleared environment and no
+# network, and the checkout keeps no credentials (persist-credentials:
+# false), so no repo credential is in reach of a jar. The issue-filing
+# aggregate never runs a jar. Scheduled runs check out the parity branch;
+# a dispatch can point at any branch.
+
+on:
+  schedule:
+    # 04:41 UTC nightly, staggered off the top of the hour and off fuzz-nightly.
+    - cron: '41 4 * * *'
+  workflow_dispatch:
+    inputs:
+      branch:
+        description: 'Branch to test'
+        required: true
+        default: 'parity/2026-11-17'
+      bapp:
+        description: 'Only this registry key (empty: the whole registry)'
+        required: false
+        default: ''
+
+permissions:
+  issues: write # file or update the per-BApp drift report
+  contents: none
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch || 'parity/2026-11-17' }}
+          persist-credentials: false
+      - name: Install pinned Rust
+        run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+          shared-key: bapp-registry
+          # The scheduled run saves the cache; dispatches restore it.
+          save-if: ${{ github.event_name == 'schedule' }}
+      - name: Build the engine test binary
+        working-directory: app
+        run: cargo +1.100.0 test -p webprobe-engine --locked --lib --no-run
+      - name: Resolve the test binary
+        working-directory: app
+        # cargo prints the exact path; it can sit under build/*/out rather
+        # than deps, so take the printed Executable line, not a glob.
+        run: |
+          BIN=$(cargo +1.100.0 test -p webprobe-engine --locked --lib --no-run --message-format=json 2>/dev/null \
+            | python3 -c "import json,sys; print([json.loads(l)['executable'] for l in sys.stdin if '\"executable\"' in l and json.loads(l).get('executable')][0])")
+          mkdir -p /tmp/engine-test-binary
+          cp "$BIN" /tmp/engine-test-binary/webprobe_engine
+          ls -la /tmp/engine-test-binary/
+      - name: Upload the test binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-test-binary
+          path: /tmp/engine-test-binary/webprobe_engine
+          if-no-files-found: error
+          retention-days: 1
+
+  survey:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        bapp:
+          - jwtmonitor
+          - jwt4b
+          - jwteditor
+          - mcpserver
+          - paramminer
+          - reshaper
+          - hackvertor
+          - turbointruder
+          - smuggler
+          - stepper
+          - backslash
+          - sharpener
+          - wsturbointruder
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch || 'parity/2026-11-17' }}
+          persist-credentials: false
+      - name: Install pinned Rust
+        run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+      - name: Restore and verify pinned Montoya test API
+        uses: ./.github/actions/montoya-api
+      - name: Restore and verify the pinned legacy Extender API (#659)
+        uses: ./.github/actions/montoya-api
+        with:
+          url: https://repo1.maven.org/maven2/net/portswigger/burp/extender/burp-extender-api/2.3/burp-extender-api-2.3.jar
+          sha256: 0b9b16048e1a3d10bb8f36219bb7dfa637dad2d54e116199d3506b4174518e54
+          name: burp-extender-api
+          dest: ${{ runner.temp }}/burp-extender-api.jar
+      - name: Resolve the pinned bundle hash
+        id: pin
+        run: |
+          SHA=$(jq -r '.bapps[] | select(.key == "${{ matrix.bapp }}") | .sha256' qa/bapps/registry.json)
+          [ -n "$SHA" ] || { echo "no registry pin for ${{ matrix.bapp }}"; exit 1; }
+          echo "sha=$SHA" >> "$GITHUB_OUTPUT"
+      - name: Restore the pinned BApp bundle
+        # Keyed by the pinned sha256; the check verifies the hash after every
+        # restore and re-downloads once on a mismatch before calling drift.
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/bapp-bundles
+          key: bapp-bundle-${{ matrix.bapp }}-${{ steps.pin.outputs.sha }}
+      - name: Install bubblewrap
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - name: Download the test binary
+        uses: actions/download-artifact@v4
+        with:
+          name: engine-test-binary
+          path: /tmp/bapp-bin
+      - name: Check the BApp against its baseline
+        id: check
+        env:
+          BAPP_KEY: ${{ matrix.bapp }}
+        run: |
+          chmod +x /tmp/bapp-bin/webprobe_engine
+          set +e
+          python3 scripts/bapp_registry_check.py \
+            --bapp "$BAPP_KEY" \
+            --test-binary /tmp/bapp-bin/webprobe_engine \
+            --java "$JAVA_HOME/bin/java" \
+            --montoya-jar "$RUNNER_TEMP/montoya-api.jar" \
+            --legacy-jar "$RUNNER_TEMP/burp-extender-api.jar" \
+            --bundle-dir "${{ runner.temp }}/bapp-bundles" \
+            --report "/tmp/report-$BAPP_KEY.md"
+          echo "exit=$?" >> "$GITHUB_OUTPUT"
+          cat "/tmp/report-$BAPP_KEY.md" >> "$GITHUB_STEP_SUMMARY"
+      - name: Fail the job on drift
+        if: steps.check.outputs.exit != '0'
+        run: exit ${{ steps.check.outputs.exit }}
+      - name: Upload the report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: report-${{ matrix.bapp }}
+          path: /tmp/report-${{ matrix.bapp }}.md
+          if-no-files-found: warn
+          retention-days: 30
+
+  report:
+    needs: survey
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.branch || 'parity/2026-11-17' }}
+          persist-credentials: false
+      - name: Download every report
+        uses: actions/download-artifact@v4
+        with:
+          pattern: report-*
+          path: /tmp/bapp-reports
+      - name: File or update an issue per drifted BApp
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          shopt -s nullglob
+          for f in /tmp/bapp-reports/*/*.md; do
+            verdict=$(awk -F'|' 'NR==3 {gsub(/^ +| +$/,"",$3); print $3}' "$f")
+            name=$(awk -F'|' 'NR==3 {gsub(/^ +| +$/,"",$2); print $2}' "$f")
+            detail=$(awk -F'|' 'NR==3 {gsub(/^ +| +$/,"",$4); print $4}' "$f")
+            case "$verdict" in
+              regression|store_updated|harness_error|store_missing)
+                # store_missing recorded in the registry is the expected state.
+                if [ "$verdict" = store_missing ] && grep -q 'as the registry records' "$f"; then continue; fi
+                {
+                  echo "The nightly BApp registry check (roadmap F-23) reports **$verdict** for **$name** on \`${{ inputs.branch || 'parity/2026-11-17' }}\`."
+                  echo ""
+                  echo "- Detail: $detail"
+                  echo "- Run: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+                  echo "- Baseline and pins: \`qa/bapps/registry.json\`"
+                } > issue-body.md
+                OPEN=$(gh issue list --state open --limit 100 --json number,title --jq ".[] | select(.title | startswith(\"[bapp-registry] $name:\")) | .number" | head -1)
+                if [ -n "$OPEN" ]; then
+                  gh issue comment "$OPEN" --body-file issue-body.md
+                  echo "updated the open issue #$OPEN for $name"
+                else
+                  gh issue create --title "[bapp-registry] $name: $verdict" --body-file issue-body.md
+                fi
+                ;;
+            esac
+          done
+      - name: Nightly table
+        run: |
+          echo "## BApp registry, run $(date -u +%F)" > "$GITHUB_STEP_SUMMARY"
+          for f in /tmp/bapp-reports/*/*.md; do cat "$f" >> "$GITHUB_STEP_SUMMARY"; done

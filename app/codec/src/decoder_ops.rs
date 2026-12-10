@@ -89,11 +89,65 @@ pub fn apply(op: Op, input: &str) -> Result<String, String> {
         Op::GzipDecode => gzip_decode(input),
         Op::Rot13 => Ok(rot13(input)),
         Op::Hash(spec) => hash_list::digest_hex(spec, input.as_bytes()),
-        Op::Md5 => Ok(md5_hex(input)),
-        Op::Sha1 => Ok(sha1_hex(input)),
-        Op::Sha256 => Ok(sha256_hex(input)),
+        Op::Md5 => Ok(md5_hex(input.as_bytes().to_vec())),
+        Op::Sha1 => Ok(sha1_hex(input.as_bytes().to_vec())),
+        Op::Sha256 => Ok(sha256_hex(input.as_bytes().to_vec())),
         Op::Sha512 => Ok(sha512_hex(input)),
         Op::SmartDecode => smart_decode(input),
+    }
+}
+
+/// Run one operation on bytes, as the Decoder's stages hold them (#958):
+/// the byte codecs (URL, Base64, ASCII hex, GZIP and the digests) read and
+/// write bytes exactly, so a lone non-UTF-8 byte such as 0xa0 passes
+/// through; the text operations (HTML, the number radix conversions,
+/// ROT13, Smart decode) read the bytes as UTF-8 text, lossily.
+pub fn apply_bytes(op: Op, input: &[u8]) -> Result<Vec<u8>, DecodeError> {
+    let text = || String::from_utf8_lossy(input).into_owned();
+    match op {
+        Op::UrlEncode => Ok(url_encode_bytes(input).into_bytes()),
+        Op::UrlDecode => Ok(url_decode_bytes(input)),
+        Op::Base64Encode => Ok(util::b64_encode(input).into_bytes()),
+        Op::Base64Decode => base64_decode_bytes(&text()),
+        Op::AsciiHexEncode => Ok(ascii_hex_encode_bytes(input).into_bytes()),
+        Op::AsciiHexDecode => ascii_hex_decode_bytes(&text()),
+        Op::GzipEncode => Ok(gzip_compress(input).map(|c| util::b64_encode(&c).into_bytes())?),
+        Op::GzipDecode => {
+            use base64::Engine;
+            let compressed = base64::engine::general_purpose::STANDARD
+                .decode(text().trim())
+                .map_err(|e| format!("expected base64-encoded GZIP: {e}"))?;
+            Ok(gzip_decompress(&compressed)?)
+        }
+        Op::Hash(spec) => Ok(hash_list::digest_hex(spec, input).map(String::into_bytes)?),
+        Op::Md5 => Ok(md5_hex(input.to_vec()).into_bytes()),
+        Op::Sha1 => Ok(sha1_hex(input.to_vec()).into_bytes()),
+        Op::Sha256 => Ok(sha256_hex(input.to_vec()).into_bytes()),
+        _ => Ok(apply(op, &text()).map(String::into_bytes)?),
+    }
+}
+
+/// Why a Decoder operation could not run, in words for the user.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodeError(pub String);
+
+impl std::fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for DecodeError {}
+
+impl From<String> for DecodeError {
+    fn from(reason: String) -> Self {
+        DecodeError(reason)
+    }
+}
+
+impl From<&str> for DecodeError {
+    fn from(reason: &str) -> Self {
+        DecodeError(reason.to_string())
     }
 }
 
@@ -161,9 +215,25 @@ pub fn hash_menu_ops() -> Vec<Op> {
 // ---------- URL ----------
 
 fn url_encode(input: &str) -> String {
+    url_encode_bytes(input.as_bytes())
+}
+
+/// Decoder > Encode as > URL: every byte as a lowercase `%xx` escape,
+/// letters and digits included, as Burp's Decoder does (#894, captured in
+/// Burp Suite Professional 2026.7.3: ` !"#` gives `%20%21%22%23`).
+fn url_encode_bytes(input: &[u8]) -> String {
+    let mut out = String::with_capacity(input.len() * 3);
+    for &b in input {
+        out.push_str(&format!("%{b:02x}"));
+    }
+    out
+}
+
+/// The shortest URL encoding (RFC 3986 unreserved bytes kept): Smart decode
+/// uses it to tell an encoded value from text that only contains a `%`.
+fn url_encode_minimal(input: &str) -> String {
     let mut out = String::with_capacity(input.len() + 8);
     for b in input.bytes() {
-        // RFC 3986 unreserved: the only bytes left as-is.
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
             out.push(b as char);
         } else {
@@ -176,7 +246,11 @@ fn url_encode(input: &str) -> String {
 /// Decode `%XX` escapes, `+` as a space; a malformed escape is kept verbatim, as
 /// Burp does: a body is data, not a syntax error.
 fn url_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
+    String::from_utf8_lossy(&url_decode_bytes(input.as_bytes())).into_owned()
+}
+
+/// [`url_decode`] keeping the decoded bytes exactly (#958).
+fn url_decode_bytes(bytes: &[u8]) -> Vec<u8> {
     let hex = |b: u8| (b as char).to_digit(16);
     let mut out: Vec<u8> = Vec::with_capacity(bytes.len());
     let mut i = 0;
@@ -204,7 +278,7 @@ fn url_decode(input: &str) -> String {
             }
         }
     }
-    String::from_utf8_lossy(&out).into_owned()
+    out
 }
 
 // ---------- Base64 (strict wrapper around util) ----------
@@ -213,12 +287,19 @@ fn url_decode(input: &str) -> String {
 /// wrong for the Decoder, where `SGVsbG8` (unpadded) must be an error, not a silent
 /// short decode.  Validate the shape first, then decode.
 fn base64_decode(input: &str) -> Result<String, String> {
+    base64_decode_bytes(input)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .map_err(|e| e.0)
+}
+
+/// [`base64_decode`] keeping the decoded bytes exactly (#958).
+fn base64_decode_bytes(input: &str) -> Result<Vec<u8>, DecodeError> {
     let cleaned: String = input.chars().filter(|c| !c.is_ascii_whitespace()).collect();
     if cleaned.is_empty() || !cleaned.len().is_multiple_of(4) {
-        return Err(format!(
+        return Err(DecodeError(format!(
             "base64 input must be non-empty and a multiple of 4 bytes long (got {})",
             cleaned.len()
-        ));
+        )));
     }
     let body = cleaned.trim_end_matches('=');
     if cleaned.len() - body.len() > 2 {
@@ -231,14 +312,18 @@ fn base64_decode(input: &str) -> Result<String, String> {
     {
         return Err("not a base64 character or misplaced padding".into());
     }
-    Ok(String::from_utf8_lossy(&util::b64_decode(&cleaned)?).into_owned())
+    Ok(util::b64_decode(&cleaned)?)
 }
 
 // ---------- ASCII hex ----------
 
 fn ascii_hex_encode(input: &str) -> String {
+    ascii_hex_encode_bytes(input.as_bytes())
+}
+
+fn ascii_hex_encode_bytes(input: &[u8]) -> String {
     let mut out = String::with_capacity(input.len() * 4);
-    for b in input.bytes() {
+    for &b in input {
         out.push_str(&format!("\\x{b:02x}"));
     }
     out
@@ -254,6 +339,14 @@ fn ascii_hex_encode(input: &str) -> String {
 /// high byte, so the lossy conversion below shows U+FFFD there and
 /// byte-exactness is not claimed.
 fn ascii_hex_decode(input: &str) -> Result<String, String> {
+    ascii_hex_decode_bytes(input)
+        .map(|b| String::from_utf8_lossy(&b).into_owned())
+        .map_err(|e| e.0)
+}
+
+/// [`ascii_hex_decode`] keeping the decoded bytes exactly (#958): "a0"
+/// is the single byte 0xa0.
+fn ascii_hex_decode_bytes(input: &str) -> Result<Vec<u8>, DecodeError> {
     // Streaming over char_indices with a cloned lookahead: no per-character
     // table of the whole input (#983).
     let mut out: Vec<u8> = Vec::with_capacity(input.len() / 2);
@@ -263,9 +356,9 @@ fn ascii_hex_decode(input: &str) -> Result<String, String> {
     while let Some((at, c)) = it.next() {
         if c == '\\' && matches!(it.clone().next(), Some((_, 'x')) | Some((_, 'X'))) {
             if escapes == Some(false) {
-                return Err(format!(
+                return Err(DecodeError(format!(
                     "mixed bare hex pairs and \\xNN escapes at byte {at}"
-                ));
+                )));
             }
             escapes = Some(true);
             it.next(); // the 'x'
@@ -277,7 +370,9 @@ fn ascii_hex_decode(input: &str) -> Result<String, String> {
                             + d.to_digit(16)
                                 .ok_or_else(|| format!("not a hex digit at byte {off}"))?;
                     }
-                    None => return Err(format!("truncated \\xNN escape at byte {at}")),
+                    None => {
+                        return Err(DecodeError(format!("truncated \\xNN escape at byte {at}")));
+                    }
                 }
             }
             out.push(value as u8);
@@ -288,9 +383,9 @@ fn ascii_hex_decode(input: &str) -> Result<String, String> {
             if c.is_ascii_whitespace() {
                 continue;
             }
-            return Err(format!(
+            return Err(DecodeError(format!(
                 "mixed bare hex pairs and \\xNN escapes at byte {at}"
-            ));
+            )));
         }
         if escapes.is_none() && c.is_ascii_whitespace() {
             // Leading whitespace before the first item does not pick a form.
@@ -318,7 +413,7 @@ fn ascii_hex_decode(input: &str) -> Result<String, String> {
     if out.is_empty() {
         return Err("no hex bytes found".into());
     }
-    Ok(String::from_utf8_lossy(&out).into_owned())
+    Ok(out)
 }
 
 /// Reference Hex encode (qa/decoder-r1b): parse the leading run of
@@ -472,24 +567,40 @@ fn rot13(input: &str) -> String {
 
 /// 0x80 terminator, zeros to `block - len_bytes`, then the `len_bytes`-byte
 /// big-endian bit length (8 for SHA-1/256, 16 for SHA-512; MD5 pads itself).
-fn pad_be(msg: &[u8], block: usize, len_bytes: usize) -> Vec<u8> {
-    let mut data = msg.to_vec();
+/// Pads `data` in place: a caller that owns its bytes hands them over, so
+/// hashing makes no second full-size copy (review of #1092).
+fn pad_be(mut data: Vec<u8>, block: usize, len_bytes: usize) -> Vec<u8> {
+    let len = data.len();
     data.push(0x80);
     while data.len() % block != block - len_bytes {
         data.push(0);
     }
-    let bits = (msg.len() as u128).wrapping_mul(8).to_be_bytes();
+    let bits = (len as u128).wrapping_mul(8).to_be_bytes();
     data.extend_from_slice(&bits[16 - len_bytes..]);
     data
 }
 
-fn md5_hex(input: &str) -> String {
-    let mut data = input.as_bytes().to_vec();
+/// The lowercase hex digest of `data` for a hash op (MD5, SHA-1, SHA-256);
+/// None for any other op. For a caller that hashes bytes rather than the
+/// UTF-8 of a string: Intruder's Hash rule hashes one byte per character
+/// (#907).
+pub fn hash_bytes_hex(op: Op, data: Vec<u8>) -> Option<String> {
+    match op {
+        Op::Md5 => Some(md5_hex(data)),
+        Op::Sha1 => Some(sha1_hex(data)),
+        Op::Sha256 => Some(sha256_hex(data)),
+        _ => None,
+    }
+}
+
+fn md5_hex(input: Vec<u8>) -> String {
+    let len = input.len();
+    let mut data = input;
     data.push(0x80);
     while data.len() % 64 != 56 {
         data.push(0);
     }
-    data.extend_from_slice(&(input.len() as u64).wrapping_mul(8).to_le_bytes());
+    data.extend_from_slice(&(len as u64).wrapping_mul(8).to_le_bytes());
     // K[i] = floor(|sin(i+1)| * 2^32): derived rather than tabulated.
     let k: Vec<u32> = (0..64)
         .map(|i| ((i as f64 + 1.0).sin().abs() * 4_294_967_296.0) as u32)
@@ -530,8 +641,8 @@ fn md5_hex(input: &str) -> String {
         .collect()
 }
 
-fn sha1_hex(input: &str) -> String {
-    let data = pad_be(input.as_bytes(), 64, 8);
+fn sha1_hex(input: Vec<u8>) -> String {
+    let data = pad_be(input, 64, 8);
     let mut h: [u32; 5] = [
         0x6745_2301,
         0xefcd_ab89,
@@ -589,8 +700,8 @@ const K256: [u32; 64] = [
     0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
 ];
 
-fn sha256_hex(input: &str) -> String {
-    let data = pad_be(input.as_bytes(), 64, 8);
+fn sha256_hex(input: Vec<u8>) -> String {
+    let data = pad_be(input, 64, 8);
     let mut h: [u32; 8] = [
         0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
         0x5be0cd19,
@@ -726,7 +837,7 @@ const K512: [u64; 80] = [
 ];
 
 fn sha512_hex(input: &str) -> String {
-    let data = pad_be(input.as_bytes(), 128, 16);
+    let data = pad_be(input.as_bytes().to_vec(), 128, 16);
     let mut h: [u64; 8] = [
         0x6a09e667f3bcc908,
         0xbb67ae8584caa73b,
@@ -799,8 +910,13 @@ fn smart_decode(input: &str) -> Result<String, String> {
         return Err("nothing to decode".into());
     }
 
+    // Burp decodes both the shortest form (`a%20b`) and the fully
+    // encoded one (`%61%20%62`).
     let url = url_decode(input);
-    if url != input && url_encode(&url) == input {
+    if url != input
+        && (url_encode_minimal(&url).eq_ignore_ascii_case(input)
+            || url_encode(&url).eq_ignore_ascii_case(input))
+    {
         return Ok(url);
     }
 
@@ -844,6 +960,49 @@ fn smart_decode(input: &str) -> Result<String, String> {
 
 #[cfg(test)]
 mod tests {
+    /// #958 acceptance: Base64 "oA==" decodes to the single byte 0xa0 and
+    /// encodes back to "oA=="; URL and ASCII hex keep lone high bytes too.
+    #[test]
+    fn byte_stages_keep_lone_non_utf8_bytes() {
+        let b = super::apply_bytes(super::Op::Base64Decode, b"oA==").unwrap();
+        assert_eq!(b, [0xa0]);
+        assert_eq!(
+            super::apply_bytes(super::Op::Base64Encode, &b).unwrap(),
+            b"oA=="
+        );
+        assert_eq!(
+            super::apply_bytes(super::Op::UrlDecode, b"%a0x").unwrap(),
+            [0xa0, b'x']
+        );
+        assert_eq!(
+            super::apply_bytes(super::Op::UrlEncode, &[0xa0]).unwrap(),
+            b"%a0"
+        );
+        assert_eq!(
+            super::apply_bytes(super::Op::AsciiHexDecode, b"a0").unwrap(),
+            [0xa0]
+        );
+        assert_eq!(
+            super::apply_bytes(super::Op::AsciiHexEncode, &[0xa0]).unwrap(),
+            b"\\xa0"
+        );
+        let gz = super::apply_bytes(super::Op::GzipEncode, &[0xa0, 0xff]).unwrap();
+        assert_eq!(
+            super::apply_bytes(super::Op::GzipDecode, &gz).unwrap(),
+            [0xa0, 0xff]
+        );
+        assert_eq!(
+            super::apply_bytes(super::Op::Md5, &[0xa0]).unwrap(),
+            super::md5_hex(vec![0xa0]).into_bytes()
+        );
+        // The text operations read UTF-8 text as before.
+        assert_eq!(
+            super::apply_bytes(super::Op::Rot13, b"abc").unwrap(),
+            b"nop"
+        );
+        // The text API is unchanged.
+        assert_eq!(super::apply(super::Op::Base64Decode, "aGk=").unwrap(), "hi");
+    }
     /// #986: Hex encode only converts runs that Hex decode can read back.
     #[test]
     fn hex_encode_leaves_runs_above_u64_unchanged() {
@@ -892,12 +1051,26 @@ mod tests {
 
     #[test]
     fn url_encode_and_decode() {
-        assert_eq!(apply(Op::UrlEncode, "a b&c=d").unwrap(), "a%20b%26c%3Dd");
-        assert_eq!(apply(Op::UrlEncode, "AZaz09-_.~").unwrap(), "AZaz09-_.~");
+        assert_eq!(apply(Op::UrlEncode, "a b").unwrap(), "%61%20%62");
+        assert_eq!(apply(Op::UrlEncode, "AZ~").unwrap(), "%41%5a%7e");
         assert_eq!(apply(Op::UrlDecode, "a%20b%26c%3Dd").unwrap(), "a b&c=d");
         assert_eq!(apply(Op::UrlDecode, "a+b").unwrap(), "a b");
         assert_eq!(apply(Op::UrlDecode, "%e2%82%ac").unwrap(), "\u{20ac}");
         assert_eq!(apply(Op::UrlDecode, "%zz").unwrap(), "%zz"); // malformed escape kept
+    }
+
+    /// Burp Suite Professional 2026.7.3, Decoder, 2026-12-09 (#894): the
+    /// ASCII part of the capture. Burp's text editor stores `é` as one byte
+    /// (`%e9`); WebProbe's text is UTF-8, so that byte differs by text model,
+    /// not by encoder.
+    #[test]
+    fn url_encode_matches_burps_decoder() {
+        assert_eq!(
+            apply(Op::UrlEncode, " !\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~").unwrap(),
+            "%20%21%22%23%24%25%26%27%28%29%2a%2b%2c%2d%2e%2f%30%39%3a%3b%3c%3d%3e%3f%40%41%5a%5b%5c%5d%5e%5f%60%61%7a%7b%7c%7d%7e"
+        );
+        assert_eq!(apply(Op::SmartDecode, "a%20b%26c%3Dd").unwrap(), "a b&c=d");
+        assert_eq!(apply(Op::SmartDecode, "%61%20%62").unwrap(), "a b");
     }
 
     #[test]
@@ -1082,11 +1255,11 @@ mod tests {
     fn pipeline_applies_ops_in_order() {
         assert_eq!(
             pipeline("Hello", &[Op::Base64Encode, Op::UrlEncode]).unwrap(),
-            "SGVsbG8%3D"
+            "%53%47%56%73%62%47%38%3d"
         );
         assert_eq!(
             pipeline("Hello", &[Op::UrlEncode, Op::Base64Encode]).unwrap(),
-            "SGVsbG8="
+            "JTQ4JTY1JTZjJTZjJTZm"
         );
         assert_eq!(pipeline("Hello", &[]).unwrap(), "Hello");
         assert_eq!(

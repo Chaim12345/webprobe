@@ -24,19 +24,58 @@ pub struct ComparerState {
     pub hex: bool,
     pub sync: bool,
     pub scroll: egui::Vec2,
+    /// Burp's previous/next arrows: the difference each pane is on, and a
+    /// scroll offset to apply on the next frame after a move.
+    pub diff_cursor: [Option<usize>; 2],
+    pub diff_pending: [Option<f32>; 2],
     pub export_path: String,
     /// Which Compare button opened the window (Words, Bytes, Characters).
     pub unit_label: &'static str,
+    /// The engine-side comparison of the two selected items (was
+    /// `App::comparer_state`; F-15 #1309).
+    pub analysis: analysis::ComparerState,
 }
 impl ComparerState {
     /// Add an item from bytes (a response, a file): shown as text, compared
     /// and measured as the bytes.
     pub fn push_bytes(&mut self, raw: &[u8]) {
+        let at = self.items.len();
+        self.push_unselected(raw);
+        self.select_added(at, 1);
+    }
+
+    /// Add two items sent together (a request and its response, two
+    /// responses): Burp selects the first in list 1 and the second in list 2,
+    /// so they are ready to compare.
+    pub fn push_pair(&mut self, first: &[u8], second: &[u8]) {
+        let at = self.items.len();
+        self.push_unselected(first);
+        self.push_unselected(second);
+        self.select_added(at, 2);
+    }
+
+    fn push_unselected(&mut self, raw: &[u8]) {
         self.raws.resize(self.items.len(), None);
         let text = String::from_utf8_lossy(raw).into_owned();
         self.raws
             .push((text.as_bytes() != raw).then(|| raw.to_vec()));
         self.items.push(text);
+    }
+
+    /// Burp's selection when items arrive (Comparer panel, build 51467): one
+    /// new item is selected in the first list when nothing is selected there,
+    /// otherwise in the second; several at once put the first in list 1 and
+    /// the next in list 2.
+    fn select_added(&mut self, first: usize, count: usize) {
+        match count {
+            0 => {}
+            1 if self.sel1.is_none() => self.sel1 = Some(first),
+            1 => self.sel2 = Some(first),
+            _ => {
+                self.sel1 = Some(first);
+                self.sel2 = Some(first + 1);
+            }
+        }
     }
 
     /// The bytes item `i` stands for.
@@ -127,11 +166,14 @@ impl Default for ComparerState {
             hex: false,
             sync: false,
             scroll: egui::Vec2::ZERO,
+            diff_cursor: [None; 2],
+            diff_pending: [None; 2],
             export_path: std::env::temp_dir()
                 .join("comparer.html")
                 .display()
                 .to_string(),
             unit_label: "Words",
+            analysis: analysis::ComparerState::default(),
         }
     }
 }
@@ -140,12 +182,16 @@ impl Default for ComparerState {
 pub struct DecoderState {
     /// Decoder: the input pane shows hex.
     pub hex: bool,
-    /// Decoder stages after the input: (text, hex view).
-    pub chain: Vec<(String, bool)>,
-    pub input: String,
+    /// Decoder stages after the input: (bytes, hex view). Stages hold
+    /// bytes, so a lone non-UTF-8 byte passes through exactly (#958).
+    pub chain: Vec<(Vec<u8>, bool)>,
+    pub input: Vec<u8>,
     pub results: Vec<(String, String)>,
     /// Latest Decoder output (P-07).
-    pub output: String,
+    pub output: Vec<u8>,
+    /// #958: a stage's Hex view text while it is being edited (by stage
+    /// index); its bytes follow once the text is whole hex pairs.
+    pub hex_edit: std::collections::HashMap<usize, String>,
     /// The last transform that failed. Kept off the stage stack so a bad
     /// decode does not become the next pane.
     pub error: String,
@@ -189,9 +235,11 @@ pub struct SequencerState {
     pub samples: Vec<Vec<u8>>,
     pub stats: Option<analysis::TokenStats>,
     pub report: Option<analysis::SequencerReport>,
-    /// Bit-level analysis of `seq_samples` (None below 100 tokens) and the
-    /// file its export buttons write to.
-    pub bits: Option<seq_bits::BitReport>,
+    /// The analysis of `samples` (or why it was refused) and the file its
+    /// export buttons write to.
+    pub bits: Option<Result<seq_bits::Report, seq_bits::Refusal>>,
+    /// Burp's token handling and analysis options.
+    pub settings: seq_bits::Settings,
     pub export_path: String,
     pub status: String,
 }
@@ -214,12 +262,15 @@ impl Default for SequencerState {
             ignore_abnormal: true,
             capture_limit: 20_000,
             auto_analyze: true,
-            selector: "session".to_string(),
+            // No cookie is assumed (#1203): the choices come from the
+            // selected request's response, as in Burp.
+            selector: String::new(),
             manual: String::new(),
             samples: Vec::new(),
             stats: None,
             report: None,
             bits: None,
+            settings: seq_bits::Settings::default(),
             export_path: std::env::temp_dir()
                 .join("sequencer-analysis.csv")
                 .display()
@@ -229,13 +280,93 @@ impl Default for SequencerState {
     }
 }
 
+/// #972: Burp's "Configure target details": the fields as typed, for one
+/// tab. The target is only ever set from here (or the project), never from
+/// the request text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TargetDraft {
+    pub tab: u64,
+    pub host: String,
+    pub port: String,
+    pub https: bool,
+    pub sni_on: bool,
+    pub sni: String,
+    /// Opened by Send on a tab with no target: OK sends.
+    pub send_after: bool,
+}
+
+/// A target the dialog accepted: host, port, HTTPS and the SNI override.
+pub type Target = (String, u16, bool, Option<String>);
+
+impl TargetDraft {
+    /// The dialog for `tab`: its target, or (none yet) host and port
+    /// prefilled from the request's Host header.
+    pub fn for_tab(
+        tab: &webprobe_core::net::RepTab,
+        sni: Option<&String>,
+        send_after: bool,
+    ) -> Self {
+        let (host, port) = if tab.host.trim().is_empty() {
+            let parts = crate::util::parse_http(tab.request.as_bytes());
+            let header = crate::util::get_header(&parts.headers, "Host").unwrap_or_default();
+            let default = if tab.https { 443 } else { 80 };
+            if header.trim().is_empty() {
+                (String::new(), default)
+            } else {
+                webprobe_core::net::split_h_p(header.trim(), default)
+            }
+        } else {
+            (tab.host.clone(), tab.port)
+        };
+        TargetDraft {
+            tab: tab.id,
+            host,
+            port: port.to_string(),
+            https: tab.https,
+            sni_on: sni.is_some(),
+            sni: sni.cloned().unwrap_or_default(),
+            send_after,
+        }
+    }
+
+    /// The target these fields give, or what is wrong with them.
+    pub fn target(&self) -> Result<Target, &'static str> {
+        let host = self.host.trim();
+        if host.is_empty() {
+            return Err("Enter the host");
+        }
+        let port: u16 = self
+            .port
+            .trim()
+            .parse()
+            .ok()
+            .filter(|p| *p > 0)
+            .ok_or("Enter a port from 1 to 65535")?;
+        let sni = if self.sni_on {
+            let name = self.sni.trim();
+            if !webprobe_core::net::sni_name_ok(name) {
+                return Err("The SNI name may hold only letters, digits, '.', '-' and '_'");
+            }
+            Some(name.to_string())
+        } else {
+            None
+        };
+        Ok((host.to_string(), port, self.https, sni))
+    }
+}
+
 /// Repeater UI only. The separate repeater_ops::State also owns Intercept and
 /// WebSocket behavior and is deliberately not folded into this view state.
 pub struct RepeaterState {
     pub split: f32,
     pub req_pane: crate::msgpane::PaneState,
     pub resp_pane: crate::msgpane::PaneState,
-    pub target_edit: bool,
+    /// #972: "Configure target details" while open: the draft, for which
+    /// tab, and whether OK sends (it was opened by Send on a tab with no
+    /// target).
+    pub target_dialog: Option<TargetDraft>,
+    /// #972: each tab's "Override SNI" server name, by tab id.
+    pub sni: std::collections::HashMap<u64, String>,
     pub update_cl: bool,
     pub sel: usize,
     /// Legacy response/request view choices. Kept even though current panes
@@ -247,6 +378,9 @@ pub struct RepeaterState {
     /// (`ff` and `fe` are both U+FFFD), so the text alone cannot say which
     /// bytes a tab holds.
     pub bodies: std::collections::HashMap<u64, Vec<u8>>,
+    /// Repeater tab groups (R-12): membership and colours, the create/edit
+    /// dialog and the group send in flight (was `App::rep_grp`; F-15 #1309).
+    pub groups: crate::repeater_groups::RepGroupState,
 }
 
 /// Where the body of request text starts.
@@ -354,12 +488,14 @@ impl Default for RepeaterState {
                 ..Default::default()
             },
             resp_pane: crate::msgpane::PaneState::default(),
-            target_edit: false,
+            target_dialog: None,
+            sni: Default::default(),
             update_cl: true,
             sel: 0,
             view: 0,
             req_view: 1,
             bodies: Default::default(),
+            groups: Default::default(),
         }
     }
 }
@@ -373,7 +509,7 @@ mod tests {
         assert_eq!(state.split, 0.5);
         assert_eq!(state.req_pane.view, 1);
         assert_eq!(state.resp_pane.view, 0);
-        assert!(!state.target_edit);
+        assert!(state.target_dialog.is_none());
         assert!(state.update_cl);
         assert_eq!(state.sel, 0);
         assert_eq!(state.view, 0);
@@ -462,5 +598,27 @@ mod repeater_body_tests {
         assert_eq!(st.wire_for_group(1, crlf, true), raw(0xff));
         st.keep_body_after_head_change(1, crlf);
         assert_eq!(crate::util::restore_binary_body(crlf.as_bytes()), raw(0xff));
+    }
+}
+
+#[cfg(test)]
+mod comparer_selection_tests {
+    use super::ComparerState;
+
+    /// Burp: the first item goes to list 1, the next to list 2; a pair sent
+    /// together is selected as list 1 / list 2 even when list 1 already had
+    /// a selection.
+    #[test]
+    fn added_items_are_selected_as_burp_does() {
+        let mut c = ComparerState::default();
+        c.push_bytes(b"one");
+        assert_eq!((c.sel1, c.sel2), (Some(0), None));
+        c.push_bytes(b"two");
+        assert_eq!((c.sel1, c.sel2), (Some(0), Some(1)));
+        c.push_bytes(b"three");
+        assert_eq!((c.sel1, c.sel2), (Some(0), Some(2)));
+        c.push_pair(b"req", b"resp");
+        assert_eq!((c.sel1, c.sel2), (Some(3), Some(4)));
+        assert_eq!(c.items.len(), 5);
     }
 }

@@ -50,7 +50,7 @@ fn substitution_without_a_matching_parameter_preserves_binary_body() {
 fn query_substitution_preserves_multipart_binary_payload_and_length() {
     let request = b"POST /upload?csrf=old HTTP/1.1\r\nHost: app.test\r\nContent-Type: multipart/form-data; boundary=x\r\nContent-Length: 4\r\n\r\n\xff\x00\xfeA";
     let changed = substitute_param(request, "csrf", "fresh token");
-    assert!(changed.starts_with(b"POST /upload?csrf=fresh%20token HTTP/1.1\r\n"));
+    assert!(changed.starts_with(b"POST /upload?csrf=fresh+token HTTP/1.1\r\n"));
     assert!(changed.ends_with(b"\r\n\r\n\xff\x00\xfeA"));
     assert!(
         changed
@@ -66,7 +66,7 @@ fn substitution_encodes_utf8_and_all_matching_form_pairs() {
     let parsed = webprobe_support::util::parse_http(&changed);
     assert_eq!(
         &changed[parsed.head_len..],
-        b"csrf=a%26%C3%A9&csrf=a%26%C3%A9"
+        b"csrf=a%26%c3%a9&csrf=a%26%c3%a9"
     );
     assert_eq!(
         webprobe_support::util::get_header(&parsed.headers, "Content-Length").as_deref(),

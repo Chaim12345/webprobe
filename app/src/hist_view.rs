@@ -4,6 +4,9 @@
 use crate::*;
 
 pub struct HistView {
+    /// History context-menu dialogs: the browser URL (title, url) and the CSRF PoC page.
+    pub browser_url: Option<(String, String)>,
+    pub csrf_poc: Option<String>,
     /// Shared table state for proxy history (sort, filter, columns).
     pub table: table::TableState,
     /// Proxy HTTP history filter bar (B-01).
@@ -25,11 +28,15 @@ pub struct HistView {
     pub sel: Option<u64>,
     /// Rows selected with Ctrl/Shift in Proxy > HTTP history.
     pub multi: table::MultiSelect,
+    /// The Proxy tab's selected sub-tab.
+    pub proxy_sub: usize,
 }
 
 impl Default for HistView {
     fn default() -> Self {
         HistView {
+            browser_url: None,
+            csrf_poc: None,
             table: table::TableState {
                 sort_col: 0,
                 sort_asc: false,
@@ -49,6 +56,13 @@ impl Default for HistView {
                 .ok()
                 .and_then(|v| v.trim().parse().ok()),
             multi: table::MultiSelect::default(),
+            proxy_sub: std::env::var("WEBPROBE_PROXY_SUB")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .map(|v| v.min(4))
+                // Burp opens Proxy on Intercept (#1204); a project that saved
+                // another sub-tab restores it in project_io.
+                .unwrap_or(0),
         }
     }
 }

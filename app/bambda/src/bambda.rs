@@ -33,6 +33,9 @@ pub enum Kind {
     /// S-03: a passive scan check. The script returns an `AuditResult`;
     /// each exchange yields the issues it holds.
     PassiveCheck,
+    /// #1205: a Repeater custom action. It gets `api`; what it logs through
+    /// `api.logging()` is captured, and is the action's output.
+    CustomAction,
 }
 
 /// One issue a passive-check Bambda raised, as the script described it.
@@ -134,6 +137,16 @@ impl Outcome {
                         None => out.row_errors += 1,
                     }
                 }
+                Kind::CustomAction => {
+                    let cell = match action_output(&row) {
+                        Ok(text) => Cell::Text(text),
+                        Err(_) => {
+                            out.row_errors += 1;
+                            Cell::Failed(row.error.clone().unwrap_or_default())
+                        }
+                    };
+                    out.cells.push((row.id, cell));
+                }
                 Kind::Column => {
                     let cell = match (row.error, row.value) {
                         (Some(error), _) => {
@@ -163,10 +176,40 @@ pub struct Exchange {
     pub secure: bool,
     pub request: Vec<u8>,
     pub response: Option<Vec<u8>>,
+    /// The rest of the item Burp's `ProxyHttpRequestResponse` exposes (notes,
+    /// highlight, edited flag, time, listener port, the response before the
+    /// proxy changed it, timing), in the shape the Montoya bridge's
+    /// `Engine.historyItem` reads. `None` gives a bare item.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item: Option<serde_json::Value>,
 }
 
 fn serialize_id<S: serde::Serializer>(id: &u64, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&id.to_string())
+}
+
+/// #1205: a custom action's output: what it logged, then what it returned
+/// when that was not null. Err holds the exception it threw.
+pub fn action_output(row: &RowResult) -> Result<String, Error> {
+    if let Some(error) = &row.error {
+        return Err(Error::Execution(error.clone()));
+    }
+    let value = row.value.as_ref();
+    let mut text = value
+        .and_then(|v| v.get("output"))
+        .and_then(|v| v.as_str())
+        .unwrap_or_default()
+        .to_string();
+    match value.and_then(|v| v.get("value")) {
+        None | Some(serde_json::Value::Null) => {}
+        Some(returned) => {
+            if !text.is_empty() && !text.ends_with('\n') {
+                text.push('\n');
+            }
+            text.push_str(&format!("Returned: {}", cell_text(returned)));
+        }
+    }
+    Ok(text)
 }
 
 #[derive(Debug, Deserialize)]
@@ -297,7 +340,7 @@ impl Program {
             .map_err(|e| Error::Compile(e.to_string()))?;
         let ty = match kind {
             Kind::Filter => "boolean",
-            Kind::Column => "Object",
+            Kind::Column | Kind::CustomAction => "Object",
             Kind::PassiveCheck => "burp.api.montoya.scanner.AuditResult",
         };
         // Names a scan check needs to build its result. Only this kind gets
@@ -306,11 +349,11 @@ impl Program {
             Kind::PassiveCheck => {
                 "import burp.api.montoya.scanner.AuditResult;\nimport burp.api.montoya.scanner.audit.issues.AuditIssue;\nimport burp.api.montoya.scanner.audit.issues.AuditIssueSeverity;\nimport burp.api.montoya.scanner.audit.issues.AuditIssueConfidence;\nimport java.util.List;\nimport java.util.ArrayList;\n"
             }
-            Kind::Filter | Kind::Column => "",
+            Kind::Filter | Kind::Column | Kind::CustomAction => "",
         };
         // A scan check also receives `api` (see BambdaRunner).
         let params = match kind {
-            Kind::PassiveCheck => {
+            Kind::PassiveCheck | Kind::CustomAction => {
                 "ProxyHttpRequestResponse requestResponse, Utilities utilities, burp.api.montoya.MontoyaApi api"
             }
             Kind::Filter | Kind::Column => {
@@ -445,7 +488,12 @@ impl Program {
         let path = scratch.0.join("input.json");
         std::fs::write(&path, input)?;
         let mut cmd = Command::new(&self.java);
-        cmd.args(["-Xmx256m", "-Djava.awt.headless=true", "-cp"])
+        cmd.args(["-Xmx256m", "-Djava.awt.headless=true"]);
+        if self.kind == Kind::CustomAction {
+            // The runner keeps what the action logs as its output.
+            cmd.arg("-Dwebprobe.bambda.capture=true");
+        }
+        cmd.arg("-cp")
             .arg(&self.classpath)
             .arg("BambdaRunner")
             .arg(path)
@@ -567,6 +615,70 @@ mod tests {
             value: Some(value),
             error: None,
         }
+    }
+
+    /// #1205: an action's output is what it logged, then what it returned.
+    #[test]
+    fn a_custom_action_shows_its_log_then_its_return_value() {
+        let logged = row(
+            1,
+            serde_json::json!({"output": "GET /a\nStatus: 200\n", "value": null}),
+        );
+        assert_eq!(action_output(&logged).unwrap(), "GET /a\nStatus: 200\n");
+        let both = row(2, serde_json::json!({"output": "one", "value": 7}));
+        assert_eq!(action_output(&both).unwrap(), "one\nReturned: 7");
+        let thrown = RowResult {
+            id: 3,
+            value: None,
+            error: Some("NullPointerException".into()),
+        };
+        assert!(matches!(
+            action_output(&thrown),
+            Err(Error::Execution(e)) if e == "NullPointerException"
+        ));
+        let outcome = Outcome::interpret(Kind::CustomAction, vec![both, thrown], Vec::new());
+        assert_eq!(outcome.cells[0], (2, Cell::Text("one\nReturned: 7".into())));
+        assert_eq!(outcome.row_errors, 1);
+    }
+
+    /// #1205, with a JVM: an action compiles, gets `api`, and what it logs
+    /// through `api.logging()` comes back as its output.
+    #[test]
+    fn a_custom_action_runs_and_its_logging_is_captured() {
+        let (Ok(java), Ok(api)) = (
+            webprobe_support::paths::java(),
+            webprobe_support::paths::montoya_jar(),
+        ) else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let source = "api.logging().logToOutput(requestResponse.request().method() + \" \" + requestResponse.request().path());\nif (requestResponse.hasResponse()) api.logging().logToOutput(\"Status: \" + requestResponse.response().statusCode());\nreturn requestResponse.request().parameters().size();";
+        let program = Program::compile(
+            &java,
+            &api,
+            Kind::CustomAction,
+            source,
+            Duration::from_secs(120),
+        )
+        .expect("compiles");
+        let rows = program
+            .evaluate(
+                &[Exchange {
+                    id: 1,
+                    host: "127.0.0.1".into(),
+                    port: 9,
+                    secure: false,
+                    item: None,
+                    request: b"GET /a?x=1&y=2 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n".to_vec(),
+                    response: Some(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n".to_vec()),
+                }],
+                Duration::from_secs(60),
+            )
+            .expect("runs");
+        assert_eq!(
+            action_output(&rows[0]).unwrap(),
+            "GET /a?x=1&y=2\nStatus: 201\nReturned: 2"
+        );
     }
 
     #[test]

@@ -22,9 +22,11 @@ pub struct ScanRun {
     busy: Mutex<bool>,
     pub dom_outcomes: Mutex<Vec<DomScanRecord>>,
     idle: Condvar,
-    /// Stop the running scan at the next check. Arc so cancellable
-    /// sub-operations (e.g. Bambda compiles) can share the flag.
-    pub stop: Arc<AtomicBool>,
+    /// Stop the running scan at the next check. A cancel token (AR-06):
+    /// setting it wakes every wait the scan is in. Arc so cancellable
+    /// sub-operations can share it; `flag()` hands out the bare flag to a
+    /// compile that only polls one.
+    pub stop: Arc<webprobe_support::cancel::CancelToken>,
     /// Scanner requests wait while this is set (a paused task).
     pub paused: AtomicBool,
     /// Progress: requests planned and done.
@@ -43,6 +45,9 @@ pub struct ScanRun {
     /// `probe_errors` as it stood when the running task started, so the
     /// task's count can be read while it runs.
     pub task_errors_base: AtomicUsize,
+    /// Scanner requests sent, by the task that was running (Burp's
+    /// `Audit.requestCount()`).
+    task_sends: Mutex<std::collections::HashMap<u64, usize>>,
     /// While a caller collects (the REST API's scan task), issues raised by
     /// the scan that owns this generation are copied here. The process-wide
     /// issue list is shared with the live proxy audit and manual findings,
@@ -58,6 +63,27 @@ pub struct ScanRun {
 const MAX_COLLECTED: usize = 10_000;
 
 impl ScanRun {
+    /// One Scanner request sent: counted for the task that is running.
+    pub fn count_send(&self) {
+        let id = self.running_task.load(Ordering::SeqCst);
+        if id != 0 {
+            *self.task_sends.lock().entry(id).or_default() += 1;
+        }
+    }
+
+    /// Scanner requests sent while task `id` ran.
+    pub fn sends_of(&self, id: u64) -> usize {
+        self.task_sends.lock().get(&id).copied().unwrap_or(0)
+    }
+
+    /// Forget the send counts of tasks that are gone.
+    pub fn forget_sends(&self, ids: &[u64]) {
+        let mut map = self.task_sends.lock();
+        for id in ids {
+            map.remove(id);
+        }
+    }
+
     /// One more unit of work finished; the total never trails the done count.
     pub fn bump_progress(&self) {
         let done = self.done.fetch_add(1, Ordering::SeqCst) + 1;
@@ -238,6 +264,26 @@ mod tests {
 #[cfg(test)]
 mod stale_stop_tests {
     use super::*;
+
+    /// Stopping the scan wakes a wait on its token at once (AR-06): the
+    /// pacing and polling waits inside a scan end with the stop, not after
+    /// their timer.
+    #[test]
+    fn a_stop_wakes_a_scan_wait() {
+        let scan = Arc::new(ScanRun::default());
+        let waiter = {
+            let scan = Arc::clone(&scan);
+            std::thread::spawn(move || {
+                let t0 = std::time::Instant::now();
+                (scan.stop.sleep(Duration::from_secs(30)), t0.elapsed())
+            })
+        };
+        std::thread::sleep(Duration::from_millis(50));
+        scan.stop.store(true, Ordering::SeqCst);
+        let (stopped, waited) = waiter.join().unwrap();
+        assert!(stopped, "the wait reports the stop");
+        assert!(waited < Duration::from_secs(5), "woken by the stop");
+    }
 
     /// A stop left by a cancelled scan is cleared for work that starts with
     /// nothing running, and left alone while a task or a scan runs.

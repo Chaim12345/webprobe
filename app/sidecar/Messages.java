@@ -6,6 +6,7 @@
 import burp.api.montoya.core.Annotations;
 import burp.api.montoya.core.ByteArray;
 import burp.api.montoya.core.HighlightColor;
+import burp.api.montoya.core.Marker;
 import burp.api.montoya.core.ToolSource;
 import burp.api.montoya.core.ToolType;
 import burp.api.montoya.http.HttpService;
@@ -31,9 +32,12 @@ final class Messages {
     // ------------------------------------------------------------ service
 
     record Svc(String host, int port, boolean secure) {
+        /** burp.Zw6q.toString: an IPv6 literal is bracketed, and the port is
+         *  left out only when it is the scheme's own. */
         String origin() {
-            boolean dflt = port == 0 || port == (secure ? 443 : 80);
-            return (secure ? "https://" : "http://") + host + (dflt ? "" : ":" + port);
+            String h = host != null && host.indexOf(':') >= 0 && !host.startsWith("[") ? "[" + host + "]" : host;
+            boolean dflt = port == (secure ? 443 : 80);
+            return (secure ? "https://" : "http://") + h + (dflt ? "" : ":" + port);
         }
     }
 
@@ -42,11 +46,20 @@ final class Messages {
                 .on("host", a -> s.host())
                 .on("port", a -> s.port())
                 .on("secure", a -> s.secure())
+                // Burp resolves through its own resolver and gives "" when the
+                // host does not resolve (burp.Zw6q.ipAddress).
                 .on("ipAddress", a -> {
                     try { return java.net.InetAddress.getByName(s.host()).getHostAddress(); }
-                    catch (Exception e) { throw new IllegalStateException("cannot resolve " + s.host(), e); }
+                    catch (Exception e) { return ""; }
                 })
-                .text(s.origin())
+                // burp.Zw6q: host (case-sensitive), port and TLS; NetBeans-style hash.
+                .on("equals", a -> a[0] instanceof HttpService h && h.secure() == s.secure() && h.port() == s.port() && s.host().equals(h.host()))
+                .on("hashCode", a -> 89 * (89 * (89 * 3 + (s.host() == null ? 0 : s.host().hashCode())) + s.port()) + (s.secure() ? 1 : 0))
+                // A null host is accepted; Burp's toString then fails on it.
+                .on("toString", 0, a -> {
+                    if (s.host() == null) throw new NullPointerException("Cannot invoke \"String.isEmpty()\" because \"<parameter1>\" is null");
+                    return s.origin();
+                })
                 .as(HttpService.class);
     }
 
@@ -71,59 +84,78 @@ final class Messages {
 
     // ------------------------------------------------------------ byte arrays and headers
 
+    /** A ByteArray over `init` (wrapped, as Burp's), see Bytes. */
     static ByteArray bytes(byte[] init) {
-        byte[][] d = { init };
-        Api.Obj o = Api.obj();
-        o.on("getByte", a -> d[0][((Number) a[0]).intValue()])
-         .on("setByte", a -> { d[0][((Number) a[0]).intValue()] = ((Number) a[1]).byteValue(); return null; })
-         .on("length", a -> d[0].length)
-         .on("getBytes", a -> d[0].clone())
-         .on("copy", a -> bytes(d[0].clone()))
-         .on("copyToTempFile", a -> bytes(d[0].clone()))
-         .on("subArray", 2, a -> bytes(Arrays.copyOfRange(d[0], ((Number) a[0]).intValue(), ((Number) a[1]).intValue())))
-         .on("subArray", 1, a -> {
-             burp.api.montoya.core.Range r = (burp.api.montoya.core.Range) a[0];
-             return bytes(Arrays.copyOfRange(d[0], r.startIndexInclusive(), r.endIndexExclusive()));
-         })
-         .on("indexOf", a -> indexOf(d[0], a))
-         .on("countMatches", a -> {
-             byte[] n = needle(a[0]);
-             boolean cs = a.length < 2 || !(a[1] instanceof Boolean b) || b;
-             int count = 0, from = 0, at;
-             while (n.length > 0 && (at = find(d[0], n, cs, from, d[0].length)) >= 0) { count++; from = at + n.length; }
-             return count;
-         })
-         .on("withAppended", a -> {
-             byte[] more = a[0] instanceof ByteArray b ? b.getBytes() : a[0] instanceof String s ? s.getBytes(L1) : (byte[]) a[0];
-             byte[] out = Arrays.copyOf(d[0], d[0].length + more.length);
-             System.arraycopy(more, 0, out, d[0].length, more.length);
-             return bytes(out);
-         })
-         .on("iterator", a -> {
-             List<Byte> l = new ArrayList<>();
-             for (byte b : d[0]) l.add(b);
-             return l.iterator();
-         })
-         .on("toString", 0, a -> new String(d[0], L1));
-        return o.as(ByteArray.class);
+        return new Bytes(init);
+    }
+
+    /** A string as Burp turns it into bytes (ByteArray.byteArray(String),
+     *  ByteUtils.convertFromString): the low byte of each char, so U+4E2D is
+     *  0x2D, not '?' (burp.Zg_d.Zm, checked against Burp 2026.7.1). */
+    static byte[] lowBytes(String s) {
+        byte[] b = new byte[s.length()];
+        for (int i = 0; i < b.length; i++) b[i] = (byte) s.charAt(i);
+        return b;
     }
 
     private static byte[] needle(Object o) {
-        return o instanceof ByteArray b ? b.getBytes() : String.valueOf(o).getBytes(L1);
+        if (o == null) throw new IllegalArgumentException("Search term cannot be null");
+        return o instanceof ByteArray b ? b.getBytes() : lowBytes(String.valueOf(o));
     }
 
-    private static Object indexOf(byte[] hay, Object[] a) {
+    /** Burp's ByteArray.indexOf with a range: a from offset below 0, or a
+     *  to offset below from or past the end, is an IllegalArgumentException. */
+    static int search(byte[] hay, byte[] n, boolean cs, int from, int to) {
+        if (from < 0) throw new IllegalArgumentException("Invalid from offset");
+        if (to < from || to > hay.length) throw new IllegalArgumentException("Invalid to offset");
+        return find(hay, n, cs, from, to);
+    }
+
+    /** ByteArray.indexOf, every overload, as burp.Zg_d answers it. */
+    static int indexOf(byte[] hay, Object[] a) {
         if (a[0] instanceof Pattern p) {
-            String s = new String(hay, L1);
-            java.util.regex.Matcher m = p.matcher(s);
-            if (a.length == 3) m.region(((Number) a[1]).intValue(), ((Number) a[2]).intValue());
-            return m.find() ? m.start() : -1;
+            if (a.length == 1) {
+                java.util.regex.Matcher m = p.matcher(new String(hay, L1));
+                return m.find() ? search(hay, lowBytes(m.group()), true, m.start(), hay.length) : -1;
+            }
+            int from = ((Number) a[1]).intValue(), to = ((Number) a[2]).intValue();
+            // Burp passes the to offset as the substring's length here, so a
+            // range that does not start at 0 throws once from + to passes the
+            // end (StringIndexOutOfBoundsException, as in Burp).
+            java.util.regex.Matcher m = p.matcher(new String(hay, from, to, L1));
+            return m.find() ? search(hay, lowBytes(m.group()), true, from + m.start(), to) : -1;
         }
         byte[] n = needle(a[0]);
-        boolean cs = a.length < 2 || !(a[1] instanceof Boolean) || (Boolean) a[1];
+        boolean cs = a.length < 2 || (Boolean) a[1];
+        if (a.length >= 4) return search(hay, n, cs, ((Number) a[2]).intValue(), ((Number) a[3]).intValue());
+        return search(hay, n, cs, 0, hay.length);
+    }
+
+    /** ByteArray.countMatches, every overload: matches do not overlap. */
+    static int countMatches(byte[] hay, Object[] a) {
+        if (a[0] instanceof Pattern p) {
+            String s = a.length == 3
+                    ? new String(hay, ((Number) a[1]).intValue(), ((Number) a[2]).intValue() - ((Number) a[1]).intValue(), L1)
+                    : new String(hay, L1);
+            return (int) p.matcher(s).results().count();
+        }
+        byte[] n = needle(a[0]);
+        boolean cs = a.length < 2 || (Boolean) a[1];
         int from = a.length >= 4 ? ((Number) a[2]).intValue() : 0;
         int to = a.length >= 4 ? ((Number) a[3]).intValue() : hay.length;
-        return find(hay, n, cs, from, to);
+        int count = 0;
+        // Burp loops forever on an empty search term; WebProbe counts none.
+        while (n.length > 0 && from < to) {
+            int at = search(hay, n, cs, from, to);
+            if (at < 0) break;
+            from = at + n.length;
+            count++;
+        }
+        return count;
+    }
+
+    private static byte asciiLower(byte b) {
+        return b >= 'A' && b <= 'Z' ? (byte) (b + 32) : b;
     }
 
     static int find(byte[] hay, byte[] n, boolean caseSensitive, int from, int to) {
@@ -131,7 +163,8 @@ final class Messages {
         for (int i = Math.max(0, from); i + n.length <= Math.min(to, hay.length); i++) {
             for (int k = 0; k < n.length; k++) {
                 byte x = hay[i + k], y = n[k];
-                if (x != y && (caseSensitive || Character.toLowerCase((char) (x & 0xff)) != Character.toLowerCase((char) (y & 0xff)))) continue outer;
+                // Case-insensitive search folds ASCII letters only, as Burp's does.
+                if (x != y && (caseSensitive || asciiLower(x) != asciiLower(y))) continue outer;
             }
             return i;
         }
@@ -142,9 +175,25 @@ final class Messages {
         return Api.obj()
                 .on("name", a -> name)
                 .on("value", a -> value)
-                .on("equals", a -> a[0] instanceof HttpHeader h && h.name().equals(name) && h.value().equals(value))
-                .on("hashCode", a -> (name + ": " + value).hashCode())
+                .on("equals", a -> a[0] instanceof HttpHeader h && name.equals(h.name()) && java.util.Objects.equals(value, h.value()))
+                .on("hashCode", a -> java.util.Objects.hash(name, value))
                 .text(name + ": " + value)
+                .as(HttpHeader.class);
+    }
+
+    /** HttpHeader.httpHeader(line) as Burp parses it (burp.Zs7t): split at the
+     *  first colon, drop one space after it, and keep the line as toString. */
+    static HttpHeader headerLine(String line) {
+        int c = line.indexOf(":");
+        int v = c != -1 && c + 1 < line.length() && line.charAt(c + 1) == ' ' ? c + 2 : c + 1;
+        String name = c == -1 ? line : line.substring(0, c);
+        String value = c == -1 ? "" : line.substring(v);
+        return Api.obj()
+                .on("name", a -> name)
+                .on("value", a -> value)
+                .on("equals", a -> a[0] instanceof HttpHeader h && name.equals(h.name()) && java.util.Objects.equals(value, h.value()))
+                .on("hashCode", a -> java.util.Objects.hash(name, value))
+                .text(line)
                 .as(HttpHeader.class);
     }
 
@@ -295,62 +344,172 @@ final class Messages {
     };
 
     static Object request(byte[] raw, Svc svc, Api.Obj extra, Class<?> iface) {
+        return request(raw, svc, extra, iface, List.of());
+    }
+
+    /** As above with Burp's marker list, which every edit keeps (burp.Zbvg). */
+    static Object request(byte[] raw, Svc svc, Api.Obj extra, Class<?> iface, List<Marker> ms) {
         Raw r = Raw.parse(raw);
         Api.Obj o = Api.obj();
         common(o, raw, r);
-        String[] fl = r.first.split(" ", 3);
-        String method = fl.length > 0 ? fl[0] : "";
-        String target = fl.length > 1 ? fl[1] : "/";
-        String path = target.contains("://") ? pathOf(target) : target;
+        BurpHttp.Line l = new BurpHttp.Line(raw);
+        String method = BurpHttp.text(raw, 0, l.methodEnd);
+        String target = BurpHttp.text(raw, l.targetStart, l.targetEnd);
+        String version = BurpHttp.text(raw, l.versionStart, l.versionEnd);
+        String path = BurpHttp.path(target);
         int q = path.indexOf('?');
-        o.on("httpService", a -> service(svc))
-         .on("url", a -> target.contains("://") ? target : svc.origin() + path)
+        String noQuery = q < 0 ? path : path.substring(0, q);
+        int bo = BurpHttp.bodyOffset(raw);
+        byte[] body = Arrays.copyOfRange(raw, bo, raw.length);
+        List<ParsedHttpParameter>[] cache = new List[1];
+        java.util.function.Supplier<List<ParsedHttpParameter>> all = () -> {
+            if (cache[0] == null) {
+                List<ParsedHttpParameter> ps = new ArrayList<>();
+                for (BurpHttp.P p : BurpHttp.params(raw)) ps.add(parsed(p));
+                cache[0] = java.util.Collections.unmodifiableList(ps);
+            }
+            return cache[0];
+        };
+        boolean noService = svc == null || svc.host().isEmpty();
+        o.on("httpService", a -> noService ? null : service(svc))
+         .on("url", a -> {
+             if (target.contains("://")) { int h = target.indexOf('#'); return h < 0 ? target : target.substring(0, h); }
+             return (noService ? "" : svc.origin()) + path;
+         })
+         // HttpRequest.isInScope / InterceptedRequest.isInScope: the
+         // engine's Target scope for the request's URL (golden montoya-proxy).
+         .on("isInScope", a -> {
+             String url = target.contains("://") ? target : noService ? "" : svc.origin() + path;
+             return !url.isEmpty() && Boolean.TRUE.equals(Wire.call("scope.in", "{\"url\":" + Wire.Json.esc(url) + "}"));
+         })
          .on("method", a -> method)
          .on("path", a -> path)
          .on("query", a -> q < 0 ? "" : path.substring(q + 1))
-         .on("pathWithoutQuery", a -> q < 0 ? path : path.substring(0, q))
-         .on("fileExtension", a -> {
-             String p = q < 0 ? path : path.substring(0, q);
-             String last = p.substring(p.lastIndexOf('/') + 1);
-             int dot = last.lastIndexOf('.');
-             return dot < 0 ? "" : last.substring(dot + 1);
-         })
-         .on("contentType", a -> contentType(r))
-         .on("parameters", 0, a -> params(r, path, null))
-         .on("parameters", 1, a -> params(r, path, (HttpParameterType) a[0]))
-         .on("hasParameters", 0, a -> !params(r, path, null).isEmpty())
-         .on("hasParameters", 1, a -> !params(r, path, (HttpParameterType) a[0]).isEmpty())
-         .on("parameter", 1, a -> first(params(r, path, null), String.valueOf(a[0])))
-         .on("parameter", 2, a -> first(params(r, path, (HttpParameterType) a[1]), String.valueOf(a[0])))
-         .on("parameterValue", 1, a -> { ParsedHttpParameter p = first(params(r, path, null), String.valueOf(a[0])); return p == null ? null : p.value(); })
-         .on("parameterValue", 2, a -> { ParsedHttpParameter p = first(params(r, path, (HttpParameterType) a[1]), String.valueOf(a[0])); return p == null ? null : p.value(); })
-         .on("hasParameter", 2, a -> first(params(r, path, (HttpParameterType) a[1]), String.valueOf(a[0])) != null)
+         .on("pathWithoutQuery", a -> noQuery)
+         .on("fileExtension", a -> BurpHttp.fileExtension(noQuery))
+         .on("httpVersion", a -> version)
+         .on("bodyOffset", a -> bo)
+         .on("body", a -> bytes(body.clone()))
+         .on("bodyToString", a -> new String(body, L1))
+         .on("contentType", a -> Enum.valueOf(burp.api.montoya.http.message.ContentType.class,
+                 BurpHttp.montoyaContentType(BurpHttp.bodyKind(raw, BurpHttp.contentTypeLine(raw, BurpHttp.headers(raw)), bo))))
+         .on("parameters", 0, a -> all.get())
+         .on("parameters", 1, a -> only(all.get(), (HttpParameterType) a[0]))
+         .on("hasParameters", 0, a -> !all.get().isEmpty())
+         .on("hasParameters", 1, a -> !only(all.get(), (HttpParameterType) a[0]).isEmpty())
+         .on("parameter", 1, a -> first(all.get(), String.valueOf(a[0]), null))
+         .on("parameter", 2, a -> first(all.get(), String.valueOf(a[0]), (HttpParameterType) a[1]))
+         .on("parameterValue", 1, a -> { ParsedHttpParameter p = first(all.get(), String.valueOf(a[0]), null); return p == null ? null : p.value(); })
+         .on("parameterValue", 2, a -> { ParsedHttpParameter p = first(all.get(), String.valueOf(a[0]), (HttpParameterType) a[1]); return p == null ? null : p.value(); })
+         .on("hasParameter", 2, a -> first(all.get(), String.valueOf(a[0]), (HttpParameterType) a[1]) != null)
          .on("hasParameter", 1, a -> {
              burp.api.montoya.http.message.params.HttpParameter want = (burp.api.montoya.http.message.params.HttpParameter) a[0];
-             ParsedHttpParameter p = first(params(r, path, want.type()), want.name());
-             return p != null && p.value().equals(want.value());
+             for (ParsedHttpParameter p : all.get()) {
+                 if (p.type() == want.type() && p.name().equals(want.name()) && p.value().equals(want.value())) return true;
+             }
+             return false;
          })
-         .on("copyToTempFile", a -> request(raw, svc, null, HttpRequest.class))
-         .on("withService", a -> request(raw, svcOf((HttpService) a[0]), null, HttpRequest.class))
-         .on("withPath", a -> withFirst(r, svc, method + " " + a[0] + " " + version(r)))
-         .on("withMethod", a -> withFirst(r, svc, a[0] + " " + target + " " + version(r)))
-         .on("withHeader", a -> editReq(r, svc, x -> { String[] h = headerArgs(a); x.set(h[0], h[1], true); }))
-         .on("withAddedHeader", a -> editReq(r, svc, x -> x.headers.add(headerArgs(a))))
-         .on("withDefaultHeaders", a -> editReq(r, svc, x -> { for (String[] h : DEFAULT_HEADERS) x.headers.add(new String[] { h[0], h[1] }); }))
-         .on("withAddedHeaders", a -> editReq(r, svc, x -> { for (Object h : many(a)) x.headers.add(headerArgs(new Object[] { h })); }))
-         .on("withUpdatedHeader", a -> editReq(r, svc, x -> { String[] h = headerArgs(a); x.set(h[0], h[1], false); }))
-         .on("withUpdatedHeaders", a -> editReq(r, svc, x -> { for (Object h : many(a)) { String[] p = headerArgs(new Object[] { h }); x.set(p[0], p[1], false); } }))
-         .on("withRemovedHeader", a -> editReq(r, svc, x -> x.remove(a[0] instanceof HttpHeader h ? h.name() : String.valueOf(a[0]))))
-         .on("withRemovedHeaders", a -> editReq(r, svc, x -> { for (Object h : many(a)) x.remove(h instanceof HttpHeader hh ? hh.name() : String.valueOf(h)); }))
-         .on("withBody", a -> editReq(r, svc, x -> x.setBody(bodyArg(a[0]))))
-         .on("withParameter", a -> editReq(r, svc, x -> editParams(x, many(a), 's')))
-         .on("withAddedParameters", a -> editReq(r, svc, x -> editParams(x, many(a), 'a')))
-         .on("withUpdatedParameters", a -> editReq(r, svc, x -> editParams(x, many(a), 'u')))
-         .on("withRemovedParameters", a -> editReq(r, svc, x -> editParams(x, many(a), 'r')))
-         .on("withMarkers", a -> request(raw, svc, null, HttpRequest.class))
+         .on("copyToTempFile", a -> request(raw, svc, null, HttpRequest.class, ms))
+         .on("withService", a -> {
+             if (a[0] == null) throw new IllegalArgumentException("service cannot be null");
+             return request(raw, svcOf((HttpService) a[0]), null, HttpRequest.class, ms);
+         })
+         .on("withPath", a -> {
+             if (a[0] == null) throw new IllegalArgumentException("Path cannot be null");
+             return request(BurpHttp.splice(raw, l.targetStart, l.targetEnd, String.valueOf(a[0])), svc, null, HttpRequest.class, ms);
+         })
+         .on("withMethod", a -> {
+             if (a[0] == null) throw new IllegalArgumentException("Method cannot be null");
+             return request(BurpHttp.splice(raw, 0, l.methodEnd, String.valueOf(a[0])), svc, null, HttpRequest.class, ms);
+         })
+         .on("withHeader", a -> {
+             String[] h = headerArgs(a);
+             boolean exact = false;
+             for (BurpHttp.H x : BurpHttp.headers(raw)) if (x.name.equals(h[0])) exact = true;
+             return request(exact ? BurpHttp.setHeader(raw, h[0], h[1], false) : BurpHttp.addHeader(raw, h[0], h[1]), svc, null, HttpRequest.class, ms);
+         })
+         .on("withAddedHeader", a -> { String[] h = headerArgs(a); return request(BurpHttp.addHeader(raw, h[0], h[1]), svc, null, HttpRequest.class, ms); })
+         .on("withAddedHeaders", a -> {
+             byte[] out = raw;
+             for (Object h : many(a)) { String[] p = headerArgs(new Object[] { h }); out = BurpHttp.addHeader(out, p[0], p[1]); }
+             return request(out, svc, null, HttpRequest.class, ms);
+         })
+         .on("withDefaultHeaders", a -> {
+             byte[] out = raw;
+             for (String[] h : DEFAULT_HEADERS) out = BurpHttp.addHeader(out, h[0], h[1]);
+             return request(out, svc, null, HttpRequest.class, ms);
+         })
+         .on("withUpdatedHeader", a -> { String[] h = headerArgs(a); return request(BurpHttp.setHeader(raw, h[0], h[1], false), svc, null, HttpRequest.class, ms); })
+         .on("withUpdatedHeaders", a -> {
+             byte[] out = raw;
+             for (Object h : many(a)) { String[] p = headerArgs(new Object[] { h }); out = BurpHttp.setHeader(out, p[0], p[1], false); }
+             return request(out, svc, null, HttpRequest.class, ms);
+         })
+         .on("withRemovedHeader", a -> request(BurpHttp.removeHeader(raw, a[0] instanceof HttpHeader h ? h.name() : String.valueOf(a[0])), svc, null, HttpRequest.class, ms))
+         .on("withRemovedHeaders", a -> {
+             byte[] out = raw;
+             for (Object h : many(a)) out = BurpHttp.removeHeader(out, h instanceof HttpHeader hh ? hh.name() : String.valueOf(h));
+             return request(out, svc, null, HttpRequest.class, ms);
+         })
+         .on("withBody", a -> request(BurpHttp.setBody(raw, bodyArg(a[0])), svc, null, HttpRequest.class, ms))
+         .on("withParameter", a -> request(editParams(raw, many(a), 's'), svc, null, HttpRequest.class, ms))
+         .on("withAddedParameters", a -> request(editParams(raw, many(a), 'a'), svc, null, HttpRequest.class, ms))
+         .on("withUpdatedParameters", a -> request(editParams(raw, many(a), 'u'), svc, null, HttpRequest.class, ms))
+         .on("withRemovedParameters", a -> request(editParams(raw, many(a), 'r'), svc, null, HttpRequest.class, ms))
+         .on("withTransformationApplied", a -> request(BurpHttp.toggle(raw), svc, null, HttpRequest.class, ms))
+         .on("withMarkers", a -> request(raw, svc, null, HttpRequest.class, markersArg(a)))
+         .on("markers", a -> ms)
+         .state(new Msg(raw, noService ? null : svc, ms))
+         .on("equals", a -> a[0] != null && Api.stateOf(a[0]) instanceof Msg m && m.request && m.equals(new Msg(raw, noService ? null : svc, ms)))
+         .on("hashCode", a -> new Msg(raw, noService ? null : svc, ms).hashCode())
          .text(new String(raw, L1));
         if (extra != null) o.impl.putAll(extra.impl);
         return Api.make(new Class<?>[] { iface }, o);
+    }
+
+    static ParsedHttpParameter parsed(BurpHttp.P p) {
+        return Api.obj()
+                .on("type", a -> p.type)
+                .on("name", a -> p.name)
+                .on("value", a -> p.value)
+                .on("nameOffsets", a -> Ui.range(p.ns, p.ne))
+                .on("valueOffsets", a -> Ui.range(p.vs, p.ve))
+                .state(p)
+                .on("equals", a -> a[0] != null && Api.stateOf(a[0]) instanceof BurpHttp.P q && q.type == p.type && java.util.Objects.equals(q.name, p.name)
+                        && java.util.Objects.equals(q.value, p.value) && q.ns == p.ns && q.ne == p.ne && q.vs == p.vs && q.ve == p.ve)
+                .on("hashCode", a -> java.util.Objects.hash(p.type, p.name, p.value, p.ns, p.ne, p.vs, p.ve))
+                .text("ParsedHttpParameter{type=" + p.type + ", name='" + p.name + "', value='" + p.value + "'}")
+                .as(ParsedHttpParameter.class);
+    }
+
+    private static List<ParsedHttpParameter> only(List<ParsedHttpParameter> ps, HttpParameterType t) {
+        List<ParsedHttpParameter> out = new ArrayList<>();
+        for (ParsedHttpParameter p : ps) if (p.type() == t) out.add(p);
+        return out;
+    }
+
+    private static ParsedHttpParameter first(List<ParsedHttpParameter> ps, String name, HttpParameterType t) {
+        for (ParsedHttpParameter p : ps) if (p.name().equals(name) && (t == null || p.type() == t)) return p;
+        return null;
+    }
+
+    /** Add ('a'), update ('u'), set ('s': update, or add when absent) or
+     *  remove ('r') parameters one by one, then fix Content-Length. */
+    static byte[] editParams(byte[] raw, List<Object> params, char mode) {
+        byte[] out = raw;
+        for (Object x : params) {
+            burp.api.montoya.http.message.params.HttpParameter p = (burp.api.montoya.http.message.params.HttpParameter) x;
+            switch (mode) {
+                case 'a': out = BurpHttp.addParam(out, p.type(), p.name(), p.value()); break;
+                case 'u': out = BurpHttp.updateParam(out, p.type(), p.name(), p.value()); break;
+                case 'r': out = BurpHttp.removeParam(out, p.type(), p.name()); break;
+                default:
+                    out = BurpHttp.find(out, p.type(), p.name()) != null
+                            ? BurpHttp.updateParam(out, p.type(), p.name(), p.value())
+                            : BurpHttp.addParam(out, p.type(), p.name(), p.value());
+            }
+        }
+        return BurpHttp.fixContentLength(out);
     }
 
     private static String pathOf(String absolute) {
@@ -381,169 +540,125 @@ final class Messages {
         return request(c.build(), svc, null, HttpRequest.class);
     }
 
-    private static Object contentType(Raw r) {
-        String ct = r.value("Content-Type");
-        String name;
-        if (ct == null) name = "NONE";
-        else {
-            String l = ct.toLowerCase(Locale.ROOT);
-            name = l.contains("x-www-form-urlencoded") ? "URL_ENCODED" : l.contains("multipart") ? "MULTIPART"
-                    : l.contains("json") ? "JSON" : l.contains("xml") ? "XML" : l.contains("amf") ? "AMF" : "UNKNOWN";
-        }
-        return Enum.valueOf(burp.api.montoya.http.message.ContentType.class, name);
-    }
-
-    private static ParsedHttpParameter first(List<ParsedHttpParameter> ps, String name) {
-        for (ParsedHttpParameter p : ps) if (p.name().equals(name)) return p;
-        return null;
-    }
-
-    /** URL, form-body and cookie parameters (names and values as sent). */
-    static List<ParsedHttpParameter> params(Raw r, String path, HttpParameterType only) {
-        List<ParsedHttpParameter> out = new ArrayList<>();
-        int q = path.indexOf('?');
-        if (q >= 0) pairs(path.substring(q + 1), "&", HttpParameterType.URL, only, out);
-        String ct = r.value("Content-Type");
-        if (ct != null && ct.toLowerCase(Locale.ROOT).contains("x-www-form-urlencoded")) {
-            pairs(new String(r.body, L1), "&", HttpParameterType.BODY, only, out);
-        }
-        String cookie = r.value("Cookie");
-        if (cookie != null) pairs(cookie, ";", HttpParameterType.COOKIE, only, out);
-        return out;
-    }
-
     /** An HttpParameter value (HttpParameter.urlParameter(..) etc.). */
     static burp.api.montoya.http.message.params.HttpParameter parameter(String name, String value, HttpParameterType type) {
         return Api.obj()
                 .on("name", a -> name)
                 .on("value", a -> value)
                 .on("type", a -> type)
+                // burp.Zpv7: any HttpParameter with the same name, value and type.
+                .on("equals", a -> a[0] instanceof burp.api.montoya.http.message.params.HttpParameter h && name.equals(h.name())
+                        && java.util.Objects.equals(value, h.value()) && type == h.type())
+                .on("hashCode", a -> java.util.Objects.hash(name, value, type))
                 .text(name + "=" + value)
                 .as(burp.api.montoya.http.message.params.HttpParameter.class);
-    }
-
-    /** Add, update or remove URL, body and cookie parameters (others are
-     *  not supported). `mode`: 'a' add, 'u' update, 's' set (update or
-     *  add), 'r' remove. */
-    static void editParams(Raw r, List<Object> params, char mode) {
-        String[] fl = r.first.split(" ", 3);
-        String target = fl.length > 1 ? fl[1] : "/";
-        int q = target.indexOf('?');
-        List<String[]> url = split(q < 0 ? "" : target.substring(q + 1), "&");
-        boolean form = r.value("Content-Type") != null && r.value("Content-Type").toLowerCase(Locale.ROOT).contains("x-www-form-urlencoded");
-        List<String[]> body = split(new String(r.body, L1), "&");
-        List<String[]> cookies = split(r.value("Cookie") == null ? "" : r.value("Cookie"), ";");
-        boolean bodyTouched = false, cookieTouched = false, urlTouched = false;
-        for (Object o : params) {
-            burp.api.montoya.http.message.params.HttpParameter p = (burp.api.montoya.http.message.params.HttpParameter) o;
-            List<String[]> list;
-            switch (p.type()) {
-                case URL: list = url; urlTouched = true; break;
-                case BODY: list = body; bodyTouched = true; break;
-                case COOKIE: list = cookies; cookieTouched = true; break;
-                default: throw Api.unsupported("HttpRequest", "withParameter(" + p.type() + ")");
-            }
-            boolean found = false;
-            for (java.util.Iterator<String[]> it = list.iterator(); it.hasNext();) {
-                String[] kv = it.next();
-                if (!kv[0].equals(p.name())) continue;
-                found = true;
-                if (mode == 'r') it.remove(); else if (mode != 'a') kv[1] = p.value();
-            }
-            if (mode == 'a' || (mode == 's' && !found)) list.add(new String[] { p.name(), p.value() });
-        }
-        if (urlTouched) {
-            String base = q < 0 ? target : target.substring(0, q);
-            String qs = join(url, "&");
-            r.first = fl[0] + " " + base + (qs.isEmpty() ? "" : "?" + qs) + (fl.length > 2 ? " " + fl[2] : "");
-        }
-        if (bodyTouched) {
-            if (!form) r.set("Content-Type", "application/x-www-form-urlencoded", true);
-            r.setBody(join(body, "&").getBytes(L1));
-        }
-        if (cookieTouched) {
-            if (cookies.isEmpty()) r.remove("Cookie"); else r.set("Cookie", join(cookies, "; "), true);
-        }
-    }
-
-    private static List<String[]> split(String s, String sep) {
-        List<String[]> out = new ArrayList<>();
-        for (String p : s.split(sep)) {
-            p = p.trim();
-            if (p.isEmpty()) continue;
-            int e = p.indexOf('=');
-            out.add(e < 0 ? new String[] { p, "" } : new String[] { p.substring(0, e), p.substring(e + 1) });
-        }
-        return out;
-    }
-
-    private static String join(List<String[]> kv, String sep) {
-        StringBuilder b = new StringBuilder();
-        for (String[] p : kv) b.append(b.length() > 0 ? sep : "").append(p[0]).append('=').append(p[1]);
-        return b.toString();
-    }
-
-    private static void pairs(String s, String sep, HttpParameterType type, HttpParameterType only, List<ParsedHttpParameter> out) {
-        if (only != null && only != type) return;
-        for (String p : s.split(sep)) {
-            p = p.trim();
-            if (p.isEmpty()) continue;
-            int e = p.indexOf('=');
-            String n = e < 0 ? p : p.substring(0, e), v = e < 0 ? "" : p.substring(e + 1);
-            out.add(Api.obj()
-                    .on("type", a -> type)
-                    .on("name", a -> n)
-                    .on("value", a -> v)
-                    .text(n + "=" + v)
-                    .as(ParsedHttpParameter.class));
-        }
     }
 
     // ------------------------------------------------------------ responses
 
     static Object response(byte[] raw, Api.Obj extra, Class<?> iface) {
+        return response(raw, extra, iface, List.of());
+    }
+
+    /** As above with Burp's marker list: status-line, body and temp-file
+     *  edits keep it; header edits start a new empty list (burp.Ziwz). */
+    static Object response(byte[] raw, Api.Obj extra, Class<?> iface, List<Marker> ms) {
         Raw r = Raw.parse(raw);
         Api.Obj o = Api.obj();
         common(o, raw, r);
-        String[] fl = r.first.split(" ", 3);
-        short status = (short) (fl.length > 1 ? parseInt(fl[1], 200) : 200);
-        String reason = fl.length > 2 ? fl[2] : "";
-        o.on("statusCode", a -> status)
-         .on("reasonPhrase", a -> reason)
+        BurpHttp.Status st = new BurpHttp.Status(raw);
+        int bo = BurpHttp.bodyOffset(raw);
+        byte[] body = Arrays.copyOfRange(raw, bo, raw.length);
+        short stated = BurpHttp.statedMime(raw);
+        short[] inferred = { -1 };
+        java.util.function.Supplier<Short> inf = () -> {
+            if (inferred[0] < 0) inferred[0] = BurpHttp.inferredMime(raw, bo, stated);
+            return inferred[0];
+        };
+        List<burp.api.montoya.http.message.Cookie>[] jar = new List[1];
+        java.util.function.Supplier<List<burp.api.montoya.http.message.Cookie>> cookies = () -> {
+            if (jar[0] == null) {
+                List<burp.api.montoya.http.message.Cookie> cs = new ArrayList<>();
+                for (BurpHttp.SetCookie c : BurpHttp.setCookies(raw)) cs.add(cookie(c));
+                jar[0] = java.util.Collections.unmodifiableList(cs);
+            }
+            return jar[0];
+        };
+        java.util.function.Function<String, burp.api.montoya.http.message.Cookie> named = n -> {
+            for (burp.api.montoya.http.message.Cookie c : cookies.get()) if (c.name().equals(n)) return c;
+            return null;
+        };
+        o.on("statusCode", a -> st.code())
+         .on("reasonPhrase", a -> st.reason)
+         .on("httpVersion", a -> st.version)
+         .on("bodyOffset", a -> bo)
+         .on("body", a -> bytes(body.clone()))
+         .on("bodyToString", a -> new String(body, L1))
+         .on("cookies", a -> cookies.get())
+         .on("cookie", a -> named.apply(String.valueOf(a[0])))
+         .on("cookieValue", a -> { burp.api.montoya.http.message.Cookie c = named.apply(String.valueOf(a[0])); return c == null ? null : c.value(); })
          .on("hasCookie", a -> {
-             String name = a[0] instanceof burp.api.montoya.http.message.Cookie c ? c.name() : (String) a[0];
-             for (String[] header : r.headers) {
-                 if (!header[0].equalsIgnoreCase("Set-Cookie")) continue;
-                 try {
-                     for (java.net.HttpCookie cookie : java.net.HttpCookie.parse(header[1])) {
-                         if (cookie.getName().equals(name) && (!(a[0] instanceof burp.api.montoya.http.message.Cookie c)
-                                 || cookie.getValue().equals(c.value())
-                                 && java.util.Objects.equals(cookie.getDomain(), c.domain())
-                                 && java.util.Objects.equals(cookie.getPath(), c.path()))) return true;
-                     }
-                 } catch (IllegalArgumentException invalid) { /* Ignore malformed Set-Cookie, not other headers. */ }
+             if (a[0] instanceof burp.api.montoya.http.message.Cookie want) {
+                 for (burp.api.montoya.http.message.Cookie c : cookies.get()) {
+                     if (c.name().equals(want.name()) && c.value().equals(want.value())
+                             && java.util.Objects.equals(c.domain(), want.domain()) && java.util.Objects.equals(c.path(), want.path())) return true;
+                 }
+                 return false;
              }
-             return false;
+             return named.apply(String.valueOf(a[0])) != null;
          })
-         .on("isStatusCodeClass", a -> {
-             String n = ((Enum<?>) a[0]).name();
-             return n.contains("_" + (status / 100) + "XX");
+         .on("statedMimeType", a -> mime(stated))
+         .on("inferredMimeType", a -> mime(inf.get()))
+         .on("mimeType", a -> mime(stated != 0 ? stated : inf.get()))
+         .on("isStatusCodeClass", a -> ((burp.api.montoya.http.message.StatusCodeClass) a[0]).contains(st.code()))
+         .on("copyToTempFile", a -> response(raw, null, HttpResponse.class, ms))
+         .on("withStatusCode", a -> response(BurpHttp.statusLine(raw, st.version, String.valueOf(((Number) a[0]).intValue()), st.reason), null, HttpResponse.class, ms))
+         .on("withReasonPhrase", a -> response(BurpHttp.statusLine(raw, st.version, st.status, String.valueOf(a[0])), null, HttpResponse.class, ms))
+         .on("withHttpVersion", a -> response(BurpHttp.statusLine(raw, String.valueOf(a[0]), st.status, st.reason), null, HttpResponse.class, ms))
+         .on("withAddedHeader", a -> { String[] h = headerArgs(a); return response(BurpHttp.addHeader(raw, h[0], h[1]), null, HttpResponse.class); })
+         .on("withAddedHeaders", a -> {
+             byte[] out = raw;
+             for (Object h : many(a)) { String[] p = headerArgs(new Object[] { h }); out = BurpHttp.addHeader(out, p[0], p[1]); }
+             return response(out, null, HttpResponse.class);
          })
-         .on("copyToTempFile", a -> response(raw, null, HttpResponse.class))
-         .on("withStatusCode", a -> editResp(r, x -> x.first = version(r) + " " + ((Number) a[0]).intValue() + " " + reason))
-         .on("withReasonPhrase", a -> editResp(r, x -> x.first = version(r) + " " + status + " " + a[0]))
-         .on("withHttpVersion", a -> editResp(r, x -> x.first = a[0] + " " + status + " " + reason))
-         .on("withAddedHeader", a -> editResp(r, x -> x.headers.add(headerArgs(a))))
-         .on("withAddedHeaders", a -> editResp(r, x -> { for (Object h : many(a)) x.headers.add(headerArgs(new Object[] { h })); }))
-         .on("withUpdatedHeader", a -> editResp(r, x -> { String[] h = headerArgs(a); x.set(h[0], h[1], false); }))
-         .on("withUpdatedHeaders", a -> editResp(r, x -> { for (Object h : many(a)) { String[] p = headerArgs(new Object[] { h }); x.set(p[0], p[1], false); } }))
-         .on("withRemovedHeader", a -> editResp(r, x -> x.remove(a[0] instanceof HttpHeader h ? h.name() : String.valueOf(a[0]))))
-         .on("withRemovedHeaders", a -> editResp(r, x -> { for (Object h : many(a)) x.remove(h instanceof HttpHeader hh ? hh.name() : String.valueOf(h)); }))
-         .on("withBody", a -> editResp(r, x -> x.setBody(bodyArg(a[0]))))
-         .on("withMarkers", a -> response(raw, null, HttpResponse.class))
+         .on("withUpdatedHeader", a -> { String[] h = headerArgs(a); return response(BurpHttp.setHeaderExact(raw, h[0], h[1]), null, HttpResponse.class); })
+         .on("withUpdatedHeaders", a -> {
+             byte[] out = raw;
+             for (Object h : many(a)) { String[] p = headerArgs(new Object[] { h }); out = BurpHttp.setHeaderExact(out, p[0], p[1]); }
+             return response(out, null, HttpResponse.class);
+         })
+         .on("withRemovedHeader", a -> response(BurpHttp.removeHeaderExact(raw, a[0] instanceof HttpHeader h ? h.name() : String.valueOf(a[0])), null, HttpResponse.class))
+         .on("withRemovedHeaders", a -> {
+             byte[] out = raw;
+             for (Object h : many(a)) out = BurpHttp.removeHeaderExact(out, h instanceof HttpHeader hh ? hh.name() : String.valueOf(h));
+             return response(out, null, HttpResponse.class);
+         })
+         .on("withBody", a -> response(raw.length == 0 ? bodyArg(a[0]) : BurpHttp.setBody(raw, bodyArg(a[0])), null, HttpResponse.class, ms))
+         .on("withMarkers", a -> response(raw, null, HttpResponse.class, markersArg(a)))
+         .on("markers", a -> ms)
+         .state(new Msg(raw, ms))
+         .on("equals", a -> a[0] != null && Api.stateOf(a[0]) instanceof Msg m && !m.request && m.equals(new Msg(raw, ms)))
+         .on("hashCode", a -> new Msg(raw, ms).hashCode())
+         .onP("attributes", (self, proxy, a) -> VariationAnalysis.attributes((HttpResponse) proxy, a))
+         .onP("keywordCounts", (self, proxy, a) -> KeywordAnalysis.keywordCounts((HttpResponse) proxy, a))
          .text(new String(raw, L1));
         if (extra != null) o.impl.putAll(extra.impl);
         return Api.make(new Class<?>[] { iface }, o);
+    }
+
+    private static burp.api.montoya.http.message.MimeType mime(short code) {
+        return Enum.valueOf(burp.api.montoya.http.message.MimeType.class, BurpHttp.mimeName(code));
+    }
+
+    private static burp.api.montoya.http.message.Cookie cookie(BurpHttp.SetCookie c) {
+        return Api.obj()
+                .on("name", a -> c.name)
+                .on("value", a -> c.value)
+                .on("domain", a -> null)
+                .on("path", a -> c.path)
+                .on("expiration", a -> java.util.Optional.ofNullable(c.expires))
+                .text(c.name + "=" + c.value)
+                .as(burp.api.montoya.http.message.Cookie.class);
     }
 
     private static int parseInt(String s, int dflt) {
@@ -564,38 +679,138 @@ final class Messages {
         return null;
     }
 
+    /** The value a request or response compares by: bytes, service and
+     *  markers (burp.Zbvg / Ziwz equals). */
+    static final class Msg {
+        final boolean request;
+        final byte[] raw;
+        final Svc svc;
+        final List<Marker> ms;
+
+        Msg(byte[] raw, Svc svc, List<Marker> ms) { this.request = true; this.raw = raw; this.svc = svc; this.ms = ms; }
+        Msg(byte[] raw, List<Marker> ms) { this.request = false; this.raw = raw; this.svc = null; this.ms = ms; }
+
+        @Override public boolean equals(Object x) {
+            return x instanceof Msg m && m.request == request && Arrays.equals(m.raw, raw) && java.util.Objects.equals(m.svc, svc) && java.util.Objects.equals(m.ms, ms);
+        }
+
+        @Override public int hashCode() { return java.util.Objects.hash(request, Arrays.hashCode(raw), svc, ms); }
+    }
+
+    /** withMarkers(List) or withMarkers(Marker...): Burp keeps a null list and
+     *  copies an array with List.of (which refuses null entries). */
+    @SuppressWarnings("unchecked")
+    static List<Marker> markersArg(Object[] a) {
+        if (a.length == 1 && a[0] instanceof Marker[] arr) return List.of(arr);
+        if (a.length == 1 && (a[0] == null || a[0] instanceof List)) return (List<Marker>) a[0];
+        List<Marker> out = new ArrayList<>();
+        for (Object x : a) out.add((Marker) x);
+        return List.copyOf(out);
+    }
+
     static HttpRequestResponse requestResponse(HttpRequest req, HttpResponse resp, Annotations ann) {
+        return requestResponse(req, resp, ann, null);
+    }
+
+    /** burp.Zxoe: every accessor tolerates a missing request or response;
+     *  contains() also searches the notes; the annotations object is shared. */
+    /** Burp's TimingData (burp.Zgcw) from the host's {"sent": epoch ms,
+     *  "start": ns, "end": ns}: a duration nobody measured is null, and no
+     *  timing at all is null (burp.Zgcw.Zh). As on a Proxy history item,
+     *  the durations are whole milliseconds. */
+    static burp.api.montoya.http.handler.TimingData timing(Object t) {
+        return timing(t, true);
+    }
+
+    /** A history item's timing is built from whole milliseconds (burp.Ziv6);
+     *  a message an extension sent keeps the measured nanoseconds (burp.Zgcw
+     *  over the exchange's own timer). */
+    static burp.api.montoya.http.handler.TimingData timing(Object t, boolean wholeMillis) {
+        if (!(t instanceof java.util.Map<?, ?> m)) return null;
+        long unit = wholeMillis ? 1_000_000L : 1L;
+        long sent = (long) Wire.num(m.get("sent"));
+        Long start = m.get("start") == null ? null : (long) Wire.num(m.get("start")) / unit * unit;
+        Long end = m.get("end") == null ? null : (long) Wire.num(m.get("end")) / unit * unit;
+        if (start == null && end == null && sent == 0L) return null;
+        long sNs = start == null ? -2147483648L : start, eNs = end == null ? -2147483648L : end;
+        return Api.obj()
+                .on("timeBetweenRequestSentAndStartOfResponse", a -> start == null ? null : java.time.Duration.ofNanos(start))
+                .on("timeBetweenRequestSentAndEndOfResponse", a -> end == null ? null : java.time.Duration.ofNanos(end))
+                .on("timeRequestSent", a -> java.time.ZonedDateTime.ofInstant(java.time.Instant.ofEpochMilli(sent), java.time.ZoneId.systemDefault()))
+                .on("equals", a -> a[0] instanceof burp.api.montoya.http.handler.TimingData o
+                        && java.util.Objects.equals(o.timeBetweenRequestSentAndStartOfResponse(), start == null ? null : java.time.Duration.ofNanos(start))
+                        && java.util.Objects.equals(o.timeBetweenRequestSentAndEndOfResponse(), end == null ? null : java.time.Duration.ofNanos(end))
+                        && o.timeRequestSent().toInstant().toEpochMilli() == sent)
+                .on("hashCode", a -> java.util.Objects.hash(java.util.Objects.hash(sNs, eNs, sent), false))
+                .text("TimingData{nanoSecondsBetweenRequestSentAndStartOfResponse=" + sNs + ", nanoSecondsBetweenRequestSentAndEndOfResponse=" + eNs
+                        + ", timeRequestSentMillis=" + sent + ", isLoadedFromProjectFile=false}")
+                .as(burp.api.montoya.http.handler.TimingData.class);
+    }
+
+    static HttpRequestResponse requestResponse(HttpRequest req, HttpResponse resp, Annotations ann, burp.api.montoya.http.handler.TimingData timing) {
+        Object[] key = { req, resp, ann, timing };
         return Api.obj()
                 .on("request", a -> req)
                 .on("response", a -> resp)
                 .on("hasResponse", a -> resp != null)
-                .on("httpService", a -> req.httpService())
+                .on("httpService", a -> req == null ? null : req.httpService())
                 .on("annotations", a -> ann)
-                .on("url", a -> req.url())
-                .on("statusCode", a -> resp == null ? (short) 0 : resp.statusCode())
-                .on("timingData", a -> java.util.Optional.empty())
-                .on("requestMarkers", a -> List.of())
-                .on("responseMarkers", a -> List.of())
-                .on("withAnnotations", a -> requestResponse(req, resp, (Annotations) a[0]))
+                .on("url", a -> req == null ? null : req.url())
+                .on("contentType", a -> req == null ? burp.api.montoya.http.message.ContentType.UNKNOWN : req.contentType())
+                .on("statusCode", a -> resp == null ? (short) -1 : resp.statusCode())
+                .on("timingData", a -> java.util.Optional.ofNullable(timing))
+                .on("requestMarkers", a -> req == null ? java.util.Collections.emptyList() : req.markers())
+                .on("responseMarkers", a -> resp == null ? java.util.Collections.emptyList() : resp.markers())
+                .on("contains", a -> {
+                    if (a.length == 1) {
+                        Pattern p = (Pattern) a[0];
+                        return ann != null && ann.notes() != null && p != null && p.matcher(ann.notes()).find()
+                                || req != null && req.contains(p) || resp != null && resp.contains(p);
+                    }
+                    String s = (String) a[0];
+                    boolean cs = (Boolean) a[1];
+                    String n = ann == null ? null : ann.notes();
+                    boolean inNotes = n != null && s != null && (cs ? n.contains(s) : n.toLowerCase(Locale.UK).contains(s.toLowerCase(Locale.UK)));
+                    return inNotes || req != null && req.contains(s, cs) || resp != null && resp.contains(s, cs);
+                })
+                .on("copyToTempFile", a -> requestResponse(req == null ? null : req.copyToTempFile(), resp == null ? null : resp.copyToTempFile(),
+                        ann == null ? null : annotations(ann.notes(), ann.highlightColor()), timing))
+                .on("withAnnotations", a -> requestResponse(req, resp, (Annotations) a[0], timing))
+                .on("withRequestMarkers", a -> requestResponse(req == null ? null : req.withMarkers(markersArg(a)), resp, ann, timing))
+                .on("withResponseMarkers", a -> requestResponse(req, resp == null ? null : resp.withMarkers(markersArg(a)), ann, timing))
+                .state(key)
+                .on("equals", a -> a[0] != null && Api.stateOf(a[0]) instanceof Object[] k && k.length == 4 && a[0] instanceof HttpRequestResponse
+                        && java.util.Objects.equals(k[0], req) && java.util.Objects.equals(k[1], resp) && java.util.Objects.equals(k[2], ann) && java.util.Objects.equals(k[3], timing))
+                .on("hashCode", a -> java.util.Objects.hash(req, resp, ann, timing))
+                .on("toString", 0, a -> "HttpRequestResponse{httpRequest=" + req + ", httpResponse=" + resp + ", messageAnnotations=" + ann + "}")
                 .as(HttpRequestResponse.class);
     }
 
     // ------------------------------------------------------------ annotations and tools
 
-    /** Mutable notes and highlight (Montoya Annotations). */
+    /** burp.Zmwp: a null note becomes "" when made, but setNotes(null) keeps
+     *  null; a null colour is kept and counts as a highlight. Compared by value. */
     static Annotations annotations(String notes, HighlightColor color) {
-        String[] n = { notes == null ? "" : notes };
-        HighlightColor[] c = { color == null ? HighlightColor.NONE : color };
-        return Api.obj()
-                .on("notes", a -> n[0])
-                .on("hasNotes", a -> !n[0].isEmpty())
-                .on("setNotes", a -> { n[0] = a[0] == null ? "" : String.valueOf(a[0]); return null; })
-                .on("highlightColor", a -> c[0])
-                .on("hasHighlightColor", a -> c[0] != HighlightColor.NONE)
-                .on("setHighlightColor", a -> { c[0] = a[0] == null ? HighlightColor.NONE : (HighlightColor) a[0]; return null; })
-                .on("withNotes", a -> annotations(String.valueOf(a[0]), c[0]))
-                .on("withHighlightColor", a -> annotations(n[0], (HighlightColor) a[0]))
-                .as(Annotations.class);
+        return new Ann(notes == null ? "" : notes, color);
+    }
+
+    static final class Ann implements Annotations {
+        private String notes;
+        private HighlightColor color;
+
+        Ann(String notes, HighlightColor color) { this.notes = notes; this.color = color; }
+
+        @Override public String notes() { return notes; }
+        @Override public boolean hasNotes() { return notes != null && !notes.isEmpty(); }
+        @Override public boolean hasHighlightColor() { return color != HighlightColor.NONE; }
+        @Override public void setNotes(String n) { notes = n; }
+        @Override public HighlightColor highlightColor() { return color; }
+        @Override public void setHighlightColor(HighlightColor c) { color = c; }
+        @Override public Annotations withNotes(String n) { return annotations(n, color); }
+        @Override public Annotations withHighlightColor(HighlightColor c) { return annotations(notes, c); }
+        @Override public boolean equals(Object x) { return x instanceof Ann a && java.util.Objects.equals(a.notes, notes) && a.color == color; }
+        @Override public int hashCode() { return java.util.Objects.hash(notes, color); }
+        @Override public String toString() { return "Annotations{comment='" + notes + "', highlightColor=" + color + "}"; }
     }
 
     static ToolSource tool(String name) {

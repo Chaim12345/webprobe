@@ -63,24 +63,35 @@ mod hist;
 pub use hist::*;
 mod live_audit;
 pub use live_audit::*;
+mod live_tasks;
+pub use live_tasks::*;
 
 mod scan_hooks;
 mod send;
+mod send_abort;
 pub use scan_hooks::*;
 pub use send::*;
+pub use send_abort::abort_scanner_sends;
 
 pub use webprobe_support::io_traits::*;
 
 mod conn_reuse;
 pub use conn_reuse::*;
 
+mod tool_hooks;
+#[cfg(test)]
+mod tool_hooks_tests;
 mod tool_log;
 pub use tool_log::*;
+mod ui_events;
+pub use ui_events::*;
 mod tool_state;
 pub use tool_state::*;
 
 mod accept_wait;
 mod engine;
+// Burp's local error page for a message the proxy does not pass on.
+mod error_page;
 pub use engine::*;
 mod ext_source;
 pub use ext_source::*;
@@ -101,8 +112,14 @@ mod wake_state;
 mod ws_state;
 pub use scan_settings::{DEFAULT_SCAN_CONCURRENCY, MAX_SCAN_CONCURRENCY, ScanSettings};
 mod crawl_state;
+mod match_replace_state;
 pub use crawl_state::CrawlState;
+mod event_log;
+pub use event_log::{
+    EVENT_LOG_MAX, EventRecord, EventType, classify_source, classify_type, event_log_rows,
+};
 pub use id_counters::IdCounters;
+pub use match_replace_state::MatchReplaceState;
 pub use wake_state::WakeState;
 mod session_state;
 pub use egress_state::EgressState;
@@ -117,10 +134,19 @@ pub use ws_state::WsState;
 mod tls_client;
 pub use tls_client::*;
 
+mod out_of_scope;
 mod sni;
+// F-22: the agent's one-shot transport port (CTO-D04), only with the
+// engine's `agent` feature; the default build compiles none of it.
+#[cfg(feature = "agent")]
+pub mod oneshot;
+pub use out_of_scope::{
+    OutOfScopeRequests, OutOfScopeScope, out_of_scope_drop, out_of_scope_requests,
+    set_out_of_scope_requests,
+};
 #[cfg(test)]
 pub use sni::tls_sni_lab;
-pub use sni::{SniScope, sni_scope, sni_scope_opt};
+pub use sni::{SniScope, effective_server_name_with, sni_name_ok, sni_scope, sni_scope_opt};
 
 #[cfg(test)]
 mod intercept_all_tests;

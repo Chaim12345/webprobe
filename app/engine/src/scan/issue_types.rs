@@ -15,6 +15,8 @@ pub fn issue_type_id(name: &str) -> u64 {
 
 pub fn mk(sev: &str, name: &str, e: &HistEntry, detail: impl Into<String>) -> ScanIssue {
     ScanIssue {
+        base_url: None,
+        insertion_point: String::new(),
         id: 0, // assigned by add_issues
         sev: sev.to_string(),
         name: name.into(),
@@ -71,6 +73,7 @@ pub fn mk_point(
         format!("The {}: {}", ip.describe(), detail.into()),
     );
     i.confidence = confidence.into();
+    i.insertion_point = ip.describe_short(false);
     i
 }
 
@@ -81,12 +84,7 @@ pub fn match_new_interactions(
     shared: &Shared,
     collab: &webprobe_collab::collaborator::CollaboratorState,
 ) -> usize {
-    let issues = shared.oob.match_new(collab);
-    let n = issues.len();
-    if n > 0 {
-        add_issues(shared, issues);
-    }
-    n
+    add_owned_issues(shared, shared.oob.match_new_owned(collab))
 }
 
 /// Match `interactions` against the pending ids and add the issues proved.
@@ -94,10 +92,22 @@ pub fn match_oob_interactions(
     shared: &Shared,
     interactions: &[webprobe_collab::collaborator::Interaction],
 ) -> usize {
-    let issues = shared.oob.match_interactions(interactions);
-    let n = issues.len();
-    if n > 0 {
-        add_issues(shared, issues);
+    add_owned_issues(shared, shared.oob.match_interactions_owned(interactions))
+}
+
+/// Add Collaborator findings as the scan's that registered each payload,
+/// not whichever scan runs when the interaction arrives (#1105 review).
+fn add_owned_issues(shared: &Shared, found: Vec<(ScanIssue, Option<u64>)>) -> usize {
+    let n = found.len();
+    let mut groups: Vec<(Option<u64>, Vec<ScanIssue>)> = Vec::new();
+    for (issue, owner) in found {
+        match groups.last_mut() {
+            Some((o, list)) if *o == owner => list.push(issue),
+            _ => groups.push((owner, vec![issue])),
+        }
+    }
+    for (owner, issues) in groups {
+        add_issues_owned_by(shared, issues, owner);
     }
     n
 }
@@ -116,21 +126,37 @@ pub fn issue_owners(shared: &Shared) -> std::collections::HashMap<u64, u64> {
     owners.lock().clone()
 }
 
+/// Record `task` as the scan that reported the issues `ids`.
+pub fn record_issue_owner(shared: &Shared, ids: &[u64], task: u64) {
+    if ids.is_empty() {
+        return;
+    }
+    let owners: IssueOwners = shared.tool_state.get_or_insert();
+    owners.lock().extend(ids.iter().map(|id| (*id, task)));
+}
+
 /// Forget which scan reported what (the issue list was replaced).
 pub fn clear_issue_owners(shared: &Shared) {
     let owners: IssueOwners = shared.tool_state.get_or_insert();
     owners.lock().clear();
 }
 
-pub fn add_issues(shared: &Shared, mut issues: Vec<ScanIssue>) {
-    if issues.is_empty() {
-        return;
-    }
+pub fn add_issues(shared: &Shared, issues: Vec<ScanIssue>) {
     // Reported while a scan runs: that scan's finding.
     let owner = shared
         .scan
         .is_busy()
         .then(|| shared.scan.running_task.load(Ordering::SeqCst));
+    add_issues_owned_by(shared, issues, owner);
+}
+
+/// [`add_issues`] with the scan task that reported them given (`None`: no
+/// scan's). The owners are recorded before the issues are visible, so a
+/// reader that sees an issue and then reads the owners finds its owner.
+fn add_issues_owned_by(shared: &Shared, mut issues: Vec<ScanIssue>, owner: Option<u64>) {
+    if issues.is_empty() {
+        return;
+    }
     let mut iss = shared.issues.lock();
     for issue in issues.iter_mut() {
         issue.id = shared.ids.next_issue.fetch_add(1, Ordering::SeqCst);
@@ -143,11 +169,14 @@ pub fn add_issues(shared: &Shared, mut issues: Vec<ScanIssue>) {
         }
         iss.push(issue.clone());
     }
-    drop(iss);
+    // Before the issues lock goes (lock order: issues, then owners).
     if let Some(task) = owner {
         let owners: IssueOwners = shared.tool_state.get_or_insert();
         owners.lock().extend(issues.iter().map(|i| (i.id, task)));
     }
+    drop(iss);
+    // #1324 item E: the Dashboard's Audit log records each found issue.
+    crate::scan::audit_log_note_found(shared, &issues, owner);
     shared.event(
         webprobe_support::diagnostics::Level::Info,
         "scan.issues.reported",
@@ -459,6 +488,8 @@ pub fn mk_manual_issue(
         ));
     }
     Some(ScanIssue {
+        base_url: None,
+        insertion_point: String::new(),
         id: 0, // assigned by add_issues
         sev: sev.into(),
         name: form.name.clone(),
@@ -472,6 +503,23 @@ pub fn mk_manual_issue(
         evidence: vec![ScanEvidence::new(request, response)],
         ident: String::new(),
     })
+}
+
+/// A multi-row selection's issue (Burp's docs: "One or more rows in Proxy
+/// \> HTTP history or Target > Site map" - "Burp adds the selected requests
+/// and responses to the issue as evidence"). The first message is the
+/// dialog's message; each further selected row is appended as evidence.
+/// None when `messages` is empty or the service is not valid.
+pub fn mk_manual_issue_multi(
+    form: &ManualIssueForm,
+    messages: &[(&[u8], Option<&[u8]>)],
+) -> Option<ScanIssue> {
+    let (first, rest) = messages.split_first()?;
+    let mut issue = mk_manual_issue(form, first.0, first.1)?;
+    for (request, response) in rest {
+        add_manual_evidence(&mut issue, request, *response);
+    }
+    Some(issue)
 }
 
 /// True for an issue the user raised by hand: what the "Add to an issue"

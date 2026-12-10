@@ -1,8 +1,16 @@
 //! webprobe_engine: extracted from webprobe-core (ADR 0002 phase 8).
 
+pub mod ai;
+// F-22: the agentic task engine (Route A), only with the engine's
+// `agent` feature; the default build compiles none of it.
+#[cfg(feature = "agent")]
+pub mod agent;
 pub mod audit_plan;
 pub mod burp_config;
+pub mod ca_export;
 pub mod crawl;
+pub mod crawl_login;
+pub mod ext_ai;
 pub mod ext_calls;
 pub mod ext_host;
 mod ext_send_pool;
@@ -10,6 +18,7 @@ pub mod host_probe_state;
 pub mod intruder_run;
 pub mod keystore;
 pub mod macros;
+pub mod mr_script;
 pub mod net;
 pub mod project;
 pub mod project_files;

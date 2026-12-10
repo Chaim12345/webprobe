@@ -89,7 +89,7 @@ struct Origin {
 impl Origin {
     fn new(tls: bool, reply: Reply) -> Self {
         let mut shared = Shared::new();
-        shared.conn.keep_alive.store(true, Ordering::SeqCst);
+        crate::scan_config::set_keep_alive(&shared, true);
         shared.conn.h2c_upgrade.store(false, Ordering::SeqCst);
         let server_config = shared.mitm.server_config("localhost").unwrap();
         if tls {
@@ -175,7 +175,7 @@ impl Origin {
                 None,
             )
         };
-        sent.map(|(response, _protocol)| response)
+        sent.map(|(response, _protocol, _timing)| response)
     }
     fn warm(&self) {
         assert!(

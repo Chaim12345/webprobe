@@ -114,6 +114,16 @@ fn absolute_path(path: &str) -> Result<String, ClientCertError> {
         })
 }
 
+/// What [`ClientCertRule::add_to`] did.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct AddOutcome {
+    /// A keyless entry for the host was replaced in place.
+    pub replaced: bool,
+    /// The replaced entry's keychain reference the store could not delete,
+    /// and why: the secret is still in the store.
+    pub orphaned: Option<(String, crate::keystore::KeyStoreError)>,
+}
+
 impl ClientCertRule {
     /// This rule has no private key (a project opened without its key
     /// file): it matches its hosts and presents nothing.
@@ -125,20 +135,59 @@ impl ClientCertRule {
     /// host pattern is replaced in place: the first matching rule wins, so
     /// a rule appended after it would never be used (#698 h). True when an
     /// entry was replaced.
-    pub fn add_to(rules: &mut Vec<ClientCertRule>, rule: ClientCertRule) -> bool {
+    ///
+    /// A replaced rule's keychain entry is deleted when no rule uses it any
+    /// more (#1022); a store that cannot delete leaves it, and the outcome
+    /// names it so the caller can say so (review of #1096).
+    pub fn add_to(rules: &mut Vec<ClientCertRule>, rule: ClientCertRule) -> AddOutcome {
         let stale = rules
             .iter()
             .position(|r| r.keyless() && r.host_pattern.eq_ignore_ascii_case(&rule.host_pattern));
         match stale {
             Some(i) => {
-                rules[i] = rule;
-                true
+                let old = std::mem::replace(&mut rules[i], rule);
+                let orphaned = old
+                    .release_key_reference(rules)
+                    .err()
+                    .map(|e| (old.key_keychain.clone(), e));
+                AddOutcome {
+                    replaced: true,
+                    orphaned,
+                }
             }
             None => {
                 rules.push(rule);
-                false
+                AddOutcome::default()
             }
         }
+    }
+
+    /// #1022: delete this rule's keychain entry once the rule is gone
+    /// (removed or replaced), unless a rule in `remaining` still names the
+    /// same reference. Only a reference this rule's own host and certificate
+    /// would carry is deleted (review of #1096): a project that names
+    /// another credential's reference, or the shared host-only form older
+    /// builds wrote, never deletes it. Every stored key has its own random
+    /// reference, so only copies of one saved project share an entry; the
+    /// other copy then asks for the key again, as after a moved key file.
+    /// Ok when there is nothing to delete.
+    pub fn release_key_reference(
+        &self,
+        remaining: &[ClientCertRule],
+    ) -> Result<(), crate::keystore::KeyStoreError> {
+        if self.key_keychain.is_empty()
+            || !crate::keystore::client_cert_key_reference_matches(
+                &self.key_keychain,
+                &self.host_pattern,
+                &self.cert_pem,
+            )
+            || remaining
+                .iter()
+                .any(|r| r.key_keychain == self.key_keychain)
+        {
+            return Ok(());
+        }
+        crate::keystore::key_store().delete(&self.key_keychain)
     }
 
     /// #698 c: true when this rule's private key has no file to come back
@@ -149,18 +198,37 @@ impl ClientCertRule {
         if self.keyless() {
             return false;
         }
-        if pkcs12_file(&self.cert_path) {
+        // #1024: a keychain key is reachable only through this rule's own
+        // reference, so dropping the rule loses it.
+        if !self.key_keychain.is_empty() {
             return true;
         }
-        self.key_path.is_empty() && self.cert_path.is_empty()
+        // #886 item 1: a recorded path is a way back only when the file is
+        // there and its key still makes a working identity with this rule's
+        // certificate (#1107 review): a reset reloads from it, and a key
+        // that no longer fits would leave the rule without one. It is read
+        // as opening a project reads it: a regular file, bounded, so a FIFO
+        // or a huge file cannot hang the reset. A separate key file works
+        // even when the certificate is a PKCS#12 archive (whose password is
+        // never saved).
+        let fits = |path: &str| {
+            !path.is_empty()
+                && !pkcs12_file(path)
+                && webprobe_support::tls::read_pem_file(path, webprobe_support::tls::PEM_FILE_MAX)
+                    .is_some_and(|text| {
+                        webprobe_support::tls::client_identity(&self.cert_pem, &text).is_ok()
+                    })
+        };
+        !(fits(&self.key_path) || fits(&self.cert_path))
     }
 
     /// Merge `--config-file` certificate rules in front of a project's
     /// (#698 l). A project entry with the same host pattern and certificate
     /// as a config-file rule is dropped: the config file is the explicit
-    /// later source and the first matching rule wins. The key is not
-    /// compared (a project no longer saves keys, so its copy has none until
-    /// its file is read) and the project's key file is not read here.
+    /// later source and the first matching rule wins. The project's key
+    /// file is not read here: its key is the one opening the project
+    /// already read. The note says whether the two keys are the same, differ,
+    /// or could not be compared (#845); the config-file rule wins either way.
     /// Every drop is noted with the host and the certificate path - never
     /// key material or the key path.
     pub fn merge_config_rules(
@@ -168,19 +236,55 @@ impl ClientCertRule {
         project: &[ClientCertRule],
     ) -> (Vec<ClientCertRule>, Vec<String>) {
         let same = |have: &ClientCertRule, want: &ClientCertRule| {
-            have.host_pattern == want.host_pattern && have.cert_pem == want.cert_pem
+            // Host patterns match case-insensitively, as rule matching
+            // does (#886 item 2).
+            have.host_pattern.eq_ignore_ascii_case(&want.host_pattern)
+                && have.cert_pem == want.cert_pem
         };
         let mut merged = config.to_vec();
         let mut notes = Vec::new();
+        // A rule's key is its key PEM, or the key its certificate PEM
+        // carries when it has none (as `client_identity` reads it).
+        let key_text = |r: &ClientCertRule| {
+            if r.key_pem.trim().is_empty() {
+                r.cert_pem.clone()
+            } else {
+                r.key_pem.clone()
+            }
+        };
         for have in project {
-            if config.iter().any(|want| same(have, want)) {
+            if let Some(want) = config.iter().find(|want| same(have, want)) {
+                let (mine, theirs) = (key_text(have), key_text(want));
+                // Two keys are one key pair when their public halves are
+                // equal: an affirmative check, in whatever PEM encoding
+                // each file used (#1108 review). Opening the project
+                // already dropped a key that does not belong to the
+                // certificate, so "no working key" covers both a missing
+                // key and one that does not fit; the open-time notes say
+                // which.
+                let public = webprobe_support::tls::private_key_public_half;
+                let keys = if !mine.contains("PRIVATE KEY-----") {
+                    "The project entry has no working key for this certificate (none was found, or it does not belong to the certificate); the config file's key is used."
+                } else {
+                    match (public(&mine), public(&theirs)) {
+                        (Some(a), Some(b)) if a == b => "Both keys are the same.",
+                        (Some(_), Some(_)) => {
+                            "The project entry's key differs from the config file's; the config file's key is used."
+                        }
+                        _ if mine.trim() == theirs.trim() => "Both keys are the same.",
+                        _ => "The keys could not be compared; the config file's key is used.",
+                    }
+                };
+                // The host and path come from the project file: escaped, so
+                // control characters cannot forge log or terminal output
+                // (#886 item 8, #1099 review).
                 notes.push(format!(
-                    "Client certificate for {} ({}): the --config-file rule wins over the project entry with the same host and certificate.",
-                    have.host_pattern,
+                    "Client certificate for {} ({}): the --config-file rule wins over the project entry with the same host and certificate. {keys}",
+                    have.host_pattern.escape_debug(),
                     if have.cert_path.is_empty() {
-                        "no certificate file recorded"
+                        "no certificate file recorded".to_string()
                     } else {
-                        have.cert_path.as_str()
+                        have.cert_path.escape_debug().to_string()
                     },
                 ));
             } else {
@@ -308,14 +412,8 @@ pub fn tls_client_config(shared: &Shared, host: &str) -> std::sync::Arc<rustls::
 }
 
 pub fn tls_client_config_base(shared: &Shared, host: &str) -> std::sync::Arc<rustls::ClientConfig> {
-    let rule = shared
-        .egress
-        .client_certs
-        .lock()
-        .iter()
-        .find(|r| host_matches(&r.host_pattern, host))
-        .cloned();
-    if let Some(rule) = rule {
+    // Through the publish gate, like every lookup (#1112 review).
+    if let Some(rule) = client_cert_rule_for(shared, host) {
         let roots = shared.egress.tls_roots.lock().clone();
         match webprobe_support::tls::client_auth_config(&rule.cert_pem, &rule.key_pem, roots) {
             Ok(config) => return config,
@@ -353,17 +451,24 @@ pub struct EffectiveTlsPolicy {
     roots: rustls::RootCertStore,
 }
 
+/// The client-certificate rule a connection to `host` presents: the first
+/// match. Waits while a reset rebuilds the list (#1112), so a lookup never
+/// sees it without the rules the reset keeps.
+pub fn client_cert_rule_for(shared: &Shared, host: &str) -> Option<ClientCertRule> {
+    let _published = shared.egress.client_certs_publish.read();
+    shared
+        .egress
+        .client_certs
+        .lock()
+        .iter()
+        .find(|r| host_matches(&r.host_pattern, host))
+        .cloned()
+}
+
 impl EffectiveTlsPolicy {
     pub fn capture(shared: &Shared, host: &str) -> Self {
-        let certs = shared.egress.client_certs.lock();
-        let roots_guard = shared.egress.tls_roots.lock();
-        let rule = certs
-            .iter()
-            .find(|r| host_matches(&r.host_pattern, host))
-            .cloned();
-        let roots = roots_guard.clone();
-        drop(roots_guard);
-        drop(certs);
+        let rule = client_cert_rule_for(shared, host);
+        let roots = shared.egress.tls_roots.lock().clone();
         let fallback = || {
             (
                 shared.egress.tls_upstream.clone(),
@@ -455,9 +560,12 @@ mod tests {
     /// settings reset.
     #[test]
     fn key_has_no_way_back_only_for_unrecoverable_keys() {
+        let shared = crate::net::Shared::in_memory();
+        let (cert, real_key) = shared.mitm.client_certificate("client").unwrap();
+        let (_, other_key) = shared.mitm.client_certificate("other").unwrap();
         let rule = |key: &str, cert_path: &str, key_path: &str| ClientCertRule {
             host_pattern: "h.test".into(),
-            cert_pem: "CERT".into(),
+            cert_pem: cert.clone(),
             key_pem: key.into(),
             cert_path: cert_path.into(),
             key_path: key_path.into(),
@@ -471,9 +579,37 @@ mod tests {
         // PKCS#12: the password is never saved, so the archive is no way back.
         assert!(rule("KEY", "/c/client.p12", "").key_has_no_way_back());
         assert!(rule("KEY", "/c/client.pfx", "").key_has_no_way_back());
-        // PEM files: the key comes back from its file.
-        assert!(!rule("KEY", "/c/cert.pem", "/c/key.pem").key_has_no_way_back());
-        assert!(!rule("KEY", "/c/cert.pem", "").key_has_no_way_back());
+        // #886 item 1: a named file is a way back only when it is there
+        // and holds a key.
+        assert!(rule("KEY", "/c/cert.pem", "/c/key.pem").key_has_no_way_back());
+        let dir = std::env::temp_dir().join(format!("wp-way-back-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let key = dir.join("key.pem");
+        let both = dir.join("both.pem");
+        let cert_only = dir.join("cert.pem");
+        let other = dir.join("other-key.pem");
+        std::fs::write(&key, &real_key).unwrap();
+        std::fs::write(&both, format!("{cert}\n{real_key}")).unwrap();
+        std::fs::write(&cert_only, &cert).unwrap();
+        std::fs::write(&other, &other_key).unwrap();
+        let p = |f: &std::path::Path| f.to_str().unwrap().to_string();
+        assert!(!rule("KEY", &p(&cert_only), &p(&key)).key_has_no_way_back());
+        assert!(!rule("KEY", &p(&both), "").key_has_no_way_back());
+        assert!(
+            rule("KEY", &p(&cert_only), "").key_has_no_way_back(),
+            "a certificate file without the key"
+        );
+        // A PKCS#12 certificate with a separate key file comes back from the key file.
+        assert!(!rule("KEY", "/c/client.p12", &p(&key)).key_has_no_way_back());
+        // #1107 review: a key file whose key no longer fits the certificate
+        // is no way back, nor is a path that is not a regular file.
+        assert!(rule("KEY", &p(&cert_only), &p(&other)).key_has_no_way_back());
+        assert!(rule("KEY", &p(&cert_only), &p(&dir)).key_has_no_way_back());
+        // #1024: a keychain key has no file; only the rule names it.
+        let mut kc = rule("KEY", &p(&cert_only), &p(&key));
+        kc.key_keychain = "keychain:client-cert-key/h.test/ab/cd".into();
+        assert!(kc.key_has_no_way_back());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// #698 l: a project entry with the same host and certificate as a
@@ -520,6 +656,59 @@ mod tests {
         assert!(!notes[0].contains("CONFIGKEY"), "{notes:?}");
         assert!(!notes[0].contains("key.pem"), "{notes:?}");
         assert!(!notes[0].contains("KEEPKEY"), "{notes:?}");
+        // Placeholder text is no key: the config file's key is used.
+        assert!(notes[0].contains("config file's key is used"), "{notes:?}");
+        // #845: with real keys the note says whether they are one key pair.
+        let shared = crate::net::Shared::in_memory();
+        let (cert, key) = shared.mitm.client_certificate("client").unwrap();
+        let (_, other_key) = shared.mitm.client_certificate("other").unwrap();
+        let note_for = |project_key: &str| {
+            let config = vec![rule("k.test", &cert, &key, "/c/cert.pem", "")];
+            let project = vec![rule("k.test", &cert, project_key, "/p/cert.pem", "")];
+            ClientCertRule::merge_config_rules(&config, &project)
+                .1
+                .remove(0)
+        };
+        assert!(note_for(&key).contains("Both keys are the same"));
+        assert!(note_for(&other_key).contains("key differs"));
+        assert!(note_for("").contains("no working key"));
+        // A key carried in the certificate PEM is compared too.
+        let with_key = |project_key: &str| {
+            let config = vec![rule("k.test", &cert, &key, "/c/cert.pem", "")];
+            let bundle = format!("{cert}\n{project_key}");
+            let project = vec![rule("k.test", &bundle, "", "/p/cert.pem", "")];
+            let mut config = config;
+            config[0].cert_pem = bundle.clone();
+            ClientCertRule::merge_config_rules(&config, &project)
+                .1
+                .remove(0)
+        };
+        assert!(with_key(&key).contains("Both keys are the same"));
+        let different = note_for(&other_key);
+        assert!(!different.contains("PRIVATE KEY"));
+        // No line of either key's base64 body is in the note.
+        for body in key.lines().chain(other_key.lines()) {
+            if !body.contains("-----") && body.len() > 8 {
+                assert!(!different.contains(body), "{different}");
+            }
+        }
+        // #886 item 2: host patterns compare case-insensitively; the same
+        // certificate for another host is a different rule and stays.
+        let shouting = vec![
+            rule("H.TEST", "CERT", "K", "/p/cert.pem", "/p/key.pem"),
+            rule("elsewhere.test", "CERT", "K", "/p/cert.pem", "/p/key.pem"),
+        ];
+        let (merged, notes) = ClientCertRule::merge_config_rules(&config, &shouting);
+        assert_eq!(merged.len(), 2, "only the same-host copy is dropped");
+        assert_eq!(merged[1].host_pattern, "elsewhere.test");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        // A path with control characters is escaped in the note.
+        let crafted = vec![rule("h.test", "CERT", "K", "/p/\u{1b}[2Jx\nforged", "/k")];
+        let (_, notes) = ClientCertRule::merge_config_rules(&config, &crafted);
+        assert!(
+            !notes[0].contains('\u{1b}') && !notes[0].contains('\n'),
+            "{notes:?}"
+        );
     }
 
     struct TempDir(std::path::PathBuf);
@@ -702,12 +891,73 @@ mod tests {
             ..Default::default()
         };
         let mut rules = vec![other.clone(), keyless];
-        assert!(ClientCertRule::add_to(&mut rules, pem.clone()), "replaced");
+        assert!(
+            ClientCertRule::add_to(&mut rules, pem.clone()).replaced,
+            "replaced"
+        );
         assert_eq!(rules.len(), 2);
         assert!(!rules[1].keyless() && rules[1].host_pattern == "mtls.test");
         assert!(rules[0].keyless(), "another host's entry is untouched");
         // A working entry for the host is not replaced: the new one is added.
-        assert!(!ClientCertRule::add_to(&mut rules, pem.clone()));
+        assert!(!ClientCertRule::add_to(&mut rules, pem.clone()).replaced);
         assert_eq!(rules.len(), 3);
+    }
+
+    /// #1022, review of #1096: a removed or replaced rule's keychain entry
+    /// is deleted, unless another rule still names the same reference or
+    /// the reference is not the rule's own.
+    #[test]
+    fn a_rule_that_goes_releases_its_keychain_entry() {
+        use crate::keystore::{
+            client_cert_key_reference, key_store, new_client_cert_key_reference,
+        };
+        let shared = crate::net::Shared::in_memory();
+        let (cert, _) = shared.mitm.client_certificate("release").unwrap();
+        let rule = |host: &str, reference: &str| ClientCertRule {
+            host_pattern: host.into(),
+            cert_pem: cert.clone(),
+            key_keychain: reference.into(),
+            ..Default::default()
+        };
+        let store = key_store();
+        // Removed, nobody else uses it: deleted.
+        let own = new_client_cert_key_reference("release-a.test", &cert).unwrap();
+        store.set(&own, "SECRET-A").unwrap();
+        rule("release-a.test", &own)
+            .release_key_reference(&[])
+            .unwrap();
+        assert_eq!(store.get(&own), None);
+        // Another rule still uses it: kept.
+        let kept = new_client_cert_key_reference("release-b.test", &cert).unwrap();
+        store.set(&kept, "SECRET-B").unwrap();
+        let other = rule("release-b.test", &kept);
+        rule("release-b.test", &kept)
+            .release_key_reference(std::slice::from_ref(&other))
+            .unwrap();
+        assert_eq!(store.get(&kept).as_deref(), Some("SECRET-B"));
+        // A project that names another host's reference, or the host-only
+        // form, deletes nothing.
+        rule("evil.test", &kept).release_key_reference(&[]).unwrap();
+        assert_eq!(store.get(&kept).as_deref(), Some("SECRET-B"));
+        let legacy = client_cert_key_reference("release-c.test");
+        store.set(&legacy, "SECRET-C").unwrap();
+        rule("release-c.test", &legacy)
+            .release_key_reference(&[])
+            .unwrap();
+        assert_eq!(store.get(&legacy).as_deref(), Some("SECRET-C"));
+        // A rule with no reference has nothing to delete.
+        rule("none.test", "").release_key_reference(&[]).unwrap();
+        // Replacing a keyless entry that named its own reference releases it.
+        let mut rules = vec![rule("release-b.test", &kept)];
+        let fresh = ClientCertRule {
+            host_pattern: "release-b.test".into(),
+            ..Default::default()
+        };
+        // `fresh` is keyless too, which add_to still treats as a new entry
+        // for the host; the old entry is replaced and its secret deleted.
+        let added = ClientCertRule::add_to(&mut rules, fresh);
+        assert!(added.replaced && added.orphaned.is_none());
+        assert_eq!(store.get(&kept), None);
+        let _ = store.delete(&legacy);
     }
 }

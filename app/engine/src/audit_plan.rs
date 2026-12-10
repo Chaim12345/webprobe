@@ -55,6 +55,9 @@ pub struct AuditPlan {
     pub points: usize,
     /// Why nothing was attacked, or what was skipped; empty otherwise.
     pub note: String,
+    /// Burp's insertion point count for the request: every candidate point,
+    /// vetoed ones included (`insertion::burp_point_count`).
+    pub count: usize,
 }
 
 crate::net::tool_slot!(
@@ -92,6 +95,23 @@ pub fn forget(shared: &Shared, ids: &[u64]) {
     for id in ids {
         map.remove(id);
     }
+    shared.scan.forget_sends(ids);
+}
+
+/// Burp's insertion point counts, summed over `ids`.
+pub fn count(shared: &Shared, ids: &[u64]) -> usize {
+    let plans: AuditPlans = shared.tool_state.get_or_insert();
+    let map = plans.lock();
+    ids.iter()
+        .filter_map(|id| map.get(id))
+        .map(|p| p.count)
+        .sum()
+}
+
+/// Requests the audits' tasks sent, summed over `ids` (Burp's
+/// `Audit.requestCount()`: 0 for a passive audit, which sends nothing).
+pub fn sent(shared: &Shared, ids: &[u64]) -> usize {
+    ids.iter().map(|id| shared.scan.sends_of(*id)).sum()
 }
 
 /// Insertion points attacked and the first note, summed over `ids`.

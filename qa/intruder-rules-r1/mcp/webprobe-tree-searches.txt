@@ -1,3 +1,9 @@
+# Widget-tree searches cited in ../README.md ("Payload processing" claim).
+# The two ui_widget_tree calls below searched for the text "processing" and
+# for "prefix" in the Intruder Payloads view (README, Claims table). This log
+# was captured without the query arguments, so it does not record which call
+# was which query; both returned no nodes, so the order does not change the
+# claim. Fixes #898.
 ### ui_attach (0.1s)
 {"attached":{"label":"WebProbe","protocol_version":1,"transport":"127.0.0.1:5719"},"ok":true}
 ### ui_click (0.1s)

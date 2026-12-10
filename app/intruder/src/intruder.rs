@@ -200,6 +200,21 @@ impl Template {
         &self.defaults
     }
 
+    /// The template as text with its `§` markers, as [`Template::parse`]
+    /// reads it (#1253: a saved attack keeps its request this way).
+    pub fn marked_text(&self) -> String {
+        let mut out = String::new();
+        for (i, literal) in self.literals.iter().enumerate() {
+            out.push_str(literal);
+            if let Some(default) = self.defaults.get(i) {
+                out.push('§');
+                out.push_str(default);
+                out.push('§');
+            }
+        }
+        out
+    }
+
     /// The request with `values[i]` in position `i`; `None` keeps the original text.
     pub fn render(&self, values: &[Option<&str>]) -> String {
         let mut out = String::new();
@@ -463,13 +478,342 @@ pub enum NumberBase {
     Hex,
 }
 
-impl NumberBase {
-    fn render(self, magnitude: u64) -> String {
-        match self {
-            NumberBase::Decimal => magnitude.to_string(),
-            NumberBase::Hex => format!("{magnitude:x}"),
+/// A number as typed in one of Numbers' fields. Older projects stored the
+/// bounds as integers, so both forms load.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct NumText(pub String);
+
+impl From<i64> for NumText {
+    fn from(v: i64) -> Self {
+        NumText(v.to_string())
+    }
+}
+
+impl From<&str> for NumText {
+    fn from(v: &str) -> Self {
+        NumText(v.to_string())
+    }
+}
+
+impl serde::Serialize for NumText {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for NumText {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Any {
+            Int(i64),
+            Text(String),
+        }
+        Ok(match Any::deserialize(d)? {
+            Any::Int(v) => NumText(v.to_string()),
+            Any::Text(t) => NumText(t),
+        })
+    }
+}
+
+/// Burp's automatic Max integer digits (burp.Zrvd.ZA): the length of each
+/// bound written in decimal (a minus sign counts), the longer of the two.
+/// None when either bound cannot be read, and Burp leaves the field alone.
+pub fn bound_digits(from: &str, to: &str, hex: bool) -> Option<usize> {
+    let len = |t: &str| -> Option<usize> {
+        let v = if hex {
+            i32::from_str_radix(t.trim(), 16).ok()?
+        } else {
+            t.trim().parse::<i32>().ok()?
+        };
+        Some(v.to_string().len())
+    };
+    Some(len(from)?.max(len(to)?))
+}
+
+fn max_digits_default() -> usize {
+    127
+}
+
+/// An exact decimal: `mant` x 10^-`scale`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Dec {
+    mant: i128,
+    scale: u32,
+}
+
+impl Dec {
+    const ZERO: Dec = Dec { mant: 0, scale: 0 };
+
+    /// Plain decimal text ("-12", "0.25", ".5"); anything else is None.
+    fn parse(text: &str) -> Option<Dec> {
+        let t = text.trim();
+        let (neg, body) = match t.strip_prefix('-') {
+            Some(b) => (true, b),
+            None => (false, t.strip_prefix('+').unwrap_or(t)),
+        };
+        let (int, frac) = body.split_once('.').unwrap_or((body, ""));
+        if int.is_empty() && frac.is_empty()
+            || !int.bytes().chain(frac.bytes()).all(|b| b.is_ascii_digit())
+            || int.len() + frac.len() > 36
+        {
+            return None;
+        }
+        let mant: i128 = format!("{int}{frac}").parse().ok()?;
+        Some(Dec {
+            mant: if neg { -mant } else { mant },
+            scale: frac.len() as u32,
+        })
+    }
+
+    /// Hex text as Burp reads it in hex mode (BigInteger(text, 16)).
+    fn parse_hex(text: &str) -> Option<Dec> {
+        let t = text.trim();
+        let (neg, body) = match t.strip_prefix('-') {
+            Some(b) => (true, b),
+            None => (false, t.strip_prefix('+').unwrap_or(t)),
+        };
+        let v = i128::from_str_radix(body, 16).ok()?;
+        if body.is_empty() || body.starts_with(['+', '-']) {
+            return None;
+        }
+        Some(Dec {
+            mant: if neg { -v } else { v },
+            scale: 0,
+        })
+    }
+
+    fn rescale(self, scale: u32) -> Option<i128> {
+        self.mant
+            .checked_mul(10i128.checked_pow(scale.checked_sub(self.scale)?)?)
+    }
+
+    fn align(a: Dec, b: Dec) -> Option<(i128, i128, u32)> {
+        let s = a.scale.max(b.scale);
+        Some((a.rescale(s)?, b.rescale(s)?, s))
+    }
+
+    fn add(self, o: Dec) -> Option<Dec> {
+        let (a, b, s) = Dec::align(self, o)?;
+        Some(Dec {
+            mant: a.checked_add(b)?,
+            scale: s,
+        })
+    }
+
+    fn cmp(self, o: Dec) -> std::cmp::Ordering {
+        match Dec::align(self, o) {
+            Some((a, b, _)) => a.cmp(&b),
+            None => self.to_f64().total_cmp(&o.to_f64()),
         }
     }
+
+    fn signum(self) -> i128 {
+        self.mant.signum()
+    }
+
+    fn to_f64(self) -> f64 {
+        self.mant as f64 / 10f64.powi(self.scale as i32)
+    }
+
+    /// Integer part, cut toward zero (BigDecimal.toBigInteger).
+    fn trunc(self) -> i128 {
+        self.mant / 10i128.pow(self.scale.min(38))
+    }
+
+    fn is_integer(self) -> bool {
+        self.mant % 10i128.pow(self.scale.min(38)) == 0
+    }
+
+    fn from_f64(v: f64) -> Dec {
+        // Shortest text that reads back as v, like BigDecimal.valueOf.
+        let text = format!("{v:?}");
+        Dec::parse(&text).unwrap_or(Dec::ZERO)
+    }
+}
+
+/// java.text.NumberFormat with grouping off and the given digit limits,
+/// rounding HALF_EVEN (the JDK default Burp keeps).
+fn java_number_format(
+    v: Dec,
+    min_int: usize,
+    max_int: usize,
+    min_frac: usize,
+    max_frac: usize,
+) -> String {
+    // NumberFormat raises a maximum to a larger minimum set after it.
+    let max_int = max_int.max(min_int);
+    let max_frac = max_frac.max(min_frac);
+    let neg = v.mant < 0;
+    let mag = v.mant.unsigned_abs();
+    let max_frac = max_frac.min(38) as u32;
+    // Round to max_frac fraction digits.
+    let (digits, scale) = if v.scale > max_frac {
+        let cut = 10u128.pow(v.scale - max_frac);
+        let (q, r) = (mag / cut, mag % cut);
+        let half = cut / 2;
+        let up = r > half || (r == half && q % 2 == 1);
+        (q + up as u128, max_frac)
+    } else {
+        (mag, v.scale)
+    };
+    let mut text = digits.to_string();
+    if text.len() <= scale as usize {
+        text = format!("{}{text}", "0".repeat(scale as usize + 1 - text.len()));
+    }
+    let (int_part, frac_part) = text.split_at(text.len() - scale as usize);
+    let mut frac = frac_part.trim_end_matches('0').to_string();
+    while frac.len() < min_frac {
+        frac.push('0');
+    }
+    let mut int = int_part.trim_start_matches('0').to_string();
+    if int.len() > max_int {
+        int = int[int.len() - max_int..].to_string();
+    }
+    while int.len() < min_int {
+        int.insert(0, '0');
+    }
+    let mut out = String::new();
+    if neg {
+        out.push('-');
+    }
+    if int.is_empty() && frac.is_empty() {
+        out.push('0');
+        return out;
+    }
+    out.push_str(&int);
+    if !frac.is_empty() {
+        out.push('.');
+        out.push_str(&frac);
+    }
+    out
+}
+
+/// Burp's hex payload text (burp.Zccg.ZrC): lowercase BigInteger hex, zeros
+/// inserted at the very front up to `min`, then cut to its first `max`
+/// characters.
+fn burp_hex(v: i128, min: usize, max: usize) -> String {
+    let mut s = if v < 0 {
+        format!("-{:x}", v.unsigned_abs())
+    } else {
+        format!("{v:x}")
+    };
+    while s.len() < min {
+        s.insert(0, '0');
+    }
+    s.truncate(max);
+    s
+}
+
+/// A small random source for Numbers' random mode: Burp draws from
+/// Math.random, so no seed is kept.
+fn random_unit(state: &mut u64) -> f64 {
+    *state ^= *state << 13;
+    *state ^= *state >> 7;
+    *state ^= *state << 17;
+    (*state >> 11) as f64 / (1u64 << 53) as f64
+}
+
+fn random_seed() -> u64 {
+    use std::hash::{BuildHasher, Hasher};
+    let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+    h.write_u64(0x9e37_79b9_7f4a_7c15);
+    h.finish() | 1
+}
+
+fn numbers_payloads(
+    random: bool,
+    from: &NumText,
+    to: &NumText,
+    step: &NumText,
+    how_many: u32,
+    base: NumberBase,
+    digits: (usize, usize, usize, usize),
+) -> Vec<String> {
+    let hex = base == NumberBase::Hex;
+    // Burp's panel stores "0" for a field it cannot read.
+    let read = |t: &NumText| {
+        if hex {
+            Dec::parse_hex(&t.0)
+        } else {
+            Dec::parse(&t.0)
+        }
+        .unwrap_or(Dec::ZERO)
+    };
+    let (from, to, step) = (read(from), read(to), read(step));
+    let (min_i, max_i, min_f, max_f) = digits;
+    let write = |v: Dec| {
+        if hex {
+            burp_hex(v.trunc(), min_i, max_i)
+        } else {
+            java_number_format(v, min_i, max_i, min_f, max_f)
+        }
+    };
+    let mut out = Vec::new();
+    if random {
+        let mut seed = random_seed();
+        let (lo, span) = (from.to_f64(), to.to_f64() - from.to_f64());
+        for _ in 0..(how_many as usize).min(MAX_PAYLOADS) {
+            let v = Dec::from_f64(lo + random_unit(&mut seed) * span);
+            out.push(write(if hex {
+                Dec {
+                    mant: v.trunc(),
+                    scale: 0,
+                }
+            } else {
+                v
+            }));
+        }
+        return out;
+    }
+    // burp.Zemz.Zl: no payloads for a zero step, a fractional hex step or a
+    // step pointing away from `to`.
+    let rising = to.cmp(from) != std::cmp::Ordering::Less;
+    if step.signum() == 0
+        || (hex && !step.is_integer())
+        || (from.cmp(to) == std::cmp::Ordering::Greater && step.signum() > 0)
+        || (to.cmp(from) == std::cmp::Ordering::Greater && step.signum() < 0)
+    {
+        return out;
+    }
+    let (mut v, step) = if hex {
+        (
+            Dec {
+                mant: from.trunc(),
+                scale: 0,
+            },
+            Dec {
+                mant: step.trunc(),
+                scale: 0,
+            },
+        )
+    } else {
+        (from, step)
+    };
+    let to = if hex {
+        Dec {
+            mant: to.trunc(),
+            scale: 0,
+        }
+    } else {
+        to
+    };
+    while out.len() < MAX_PAYLOADS {
+        let past = if rising {
+            v.cmp(to) == std::cmp::Ordering::Greater
+        } else {
+            v.cmp(to) == std::cmp::Ordering::Less
+        };
+        if past {
+            break;
+        }
+        out.push(write(v));
+        match v.add(step) {
+            Some(next) => v = next,
+            None => break,
+        }
+    }
+    out
 }
 
 /// Where a payload set comes from. `generate` is deterministic: the same source
@@ -487,14 +831,29 @@ pub enum PayloadSource {
     SimpleList { items: Vec<String> },
     /// Lines of a file, read when the set is generated (not when it is edited).
     RuntimeFile { path: String },
-    /// An arithmetic run in base 10 or 16, zero-padded to `min_digits`.
+    /// Burp's Numbers payloads (burp.Zccg, settings burp.Zht4, 2026.7.1):
+    /// a sequential run from `from` towards `to` by `step`, or `how_many`
+    /// random values between them; decimal values are written the way
+    /// java.text.NumberFormat writes them with the four digit limits, hex
+    /// values as lowercase hex padded to `min_digits` and cut to
+    /// `max_int_digits`. Bounds are decimal text, as in Burp's fields.
     Numbers {
-        from: i64,
-        to: i64,
-        step: i64,
+        #[serde(default)]
+        random: bool,
+        from: NumText,
+        to: NumText,
+        step: NumText,
+        #[serde(default)]
+        how_many: u32,
         base: NumberBase,
+        /// Minimum integer digits.
         min_digits: usize,
+        #[serde(default = "max_digits_default")]
+        max_int_digits: usize,
+        /// Minimum fraction digits.
         fraction_digits: usize,
+        #[serde(default = "max_digits_default")]
+        max_fraction_digits: usize,
     },
     /// Every combination over `charset`, shortest first, charset order preserved.
     BruteForcer {
@@ -502,21 +861,45 @@ pub enum PayloadSource {
         min_len: usize,
         max_len: usize,
     },
-    /// Unix timestamps rendered with a strftime subset, UTC only.
+    /// Burp's Dates payloads (burp.Zccj, settings burp.Zbtv, panel
+    /// burp.Zrvf, 2026.7.1): each date from `from` to `to` inclusive,
+    /// stepping `step` `unit`s, written with one of Burp's six preset
+    /// formats or a java.time DateTimeFormatter pattern.
     Dates {
-        from: u64,
-        to: u64,
-        step_secs: u64,
+        from: DateText,
+        to: DateText,
+        #[serde(default = "one_step")]
+        step: u32,
+        #[serde(default)]
+        unit: DateUnit,
+        /// Index into `DATE_PRESETS`; None uses the custom `format`.
+        #[serde(default)]
+        preset: Option<u8>,
+        #[serde(deserialize_with = "legacy_date_format")]
         format: String,
+        /// Older projects stepped in seconds; read once, never written.
+        #[serde(default, skip_serializing)]
+        step_secs: Option<u64>,
     },
     /// The base string repeated and truncated to each length in the range.
+    /// Burp's character blocks (burp.Zccr, 2026.7.1): the base string's
+    /// bytes repeated and cut to each length from `min_len` to `max_len`
+    /// by `step`.
     CharacterBlocks {
         base: String,
         min_len: usize,
         max_len: usize,
+        #[serde(default = "one_usize")]
+        step: usize,
     },
     /// Empty payloads (the request is sent unchanged `count` times).
-    NullPayloads { count: usize },
+    /// Burp's "Continue indefinitely" is `indefinite`; WebProbe stops at
+    /// MAX_PAYLOADS empty payloads.
+    NullPayloads {
+        count: usize,
+        #[serde(default)]
+        indefinite: bool,
+    },
     /// Each list item in every selected case form, in Burp's option order.
     CaseModification {
         items: Vec<String>,
@@ -527,7 +910,10 @@ pub enum PayloadSource {
         proper_name: bool,
     },
     /// The base value with each character position in turn bumped by one.
-    CharacterFrobber { base: String },
+    /// Burp's frobber (burp.Zcc0): each byte of the base in turn raised by
+    /// one (0xff wraps to 0x00). `base` None operates on the payload
+    /// position's base value, Burp's default.
+    CharacterFrobber { base: Option<String> },
     /// Burp's custom iterator (burp.Zcce): up to eight positions, each a list
     /// of items written followed by that position's separator; position 1
     /// varies fastest. `lists` and `separators` hold eight entries each.
@@ -1097,8 +1483,10 @@ fn ecb_shuffles(base: &str, hex: bool, block_size: usize, extra: &[String]) -> V
     out
 }
 
-/// Burp's case-modification forms (documented: "To Propername" lowers the
-/// rest of the word, "To ProperName" keeps it).
+/// Burp's case-modification forms, in the order Burp's generator emits
+/// them (burp.Zcc6, 2026.7.1): unchanged, ProperName (first letter upper,
+/// rest kept), Propername (rest lower), upper, lower; a form already in the
+/// item's list is skipped. Only ASCII letters change, as in Burp.
 fn case_forms(
     item: &str,
     no_change: bool,
@@ -1107,14 +1495,6 @@ fn case_forms(
     propername: bool,
     proper_name: bool,
 ) -> Vec<String> {
-    let cap = |rest: String| {
-        let mut c = item.chars();
-        match c.next() {
-            Some(f) => f.to_uppercase().collect::<String>() + &rest,
-            None => String::new(),
-        }
-    };
-    let tail: String = item.chars().skip(1).collect();
     let mut out: Vec<String> = Vec::new();
     let mut push = |v: String| {
         if !out.contains(&v) {
@@ -1124,17 +1504,59 @@ fn case_forms(
     if no_change {
         push(item.to_string());
     }
-    if lower {
-        push(item.to_lowercase());
-    }
-    if upper {
-        push(item.to_uppercase());
+    if proper_name {
+        push(proper_name_form(item, false));
     }
     if propername {
-        push(cap(tail.to_lowercase()));
+        push(proper_name_form(item, true));
     }
-    if proper_name {
-        push(cap(tail.clone()));
+    if upper {
+        push(item.to_ascii_uppercase());
+    }
+    if lower {
+        push(item.to_ascii_lowercase());
+    }
+    out
+}
+
+/// Burp's brute forcer (burp.Zcc1 with the start state of burp.Zup6.ZE,
+/// 2026.7.1; checked on a live 2026.7.3): a counter per position where the
+/// FIRST character varies fastest, so "ba" over lengths 1-2 gives
+/// b, a, bb, ab, ba, aa. A minimum length of 0 starts with an empty payload.
+fn brute_force(charset: &str, min_len: usize, max_len: usize) -> Vec<String> {
+    let alphabet: Vec<char> = charset.chars().collect();
+    let n = alphabet.len() as isize;
+    if n == 0 || max_len == 0 || min_len > max_len {
+        return Vec::new();
+    }
+    // -1 marks an unused position; position 0 starts one step early.
+    let mut counter: Vec<isize> = (0..max_len)
+        .map(|i| match i {
+            0 if min_len == 0 => -2,
+            0 => -1,
+            i if i < min_len => 0,
+            _ => -1,
+        })
+        .collect();
+    let mut out = Vec::new();
+    while out.len() < MAX_PAYLOADS {
+        counter[0] += 1;
+        let mut i = 0;
+        while i + 1 < max_len && counter[i] >= n {
+            counter[i] = 0;
+            counter[i + 1] += 1;
+            i += 1;
+        }
+        if counter[max_len - 1] == n {
+            break;
+        }
+        out.push(
+            counter
+                .iter()
+                .take_while(|c| **c >= 0)
+                .map(|c| alphabet[*c as usize])
+                .collect(),
+        );
     }
     out
 }
@@ -1187,34 +1609,48 @@ impl PayloadSource {
                 percent_prefix: true,
                 lowercase: true,
             },
+            // burp.Zrvo: base "A", lengths 100 to 1000 by 50.
             PayloadSource::CharacterBlocks {
                 base: "A".into(),
-                min_len: 10,
-                max_len: 100,
+                min_len: 100,
+                max_len: 1000,
+                step: 50,
             },
+            // burp.Zrvd: From and To blank, Step 1, Sequential, Decimal and
+            // every digit field 0 until From or To is typed.
             PayloadSource::Numbers {
-                from: 1,
-                to: 10,
-                step: 1,
+                random: false,
+                from: NumText::default(),
+                to: NumText::default(),
+                step: "1".into(),
+                how_many: 0,
                 base: NumberBase::Decimal,
-                min_digits: 1,
+                min_digits: 0,
+                max_int_digits: 0,
                 fraction_digits: 0,
+                max_fraction_digits: 0,
             },
+            // burp.Zrvf: From and To today, Step 1 Days, the first preset.
             PayloadSource::Dates {
-                from: 1_700_000_000,
-                to: 1_700_000_000 + 6 * 86_400,
-                step_secs: 86_400,
-                format: "%Y-%m-%d".into(),
+                from: DateText::of(local_today()),
+                to: DateText::of(local_today()),
+                step: 1,
+                unit: DateUnit::Days,
+                preset: Some(0),
+                format: DATE_CUSTOM_DEFAULT.into(),
+                step_secs: None,
             },
             PayloadSource::BruteForcer {
                 charset: "abcdefghijklmnopqrstuvwxyz0123456789".into(),
                 min_len: 4,
                 max_len: 4,
             },
-            PayloadSource::NullPayloads { count: 10 },
-            PayloadSource::CharacterFrobber {
-                base: String::new(),
+            PayloadSource::NullPayloads {
+                count: 10,
+                indefinite: false,
             },
+            // burp.Zrv_: "Base value of payload position" selected.
+            PayloadSource::CharacterFrobber { base: None },
             // burp.Zxnb: base value of the position, literal, all 8 bits.
             PayloadSource::BitFlipper {
                 base: None,
@@ -1322,6 +1758,7 @@ impl PayloadSource {
             self,
             PayloadSource::BitFlipper { base: None, .. }
                 | PayloadSource::EcbBlockShuffler { base: None, .. }
+                | PayloadSource::CharacterFrobber { base: None }
         )
     }
 
@@ -1339,6 +1776,7 @@ impl PayloadSource {
                 block_size,
                 extra,
             } => ecb_shuffles(position_base, *hex, *block_size, extra),
+            PayloadSource::CharacterFrobber { base: None } => frob(position_base),
             other => other.generate(),
         }
     }
@@ -1383,81 +1821,65 @@ impl PayloadSource {
                 }
             }
             PayloadSource::Numbers {
+                random,
                 from,
                 to,
                 step,
+                how_many,
                 base,
                 min_digits,
+                max_int_digits,
                 fraction_digits,
-            } => {
-                let step = if *step == 0 { 1 } else { *step };
-                number_run(*from, *to, step)
-                    .map(|v| format_number(v, *base, *min_digits, *fraction_digits))
-                    .collect()
-            }
+                max_fraction_digits,
+            } => numbers_payloads(
+                *random,
+                from,
+                to,
+                step,
+                *how_many,
+                *base,
+                (
+                    *min_digits,
+                    *max_int_digits,
+                    *fraction_digits,
+                    *max_fraction_digits,
+                ),
+            ),
             PayloadSource::BruteForcer {
                 charset,
                 min_len,
                 max_len,
-            } => {
-                let alphabet: Vec<char> = charset.chars().collect();
-                if alphabet.is_empty() || min_len > max_len {
-                    return Vec::new();
-                }
-                let mut out = Vec::new();
-                for len in *min_len..=*max_len {
-                    let mut index = vec![0usize; len];
-                    loop {
-                        if out.len() >= MAX_PAYLOADS {
-                            return out;
-                        }
-                        out.push(index.iter().map(|&i| alphabet[i]).collect());
-                        // Odometer: the last character varies fastest.
-                        let mut j = len;
-                        let mut carry = true;
-                        while j > 0 && carry {
-                            j -= 1;
-                            index[j] += 1;
-                            if index[j] < alphabet.len() {
-                                carry = false;
-                            } else {
-                                index[j] = 0;
-                            }
-                        }
-                        if carry {
-                            break;
-                        }
-                    }
-                }
-                out
-            }
+            } => brute_force(charset, *min_len, *max_len),
             PayloadSource::Dates {
                 from,
                 to,
-                step_secs,
+                step,
+                unit,
+                preset,
                 format,
+                step_secs,
             } => {
-                let step = if *step_secs == 0 { 1 } else { *step_secs };
-                date_run(*from, *to, step)
-                    .map(|t| format_date(t, format))
-                    .collect()
+                let (step, unit) = match step_secs {
+                    Some(secs) => (((secs / 86_400).max(1)) as u32, DateUnit::Days),
+                    None => (*step, *unit),
+                };
+                dates_payloads(from, to, step, unit, *preset, format)
             }
             PayloadSource::CharacterBlocks {
                 base,
                 min_len,
                 max_len,
-            } => {
-                let chars: Vec<char> = base.chars().collect();
-                if chars.is_empty() || min_len > max_len {
-                    return Vec::new();
-                }
-                (*min_len..=*max_len)
-                    .take(MAX_PAYLOADS)
-                    .map(|len| chars.iter().copied().cycle().take(len).collect())
-                    .collect()
-            }
-            PayloadSource::NullPayloads { count } => {
-                vec![String::new(); (*count).min(MAX_PAYLOADS)]
+                step,
+            } => character_blocks(base, *min_len, *max_len, *step),
+            PayloadSource::NullPayloads { count, indefinite } => {
+                vec![
+                    String::new();
+                    if *indefinite {
+                        MAX_PAYLOADS
+                    } else {
+                        (*count).min(MAX_PAYLOADS)
+                    }
+                ]
             }
             PayloadSource::Extension { payloads, .. } => {
                 payloads.iter().take(MAX_PAYLOADS).cloned().collect()
@@ -1475,16 +1897,7 @@ impl PayloadSource {
                 .flat_map(|i| case_forms(i, *no_change, *lower, *upper, *propername, *proper_name))
                 .take(MAX_PAYLOADS)
                 .collect(),
-            PayloadSource::CharacterFrobber { base } => {
-                let chars: Vec<char> = base.chars().collect();
-                (0..chars.len())
-                    .map(|i| {
-                        let mut v = chars.clone();
-                        v[i] = char::from_u32(v[i] as u32 + 1).unwrap_or(v[i]);
-                        v.into_iter().collect()
-                    })
-                    .collect()
-            }
+            PayloadSource::CharacterFrobber { base } => frob(base.as_deref().unwrap_or("")),
             PayloadSource::CustomIterator { lists, separators } => {
                 custom_iterations(lists, separators)
             }
@@ -1549,9 +1962,12 @@ impl PayloadSource {
             )
             .map(|text| read_payload_lines(&text).len())
             .unwrap_or(0),
-            PayloadSource::Numbers { from, to, step, .. } => {
-                number_run(*from, *to, if *step == 0 { 1 } else { *step }).count()
-            }
+            PayloadSource::Numbers {
+                random: true,
+                how_many,
+                ..
+            } => (*how_many as usize).min(MAX_PAYLOADS),
+            PayloadSource::Numbers { .. } => self.generate().len(),
             PayloadSource::BruteForcer {
                 charset,
                 min_len,
@@ -1569,24 +1985,15 @@ impl PayloadSource {
                 }
                 total
             }
-            PayloadSource::Dates {
-                from,
-                to,
-                step_secs,
-                ..
-            } => date_run(*from, *to, if *step_secs == 0 { 1 } else { *step_secs }).count(),
-            PayloadSource::CharacterBlocks {
-                base,
-                min_len,
-                max_len,
-            } => {
-                if base.is_empty() || min_len > max_len {
-                    0
+            PayloadSource::Dates { .. } => self.generate().len(),
+            PayloadSource::CharacterBlocks { .. } => self.generate().len(),
+            PayloadSource::NullPayloads { count, indefinite } => {
+                if *indefinite {
+                    MAX_PAYLOADS
                 } else {
-                    (max_len - min_len + 1).min(MAX_PAYLOADS)
+                    (*count).min(MAX_PAYLOADS)
                 }
             }
-            PayloadSource::NullPayloads { count } => (*count).min(MAX_PAYLOADS),
             PayloadSource::Extension { payloads, .. } => payloads.len().min(MAX_PAYLOADS),
             PayloadSource::CaseModification { .. } | PayloadSource::CharacterFrobber { .. } => {
                 self.generate().len()
@@ -2024,6 +2431,12 @@ pub fn requests_specs(
     Ok(out)
 }
 
+/// Why a set's processing rules cannot run (#891): the message names the
+/// set and the rule.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{0}")]
+pub struct RuleError(pub String);
+
 /// A payload processor failed on a recursive-grep payload (its text).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
@@ -2037,15 +2450,20 @@ pub struct PayloadProcessError(pub String);
 #[derive(Debug, Clone)]
 pub struct RecursiveWalk {
     kind: AttackType,
-    specs: Vec<SetSpec>,
+    /// Shared and never changed by the walk, so cloning a walk (the
+    /// processor path probes a copy per request, #708 item 6) copies a
+    /// pointer, not every set's payload list.
+    specs: std::sync::Arc<[SetSpec]>,
     rec: usize,
-    initial: String,
+    /// The walk's strings are shared too: an extracted value or a payload
+    /// can be large, and a probe copy should not copy it (#1110 review).
+    initial: std::sync::Arc<str>,
     extract_index: usize,
     stop_on_duplicate: bool,
     position: usize,
     step: usize,
-    next: Option<String>,
-    previous: Option<String>,
+    next: Option<std::sync::Arc<str>>,
+    previous: Option<std::sync::Arc<str>>,
 }
 
 impl RecursiveWalk {
@@ -2062,9 +2480,10 @@ impl RecursiveWalk {
         else {
             return None;
         };
+        let initial: std::sync::Arc<str> = initial.into();
         Some(Self {
             kind,
-            specs: specs.to_vec(),
+            specs: specs.into(),
             rec,
             next: Some(initial.clone()),
             initial,
@@ -2130,7 +2549,7 @@ impl RecursiveWalk {
             {
                 return Ok(None);
             }
-            let sent = process(&payload, base_position)?;
+            let sent = process(&payload[..], base_position)?;
             let mut values: Vec<Option<&str>> = vec![None; n];
             match self.kind {
                 AttackType::Sniper => values[self.position] = Some(sent.as_str()),
@@ -2152,7 +2571,7 @@ impl RecursiveWalk {
                 }
             }
             let out = attack(template, &values);
-            self.previous = Some(payload.clone());
+            self.previous = Some(payload);
             self.next = None;
             self.step += 1;
             return Ok(Some(out));
@@ -2162,7 +2581,10 @@ impl RecursiveWalk {
     /// Feed the Grep - Extract results of the response to the last request.
     /// A missing item or no match ends the walk (Burp's `Zwi0.Zb` stores null).
     pub fn feed(&mut self, extracts: &[Option<String>]) {
-        self.next = extracts.get(self.extract_index).cloned().flatten();
+        self.next = extracts
+            .get(self.extract_index)
+            .and_then(|v| v.as_deref())
+            .map(std::sync::Arc::from);
     }
 }
 
@@ -2181,87 +2603,448 @@ fn read_payload_lines(text: &str) -> Vec<String> {
         .collect()
 }
 
-/// The numbers of a run, capped at `MAX_PAYLOADS`; an empty or inverted range
-/// yields nothing. Iterates without materialising, so `len` stays cheap.
-fn number_run(from: i64, to: i64, step: i64) -> impl Iterator<Item = i64> {
-    let step = step.abs();
-    let mut current = from;
-    std::iter::from_fn(move || {
-        if (step > 0 && current > to) || (step == 0) {
-            return None;
-        }
-        let value = current;
-        current = current.saturating_add(step);
-        Some(value)
-    })
-    .take(MAX_PAYLOADS)
+/// A calendar date as "YYYY-MM-DD". Older projects stored Unix seconds.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct DateText(pub String);
+
+impl DateText {
+    pub fn of(date: time::Date) -> Self {
+        DateText(format!(
+            "{:04}-{:02}-{:02}",
+            date.year(),
+            u8::from(date.month()),
+            date.day()
+        ))
+    }
+
+    pub fn date(&self) -> Option<time::Date> {
+        let mut it = self.0.trim().splitn(3, '-');
+        let y: i32 = it.next()?.parse().ok()?;
+        let m: u8 = it.next()?.parse().ok()?;
+        let d: u8 = it.next()?.parse().ok()?;
+        let month = time::Month::try_from(m).ok()?;
+        time::Date::from_calendar_date(y, month, d.min(month.length(y))).ok()
+    }
 }
 
-fn format_number(
-    value: i64,
-    base: NumberBase,
-    min_digits: usize,
-    fraction_digits: usize,
-) -> String {
-    let magnitude = value.unsigned_abs();
-    let digits = base.render(magnitude);
-    let padded = format!("{digits:0>min_digits$}");
+impl serde::Serialize for DateText {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.0)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for DateText {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(untagged)]
+        enum Any {
+            Secs(u64),
+            Text(String),
+        }
+        Ok(match Any::deserialize(d)? {
+            Any::Secs(s) => DateText::of(
+                time::OffsetDateTime::from_unix_timestamp(s.min(253_402_300_799) as i64)
+                    .map(|t| t.date())
+                    .unwrap_or(time::Date::MIN),
+            ),
+            Any::Text(t) => DateText(t),
+        })
+    }
+}
+
+/// Burp's step units (Days, Weeks, Months, Years).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, serde::Serialize, serde::Deserialize)]
+pub enum DateUnit {
+    #[default]
+    Days,
+    Weeks,
+    Months,
+    Years,
+}
+
+impl DateUnit {
+    pub const ALL: [DateUnit; 4] = [
+        DateUnit::Days,
+        DateUnit::Weeks,
+        DateUnit::Months,
+        DateUnit::Years,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            DateUnit::Days => "Days",
+            DateUnit::Weeks => "Weeks",
+            DateUnit::Months => "Months",
+            DateUnit::Years => "Years",
+        }
+    }
+}
+
+/// Burp's six preset date formats (burp.Ze78, en_US): SHORT, MEDIUM and
+/// LONG localized dates, then three fixed patterns.
+pub const DATE_PRESETS: [&str; 6] = [
+    "M/d/yy",
+    "MMM d, y",
+    "MMMM d, y",
+    "E d/M/y",
+    "MM/yy",
+    "MM/yyyy",
+];
+
+/// The custom format Burp's panel starts with.
+pub const DATE_CUSTOM_DEFAULT: &str = "E dd.MM.yyyy";
+
+fn one_usize() -> usize {
+    1
+}
+
+/// Burp's frobber over its byte view of `base`: one payload per byte, that
+/// byte raised by one and wrapped, as Java's byte++ does.
+fn frob(base: &str) -> Vec<String> {
+    let bytes = latin1_bytes(base);
+    (0..bytes.len().min(MAX_PAYLOADS))
+        .map(|i| {
+            let mut v = bytes.clone();
+            v[i] = v[i].wrapping_add(1);
+            latin1_string(&v)
+        })
+        .collect()
+}
+
+/// Burp's character blocks: the base bytes repeated and cut to each length.
+fn character_blocks(base: &str, min_len: usize, max_len: usize, step: usize) -> Vec<String> {
+    let bytes = latin1_bytes(base);
+    if bytes.is_empty() || step == 0 || min_len > max_len {
+        return Vec::new();
+    }
+    (min_len..=max_len)
+        .step_by(step)
+        .take(MAX_PAYLOADS)
+        .map(|len| latin1_string(&bytes.iter().copied().cycle().take(len).collect::<Vec<u8>>()))
+        .collect()
+}
+
+fn one_step() -> u32 {
+    1
+}
+
+/// Older projects held a strftime subset; turn it into the same java.time
+/// pattern. A pattern without % codes is read as it is.
+fn legacy_date_format<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+    let text = <String as serde::Deserialize>::deserialize(d)?;
+    if !text.contains('%') {
+        return Ok(text);
+    }
     let mut out = String::new();
-    if value < 0 {
-        out.push('-');
-    }
-    out.push_str(&padded);
-    if fraction_digits > 0 {
-        out.push('.');
-        out.extend(std::iter::repeat_n('0', fraction_digits));
-    }
-    out
-}
-
-fn date_run(from: u64, to: u64, step: u64) -> impl Iterator<Item = u64> {
-    let mut current = from;
-    std::iter::from_fn(move || {
-        if current > to {
-            return None;
+    let mut literal = String::new();
+    let flush = |out: &mut String, literal: &mut String| {
+        if !literal.is_empty() {
+            out.push('\'');
+            out.push_str(&literal.replace('\'', "''"));
+            out.push('\'');
+            literal.clear();
         }
-        let value = current;
-        current = current.saturating_add(step);
-        Some(value)
-    })
-    .take(MAX_PAYLOADS)
+    };
+    let mut chars = text.chars();
+    while let Some(c) = chars.next() {
+        let code = if c == '%' { chars.next() } else { None };
+        let field = match code {
+            Some('Y') => "yyyy",
+            Some('m') => "MM",
+            Some('d') => "dd",
+            Some('H') => "HH",
+            Some('M') => "mm",
+            Some('S') => "ss",
+            Some(other) => {
+                if other != '%' {
+                    literal.push('%');
+                }
+                literal.push(other);
+                continue;
+            }
+            None if c == '%' => {
+                literal.push('%');
+                continue;
+            }
+            None => {
+                if c.is_ascii_alphabetic() || c == '\'' {
+                    literal.push(c);
+                } else {
+                    flush(&mut out, &mut literal);
+                    out.push(c);
+                }
+                continue;
+            }
+        };
+        flush(&mut out, &mut literal);
+        out.push_str(field);
+    }
+    flush(&mut out, &mut literal);
+    Ok(out)
 }
 
-/// strftime subset for Intruder dates: `%Y %m %d %H %M %S %s`, plus `%%`.
-/// Anything else is copied through untouched.
-fn format_date(secs: u64, format: &str) -> String {
-    // The calendar comes from the `time` crate, which stops at the year
-    // 9999; a later value is shown as its last second.
-    const LAST_SECOND: u64 = 253_402_300_799;
-    let at = time::OffsetDateTime::from_unix_timestamp(secs.min(LAST_SECOND) as i64)
-        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
-    let (year, month, day) = (at.year(), u8::from(at.month()), at.day());
-    let (hour, minute, second) = (at.hour(), at.minute(), at.second());
-    let mut out = String::with_capacity(format.len() + 8);
-    let mut chars = format.chars();
-    while let Some(c) = chars.next() {
-        if c != '%' {
-            out.push(c);
+/// The offset the zone fields (X, Z, O, z) are written for. Burp uses the
+/// system zone; WebProbe carries no time-zone data and writes UTC.
+fn local_offset() -> time::UtcOffset {
+    time::UtcOffset::UTC
+}
+
+/// Today in the local zone, for a new Dates set (Burp fills in today).
+pub fn local_today() -> time::Date {
+    time::OffsetDateTime::now_utc()
+        .to_offset(local_offset())
+        .date()
+}
+
+const MONTHS: [&str; 12] = [
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
+];
+const DAYS: [&str; 7] = [
+    "Sunday",
+    "Monday",
+    "Tuesday",
+    "Wednesday",
+    "Thursday",
+    "Friday",
+    "Saturday",
+];
+
+/// java.time.format.DateTimeFormatter.ofPattern(pattern) in en_US, applied
+/// to a local date-time at `offset`. None for a pattern Java refuses.
+/// Zone names need a time-zone database WebProbe does not carry, so z and
+/// V write the offset as GMT+hh:mm.
+pub fn java_date_format(
+    pattern: &str,
+    at: time::PrimitiveDateTime,
+    offset: time::UtcOffset,
+) -> Option<String> {
+    let date = at.date();
+    let (year, month, day) = (date.year(), u8::from(date.month()), date.day());
+    let sun0 = date.weekday().number_days_from_sunday() as i64;
+    let hour = at.hour();
+    let pad = |v: i64, n: usize| {
+        if v < 0 {
+            format!("-{:0>n$}", -v)
+        } else {
+            format!("{v:0>n$}")
+        }
+    };
+    // Week-based year and week (US: weeks start Sunday, week 1 holds 1 Jan).
+    let week_start = date - time::Duration::days(sun0);
+    let week_end = week_start + time::Duration::days(6);
+    let (wb_year, wb_week) = if week_end.year() > year {
+        (year + 1, 1)
+    } else {
+        let jan1 = time::Date::from_calendar_date(year, time::Month::January, 1).ok()?;
+        let off = jan1.weekday().number_days_from_sunday() as i64;
+        (year, (date.ordinal() as i64 - 1 + off) / 7 + 1)
+    };
+    let first = date.replace_day(1).ok()?;
+    let week_of_month = (day as i64 - 1 + first.weekday().number_days_from_sunday() as i64) / 7 + 1;
+    let secs = offset.whole_seconds();
+    let (oh, om) = (
+        (secs.abs() / 3600) as i64,
+        ((secs.abs() % 3600) / 60) as i64,
+    );
+    let sign = if secs < 0 { '-' } else { '+' };
+    let nano = at.nanosecond() as i64;
+    let year_text = |y: i64, n: usize| match n {
+        2 => format!("{:02}", y.rem_euclid(100)),
+        1 => y.to_string(),
+        _ => pad(y, n),
+    };
+    let mut out = String::new();
+    let chars: Vec<char> = pattern.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\'' {
+            // 'literal', '' is one quote.
+            if chars.get(i + 1) == Some(&'\'') {
+                out.push('\'');
+                i += 2;
+                continue;
+            }
+            let mut j = i + 1;
+            loop {
+                match chars.get(j) {
+                    None => return None,
+                    Some('\'') if chars.get(j + 1) == Some(&'\'') => {
+                        out.push('\'');
+                        j += 2;
+                    }
+                    Some('\'') => break,
+                    Some(&ch) => {
+                        out.push(ch);
+                        j += 1;
+                    }
+                }
+            }
+            i = j + 1;
             continue;
         }
-        match chars.next() {
-            Some('Y') => out.push_str(&format!("{year:04}")),
-            Some('m') => out.push_str(&format!("{month:02}")),
-            Some('d') => out.push_str(&format!("{day:02}")),
-            Some('H') => out.push_str(&format!("{hour:02}")),
-            Some('M') => out.push_str(&format!("{minute:02}")),
-            Some('S') => out.push_str(&format!("{second:02}")),
-            Some('s') => out.push_str(&secs.to_string()),
-            Some('%') => out.push('%'),
-            Some(other) => {
-                out.push('%');
-                out.push(other);
+        if matches!(c, '{' | '}' | '#') {
+            return None;
+        }
+        if c == '[' || c == ']' {
+            i += 1;
+            continue;
+        }
+        if !c.is_ascii_alphabetic() {
+            out.push(c);
+            i += 1;
+            continue;
+        }
+        let mut n = 1;
+        while chars.get(i + n) == Some(&c) {
+            n += 1;
+        }
+        i += n;
+        let m = month as usize;
+        let text = match (c, n) {
+            ('G', 1..=3) => "AD".to_string(),
+            ('G', 4) => "Anno Domini".into(),
+            ('G', 5) => "A".into(),
+            ('y' | 'u', _) => year_text(year as i64, n),
+            ('Y', _) => year_text(wb_year as i64, n),
+            ('M' | 'L', 1) => month.to_string(),
+            ('M' | 'L', 2) => pad(month as i64, 2),
+            ('M' | 'L', 3) => MONTHS[m - 1][..3].to_string(),
+            ('M' | 'L', 4) => MONTHS[m - 1].to_string(),
+            ('M' | 'L', 5) => MONTHS[m - 1][..1].to_string(),
+            ('d', 1..=2) => pad(day as i64, n),
+            ('D', 1..=3) => pad(date.ordinal() as i64, n),
+            ('Q' | 'q', 1..=2) => pad((m as i64 - 1) / 3 + 1, n),
+            ('Q' | 'q', 3) => format!("Q{}", (m - 1) / 3 + 1),
+            ('Q' | 'q', 4) => ["1st", "2nd", "3rd", "4th"][(m - 1) / 3].to_string() + " quarter",
+            ('Q' | 'q', 5) => ((m - 1) / 3 + 1).to_string(),
+            ('E', 1..=3) | ('e' | 'c', 3) => DAYS[sun0 as usize][..3].to_string(),
+            ('E' | 'e' | 'c', 4) => DAYS[sun0 as usize].to_string(),
+            ('E' | 'e' | 'c', 5) => DAYS[sun0 as usize][..1].to_string(),
+            ('e', 1..=2) => pad(sun0 + 1, n),
+            ('c', 1) => (sun0 + 1).to_string(),
+            ('w', 1..=2) => pad(wb_week, n),
+            ('W', 1) => week_of_month.to_string(),
+            ('F', 1) => ((day as i64 - 1) / 7 + 1).to_string(),
+            ('a', 1) => if hour < 12 { "AM" } else { "PM" }.to_string(),
+            ('h', 1..=2) => pad(
+                if hour.is_multiple_of(12) {
+                    12
+                } else {
+                    hour as i64 % 12
+                },
+                n,
+            ),
+            ('K', 1..=2) => pad(hour as i64 % 12, n),
+            ('k', 1..=2) => pad(if hour == 0 { 24 } else { hour as i64 }, n),
+            ('H', 1..=2) => pad(hour as i64, n),
+            ('m', 1..=2) => pad(at.minute() as i64, n),
+            ('s', 1..=2) => pad(at.second() as i64, n),
+            ('S', 1..=9) => format!("{nano:09}")[..n].to_string(),
+            ('n', _) => pad(nano, n),
+            ('A', _) => pad(
+                ((hour as i64 * 60 + at.minute() as i64) * 60 + at.second() as i64) * 1000
+                    + nano / 1_000_000,
+                n,
+            ),
+            ('N', _) => pad(
+                ((hour as i64 * 60 + at.minute() as i64) * 60 + at.second() as i64) * 1_000_000_000
+                    + nano,
+                n,
+            ),
+            ('X', 1..=5) if secs == 0 => "Z".into(),
+            ('X' | 'x', 1) => {
+                if om == 0 {
+                    format!("{sign}{oh:02}")
+                } else {
+                    format!("{sign}{oh:02}{om:02}")
+                }
             }
-            None => out.push('%'),
+            ('X' | 'x', 2 | 4) | ('Z', 1..=3) => format!("{sign}{oh:02}{om:02}"),
+            ('X' | 'x', 3 | 5) => format!("{sign}{oh:02}:{om:02}"),
+            ('Z', 5) if secs == 0 => "Z".into(),
+            ('Z', 5) => format!("{sign}{oh:02}:{om:02}"),
+            ('O' | 'Z', 4) | ('z', 4) | ('V', 2) if secs == 0 => "GMT".into(),
+            ('O', 1) if secs == 0 => "GMT".into(),
+            ('O', 1) => {
+                if om == 0 {
+                    format!("GMT{sign}{oh}")
+                } else {
+                    format!("GMT{sign}{oh}:{om:02}")
+                }
+            }
+            ('O' | 'Z', 4) | ('z', 1..=4) | ('V', 2) => format!("GMT{sign}{oh:02}:{om:02}"),
+            _ => return None,
+        };
+        out.push_str(&text);
+    }
+    Some(out)
+}
+
+/// One step of Burp's date run (ZonedDateTime.plus): months and years keep
+/// the day where the month allows it, as java.time does.
+fn date_plus(date: time::Date, step: u32, unit: DateUnit) -> Option<time::Date> {
+    let add_months = |date: time::Date, months: i64| {
+        let total = date.year() as i64 * 12 + u8::from(date.month()) as i64 - 1 + months;
+        let (y, m) = (
+            total.div_euclid(12) as i32,
+            (total.rem_euclid(12) + 1) as u8,
+        );
+        let month = time::Month::try_from(m).ok()?;
+        time::Date::from_calendar_date(y, month, date.day().min(month.length(y))).ok()
+    };
+    match unit {
+        DateUnit::Days => date.checked_add(time::Duration::days(step as i64)),
+        DateUnit::Weeks => date.checked_add(time::Duration::weeks(step as i64)),
+        DateUnit::Months => add_months(date, step as i64),
+        DateUnit::Years => add_months(date, step as i64 * 12),
+    }
+}
+
+fn dates_payloads(
+    from: &DateText,
+    to: &DateText,
+    step: u32,
+    unit: DateUnit,
+    preset: Option<u8>,
+    format: &str,
+) -> Vec<String> {
+    let pattern = match preset {
+        Some(p) => DATE_PRESETS
+            .get(p as usize)
+            .copied()
+            .unwrap_or(DATE_PRESETS[0]),
+        None => format,
+    };
+    let (Some(mut date), Some(last)) = (from.date(), to.date()) else {
+        return Vec::new();
+    };
+    let offset = local_offset();
+    let mut out = Vec::new();
+    // Burp's From is midnight and its To noon, so the To day is included.
+    while step > 0 && date <= last && out.len() < MAX_PAYLOADS {
+        match java_date_format(
+            pattern,
+            time::PrimitiveDateTime::new(date, time::Time::MIDNIGHT),
+            offset,
+        ) {
+            Some(text) => out.push(text),
+            None => return Vec::new(),
+        }
+        match date_plus(date, step, unit) {
+            Some(next) => date = next,
+            None => break,
         }
     }
     out
@@ -2269,8 +3052,58 @@ fn format_date(secs: u64, format: &str) -> String {
 
 // ---------- payload processing (C-04) ----------
 
+/// The platforms of Burp's constructed-string encodings, in its list order.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub enum Platform {
+    JavaScript,
+    SqlServer,
+    Oracle,
+    MySql,
+}
+
+impl Platform {
+    pub const ALL: [Platform; 4] = [
+        Platform::JavaScript,
+        Platform::SqlServer,
+        Platform::Oracle,
+        Platform::MySql,
+    ];
+
+    /// The name in Burp's "Convert to ... constructed string" items.
+    pub fn label(self) -> &'static str {
+        match self {
+            Platform::JavaScript => "JavaScript",
+            Platform::SqlServer => "Microsoft SQL Server",
+            Platform::Oracle => "Oracle",
+            Platform::MySql => "MySQL",
+        }
+    }
+}
+
+/// `s` rebuilt from its decimal character codes for `platform`, as Burp
+/// writes it (captured 2026-12-09, Burp 2026.7.3):
+/// `String.fromCharCode(97,98,99)`, `char(97)+char(98)+char(99)`,
+/// `chr(97)||chr(98)||chr(99)`, `concat(char(97),char(98),char(99))`.
+/// One code per byte of Burp's Latin-1 view of the payload (Burp's encoders
+/// work on bytes). An empty payload stays empty.
+pub fn constructed_string(platform: Platform, s: &str) -> String {
+    if s.is_empty() {
+        return String::new();
+    }
+    let codes: Vec<u32> = burp_bytes(s).into_iter().map(u32::from).collect();
+    let each = |f: &dyn Fn(u32) -> String, sep: &str| {
+        codes.iter().map(|c| f(*c)).collect::<Vec<_>>().join(sep)
+    };
+    match platform {
+        Platform::JavaScript => format!("String.fromCharCode({})", each(&|c| c.to_string(), ",")),
+        Platform::SqlServer => each(&|c| format!("char({c})"), "+"),
+        Platform::Oracle => each(&|c| format!("chr({c})"), "||"),
+        Platform::MySql => format!("concat({})", each(&|c| format!("char({c})"), ",")),
+    }
+}
+
 /// One rule in an ordered payload-processing pipeline.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Processor {
     AddPrefix(String),
     AddSuffix(String),
@@ -2290,6 +3123,13 @@ pub enum Processor {
     Reverse,
     Lowercase,
     Uppercase,
+    /// Burp's "To Propername": first letter upper case, the rest lower.
+    Propername,
+    /// Burp's "To ProperName": first letter upper case, the rest unchanged.
+    ProperNameKeep,
+    /// Burp's Hash rule with any of its 15 JCA digests, named as Burp names
+    /// them ("MD2", "SHA-512/224", "SHAKE128-256", ...).
+    Hash(String),
     Base64Encode,
     Base64Decode,
     /// Percent-encode every byte, including unreserved characters.
@@ -2297,6 +3137,16 @@ pub enum Processor {
     /// Percent-encode only the characters that are unsafe in a URL key.
     UrlEncodeKey,
     HtmlEncode,
+    /// Burp's "URL-encode all characters (Unicode)": every UTF-16 unit as
+    /// `%u` and four lowercase hex digits (`a` -> `%u0061`).
+    UrlEncodeAllUnicode,
+    /// Burp's "HTML-encode all characters": `" & ' < >` as named entities,
+    /// everything else as a decimal entity (`a` -> `&#97;`).
+    HtmlEncodeAll,
+    /// Burp's "HTML-encode all characters (numeric entities)": `&#97;`.
+    HtmlEncodeAllNumeric,
+    /// Burp's "HTML-encode all characters (hex entities)": `&#x61;`.
+    HtmlEncodeAllHex,
     HexEncode,
     Md5,
     Sha1,
@@ -2309,6 +3159,47 @@ pub enum Processor {
     /// passes the payload through and `process_set` does the work.
     MakeUnique {
         max: usize,
+    },
+    /// Burp's Substring (#1118): `length` characters from `offset`
+    /// (0-indexed), both clamped to the payload. Rules saved before #1118
+    /// use [`Processor::Substring`]'s start and end offsets.
+    SubstringLen {
+        offset: usize,
+        length: usize,
+    },
+    /// Burp's Reverse substring: the end sits `offset` characters before
+    /// the end of the payload, and `length` counts back from it.
+    ReverseSubstring {
+        offset: usize,
+        length: usize,
+    },
+    /// Burp's Add raw payload: the payload as it was before any rule,
+    /// before or after the current value (to send it both raw and hashed).
+    AddRaw {
+        before: bool,
+    },
+    /// Burp's "Convert to ... constructed string" encodings (#1118): the
+    /// payload rebuilt from its character codes, as observed in Burp
+    /// 2026.7.3 (`abc` -> `String.fromCharCode(97,98,99)`).
+    Constructed(Platform),
+    UrlDecode,
+    HtmlDecode,
+    /// ASCII hex to bytes, read as UTF-8 (lossy).
+    HexDecode,
+    /// Burp's Replace placeholder with base value: `{base}` becomes the
+    /// base value of the position the payload is placed in.
+    ReplaceBase,
+    /// Burp's Replace placeholder with Collaborator payload: each match of
+    /// `regex` becomes a fresh Collaborator payload, its full server address
+    /// with `include_location`, otherwise only the identifier.
+    ReplaceCollaborator {
+        regex: String,
+        include_location: bool,
+    },
+    /// Burp's Invoke Burp extension, at its place in the list: the named
+    /// payload processor an extension registered.
+    InvokeExtension {
+        processor: String,
     },
 }
 
@@ -2413,6 +3304,29 @@ pub fn process(payload: &str, rules: &[Processor]) -> Option<String> {
     let mut current = payload.to_string();
     for rule in rules {
         match rule {
+            Processor::AddRaw { before: true } => current = format!("{payload}{current}"),
+            Processor::AddRaw { before: false } => current.push_str(payload),
+            // burp.Zu_r / burp.Zwt4: cut on Burp's byte view.
+            Processor::SubstringLen { offset, length } => {
+                let bytes = burp_bytes(&current);
+                let start = (*offset).min(bytes.len());
+                let end = start.saturating_add(*length).min(bytes.len());
+                current = latin1_string(&bytes[start..end]);
+            }
+            Processor::ReverseSubstring { offset, length } => {
+                let bytes = burp_bytes(&current);
+                let end = bytes.len().saturating_sub(*offset);
+                current = latin1_string(&bytes[end.saturating_sub(*length)..end]);
+            }
+            Processor::UrlDecode => {
+                current = latin1_string(&burp_url_decode(&burp_bytes(&current)))
+            }
+            Processor::HtmlDecode => {
+                current = latin1_string(&burp_html_decode(&burp_bytes(&current)))
+            }
+            Processor::HexDecode => {
+                current = latin1_string(&burp_hex_decode(&burp_bytes(&current)))
+            }
             Processor::AddPrefix(prefix) => current = format!("{prefix}{current}"),
             Processor::AddSuffix(suffix) => current = format!("{current}{suffix}"),
             Processor::MatchReplace { regex, replacement } => {
@@ -2424,69 +3338,870 @@ pub fn process(payload: &str, rules: &[Processor]) -> Option<String> {
             }
             Processor::Substring { start, end } => current = substring(&current, *start, *end),
             Processor::Reverse => current = current.chars().rev().collect(),
-            Processor::Lowercase => current = current.to_lowercase(),
-            Processor::Uppercase => current = current.to_uppercase(),
-            Processor::Base64Encode => current = util::b64_encode(current.as_bytes()),
-            Processor::Base64Decode => {
-                if let Ok(decoded) = decoder_ops::apply(Op::Base64Decode, &current) {
-                    current = decoded;
-                }
-            }
+            // Burp changes ASCII letters only (É stays É).
+            Processor::Lowercase => current = current.to_ascii_lowercase(),
+            Processor::Uppercase => current = current.to_ascii_uppercase(),
+            Processor::Propername => current = proper_name_form(&current, true),
+            Processor::ProperNameKeep => current = proper_name_form(&current, false),
+            Processor::Base64Encode => current = util::b64_encode(&burp_bytes(&current)),
+            Processor::Base64Decode => match burp_base64_decode(&burp_bytes(&current)) {
+                Some(decoded) => current = latin1_string(&decoded),
+                // Burp's rule pipeline is one try block: a rule that throws
+                // ends it, and the payload keeps the value it had so far.
+                None => break,
+            },
             Processor::UrlEncodeAll => current = url_encode_all(&current),
             Processor::UrlEncodeKey => current = util::url_encode_key(&current),
             Processor::HtmlEncode => current = util::html_encode(&current),
-            Processor::HexEncode => current = util::hex_encode(current.as_bytes()),
+            Processor::UrlEncodeAllUnicode => current = url_encode_all_unicode(&current),
+            Processor::HtmlEncodeAll => current = html_encode_all(&current, HtmlAll::Named),
+            Processor::HtmlEncodeAllNumeric => {
+                current = html_encode_all(&current, HtmlAll::Decimal)
+            }
+            Processor::HtmlEncodeAllHex => current = html_encode_all(&current, HtmlAll::Hex),
+            Processor::HexEncode => current = util::hex_encode(&burp_bytes(&current)),
+            Processor::Constructed(platform) => current = constructed_string(*platform, &current),
             Processor::Md5 => current = digest(Op::Md5, &current),
             Processor::Sha1 => current = digest(Op::Sha1, &current),
             Processor::Sha256 => current = digest(Op::Sha256, &current),
+            Processor::Hash(name) => {
+                if let Some(spec) = webprobe_support::hash_list::by_label(name)
+                    && let Ok(hex) =
+                        webprobe_support::hash_list::digest_hex(spec, &burp_bytes(&current))
+                {
+                    current = hex;
+                }
+            }
             Processor::SkipIfMatches { regex } => {
                 if regex::Regex::new(regex).is_ok_and(|re| re.is_match(&current)) {
                     return None;
                 }
             }
-            Processor::MakeUnique { .. } => {}
+            Processor::ReplaceBase => current = current.replace("{base}", ""),
+            Processor::MakeUnique { .. }
+            | Processor::ReplaceCollaborator { .. }
+            | Processor::InvokeExtension { .. } => {}
         }
     }
     Some(current)
 }
 
-/// Apply the pipeline to a whole set: skip rules drop payloads, and any
-/// `MakeUnique` rule dedupes the result (capped by its `max`, 0 = unlimited).
+/// Apply the pipeline to a whole set: skip rules drop payloads, and a
+/// `MakeUnique` rule dedupes what reached it (capped by its `max`, 0 =
+/// unlimited) at its place in the order, so rules after it see the deduped
+/// set (#891 review). A regex that does not compile leaves the payload
+/// unchanged, as in [`process`]; [`CompiledRules::new`] refuses it instead.
 pub fn process_set(set: &[String], rules: &[Processor]) -> Vec<String> {
-    let unique = rules.iter().find_map(|rule| match rule {
-        Processor::MakeUnique { max } => Some(*max),
-        _ => None,
-    });
-    let mut seen = HashSet::new();
-    let mut out = Vec::with_capacity(set.len());
-    for payload in set {
-        let Some(value) = process(payload, rules) else {
-            continue;
-        };
-        if unique.is_some() {
-            if !seen.insert(value.clone()) {
-                continue;
-            }
-            if let Some(max) = unique.filter(|max| *max > 0)
-                && out.len() >= max
-            {
-                continue;
-            }
-        }
-        out.push(value);
-    }
-    out
+    CompiledRules::lenient(rules).run_set(set)
 }
 
+/// What the processing rules that reach outside the payload need (#1118):
+/// the base value of the position the set feeds, the Collaborator pool and
+/// the extensions' payload processors. [`RuleEnv::default`] has none: a
+/// `{base}` placeholder then becomes empty, and Collaborator and extension
+/// rules leave the payload unchanged (the Payloads panel's count preview).
+/// Mints `n` unique `(identifier, full_address)` Collaborator payloads.
+pub type MintFn<'a> = &'a dyn Fn(usize) -> Result<Vec<(String, String)>, RuleError>;
+
+/// Runs a named extension payload processor over a batch with a base value.
+pub type ExtensionFn<'a> = &'a dyn Fn(&str, &[String], &str) -> Result<Vec<String>, RuleError>;
+
+#[derive(Default, Clone, Copy)]
+pub struct RuleEnv<'a> {
+    pub base: &'a str,
+    /// Mints `n` unique `(identifier, full_address)` Collaborator payloads.
+    pub mint: Option<MintFn<'a>>,
+    /// Runs the named extension payload processor over a batch, with the
+    /// position's base value; a payload it skips is left out.
+    pub extension: Option<ExtensionFn<'a>>,
+}
+
+/// One step of a compiled pipeline: regexes compiled once per set, not once
+/// per payload.
+enum Step {
+    Map(Processor),
+    Replace(regex::Regex, String),
+    Skip(regex::Regex),
+    Unique(usize),
+    /// Add raw payload: needs the payload as it was before any rule.
+    Raw(bool),
+    /// Replace placeholder with base value.
+    Base,
+    /// Replace placeholder with Collaborator payload: a batch step (the
+    /// payloads are minted for the whole set at once).
+    Collaborator(regex::Regex, bool),
+    /// Invoke Burp extension: a batch step at its place in the list.
+    Extension(String),
+    /// A rule whose regex did not compile (lenient mode): no effect.
+    Nothing,
+}
+
+impl Step {
+    /// A step that works on the whole set, not one payload at a time.
+    fn is_batch(&self) -> bool {
+        matches!(
+            self,
+            Step::Unique(_) | Step::Collaborator(..) | Step::Extension(_)
+        )
+    }
+}
+
+/// A processing pipeline ready to run over a set.
+pub struct CompiledRules(Vec<Step>);
+
+impl CompiledRules {
+    /// The rules compiled, or the first rule whose regex does not compile.
+    pub fn new(rules: &[Processor]) -> Result<Self, (usize, regex::Error)> {
+        let mut steps = Vec::with_capacity(rules.len());
+        for (i, rule) in rules.iter().enumerate() {
+            steps.push(match rule {
+                Processor::MatchReplace { regex, replacement } => Step::Replace(
+                    regex::Regex::new(regex).map_err(|e| (i, e))?,
+                    replacement.clone(),
+                ),
+                Processor::SkipIfMatches { regex } => {
+                    Step::Skip(regex::Regex::new(regex).map_err(|e| (i, e))?)
+                }
+                Processor::MakeUnique { max } => Step::Unique(*max),
+                Processor::AddRaw { before } => Step::Raw(*before),
+                Processor::ReplaceBase => Step::Base,
+                Processor::ReplaceCollaborator {
+                    regex,
+                    include_location,
+                } => Step::Collaborator(
+                    regex::Regex::new(regex).map_err(|e| (i, e))?,
+                    *include_location,
+                ),
+                Processor::InvokeExtension { processor } => Step::Extension(processor.clone()),
+                other => Step::Map(other.clone()),
+            });
+        }
+        Ok(CompiledRules(steps))
+    }
+
+    /// As [`CompiledRules::new`], with a rule that does not compile kept as
+    /// a rule that does nothing.
+    fn lenient(rules: &[Processor]) -> Self {
+        CompiledRules(
+            rules
+                .iter()
+                .map(|rule| {
+                    CompiledRules::new(std::slice::from_ref(rule))
+                        .ok()
+                        .and_then(|mut c| c.0.pop())
+                        .unwrap_or(Step::Nothing)
+                })
+                .collect(),
+        )
+    }
+
+    /// True when a rule needs the position's base value, so a Sniper set
+    /// is processed once per position.
+    pub fn uses_base(&self) -> bool {
+        self.0
+            .iter()
+            .any(|s| matches!(s, Step::Base | Step::Extension(_)))
+    }
+
+    /// One payload through `steps` (no batch step among them), `current`
+    /// being what earlier steps made of `raw`; `None` when a skip rule
+    /// matched.
+    fn one(steps: &[Step], raw: &str, current: &str, base: &str) -> Option<String> {
+        let mut current = current.to_string();
+        for step in steps {
+            match step {
+                Step::Raw(true) => current = format!("{raw}{current}"),
+                Step::Raw(false) => current.push_str(raw),
+                Step::Base => current = current.replace("{base}", base),
+                Step::Map(rule) => current = process(&current, std::slice::from_ref(rule))?,
+                Step::Replace(re, replacement) => {
+                    if let Some(replaced) = java_replace_all(re, &current, replacement) {
+                        current = replaced;
+                    }
+                }
+                Step::Skip(re) => {
+                    if re.is_match(&current) {
+                        return None;
+                    }
+                }
+                Step::Unique(_) | Step::Collaborator(..) | Step::Extension(_) | Step::Nothing => {}
+            }
+        }
+        Some(current)
+    }
+
+    /// A batch step over `(raw, processed)` pairs.
+    fn batch(
+        step: &Step,
+        current: Vec<(String, String)>,
+        env: &RuleEnv,
+    ) -> Result<Vec<(String, String)>, RuleError> {
+        Ok(match step {
+            Step::Unique(max) => {
+                let mut seen = HashSet::new();
+                let mut out: Vec<_> = current
+                    .into_iter()
+                    .filter(|(_, p)| seen.insert(p.clone()))
+                    .collect();
+                if *max > 0 {
+                    out.truncate(*max);
+                }
+                out
+            }
+            Step::Collaborator(re, include_location) => {
+                let Some(mint) = env.mint else {
+                    return Ok(current);
+                };
+                let wanted: usize = current.iter().map(|(_, p)| re.find_iter(p).count()).sum();
+                if wanted == 0 {
+                    return Ok(current);
+                }
+                let minted = mint(wanted)?;
+                if minted.len() < wanted {
+                    return Err(RuleError(format!(
+                        "Replace placeholder with Collaborator payload: the Collaborator pool gave {} of {wanted} payloads",
+                        minted.len()
+                    )));
+                }
+                let mut next = minted.into_iter();
+                current
+                    .into_iter()
+                    .map(|(raw, p)| {
+                        let replaced = re
+                            .replace_all(&p, |_: &regex::Captures| {
+                                let (id, full) = next.next().unwrap_or_default();
+                                if *include_location { full } else { id }
+                            })
+                            .into_owned();
+                        (raw, replaced)
+                    })
+                    .collect()
+            }
+            Step::Extension(name) => {
+                let Some(extension) = env.extension else {
+                    return Ok(current);
+                };
+                let values: Vec<String> = current.iter().map(|(_, p)| p.clone()).collect();
+                let out = extension(name, &values, env.base)
+                    .map_err(|e| RuleError(format!("Invoke Burp extension \"{name}\": {}", e.0)))?;
+                if out.len() == values.len() {
+                    current
+                        .into_iter()
+                        .zip(out)
+                        .map(|((raw, _), p)| (raw, p))
+                        .collect()
+                } else {
+                    // Some were skipped: which raw value goes with which
+                    // result is unknown, so later Add raw rules see the
+                    // extension's value.
+                    out.into_iter().map(|p| (p.clone(), p)).collect()
+                }
+            }
+            _ => current,
+        })
+    }
+
+    /// The whole set through the pipeline, each batch step at its place.
+    pub fn run_set(&self, set: &[String]) -> Vec<String> {
+        self.run_set_in(set, &RuleEnv::default())
+            .unwrap_or_default()
+    }
+
+    /// As [`CompiledRules::run_set`], with what the rules need from outside.
+    pub fn run_set_in(&self, set: &[String], env: &RuleEnv) -> Result<Vec<String>, RuleError> {
+        // (raw, processed so far): Add raw payload needs the raw value.
+        let mut current: Vec<(String, String)> =
+            set.iter().map(|p| (p.clone(), p.clone())).collect();
+        let mut start = 0;
+        for (i, step) in self.0.iter().enumerate() {
+            if !step.is_batch() {
+                continue;
+            }
+            let stage = &self.0[start..i];
+            current = current
+                .into_iter()
+                .filter_map(|(raw, p)| Self::one(stage, &raw, &p, env.base).map(|p| (raw, p)))
+                .collect();
+            current = Self::batch(step, current, env)?;
+            start = i + 1;
+        }
+        let stage = &self.0[start..];
+        Ok(current
+            .iter()
+            .filter_map(|(raw, p)| Self::one(stage, raw, p, env.base))
+            .collect())
+    }
+
+    /// One payload that has to stay one payload: skip rules and Make
+    /// unique do not apply.
+    pub fn run_one(&self, payload: &str) -> String {
+        self.run_one_in(payload, &RuleEnv::default())
+    }
+
+    /// As [`CompiledRules::run_one`], with what the rules need from outside.
+    /// An extension that skips the payload, or a step that fails, leaves it
+    /// as it was.
+    pub fn run_one_in(&self, payload: &str, env: &RuleEnv) -> String {
+        let mut current = payload.to_string();
+        for step in &self.0 {
+            if matches!(step, Step::Skip(_) | Step::Unique(_)) {
+                continue;
+            }
+            current = if step.is_batch() {
+                Self::batch(step, vec![(payload.to_string(), current.clone())], env)
+                    .ok()
+                    .and_then(|mut v| v.pop())
+                    .map_or(current, |(_, p)| p)
+            } else {
+                Self::one(std::slice::from_ref(step), payload, &current, env.base)
+                    .unwrap_or(current)
+            };
+        }
+        current
+    }
+}
+
+/// One rule of a payload set's "Payload processing" list (#891): the rule and
+/// whether it is on (Burp's Enabled checkbox).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ProcessingRule {
+    #[serde(default = "rule_on")]
+    pub enabled: bool,
+    pub rule: Processor,
+}
+
+fn rule_on() -> bool {
+    true
+}
+
+impl ProcessingRule {
+    pub fn new(rule: Processor) -> Self {
+        ProcessingRule {
+            enabled: true,
+            rule,
+        }
+    }
+}
+
+/// #1118: a set's separate "Extension processor" (saved before Invoke Burp
+/// extension became a rule) becomes that rule at the end of the set's list,
+/// where it ran, and the separate field is cleared.
+pub fn fold_extension_processors(rules: &mut Vec<Vec<ProcessingRule>>, processors: &mut [String]) {
+    for (set, name) in processors.iter_mut().enumerate() {
+        if name.trim().is_empty() {
+            continue;
+        }
+        if rules.len() <= set {
+            rules.resize(set + 1, Vec::new());
+        }
+        rules[set].push(ProcessingRule::new(Processor::InvokeExtension {
+            processor: std::mem::take(name),
+        }));
+    }
+}
+
+/// The rules of a list that are on, in order.
+pub fn enabled_rules(rules: &[ProcessingRule]) -> Vec<Processor> {
+    rules
+        .iter()
+        .filter(|r| r.enabled)
+        .map(|r| r.rule.clone())
+        .collect()
+}
+
+impl Processor {
+    /// The rule as Burp's processing table shows it ("Add prefix: x").
+    pub fn label(&self) -> String {
+        match self {
+            Processor::AddPrefix(p) => format!("Add prefix: {p}"),
+            Processor::AddSuffix(s) => format!("Add suffix: {s}"),
+            Processor::MatchReplace { regex, replacement } => {
+                format!("Match/replace: {regex} -> {replacement}")
+            }
+            Processor::Substring { start, end } => format!("Substring: {start}, {end}"),
+            Processor::Reverse => "Reverse".into(),
+            Processor::Lowercase => "Modify case: lower".into(),
+            Processor::Uppercase => "Modify case: upper".into(),
+            Processor::Propername => "Modify case: Propername".into(),
+            Processor::ProperNameKeep => "Modify case: ProperName".into(),
+            Processor::Base64Encode => "Encode: Base64-encode".into(),
+            Processor::Base64Decode => "Decode: Base64-decode".into(),
+            Processor::UrlEncodeAll => "Encode: URL-encode all characters".into(),
+            Processor::UrlEncodeKey => "Encode: URL-encode key characters".into(),
+            Processor::HtmlEncode => "Encode: HTML-encode key characters".into(),
+            Processor::UrlEncodeAllUnicode => "Encode: URL-encode all characters (Unicode)".into(),
+            Processor::HtmlEncodeAll => "Encode: HTML-encode all characters".into(),
+            Processor::HtmlEncodeAllNumeric => {
+                "Encode: HTML-encode all characters (numeric entities)".into()
+            }
+            Processor::HtmlEncodeAllHex => {
+                "Encode: HTML-encode all characters (hex entities)".into()
+            }
+            Processor::HexEncode => "Encode: ASCII hex".into(),
+            Processor::Constructed(platform) => {
+                format!("Encode: Convert to {} constructed string", platform.label())
+            }
+            Processor::Md5 => "Hash: MD5".into(),
+            Processor::Sha1 => "Hash: SHA-1".into(),
+            Processor::Hash(name) => format!("Hash: {name}"),
+            Processor::Sha256 => "Hash: SHA-256".into(),
+            Processor::SkipIfMatches { regex } => format!("Skip if matches regex: {regex}"),
+            Processor::MakeUnique { max } if *max == 0 => "Make unique".into(),
+            Processor::MakeUnique { max } => format!("Make unique (at most {max})"),
+            Processor::SubstringLen { offset, length } => {
+                format!("Substring: offset {offset}, length {length}")
+            }
+            Processor::ReverseSubstring { offset, length } => {
+                format!("Reverse substring: offset {offset}, length {length}")
+            }
+            Processor::AddRaw { before: true } => "Add raw payload: before".into(),
+            Processor::AddRaw { before: false } => "Add raw payload: after".into(),
+            Processor::UrlDecode => "Decode: URL-decode".into(),
+            Processor::HtmlDecode => "Decode: HTML-decode".into(),
+            Processor::HexDecode => "Decode: ASCII hex".into(),
+            Processor::ReplaceBase => "Replace placeholder with base value".into(),
+            Processor::ReplaceCollaborator {
+                regex,
+                include_location,
+            } => format!(
+                "Replace placeholder with Collaborator payload: {regex}{}",
+                if *include_location {
+                    " (with server location)"
+                } else {
+                    ""
+                }
+            ),
+            Processor::InvokeExtension { processor } => {
+                format!("Invoke Burp extension: {processor}")
+            }
+        }
+    }
+}
+
+/// Run each payload list through its own enabled processing rules (#891),
+/// before the attack starts: `rules[i]` is set i's list. Lists (and the
+/// per-position lists of a base-value generator) go through the whole
+/// pipeline, so skip rules drop payloads and Make unique dedupes. Copies
+/// are processed later, by [`apply_copy_rules`], once their sources are
+/// final; recursive-grep payloads per probe. Refused, before anything is
+/// processed: an enabled rule whose regex does not compile (a hand-edited
+/// or older saved rule), a list too long to process, and rules on a copy of
+/// a set that is not a list (they could not run).
+pub fn apply_processing_rules(
+    specs: &mut [SetSpec],
+    rules: &[Vec<ProcessingRule>],
+) -> Result<(), RuleError> {
+    apply_processing_rules_in(specs, rules, &[], AttackType::Sniper, &RuleEnv::default())
+}
+
+/// As [`apply_processing_rules`], with what the rules need from outside
+/// (#1118): `bases` are the template's position values, `kind` decides
+/// which position a set feeds, and `env` mints Collaborator payloads and
+/// runs extension processors (its `base` is ignored: each set gets its
+/// position's). A Sniper list whose rules use the base value becomes one
+/// list per position, as a base-value generator does.
+pub fn apply_processing_rules_in(
+    specs: &mut [SetSpec],
+    rules: &[Vec<ProcessingRule>],
+    bases: &[String],
+    kind: AttackType,
+    env: &RuleEnv,
+) -> Result<(), RuleError> {
+    let mut compiled = Vec::with_capacity(specs.len());
+    for (i, set_rules) in rules.iter().enumerate().take(specs.len()) {
+        let on = enabled_rules(set_rules);
+        let c = CompiledRules::new(&on).map_err(|(k, e)| {
+            RuleError(format!(
+                "Payload set {}: the rule \"{}\" has an invalid regex: {e}",
+                i + 1,
+                on[k].label()
+            ))
+        })?;
+        compiled.push((!on.is_empty()).then_some(c));
+    }
+    for (i, (spec, c)) in specs.iter().zip(&compiled).enumerate() {
+        let Some(_) = c else { continue };
+        let too_long = match spec {
+            SetSpec::List(list) => list.len() > REQUEST_LIMIT,
+            SetSpec::PerPosition(lists) => lists.iter().any(|l| l.len() > REQUEST_LIMIT),
+            SetSpec::Copy { src, .. } => match specs.get(*src) {
+                Some(SetSpec::List(_)) => false,
+                _ => {
+                    return Err(RuleError(format!(
+                        "Payload set {}: its processing rules cannot run, because the set it copies (set {}) is not a list",
+                        i + 1,
+                        src + 1
+                    )));
+                }
+            },
+            SetSpec::Recursive { .. } => false,
+        };
+        if too_long {
+            return Err(RuleError(format!(
+                "Payload set {}: processing rules run on at most {REQUEST_LIMIT} payloads",
+                i + 1
+            )));
+        }
+    }
+    let base_of = |position: usize| bases.get(position).map_or("", String::as_str);
+    let run = |c: &CompiledRules, list: &[String], set: usize, base: &str| {
+        c.run_set_in(list, &RuleEnv { base, ..*env })
+            .map_err(|e| RuleError(format!("Payload set {}: {}", set + 1, e.0)))
+    };
+    for (i, (spec, c)) in specs.iter_mut().zip(&compiled).enumerate() {
+        let Some(c) = c else { continue };
+        // The position set i feeds: every position in turn for Sniper,
+        // position i otherwise (Battering ram puts one value everywhere:
+        // the first position's base).
+        let base = if kind == AttackType::BatteringRam {
+            base_of(0)
+        } else {
+            base_of(i)
+        };
+        match spec {
+            SetSpec::List(list)
+                if kind == AttackType::Sniper && c.uses_base() && bases.len() > 1 =>
+            {
+                let lists = (0..bases.len())
+                    .map(|k| run(c, list, i, base_of(k)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                *spec = SetSpec::PerPosition(lists);
+            }
+            SetSpec::List(list) => *list = run(c, list, i, base)?,
+            SetSpec::PerPosition(lists) => {
+                for (k, list) in lists.iter_mut().enumerate() {
+                    *list = run(c, list, i, base_of(k))?;
+                }
+            }
+            SetSpec::Copy { .. } | SetSpec::Recursive { .. } => {}
+        }
+    }
+    Ok(())
+}
+
+/// The copies' own processing rules (#891), run after their sources are
+/// final (their own rules and extension processor): each copy gets its own
+/// processed form of each source entry, one for one (skip and Make unique
+/// do not apply, since the copy has to stay in step with its source). A
+/// copy's extension processor runs after this, on the copy's values.
+/// [`apply_processing_rules`] has checked the rules.
+pub fn apply_copy_rules(specs: &mut [SetSpec], rules: &[Vec<ProcessingRule>]) {
+    apply_copy_rules_in(specs, rules, &[], &RuleEnv::default());
+}
+
+/// As [`apply_copy_rules`], with what the rules need from outside (#1118):
+/// a copy's base value is the base of the position it feeds.
+pub fn apply_copy_rules_in(
+    specs: &mut [SetSpec],
+    rules: &[Vec<ProcessingRule>],
+    bases: &[String],
+    env: &RuleEnv,
+) {
+    for position in 0..specs.len() {
+        let on = rules
+            .get(position)
+            .map(|r| enabled_rules(r))
+            .unwrap_or_default();
+        if on.is_empty() {
+            continue;
+        }
+        let SetSpec::Copy { src, .. } = &specs[position] else {
+            continue;
+        };
+        let SetSpec::List(source) = &specs[*src] else {
+            continue;
+        };
+        let Ok(c) = CompiledRules::new(&on) else {
+            continue;
+        };
+        let env = RuleEnv {
+            base: bases.get(position).map_or("", String::as_str),
+            ..*env
+        };
+        let done: Vec<String> = source.iter().map(|p| c.run_one_in(p, &env)).collect();
+        if let SetSpec::Copy { processed, .. } = &mut specs[position] {
+            *processed = Some(done);
+        }
+    }
+}
+
+/// `rules` over one payload that has to stay one payload (a copy, or a
+/// recursive-grep probe): skip rules and Make unique do not apply.
+pub fn one_for_one(payload: &str, rules: &[Processor]) -> String {
+    CompiledRules::lenient(rules).run_one(payload)
+}
+
+/// As [`one_for_one`], with the position's base value for a "Replace
+/// placeholder with base value" rule (#1118).
+pub fn one_for_one_in(payload: &str, rules: &[Processor], base: &str) -> String {
+    CompiledRules::lenient(rules).run_one_in(
+        payload,
+        &RuleEnv {
+            base,
+            ..RuleEnv::default()
+        },
+    )
+}
+
+/// Burp's Hash rule hashes one byte per Java `char`, the low byte of each
+/// UTF-16 code unit, not the UTF-8 (qa/intruder-hash-r1: `é` hashes as E9,
+/// `日本` as E5 2C) (#907). A character outside the BMP is two code units
+/// in Java, so it gives two bytes.
 fn digest(op: Op, input: &str) -> String {
-    decoder_ops::apply(op, input).unwrap_or_else(|_| input.to_string())
+    let bytes = burp_bytes(input);
+    decoder_ops::hash_bytes_hex(op, bytes).unwrap_or_else(|| input.to_string())
 }
 
 fn url_encode_all(input: &str) -> String {
     let mut out = String::with_capacity(input.len() * 3);
-    for byte in input.bytes() {
+    for byte in burp_bytes(input) {
         // Lowercase hex, matching Burp's Intruder encode-all processor.
         out.push_str(&format!("%{byte:02x}"));
+    }
+    out
+}
+
+/// The bytes Burp's payload-processing rules see: the low byte of each UTF-16
+/// unit (Java's `(byte) char`), so `é` is E9 and `日` is E5 (#907).
+fn burp_bytes(s: &str) -> Vec<u8> {
+    s.encode_utf16().map(|u| u as u8).collect()
+}
+
+fn hex_val(b: u8) -> Option<u8> {
+    (b as char).to_digit(16).map(|d| d as u8)
+}
+
+/// Burp's Intruder URL-decode (read from Burp 2026.7.1 by reflection): `+`
+/// is a space, `%XX` and `%uXXXX` (lowercase `u`, low byte kept) decode,
+/// anything else after `%` is kept as written.
+fn burp_url_decode(b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            b'%' if b.get(i + 1) == Some(&b'u')
+                && b.len() >= i + 6
+                && b[i + 2..i + 6].iter().all(|c| hex_val(*c).is_some()) =>
+            {
+                out.push(hex_val(b[i + 4]).unwrap_or(0) << 4 | hex_val(b[i + 5]).unwrap_or(0));
+                i += 6;
+            }
+            b'%' if let (Some(h), Some(l)) = (
+                b.get(i + 1).copied().and_then(hex_val),
+                b.get(i + 2).copied().and_then(hex_val),
+            ) =>
+            {
+                out.push(h << 4 | l);
+                i += 3;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    out
+}
+
+/// Burp's named entities: the HTML 4 Latin-1 set plus the five XML ones,
+/// matched case-insensitively with the lower-case name winning (`&Agrave;`
+/// decodes like `&agrave;`), and `&nbsp;` as a plain space (all observed
+/// in Burp 2026.7.1). Names above 0xFF (`&euro;`, `&hellip;`) are not known.
+fn burp_entity(name: &[u8]) -> Option<u8> {
+    const LATIN1: [&str; 96] = [
+        "nbsp", "iexcl", "cent", "pound", "curren", "yen", "brvbar", "sect", "uml", "copy", "ordf",
+        "laquo", "not", "shy", "reg", "macr", "deg", "plusmn", "sup2", "sup3", "acute", "micro",
+        "para", "middot", "cedil", "sup1", "ordm", "raquo", "frac14", "frac12", "frac34", "iquest",
+        "agrave", "aacute", "acirc", "atilde", "auml", "aring", "aelig", "ccedil", "egrave",
+        "eacute", "ecirc", "euml", "igrave", "iacute", "icirc", "iuml", "eth", "ntilde", "ograve",
+        "oacute", "ocirc", "otilde", "ouml", "times", "oslash", "ugrave", "uacute", "ucirc",
+        "uuml", "yacute", "thorn", "szlig", "agrave", "aacute", "acirc", "atilde", "auml", "aring",
+        "aelig", "ccedil", "egrave", "eacute", "ecirc", "euml", "igrave", "iacute", "icirc",
+        "iuml", "eth", "ntilde", "ograve", "oacute", "ocirc", "otilde", "ouml", "divide", "oslash",
+        "ugrave", "uacute", "ucirc", "uuml", "yacute", "thorn", "yuml",
+    ];
+    let name = std::str::from_utf8(name).ok()?.to_ascii_lowercase();
+    match name.as_str() {
+        "quot" => return Some(b'"'),
+        "amp" => return Some(b'&'),
+        "apos" => return Some(b'\''),
+        "lt" => return Some(b'<'),
+        "gt" => return Some(b'>'),
+        "nbsp" => return Some(b' '),
+        _ => {}
+    }
+    // Upper-case letters (0xC0..0xDE) share their lower-case name, and Burp's
+    // lookup resolves to the lower-case letter, which is the later entry.
+    LATIN1
+        .iter()
+        .rposition(|n| *n == name)
+        .map(|i| 0xA0 + i as u8)
+}
+
+/// Burp's Intruder HTML-decode: `&name;`, `&#N;` and `&#xN;` (an empty
+/// number is 0, the value is cut to its low byte); anything malformed is
+/// kept as written.
+fn burp_html_decode(b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'&'
+            && let Some(len) = b[i + 1..].iter().position(|c| *c == b';')
+            && let Some(byte) = entity_byte(&b[i + 1..i + 1 + len])
+        {
+            out.push(byte);
+            i += len + 2;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    out
+}
+
+fn entity_byte(body: &[u8]) -> Option<u8> {
+    let Some(num) = body.strip_prefix(b"#") else {
+        return burp_entity(body);
+    };
+    let (digits, radix) = match num.first() {
+        Some(b'x' | b'X') => (&num[1..], 16),
+        _ => (num, 10),
+    };
+    let mut value: u64 = 0;
+    for d in digits {
+        value = value
+            .wrapping_mul(radix)
+            .wrapping_add(u64::from((*d as char).to_digit(radix as u32)?));
+    }
+    Some(value as u8)
+}
+
+/// Burp's Intruder Base64-decode: space, tab, CR and LF are skipped, then
+/// Java's strict decoder runs (padding optional, but if present it must be
+/// right). `None` where Burp's decoder throws.
+fn burp_base64_decode(b: &[u8]) -> Option<Vec<u8>> {
+    let s: Vec<u8> = b
+        .iter()
+        .copied()
+        .filter(|c| !matches!(c, b' ' | b'\t' | b'\r' | b'\n'))
+        .collect();
+    if s.is_empty() {
+        return Some(Vec::new());
+    }
+    if s.len() < 2 {
+        return None;
+    }
+    let val = |c: u8| -> Option<u32> {
+        Some(match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => return None,
+        } as u32)
+    };
+    let mut out = Vec::with_capacity(s.len() * 3 / 4);
+    let (mut acc, mut n) = (0u32, 0);
+    let mut i = 0;
+    while i < s.len() {
+        if s[i] == b'=' {
+            let rest = &s[i..];
+            let ok = (n == 2 && rest == b"==") || (n == 3 && rest == b"=");
+            if !ok {
+                return None;
+            }
+            break;
+        }
+        acc = acc << 6 | val(s[i])?;
+        n += 1;
+        if n == 4 {
+            out.extend_from_slice(&[(acc >> 16) as u8, (acc >> 8) as u8, acc as u8]);
+            (acc, n) = (0, 0);
+        }
+        i += 1;
+    }
+    match n {
+        0 => {}
+        2 => out.push((acc >> 4) as u8),
+        3 => out.extend_from_slice(&[(acc >> 10) as u8, (acc >> 2) as u8]),
+        _ => return None,
+    }
+    Some(out)
+}
+
+/// Burp's Intruder ASCII-hex decode: every pair of hex digits, read left to
+/// right, becomes its byte; everything else is kept (`61ZZ3` -> `aZZ3`).
+fn burp_hex_decode(b: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if let (Some(h), Some(l)) = (hex_val(b[i]), b.get(i + 1).copied().and_then(hex_val)) {
+            out.push(h << 4 | l);
+            i += 2;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    out
+}
+
+/// Burp's two "Proper name" case rules: the first character upper case, the
+/// rest lower case (`lower_rest`) or unchanged. ASCII letters only.
+fn proper_name_form(s: &str, lower_rest: bool) -> String {
+    let mut chars = s.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let rest: String = chars.collect();
+    let rest = if lower_rest {
+        rest.to_ascii_lowercase()
+    } else {
+        rest
+    };
+    format!("{}{rest}", first.to_ascii_uppercase())
+}
+
+/// Every byte as `%uXXXX`, lowercase hex, as Burp's Intruder writes it.
+fn url_encode_all_unicode(input: &str) -> String {
+    latin1_bytes(input)
+        .iter()
+        .map(|b| format!("%u{b:04x}"))
+        .collect()
+}
+
+#[derive(Clone, Copy)]
+enum HtmlAll {
+    Named,
+    Decimal,
+    Hex,
+}
+
+/// Burp's three "HTML-encode all characters" forms (captured 2026-12-09,
+/// Burp 2026.7.3): `a<&é` -> `&#97;&lt;&amp;&#233;` / `&#97;&#60;&#38;&#233;`
+/// / `&#x61;&#x3c;&#x26;&#xe9;`. One entity per byte of Burp's Latin-1 view.
+fn html_encode_all(input: &str, form: HtmlAll) -> String {
+    let mut out = String::with_capacity(input.len() * 6);
+    for c in burp_bytes(input).into_iter().map(char::from) {
+        let named = match c {
+            '"' => Some("&quot;"),
+            '&' => Some("&amp;"),
+            '\'' => Some("&apos;"),
+            '<' => Some("&lt;"),
+            '>' => Some("&gt;"),
+            _ => None,
+        };
+        match (form, named) {
+            (HtmlAll::Named, Some(n)) => out.push_str(n),
+            // Burp pads to two hex digits: byte 0 is `&#x00;`, newline `&#x0a;`.
+            (HtmlAll::Hex, _) => out.push_str(&format!("&#x{:02x};", c as u32)),
+            _ => out.push_str(&format!("&#{};", c as u32)),
+        }
     }
     out
 }
@@ -2620,6 +4335,56 @@ pub fn request_count_resolved(
     }
 }
 
+/// Whether a set's enabled rules can change how many payloads it has (a
+/// skip rule or Make unique, #891): only then do the counts need the
+/// processed lists.
+pub fn rules_change_count(rules: &[ProcessingRule]) -> bool {
+    rules.iter().any(|r| {
+        r.enabled
+            && matches!(
+                r.rule,
+                Processor::SkipIfMatches { .. } | Processor::MakeUnique { .. }
+            )
+    })
+}
+
+/// The Payloads panel's counts after each set's processing rules (#891
+/// review): each set's processed payload count (`None` for a copy or a
+/// recursive set, whose count is not its own) and the "Request count:"
+/// text. "-" when the sets or the rules cannot run.
+pub fn processed_counts(
+    request: &str,
+    kind: AttackType,
+    sources: &[PayloadSource],
+    rules: &[Vec<ProcessingRule>],
+) -> (Vec<Option<usize>>, String) {
+    let Ok(template) = Template::parse(request) else {
+        return (Vec::new(), "0".into());
+    };
+    let Ok(mut specs) = resolve_specs(&template, kind, sources) else {
+        return (Vec::new(), "-".into());
+    };
+    if apply_processing_rules(&mut specs, rules).is_err() {
+        return (Vec::new(), "-".into());
+    }
+    let sets = specs
+        .iter()
+        .map(|s| match s {
+            SetSpec::List(l) => Some(l.len()),
+            SetSpec::PerPosition(lists) => Some(lists.iter().map(Vec::len).sum()),
+            SetSpec::Copy { .. } | SetSpec::Recursive { .. } => None,
+        })
+        .collect();
+    let text = if specs.iter().any(|s| matches!(s, SetSpec::Recursive { .. })) {
+        "unknown".into()
+    } else {
+        count_specs(kind, template.positions(), &specs)
+            .map(|n| n.to_string())
+            .unwrap_or_else(|| "too many".into())
+    };
+    (sets, text)
+}
+
 /// What the results table does with its row order when it is drawn
 /// (`key` = row count, sort column, ascending).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2665,6 +4430,31 @@ mod tests {
 
     fn reqs(attacks: &[Attack]) -> Vec<&str> {
         attacks.iter().map(|a| a.request.as_str()).collect()
+    }
+
+    #[test]
+    fn hash_rules_hash_the_low_byte_of_each_character() {
+        // Recorded from Burp in qa/intruder-hash-r1 (#907).
+        let sha1 = |p: &str| process(p, &[Processor::Sha1]).unwrap();
+        assert_eq!(sha1("é"), "1599e9fa41ec68c80230491902786bee889f5bcb");
+        assert_eq!(sha1("日本"), "79de7b9d160ecc3ded72f9eba9d33b438271bd4e");
+        assert_eq!(sha1(""), "da39a3ee5e6b4b0d3255bfef95601890afd80709");
+        assert_eq!(
+            process("é", &[Processor::Md5]).unwrap(),
+            "3406877694691ddd1dfb0aca54681407"
+        );
+        assert_eq!(
+            process("日本", &[Processor::Sha256]).unwrap(),
+            "fc992e047d1d2e25eec1631a62a6bcbc45b5b69eaae71556e24f20e747bffbfc"
+        );
+        // ASCII is unchanged by the byte mapping.
+        assert_eq!(sha1("abc"), "a9993e364706816aba3e25717850c26c9cd0d89d");
+        // Outside the BMP: U+1F600 is the Java chars D83D DE00, so the
+        // bytes 3D 00.
+        assert_eq!(
+            sha1("\u{1F600}"),
+            "1fa13ca565dc9b5105d70a528d26a6fc7a57049e"
+        );
     }
 
     #[test]
@@ -2851,67 +4641,168 @@ mod tests {
         assert_eq!(source.len(), 0);
     }
 
-    #[test]
-    fn numbers_pad_in_decimal_and_hex() {
-        let decimal = PayloadSource::Numbers {
-            from: 8,
-            to: 10,
-            step: 1,
-            base: NumberBase::Decimal,
-            min_digits: 3,
-            fraction_digits: 0,
-        };
-        assert_eq!(decimal.generate(), ["008", "009", "010"]);
-        assert_eq!(decimal.len(), 3);
-
-        let hex = PayloadSource::Numbers {
-            from: 10,
-            to: 12,
-            step: 1,
-            base: NumberBase::Hex,
-            min_digits: 2,
-            fraction_digits: 0,
-        };
-        assert_eq!(hex.generate(), ["0a", "0b", "0c"]);
+    fn numbers(
+        from: &str,
+        to: &str,
+        step: &str,
+        base: NumberBase,
+        digits: (usize, usize, usize, usize),
+    ) -> PayloadSource {
+        PayloadSource::Numbers {
+            random: false,
+            from: from.into(),
+            to: to.into(),
+            step: step.into(),
+            how_many: 0,
+            base,
+            min_digits: digits.0,
+            max_int_digits: digits.1,
+            fraction_digits: digits.2,
+            max_fraction_digits: digits.3,
+        }
     }
 
     #[test]
-    fn numbers_handle_fractions_negatives_and_zero_step() {
-        let fractional = PayloadSource::Numbers {
-            from: 1,
-            to: 2,
-            step: 0, // rejected, treated as 1
-            base: NumberBase::Decimal,
-            min_digits: 3,
-            fraction_digits: 2,
-        };
-        assert_eq!(fractional.generate(), ["001.00", "002.00"]);
+    fn numbers_write_like_java_number_format() {
+        // JDK NumberFormat, grouping off, HALF_EVEN (qa/.../reflection/numfmt.txt):
+        // (min int, max int, min frac, max frac), value, text.
+        type Case = ((usize, usize, usize, usize), &'static str, &'static str);
+        let cases: &[Case] = &[
+            ((0, 0, 0, 0), "5", "0"),
+            ((0, 0, 0, 0), "-5", "-0"),
+            ((0, 127, 0, 0), "1.5", "2"),
+            ((0, 127, 0, 0), "2.5", "2"),
+            ((0, 127, 0, 0), "-0.4", "-0"),
+            ((0, 127, 0, 0), "-100.75", "-101"),
+            ((0, 127, 0, 127), "0.5", ".5"),
+            ((0, 127, 0, 127), "-0.4", "-.4"),
+            ((1, 127, 0, 2), "0.125", "0.12"),
+            ((1, 127, 0, 2), "0.0001", "0"),
+            ((3, 127, 2, 2), "0", "000.00"),
+            ((3, 127, 2, 2), "-0.4", "-000.40"),
+            ((0, 2, 0, 3), "12345", "45"),
+            ((0, 2, 0, 3), "100", "00"),
+            ((0, 2, 0, 3), "-100.75", "-00.75"),
+            ((0, 2, 0, 3), "3.14159", "3.142"),
+            ((4, 3, 1, 1), "12345", "2345.0"),
+            ((4, 3, 1, 1), "-100.75", "-0100.8"),
+            ((0, 1, 0, 0), "100", "0"),
+            ((2, 2, 0, 0), "-100.75", "-01"),
+        ];
+        for ((min_i, max_i, min_f, max_f), value, want) in cases {
+            let v = Dec::parse(value).unwrap();
+            assert_eq!(
+                java_number_format(v, *min_i, *max_i, *min_f, *max_f),
+                *want,
+                "{value} with {min_i},{max_i},{min_f},{max_f}"
+            );
+        }
+    }
 
-        let negative = PayloadSource::Numbers {
-            from: -2,
-            to: 0,
-            step: 1,
-            base: NumberBase::Decimal,
-            min_digits: 1,
-            fraction_digits: 0,
-        };
-        assert_eq!(negative.generate(), ["-2", "-1", "0"]);
+    #[test]
+    fn numbers_run_like_burp() {
+        let d = NumberBase::Decimal;
+        assert_eq!(
+            numbers("8", "10", "1", d, (3, 127, 0, 0)).generate(),
+            ["008", "009", "010"]
+        );
+        // Decimal steps are exact.
+        assert_eq!(
+            numbers("0", "1", "0.25", d, (1, 127, 0, 2)).generate(),
+            ["0", "0.25", "0.5", "0.75", "1"]
+        );
+        // Counting down needs a negative step; a step away from To gives nothing.
+        assert_eq!(
+            numbers("3", "1", "-1", d, (0, 127, 0, 0)).generate(),
+            ["3", "2", "1"]
+        );
+        assert!(
+            numbers("3", "1", "1", d, (0, 127, 0, 0))
+                .generate()
+                .is_empty()
+        );
+        assert!(
+            numbers("1", "3", "0", d, (0, 127, 0, 0))
+                .generate()
+                .is_empty()
+        );
+        // Burp's fresh panel: blank From/To read as 0, max integer digits 0.
+        let fresh = PayloadSource::defaults()
+            .into_iter()
+            .find(|s| matches!(s, PayloadSource::Numbers { .. }))
+            .unwrap();
+        assert_eq!(fresh.generate(), ["0"]);
+        // Unreadable text counts as 0, as Burp's panel stores it.
+        assert_eq!(
+            numbers("x", "1", "1", d, (0, 127, 0, 0)).generate(),
+            ["0", "1"]
+        );
+    }
 
-        let inverted = PayloadSource::Numbers {
-            from: 5,
-            to: 1,
-            step: 1,
+    #[test]
+    fn numbers_hex_like_burp() {
+        let h = NumberBase::Hex;
+        // Fields are hex text; output is lowercase, padded at the front.
+        assert_eq!(
+            numbers("a", "c", "1", h, (2, 127, 0, 0)).generate(),
+            ["0a", "0b", "0c"]
+        );
+        // Burp cuts the hex text to its FIRST max digits (burp.Zccg.ZrC).
+        assert_eq!(
+            numbers("1ff", "1ff", "1", h, (0, 2, 0, 0)).generate(),
+            ["1f"]
+        );
+        // A negative value is padded before its sign, as Burp's StringBuilder does.
+        assert_eq!(
+            numbers("-a", "-a", "1", h, (4, 127, 0, 0)).generate(),
+            ["00-a"]
+        );
+        // A fractional step is refused in hex mode.
+        assert!(
+            numbers("1", "5", "0.5", h, (0, 127, 0, 0))
+                .generate()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn numbers_random_stay_in_range() {
+        let source = PayloadSource::Numbers {
+            random: true,
+            from: "10".into(),
+            to: "20".into(),
+            step: "1".into(),
+            how_many: 50,
             base: NumberBase::Decimal,
-            min_digits: 1,
+            min_digits: 0,
+            max_int_digits: 127,
             fraction_digits: 0,
+            max_fraction_digits: 0,
         };
-        assert!(inverted.generate().is_empty());
+        let out = source.generate();
+        assert_eq!(out.len(), 50);
+        assert_eq!(source.len(), 50);
+        assert!(
+            out.iter()
+                .all(|v| (10..=20).contains(&v.parse::<i64>().unwrap()))
+        );
+    }
+
+    #[test]
+    fn numbers_load_old_integer_projects() {
+        let old = r#"{"Numbers":{"from":1,"to":3,"step":1,"base":"Decimal","min_digits":2,"fraction_digits":0}}"#;
+        let source: PayloadSource = serde_json::from_str(old).unwrap();
+        assert_eq!(source.generate(), ["01", "02", "03"]);
     }
 
     #[test]
     fn null_case_and_frobber_payloads() {
         assert_eq!(
-            PayloadSource::NullPayloads { count: 3 }.generate(),
+            PayloadSource::NullPayloads {
+                count: 3,
+                indefinite: false
+            }
+            .generate(),
             vec!["", "", ""]
         );
         let c = PayloadSource::CaseModification {
@@ -2922,12 +4813,16 @@ mod tests {
             propername: true,
             proper_name: true,
         };
+        // Burp's generator order (burp.Zcc6, 2026.7.1): unchanged, ProperName,
+        // Propername, upper, lower.
         assert_eq!(
             c.generate(),
-            vec!["peTer", "peter", "PETER", "Peter", "PeTer"]
+            vec!["peTer", "PeTer", "Peter", "PETER", "peter"]
         );
         assert_eq!(c.len(), 5);
-        let f = PayloadSource::CharacterFrobber { base: "ab1".into() };
+        let f = PayloadSource::CharacterFrobber {
+            base: Some("ab1".into()),
+        };
         assert_eq!(f.generate(), vec!["bb1", "ac1", "ab2"]);
     }
 
@@ -2938,7 +4833,14 @@ mod tests {
             min_len: 1,
             max_len: 2,
         };
-        assert_eq!(source.generate(), ["b", "a", "bb", "ba", "ab", "aa"]);
+        // Live Burp 2026.7.3 (and burp.Zcc1): the first character varies fastest.
+        assert_eq!(source.generate(), ["b", "a", "bb", "ab", "ba", "aa"]);
+        let zero = PayloadSource::BruteForcer {
+            charset: "ab".into(),
+            min_len: 0,
+            max_len: 1,
+        };
+        assert_eq!(zero.generate(), ["", "a", "b"]);
         assert_eq!(source.len(), 6);
         assert!(
             PayloadSource::BruteForcer {
@@ -2962,45 +4864,209 @@ mod tests {
         assert_eq!(source.generate().len(), MAX_PAYLOADS);
     }
 
+    fn dt(y: i32, m: u8, d: u8, h: u8) -> time::PrimitiveDateTime {
+        time::PrimitiveDateTime::new(
+            time::Date::from_calendar_date(y, time::Month::try_from(m).unwrap(), d).unwrap(),
+            time::Time::from_hms(h, 0, 0).unwrap(),
+        )
+    }
+
     #[test]
-    fn dates_use_the_strftime_subset_in_utc() {
-        let source = PayloadSource::Dates {
-            from: 0,
-            to: 86_400,
-            step_secs: 86_400,
-            format: "%Y-%m-%d %H:%M:%S %s".into(),
+    fn dates_format_like_java_date_time_formatter() {
+        // JDK DateTimeFormatter.ofPattern, en_US (qa/.../reflection/datepat.txt).
+        let at = [
+            dt(2026, 1, 5, 0),
+            dt(1999, 12, 31, 12),
+            dt(2024, 2, 29, 0),
+            dt(2026, 12, 27, 0),
+        ];
+        let cases: &[(&str, [&str; 4])] = &[
+            ("M/d/yy", ["1/5/26", "12/31/99", "2/29/24", "12/27/26"]),
+            (
+                "MMM d, y",
+                [
+                    "Jan 5, 2026",
+                    "Dec 31, 1999",
+                    "Feb 29, 2024",
+                    "Dec 27, 2026",
+                ],
+            ),
+            (
+                "E d/M/y",
+                [
+                    "Mon 5/1/2026",
+                    "Fri 31/12/1999",
+                    "Thu 29/2/2024",
+                    "Sun 27/12/2026",
+                ],
+            ),
+            (
+                "E dd.MM.yyyy",
+                [
+                    "Mon 05.01.2026",
+                    "Fri 31.12.1999",
+                    "Thu 29.02.2024",
+                    "Sun 27.12.2026",
+                ],
+            ),
+            (
+                "EEEE, MMMM d, uuuu",
+                [
+                    "Monday, January 5, 2026",
+                    "Friday, December 31, 1999",
+                    "Thursday, February 29, 2024",
+                    "Sunday, December 27, 2026",
+                ],
+            ),
+            (
+                "D DD DDD",
+                ["5 05 005", "365 365 365", "60 60 060", "361 361 361"],
+            ),
+            (
+                "Q QQ QQQ QQQQ",
+                [
+                    "1 01 Q1 1st quarter",
+                    "4 04 Q4 4th quarter",
+                    "1 01 Q1 1st quarter",
+                    "4 04 Q4 4th quarter",
+                ],
+            ),
+            ("h:mm a", ["12:00 AM", "12:00 PM", "12:00 AM", "12:00 AM"]),
+            ("K k", ["0 24", "0 12", "0 24", "0 24"]),
+            (
+                "'at' H 'o''clock'",
+                [
+                    "at 0 o'clock",
+                    "at 12 o'clock",
+                    "at 0 o'clock",
+                    "at 0 o'clock",
+                ],
+            ),
+            ("G GGGG GGGGG", ["AD Anno Domini A"; 4]),
+            (
+                "y yy yyy yyyy yyyyy",
+                [
+                    "2026 26 2026 2026 02026",
+                    "1999 99 1999 1999 01999",
+                    "2024 24 2024 2024 02024",
+                    "2026 26 2026 2026 02026",
+                ],
+            ),
+            (
+                "M MM MMM MMMM MMMMM",
+                [
+                    "1 01 Jan January J",
+                    "12 12 Dec December D",
+                    "2 02 Feb February F",
+                    "12 12 Dec December D",
+                ],
+            ),
+            (
+                "E EE EEE EEEE EEEEE",
+                [
+                    "Mon Mon Mon Monday M",
+                    "Fri Fri Fri Friday F",
+                    "Thu Thu Thu Thursday T",
+                    "Sun Sun Sun Sunday S",
+                ],
+            ),
+            (
+                "e ee eee eeee",
+                [
+                    "2 02 Mon Monday",
+                    "6 06 Fri Friday",
+                    "5 05 Thu Thursday",
+                    "1 01 Sun Sunday",
+                ],
+            ),
+            ("w ww", ["2 02", "1 01", "9 09", "1 01"]),
+            ("W", ["2", "5", "5", "5"]),
+            ("F", ["1", "5", "5", "4"]),
+            ("S SS SSS", ["0 00 000"; 4]),
+            ("A", ["0", "43200000", "0", "0"]),
+            ("[yyyy]", ["2026", "1999", "2024", "2026"]),
+            ("''", ["'"; 4]),
+            (
+                "Y YYYY",
+                ["2026 2026", "2000 2000", "2024 2024", "2027 2027"],
+            ),
+        ];
+        for (pattern, want) in cases {
+            for (a, w) in at.iter().zip(want) {
+                assert_eq!(
+                    java_date_format(pattern, *a, time::UtcOffset::UTC).as_deref(),
+                    Some(*w),
+                    "{pattern} at {a}"
+                );
+            }
+        }
+        for bad in ["{", "#", "b", "ddd", "'open"] {
+            assert_eq!(
+                java_date_format(bad, at[0], time::UtcOffset::UTC),
+                None,
+                "{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn dates_step_like_java_time() {
+        let run = |from: &str, to: &str, step, unit, preset, format: &str| {
+            PayloadSource::Dates {
+                from: DateText(from.into()),
+                to: DateText(to.into()),
+                step,
+                unit,
+                preset,
+                format: format.into(),
+                step_secs: None,
+            }
+            .generate()
         };
+        // Inclusive of the To day.
+        assert_eq!(
+            run("2026-01-30", "2026-02-01", 1, DateUnit::Days, Some(5), ""),
+            ["01/2026", "01/2026", "02/2026"]
+        );
+        // Months keep the day where they can, as plusMonths does (31 Jan -> 29 Feb -> 29 Mar).
+        assert_eq!(
+            run(
+                "2024-01-31",
+                "2024-04-30",
+                1,
+                DateUnit::Months,
+                None,
+                "yyyy-MM-dd"
+            ),
+            ["2024-01-31", "2024-02-29", "2024-03-29", "2024-04-29"]
+        );
+        assert_eq!(
+            run(
+                "2024-02-29",
+                "2026-03-01",
+                1,
+                DateUnit::Years,
+                None,
+                "yyyy-MM-dd"
+            ),
+            ["2024-02-29", "2025-02-28", "2026-02-28"]
+        );
+        assert_eq!(
+            run("2026-01-01", "2026-01-15", 1, DateUnit::Weeks, None, "d"),
+            ["1", "8", "15"]
+        );
+        // A bad pattern or a zero step gives nothing.
+        assert!(run("2026-01-01", "2026-01-02", 1, DateUnit::Days, None, "{").is_empty());
+        assert!(run("2026-01-01", "2026-01-02", 0, DateUnit::Days, None, "d").is_empty());
+    }
+
+    #[test]
+    fn dates_load_old_projects() {
+        let old = r#"{"Dates":{"from":0,"to":172800,"step_secs":86400,"format":"%Y/%m/%d at %H"}}"#;
+        let source: PayloadSource = serde_json::from_str(old).unwrap();
         assert_eq!(
             source.generate(),
-            ["1970-01-01 00:00:00 0", "1970-01-02 00:00:00 86400"]
-        );
-        assert_eq!(source.len(), 2);
-
-        assert_eq!(
-            format_date(1_700_000_000, "%Y/%m/%d %H:%M"),
-            "2023/11/14 22:13"
-        );
-        assert_eq!(format_date(1_700_000_000, "%d%%%q"), "14%%q");
-        // Leap day, the epoch, and a value past the calendar's last year.
-        assert_eq!(
-            format_date(951_782_400, "%Y-%m-%d %H:%M:%S"),
-            "2000-02-29 00:00:00"
-        );
-        assert_eq!(format_date(0, "%Y-%m-%d %s"), "1970-01-01 0");
-        assert_eq!(
-            format_date(u64::MAX, "%Y-%m-%d %H:%M:%S"),
-            "9999-12-31 23:59:59"
-        );
-        // A zero step still advances one second instead of looping forever.
-        assert_eq!(
-            PayloadSource::Dates {
-                from: 5,
-                to: 6,
-                step_secs: 0,
-                format: "%s".into()
-            }
-            .generate(),
-            ["5", "6"]
+            ["1970/01/01 at 00", "1970/01/02 at 00", "1970/01/03 at 00"]
         );
     }
 
@@ -3010,6 +5076,7 @@ mod tests {
             base: "ab".into(),
             min_len: 1,
             max_len: 3,
+            step: 1,
         };
         assert_eq!(source.generate(), ["a", "ab", "aba"]);
         assert_eq!(source.len(), 3);
@@ -3017,11 +5084,77 @@ mod tests {
             PayloadSource::CharacterBlocks {
                 base: String::new(),
                 min_len: 1,
-                max_len: 3
+                max_len: 3,
+                step: 1,
             }
             .generate()
             .is_empty()
         );
+        // Burp's defaults: "A" from 100 to 1000 by 50 (burp.Zrvo, burp.Zccr).
+        let blocks = PayloadSource::defaults()
+            .into_iter()
+            .find(|s| matches!(s, PayloadSource::CharacterBlocks { .. }))
+            .unwrap()
+            .generate();
+        assert_eq!(blocks.len(), 19);
+        assert_eq!(blocks[0], "A".repeat(100));
+        assert_eq!(blocks[18], "A".repeat(1000));
+    }
+
+    #[test]
+    fn substrings_cut_burps_byte_view() {
+        // burp.Zu_r / Zwt4 on bytes: U+20AC is the single byte 0xAC to Burp.
+        let cut = |rule| process("a\u{20ac}bc", &[rule]).unwrap();
+        assert_eq!(
+            cut(Processor::SubstringLen {
+                offset: 1,
+                length: 2
+            }),
+            "\u{ac}b"
+        );
+        assert_eq!(
+            cut(Processor::SubstringLen {
+                offset: 9,
+                length: 2
+            }),
+            ""
+        );
+        assert_eq!(
+            cut(Processor::ReverseSubstring {
+                offset: 1,
+                length: 2
+            }),
+            "\u{ac}b"
+        );
+        assert_eq!(
+            cut(Processor::ReverseSubstring {
+                offset: 0,
+                length: 9
+            }),
+            "a\u{ac}bc"
+        );
+    }
+
+    #[test]
+    fn frobber_and_null_follow_burp() {
+        // Bytes, not characters: 0xff wraps to 0x00 (burp.Zcc0 byte++).
+        let f = PayloadSource::CharacterFrobber {
+            base: Some("a\u{ff}".into()),
+        };
+        assert_eq!(f.generate(), ["b\u{ff}", "a\u{0}"]);
+        // Burp's default operates on each position's base value.
+        let base_value = PayloadSource::CharacterFrobber { base: None };
+        assert!(base_value.uses_position_base());
+        assert_eq!(base_value.generate_for_base("az"), ["bz", "a{"]);
+        let forever = PayloadSource::NullPayloads {
+            count: 3,
+            indefinite: true,
+        };
+        assert_eq!(forever.len(), MAX_PAYLOADS);
+        // Older projects kept the frobber's base as a plain string.
+        let old: PayloadSource =
+            serde_json::from_str(r#"{"CharacterFrobber":{"base":"ab"}}"#).unwrap();
+        assert_eq!(old.generate(), ["bb", "ac"]);
     }
 
     #[test]
@@ -3031,12 +5164,16 @@ mod tests {
                 items: set(&["x", "y"]),
             },
             PayloadSource::Numbers {
-                from: 1,
-                to: 2,
-                step: 1,
+                random: false,
+                from: NumText::from(1),
+                to: NumText::from(2),
+                step: NumText::from(1),
+                how_many: 0,
                 base: NumberBase::Decimal,
                 min_digits: 1,
                 fraction_digits: 0,
+                max_int_digits: 127,
+                max_fraction_digits: 127,
             },
         ];
         assert_eq!(
@@ -3160,7 +5297,16 @@ mod tests {
             process("a b/c", &[Processor::UrlEncodeAll]).unwrap(),
             "%61%20%62%2f%63"
         );
-        assert_eq!(process("a b", &[Processor::UrlEncodeKey]).unwrap(), "a%20b");
+        // Burp, same session (#894): key characters only, a space as `+`.
+        assert_eq!(process("a b", &[Processor::UrlEncodeKey]).unwrap(), "a+b");
+        assert_eq!(
+            process(
+                "!\"#$%&'()*+,-./09:;<=>?@AZ[\\]^_`az{|}~",
+                &[Processor::UrlEncodeKey]
+            )
+            .unwrap(),
+            "!\"%23$%25%26'()*%2b,-./09%3a%3b<%3d>%3f%40AZ[\\]^_`az{|}~"
+        );
     }
 
     #[test]
@@ -3170,6 +5316,156 @@ mod tests {
             "&lt;a&amp;b&gt;"
         );
         assert_eq!(process("hi", &[Processor::HexEncode]).unwrap(), "6869");
+        // #1118: Decode, Modify case and Hash, as Burp's own functions return
+        // them (called by reflection, Burp 2026.7.1).
+        let one = |v: &str, p: Processor| process(v, &[p]);
+        assert_eq!(
+            one("%61%3c%26%e9+x", Processor::UrlDecode).unwrap(),
+            "a<&\u{e9} x"
+        );
+        assert_eq!(one("a%2Bb%zz%4", Processor::UrlDecode).unwrap(), "a+b%zz%4");
+        assert_eq!(
+            one("%%41%u0041%u20ac%U0041", Processor::UrlDecode).unwrap(),
+            "%AA\u{ac}%U0041"
+        );
+        assert_eq!(
+            one(
+                "&#97;&lt;&amp;&#xe9;&quot;&apos;&gt;&nbsp;&bogus;&#x;",
+                Processor::HtmlDecode
+            )
+            .unwrap(),
+            "a<&\u{e9}\"'> &bogus;\0"
+        );
+        assert_eq!(
+            one("&#65&#x42;&#0;&#300;&AMP;&lt", Processor::HtmlDecode).unwrap(),
+            "&#65B\0,&&lt"
+        );
+        assert_eq!(
+            one("&copy;&Agrave;&euro;&#99999999999;", Processor::HtmlDecode).unwrap(),
+            "\u{a9}\u{e0}&euro;\u{ff}"
+        );
+        assert_eq!(one("YTwm6Q", Processor::Base64Decode).unwrap(), "a<&\u{e9}");
+        assert_eq!(one("YW Jj\nZA==", Processor::Base64Decode).unwrap(), "abcd");
+        assert_eq!(
+            one("613c26e9", Processor::Base64Decode).unwrap(),
+            "\u{eb}]\u{dc}\u{db}\u{a7}\u{bd}"
+        );
+        // A Base64 decode that fails ends the pipeline with the value so far.
+        assert_eq!(
+            process(
+                "YW-_",
+                &[
+                    Processor::AddPrefix("p".into()),
+                    Processor::Base64Decode,
+                    Processor::AddSuffix("s".into())
+                ]
+            )
+            .unwrap(),
+            "pYW-_"
+        );
+        assert_eq!(one("YQ=", Processor::Base64Decode).unwrap(), "YQ=");
+        assert_eq!(one("613c26e9", Processor::HexDecode).unwrap(), "a<&\u{e9}");
+        assert_eq!(one("61ZZ3", Processor::HexDecode).unwrap(), "aZZ3");
+        assert_eq!(
+            one("\u{c9}COLE \u{e9}te", Processor::Lowercase).unwrap(),
+            "\u{c9}cole \u{e9}te"
+        );
+        assert_eq!(
+            one("x1 y2-Z3_q", Processor::Propername).unwrap(),
+            "X1 y2-z3_q"
+        );
+        assert_eq!(
+            one("hello World aBc", Processor::ProperNameKeep).unwrap(),
+            "Hello World aBc"
+        );
+        assert_eq!(
+            one("abc", Processor::Hash("MD2".into())).unwrap(),
+            "da853b0d3f88d99b30283a69e6ded6bb"
+        );
+        assert_eq!(
+            one("abc", Processor::Hash("SHAKE128-256".into())).unwrap(),
+            "5881092dd818bf5cf8a3ddb793fbcba74097d5c526a6d35f97b83351940f2cc8"
+        );
+        assert_eq!(
+            one("abc", Processor::Hash("SHA-512/224".into())).unwrap(),
+            "4634270f707b6a54daae7530460842e20e37ed265ceee9a43e8924aa"
+        );
+        // #1118: the Encode types captured from Burp 2026.7.3.
+        // Burp encodes the Latin-1 bytes (é is 0xE9, not UTF-8's C3 A9).
+        assert_eq!(
+            process("a<&é", &[Processor::Base64Encode]).unwrap(),
+            "YTwm6Q=="
+        );
+        assert_eq!(
+            process("a<&é", &[Processor::HexEncode]).unwrap(),
+            "613c26e9"
+        );
+        assert_eq!(
+            process("a<&é", &[Processor::UrlEncodeAll]).unwrap(),
+            "%61%3c%26%e9"
+        );
+        assert_eq!(
+            process("a<&é", &[Processor::UrlEncodeAllUnicode]).unwrap(),
+            "%u0061%u003c%u0026%u00e9"
+        );
+        assert_eq!(
+            process("A z9'\"", &[Processor::UrlEncodeAllUnicode]).unwrap(),
+            "%u0041%u0020%u007a%u0039%u0027%u0022"
+        );
+        assert_eq!(
+            process("a<&é", &[Processor::HtmlEncodeAll]).unwrap(),
+            "&#97;&lt;&amp;&#233;"
+        );
+        assert_eq!(
+            process("A z9'\"", &[Processor::HtmlEncodeAll]).unwrap(),
+            "&#65;&#32;&#122;&#57;&apos;&quot;"
+        );
+        assert_eq!(
+            process("a<&é", &[Processor::HtmlEncodeAllNumeric]).unwrap(),
+            "&#97;&#60;&#38;&#233;"
+        );
+        assert_eq!(
+            process("A z9'\"", &[Processor::HtmlEncodeAllNumeric]).unwrap(),
+            "&#65;&#32;&#122;&#57;&#39;&#34;"
+        );
+        // Low bytes, read from Burp's own encoders by reflection (2026.7.1).
+        assert_eq!(
+            process("\0\n", &[Processor::HtmlEncodeAllHex]).unwrap(),
+            "&#x00;&#x0a;"
+        );
+        assert_eq!(
+            process("\0\n", &[Processor::HtmlEncodeAll]).unwrap(),
+            "&#0;&#10;"
+        );
+        assert_eq!(
+            process("\0\n", &[Processor::UrlEncodeAllUnicode]).unwrap(),
+            "%u0000%u000a"
+        );
+        assert_eq!(
+            process("\0", &[Processor::Constructed(Platform::MySql)]).unwrap(),
+            "concat(char(0))"
+        );
+        assert_eq!(
+            process("a<&é", &[Processor::HtmlEncodeAllHex]).unwrap(),
+            "&#x61;&#x3c;&#x26;&#xe9;"
+        );
+        assert_eq!(
+            process("A z9'\"", &[Processor::HtmlEncodeAllHex]).unwrap(),
+            "&#x41;&#x20;&#x7a;&#x39;&#x27;&#x22;"
+        );
+        let built = |p| process("abc", &[Processor::Constructed(p)]).unwrap();
+        assert_eq!(built(Platform::JavaScript), "String.fromCharCode(97,98,99)");
+        assert_eq!(built(Platform::SqlServer), "char(97)+char(98)+char(99)");
+        assert_eq!(built(Platform::Oracle), "chr(97)||chr(98)||chr(99)");
+        assert_eq!(built(Platform::MySql), "concat(char(97),char(98),char(99))");
+        assert_eq!(
+            process("A z9'\"<", &[Processor::Constructed(Platform::Oracle)]).unwrap(),
+            "chr(65)||chr(32)||chr(122)||chr(57)||chr(39)||chr(34)||chr(60)"
+        );
+        assert_eq!(
+            process("A z9'\"<", &[Processor::Constructed(Platform::JavaScript)]).unwrap(),
+            "String.fromCharCode(65,32,122,57,39,34,60)"
+        );
     }
 
     #[test]
@@ -3227,6 +5523,191 @@ mod tests {
         assert_eq!(process_set(&set(&["a", "a", "b"]), &[]), ["a", "a", "b"]);
     }
 
+    /// #891: each set runs its own enabled rules, in order; a copy gets its
+    /// own processed form of each final source entry, one for one.
+    #[test]
+    fn processing_rules_apply_per_set_and_skip_disabled_ones() {
+        let mut specs = vec![
+            SetSpec::List(set(&["7", "8", "x9"])),
+            SetSpec::Copy {
+                src: 0,
+                processed: None,
+            },
+            SetSpec::PerPosition(vec![set(&["a"]), set(&["b"])]),
+        ];
+        let off = ProcessingRule {
+            enabled: false,
+            rule: Processor::Reverse,
+        };
+        let rules = vec![
+            vec![
+                ProcessingRule::new(Processor::SkipIfMatches { regex: "^x".into() }),
+                ProcessingRule::new(Processor::AddPrefix("PRE-".into())),
+                off.clone(),
+                ProcessingRule::new(Processor::AddSuffix("-SUF".into())),
+            ],
+            vec![
+                ProcessingRule::new(Processor::SkipIfMatches { regex: "7".into() }),
+                ProcessingRule::new(Processor::Reverse),
+                ProcessingRule::new(Processor::Lowercase),
+            ],
+            vec![ProcessingRule::new(Processor::Base64Encode)],
+        ];
+        apply_processing_rules(&mut specs, &rules).unwrap();
+        assert_eq!(specs[0], SetSpec::List(set(&["PRE-7-SUF", "PRE-8-SUF"])));
+        assert_eq!(
+            specs[1],
+            SetSpec::Copy {
+                src: 0,
+                processed: None,
+            },
+            "copies wait until their source is final"
+        );
+        apply_copy_rules(&mut specs, &rules);
+        assert_eq!(
+            specs[1],
+            SetSpec::Copy {
+                src: 0,
+                processed: Some(set(&["fus-7-erp", "fus-8-erp"])),
+            },
+            "the copy runs its own rules on the processed source, one value per \
+             entry; its skip rule does not drop"
+        );
+        assert_eq!(
+            specs[2],
+            SetSpec::PerPosition(vec![set(&["YQ=="]), set(&["Yg=="])])
+        );
+        // No rules (or none on): nothing changes, a copy stays unprocessed.
+        let mut plain = vec![
+            SetSpec::List(set(&["a"])),
+            SetSpec::Copy {
+                src: 0,
+                processed: None,
+            },
+        ];
+        let none_on = [vec![], vec![off]];
+        apply_processing_rules(&mut plain, &none_on).unwrap();
+        apply_copy_rules(&mut plain, &none_on);
+        assert_eq!(
+            plain[1],
+            SetSpec::Copy {
+                src: 0,
+                processed: None
+            }
+        );
+    }
+
+    /// #891 review: Make unique dedupes the values it sees at its place in
+    /// the list, so a rule after it can merge entries again, and one before
+    /// it can make them distinct first.
+    #[test]
+    fn make_unique_dedupes_at_its_position_in_the_list() {
+        let run = |rules: Vec<Processor>| {
+            let mut specs = vec![SetSpec::List(set(&["a", "A", "b"]))];
+            let rules = vec![rules.into_iter().map(ProcessingRule::new).collect()];
+            apply_processing_rules(&mut specs, &rules).unwrap();
+            specs.remove(0)
+        };
+        assert_eq!(
+            run(vec![Processor::Lowercase, Processor::MakeUnique { max: 0 }]),
+            SetSpec::List(set(&["a", "b"]))
+        );
+        assert_eq!(
+            run(vec![Processor::MakeUnique { max: 0 }, Processor::Lowercase]),
+            SetSpec::List(set(&["a", "a", "b"])),
+            "deduped before the case change, so both a and A survive it"
+        );
+        assert_eq!(
+            run(vec![Processor::MakeUnique { max: 2 }]),
+            SetSpec::List(set(&["a", "A"]))
+        );
+    }
+
+    /// #891 review: a saved rule with a bad regex, or rules that could not
+    /// run, refuse the attack instead of being skipped quietly.
+    #[test]
+    fn rules_that_cannot_run_refuse_the_attack() {
+        let mut specs = vec![SetSpec::List(set(&["a"]))];
+        let bad = vec![vec![ProcessingRule::new(Processor::SkipIfMatches {
+            regex: "(".into(),
+        })]];
+        let err = apply_processing_rules(&mut specs, &bad)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            err.starts_with("Payload set 1: the rule \"Skip if matches regex: (\""),
+            "{err}"
+        );
+        assert_eq!(
+            specs[0],
+            SetSpec::List(set(&["a"])),
+            "nothing was processed"
+        );
+        // A disabled bad rule is not checked.
+        let off = vec![vec![ProcessingRule {
+            enabled: false,
+            rule: Processor::SkipIfMatches { regex: "(".into() },
+        }]];
+        apply_processing_rules(&mut specs, &off).unwrap();
+
+        let mut copy_of_copy = vec![
+            SetSpec::PerPosition(vec![set(&["a"])]),
+            SetSpec::Copy {
+                src: 0,
+                processed: None,
+            },
+        ];
+        let err = apply_processing_rules(
+            &mut copy_of_copy,
+            &[vec![], vec![ProcessingRule::new(Processor::Reverse)]],
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(err.contains("set 1) is not a list"), "{err}");
+
+        let mut long = vec![SetSpec::List(vec!["x".to_string(); REQUEST_LIMIT + 1])];
+        let err =
+            apply_processing_rules(&mut long, &[vec![ProcessingRule::new(Processor::Reverse)]])
+                .unwrap_err()
+                .to_string();
+        assert!(err.contains("at most"), "{err}");
+    }
+
+    /// #891 review: the counts follow skip rules and Make unique; other
+    /// rules leave them to the raw lists.
+    #[test]
+    fn counts_follow_rules_that_change_how_many_payloads_there_are() {
+        let request = "GET /?a=§1§&b=§2§ HTTP/1.1\r\nHost: x\r\n\r\n";
+        let sources = [
+            PayloadSource::SimpleList {
+                items: set(&["a", "a", "b", "skip"]),
+            },
+            PayloadSource::SimpleList {
+                items: set(&["1", "2"]),
+            },
+        ];
+        let rules = vec![
+            vec![
+                ProcessingRule::new(Processor::SkipIfMatches {
+                    regex: "^skip$".into(),
+                }),
+                ProcessingRule::new(Processor::MakeUnique { max: 0 }),
+            ],
+            vec![ProcessingRule::new(Processor::Reverse)],
+        ];
+        assert!(rules_change_count(&rules[0]) && !rules_change_count(&rules[1]));
+        let (sets, text) = processed_counts(request, AttackType::ClusterBomb, &sources, &rules);
+        assert_eq!(sets, [Some(2), Some(2)]);
+        assert_eq!(text, "4");
+        let bad = vec![vec![ProcessingRule::new(Processor::SkipIfMatches {
+            regex: "(".into(),
+        })]];
+        assert_eq!(
+            processed_counts(request, AttackType::ClusterBomb, &sources, &bad).1,
+            "-"
+        );
+    }
+
     #[test]
     fn process_set_drops_skipped_payloads() {
         let rules = [
@@ -3244,12 +5725,16 @@ mod tests {
     #[test]
     fn open_ended_number_ranges_stop_at_the_cap() {
         let source = PayloadSource::Numbers {
-            from: 0,
-            to: i64::MAX,
-            step: 1,
+            random: false,
+            from: NumText::from(0),
+            to: NumText::from(i64::MAX),
+            step: NumText::from(1),
+            how_many: 0,
             base: NumberBase::Decimal,
             min_digits: 1,
             fraction_digits: 0,
+            max_int_digits: 127,
+            max_fraction_digits: 127,
         };
         assert_eq!(source.len(), MAX_PAYLOADS);
     }
@@ -3284,12 +5769,16 @@ mod tests {
         let template = Template::parse("u=§a§&p=§b§").unwrap();
         let sources = [
             PayloadSource::Numbers {
-                from: 1,
-                to: 3,
-                step: 1,
+                random: false,
+                from: NumText::from(1),
+                to: NumText::from(3),
+                step: NumText::from(1),
+                how_many: 0,
                 base: NumberBase::Decimal,
                 min_digits: 2,
                 fraction_digits: 0,
+                max_int_digits: 127,
+                max_fraction_digits: 127,
             },
             PayloadSource::SimpleList {
                 items: set(&["x", "y"]),
@@ -3987,7 +6476,10 @@ mod tests {
             PayloadSource::SimpleList {
                 items: vec!["stale".into()],
             },
-            PayloadSource::NullPayloads { count: 3 },
+            PayloadSource::NullPayloads {
+                count: 3,
+                indefinite: false,
+            },
         ];
         let v = effective_sources(&texts, &srcs);
         assert_eq!(
@@ -3996,7 +6488,13 @@ mod tests {
                 items: vec!["a".into(), "b".into()]
             }
         );
-        assert_eq!(v[1], PayloadSource::NullPayloads { count: 3 });
+        assert_eq!(
+            v[1],
+            PayloadSource::NullPayloads {
+                count: 3,
+                indefinite: false
+            }
+        );
         // A set the panel never configured is a simple list, not dropped.
         assert_eq!(
             v[2],
@@ -4158,5 +6656,178 @@ mod tests {
             .validate(AttackType::Sniper, 0, &[])
             .is_err()
         );
+    }
+
+    /// #1118: Burp's Substring and Reverse substring (offset and length),
+    /// Add raw payload, and the URL, HTML and ASCII-hex decoders.
+    #[test]
+    fn burp_processing_rules_of_1118() {
+        let p = |payload: &str, rules: &[Processor]| process(payload, rules).unwrap();
+        let sub = |offset, length| Processor::SubstringLen { offset, length };
+        let rev = |offset, length| Processor::ReverseSubstring { offset, length };
+        assert_eq!(p("abcdef", &[sub(1, 3)]), "bcd");
+        assert_eq!(p("abcdef", &[sub(4, 10)]), "ef", "clamped");
+        assert_eq!(p("abcdef", &[sub(9, 2)]), "");
+        assert_eq!(p("abcdef", &[rev(1, 3)]), "cde");
+        assert_eq!(p("abcdef", &[rev(0, 2)]), "ef");
+        assert_eq!(p("abcdef", &[rev(2, 10)]), "abcd", "clamped");
+        assert_eq!(p("abcdef", &[rev(9, 2)]), "");
+        // Burp works on bytes: net.portswigger.Zhs.Zq("日本語") is e5 2c 9e and
+        // Substring(1, 1) is 0x2c (reflection, qa/.../reflection/SubProbe.java).
+        assert_eq!(
+            p("日本語", &[sub(1, 1)]),
+            ",",
+            "Burp's bytes, not characters"
+        );
+        let raw_after = [Processor::Md5, Processor::AddRaw { before: false }];
+        assert_eq!(p("a", &raw_after), "0cc175b9c0f1b6a831c399e269772661a");
+        assert_eq!(
+            p(
+                "a",
+                &[Processor::Uppercase, Processor::AddRaw { before: true }]
+            ),
+            "aA"
+        );
+        assert_eq!(p("a%20b%2B", &[Processor::UrlDecode]), "a b+");
+        assert_eq!(p("&lt;x&gt;&amp;", &[Processor::HtmlDecode]), "<x>&");
+        assert_eq!(p("616263", &[Processor::HexDecode]), "abc");
+        assert_eq!(p("zz", &[Processor::HexDecode]), "zz", "undecodable stays");
+        // The set pipeline keeps the raw value across Make unique.
+        let set = vec!["a".to_string(), "b".to_string()];
+        let rules = [
+            Processor::Uppercase,
+            Processor::MakeUnique { max: 0 },
+            Processor::AddRaw { before: false },
+        ];
+        assert_eq!(process_set(&set, &rules), vec!["Aa", "Bb"]);
+        assert_eq!(
+            CompiledRules::new(&rules).unwrap().run_one("c"),
+            "Cc",
+            "one payload too"
+        );
+        // Labels name the Burp rule.
+        assert_eq!(sub(1, 2).label(), "Substring: offset 1, length 2");
+        assert_eq!(
+            Processor::AddRaw { before: true }.label(),
+            "Add raw payload: before"
+        );
+    }
+
+    /// #1118 part 2: {base}, Collaborator placeholders and Invoke Burp
+    /// extension at its place in the list.
+    #[test]
+    fn rules_that_reach_outside_the_payload() {
+        let template =
+            Template::parse("GET /?a=§one§&b=§two§ HTTP/1.1\r\nHost: t\r\n\r\n").unwrap();
+        let bases = template.position_values().to_vec();
+        let rule = |p| ProcessingRule::new(p);
+        // Sniper: one list per position, each with its own base value.
+        let mut specs = vec![SetSpec::List(vec!["x-{base}".into()])];
+        apply_processing_rules_in(
+            &mut specs,
+            &[vec![
+                rule(Processor::ReplaceBase),
+                rule(Processor::Uppercase),
+            ]],
+            &bases,
+            AttackType::Sniper,
+            &RuleEnv::default(),
+        )
+        .unwrap();
+        assert_eq!(
+            specs[0],
+            SetSpec::PerPosition(vec![vec!["X-ONE".into()], vec!["X-TWO".into()]])
+        );
+        // Pitchfork: set i takes position i's base.
+        let mut specs = vec![
+            SetSpec::List(vec!["{base}1".into()]),
+            SetSpec::List(vec!["{base}2".into()]),
+        ];
+        let base_rules = vec![vec![rule(Processor::ReplaceBase)]; 2];
+        apply_processing_rules_in(
+            &mut specs,
+            &base_rules,
+            &bases,
+            AttackType::Pitchfork,
+            &RuleEnv::default(),
+        )
+        .unwrap();
+        assert_eq!(specs[1], SetSpec::List(vec!["two2".into()]));
+        // Collaborator: every match gets its own payload, minted in one batch.
+        let calls = std::cell::Cell::new(0);
+        let mint = |n: usize| -> Result<Vec<(String, String)>, RuleError> {
+            calls.set(calls.get() + 1);
+            Ok((0..n)
+                .map(|i| (format!("id{i}"), format!("id{i}.oast.test")))
+                .collect())
+        };
+        let env = RuleEnv {
+            mint: Some(&mint),
+            ..RuleEnv::default()
+        };
+        let collab = |include_location| {
+            CompiledRules::new(&[Processor::ReplaceCollaborator {
+                regex: "COLLAB".into(),
+                include_location,
+            }])
+            .unwrap()
+        };
+        let set = vec!["a=COLLAB&b=COLLAB".to_string(), "none".into()];
+        assert_eq!(
+            collab(false).run_set_in(&set, &env).unwrap(),
+            vec!["a=id0&b=id1", "none"]
+        );
+        assert_eq!(calls.get(), 1, "one batch");
+        assert_eq!(
+            collab(true).run_set_in(&set[1..], &env).unwrap(),
+            vec!["none"]
+        );
+        let short = |_: usize| -> Result<Vec<(String, String)>, RuleError> { Ok(Vec::new()) };
+        let dry = RuleEnv {
+            mint: Some(&short),
+            ..RuleEnv::default()
+        };
+        assert!(
+            collab(true).run_set_in(&set, &dry).is_err(),
+            "a dry pool fails the attack"
+        );
+        // Invoke Burp extension runs at its place: after Uppercase, before
+        // Add suffix, with the base value; it may skip payloads.
+        let ext = |name: &str, p: &[String], base: &str| -> Result<Vec<String>, RuleError> {
+            assert_eq!(name, "rev");
+            Ok(p.iter()
+                .filter(|v| v.as_str() != "SKIP")
+                .map(|v| format!("{}@{base}", v.chars().rev().collect::<String>()))
+                .collect())
+        };
+        let env = RuleEnv {
+            base: "B",
+            extension: Some(&ext),
+            ..RuleEnv::default()
+        };
+        let c = CompiledRules::new(&[
+            Processor::Uppercase,
+            Processor::InvokeExtension {
+                processor: "rev".into(),
+            },
+            Processor::AddSuffix("!".into()),
+        ])
+        .unwrap();
+        assert_eq!(
+            c.run_set_in(&["ab".into(), "skip".into()], &env).unwrap(),
+            vec!["BA@B!"]
+        );
+        // A saved separate extension processor becomes the last rule.
+        let mut rules = vec![vec![rule(Processor::Reverse)]];
+        let mut procs = vec![String::new(), "p".into()];
+        fold_extension_processors(&mut rules, &mut procs);
+        assert_eq!(rules.len(), 2);
+        assert_eq!(
+            rules[1][0].rule,
+            Processor::InvokeExtension {
+                processor: "p".into()
+            }
+        );
+        assert!(procs.iter().all(String::is_empty));
     }
 }

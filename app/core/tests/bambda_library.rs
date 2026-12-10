@@ -37,8 +37,10 @@ fn unsupported_targets_duplicate_fields_and_path_ids_are_rejected() {
     let script = Script::new("Safe".into(), Function::CustomColumn, "return 1;".into());
     let yaml = script.to_yaml().unwrap();
     for invalid in [
-        yaml.replace("CUSTOM_COLUMN", "CUSTOM_ACTION"),
-        yaml.replace("PROXY_HTTP_HISTORY", "REPEATER"),
+        // Names Burp may use that WebProbe does not run (#1205 added
+        // CUSTOM_ACTION and REPEATER).
+        yaml.replace("CUSTOM_COLUMN", "CUSTOM_WIDGET"),
+        yaml.replace("PROXY_HTTP_HISTORY", "INTRUDER"),
         yaml.replace(&script.id, "../../outside"),
         format!("{yaml}\nname: duplicate\n"),
         format!("{yaml}\nunknown: arbitrary\n"),

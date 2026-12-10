@@ -157,29 +157,34 @@ pub fn set_request_cookie(raw: &[u8], name: &str, value: &str) -> Vec<u8> {
 pub struct MacroStepResult {
     pub request: Vec<u8>,
     pub response: Option<Vec<u8>>,
-    /// Parameters filled from the previous step's response.
+    /// Parameters filled from a prior response or a preset value.
     pub derived: Vec<(String, String)>,
 }
 
 /// Run the steps of a macro text in order (see `macros.rs` for the format).
 /// Each request goes to the host in its Host header (TLS for an `https` step
-/// or port 443), carries the cookie jar's cookies, has its derived parameters
-/// filled from the previous response, and feeds the cookies it gets back to
-/// the jar - Burp's macro defaults. Stops at the first step with no response.
+/// or port 443), has its derived parameters filled from a prior response and
+/// its preset ones set, and by default (Burp's) carries the cookie jar's
+/// cookies and feeds the cookies it gets back to the jar; `nocookies` and
+/// `noaccept` turn those off per step. Stops at the first step with no
+/// response.
 pub fn run_macro_text(shared: &Shared, text: &str) -> Vec<MacroStepResult> {
     let mut results: Vec<MacroStepResult> = Vec::new();
     for step in crate::macros::parse(text) {
-        let previous = results.last().and_then(|r| r.response.clone());
-        let (request, derived) = crate::macros::prepare(&step, previous.as_deref());
+        let prior: Vec<Option<&[u8]>> = results.iter().map(|r| r.response.as_deref()).collect();
+        let (request, derived) = crate::macros::prepare_with(&step, &prior);
         let p = util::parse_http(&request);
         let (host, port) = host_of(&p, if step.https { 443 } else { 80 });
         let https = step.https || port == 443;
-        let request =
+        let request = if step.use_cookies {
             shared
                 .session
                 .cookie_jar
                 .lock()
-                .apply(&request, &host, https, util::now_secs());
+                .apply(&request, &host, https, util::now_secs())
+        } else {
+            request
+        };
         // Explicit context: the guard no longer travels through a
         // thread-local (AR-04), so nested sends cannot lose it.
         let ctx = SendContext {
@@ -191,7 +196,7 @@ pub fn run_macro_text(shared: &Shared, text: &str) -> Vec<MacroStepResult> {
         } else {
             send_raw_with(shared, &ctx, &host, port, &request, None)
         };
-        if let Some(resp) = &up.resp {
+        if let Some(resp) = up.resp.as_ref().filter(|_| step.accept_cookies) {
             shared.session.cookie_jar.lock().update_from_response(
                 &host,
                 &p.path,

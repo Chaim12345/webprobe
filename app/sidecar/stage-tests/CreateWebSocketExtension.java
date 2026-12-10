@@ -1,4 +1,5 @@
-// R-20: websockets().createWebSocket through the public Montoya API,
+// R-20, #635: websockets().createWebSocket through the public Montoya API
+// (upgradeResponse, Burp's handshake and argument checks included),
 // against a one-connection echo server this extension runs itself.
 // A purpose-built test extension, not evidence of unmodified BApp parity.
 import burp.api.montoya.BurpExtension;
@@ -20,6 +21,9 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.TimeUnit;
 
 public class CreateWebSocketExtension implements BurpExtension {
+    /** The handshake the echo server received. */
+    private static final java.util.concurrent.atomic.AtomicReference<String> HANDSHAKE = new java.util.concurrent.atomic.AtomicReference<>();
+
     private static void check(boolean ok, String message) {
         if (!ok) throw new AssertionError(message);
     }
@@ -31,6 +35,7 @@ public class CreateWebSocketExtension implements BurpExtension {
             OutputStream out = s.getOutputStream();
             StringBuilder head = new StringBuilder();
             while (!head.toString().endsWith("\r\n\r\n")) { int c = in.read(); if (c < 0) return; head.append((char) c); }
+            HANDSHAKE.set(head.toString());
             String key = null;
             for (String line : head.toString().split("\r\n"))
                 if (line.toLowerCase().startsWith("sec-websocket-key:")) key = line.substring(line.indexOf(':') + 1).trim();
@@ -55,6 +60,16 @@ public class CreateWebSocketExtension implements BurpExtension {
         }
     }
 
+    private static void expectIae(Runnable r, String message) {
+        try {
+            r.run();
+        } catch (IllegalArgumentException e) {
+            check(message.equals(e.getMessage()), "message: " + e.getMessage());
+            return;
+        }
+        throw new AssertionError("no IllegalArgumentException: " + message);
+    }
+
     @Override
     public void initialize(MontoyaApi api) {
         api.extension().setName("createWebSocket regression");
@@ -66,6 +81,15 @@ public class CreateWebSocketExtension implements BurpExtension {
             t.start();
             var creation = api.websockets().createWebSocket(HttpService.httpService("127.0.0.1", port, false), "/echo");
             check(creation.status() == ExtensionWebSocketCreationStatus.SUCCESS, "connected: " + creation.status());
+            // #635: the server's 101 is upgradeResponse(), as in Burp, and the
+            // handshake is Burp's own (burp.Ze_r): Host without the port,
+            // Burp's browser User-Agent, an Origin of scheme and host.
+            var up = creation.upgradeResponse().orElseThrow(() -> new AssertionError("no upgradeResponse"));
+            check(up.statusCode() == 101 && up.hasHeader("Sec-WebSocket-Accept"), "upgradeResponse is the 101: " + up);
+            String hs = HANDSHAKE.get();
+            check(hs != null && hs.startsWith("GET /echo HTTP/1.1\r\nHost: 127.0.0.1\r\nUser-Agent: Mozilla/5.0 ")
+                    && hs.contains("\r\nSec-WebSocket-Version: 13\r\nOrigin: http://127.0.0.1\r\nSec-WebSocket-Key: ")
+                    && hs.endsWith("\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n"), "Burp's handshake: " + hs);
             var socket = creation.webSocket().orElseThrow();
             LinkedBlockingQueue<String> seen = new LinkedBlockingQueue<>();
             var registration = socket.registerMessageHandler(new ExtensionWebSocketMessageHandler() {
@@ -83,8 +107,40 @@ public class CreateWebSocketExtension implements BurpExtension {
             server.close();
             var refused = api.websockets().createWebSocket(HttpService.httpService("127.0.0.1", port, false), "/gone");
             check(refused.status() == ExtensionWebSocketCreationStatus.CONNECTION_FAILED && refused.webSocket().isEmpty(), "a closed port fails: " + refused.status());
+            check(refused.upgradeResponse().isEmpty(), "no response from a closed port");
             var badPort = api.websockets().createWebSocket(HttpService.httpService("127.0.0.1", 0, false), "/");
             check(badPort.status() == ExtensionWebSocketCreationStatus.INVALID_PORT, "port 0: " + badPort.status());
+            // #650 item 1: a 502 the server itself sends is its answer, not a
+            // failed connection, also through WebProbe's proxy.
+            ServerSocket gateway = new ServerSocket(0, 1, java.net.InetAddress.getLoopbackAddress());
+            Thread g = new Thread(() -> {
+                try (Socket s = gateway.accept()) {
+                    InputStream in = s.getInputStream();
+                    StringBuilder head = new StringBuilder();
+                    while (!head.toString().endsWith("\r\n\r\n")) { int c = in.read(); if (c < 0) return; head.append((char) c); }
+                    s.getOutputStream().write("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n".getBytes(StandardCharsets.US_ASCII));
+                    s.getOutputStream().flush();
+                } catch (Exception e) {
+                    // The check below fails if the server did not answer.
+                }
+            }, "ws-502");
+            g.setDaemon(true);
+            g.start();
+            var answered = api.websockets().createWebSocket(HttpService.httpService("127.0.0.1", gateway.getLocalPort(), false), "/");
+            check(answered.status() == ExtensionWebSocketCreationStatus.NON_UPGRADE_RESPONSE, "a server's own 502: " + answered.status());
+            check(answered.upgradeResponse().map(r -> r.statusCode() == 502).orElse(false), "the refusal is upgradeResponse(): " + answered.upgradeResponse());
+            gateway.close();
+            // A name that does not resolve is told from a refused connection.
+            var unknown = api.websockets().createWebSocket(HttpService.httpService("no-such-host.invalid", 80, false), "/");
+            check(unknown.status() == ExtensionWebSocketCreationStatus.UNKNOWN_HOST, "an unknown host: " + unknown.status());
+            check(unknown.upgradeResponse().isEmpty(), "no response from an unknown host");
+            // Burp's argument checks (burp.Zeeo), in its order.
+            expectIae(() -> api.websockets().createWebSocket(null, "/"), "HttpService cannot be null.");
+            expectIae(() -> api.websockets().createWebSocket(HttpService.httpService("127.0.0.1", port, false), null), "Path cannot be null.");
+            expectIae(() -> api.websockets().createWebSocket(null, null), "Path cannot be null.");
+            expectIae(() -> api.websockets().createWebSocket((burp.api.montoya.http.message.requests.HttpRequest) null), "HttpRequest cannot be null.");
+            expectIae(() -> api.websockets().createWebSocket(burp.api.montoya.http.message.requests.HttpRequest.httpRequest("GET / HTTP/1.1\r\nHost: x\r\n\r\n")),
+                    "HttpRequest must have an HttpService to create a WebSocket.");
             api.logging().logToError("createWebSocket regression passed");
         } catch (Exception e) {
             throw new AssertionError(e);

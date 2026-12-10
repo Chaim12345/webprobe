@@ -19,6 +19,8 @@ public class StderrRedirectExtension implements BurpExtension {
     public void initialize(MontoyaApi api) {
         api.extension().setName("Stderr Redirect");
         api.logging().logToError("sink survived a swapped System.err");
+        // #1002: plain System.out (before any redirect) is standard output.
+        System.out.println("plain stdout line");
         System.setErr(api.logging().error());
         System.setOut(api.logging().output());
         System.err.println("redirected stderr line");

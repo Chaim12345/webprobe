@@ -23,6 +23,17 @@ public final class BambdaRunner {
         return out;
     }
     static ProxyHttpRequestResponse exchange(Map<String,Object> row) {
+        // The whole item, as an extension sees a history item (Burp's
+        // burp.Ziv6): annotations, edited flag, time, listener port, the
+        // response before the proxy changed it, MIME type and timing.
+        if (row.get("item") instanceof Map<?, ?> meta) {
+            @SuppressWarnings("unchecked") Map<String, Object> m = new java.util.HashMap<>((Map<String, Object>) meta);
+            java.util.Base64.Encoder b64 = java.util.Base64.getEncoder();
+            m.put("request", b64.encodeToString(bytes(row.get("request"))));
+            if (row.get("response") != null) m.put("response", b64.encodeToString(bytes(row.get("response"))));
+            else m.remove("response");
+            return (ProxyHttpRequestResponse) Engine.historyItem(m);
+        }
         Messages.Svc svc = new Messages.Svc(Wire.str(row, "host", ""), (int) Wire.num(row.get("port")), Boolean.TRUE.equals(row.get("secure")));
         HttpRequest req = (HttpRequest) Messages.request(bytes(row.get("request")), svc, null, HttpRequest.class);
         HttpResponse resp = row.get("response") == null ? null : (HttpResponse) Messages.response(bytes(row.get("response")), null, HttpResponse.class);
@@ -71,9 +82,17 @@ public final class BambdaRunner {
         catch (NoSuchMethodException none) { /* a filter or a column */ }
         var method = withApi != null ? withApi : user.getMethod("evaluate", ProxyHttpRequestResponse.class, Utilities.class);
         PrintStream discard = new PrintStream(java.io.OutputStream.nullOutputStream());
+        // #1205: a custom action's logging is its output, kept per row.
+        boolean capture = Boolean.getBoolean("webprobe.bambda.capture");
+        StringBuilder captured = new StringBuilder();
+        java.io.OutputStream sink = new java.io.OutputStream() {
+            @Override public void write(int b) { if (captured.length() < 65536) captured.append((char) b); }
+        };
+        PrintStream keep = new PrintStream(sink, true, StandardCharsets.UTF_8);
         Object logging = Api.obj()
-            .on("output", a -> discard).on("error", a -> discard)
-            .on("logToOutput", a -> null).on("logToError", a -> null)
+            .on("output", a -> capture ? keep : discard).on("error", a -> capture ? keep : discard)
+            .on("logToOutput", a -> { if (capture) captured.append(a.length == 0 ? "" : String.valueOf(a[0])).append('\n'); return null; })
+            .on("logToError", a -> { if (capture) captured.append("[error] ").append(a.length == 0 ? "" : String.valueOf(a[0])).append('\n'); return null; })
             .on("raiseDebugEvent", a -> null).on("raiseInfoEvent", a -> null)
             .on("raiseErrorEvent", a -> null).on("raiseCriticalEvent", a -> null)
             .as(burp.api.montoya.logging.Logging.class);
@@ -85,6 +104,7 @@ public final class BambdaRunner {
         for (Object item : (List<?>) parsed) {
             @SuppressWarnings("unchecked") Map<String,Object> row = (Map<String,Object>) item;
             String prefix = "{\"id\":" + Wire.str(row, "id", "0");
+            captured.setLength(0);
             try {
                 Object value = withApi != null
                     ? method.invoke(null, exchange(row), Utils.utilities(), api)
@@ -105,6 +125,10 @@ public final class BambdaRunner {
                     String text = value.toString();
                     if (text.length() > 65536) throw new IllegalArgumentException("column value exceeds 65536 characters");
                     json = Wire.Json.esc(text);
+                }
+                if (capture) {
+                    if (captured.length() > 65536) captured.setLength(65536);
+                    json = "{\"output\":" + Wire.Json.esc(captured.toString()) + ",\"value\":" + json + "}";
                 }
                 protocol.println(prefix + ",\"value\":" + json + "}");
             } catch (Throwable failure) {

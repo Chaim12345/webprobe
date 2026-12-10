@@ -2,7 +2,7 @@ use webprobe_core::scan::{ScanEvidence, ScanIssue};
 use webprobe_report::report::{
     KnowledgeBase, ReportOptions, build_report_issues, html_report, select_issues, xml_report,
 };
-use webprobe_report::sarif::sarif_report;
+use webprobe_report::sarif::{artifact_uri, sarif_report};
 
 #[test]
 fn hardening_report_boundary_keeps_probe_order_and_missing_response() {
@@ -150,4 +150,59 @@ fn the_sarif_report_carries_issue_text_as_plain_text_only() {
         .as_str()
         .expect("message text");
     assert!(text.contains("<script>alert(1)</script>"), "{text}");
+}
+
+/// GitHub code scanning takes only checkout-relative artifact URIs (its
+/// validator rejected the first F-20 demo upload: the scanned URL's `http`
+/// scheme did not match the checkout's `file`). The URI is the URL's path;
+/// the full URL is in the message and the `url` property.
+#[test]
+fn the_sarif_artifact_uri_is_checkout_relative_and_keeps_the_url() {
+    assert_eq!(artifact_uri("http://127.0.0.1:8080/"), "./");
+    assert_eq!(
+        artifact_uri("https://shop.example/rest/search"),
+        "rest/search"
+    );
+    assert_eq!(artifact_uri("https://a.test"), "./");
+    let issues = build_report_issues(&[issue_with_markup()], &[], &KnowledgeBase::default());
+    let out = sarif_report(&issues, &ReportOptions::default());
+    let doc: serde_json::Value = serde_json::from_str(&out).expect("SARIF is JSON");
+    let result = &doc["runs"][0]["results"][0];
+    let uri = result["locations"][0]["physicalLocation"]["artifactLocation"]["uri"]
+        .as_str()
+        .expect("artifact uri");
+    assert!(!uri.contains("://"), "scheme-free uri: {uri}");
+    let url = result["properties"]["url"].as_str().expect("url property");
+    assert!(url.contains("://"), "full url kept: {url}");
+    let text = result["message"]["text"].as_str().unwrap();
+    assert!(text.contains(url), "message names the url: {text}");
+}
+
+/// Roadmap F-24: a built-in issue type's CVSS vector and computed base
+/// score render in the issue header; a name the table does not know (an
+/// extension's or BCheck's) gets no row.
+#[test]
+fn the_html_report_carries_cvss_only_for_known_issue_types() {
+    let issues = build_report_issues(
+        &[
+            ScanIssue {
+                name: "SQL injection".into(),
+                sev: "high".into(),
+                ..Default::default()
+            },
+            ScanIssue {
+                name: "A check we wrote last week".into(),
+                sev: "high".into(),
+                ..Default::default()
+            },
+        ],
+        &[],
+        &KnowledgeBase::default(),
+    );
+    let out = html_report(&issues, &ReportOptions::default(), "now");
+    assert!(
+        out.contains("<b>9.8</b> (CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H)"),
+        "{out}"
+    );
+    assert_eq!(out.matches("CVSS:&nbsp;").count(), 1, "{out}");
 }

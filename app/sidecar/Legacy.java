@@ -63,6 +63,38 @@ final class Legacy {
 
     private static final java.nio.charset.Charset L1 = StandardCharsets.ISO_8859_1;
 
+    /**
+     * IExtensionHelpers.urlEncode as observed in Burp 2026.7.3 (#894): a
+     * byte-level encoder that turns a space into '+' and only
+     * '#', '%', '&', '+', ':', ';', '=', '?' and '@' into lowercase %hh; every
+     * other byte, control and high bytes included, passes through. The String
+     * form takes each char's low byte, as Burp does (U+20AC becomes 0xAC).
+     * Montoya's urlUtils().encode is java.net.URLEncoder; this is not.
+     */
+    static byte[] legacyUrlEncode(byte[] in) {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream(in.length + 8);
+        for (byte b : in) {
+            int c = b & 0xff;
+            if (c == ' ') {
+                out.write('+');
+            } else if ("#%&+:;=?@".indexOf(c) >= 0) {
+                out.write('%');
+                out.write(Character.forDigit(c >> 4, 16));
+                out.write(Character.forDigit(c & 0xf, 16));
+            } else {
+                out.write(c);
+            }
+        }
+        return out.toByteArray();
+    }
+
+    /** Each char's low byte: Burp's String-to-bytes for the legacy helpers. */
+    static byte[] lowBytes(String s) {
+        byte[] b = new byte[s.length()];
+        for (int i = 0; i < s.length(); i++) b[i] = (byte) s.charAt(i);
+        return b;
+    }
+
     /** The extension's class loader; set by discovery. */
     static volatile ClassLoader loader;
 
@@ -267,6 +299,9 @@ final class Legacy {
              Engine.siteMap().add(auditIssue(a[0]));
              return null;
          })
+         .on("doActiveScan", 4, a -> scanQueueItem(legacyAudit(true, a[0], a[1], a[2], (byte[]) a[3], null, null)))
+         .on("doActiveScan", 5, a -> scanQueueItem(legacyAudit(true, a[0], a[1], a[2], (byte[]) a[3], null, a[4])))
+         .on("doPassiveScan", a -> { legacyAudit(false, a[0], a[1], a[2], (byte[]) a[3], (byte[]) a[4], null); return null; })
          .on("registerMenuItem", a -> {
              Logs.error("[bridge] registerMenuItem (the pre-2015 menu API) is not bridged");
              throw Api.unsupported("IBurpExtenderCallbacks", "registerMenuItem");
@@ -407,7 +442,7 @@ final class Legacy {
                 byte[] before = m.request.clone();
                 Messages.Svc svcBefore = m.svc;
                 int[] action = { 0 };
-                call(process, listener, true, interceptedMessage(r.messageId(), r.listenerInterface(), message(m), action));
+                call(process, listener, true, interceptedMessage(r.messageId(), r.listenerInterface(), r.sourceIpAddress(), message(m), action));
                 Annotations ann = edited(r.annotations(), m);
                 HttpRequest out = Arrays.equals(before, m.request) && java.util.Objects.equals(svcBefore, m.svc) ? r : (HttpRequest) Messages.request(m.request, m.svc, null, HttpRequest.class);
                 return switch (action[0] & 0x0f) {
@@ -434,7 +469,7 @@ final class Legacy {
                 m.highlight = highlightName(r.annotations().highlightColor());
                 byte[] before = m.response.clone();
                 int[] action = { 0 };
-                call(process, listener, false, interceptedMessage(r.messageId(), r.listenerInterface(), message(m), action));
+                call(process, listener, false, interceptedMessage(r.messageId(), r.listenerInterface(), r.sourceIpAddress(), message(m), action));
                 Annotations ann = edited(r.annotations(), m);
                 HttpResponse out = m.response == null || Arrays.equals(before, m.response) ? r : (HttpResponse) Messages.response(m.response, null, HttpResponse.class);
                 return switch (action[0] & 0x0f) {
@@ -467,14 +502,16 @@ final class Legacy {
     }
 
     /** The IInterceptedProxyMessage handed to a legacy proxy listener. */
-    private static Object interceptedMessage(int id, String listenerInterface, Object info, int[] action) {
+    private static Object interceptedMessage(int id, String listenerInterface, java.net.InetAddress client, Object info, int[] action) {
         return proxy("burp.IInterceptedProxyMessage", Api.obj()
                 .on("getMessageReference", a -> id)
                 .on("getMessageInfo", a -> info)
                 .on("getInterceptAction", a -> action[0])
                 .on("setInterceptAction", a -> { action[0] = ((Number) a[0]).intValue(); return null; })
                 .on("getListenerInterface", a -> listenerInterface)
-                .on("getClientIpAddress", a -> java.net.InetAddress.getLoopbackAddress()));
+                // The proxied client's address (#885); loopback when it is
+                // not known, as before.
+                .on("getClientIpAddress", a -> client != null ? client : java.net.InetAddress.getLoopbackAddress()));
     }
 
     /** A legacy IIntruderPayloadProcessor as a Montoya PayloadProcessor, so
@@ -584,37 +621,63 @@ final class Legacy {
         } catch (ReflectiveOperationException e) {
             throw new IllegalStateException("burp.IScannerCheck does not have the expected methods", e);
         }
-        // Issues this check has reported, so a later duplicate can be
-        // consolidated against them as Burp does (bounded).
-        final List<AuditIssue> reported = new ArrayList<>();
-        final boolean[] capLogged = { false };
+        // Issues this check has reported, by URL path, so a later duplicate
+        // can be consolidated against them as Burp does (bounded; #962).
+        final Memory memory = new Memory();
         ScanCheck check = new ScanCheck() {
             /** Applies the legacy consolidateDuplicateIssues answer: KEEP_EXISTING
              *  drops the new issue; KEEP_NEW and KEEP_BOTH report it (an issue
-             *  already handed to WebProbe cannot be taken back). As in Burp, the
-             *  old method is asked only about issues at the same URL (the IScannerCheck
-             *  documentation: "multiple issues are reported for the same URL path
-             *  by the same extension-provided check"); a same-named issue at
-             *  another URL is a different finding (#961, #962). */
-            private AuditResult consolidated(AuditResult r) {
+             *  already handed to WebProbe cannot be taken back), and KEEP_NEW
+             *  makes the new issue the one later duplicates are compared with.
+             *  As in Burp, the old method is asked only about issues at the same
+             *  URL (the IScannerCheck documentation: "multiple issues are
+             *  reported for the same URL path by the same extension-provided
+             *  check"); a same-named issue at another URL is a different finding
+             *  (#961, #962). The method gets the extension's own IScanIssue
+             *  objects, so its type and every other field are the ones it
+             *  returned. What is accepted is remembered only once WebProbe has
+             *  taken it (delivered()); a call whose issues never reach
+             *  WebProbe leaves nothing behind that could drop a later copy. */
+            private AuditResult consolidated(Object legacyIssues) {
                 List<AuditIssue> out = new ArrayList<>();
-                synchronized (reported) {
-                    for (AuditIssue added : r.auditIssues()) {
-                        boolean drop = false;
-                        String addedPath = urlPath(added.baseUrl());
-                        for (AuditIssue existing : reported) {
-                            if (!addedPath.equals(urlPath(existing.baseUrl()))) continue;
-                            if (consolidateIssues(existing, added) == ConsolidationAction.KEEP_EXISTING) { drop = true; break; }
+                Memory.Batch batch = memory.batch();
+                // One lock for comparing and reserving, so overlapping scans
+                // see each other's accepted issues before either is
+                // delivered (#1100 review).
+                synchronized (memory) {
+                    try {
+                        if (legacyIssues instanceof Iterable<?> it) {
+                            for (Object li : it) {
+                                if (li == null) continue;
+                                String path = urlPath(legacyUrl(li));
+                                boolean drop = false;
+                                List<Object> replaced = new ArrayList<>();
+                                // Every existing issue is asked: a later
+                                // KEEP_EXISTING still drops an issue an
+                                // earlier one answered KEEP_NEW for.
+                                for (Object existing : memory.compareSet(path)) {
+                                    int v;
+                                    try {
+                                        Object r = invokeLegacy(consolidate, legacy, existing, li);
+                                        v = r instanceof Number n ? n.intValue() : 0;
+                                    } catch (Throwable t) {
+                                        Logs.error("[bridge] legacy consolidateDuplicateIssues failed; both issues are kept: " + t);
+                                        v = 0;
+                                    }
+                                    if (v < 0) { drop = true; break; }
+                                    if (v > 0) replaced.add(existing);
+                                }
+                                if (drop) continue;
+                                out.add(auditIssue(li));
+                                batch.reserve(path, li, replaced);
+                            }
                         }
-                        if (drop) continue;
-                        out.add(added);
-                        if (reported.size() < 10000) reported.add(added);
-                        if (reported.size() >= 10000 && !capLogged[0]) {
-                            capLogged[0] = true;
-                            Logs.error("[bridge] legacy scan check: 10000 issues are remembered for duplicate consolidation; later issues are not compared with each other");
-                        }
+                    } catch (RuntimeException | Error e) {
+                        batch.cancel();
+                        throw e;
                     }
                 }
+                UNDELIVERED.set(batch);
                 return AuditResult.auditResult(out);
             }
 
@@ -622,7 +685,7 @@ final class Legacy {
             public AuditResult activeAudit(HttpRequestResponse base, AuditInsertionPoint point) {
                 // One point's failure must not skip the remaining points.
                 try {
-                    return consolidated(issuesOf(invokeLegacy(active, legacy, legacyMessage(base), insertionPoint(point))));
+                    return consolidated(invokeLegacy(active, legacy, legacyMessage(base), insertionPoint(point)));
                 } catch (Throwable t) {
                     Logs.error("[bridge] legacy scan check failed on insertion point " + point.name() + ": " + t);
                     return issuesOf(null);
@@ -632,7 +695,7 @@ final class Legacy {
             @Override
             public AuditResult passiveAudit(HttpRequestResponse base) {
                 try {
-                    return consolidated(issuesOf(invokeLegacy(passive, legacy, legacyMessage(base))));
+                    return consolidated(invokeLegacy(passive, legacy, legacyMessage(base)));
                 } catch (Throwable t) {
                     Logs.error("[bridge] legacy passive scan check failed: " + t);
                     return issuesOf(null);
@@ -649,6 +712,153 @@ final class Legacy {
         if (!install("scanner", legacy, () -> Engine.reg(Engine.LEGACY, check))) {
             Logs.error("[bridge] registerScannerCheck: this check is already registered; ignoring the second registration");
         }
+    }
+
+    /** A legacy check's reported issues by URL path, for duplicate
+     *  consolidation (#962). Accepted issues are reserved while their call
+     *  is compared (other calls compare against them too) and become
+     *  remembered once WebProbe has them (Batch.commit) or are released if
+     *  it never does (Batch.cancel). Issues are matched by identity, never
+     *  equals. Bounded at MEMORY_CAP remembered issues: past it the paths
+     *  that took an issue least recently are forgotten first, so the issues
+     *  still compared are the ones the scan is working near. Callers hold
+     *  the Memory's lock for compareSet and Batch.reserve. */
+    static final class Memory {
+        static final int MEMORY_CAP = 10000;
+        /** Insertion order is recency: a path moves to the end only when
+         *  an issue is committed for it. */
+        private final java.util.LinkedHashMap<String, List<Object>> byPath = new java.util.LinkedHashMap<>();
+        private final java.util.Map<String, List<Object>> reserved = new java.util.HashMap<>();
+        private final java.util.Map<Object, Boolean> superseded = new java.util.IdentityHashMap<>();
+        private int count;
+        private boolean capLogged;
+
+        Batch batch() { return new Batch(); }
+
+        /** Remembered and reserved issues at path that nothing replaced. */
+        List<Object> compareSet(String path) {
+            List<Object> out = new ArrayList<>();
+            for (Object o : byPath.getOrDefault(path, List.of())) if (!superseded.containsKey(o)) out.add(o);
+            for (Object o : reserved.getOrDefault(path, List.of())) if (!superseded.containsKey(o)) out.add(o);
+            return out;
+        }
+
+        private static boolean removeSame(List<Object> l, Object o) {
+            if (l == null) return false;
+            for (int i = 0; i < l.size(); i++) if (l.get(i) == o) { l.remove(i); return true; }
+            return false;
+        }
+
+        /** The issues one call accepted. */
+        final class Batch {
+            private final List<Object[]> items = new ArrayList<>(); // {path, issue, replaced list}
+            private boolean done;
+
+            /** Caller holds the Memory's lock. */
+            void reserve(String path, Object issue, List<Object> replaced) {
+                reserved.computeIfAbsent(path, k -> new ArrayList<>()).add(issue);
+                for (Object r : replaced) superseded.put(r, Boolean.TRUE);
+                items.add(new Object[] { path, issue, replaced });
+            }
+
+            /** WebProbe has the issues: remember them. */
+            void commit() {
+                synchronized (Memory.this) {
+                    if (done) return;
+                    done = true;
+                    for (Object[] it : items) {
+                        String path = (String) it[0];
+                        removeSame(reserved.get(path), it[1]);
+                        if (reserved.containsKey(path) && reserved.get(path).isEmpty()) reserved.remove(path);
+                        @SuppressWarnings("unchecked")
+                        List<Object> replaced = (List<Object>) it[2];
+                        List<Object> l = byPath.remove(path);
+                        if (l == null) l = new ArrayList<>();
+                        for (Object r : replaced) if (removeSame(l, r)) count--;
+                        l.add(it[1]);
+                        count++;
+                        byPath.put(path, l); // now the most recent path
+                    }
+                    var e = byPath.entrySet().iterator();
+                    while (count > MEMORY_CAP && e.hasNext()) {
+                        var oldest = e.next();
+                        count -= oldest.getValue().size();
+                        for (Object o : oldest.getValue()) superseded.remove(o);
+                        e.remove();
+                        if (!capLogged) {
+                            capLogged = true;
+                            Logs.error("[bridge] legacy scan check: more than " + MEMORY_CAP + " issues reported; the least recently used URLs are no longer compared for duplicates");
+                        }
+                    }
+                    // A replaced issue that is gone needs no mark.
+                    superseded.keySet().removeIf(o -> !contains(o));
+                }
+            }
+
+            /** WebProbe never got the issues: release them and their marks. */
+            void cancel() {
+                synchronized (Memory.this) {
+                    if (done) return;
+                    done = true;
+                    for (Object[] it : items) {
+                        String path = (String) it[0];
+                        removeSame(reserved.get(path), it[1]);
+                        if (reserved.containsKey(path) && reserved.get(path).isEmpty()) reserved.remove(path);
+                        @SuppressWarnings("unchecked")
+                        List<Object> replaced = (List<Object>) it[2];
+                        for (Object r : replaced) superseded.remove(r);
+                    }
+                }
+            }
+        }
+
+        private boolean contains(Object o) {
+            for (List<Object> l : byPath.values()) for (Object x : l) if (x == o) return true;
+            for (List<Object> l : reserved.values()) for (Object x : l) if (x == o) return true;
+            return false;
+        }
+    }
+
+    /** The accepted issues of the last legacy check call on this thread, not
+     *  yet handed to WebProbe (#962). */
+    private static final ThreadLocal<Memory.Batch> UNDELIVERED = new ThreadLocal<>();
+
+    /** Batches in the reply to a scan message, by its id, until WebProbe
+     *  says whether it received that reply (#962 review). Each id is
+     *  touched only on its scan's lane. */
+    private static final java.util.Map<Integer, List<Memory.Batch>> AWAITING = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** The issues of the last legacy check call on this thread are in the
+     *  reply to scan message id: hold them until WebProbe confirms it. */
+    static void delivered(int id) {
+        Memory.Batch b = UNDELIVERED.get();
+        UNDELIVERED.remove();
+        if (b != null) AWAITING.computeIfAbsent(id, k -> new ArrayList<>()).add(b);
+    }
+
+    /** WebProbe's word on the reply to scan message id: it has the issues
+     *  (remember them), or it gave up before the reply came (release
+     *  them, so the same issue is reported by a later scan). */
+    static void received(int id, boolean ok) {
+        List<Memory.Batch> held = AWAITING.remove(id);
+        if (held == null) return;
+        for (Memory.Batch b : held) {
+            if (ok) b.commit();
+            else b.cancel();
+        }
+    }
+
+    /** The last call's issues did not reach WebProbe: release them. */
+    static void undelivered() {
+        Memory.Batch b = UNDELIVERED.get();
+        UNDELIVERED.remove();
+        if (b != null) b.cancel();
+    }
+
+    /** An issue's URL as text (empty when it has none). */
+    private static String legacyUrl(Object issue) {
+        Object url = getter(cls("burp.IScanIssue"), issue, "getUrl");
+        return url == null ? "" : url.toString();
     }
 
     /** An issue's URL without query and fragment: the "same URL path" Burp
@@ -775,6 +985,125 @@ final class Legacy {
                 .text("IScannerInsertionPoint " + p.name()));
     }
 
+    /** callbacks.doActiveScan and doPassiveScan (#838): the request goes to
+     *  a WebProbe audit, as Montoya's scanner().startAudit does with the
+     *  LEGACY_ACTIVE_AUDIT_CHECKS or LEGACY_PASSIVE_AUDIT_CHECKS
+     *  configuration. An active scan is a task in WebProbe's queue and scans
+     *  under WebProbe's settings; insertion point offsets ({start, end}
+     *  pairs) restrict the points attacked. A passive scan sends nothing. */
+    private static burp.api.montoya.scanner.audit.Audit legacyAudit(boolean active, Object host, Object port, Object https,
+            byte[] request, byte[] response, Object offsets) {
+        if (request == null) throw new IllegalArgumentException("doActiveScan/doPassiveScan: request is null");
+        Messages.Svc svc = new Messages.Svc(String.valueOf(host), ((Number) port).intValue(), Boolean.TRUE.equals(https));
+        HttpRequest req = (HttpRequest) Messages.request(request, svc, null, HttpRequest.class);
+        var audit = (burp.api.montoya.scanner.audit.Audit) Engine.startAudit(active ? "LEGACY_ACTIVE_AUDIT_CHECKS" : "LEGACY_PASSIVE_AUDIT_CHECKS");
+        if (response != null && response.length > 0) {
+            HttpResponse resp = (HttpResponse) Messages.response(response, null, HttpResponse.class);
+            audit.addRequestResponse(Messages.requestResponse(req, resp, Messages.annotations("", HighlightColor.NONE)));
+        } else if (offsets instanceof List<?> l && !l.isEmpty()) {
+            List<burp.api.montoya.core.Range> ranges = new ArrayList<>();
+            for (Object o : l) {
+                int[] r = (int[]) o;
+                ranges.add(burp.api.montoya.core.Range.range(r[0], r[1]));
+            }
+            audit.addRequest(req, ranges);
+        } else {
+            audit.addRequest(req);
+        }
+        return audit;
+    }
+
+    /** IScanQueueItem over the audit doActiveScan started (#838). The
+     *  percentage is 0 until the audit has finished, then 100: WebProbe
+     *  reports no finer progress. cancel() deletes the audit's tasks. */
+    private static Object scanQueueItem(burp.api.montoya.scanner.audit.Audit audit) {
+        return proxy("burp.IScanQueueItem", Api.obj()
+                .on("getStatus", a -> audit.statusMessage())
+                .on("getPercentageComplete", a -> {
+                    // statusMessage() joins the items' states, as Burp's
+                    // does: "finished" alone once every item has finished.
+                    return (byte) ("finished".equals(audit.statusMessage()) ? 100 : 0);
+                })
+                .on("getNumRequests", a -> audit.requestCount())
+                .on("getNumErrors", a -> audit.errorCount())
+                .on("getNumInsertionPoints", a -> audit.insertionPointCount())
+                .on("cancel", a -> { audit.delete(); return null; })
+                .on("getIssues", a -> {
+                    // Audit.issues() throws when there are none, as Burp's
+                    // does; the legacy queue item has an empty array then.
+                    List<AuditIssue> found;
+                    try { found = audit.issues(); }
+                    catch (UnsupportedOperationException none) { found = List.of(); }
+                    Object[] out = (Object[]) java.lang.reflect.Array.newInstance(cls("burp.IScanIssue"), found.size());
+                    for (int k = 0; k < out.length; k++) out[k] = legacyIssue(found.get(k));
+                    return out;
+                })
+                .text("IScanQueueItem"));
+    }
+
+    /** helpers.makeScannerInsertionPoint (#837): an insertion point over
+     *  bytes from..to of baseRequest. buildRequest puts the payload there
+     *  and, when the point is in the body, sets Content-Length to the new
+     *  body length; getPayloadOffsets is the payload's span in that built
+     *  request. */
+    static Object scannerInsertionPoint(String name, byte[] base, int from, int to) {
+        if (base == null || from < 0 || to < from || to > base.length)
+            throw new IllegalArgumentException("makeScannerInsertionPoint: offsets " + from + ".." + to + " are outside the request");
+        int body = bodyStart(base);
+        if (body >= 0 && from >= body && hasHeader(base, body, "transfer-encoding"))
+            throw new IllegalArgumentException("makeScannerInsertionPoint: a body insertion point in a request with Transfer-Encoding is not supported");
+        String baseValue = new String(base, from, to - from, java.nio.charset.StandardCharsets.ISO_8859_1);
+        java.util.function.Function<byte[], byte[]> build = payload -> spliceRequest(base, from, to, payload == null ? new byte[0] : payload);
+        return proxy("burp.IScannerInsertionPoint", Api.obj()
+                .on("getInsertionPointName", a -> name)
+                .on("getBaseValue", a -> baseValue)
+                .on("buildRequest", a -> build.apply((byte[]) a[0]))
+                .on("getPayloadOffsets", a -> {
+                    byte[] p = a[0] == null ? new byte[0] : (byte[]) a[0];
+                    int shift = build.apply(p).length - (base.length - (to - from) + p.length);
+                    return new int[] { from + shift, from + shift + p.length };
+                })
+                .on("getInsertionPointType", a -> (byte) constant("burp.IScannerInsertionPoint", "INS_EXTENSION_PROVIDED"))
+                .text("IScannerInsertionPoint " + name));
+    }
+
+    /** Whether the head (bytes before body) has a header called name. */
+    private static boolean hasHeader(byte[] req, int body, String name) {
+        for (String l : new String(req, 0, body, java.nio.charset.StandardCharsets.ISO_8859_1).split("\r?\n")) {
+            int c = l.indexOf(':');
+            if (c > 0 && l.substring(0, c).trim().equalsIgnoreCase(name)) return true;
+        }
+        return false;
+    }
+
+    /** base with bytes from..to replaced by payload. A body point also
+     *  replaces every Content-Length header with one carrying the new body
+     *  length, adding it when there was none (#1102 review: a missing or
+     *  repeated header leaves the body misframed). The header comes before
+     *  the body, so the payload moves by the header's change. */
+    static byte[] spliceRequest(byte[] base, int from, int to, byte[] payload) {
+        byte[] out = new byte[base.length - (to - from) + payload.length];
+        System.arraycopy(base, 0, out, 0, from);
+        System.arraycopy(payload, 0, out, from, payload.length);
+        System.arraycopy(base, to, out, from + payload.length, base.length - to);
+        int body = bodyStart(out);
+        if (body < 0 || from < body) return out;
+        String head = new String(out, 0, body, java.nio.charset.StandardCharsets.ISO_8859_1);
+        String eol = head.endsWith("\r\n\r\n") ? "\r\n" : "\n";
+        StringBuilder fixed = new StringBuilder();
+        for (String l : head.substring(0, head.length() - 2 * eol.length()).split("\r?\n", -1)) {
+            int c = l.indexOf(':');
+            if (c > 0 && l.substring(0, c).trim().equalsIgnoreCase("content-length")) continue;
+            fixed.append(l).append(eol);
+        }
+        fixed.append("Content-Length: ").append(out.length - body).append(eol).append(eol);
+        byte[] h = fixed.toString().getBytes(java.nio.charset.StandardCharsets.ISO_8859_1);
+        byte[] res = new byte[h.length + out.length - body];
+        System.arraycopy(h, 0, res, 0, h.length);
+        System.arraycopy(out, body, res, h.length, out.length - body);
+        return res;
+    }
+
     /** The issues a legacy check returned, as a Montoya AuditResult. */
     private static AuditResult issuesOf(Object legacyIssues) {
         List<AuditIssue> out = new ArrayList<>();
@@ -833,14 +1162,16 @@ final class Legacy {
                 .on("getIssueDetail", a -> i.detail())
                 .on("getRemediationDetail", a -> i.remediation())
                 .on("getHttpMessages", a -> {
-                    Object[] out = (Object[]) java.lang.reflect.Array.newInstance(cls("burp.IHttpRequestResponse"), i.requestResponses().size());
-                    for (int k = 0; k < out.length; k++) out[k] = legacyMessage(i.requestResponses().get(k));
+                    // An issue made with a null list has no messages.
+                    List<HttpRequestResponse> rrs = i.requestResponses() == null ? List.of() : i.requestResponses();
+                    Object[] out = (Object[]) java.lang.reflect.Array.newInstance(cls("burp.IHttpRequestResponse"), rrs.size());
+                    for (int k = 0; k < out.length; k++) out[k] = legacyMessage(rrs.get(k));
                     return out;
                 })
                 .on("getHttpService", a -> service(Messages.svcOf(i.httpService())))
-                .on("getHost", a -> i.httpService().host())
-                .on("getPort", a -> i.httpService().port())
-                .on("getProtocol", a -> i.httpService().secure() ? "https" : "http")
+                .on("getHost", a -> Messages.svcOf(i.httpService()).host())
+                .on("getPort", a -> Messages.svcOf(i.httpService()).port())
+                .on("getProtocol", a -> Messages.svcOf(i.httpService()).secure() ? "https" : "http")
                 .text("IScanIssue " + i.name()));
     }
 
@@ -1176,6 +1507,8 @@ final class Legacy {
         if (helpersObject != null) return helpersObject;
         Api.Obj o = Api.obj();
         o.on("analyzeRequest", 1, a -> a[0] instanceof byte[] b ? requestInfo(null, b) : requestInfo(unpack(a[0]).svc, unpack(a[0]).request))
+         .on("makeScannerInsertionPoint", a -> scannerInsertionPoint(String.valueOf(a[0]), (byte[]) a[1],
+                 ((Number) a[2]).intValue(), ((Number) a[3]).intValue()))
          .on("analyzeRequest", 2, a -> requestInfo(svcOf(a[0]), (byte[]) a[1]))
          .on("analyzeResponse", a -> responseInfo((byte[]) a[0]))
          .on("getRequestParameter", a -> {
@@ -1186,8 +1519,8 @@ final class Legacy {
                  ? java.net.URLDecoder.decode(new String(b, L1), L1).getBytes(L1)
                  : java.net.URLDecoder.decode(String.valueOf(a[0]), StandardCharsets.UTF_8))
          .on("urlEncode", a -> a[0] instanceof byte[] b
-                 ? java.net.URLEncoder.encode(new String(b, L1), L1).getBytes(L1)
-                 : java.net.URLEncoder.encode(String.valueOf(a[0]), StandardCharsets.UTF_8))
+                 ? legacyUrlEncode(b)
+                 : new String(legacyUrlEncode(lowBytes(String.valueOf(a[0]))), L1))
          .on("base64Decode", a -> java.util.Base64.getMimeDecoder().decode(a[0] instanceof byte[] b ? b : String.valueOf(a[0]).getBytes(L1)))
          .on("base64Encode", a -> java.util.Base64.getEncoder().encodeToString(a[0] instanceof byte[] b ? b : String.valueOf(a[0]).getBytes(L1)))
          .on("stringToBytes", a -> String.valueOf(a[0]).getBytes(L1))
@@ -1399,9 +1732,12 @@ final class Legacy {
             var hp = Messages.parameter(name, value, typeOf(type));
             HttpRequest out = switch (mode) {
                 case 'a' -> req.withAddedParameters(hp);
-                // Burp's updateParameter adds the parameter when the request lacks it
-                // (Param Miner's bulk guess relies on that); Montoya's update does not.
-                case 'u' -> req.hasParameter(name, typeOf(type)) ? req.withUpdatedParameters(hp) : req.withAddedParameters(hp);
+                // Burp's updateParameter adds a missing parameter (Param Miner's
+                // bulk guess relies on that), and moves an updated parameter to
+                // the end; Montoya's update does neither (#631, #1018).
+                case 'u' -> req.hasParameter(name, typeOf(type))
+                        ? req.withRemovedParameters(hp).withAddedParameters(hp)
+                        : req.withAddedParameters(hp);
                 default -> req.withRemovedParameters(hp);
             };
             return out.toByteArray().getBytes();

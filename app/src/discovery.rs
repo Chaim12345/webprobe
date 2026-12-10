@@ -247,6 +247,10 @@ pub struct Found {
     pub is_dir: bool,
     pub request: Vec<u8>,
     pub response: Vec<u8>,
+    /// When the request was made (seconds), so the site map's Time
+    /// requested is the request's time, not when the result was copied
+    /// into the site map (#952 review).
+    pub at: u64,
 }
 
 /// Shared run state, read by the UI each frame.
@@ -449,6 +453,7 @@ impl Run {
             is_dir,
             request: req,
             response: resp,
+            at: crate::util::now_secs(),
         });
         true
     }
@@ -635,7 +640,7 @@ pub fn observed_names(
     let mut dirs = BTreeSet::new();
     for e in entries
         .iter()
-        .filter(|e| crate::ui::history_host(e) == origin)
+        .filter(|e| crate::net::history_host(e) == origin)
     {
         let p = e.path.split(['?', '#']).next().unwrap_or("");
         let segs: Vec<&str> = p.split('/').filter(|s| !s.is_empty()).collect();
@@ -715,7 +720,7 @@ fn start_from_ui(app: &mut crate::App) {
     let d_observed = d.observed_names;
     let origin = d.origin.clone();
     if d_observed {
-        let (f, dd) = observed_names(&crate::engagement::site_entries(app), &origin);
+        let (f, dd) = observed_names(&crate::site_index::site_entries(app), &origin);
         files.extend(f);
         dirs.extend(dd);
     }
@@ -759,7 +764,7 @@ fn add_new_to_site_map(app: &mut crate::App) {
     for f in &found[app.eng.discovery.added..] {
         let mut e = crate::net::HistEntry {
             id: app.shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst),
-            ts: crate::util::now_secs(),
+            ts: f.at,
             method: "GET".into(),
             host: host.clone(),
             port,

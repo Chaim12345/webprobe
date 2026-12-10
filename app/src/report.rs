@@ -3,6 +3,7 @@
 
 use eframe::egui;
 
+pub use webprobe_report::render;
 pub use webprobe_report::report::*;
 
 use std::path::Path;
@@ -217,10 +218,13 @@ pub fn report_window(app: &mut crate::App, ctx: &egui::Context) {
                     ui.separator();
                     ui.horizontal(|ui| {
                         ui.label("Save to");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut d.path)
-                                .desired_width(360.0)
-                                .font(egui::TextStyle::Monospace),
+                        crate::file_chooser::path_field(
+                            ui,
+                            "report_save",
+                            &mut d.path,
+                            "report.html",
+                            390.0,
+                            crate::file_chooser::Mode::Save,
                         );
                     });
                     if ui.button("Save report").clicked() {

@@ -57,6 +57,29 @@ fn add_sequencer_sample(app: &mut App, sample: Vec<u8>) {
 }
 
 /// Cookie names set by a response (Sequencer's "Cookie:" token locations).
+/// The token location to show for a selected request (#1203): keep the
+/// current choice unless it is a cookie or form field the response does not
+/// have, then fall back to the first kind it does have, else Custom.
+fn default_location(loc: usize, cookies: &[String], fields: &[String]) -> usize {
+    match loc {
+        0 if cookies.is_empty() => {
+            if fields.is_empty() {
+                2
+            } else {
+                1
+            }
+        }
+        1 if fields.is_empty() => {
+            if cookies.is_empty() {
+                2
+            } else {
+                0
+            }
+        }
+        l => l.min(2),
+    }
+}
+
 fn set_cookie_names(resp: &[u8]) -> Vec<String> {
     let parts = crate::util::parse_http(resp);
     let mut v: Vec<String> = parts
@@ -91,14 +114,14 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
         for t in got {
             add_sequencer_sample(app, t);
         }
-        // Burp's "Auto analyze": refresh the results every 100 tokens while
-        // the capture runs (from the 100 the bit-level tests need).
+        // Burp's "Auto analyze": refresh the results each time the count
+        // reaches a size of Burp's sample grid (100, 200, ..., 20,000).
         let after = app.sequencer.samples.len();
-        if app.sequencer.auto_analyze
-            && after >= crate::seq_bits::MIN_SAMPLES
-            && after / 100 != before / 100
-        {
-            app.sequencer.bits = crate::seq_bits::analyze(&app.sequencer.samples);
+        if app.sequencer.auto_analyze && crate::seq_bits::auto_analyze_due(before, after) {
+            app.sequencer.bits = Some(crate::seq_bits::analyze(
+                &app.sequencer.samples,
+                &app.sequencer.settings,
+            ));
             app.sequencer.stats = Some(analysis::analyze_tokens(&app.sequencer.samples));
             let tokens: Vec<String> = app
                 .sequencer
@@ -124,7 +147,7 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
         .as_ref()
         .map(|f| !f.load(std::sync::atomic::Ordering::SeqCst))
         .unwrap_or(false);
-    if let Some(v) = crate::ui::sub_tabs_pub(
+    if let Some(v) = crate::msgpane::sub_tabs(
         ui,
         &["Live capture", "Manual load", "\u{E270} Sequencer settings"],
         app.sequencer.sub,
@@ -221,7 +244,7 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                                         19.0,
                                         &[
                                             (0, (i + 1).to_string(), None),
-                                            (1, crate::ui::history_host(e), None),
+                                            (1, crate::net::history_host(e), None),
                                             (2, format!("{} {}", e.method, e.path), None),
                                         ],
                                     );
@@ -292,7 +315,10 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                         ))
                         .clicked()
                     {
-                        app.sequencer.bits = crate::seq_bits::analyze(&app.sequencer.samples);
+                        app.sequencer.bits = Some(crate::seq_bits::analyze(
+                            &app.sequencer.samples,
+                            &app.sequencer.settings,
+                        ));
                         app.sequencer.stats =
                             Some(analysis::analyze_tokens(&app.sequencer.samples));
                         let tokens: Vec<String> = app
@@ -342,89 +368,96 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
             if !fields.is_empty() && !fields.contains(&app.sequencer.field) {
                 app.sequencer.field = fields[0].clone();
             }
-            egui::Grid::new("seq_loc")
-                .num_columns(3)
-                .spacing([8.0, 6.0])
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add_space(28.0);
-                        if ui.radio(app.sequencer.loc == 0, "Cookie:").clicked() {
-                            app.sequencer.loc = 0;
-                        }
-                    });
-                    egui::ComboBox::from_id_salt("seq_cookie")
-                        .width(340.0)
-                        .selected_text(if app.sequencer.loc == 0 {
-                            app.sequencer.selector.clone()
-                        } else {
-                            String::new()
-                        })
-                        .show_ui(ui, |ui| {
-                            for n in &cookies {
-                                if ui
-                                    .selectable_label(*n == app.sequencer.selector, n)
-                                    .clicked()
-                                {
-                                    app.sequencer.loc = 0;
-                                    app.sequencer.selector = n.clone();
-                                }
+            // Burp (#1203): with no request selected the three locations are
+            // disabled and none is chosen; once a request is selected, a
+            // location its response cannot supply is not left selected.
+            let has_req = app.sequencer.req_sel.is_some();
+            if has_req {
+                app.sequencer.loc = default_location(app.sequencer.loc, &cookies, &fields);
+            }
+            let current = has_req.then_some(app.sequencer.loc);
+            let shown = |n: usize| current == Some(n);
+            ui.add_enabled_ui(has_req, |ui| {
+                egui::Grid::new("seq_loc")
+                    .num_columns(3)
+                    .spacing([8.0, 6.0])
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.add_space(28.0);
+                            if ui.radio(shown(0), "Cookie:").clicked() {
+                                app.sequencer.loc = 0;
                             }
                         });
-                    ui.label("");
-                    ui.end_row();
-                    ui.horizontal(|ui| {
-                        ui.add_space(28.0);
-                        if ui.radio(app.sequencer.loc == 1, "Form field:").clicked() {
-                            app.sequencer.loc = 1;
-                        }
-                    });
-                    egui::ComboBox::from_id_salt("seq_field")
-                        .width(340.0)
-                        .selected_text(if app.sequencer.loc == 1 {
-                            app.sequencer.field.clone()
-                        } else {
-                            String::new()
-                        })
-                        .show_ui(ui, |ui| {
-                            for n in &fields {
-                                if ui.selectable_label(*n == app.sequencer.field, n).clicked() {
-                                    app.sequencer.loc = 1;
-                                    app.sequencer.field = n.clone();
+                        egui::ComboBox::from_id_salt("seq_cookie")
+                            .width(340.0)
+                            .selected_text(if shown(0) {
+                                app.sequencer.selector.clone()
+                            } else {
+                                String::new()
+                            })
+                            .show_ui(ui, |ui| {
+                                for n in &cookies {
+                                    if ui
+                                        .selectable_label(*n == app.sequencer.selector, n)
+                                        .clicked()
+                                    {
+                                        app.sequencer.loc = 0;
+                                        app.sequencer.selector = n.clone();
+                                    }
                                 }
+                            });
+                        ui.label("");
+                        ui.end_row();
+                        ui.horizontal(|ui| {
+                            ui.add_space(28.0);
+                            if ui.radio(shown(1), "Form field:").clicked() {
+                                app.sequencer.loc = 1;
                             }
                         });
-                    ui.label("");
-                    ui.end_row();
-                    ui.horizontal(|ui| {
-                        ui.add_space(28.0);
+                        egui::ComboBox::from_id_salt("seq_field")
+                            .width(340.0)
+                            .selected_text(if shown(1) {
+                                app.sequencer.field.clone()
+                            } else {
+                                String::new()
+                            })
+                            .show_ui(ui, |ui| {
+                                for n in &fields {
+                                    if ui.selectable_label(*n == app.sequencer.field, n).clicked() {
+                                        app.sequencer.loc = 1;
+                                        app.sequencer.field = n.clone();
+                                    }
+                                }
+                            });
+                        ui.label("");
+                        ui.end_row();
+                        ui.horizontal(|ui| {
+                            ui.add_space(28.0);
+                            if ui.radio(shown(2), "Custom location:").clicked() {
+                                app.sequencer.loc = 2;
+                            }
+                        });
                         if ui
-                            .radio(app.sequencer.loc == 2, "Custom location:")
+                            .add(
+                                egui::TextEdit::singleline(&mut app.sequencer.custom)
+                                    .desired_width(340.0),
+                            )
+                            .changed()
+                        {
+                            app.sequencer.loc = 2;
+                        }
+                        if ui
+                            .button(RichText::new("Configure").strong())
+                            .on_hover_text(
+                                "The first capture group of this regular expression is the token",
+                            )
                             .clicked()
                         {
                             app.sequencer.loc = 2;
                         }
+                        ui.end_row();
                     });
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut app.sequencer.custom)
-                                .hint_text("regex with one capture group")
-                                .desired_width(340.0),
-                        )
-                        .changed()
-                    {
-                        app.sequencer.loc = 2;
-                    }
-                    if ui
-                        .button(RichText::new("Configure").strong())
-                        .on_hover_text(
-                            "The first capture group of this regular expression is the token",
-                        )
-                        .clicked()
-                    {
-                        app.sequencer.loc = 2;
-                    }
-                    ui.end_row();
-                });
+            });
             if live_running {
                 // Burp's capture results show requests/tokens/errors
                 // live; keep repainting while the capture runs so the
@@ -478,10 +511,13 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                             ),
                         }
                     }
-                    ui.add(
-                        egui::TextEdit::singleline(&mut app.sequencer.load_path)
-                            .hint_text("file")
-                            .desired_width(92.0),
+                    crate::file_chooser::path_field(
+                        ui,
+                        "sequencer_load",
+                        &mut app.sequencer.load_path,
+                        "file",
+                        92.0,
+                        crate::file_chooser::Mode::Open,
                     );
                     if ui
                         .add_sized(
@@ -528,7 +564,10 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                     {
                         add_sequencer_sample(app, line.trim().as_bytes().to_vec());
                     }
-                    app.sequencer.bits = crate::seq_bits::analyze(&app.sequencer.samples);
+                    app.sequencer.bits = Some(crate::seq_bits::analyze(
+                        &app.sequencer.samples,
+                        &app.sequencer.settings,
+                    ));
                     app.sequencer.stats = Some(analysis::analyze_tokens(&app.sequencer.samples));
                     let tokens: Vec<String> = app
                         .sequencer
@@ -561,6 +600,7 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                     "Ignore tokens whose length deviates by more than 5 characters",
                 );
             });
+            analysis_settings(ui, &mut app.sequencer.settings);
         }
     }
     if let Some(stats) = &app.sequencer.stats {
@@ -599,30 +639,76 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
         ui.add_space(8.0);
         crate::analysis_ui::show_sequencer_report(ui, report);
     }
-    // Each Analyze action computes bit-level results from its exact samples;
-    // two unrelated manual batches may have the same sample count.
+    // Each Analyze action computes the results from its exact samples; two
+    // unrelated manual batches may have the same sample count.
     match &app.sequencer.stats {
         Some(_) => match &app.sequencer.bits {
-            Some(bits) => crate::analysis_ui::show_bit_report(
+            Some(Ok(bits)) => crate::analysis_ui::show_bit_report(
                 ui,
                 bits,
                 &app.sequencer.samples,
                 &mut app.sequencer.export_path,
             ),
-            None => {
+            Some(Err(refusal)) => {
                 ui.add_space(8.0);
                 ui.label(
-                    RichText::new(format!(
-                        "Bit-level analysis needs at least {} tokens of non-zero length.",
-                        crate::seq_bits::MIN_SAMPLES
-                    ))
-                    .size(12.5)
-                    .color(theme::ink_dim()),
+                    RichText::new(refusal.to_string())
+                        .size(12.5)
+                        .color(theme::ink_dim()),
                 );
             }
+            None => {}
         },
         None => app.sequencer.bits = None,
     }
+}
+
+/// Burp's analysis options: token handling (padding, base64) and the tests
+/// to run.
+fn analysis_settings(ui: &mut Ui, s: &mut crate::seq_bits::Settings) {
+    ui.add_space(6.0);
+    ui.horizontal(|ui| {
+        ui.add_space(28.0);
+        ui.label("Pad short tokens at:");
+        ui.radio_value(&mut s.pad_at_end, false, "Start");
+        ui.radio_value(&mut s.pad_at_end, true, "End");
+        ui.add_space(12.0);
+        ui.label("Pad with:");
+        let mut pad = char::from(s.pad_byte).to_string();
+        if ui
+            .add(egui::TextEdit::singleline(&mut pad).desired_width(24.0))
+            .changed()
+            && let Some(b) = pad.bytes().last()
+        {
+            s.pad_byte = b;
+        }
+    });
+    ui.horizontal(|ui| {
+        ui.add_space(28.0);
+        ui.checkbox(&mut s.base64_decode, "Base64-decode before analyzing");
+    });
+    ui.add_space(8.0);
+    ui.horizontal(|ui| {
+        ui.add_space(28.0);
+        ui.label(RichText::new("Token analysis").strong().color(theme::ink()));
+    });
+    ui.horizontal(|ui| {
+        ui.add_space(28.0);
+        ui.label("Character-level analysis:");
+        ui.checkbox(&mut s.count, "Count");
+        ui.checkbox(&mut s.transitions, "Transitions");
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.add_space(28.0);
+        ui.label("Bit-level analysis:");
+        ui.checkbox(&mut s.monobit, "FIPS monobit");
+        ui.checkbox(&mut s.poker, "FIPS poker");
+        ui.checkbox(&mut s.runs, "FIPS runs");
+        ui.checkbox(&mut s.long_run, "FIPS long runs");
+        ui.checkbox(&mut s.spectral, "Spectral");
+        ui.checkbox(&mut s.correlation, "Correlation");
+        ui.checkbox(&mut s.compression, "Compression");
+    });
 }
 
 /// Burp's live capture: re-issue the request in the background and collect
@@ -786,5 +872,28 @@ mod seq_tests {
             super::extract_token(r, 2, r#"[0-9]+"#),
             Some(b"16".to_vec())
         );
+    }
+}
+
+#[cfg(test)]
+mod location_tests {
+    use super::default_location;
+
+    fn names(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn a_missing_cookie_falls_back_to_a_field_then_custom() {
+        assert_eq!(default_location(0, &[], &names(&["csrf"])), 1);
+        assert_eq!(default_location(0, &[], &[]), 2);
+        assert_eq!(default_location(1, &names(&["sid"]), &[]), 0);
+    }
+
+    #[test]
+    fn a_choice_the_response_supports_is_kept() {
+        assert_eq!(default_location(0, &names(&["sid"]), &[]), 0);
+        assert_eq!(default_location(1, &[], &names(&["csrf"])), 1);
+        assert_eq!(default_location(2, &names(&["sid"]), &names(&["csrf"])), 2);
     }
 }

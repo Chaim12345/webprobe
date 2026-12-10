@@ -78,6 +78,13 @@ pub trait ProxyIo: Read + Write {
     fn socket(&self) -> Option<&TcpStream> {
         None
     }
+    /// The client connection's (local, peer) addresses: the socket's, or
+    /// for a stream with no socket of its own (an HTTP/2 stream) the
+    /// connection it runs on, when the stream carries them (#885, #897).
+    fn conn_addrs(&self) -> Option<(std::net::SocketAddr, std::net::SocketAddr)> {
+        let s = self.socket()?;
+        Some((s.local_addr().ok()?, s.peer_addr().ok()?))
+    }
 }
 
 /// Block until one of `sockets` has something to read (data, EOF or an
@@ -103,7 +110,38 @@ pub fn wait_readable(sockets: &[&TcpStream], timeout: Duration) {
             Err(_) => {}
         }
     }
-    std::thread::sleep(timeout.min(Duration::from_millis(2)));
+    fallback_pause(timeout);
+}
+
+/// Block until `socket` can take more bytes (or has an error) or `timeout`
+/// passes. A writer whose peer's window is full waits here instead of
+/// sleeping and retrying (AR-06).
+///
+/// Where the kernel cannot be asked (not Linux, or the poll failed) this is
+/// a short sleep, which is what the writer did before.
+pub fn wait_writable(socket: &TcpStream, timeout: Duration) {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        let mut fds = [PollFd::new(socket, PollFlags::OUT)];
+        let wait = Timespec {
+            tv_sec: timeout.as_secs() as _,
+            tv_nsec: timeout.subsec_nanos() as _,
+        };
+        match poll(&mut fds, Some(&wait)) {
+            Ok(_) | Err(rustix::io::Errno::INTR) => return,
+            Err(_) => {}
+        }
+    }
+    let _ = socket;
+    fallback_pause(timeout.min(Duration::from_millis(2)));
+}
+
+/// What a readiness wait does where the kernel cannot be asked: a plain
+/// pause, as the loops did before they waited on sockets. The one place a
+/// socket loop sleeps (AR-06).
+pub fn fallback_pause(at_most: Duration) {
+    std::thread::sleep(at_most);
 }
 
 /// The peer closed or reset the connection, seen without consuming data.

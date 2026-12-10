@@ -1,6 +1,8 @@
 //! Project persistence of the desktop app: the project as data
 //! (`project_snapshot`), saving it, and restoring it into the running app.
 
+use crate::intruder_ui::{attack_name, attack_of};
+
 use std::sync::atomic::Ordering;
 
 use eframe::egui::{self, RichText, Ui};
@@ -11,68 +13,28 @@ use crate::project;
 use crate::theme;
 use crate::tools::{burp_options_json, hint};
 
-/// #690: the desktop add-certificate flow's keychain option. Moves the
-/// rule's private key into the active key store, marks the rule with the
-/// reference (saved projects carry the reference, not the key) and drops
-/// the key's file path. The in-memory copy stays for the run. Compiled
-/// for feature builds and tests: the checkbox that calls it is a
-/// `keychain`-feature UI element.
-#[cfg(any(feature = "keychain", test))]
-pub(crate) fn move_rule_key_to_key_store(
-    rule: &mut net::ClientCertRule,
-) -> Result<(), webprobe_core::keystore::KeyStoreError> {
-    if rule.key_pem.is_empty() {
-        return Err(webprobe_core::keystore::KeyStoreError::NoSecret);
-    }
-    let reference = webprobe_core::keystore::client_cert_key_reference(&rule.host_pattern);
-    webprobe_core::keystore::key_store().set(&reference, &rule.key_pem)?;
-    rule.key_keychain = reference;
-    rule.key_path.clear();
-    Ok(())
-}
-
-/// A stored history row back as a live entry (derived columns filled in).
-pub(crate) fn attack_name(a: crate::intruder::AttackType) -> &'static str {
-    match a {
-        crate::intruder::AttackType::Sniper => "sniper",
-        crate::intruder::AttackType::BatteringRam => "battering_ram",
-        crate::intruder::AttackType::Pitchfork => "pitchfork",
-        crate::intruder::AttackType::ClusterBomb => "cluster_bomb",
-    }
-}
-
-pub(crate) fn attack_of(name: &str) -> Option<crate::intruder::AttackType> {
-    match name {
-        "sniper" => Some(crate::intruder::AttackType::Sniper),
-        "battering_ram" => Some(crate::intruder::AttackType::BatteringRam),
-        "pitchfork" => Some(crate::intruder::AttackType::Pitchfork),
-        "cluster_bomb" => Some(crate::intruder::AttackType::ClusterBomb),
-        _ => None,
-    }
-}
-
 /// Top-level tool names for the project layout (same words as WEBPROBE_TAB).
-const TAB_NAMES: [(&str, crate::ui::Tab); 17] = [
-    ("dashboard", crate::ui::Tab::Dashboard),
-    ("target", crate::ui::Tab::Target),
-    ("proxy", crate::ui::Tab::Proxy),
-    ("scanner", crate::ui::Tab::Scanner),
-    ("intruder", crate::ui::Tab::Intruder),
-    ("repeater", crate::ui::Tab::Repeater),
-    ("sequencer", crate::ui::Tab::Sequencer),
-    ("comparer", crate::ui::Tab::Comparer),
-    ("logger", crate::ui::Tab::Logger),
-    ("organizer", crate::ui::Tab::Organizer),
-    ("sessions", crate::ui::Tab::Sessions),
-    ("decoder", crate::ui::Tab::Decoder),
-    ("search", crate::ui::Tab::Search),
-    ("collaborator", crate::ui::Tab::Collaborator),
-    ("extensions", crate::ui::Tab::Extensions),
-    ("burp_ai", crate::ui::Tab::BurpAi),
-    ("discover", crate::ui::Tab::Discover),
+const TAB_NAMES: [(&str, crate::nav::Tab); 17] = [
+    ("dashboard", crate::nav::Tab::Dashboard),
+    ("target", crate::nav::Tab::Target),
+    ("proxy", crate::nav::Tab::Proxy),
+    ("scanner", crate::nav::Tab::Scanner),
+    ("intruder", crate::nav::Tab::Intruder),
+    ("repeater", crate::nav::Tab::Repeater),
+    ("sequencer", crate::nav::Tab::Sequencer),
+    ("comparer", crate::nav::Tab::Comparer),
+    ("logger", crate::nav::Tab::Logger),
+    ("organizer", crate::nav::Tab::Organizer),
+    ("sessions", crate::nav::Tab::Sessions),
+    ("decoder", crate::nav::Tab::Decoder),
+    ("search", crate::nav::Tab::Search),
+    ("collaborator", crate::nav::Tab::Collaborator),
+    ("extensions", crate::nav::Tab::Extensions),
+    ("burp_ai", crate::nav::Tab::BurpAi),
+    ("discover", crate::nav::Tab::Discover),
 ];
 
-fn tab_name(t: crate::ui::Tab) -> &'static str {
+fn tab_name(t: crate::nav::Tab) -> &'static str {
     TAB_NAMES
         .iter()
         .find(|(_, x)| *x == t)
@@ -80,7 +42,7 @@ fn tab_name(t: crate::ui::Tab) -> &'static str {
         .unwrap_or("dashboard")
 }
 
-fn tab_of(name: &str) -> Option<crate::ui::Tab> {
+fn tab_of(name: &str) -> Option<crate::nav::Tab> {
     TAB_NAMES.iter().find(|(n, _)| *n == name).map(|(_, t)| *t)
 }
 
@@ -188,14 +150,16 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
     // engine threads (issues -> tasks here, tasks -> issues in the runner).
     let locked_match_request = app
         .shared
-        .mr_request
+        .mr
+        .request
         .lock()
         .iter()
         .map(|r| project::ProjectRule::from_rule("request", r))
         .collect();
     let locked_match_response = app
         .shared
-        .mr_response
+        .mr
+        .response
         .lock()
         .iter()
         .map(|r| project::ProjectRule::from_rule("response", r))
@@ -297,12 +261,23 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
                     }
                 })
                 .collect(),
+            sni: app.repeater.sni.get(&r.id).cloned(),
+            // #1131: a WebSocket tab's target and upgrade request.
+            ws: r
+                .ws
+                .and_then(|id| webprobe_core::ws_repeater::session_by_id(&app.shared, id))
+                .map(|s| project::ProjectWsTab {
+                    host: s.host.clone(),
+                    port: s.port,
+                    tls: s.tls,
+                    handshake: s.handshake.lock().clone(),
+                }),
         })
         .collect();
     // R-12: the Repeater groups, members as positions in the saved tab list.
     let locked_rep_groups = {
         let order: Vec<u64> = app.shared.repeaters.lock().iter().map(|r| r.id).collect();
-        webprobe_core::send_group::to_project(&app.rep_groups, &order)
+        webprobe_core::send_group::to_project(&app.repeater.groups.groups, &order)
     };
     // AR-05: live passive audits run on their own thread. Give the queued
     // ones a moment, so a save right after the last response holds its
@@ -315,11 +290,12 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         .iter()
         .map(project::ProjectIssue::from_issue)
         .collect();
-    let locked_websockets = app.shared.ws.history.with_rows(|rows| {
-        rows.iter()
-            .map(project::ProjectWebsocket::from_entry)
-            .collect()
-    });
+    let locked_websockets: Vec<project::ProjectWebsocket> =
+        app.shared.ws.history.with_rows(|rows| {
+            rows.iter()
+                .map(project::ProjectWebsocket::from_entry)
+                .collect()
+        });
     let locked_upstream = app.shared.egress.upstream.lock().clone();
     let locked_upstream_rules = app.shared.egress.rules.lock().clone();
     let locked_site_links = app.shared.crawl.links.lock().iter().cloned().collect();
@@ -402,10 +378,10 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             })
             .collect(),
         embed_client_keys,
-        streaming_responses: app.shared.streaming.lock().clone(),
+        streaming_responses: app.shared.streaming().lock().clone(),
         listener_http2: app.shared.listen.http2.load(Ordering::SeqCst),
-        http2_enabled: settings.scan.http.http2_enabled,
-        http1_keep_alive: settings.scan.http.keep_alive,
+        http2_enabled: settings.scan.http2_enabled,
+        http1_keep_alive: settings.keep_alive,
         ws_match_replace_rules: app.shared.ws.rules.lock().rules().to_vec(),
         ws_match_replace_disable_out_of_scope: app
             .shared
@@ -413,12 +389,14 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             .rules_in_scope_only
             .load(Ordering::SeqCst),
         ws_intercept_in_scope_only: app.shared.ws.intercept_in_scope.load(Ordering::SeqCst),
+        match_replace_disable_out_of_scope: crate::net::mr_in_scope_only(&app.shared),
         strip_sec_websocket_extensions: app.shared.ws.strip_extensions.load(Ordering::SeqCst),
     };
     let locked_tasks = project::ProjectTasks {
         live_passive_crawl: app.shared.crawl.capture.load(Ordering::SeqCst),
         live_audit: settings.live_audit_enabled,
-        scans: project::ProjectScanTask::save_all(&app.shared.tasks.lock()),
+        scans: project::ProjectScanTask::save_all(&app.shared),
+        live_tasks: crate::net::live_tasks(&app.shared).save_list(),
     };
     // Copy Collaborator settings out and drop the lock before the project
     // value is built. The background pump locks the same state to mint
@@ -435,12 +413,16 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         version: project::PROJECT_VERSION,
         version_floor: project::PROJECT_VERSION_FLOOR,
         saved_at: crate::util::now_secs(),
+        project_id: webprobe_core::ext_calls::project_id(&app.shared),
         history,
         match_request: locked_match_request,
         match_response: locked_match_response,
         scope: locked_scope,
         scope_advanced_mode: locked_scope_advanced_mode,
         scope_advanced: locked_scope_advanced,
+        out_of_scope_requests: project::ProjectOutOfScope::from_setting(
+            &webprobe_core::net::out_of_scope_requests(&app.shared),
+        ),
         cookie_jar: locked_cookie_jar,
         intercept_rules: locked_intercept_rules,
         session_rules: locked_session_rules,
@@ -448,6 +430,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         repeaters: locked_repeaters,
         repeater_groups: locked_rep_groups,
         issues: locked_issues,
+        audit_log: project::ProjectAuditLogEntry::capture(&app.shared),
+        websocket_services: project::ws_services_of(&app.shared, &locked_websockets),
         websockets: locked_websockets,
         upstream: locked_upstream,
         upstream_rules: locked_upstream_rules,
@@ -484,6 +468,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
                 mime: e.mime.clone(),
                 source: e.source.clone(),
                 hist_id: e.hist_id,
+                item_uuid: e.item_uuid.clone(),
             })
             .collect(),
         organizer: org
@@ -504,6 +489,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
                 service_host: o.service_host.clone(),
                 service_port: o.service_port,
                 service_https: o.service_https,
+                tool: o.tool.clone(),
             })
             .collect(),
         organizer_collections: org
@@ -515,72 +501,56 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
                 description: c.description.clone(),
             })
             .collect(),
-        intruder: project::ProjectIntruder {
-            attack: attack_name(app.intr.attack).into(),
-            host: String::new(),
-            port: 0,
-            https: app.intr.https,
-            base_request: app.intr.req.clone(),
-            payload_sets: app.intr.sets.clone(),
-            // Issue #508: the attack's rows so far (a finished run stays
-            // until the next one), so they come back with the project.
-            results: app
-                .intr
-                .x
-                .run
-                .as_ref()
-                .map(|s| {
-                    s.snapshot_rows()
+        intruder: project_intruder_of(&app.intr, &app.intr.tab_names()[app.intr.active_tab()]),
+        // #663: the other Intruder tabs, in order around the active one.
+        intruder_tabs: app
+            .intr
+            .parked_views()
+            .map(|(i, v)| project_intruder_of(v, &app.intr.tab_names()[i]))
+            .collect(),
+        intruder_active: (app.intr.tab_names().len() > 1).then(|| app.intr.active_tab()),
+        // #1253: the attacks of the history saved to the project file, and
+        // what closing a results window does.
+        intruder_attacks: app
+            .dash
+            .attacks
+            .entries
+            .iter()
+            .filter(|e| e.saved)
+            .map(project_attack_of)
+            .collect(),
+        intruder_close: Some(app.dash.attacks.close.to_project()),
+        decoder: {
+            // #958: stages are bytes; text in the file, plus the exact bytes
+            // where the text cannot hold them.
+            let (input, input_b64) = project::ProjectDecoder::encode(&app.decoder.input);
+            let (output, output_b64) = project::ProjectDecoder::encode(&app.decoder.output);
+            project::ProjectDecoder {
+                input: input.clone(),
+                output,
+                input_b64,
+                output_b64,
+                // Issue #508: the stages below the input, each with the text
+                // it was made from.
+                steps: {
+                    let mut prev = input;
+                    app.decoder
+                        .chain
                         .iter()
-                        .map(|row| project::ProjectIntruderResult {
-                            number: row.number,
-                            payloads: row.payloads.clone(),
-                            status: row.status.clone(),
-                            length: row.length,
-                            ms: row.ms.min(u64::MAX as u128) as u64,
-                            error: row.error,
-                            attempts: row.attempts,
-                            request_b64: webprobe_core::util::b64_encode(&row.request),
-                            response_b64: row
-                                .response
-                                .as_deref()
-                                .map(webprobe_core::util::b64_encode),
-                            matches: row.matches.clone(),
-                            extracts: row.extracts.clone(),
-                            reflected: row.reflected.clone(),
+                        .map(|(bytes, hex)| {
+                            let (text, output_b64) = project::ProjectDecoder::encode(bytes);
+                            let step = project::ProjectDecoderStep {
+                                input: std::mem::take(&mut prev),
+                                output: text.clone(),
+                                hex: *hex,
+                                output_b64,
+                            };
+                            prev = text;
+                            step
                         })
                         .collect()
-                })
-                .unwrap_or_default(),
-            sources: app.intr.sources.clone(),
-            settings: Some(app.intr.x.settings.clone()),
-            // The attack's own captured settings, not the editor's. Editing
-            // grep items after the attack must not relabel these rows.
-            run_settings: app.intr.x.run.as_ref().map(|s| s.settings.clone()),
-            extension_processors: app.intr.ext_proc.clone(),
-            update_host: Some(app.intr.update_host),
-        },
-        decoder: project::ProjectDecoder {
-            input: app.decoder.input.clone(),
-            output: app.decoder.output.clone(),
-            // Issue #508: the stages below the input, each with the text it
-            // was made from.
-            steps: {
-                let mut prev = app.decoder.input.clone();
-                app.decoder
-                    .chain
-                    .iter()
-                    .map(|(text, hex)| {
-                        let step = project::ProjectDecoderStep {
-                            input: std::mem::take(&mut prev),
-                            output: text.clone(),
-                            hex: *hex,
-                        };
-                        prev = text.clone();
-                        step
-                    })
-                    .collect()
-            },
+                },
+            }
         },
         crawl_items,
         site_links: locked_site_links,
@@ -590,12 +560,19 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         tasks: locked_tasks,
         layout: project::ProjectLayout {
             tab: tab_name(app.tab).into(),
-            proxy_sub: Some(app.proxy_sub),
+            proxy_sub: Some(app.hist.proxy_sub),
             target_sub: Some(app.target.sub),
             target_view: Some(app.target.view),
             intruder_sub: Some(app.intr.sub),
             sequencer_sub: Some(app.sequencer.sub),
-            dashboard_task: Some(app.dash.task),
+            // The stored value keeps the old numbering: 0 crawl, 1 audit,
+            // 2 for the direct scan and any queued task's card (the layout
+            // restore has never persisted a task selection).
+            dashboard_task: Some(match app.dash.task {
+                crate::dash_view::DashCard::Crawl => 0,
+                crate::dash_view::DashCard::Audit => 1,
+                _ => 2,
+            }),
             dock: Some(app.detail.dock_sel),
             split_detail: Some(app.detail.split),
             rep_split: Some(app.repeater.split),
@@ -606,8 +583,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             intruder_target: app.intr.target.clone(),
             comparer_items: app.comparer.items.clone(),
             comparer_raws: app.comparer.saved_raws(),
-            macro_name: app.macro_name.clone(),
-            macro_request: app.macro_request.clone(),
+            macro_name: app.shell.macro_ed.name.clone(),
+            macro_request: app.shell.macro_ed.request.clone(),
             sequencer_manual: app.sequencer.manual.clone(),
         },
         // Target rows are derived from history + crawl items. Collaborator
@@ -694,7 +671,7 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
     // on exit) must not overwrite the project the user may want back; the
     // new session goes to a per-process temporary file instead.
     let target = if quiet && app.eng.suppress_autosave {
-        crate::recovery::temporary_project_path(&std::env::temp_dir(), std::process::id(), 0)
+        temporary_project_path(&std::env::temp_dir(), std::process::id(), 0)
             .display()
             .to_string()
     } else {
@@ -734,8 +711,9 @@ fn save_project_with(app: &mut App, quiet: bool, background: bool) -> Result<(),
 fn stop_session_work(app: &mut App) {
     crate::intruder_ui::stop(app);
     app.intr.x.run = None;
-    app.intr.results_open = false;
-    app.intr.row_sel = None;
+    app.intr.win = Default::default();
+    // #1253: the attack history goes with the session.
+    app.dash.attacks.clear();
     if let Some(stop) = app.sequencer.live_stop.take() {
         stop.store(true, Ordering::SeqCst);
     }
@@ -748,9 +726,8 @@ fn stop_session_work(app: &mut App) {
     // tabs are about to go, are closed.
     app.shared.rep.cancel();
     crate::repeater_groups::cancel(app);
-    for session in webprobe_core::ws_repeater::sessions(&app.shared) {
-        webprobe_core::ws_repeater::close(&session);
-    }
+    // #1131: and dropped, so no session or reader outlives its tab.
+    webprobe_core::ws_repeater::forget_all(&app.shared);
     app.eng.compare.stop();
     // Scan tasks still open are dropped in favour of the project's, and a
     // scan in flight is told to stop and given a moment to: what it finds
@@ -769,6 +746,9 @@ fn stop_session_work(app: &mut App) {
     if app.shared.scan.is_busy() {
         app.shared.scan.stop.store(true, Ordering::SeqCst);
         app.shared.scan.paused.store(false, Ordering::SeqCst);
+        // Requests blocked on a slow server end now, so the scan does not
+        // outlive the switch (AR-06).
+        crate::net::abort_scanner_sends(&app.shared);
         if !app.shared.scan.wait_idle(Some(SCAN_STOP_WAIT)) {
             app.shared
                 .log("Project switch: a scan was still stopping when the project was replaced");
@@ -800,7 +780,7 @@ fn clear_session_tools(app: &mut App) {
     // project: the forms seen (password tracking), the scripts analysed,
     // and the unique locations counted against the audit's cap. Left in
     // place, a busy project used up the next one's cap.
-    app.shared.passive.clear();
+    app.shared.passive().clear();
     app.shared.scan_cfg.locations.lock().clear();
     // Applied Bambda filters and columns are verdicts on the old rows.
     app.bambdas.tables.reset_all();
@@ -820,6 +800,24 @@ const SCAN_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// (Settings > Restore defaults, settings import) only settings change:
 /// history, issues, Repeater tabs, scan tasks and editors are left as they
 /// are, so traffic that arrived meanwhile is never rolled back.
+/// #940: a session that starts without a project file to restore, and with
+/// no rules from elsewhere, starts with the disabled preset rules, as a new
+/// project does.
+pub fn install_preset_rules(app: &App) {
+    // Rules that came from elsewhere (a config file, a test hook) win.
+    if !app.shared.mr.request.lock().is_empty() || !app.shared.mr.response.lock().is_empty() {
+        return;
+    }
+    let (request, response) = project::preset_match_rules();
+    let compile = |list: &[project::ProjectRule]| {
+        std::sync::Arc::new(webprobe_core::rules::CompiledMrRules::new(
+            list.iter().map(project::ProjectRule::to_rule).collect(),
+        ))
+    };
+    *app.shared.mr.request.lock() = compile(&request);
+    *app.shared.mr.response.lock() = compile(&response);
+}
+
 pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) {
     // Another project's messages must not stay held for this one, and what
     // it was running must not keep sending into this one.
@@ -831,6 +829,16 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
         app.shared
             .history
             .replace_all(data.history.iter().map(|h| h.to_entry()));
+        // #1329 r3: the crawl's record holds this history's ids; the opened
+        // project's rows have their own.
+        app.shared.crawl.clear_captured();
+        // #642: the opened project's own id (an older file: its path's id,
+        // written by the next save). A new project sets its own afterwards.
+        webprobe_core::ext_calls::open_project_identity(
+            &app.shared,
+            &app.proj.path,
+            Some(&data.project_id),
+        );
     }
     // Everything the engine itself acts on (also what a headless run
     // restores from a project). That replaces the client-certificate list
@@ -846,8 +854,14 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
     }
     // Issue #571: a project from before keys stayed out of the file may hold
     // cleartext keys, and a moved key file leaves a certificate without one.
-    // The notes come from the one read of the key files above (#698 i).
-    for note in project::notes_for_client_cert_load(&client_cert_load) {
+    // The notes come from the one read of the key files above (#698 i),
+    // about the rules in effect after the config-file ones went in front
+    // (#886 item 6).
+    let notes = {
+        let rules = app.shared.egress.client_certs.lock();
+        project::notes_for_effective_client_certs(&client_cert_load, &rules)
+    };
+    for note in notes {
         app.shared.log(&note);
         crate::feedback::toast(crate::feedback::Level::Warn, note);
     }
@@ -873,6 +887,8 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
         // AR-09: a captured binary body is sent as captured again, and each
         // tab keeps its own (two tabs can share one lossy text).
         let mut bodies = std::collections::HashMap::new();
+        // #972: each tab's "Override SNI" under its fresh id.
+        let mut sni = std::collections::HashMap::new();
         *app.shared.repeaters.lock() = data
             .repeaters
             .iter()
@@ -886,6 +902,18 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
                 r.restore_request_body();
                 if let Some(body) = webprobe_core::util::binary_body_of(r.request.as_bytes()) {
                     bodies.insert(id, body);
+                }
+                // #972 review: a saved name that is not a valid server
+                // name is dropped and said, not sent as the host instead.
+                match r.sni.as_deref().map(str::trim) {
+                    Some(name) if net::sni_name_ok(name) => {
+                        sni.insert(id, name.to_string());
+                    }
+                    Some(name) => app.shared.log(&format!(
+                        "Repeater tab \"{}\": the saved Override SNI {name:?} is not a valid server name and was dropped",
+                        r.name
+                    )),
+                    None => {}
                 }
                 (id, r)
             })
@@ -916,13 +944,26 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
                     .collect(),
                 hist_pos: r.history.len(),
                 response_sources: Vec::new(),
-                ws: None,
+                // #1131: a WebSocket tab comes back disconnected, ready to
+                // open its connection with the saved upgrade request.
+                ws: r.ws.as_ref().map(|w| {
+                    webprobe_core::ws_repeater::new_session(
+                        &app.shared,
+                        &w.host,
+                        w.port,
+                        w.tls,
+                        &w.handshake,
+                        None,
+                    )
+                    .id
+                }),
             })
             .collect();
         app.repeater.bodies = bodies;
+        app.repeater.sni = sni;
         // R-12: the project's groups over the tabs' fresh ids.
         let fresh: Vec<u64> = app.shared.repeaters.lock().iter().map(|r| r.id).collect();
-        app.rep_groups =
+        app.repeater.groups.groups =
             webprobe_core::send_group::from_project(&data.repeater_groups, &fresh, || {
                 app.shared.rep.new_tab_id()
             });
@@ -932,16 +973,17 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
             .map(project::ProjectIssue::to_issue)
             .collect();
         // Cross-response passive state belongs to the project it was built in.
-        app.shared.passive.clear();
+        app.shared.passive().clear();
         // Montoya extensions get this project's extensionData().
         webprobe_core::ext_host::with_host(&app.shared, |h| {
             h.restore_data(data.extension_data.clone());
         });
-        app.shared.ws.replace_history(
+        app.shared.ws.replace_history_with(
             data.websockets
                 .iter()
                 .map(project::ProjectWebsocket::to_entry)
                 .collect(),
+            &project::ws_service_tuples(&data.websocket_services),
         );
     }
     // An explicit WEBPROBE_PORT (QA runs, a second instance) wins
@@ -982,30 +1024,111 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
     app.target.map_cache_len = usize::MAX;
 }
 
-/// #698 c: the in-memory client-certificate keys a settings reset would
-/// lose for good (a PKCS#12 archive whose password is never saved, or an
-/// entry that names no file). Take them before the reset, give them back
-/// after with [`restore_kept_client_keys`].
-pub(crate) fn keep_unrecoverable_client_keys(app: &App) -> Vec<net::ClientCertRule> {
-    app.shared
-        .egress
-        .client_certs
-        .lock()
-        .iter()
-        .filter(|r| net::ClientCertRule::key_has_no_way_back(r))
-        .cloned()
-        .collect()
+/// What a settings reset must not lose (#698 c): the client-certificate
+/// keys with no way back (a PKCS#12 archive whose password is never saved,
+/// an entry whose file is gone or holds no key, a keychain key, #1024), and
+/// which loaded keys the user picked, so re-reading them through the reset
+/// does not mark them as named by a project (#886 item 5).
+pub(crate) struct KeptClientKeys {
+    rules: Vec<net::ClientCertRule>,
+    /// Host, key source path and certificate of each user-picked key.
+    user_picked: Vec<(String, String, String)>,
+}
+
+/// The file a rule's key is read from: its key file, or its certificate
+/// file when the key is carried in the certificate PEM.
+fn key_source(r: &net::ClientCertRule) -> &str {
+    if !r.key_path.is_empty() {
+        &r.key_path
+    } else if r.key_pem.is_empty() && !r.keyless() {
+        &r.cert_path
+    } else {
+        ""
+    }
+}
+
+impl KeptClientKeys {
+    /// How many rules are kept.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.rules.len()
+    }
+}
+
+/// Take what a reset would lose; give it back after with
+/// [`restore_kept_client_keys`].
+pub(crate) fn keep_unrecoverable_client_keys(app: &App) -> KeptClientKeys {
+    let rules = app.shared.egress.client_certs.lock();
+    KeptClientKeys {
+        rules: rules
+            .iter()
+            .filter(|r| net::ClientCertRule::key_has_no_way_back(r))
+            .cloned()
+            .collect(),
+        user_picked: rules
+            .iter()
+            .filter(|r| !r.key_from_project_path && !key_source(r).is_empty())
+            .map(|r| {
+                (
+                    r.host_pattern.clone(),
+                    key_source(r).to_string(),
+                    r.cert_pem.clone(),
+                )
+            })
+            .collect(),
+    }
 }
 
 /// Put back what [`keep_unrecoverable_client_keys`] took; returns how many
-/// rules were kept.
-pub(crate) fn restore_kept_client_keys(app: &App, kept: Vec<net::ClientCertRule>) -> usize {
+/// rules were put back. A rule the reset left in place (a reset of another
+/// page) is not added again (#886 item 7); a keyless copy of it is replaced.
+pub(crate) fn restore_kept_client_keys(app: &App, kept: KeptClientKeys) -> usize {
     let mut rules = app.shared.egress.client_certs.lock();
-    let n = kept.len();
-    for rule in kept {
-        net::ClientCertRule::add_to(&mut rules, rule);
+    for r in rules.iter_mut() {
+        if r.key_from_project_path
+            && kept.user_picked.iter().any(|(h, p, c)| {
+                h.eq_ignore_ascii_case(&r.host_pattern) && p == key_source(r) && *c == r.cert_pem
+            })
+        {
+            r.key_from_project_path = false;
+        }
+    }
+    let mut n = 0;
+    for rule in kept.rules {
+        let same = |r: &net::ClientCertRule| {
+            r.host_pattern.eq_ignore_ascii_case(&rule.host_pattern) && r.cert_pem == rule.cert_pem
+        };
+        // A key carried in the certificate PEM counts as a key.
+        if rules.iter().any(|r| same(r) && !r.keyless()) {
+            continue;
+        }
+        n += 1;
+        if let Some(i) = rules.iter().position(same) {
+            rules[i] = rule;
+            continue;
+        }
+        // Appended, not `add_to`: that replaces a keyless rule for the
+        // host whatever its certificate, and would drop a config-file
+        // certificate the reset installed (#1107 review).
+        rules.push(rule);
     }
     n
+}
+
+/// A settings reset that keeps the client-certificate keys with no way back
+/// (#698 c) and publishes the result at once (#1112): connections wait at
+/// the publish gate while `reset` installs its list and the kept rules go
+/// back in, so none sees the list without them. Returns how many rules were
+/// put back.
+pub(crate) fn reset_keeping_client_keys(
+    app: &mut App,
+    reset: impl FnOnce(&mut App) -> Result<(), String>,
+) -> Result<usize, String> {
+    let shared = app.shared.clone();
+    let _publishing = shared.egress.client_certs_publish.write();
+    let kept = keep_unrecoverable_client_keys(app);
+    reset(app)?;
+    Ok(restore_kept_client_keys(app, kept))
 }
 
 /// `--config-file` client certificates go in front of the project's.
@@ -1095,7 +1218,6 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     // configuration this lives in.
     webprobe_core::scan_config::shared_config(&app.shared)
         .lock()
-        .http
         .http2_enabled = data.proxy.http2_enabled;
     app.shared
         .ws
@@ -1153,11 +1275,20 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.rops.normalize_line_endings = true;
         app.rops.enforce_protocol_in_redirections = false;
     }
+    // #1253: "Behavior when closing result windows" is a setting too; older
+    // files and Restore defaults carry none (Burp's defaults: ask).
+    app.dash.attacks.close = data
+        .intruder_close
+        .map(crate::intruder_history::CloseSettings::from_project)
+        .unwrap_or_default();
     if !content {
         return;
     }
     // The issue list is replaced: which scan found what goes with it.
     crate::scan::clear_issue_owners(&app.shared);
+    crate::scan::audit_log_clear(&app.shared);
+    // #1336 item 3: the opened project's own Audit log.
+    project::ProjectAuditLogEntry::restore(&app.shared, &data.audit_log);
     // The old session's tasks were cancelled in `stop_session_work`.
     app.shared.tasks.lock().clear();
     project::ProjectScanTask::restore_all(&data.tasks.scans, &app.shared);
@@ -1171,7 +1302,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     if std::env::var_os("WEBPROBE_PROXY_SUB").is_none()
         && let Some(v) = l.proxy_sub
     {
-        app.proxy_sub = v.min(4);
+        app.hist.proxy_sub = v.min(4);
     }
     if let Some(v) = l.target_sub {
         app.target.sub = v.min(2);
@@ -1186,10 +1317,14 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         app.sequencer.sub = v;
     }
     if let Some(v) = l.dashboard_task {
-        app.dash.task = v.min(2);
+        app.dash.task = match v {
+            0 => crate::dash_view::DashCard::Crawl,
+            1 => crate::dash_view::DashCard::Audit,
+            _ => crate::dash_view::DashCard::Direct,
+        };
     }
     if let Some(v) = l.dock {
-        app.detail.dock_sel = v.min(2);
+        app.detail.dock_sel = if v == 3 { 3 } else { v.min(2) };
     }
     if let Some(v) = l.split_detail {
         app.detail.split = v.clamp(80.0, 2000.0);
@@ -1209,10 +1344,10 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         .set_items_with_raws(ed.comparer_items.clone(), &ed.comparer_raws);
     restore_comparer_view(app, &data.comparer_view);
     if !ed.macro_name.is_empty() {
-        app.macro_name = ed.macro_name.clone();
+        app.shell.macro_ed.name = ed.macro_name.clone();
     }
     if !ed.macro_request.is_empty() {
-        app.macro_request = ed.macro_request.clone();
+        app.shell.macro_ed.request = ed.macro_request.clone();
     }
     app.sequencer.manual = ed.sequencer_manual.clone();
     // Sequencer: the requests sent to it and the token location. The
@@ -1226,84 +1361,62 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     }
     app.sequencer.field = seq.field.clone();
     app.sequencer.custom = seq.custom.clone();
-    // Intruder and Decoder buffers.
-    if let Some(a) = attack_of(&data.intruder.attack) {
-        app.intr.attack = a;
+    // Intruder (#663: every tab) and Decoder buffers.
+    for v in app.intr.tabs.parked.iter_mut().flatten() {
+        v.stop_attack();
     }
-    app.intr.req = data.intruder.base_request.clone();
-    app.intr.https = data.intruder.https;
-    app.intr.sets = if data.intruder.payload_sets.is_empty() {
-        vec![String::new()]
-    } else {
-        data.intruder.payload_sets.clone()
-    };
-    app.intr.set_sel = 0;
-    // Payload types and attack settings (older files: simple lists, defaults).
-    app.intr.sources = data.intruder.sources.clone();
-    app.intr.x.settings = data.intruder.settings.clone().unwrap_or_default();
-    app.intr.ext_proc = data.intruder.extension_processors.clone();
-    app.intr.update_host = data.intruder.update_host.unwrap_or(true);
-    // Issue #508: the saved attack's rows come back as a finished attack,
-    // shown in the results window. An attack already running keeps its own.
-    // A template or target that no longer parses leaves the results out
-    // with a line in the log. Rows are labeled from the attack's captured
-    // settings when the file has them, else from the editor settings.
-    if app.intr.x.run.is_none() && !data.intruder.results.is_empty() {
-        if let Some(target) = webprobe_core::intruder_run::parse_target(&ed.intruder_target) {
-            match webprobe_core::intruder::Template::parse(&data.intruder.base_request) {
-                Ok(template) => {
-                    let b64 = |t: &str| webprobe_core::util::b64_decode(t).unwrap_or_default();
-                    let rows = data
-                        .intruder
-                        .results
-                        .iter()
-                        .map(|r| webprobe_core::intruder_run::ResultRow {
-                            number: r.number,
-                            payloads: r.payloads.clone(),
-                            status: r.status.clone(),
-                            length: r.length,
-                            ms: r.ms as u128,
-                            error: r.error,
-                            attempts: r.attempts,
-                            request: b64(&r.request_b64),
-                            response: r.response_b64.as_deref().map(b64),
-                            matches: r.matches.clone(),
-                            extracts: r.extracts.clone(),
-                            reflected: r.reflected.clone(),
-                        })
-                        .collect();
-                    let settings = data
-                        .intruder
-                        .run_settings
-                        .clone()
-                        .unwrap_or_else(|| app.intr.x.settings.clone());
-                    app.intr.x.run = Some(webprobe_core::intruder_run::RunState::restored(
-                        template,
-                        app.intr.attack,
-                        target,
-                        settings,
-                        rows,
-                    ));
-                }
-                Err(e) => app
-                    .shared
-                    .log(&format!("Saved Intruder results not restored: {e}")),
-            }
-        } else {
-            app.shared.log(&format!(
-                "Saved Intruder results not restored: invalid target '{}'",
-                ed.intruder_target
-            ));
+    app.intr.tabs = Default::default();
+    // The shown tab's target is the editors' (as in older files).
+    let active_target = ed.intruder_target.clone();
+    apply_project_intruder(&app.shared, &mut app.intr, &data.intruder, &active_target);
+    {
+        let mut views: Vec<(String, crate::IntruderView)> = data
+            .intruder_tabs
+            .iter()
+            .map(|p| {
+                let mut v = crate::IntruderView {
+                    target: p.target.clone(),
+                    ..Default::default()
+                };
+                apply_project_intruder(&app.shared, &mut v, p, &p.target);
+                (tab_title(&p.tab_name), v)
+            })
+            .collect();
+        let at = data.intruder_active.unwrap_or(0).min(views.len());
+        views.insert(
+            at,
+            (
+                tab_title(&data.intruder.tab_name),
+                std::mem::take(&mut app.intr),
+            ),
+        );
+        app.intr.set_tabs(views, at);
+    }
+    // #1253: the old session's attacks stop; the saved ones come back,
+    // their windows closed, reachable from the Dashboard.
+    app.dash.attacks.clear();
+    for a in &data.intruder_attacks {
+        if let Some(e) = attack_of_project(&app.shared, a) {
+            app.dash.attacks.push(e);
         }
     }
-    app.decoder.input = data.decoder.input.clone();
-    app.decoder.output = data.decoder.output.clone();
+    // #958: the exact bytes where they were saved, else the text.
+    app.decoder.input =
+        project::ProjectDecoder::decode(&data.decoder.input, data.decoder.input_b64.as_deref());
+    app.decoder.output =
+        project::ProjectDecoder::decode(&data.decoder.output, data.decoder.output_b64.as_deref());
+    app.decoder.hex_edit.clear();
     // Issue #508: the conversion stages below the input come back too.
     app.decoder.chain = data
         .decoder
         .steps
         .iter()
-        .map(|s| (s.output.clone(), s.hex))
+        .map(|s| {
+            (
+                project::ProjectDecoder::decode(&s.output, s.output_b64.as_deref()),
+                s.hex,
+            )
+        })
         .collect();
     // Organizer.
     let mut org = app.shared.organizer.lock();
@@ -1323,6 +1436,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
             service_host: o.service_host.clone(),
             service_port: o.service_port,
             service_https: o.service_https,
+            tool: o.tool.clone(),
         })
         .collect();
     org.collections = data
@@ -1389,6 +1503,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
                 https: e.https,
                 note: e.note.clone().unwrap_or_default(),
                 highlight: e.highlight,
+                item_uuid: e.item_uuid.clone(),
                 ..Default::default()
             })
             .collect();
@@ -1492,9 +1607,10 @@ fn restore_comparer_view(app: &mut App, view: &project::ProjectComparerView) {
         "Characters" => crate::compare::Unit::Chars,
         _ => crate::compare::Unit::Words,
     };
-    app.comparer_state.left = app.comparer.items.get(a).cloned().unwrap_or_default();
-    app.comparer_state.right = app.comparer.items.get(b).cloned().unwrap_or_default();
-    app.comparer_state.recompute();
+    app.comparer.analysis.left = app.comparer.items.get(a).cloned().unwrap_or_default();
+    app.comparer.analysis.right = app.comparer.items.get(b).cloned().unwrap_or_default();
+    app.comparer.analysis.recompute();
+    app.comparer.diff_cursor = [None; 2];
     app.comparer.result = Some(crate::compare::compare(
         &app.comparer.bytes_of(a),
         &app.comparer.bytes_of(b),
@@ -1510,10 +1626,13 @@ pub fn project_controls(app: &mut App, ui: &mut Ui) {
                 .size(12.0)
                 .color(theme::ink_faint()),
         );
-        ui.add(
-            egui::TextEdit::singleline(&mut app.proj.path)
-                .desired_width(330.0)
-                .font(egui::TextStyle::Monospace),
+        crate::file_chooser::path_field(
+            ui,
+            "project_save_as",
+            &mut app.proj.path,
+            "/path/to/project.json",
+            360.0,
+            crate::file_chooser::Mode::Save,
         );
         if ui.button("Save project").clicked() {
             let _ = save_project(app, false);
@@ -1526,4 +1645,194 @@ pub fn project_controls(app: &mut App, ui: &mut Ui) {
         hint(ui, &app.proj.status);
     }
     burp_options_json(app, ui);
+}
+
+/// A saved Intruder tab's title; older files have none.
+fn tab_title(name: &str) -> String {
+    if name.trim().is_empty() {
+        "1".into()
+    } else {
+        name.to_string()
+    }
+}
+
+/// One Intruder tab as the project file keeps it (#663: each tab).
+fn project_intruder_of(v: &crate::IntruderView, name: &str) -> project::ProjectIntruder {
+    project::ProjectIntruder {
+        attack: attack_name(v.attack).into(),
+        host: String::new(),
+        port: 0,
+        https: v.https,
+        base_request: v.req.clone(),
+        payload_sets: v.sets.clone(),
+        // Issue #508: the attack's rows so far (a finished run stays
+        // until the next one), so they come back with the project.
+        results: v
+            .x
+            .run
+            .as_deref()
+            .map(project_results_of)
+            .unwrap_or_default(),
+        sources: v.sources.clone(),
+        settings: Some(v.x.settings.clone()),
+        // The attack's own captured settings, not the editor's. Editing
+        // grep items after the attack must not relabel these rows.
+        run_settings: v.x.run.as_ref().map(|s| s.settings.clone()),
+        extension_processors: v.ext_proc.clone(),
+        processing_rules: v.rules.clone(),
+        update_host: Some(v.update_host),
+        tab_name: name.to_string(),
+        target: v.target.clone(),
+    }
+}
+
+/// Put a saved Intruder tab into `v`; `target` is the tab's target, which
+/// the saved attack's rows are restored against.
+fn apply_project_intruder(
+    shared: &webprobe_core::net::Shared,
+    v: &mut crate::IntruderView,
+    p: &project::ProjectIntruder,
+    target: &str,
+) {
+    if let Some(a) = attack_of(&p.attack) {
+        v.attack = a;
+    }
+    v.req = p.base_request.clone();
+    v.https = p.https;
+    v.sets = if p.payload_sets.is_empty() {
+        vec![String::new()]
+    } else {
+        p.payload_sets.clone()
+    };
+    v.set_sel = 0;
+    // Payload types and attack settings (older files: simple lists, defaults).
+    v.sources = p.sources.clone();
+    v.x.settings = p.settings.clone().unwrap_or_default();
+    v.ext_proc = p.extension_processors.clone();
+    v.rules = p.processing_rules.clone();
+    webprobe_core::intruder::fold_extension_processors(&mut v.rules, &mut v.ext_proc);
+    v.update_host = p.update_host.unwrap_or(true);
+    // Issue #508: the saved attack's rows come back as a finished attack,
+    // shown in the results window. An attack already running keeps its own.
+    // A template or target that no longer parses leaves the results out
+    // with a line in the log. Rows are labeled from the attack's captured
+    // settings when the file has them, else from the editor settings.
+    if v.x.run.is_none() && !p.results.is_empty() {
+        v.x.run = restored_run(shared, p, v.attack, target, &v.x.settings);
+    }
+}
+
+/// An attack's rows as the project file keeps them (issue #508).
+fn project_results_of(
+    s: &webprobe_core::intruder_run::RunState,
+) -> Vec<project::ProjectIntruderResult> {
+    s.snapshot_rows()
+        .iter()
+        .map(|row| project::ProjectIntruderResult {
+            number: row.number,
+            payloads: row.payloads.clone(),
+            status: row.status.clone(),
+            length: row.length,
+            ms: row.ms.min(u64::MAX as u128) as u64,
+            error: row.error,
+            attempts: row.attempts,
+            request_b64: webprobe_core::util::b64_encode(&row.request),
+            response_b64: row.response.as_deref().map(webprobe_core::util::b64_encode),
+            matches: row.matches.clone(),
+            extracts: row.extracts.clone(),
+            reflected: row.reflected.clone(),
+        })
+        .collect()
+}
+
+/// A saved attack's rows as a finished attack against `target` (issue
+/// #508). A template or target that no longer parses leaves the results
+/// out with a line in the log. Rows are labeled from the attack's captured
+/// settings when the file has them, else from `editor`.
+fn restored_run(
+    shared: &webprobe_core::net::Shared,
+    p: &project::ProjectIntruder,
+    kind: webprobe_core::intruder::AttackType,
+    target: &str,
+    editor: &webprobe_core::intruder_run::AttackSettings,
+) -> Option<std::sync::Arc<webprobe_core::intruder_run::RunState>> {
+    let Some(target) = webprobe_core::intruder_run::parse_target(target) else {
+        shared.log(&format!(
+            "Saved Intruder results not restored: invalid target '{}'",
+            target
+        ));
+        return None;
+    };
+    let template = match webprobe_core::intruder::Template::parse(&p.base_request) {
+        Ok(template) => template,
+        Err(e) => {
+            shared.log(&format!("Saved Intruder results not restored: {e}"));
+            return None;
+        }
+    };
+    let b64 = |t: &str| webprobe_core::util::b64_decode(t).unwrap_or_default();
+    let rows = p
+        .results
+        .iter()
+        .map(|r| webprobe_core::intruder_run::ResultRow {
+            number: r.number,
+            payloads: r.payloads.clone(),
+            status: r.status.clone(),
+            length: r.length,
+            ms: r.ms as u128,
+            error: r.error,
+            attempts: r.attempts,
+            request: b64(&r.request_b64),
+            response: r.response_b64.as_deref().map(b64),
+            matches: r.matches.clone(),
+            extracts: r.extracts.clone(),
+            reflected: r.reflected.clone(),
+        })
+        .collect();
+    let settings = p.run_settings.clone().unwrap_or_else(|| editor.clone());
+    Some(webprobe_core::intruder_run::RunState::restored(
+        template, kind, target, settings, rows,
+    ))
+}
+
+/// #1253: an attack of the history as the project file saves it.
+fn project_attack_of(e: &crate::intruder_history::AttackEntry) -> project::ProjectIntruderAttack {
+    let s = &e.run;
+    let (host, port, https) = &s.target;
+    project::ProjectIntruderAttack {
+        number: e.number,
+        title: e.title.clone(),
+        attack: project::ProjectIntruder {
+            attack: attack_name(s.kind).into(),
+            https: *https,
+            base_request: s.template.marked_text(),
+            results: project_results_of(s),
+            settings: Some(s.settings.clone()),
+            run_settings: Some(s.settings.clone()),
+            target: crate::intruder_history::target_text(host, *port, *https),
+            ..Default::default()
+        },
+    }
+}
+
+/// #1253: a saved attack back in the history (saved, its window closed).
+fn attack_of_project(
+    shared: &webprobe_core::net::Shared,
+    a: &project::ProjectIntruderAttack,
+) -> Option<crate::intruder_history::AttackEntry> {
+    let p = &a.attack;
+    let kind = attack_of(&p.attack).unwrap_or(webprobe_core::intruder::AttackType::Sniper);
+    let editor = p.settings.clone().unwrap_or_default();
+    let run = restored_run(shared, p, kind, &p.target, &editor)?;
+    Some(crate::intruder_history::AttackEntry::new(
+        a.number,
+        a.title.clone(),
+        run,
+        true,
+    ))
+}
+
+/// A project path in `dir` that is not the default project file.
+pub fn temporary_project_path(dir: &std::path::Path, pid: u32, now: u64) -> std::path::PathBuf {
+    dir.join(format!("webprobe-temporary-{pid}-{now}.json"))
 }

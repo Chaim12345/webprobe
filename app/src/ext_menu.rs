@@ -190,6 +190,15 @@ pub fn ws_menu_context(shared: &Shared, e: &webprobe_core::net::WsEntry) -> Menu
             })
             .map(|r| r.payload.to_vec())
     });
+    // The handshake row was evicted: the connection's own record of its
+    // upgrade request, live or closed (#650 item 6). Only a row the
+    // connection records no longer cover (a reopened project) gets the
+    // stand-in below.
+    let upgrade = upgrade.or_else(|| {
+        (e.socket != 0)
+            .then(|| shared.ws.upgrade_of(e.socket))
+            .flatten()
+    });
     let upgrade = upgrade.unwrap_or_else(|| {
         format!(
             "GET / HTTP/1.1\r\nHost: {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\r\n",

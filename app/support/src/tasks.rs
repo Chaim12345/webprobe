@@ -29,6 +29,34 @@ pub enum TaskKind {
     },
     /// Fetch the URLs, crawl from them unless `audit_only`, audit what is found.
     CrawlAudit { urls: Vec<String>, audit_only: bool },
+    /// New scan > Crawl (#1153): crawl from the URLs and fill the site map;
+    /// nothing is audited.
+    Crawl { urls: Vec<String> },
+    /// An agentic task (F-22 D1): the engine's agent loop runs it on a
+    /// dedicated worker, never on the scan runner, and the agent journal
+    /// is its durable record - it is never saved with the project.
+    Agent(AgentSpec),
+}
+
+/// An agentic task's specification (F-22 D1, design 5.1). The engine
+/// rebuilds the advanced-mode scope snapshot (the port named) from
+/// `scope_origins`; the budgets are the confirmed 5.6 caps, flattened.
+/// `model_endpoint`/`model_name` say where the model calls go; the key
+/// is never carried here.
+#[derive(Clone, Debug)]
+pub struct AgentSpec {
+    /// The goal in the user's words.
+    pub goal: String,
+    /// Origin URLs (`http://host:port/`) the task scope was built from.
+    pub scope_origins: Vec<String>,
+    pub max_turns: u32,
+    pub max_sends: u32,
+    pub max_response_bytes_total: u64,
+    pub max_response_bytes: u64,
+    pub wall_secs: u64,
+    pub max_parse_retries: u32,
+    pub model_endpoint: String,
+    pub model_name: String,
 }
 
 /// Lifecycle state of a queued task.
@@ -77,4 +105,8 @@ pub struct ScanTask {
     pub errors: usize,
     pub created: u64,
     pub finished: Option<u64>,
+    /// The scan configuration the task was started with, as the Dashboard
+    /// names it ("Current scan settings" or the library configurations);
+    /// None when it was not recorded, as for tasks from older projects (#830).
+    pub config_name: Option<String>,
 }

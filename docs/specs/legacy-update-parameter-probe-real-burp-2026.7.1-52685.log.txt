@@ -1,0 +1,24 @@
+version=[Burp Suite Community Edition, 2026, 7.1]
+baseline missing empty: GET /pm?a=1&TCZq= HTTP/1.1\r\nHost: x\r\n\r\n
+baseline missing valued: GET /pm?a=1&zz=v HTTP/1.1\r\nHost: x\r\n\r\n
+baseline existing: GET /pm?a=2 HTTP/1.1\r\nHost: x\r\n\r\n
+semicolon existing b: GET /pm?a=1;b=2&b=3 HTTP/1.1\r\nHost: x\r\n\r\n
+semicolon missing c: GET /pm?a=1;b=2&c=4 HTTP/1.1\r\nHost: x\r\n\r\n
+semicolon trailing missing c: GET /pm?a=1;&c=4 HTTP/1.1\r\nHost: x\r\n\r\n
+ampersand existing a: GET /pm?b=2&a=9 HTTP/1.1\r\nHost: x\r\n\r\n
+body semicolon existing b: POST /pm HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 11\r\n\r\na=1;b=2&b=3
+body semicolon missing c: POST /pm HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 11\r\n\r\na=1;b=2&c=4
+percent add raw name value: GET /pm?a=1&a b=x y&z HTTP/1.1\r\nHost: x\r\n\r\n
+percent add encoded name value: GET /pm?a=1&a%20b=x%26y HTTP/1.1\r\nHost: x\r\n\r\n
+percent update encoded name with raw: GET /pm?a%20b=old&a b=new HTTP/1.1\r\nHost: x\r\n\r\n
+percent update encoded name with encoded: GET /pm?a%20b=new HTTP/1.1\r\nHost: x\r\n\r\n
+percent update value raw space: GET /pm?q=a b HTTP/1.1\r\nHost: x\r\n\r\n
+percent update value encoded space: GET /pm?q=a%20b HTTP/1.1\r\nHost: x\r\n\r\n
+percent update value plus: GET /pm?q=a+b HTTP/1.1\r\nHost: x\r\n\r\n
+percent add body raw: POST /pm HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 17\r\n\r\na=1;b=2&a b=x y&z
+bodyless GET body param: GET /pm?a=1 HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 7\r\n\r\ndebug=1
+bodyless POST body param: POST /pm HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 7\r\n\r\ndebug=1
+bodyless POST form body param: POST /pm HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 7\r\n\r\ndebug=1
+zero-length POST form body param: POST /pm HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 7\r\n\r\ndebug=1
+existing body add body param: POST /pm HTTP/1.1\r\nHost: x\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 15\r\n\r\na=1;b=2&debug=1
+DONE

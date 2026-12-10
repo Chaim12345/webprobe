@@ -56,6 +56,11 @@ pub struct PaneState {
     pub case_sensitive: bool,
     /// Last text selection in an editable pane, as char indices.
     pub sel: Option<(usize, usize)>,
+    /// #1398: highlight ranges to paint, as byte ranges into the message
+    /// the pane shows (a manual issue's evidence highlights). The caller
+    /// sets them for each message; painted only where the shown lines are
+    /// the message's own bytes.
+    pub marks: Vec<(usize, usize)>,
     /// "URL-encode as you type" (E-06): typed key characters are encoded.
     pub live_url_encode: bool,
     /// Pasted line breaks follow the HTTP message's CRLF (UAT-06); off for
@@ -80,6 +85,7 @@ impl Default for PaneState {
             jump: false,
             case_sensitive: false,
             sel: None,
+            marks: Vec::new(),
             live_url_encode: false,
             crlf_paste: true,
             focused: false,
@@ -202,7 +208,7 @@ pub fn transform_text(t: Transform, selected: &str) -> Option<String> {
     Some(match t {
         Transform::UrlDecode => util::url_decode(selected),
         Transform::UrlEncodeKey => {
-            crate::repeater_ops::encode_typed(selected).unwrap_or_else(|| selected.to_string())
+            crate::reqfmt::encode_typed(selected).unwrap_or_else(|| selected.to_string())
         }
         Transform::HtmlDecode => util::html_decode(selected),
         Transform::HtmlEncodeKey => {
@@ -276,7 +282,7 @@ fn take_paste(ui: &mut Ui, edit_id: egui::Id, text: &mut String, crlf: bool) -> 
     let mut ins = String::new();
     for p in &pastes {
         if crlf {
-            ins.push_str(&crate::repeater_ops::paste_line_breaks(text, p));
+            ins.push_str(&crate::reqfmt::paste_line_breaks(text, p));
         } else {
             ins.push_str(p);
         }
@@ -289,41 +295,11 @@ fn take_paste(ui: &mut Ui, edit_id: egui::Id, text: &mut String, crlf: bool) -> 
 
 /// Burp's tab strip: plain labels, the selected one underlined in orange[1].
 pub fn underline_tabs(ui: &mut Ui, labels: &[&str], current: usize, size: f32) -> Option<usize> {
-    let mut picked = None;
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 0.0;
-        for (i, label) in labels.iter().enumerate() {
-            let sel = i == current;
-            let galley = ui.painter().layout_no_wrap(
-                label.to_string(),
-                FontId::proportional(size),
-                if sel { theme::ink() } else { theme::ink_dim() },
-            );
-            let w = galley.size().x + 30.0;
-            let (rect, resp) =
-                ui.allocate_exact_size(egui::vec2(w, size + 16.0), egui::Sense::click());
-            // Painted by hand, so name it for accessibility / UI automation.
-            resp.widget_info(|| {
-                egui::WidgetInfo::selected(egui::accesskit::Role::Tab, true, sel, *label)
-            });
-            if resp.hovered() && !sel {
-                ui.painter().rect_filled(rect, 0.0, theme::zebra());
-            }
-            let pos = egui::pos2(rect.left() + 15.0, rect.center().y - galley.size().y / 2.0);
-            ui.painter().galley(pos, galley, theme::ink());
-            if sel {
-                let y = rect.bottom() - 1.5;
-                ui.painter().line_segment(
-                    [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-                    egui::Stroke::new(3.0, c(theme::ORANGE_1)),
-                );
-            }
-            if resp.clicked() {
-                picked = Some(i);
-            }
-        }
-    });
-    picked
+    // #517: the strip is the UnderlineTabs widget; this keeps the callers'
+    // "Some(index) on any tab click" contract.
+    let mut sel = current;
+    let resp = ui.add(crate::widgets::UnderlineTabs::new(labels, &mut sel).size(size));
+    resp.clicked().then_some(sel)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -593,6 +569,62 @@ pub fn match_ranges_cs(hay: &str, needle: &str, case_sensitive: bool) -> Vec<(us
     out
 }
 
+/// #1398: where byte ranges of a message fall in the lines a pane shows,
+/// as ranges into each line. Each line is found at its place in the
+/// message (lines are separated by CRLF or LF); when a line is not the
+/// message's own bytes there (a Pretty rewrite, a charset conversion) the
+/// answer is None and nothing is painted, so a highlight can never land in
+/// the wrong place. Ranges are cut to whole characters.
+pub(crate) fn mark_line_ranges(
+    bytes: &[u8],
+    lines: &[(LineKind, String)],
+    marks: &[(usize, usize)],
+) -> Option<Vec<Vec<(usize, usize)>>> {
+    let mut cursor = 0usize;
+    let mut out = Vec::with_capacity(lines.len());
+    for (_, line) in lines {
+        if !bytes.get(cursor..)?.starts_with(line.as_bytes()) {
+            return None;
+        }
+        let (start, end) = (cursor, cursor + line.len());
+        let mut here = Vec::new();
+        for &(a, b) in marks {
+            let (s, e) = (a.max(start), b.min(end));
+            if s < e {
+                let (mut s, mut e) = (s - start, e - start);
+                while s < line.len() && !line.is_char_boundary(s) {
+                    s += 1;
+                }
+                while e > s && !line.is_char_boundary(e) {
+                    e -= 1;
+                }
+                if s < e {
+                    here.push((s, e));
+                }
+            }
+        }
+        out.push(here);
+        cursor = end;
+        let rest = &bytes[cursor..];
+        if rest.starts_with(b"\r\n") {
+            cursor += 2;
+        } else if rest.starts_with(b"\n") {
+            cursor += 1;
+        }
+    }
+    Some(out)
+}
+
+/// The background of a highlighted part of a message (#1398): the payload
+/// position colour the Intruder editor uses.
+fn mark_bg() -> Color32 {
+    if theme::appearance().0 == theme::Palette::Light {
+        c(0xFFD9C7)
+    } else {
+        c(0x6B3A22)
+    }
+}
+
 fn line_job(
     kind: LineKind,
     line: &str,
@@ -600,6 +632,20 @@ fn line_job(
     search: &str,
     wrap_w: Option<f32>,
     cs: bool,
+) -> LayoutJob {
+    line_job_marked(kind, line, font, search, wrap_w, cs, &[])
+}
+
+/// `line_job` with highlight ranges (byte ranges into `line`, #1398)
+/// painted under the text; a search hit wins where both fall.
+fn line_job_marked(
+    kind: LineKind,
+    line: &str,
+    font: &FontId,
+    search: &str,
+    wrap_w: Option<f32>,
+    cs: bool,
+    marks: &[(usize, usize)],
 ) -> LayoutJob {
     let ec = theme::editor_colours();
     // Colour spans as (start, end, colour).
@@ -621,9 +667,9 @@ fn line_job(
         cuts.push(*s);
         cuts.push(*e);
     }
-    for (s, e) in &hits {
-        cuts.push(*s);
-        cuts.push(*e);
+    for (s, e) in hits.iter().chain(marks) {
+        cuts.push((*s).min(line.len()));
+        cuts.push((*e).min(line.len()));
     }
     cuts.sort_unstable();
     cuts.dedup();
@@ -642,7 +688,11 @@ fn line_job(
             .map(|x| x.2)
             .unwrap_or(ec.text);
         let hit = hits.iter().any(|(s, e)| a >= *s && a < *e);
+        let marked = marks.iter().any(|(s, e)| a >= *s && a < *e);
         let mut fmt = TextFormat::simple(font.clone(), colour);
+        if marked && !hit {
+            fmt.background = mark_bg();
+        }
         if hit {
             fmt.background = ec.search_highlight;
             if theme::appearance().0 == theme::Palette::Light {
@@ -956,8 +1006,15 @@ pub fn message_pane_ex(
                     v => {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         let lines = cached_lines(st, bytes, v == 0);
+                        // #1398: the message's highlight ranges, per line;
+                        // none when the shown lines are not its own bytes.
+                        let line_marks = if st.marks.is_empty() {
+                            None
+                        } else {
+                            mark_line_ranges(bytes, &lines, &st.marks)
+                        };
                         let ec = theme::editor_colours();
-                        let gutter = 12.0 + 8.0 * (lines.len().max(1).to_string().len() as f32);
+                        let gutter = crate::widgets::gutter_width(lines.len());
                         let text_w = (ui.available_width() - gutter - 8.0).max(80.0);
                         for (n, (kind, line)) in lines.iter().take(MAX_LINES).enumerate() {
                             let shown: std::borrow::Cow<str> = if st.show_np {
@@ -969,13 +1026,20 @@ pub fn message_pane_ex(
                             let has_cur =
                                 here > 0 && st.cur >= highlights && st.cur < highlights + here;
                             highlights += here;
-                            let job = line_job(
+                            let no_marks = Vec::new();
+                            let marks = if st.show_np {
+                                &no_marks
+                            } else {
+                                line_marks.as_ref().and_then(|m| m.get(n)).unwrap_or(&no_marks)
+                            };
+                            let job = line_job_marked(
                                 *kind,
                                 &shown,
                                 &font,
                                 &st.search,
                                 st.wrap.then_some(text_w),
                                 st.case_sensitive,
+                                marks,
                             );
                             let galley = ui.painter().layout_job(job);
                             let row_h = galley.size().y.max(14.0) + 1.0;
@@ -1053,87 +1117,21 @@ pub fn message_pane_ex(
 fn search_row(ui: &mut Ui, id: &str, st: &mut PaneState, highlights: usize) {
     // The pane this row closes: everything above it in the same column.
     let pane = ui.max_rect();
-    let r = ui
-        .horizontal(|ui| {
-            ui.set_height(28.0);
-            ui.add_space(6.0);
-            let small = |g: &str| egui::Button::new(RichText::new(g).size(13.0)).min_size(egui::vec2(22.0, 22.0));
-            let _ = ui.add(small("?")).on_hover_text(
-                "Type to highlight matches in this message. Use the arrows to step through them; the gear sets search options.",
-            );
-            ui.add_space(2.0);
-            egui::menu::MenuButton::new(RichText::new("\u{2699}").size(13.0)).config(egui::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)).ui(ui, |ui| {
-                ui.checkbox(&mut st.case_sensitive, "Case sensitive");
-            });
-            ui.add_space(2.0);
-            if ui.add_enabled(highlights > 0, small("\u{2190}")).on_hover_text("Previous match").clicked() {
-                st.cur = if st.cur == 0 { highlights - 1 } else { st.cur - 1 };
-                st.jump = true;
-            }
-            ui.add_space(2.0);
-            if ui.add_enabled(highlights > 0, small("\u{2192}")).on_hover_text("Next match").clicked() {
-                st.cur = (st.cur + 1) % highlights.max(1);
-                st.jump = true;
-            }
-            ui.add_space(6.0);
-            let w = (ui.available_width() - 110.0).max(80.0);
-            let resp = ui.add(
-                egui::TextEdit::singleline(&mut st.search)
-                    .id_salt((id, "search"))
-                    .hint_text("Search")
-                    .desired_width(w),
-            );
-            resp.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::SearchInput, true, "Search"));
-            // Search hotkeys go to the pane whose editor or search box has
-            // the keyboard.
-            // A read-only pane has no text focus: with the keyboard nowhere,
-            // the pane under the pointer takes them.
-            let pointed = ui.memory(|m| m.focused().is_none())
-                && ui.rect_contains_pointer(pane);
-            let here = st.focused
-                || resp.has_focus()
-                || ui.memory(|m| m.has_focus(resp.id))
-                || pointed;
-            match here.then(|| take_command(EditorCommand::is_search)).flatten() {
-                Some(EditorCommand::Search) => resp.request_focus(),
-                Some(EditorCommand::SearchPrevious) if highlights > 0 => {
-                    st.cur = if st.cur == 0 { highlights - 1 } else { st.cur - 1 };
-                    st.jump = true;
-                }
-                Some(EditorCommand::SearchNext) if highlights > 0 => {
-                    st.cur = (st.cur + 1) % highlights;
-                    st.jump = true;
-                }
-                _ => {}
-            }
-            if resp.changed() {
-                st.cur = 0;
-                st.jump = true;
-            }
-            if resp.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && highlights > 0 {
-                st.cur = (st.cur + 1) % highlights;
-                st.jump = true;
-            }
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new(format!("{highlights} highlight{}", if highlights == 1 { "" } else { "s" }))
-                    .size(12.0)
-                    .color(theme::ink_dim()),
-            );
-        })
-        .response
-        .rect;
-    if st.cur >= highlights.max(1) {
-        st.cur = 0;
-    }
-    ui.painter().rect_filled(
-        egui::Rect::from_min_size(
-            egui::pos2(r.left(), r.top() - 2.0),
-            egui::vec2(r.width(), 1.0),
-        ),
-        0.0,
-        theme::line(),
-    );
+    let fields = crate::widgets::SearchFields {
+        text: &mut st.search,
+        case_sensitive: &mut st.case_sensitive,
+        cur: &mut st.cur,
+        jump: &mut st.jump,
+    };
+    crate::widgets::SearchBar::new(id, fields, highlights)
+        .editor_focused(st.focused)
+        .show(ui, pane, || {
+            take_command(EditorCommand::is_search).map(|c| match c {
+                EditorCommand::SearchPrevious => crate::widgets::SearchKey::Previous,
+                EditorCommand::SearchNext => crate::widgets::SearchKey::Next,
+                _ => crate::widgets::SearchKey::Focus,
+            })
+        });
 }
 
 /// Burp's editable request pane (Repeater, Intruder): the same title, tabs and
@@ -1217,14 +1215,15 @@ pub fn editable_pane_ex(
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     if st.view == 2 {
-                        if hex_editor(ui, id, text) {
-                            changed = true;
+                        // Edits go through the real bytes (AR-09).
+                        let raw = hex_bytes(text);
+                        for (i, b) in crate::widgets::HexGrid::new((id, "hex"), &raw).show(ui) {
+                            changed |= set_hex_byte(text, i, &format!("{b:02x}"));
                         }
                         return;
                     }
                     let ec = theme::editor_colours();
-                    let lines = text.split('\n').count().max(1);
-                    let gutter = 12.0 + 8.0 * (lines.to_string().len() as f32);
+                    let gutter = crate::widgets::gutter_width(text.split('\n').count());
                     ui.horizontal_top(|ui| {
                         ui.spacing_mut().item_spacing.x = 0.0;
                         let (g, _) = ui.allocate_exact_size(
@@ -1374,7 +1373,7 @@ pub fn editable_pane_ex(
                             changed = true;
                             if let Some((encoded, cursor)) = before
                                 .as_deref()
-                                .and_then(|b| crate::repeater_ops::live_url_encode(b, text))
+                                .and_then(|b| crate::reqfmt::live_url_encode(b, text))
                             {
                                 *text = encoded;
                                 set_cursor(ui.ctx(), edit_id, cursor);
@@ -1418,27 +1417,12 @@ pub fn editable_pane_ex(
                             let [a, b] = cr.sorted_cursors();
                             st.sel = Some((a.index.0, b.index.0));
                         }
-                        // Line numbers: one per logical line, at the row it starts on.
-                        let mut n = 1;
-                        let mut new_line = true;
-                        for row in &out.galley.rows {
-                            if new_line {
-                                let y = out.galley_pos.y + row.rect().top();
-                                ui.painter().text(
-                                    egui::pos2(g.left() + gutter - 2.0, y + 1.0),
-                                    egui::Align2::RIGHT_TOP,
-                                    n.to_string(),
-                                    FontId::monospace(theme::FONT_MONO - 1.0),
-                                    ec.line_numbers,
-                                );
-                                n += 1;
-                            }
-                            new_line = row.ends_with_newline;
-                        }
-                        ui.painter().vline(
-                            g.left() + gutter + 2.0,
-                            g.y_range(),
-                            egui::Stroke::new(1.0, ec.gutter_border),
+                        crate::widgets::paint_line_numbers(
+                            ui,
+                            g,
+                            gutter,
+                            &out.galley,
+                            out.galley_pos,
                         );
                     });
                 });
@@ -1484,101 +1468,6 @@ pub fn set_hex_byte(text: &mut String, i: usize, cell: &str) -> bool {
     true
 }
 
-/// Burp's editable Hex tab: offset, 16 byte cells and the ASCII column per
-/// row; a cell takes a new value when it loses focus or on Enter. Rows are
-/// virtualized, so large messages stay cheap. The cell after the last byte
-/// appends one.
-fn hex_editor(ui: &mut Ui, id: &str, text: &mut String) -> bool {
-    let font = FontId::monospace(theme::FONT_MONO);
-    let ec = theme::editor_colours();
-    // The real bytes, not the lossy text of a binary body (AR-09).
-    let raw = hex_bytes(text);
-    let len = raw.len();
-    let rows = len / 16 + 1;
-    let row_h = 20.0;
-    let mut changed = false;
-    // Per-cell edit buffer, so a half-typed value survives frames.
-    let buf_id = ui.make_persistent_id((id, "hex-cell"));
-    let mut editing: Option<(usize, String)> = ui.data(|d| d.get_temp(buf_id));
-    let mut commits: Vec<(usize, String)> = Vec::new();
-    // Both axes: in a narrow pane the ASCII column is reached by scrolling
-    // sideways instead of being cut off.
-    egui::ScrollArea::both()
-        .id_salt((id, "hex"))
-        .auto_shrink([false, false])
-        .show_rows(ui, row_h, rows, |ui, range| {
-            for r in range {
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = 4.0;
-                    ui.label(
-                        RichText::new(format!("{:08x}", r * 16))
-                            .font(font.clone())
-                            .color(ec.line_numbers),
-                    );
-                    let bytes = raw.as_slice();
-                    let mut ascii = String::with_capacity(16);
-                    for c in 0..16 {
-                        let i = r * 16 + c;
-                        if i > len {
-                            ui.add_space(26.0);
-                            continue;
-                        }
-                        let current = bytes.get(i).map(|b| format!("{b:02x}")).unwrap_or_default();
-                        if let Some(&b) = bytes.get(i) {
-                            ascii.push(if b.is_ascii_graphic() || b == b' ' {
-                                b as char
-                            } else {
-                                '.'
-                            });
-                        }
-                        let mut cell = match &editing {
-                            Some((j, s)) if *j == i => s.clone(),
-                            _ => current.clone(),
-                        };
-                        let resp = ui.add(
-                            egui::TextEdit::singleline(&mut cell)
-                                .id(ui.make_persistent_id((id, "hex", i)))
-                                .font(font.clone())
-                                .char_limit(2)
-                                .desired_width(22.0)
-                                .hint_text(if i == len { "+" } else { "" }),
-                        );
-                        if resp.gained_focus() {
-                            // Focus moved here from another cell: that one's edit stands.
-                            if let Some((j, v)) = editing.take().filter(|(j, _)| *j != i) {
-                                commits.push((j, v));
-                            }
-                        }
-                        if resp.changed() || resp.has_focus() {
-                            editing = Some((i, cell.clone()));
-                        }
-                        if resp.lost_focus() && editing.as_ref().is_some_and(|(j, _)| *j == i) {
-                            commits.extend(editing.take());
-                        }
-                    }
-                    ui.add_space(8.0);
-                    ui.label(RichText::new(ascii).font(font.clone()).color(ec.text));
-                });
-            }
-        });
-    for (i, v) in commits {
-        let current = hex_bytes(text)
-            .get(i)
-            .map(|b| format!("{b:02x}"))
-            .unwrap_or_default();
-        if !v.is_empty() && !v.eq_ignore_ascii_case(&current) {
-            changed |= set_hex_byte(text, i, &v);
-        }
-    }
-    ui.data_mut(|d| match editing {
-        Some(e) => {
-            d.insert_temp(buf_id, e);
-        }
-        None => d.remove::<(usize, String)>(buf_id),
-    });
-    changed
-}
-
 /// Inspector state: which sections are expanded, keyed by section name, so
 /// the state stays with its section when others (cookies, body parameters)
 /// appear or disappear between messages; and the item being edited.
@@ -1587,6 +1476,18 @@ pub struct InspectorState {
     pub open: std::collections::BTreeSet<String>,
     /// Item open for editing: section, index (past the end = new item), name, value.
     pub edit: Option<(Section, usize, String, String)>,
+    /// A hash of the request the open edit belongs to: a different request
+    /// (another row, or the editor changed it) drops the edit, so a stale
+    /// index never lands on another message (#976 review).
+    pub edit_req: u64,
+}
+
+/// The key `InspectorState::edit_req` compares.
+pub(crate) fn inspector_req_key(req: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    req.hash(&mut h);
+    h.finish()
 }
 
 use webprobe_core::inspector::{self as insp, Section};
@@ -1599,6 +1500,9 @@ pub fn inspector(
     resp: Option<&[u8]>,
     st: &mut InspectorState,
 ) {
+    // Read-only, so the request is looked at through its preview prefix too:
+    // the Inspector parses it every frame (#956 review).
+    let req = req.map(|r| preview_of(r).0);
     let _ = inspector_ex(ui, id, req, resp, st, false);
 }
 
@@ -1635,6 +1539,11 @@ pub fn inspector_ex(
         );
         return None;
     };
+    let key = inspector_req_key(req);
+    if st.edit_req != key {
+        st.edit = None;
+        st.edit_req = key;
+    }
     if !editable {
         st.edit = None;
     }
@@ -1669,7 +1578,7 @@ pub fn inspector_ex(
                 continue;
             }
             if section == Section::Attributes {
-                let h2 = crate::repeater_ops::is_http2(&String::from_utf8_lossy(&req[..req.len().min(512)]));
+                let h2 = crate::reqfmt::is_http2(&String::from_utf8_lossy(&req[..req.len().min(512)]));
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
                     ui.label(RichText::new("Protocol").size(12.5).color(theme::ink_dim()));
@@ -1734,7 +1643,7 @@ pub fn inspector_ex(
     });
     if let Some(http2) = switched {
         return Some(
-            crate::repeater_ops::with_protocol(&String::from_utf8_lossy(req), http2).into_bytes(),
+            crate::reqfmt::with_protocol(&String::from_utf8_lossy(req), http2).into_bytes(),
         );
     }
     let edit = applied?;
@@ -1803,9 +1712,15 @@ fn item_editor(ui: &mut Ui, st: &mut InspectorState, section: Section) -> Option
 
 /// The narrow right-hand dock with vertical "Inspector" / "Notes" labels.
 pub fn side_dock(ui: &mut Ui, active: usize) -> Option<usize> {
+    side_dock_of(ui, &["Inspector", "Notes"], active)
+}
+
+/// The narrow right-hand dock with the given vertical labels; `active` past
+/// the end highlights none (the panel is collapsed).
+pub fn side_dock_of(ui: &mut Ui, labels: &[&str], active: usize) -> Option<usize> {
     let mut picked = None;
     let w = ui.available_width();
-    for (i, label) in ["Inspector", "Notes"].iter().enumerate() {
+    for (i, label) in labels.iter().enumerate() {
         let (rect, resp) = ui.allocate_exact_size(egui::vec2(w, 120.0), egui::Sense::click());
         resp.widget_info(|| {
             egui::WidgetInfo::selected(egui::accesskit::Role::Tab, true, i == active, *label)
@@ -1843,9 +1758,74 @@ pub fn side_dock(ui: &mut Ui, active: usize) -> Option<usize> {
     picked
 }
 
+pub(crate) fn sub_tabs(ui: &mut Ui, labels: &[&str], current: usize) -> Option<usize> {
+    // Burp's sub-tab strip: plain labels, orange underline on the active one,
+    // a rule under the whole row.
+    let r = ui.horizontal(|ui| underline_tabs(ui, labels, current, 13.0));
+    let rect = r.response.rect;
+    ui.painter().hline(
+        ui.max_rect().x_range(),
+        rect.bottom(),
+        egui::Stroke::new(1.0, theme::line()),
+    );
+    r.inner
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1398: evidence highlight ranges land on the right lines of the Raw
+    /// view, a range over a line break is split across both lines, and a
+    /// view whose lines are not the message's bytes paints nothing.
+    #[test]
+    fn highlight_ranges_map_onto_the_raw_lines_or_not_at_all() {
+        let msg = b"POST /login HTTP/1.1\r\nHost: a\r\n\r\nuser=bob&pass=x";
+        let lines = message_lines(msg, false);
+        // "user=bob" in the body; "1.1\r\nHost" over the line break.
+        let per_line = mark_line_ranges(msg, &lines, &[(33, 41), (17, 26)]).unwrap();
+        assert_eq!(per_line[0], [(17, 20)]);
+        assert_eq!(per_line[1], [(0, 4)]);
+        assert!(per_line[2].is_empty());
+        assert_eq!(per_line[3], [(0, 8)]);
+        // A rewritten view (pretty JSON) is not the stored bytes: no paint.
+        let json = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"a\":1}";
+        let pretty = message_lines(json, true);
+        if pretty.iter().any(|(_, l)| l.contains("\"a\": 1")) {
+            assert!(mark_line_ranges(json, &pretty, &[(0, 4)]).is_none());
+        }
+    }
+
+    /// #1398: a highlighted range gets the highlight background in the
+    /// line's layout; the rest of the line does not.
+    #[test]
+    fn a_highlighted_range_is_painted_in_the_line_layout() {
+        let font = FontId::monospace(12.0);
+        let job = line_job_marked(
+            LineKind::Body,
+            "user=bob&pass=x",
+            &font,
+            "",
+            None,
+            false,
+            &[(0, 8)],
+        );
+        let painted: Vec<(&str, bool)> = job
+            .sections
+            .iter()
+            .map(|s| {
+                (
+                    &job.text[s.byte_range.start.0..s.byte_range.end.0],
+                    s.format.background == mark_bg(),
+                )
+            })
+            .collect();
+        assert!(painted.contains(&("user=bob", true)), "{painted:?}");
+        assert!(
+            painted.iter().any(|(t, bg)| t.contains("pass") && !bg),
+            "{painted:?}"
+        );
+    }
 
     /// Second review, finding 9: lines are built once per message and view,
     /// and a different message of the same length is not served stale.

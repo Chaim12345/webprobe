@@ -13,6 +13,8 @@ use webprobe_core::{
 const FILTER: &str = "if (!requestResponse.hasResponse()) return false;\nreturn requestResponse.response().statusCode() >= 400;";
 const CHECK: &str = "if (!requestResponse.hasResponse()) return null;\nif (!requestResponse.response().hasHeader(\"X-Debug\")) return null;\nreturn AuditResult.auditResult(AuditIssue.auditIssue(\"Debug header in response\", \"The response carries an X-Debug header.\", null, requestResponse.request().url(), AuditIssueSeverity.LOW, AuditIssueConfidence.CERTAIN, null, null, AuditIssueSeverity.LOW));";
 const ACTIVE_CHECK: &str = "HttpRequest probe = insertionPoint.buildHttpRequestWithPayload(ByteArray.byteArray(\"wp'\\\"<probe>\"));\nHttpRequestResponse got = http.sendRequest(probe);\nif (got.response() == null || !got.response().bodyToString().contains(\"wp'\\\"<probe>\")) return null;\nreturn AuditResult.auditResult(AuditIssue.auditIssue(\"Input reflected unencoded\", \"The \" + insertionPoint.name() + \" insertion point returns quotes and angle brackets unencoded.\", null, requestResponse.request().url(), AuditIssueSeverity.LOW, AuditIssueConfidence.TENTATIVE, null, null, AuditIssueSeverity.LOW, got));";
+/// #1205: a custom action's starting code: what it logs is its output.
+const ACTION: &str = "var request = requestResponse.request();\napi.logging().logToOutput(request.method() + \" \" + request.url());\napi.logging().logToOutput(\"Parameters: \" + request.parameters().size());\nif (requestResponse.hasResponse()) {\n    api.logging().logToOutput(\"Status: \" + requestResponse.response().statusCode());\n}\nreturn null;";
 const COLUMN: &str = "if (!requestResponse.hasResponse()) return \"\";\nreturn requestResponse.response().headerValue(\"Server\");";
 
 /// The public result-state seam: failed jobs never replace a good snapshot.
@@ -47,6 +49,10 @@ pub struct State {
     editor: Option<Script>,
     import_path: String,
     export_path: String,
+    /// #1008: the library table's Search text, and each saved script's
+    /// "Date last modified" (unix seconds) read at reload.
+    search: String,
+    modified: std::collections::HashMap<String, u64>,
     confirm_replace: bool,
     confirm_delete: bool,
     confirm_discard: bool,
@@ -87,12 +93,45 @@ impl State {
         self.loaded = true;
         match store().load() {
             Ok(report) => {
+                let store = store();
+                self.modified = report
+                    .scripts
+                    .iter()
+                    .filter_map(|s| {
+                        let t = store
+                            .modified(s)?
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .ok()?;
+                        Some((s.id.clone(), t.as_secs()))
+                    })
+                    .collect();
                 self.scripts = report.scripts;
                 self.load_errors = report.errors;
             }
             Err(error) => self.load_errors = vec![error.to_string()],
         }
     }
+    /// #1205: the saved custom actions, in library order.
+    pub fn custom_actions(&mut self) -> Vec<Script> {
+        self.ensure_loaded();
+        self.scripts
+            .iter()
+            .filter(|s| s.function == Function::CustomAction)
+            .cloned()
+            .collect()
+    }
+
+    /// #1205: open the editor on a new custom action.
+    pub fn new_action(&mut self) {
+        self.ensure_loaded();
+        self.select(new_script(Function::CustomAction));
+    }
+
+    /// Re-read the library from disk (after an action was saved elsewhere).
+    pub fn refresh(&mut self) {
+        self.reload();
+    }
+
     fn select(&mut self, script: Script) {
         self.editor = Some(script);
         self.confirm_replace = false;
@@ -228,6 +267,7 @@ impl State {
                             secure: entry.https,
                             request: entry.req_raw.to_vec(),
                             response: entry.resp_raw.as_ref().map(|b| b.to_vec()),
+                            item: Some(webprobe_core::ext_calls::history_item_meta(entry)),
                         });
                     }
                     let results = program
@@ -292,6 +332,64 @@ impl Drop for State {
     }
 }
 
+/// #1008: the New menu: Burp's script types, each with its starting code.
+const NEW_SCRIPTS: &[(&str, Function)] = &[
+    ("Filter", Function::ViewFilter),
+    ("Custom column", Function::CustomColumn),
+    ("Passive scan check", Function::ScanCheckPassive),
+    ("Active scan check", Function::ScanCheckActive),
+    ("Custom action", Function::CustomAction),
+];
+
+/// A new script of `function` with its starting code.
+fn new_script(function: Function) -> Script {
+    let (name, source) = match function {
+        Function::ViewFilter => ("Untitled filter", FILTER),
+        Function::CustomColumn => ("Untitled column", COLUMN),
+        Function::ScanCheckPassive => ("Untitled scan check", CHECK),
+        Function::CustomAction => ("Untitled action", ACTION),
+        _ => ("Untitled active check", ACTIVE_CHECK),
+    };
+    let mut script = Script::new(name.into(), function, source.into());
+    script.location = function.location();
+    script
+}
+
+/// "Date last modified" as Burp's tables show a time ("22:05:18 15 Nov
+/// 2026"); kept here so this page needs nothing from `ui`.
+fn modified_label(ts: u64) -> String {
+    const M: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    match time::OffsetDateTime::from_unix_timestamp(ts as i64) {
+        Ok(t) => format!(
+            "{:02}:{:02}:{:02} {} {} {}",
+            t.hour(),
+            t.minute(),
+            t.second(),
+            t.day(),
+            M[(u8::from(t.month()) - 1) as usize],
+            t.year()
+        ),
+        Err(_) => String::new(),
+    }
+}
+
+/// The library table's rows for `search`: scripts whose name, function or
+/// location contains it (any case); all of them when it is empty.
+pub(crate) fn library_rows<'a>(scripts: &'a [Script], search: &str) -> Vec<&'a Script> {
+    let needle = search.trim().to_lowercase();
+    scripts
+        .iter()
+        .filter(|s| {
+            needle.is_empty()
+                || s.name.to_lowercase().contains(&needle)
+                || s.function.label().to_lowercase().contains(&needle)
+                || s.location.label().to_lowercase().contains(&needle)
+        })
+        .collect()
+}
+
 pub fn show(app: &mut crate::App, ui: &mut Ui) {
     let shared = app.shared.clone();
     let state = &mut app.bambdas;
@@ -312,35 +410,66 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
             let dirty = state.editor.as_ref().is_some_and(|editor| !state.scripts.iter().any(|saved| saved == editor));
             if dirty { ui.checkbox(&mut state.confirm_discard, "Discard unsaved editor changes when creating, selecting or importing another script"); }
             let allow_switch = !dirty || state.confirm_discard;
+            // #1008: Burp's library landing: New (the four script types) and
+            // Import, then the saved scripts table with Search.
+            let mut created = None;
+            let mut import_reload = false;
             ui.horizontal(|ui| {
-                if ui.add_enabled(allow_switch, egui::Button::new("New filter")).clicked() { state.select(Script::new("Untitled filter".into(), Function::ViewFilter, FILTER.into())); }
-                if ui.add_enabled(allow_switch, egui::Button::new("New custom column")).clicked() { state.select(Script::new("Untitled column".into(), Function::CustomColumn, COLUMN.into())); }
-                if ui.add_enabled(allow_switch, egui::Button::new("New passive scan check")).clicked() { let mut script = Script::new("Untitled scan check".into(), Function::ScanCheckPassive, CHECK.into()); script.location = webprobe_core::bambda_library::Location::Scanner; state.select(script); }
-                if ui.add_enabled(allow_switch, egui::Button::new("New active scan check")).clicked() { let mut script = Script::new("Untitled active check".into(), Function::ScanCheckActive, ACTIVE_CHECK.into()); script.location = webprobe_core::bambda_library::Location::Scanner; state.select(script); }
-                if ui.button("Reload library").clicked() { state.reload(); }
-                ui.label(format!("{} saved scripts", state.scripts.len()));
-            });
-            egui::ScrollArea::vertical().id_salt("bambda_library_list").max_height(130.0).show(ui, |ui| {
-                let mut selected = None;
-                egui::Grid::new("bambda_library_grid").striped(true).show(ui, |ui| {
-                    ui.strong("Name"); ui.strong("Function"); ui.strong("Location"); ui.end_row();
-                    for script in &state.scripts {
-                        let active = state.editor.as_ref().is_some_and(|e| e.id == script.id);
-                        if ui.add_enabled_ui(allow_switch, |ui| ui.selectable_label(active, &script.name)).inner.on_hover_text(&script.id).clicked() { selected = Some(script.clone()); }
-                        ui.label(script.function.label()); ui.label(script.location.label()); ui.end_row();
-                    }
+                ui.add_enabled_ui(allow_switch, |ui| {
+                    ui.menu_button("New", |ui| {
+                        for (label, kind) in NEW_SCRIPTS {
+                            if ui.button(*label).clicked() {
+                                created = Some(new_script(*kind));
+                                ui.close();
+                            }
+                        }
+                    });
                 });
-                if let Some(script) = selected { state.select(script); }
-            });
-            ui.horizontal(|ui| {
                 ui.label(".bambda file:");
-                ui.add(egui::TextEdit::singleline(&mut state.import_path).hint_text("Path to a .bambda file").desired_width(340.0));
-                if ui.add_enabled(allow_switch, egui::Button::new("Import into editor")).clicked() {
-                    match Script::load(std::path::Path::new(&state.import_path)) {
-                        Ok(script) => { state.select(script); state.status = "Imported into editor, not executed or saved. Review it, then Save to library. Existing IDs require replacement confirmation.".into(); }
+                crate::file_chooser::path_field(ui, "bambda_import", &mut state.import_path, "Path to a .bambda file", 330.0, crate::file_chooser::Mode::Open);
+                if ui.button("Import").on_hover_text("Adds the file to the library as it is. Nothing is run.").clicked() {
+                    match store().import(std::path::Path::new(state.import_path.trim())) {
+                        Ok(script) => {
+                            state.status = format!("Imported \"{}\" into the library. No code was executed.", script.name);
+                            import_reload = true;
+                        }
                         Err(e) => state.status = e.to_string(),
                     }
                 }
+                if ui.add_enabled(allow_switch, egui::Button::new("Open in editor")).on_hover_text("Opens the file in the editor without saving it to the library.").clicked() {
+                    match Script::load(std::path::Path::new(state.import_path.trim())) {
+                        Ok(script) => { state.select(script); state.status = "Opened in the editor, not executed or saved. Review it, then Save to library. Existing IDs require replacement confirmation.".into(); }
+                        Err(e) => state.status = e.to_string(),
+                    }
+                }
+                if ui.button("Reload library").clicked() { state.reload(); }
+            });
+            if let Some(script) = created { state.select(script); }
+            if import_reload { state.reload(); }
+            let shown = library_rows(&state.scripts, &state.search);
+            ui.horizontal(|ui| {
+                ui.label("Search:");
+                ui.add(egui::TextEdit::singleline(&mut state.search).desired_width(220.0).hint_text("Name, function or location"));
+                ui.label(format!("Showing {} of {} saved scripts", shown.len(), state.scripts.len()));
+            });
+            let shown: Vec<Script> = shown.into_iter().cloned().collect();
+            egui::ScrollArea::vertical().id_salt("bambda_library_list").max_height(160.0).show(ui, |ui| {
+                let mut selected = None;
+                egui::Grid::new("bambda_library_grid").striped(true).show(ui, |ui| {
+                    ui.strong("Name"); ui.strong("Function"); ui.strong("Location"); ui.strong("Date last modified"); ui.end_row();
+                    for script in &shown {
+                        let active = state.editor.as_ref().is_some_and(|e| e.id == script.id);
+                        if ui.add_enabled_ui(allow_switch, |ui| ui.selectable_label(active, &script.name)).inner.on_hover_text(&script.id).clicked() { selected = Some(script.clone()); }
+                        ui.label(script.function.label());
+                        ui.label(script.location.label());
+                        ui.label(state.modified.get(&script.id).map(|t| modified_label(*t)).unwrap_or_default());
+                        ui.end_row();
+                    }
+                });
+                if state.scripts.is_empty() {
+                    ui.label(RichText::new("No saved scripts yet. Use New to write one, or Import a .bambda file.").color(crate::theme::ink_dim()));
+                }
+                if let Some(script) = selected { state.select(script); }
             });
             ui.separator();
             if let Some(script) = &mut state.editor {
@@ -352,12 +481,9 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
                         ui.selectable_value(&mut script.function, Function::ScanCheckPassive, "Passive scan check");
                         ui.selectable_value(&mut script.function, Function::ScanCheckActive, "Active scan check (per insertion point)");
                         ui.selectable_value(&mut script.function, Function::ScanCheckActivePerRequest, "Active scan check (per request)");
+                        ui.selectable_value(&mut script.function, Function::CustomAction, "Custom action");
                         // The location follows the function, as in Burp's files.
-                        script.location = if script.function.is_scan_check() {
-                            webprobe_core::bambda_library::Location::Scanner
-                        } else {
-                            webprobe_core::bambda_library::Location::ProxyHttpHistory
-                        };
+                        script.location = script.function.location();
                     });
                 });
                 ui.label(RichText::new(format!("ID: {}   Location: {}", script.id, script.location.label())).small());
@@ -387,7 +513,7 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
                 });
                 ui.horizontal(|ui| {
                     ui.label("Export file:");
-                    ui.add(egui::TextEdit::singleline(&mut state.export_path).hint_text("New .bambda file path").desired_width(340.0));
+                    crate::file_chooser::path_field(ui, "bambda_export", &mut state.export_path, "New .bambda file path", 370.0, crate::file_chooser::Mode::Save);
                     if ui.button("Export").clicked() {
                         state.status = match script.export(std::path::Path::new(&state.export_path)) { Ok(()) => "Exported with the same ID. No code was executed.".into(), Err(e) => e.to_string() };
                     }
@@ -487,5 +613,46 @@ mod tests {
         assert_eq!(preview.label, "New script");
         assert!(preview.error.is_none());
         assert!(preview.rows.is_empty());
+    }
+}
+
+#[cfg(test)]
+mod library_table_tests {
+    use webprobe_core::bambda_library::{Function, Script};
+
+    /// #1008: the New menu offers Burp's script types (#1205 adds Custom
+    /// action), and Search narrows the table by name, function or location.
+    #[test]
+    fn new_offers_burps_types_and_search_filters_rows() {
+        assert_eq!(super::NEW_SCRIPTS.len(), 5);
+        for (_, f) in super::NEW_SCRIPTS {
+            let s = super::new_script(*f);
+            assert_eq!(s.function, *f);
+            assert_eq!(s.location, s.function.location());
+        }
+        let scripts = vec![
+            Script::new(
+                "Errors only".into(),
+                Function::ViewFilter,
+                "return true;".into(),
+            ),
+            Script::new(
+                "Server header".into(),
+                Function::CustomColumn,
+                "return \"\";".into(),
+            ),
+        ];
+        assert_eq!(super::library_rows(&scripts, "").len(), 2);
+        assert_eq!(super::library_rows(&scripts, "server").len(), 1);
+        assert_eq!(
+            super::library_rows(
+                &scripts,
+                super::library_rows(&scripts, "")[0].function.label()
+            )
+            .len(),
+            1
+        );
+        assert!(super::library_rows(&scripts, "nothing").is_empty());
+        assert_eq!(super::modified_label(1_795_000_000), "11:06:40 18 Nov 2026");
     }
 }

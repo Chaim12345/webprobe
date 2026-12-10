@@ -28,6 +28,7 @@ fn request(port: u16) -> GroupItem {
         request: b"GET http://localhost/resource HTTP/2\r\nHost: localhost\r\n\r\n".to_vec(),
         http2: false,
         websocket: false,
+        sni: None,
     }
 }
 fn trusted() -> Arc<Shared> {
@@ -135,7 +136,13 @@ fn source_tls_pins_h1_and_refuses_unnegotiated_h2_before_request_bytes() {
 
 #[test]
 fn source_tls_h1_last_byte_waits_for_every_prefix() {
-    const N: usize = 4;
+    // F-10 acceptance scale: a 20-request single-packet group.
+    for n in [4usize, 20] {
+        h1_last_byte_waits_for_every_prefix(n);
+    }
+}
+
+fn h1_last_byte_waits_for_every_prefix(n: usize) {
     let shared = trusted();
     let cfg = shared
         .mitm
@@ -146,18 +153,18 @@ fn source_tls_h1_last_byte_waits_for_every_prefix() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let seen = events.clone();
     let server = std::thread::spawn(move || {
-        let gate = Arc::new(Barrier::new(N));
+        let gate = Arc::new(Barrier::new(n));
         let mut workers = Vec::new();
-        for index in 0..N {
+        for index in 0..n {
             let (s, _) = l.accept().unwrap();
             s.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
             let (cfg, gate, seen) = (cfg.clone(), gate.clone(), seen.clone());
             workers.push(std::thread::spawn(move || {
-                if index == N - 1 {
+                if index == n - 1 {
                     // Withhold the last TLS handshake. Other clients cannot
                     // release their barrier before the first prefixes are checked.
                     let start = std::time::Instant::now();
-                    while seen.lock().len() < N - 1 {
+                    while seen.lock().len() < n - 1 {
                         assert!(start.elapsed() < Duration::from_secs(3));
                         std::thread::sleep(Duration::from_millis(5));
                     }
@@ -172,7 +179,7 @@ fn source_tls_h1_last_byte_waits_for_every_prefix() {
                 }
                 // Inspect TLS plaintext before the server gate: a whole-request
                 // client must fail, even if the server delays reading its tail.
-                if index < N - 1 {
+                if index < n - 1 {
                     tls.sock
                         .set_read_timeout(Some(Duration::from_millis(80)))
                         .unwrap();
@@ -200,7 +207,7 @@ fn source_tls_h1_last_byte_waits_for_every_prefix() {
             worker.join().unwrap();
         }
     });
-    let items: Vec<_> = (0..N)
+    let items: Vec<_> = (0..n)
         .map(|_| {
             let mut r = request(port);
             r.https = true;
@@ -214,8 +221,8 @@ fn source_tls_h1_last_byte_waits_for_every_prefix() {
     assert!(got.lock().iter().all(|r| r.error.is_none()));
     server.join().unwrap();
     let ev = events.lock();
-    assert_eq!(ev.len(), N * 2);
-    assert!(ev[..N].iter().all(|e| *e == "prefix"));
+    assert_eq!(ev.len(), n * 2);
+    assert!(ev[..n].iter().all(|e| *e == "prefix"));
 }
 
 #[test]
@@ -513,7 +520,15 @@ fn timed_out_partial_response_poisons_socket_and_next_item_cannot_write_or_recon
     });
     let shared = Shared::new();
     let item = request(port);
-    let socket = open_conn(&shared, &item.host, item.port, false, false).unwrap();
+    let socket = open_conn(
+        &shared,
+        &item.host,
+        item.port,
+        false,
+        false,
+        item.sni.as_deref(),
+    )
+    .unwrap();
     if let UpstreamConn::Plain(tcp) = &socket {
         tcp.set_read_timeout(Some(Duration::from_millis(80)))
             .unwrap();

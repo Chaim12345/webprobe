@@ -151,6 +151,40 @@ pub struct MrRule {
     pub is_regex: bool,
     pub comment: String,
     pub scope: MrScope,
+    /// #1191: Script mode. A Java Bambda that edits the message: it gets
+    /// `requestResponse` and `utilities` and returns the `HttpRequest` (a
+    /// rule in the request list) or the `HttpResponse` (response list).
+    /// `None` is Settings mode. Run by the [`ScriptRunner`] the engine
+    /// registers, and only once the user has trusted its source.
+    pub script: Option<String>,
+}
+
+/// Where a message is going, for Script-mode rules: the target and, for a
+/// response, the request it answers.
+#[derive(Clone, Copy, Debug)]
+pub struct MessageContext<'a> {
+    pub host: &'a str,
+    pub port: u16,
+    pub secure: bool,
+    pub request: Option<&'a [u8]>,
+}
+
+/// Runs a Script-mode rule's `source` on `message` (a response when
+/// `response`); `None` leaves the message as it is (not trusted, no JDK,
+/// the script failed or returned null).
+pub type ScriptRunner = fn(
+    source: &str,
+    message: &[u8],
+    response: bool,
+    ctx: Option<&MessageContext>,
+) -> Option<Vec<u8>>;
+
+static SCRIPT_RUNNER: std::sync::OnceLock<ScriptRunner> = std::sync::OnceLock::new();
+
+/// Set the runner for Script-mode rules (the engine does, once). Without
+/// one, Script-mode rules change nothing.
+pub fn register_script_runner(runner: ScriptRunner) {
+    let _ = SCRIPT_RUNNER.set(runner);
 }
 
 impl MrRule {
@@ -163,6 +197,7 @@ impl MrRule {
             is_regex: false,
             comment: String::new(),
             scope,
+            script: None,
         }
     }
 
@@ -175,6 +210,9 @@ impl MrRule {
     /// expression, or (header scopes) an empty match with a replacement,
     /// which adds that header as Burp does.
     pub fn is_active(&self) -> bool {
+        if let Some(script) = &self.script {
+            return self.enabled && !script.trim().is_empty();
+        }
         self.enabled && (!self.match_.is_empty() || self.adds_header()) && self.pattern_is_valid()
     }
 
@@ -206,7 +244,7 @@ impl Default for MrRule {
 /// restamped to the new body length (as Burp does), unless the message is
 /// chunked or never had a body.
 pub fn apply_rules(bytes: &[u8], rules: &[MrRule]) -> Vec<u8> {
-    apply_with(bytes, rules.iter().map(|r| (r, None)))
+    apply_with(bytes, rules.iter().map(|r| (r, None)), None)
 }
 
 /// A rule list with each regex compiled once, when the list is edited.
@@ -247,12 +285,23 @@ impl CompiledMrRules {
     }
 
     pub fn apply(&self, bytes: &[u8]) -> Vec<u8> {
+        self.apply_ctx(bytes, None)
+    }
+
+    /// As [`apply`](Self::apply), telling Script-mode rules where the
+    /// message goes (and, for a response, its request).
+    pub fn apply_in(&self, bytes: &[u8], ctx: &MessageContext) -> Vec<u8> {
+        self.apply_ctx(bytes, Some(ctx))
+    }
+
+    fn apply_ctx(&self, bytes: &[u8], ctx: Option<&MessageContext>) -> Vec<u8> {
         apply_with(
             bytes,
             self.rules
                 .iter()
                 .zip(&self.regexes)
                 .map(|(r, re)| (r, re.as_ref())),
+            ctx,
         )
     }
 }
@@ -274,19 +323,22 @@ impl From<Vec<MrRule>> for CompiledMrRules {
 fn apply_with<'a>(
     bytes: &[u8],
     rules: impl Iterator<Item = (&'a MrRule, Option<&'a Regex>)>,
+    ctx: Option<&MessageContext>,
 ) -> Vec<u8> {
     let mut current: Option<Vec<u8>> = None;
     let mut body_edited = false;
     for (rule, precompiled) in rules {
         let input = current.as_deref().unwrap_or(bytes);
-        if let Some(next) = apply_rule_with(input, rule, precompiled) {
-            body_edited |= matches!(
-                rule.scope,
-                MrScope::RequestBody
-                    | MrScope::ResponseBody
-                    | MrScope::RequestParamName
-                    | MrScope::RequestParamValue
-            );
+        if let Some(next) = apply_rule_with(input, rule, precompiled, ctx) {
+            // A script returns the whole message as Montoya built it.
+            body_edited |= rule.script.is_none()
+                && matches!(
+                    rule.scope,
+                    MrScope::RequestBody
+                        | MrScope::ResponseBody
+                        | MrScope::RequestParamName
+                        | MrScope::RequestParamValue
+                );
             current = Some(next);
         }
     }
@@ -352,13 +404,25 @@ impl<'a> MatchEngine<'a> {
     }
 }
 
-fn apply_rule_with(bytes: &[u8], rule: &MrRule, precompiled: Option<&Regex>) -> Option<Vec<u8>> {
+fn apply_rule_with(
+    bytes: &[u8],
+    rule: &MrRule,
+    precompiled: Option<&Regex>,
+    ctx: Option<&MessageContext>,
+) -> Option<Vec<u8>> {
     if !rule.enabled {
         return None;
     }
     let parts = parse_http(bytes);
     if rule.scope.is_request() == parts.is_response {
         return None;
+    }
+    if let Some(source) = &rule.script {
+        if source.trim().is_empty() {
+            return None;
+        }
+        let run = SCRIPT_RUNNER.get()?;
+        return run(source, bytes, parts.is_response, ctx).filter(|out| out != bytes);
     }
     if rule.adds_header() {
         return Some(add_header(bytes, &parts, rule.replacement.as_bytes()));

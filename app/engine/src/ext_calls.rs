@@ -249,6 +249,39 @@ pub fn apply_extension_processors(
     specs: &mut [webprobe_intruder::intruder::SetSpec],
     processors: &[String],
 ) -> Result<(), PayloadError> {
+    apply_extension_list_processors(shared, template, specs, processors)?;
+    apply_extension_copy_processors(shared, template, specs, processors)
+}
+
+/// #1118: run the payload processor `name` an extension registered over a
+/// batch, with the base value of the position the batch feeds ("Invoke
+/// Burp extension" at its place in a set's processing rules).
+pub fn run_payload_processor(
+    shared: &Shared,
+    name: &str,
+    payloads: &[String],
+    base: &str,
+) -> Result<Vec<String>, PayloadError> {
+    let exts = crate::ext_host::active_hooks(shared);
+    let ext = exts
+        .iter()
+        .find(|e| {
+            e.ui()
+                .is_some_and(|u| u.processors.iter().any(|p| p == name))
+        })
+        .ok_or_else(|| PayloadError::NoProcessor(name.to_string()))?;
+    ext.process_payloads(name, payloads, base)
+        .map_err(PayloadError::Extension)
+}
+
+/// The list half of [`apply_extension_processors`]: lists and per-position
+/// lists.
+pub fn apply_extension_list_processors(
+    shared: &Shared,
+    template: &webprobe_intruder::intruder::Template,
+    specs: &mut [webprobe_intruder::intruder::SetSpec],
+    processors: &[String],
+) -> Result<(), PayloadError> {
     use webprobe_intruder::intruder::SetSpec;
     if processors.iter().all(String::is_empty) {
         return Ok(());
@@ -282,9 +315,26 @@ pub fn apply_extension_processors(
             SetSpec::Copy { .. } | SetSpec::Recursive { .. } => {}
         }
     }
-    // Copy-other sets run after their sources, on the sources' processed
-    // lists. The batch is one call per copy position, exactly like a list
-    // (no deduplication), and the whole map is built before any request.
+    Ok(())
+}
+
+/// The copy half of [`apply_extension_processors`]: copy-other sets run
+/// after their sources, on the sources' processed lists (or on the copy's
+/// own processed values when its processing rules ran first, #891). The
+/// batch is one call per copy position, exactly like a list (no
+/// deduplication), and the whole map is built before any request.
+pub fn apply_extension_copy_processors(
+    shared: &Shared,
+    template: &webprobe_intruder::intruder::Template,
+    specs: &mut [webprobe_intruder::intruder::SetSpec],
+    processors: &[String],
+) -> Result<(), PayloadError> {
+    use webprobe_intruder::intruder::SetSpec;
+    if processors.iter().all(String::is_empty) {
+        return Ok(());
+    }
+    let exts = crate::ext_host::active_hooks(shared);
+    let bases = template.position_values().to_vec();
     for position in 0..specs.len() {
         let Some(name) = processors.get(position).filter(|n| !n.is_empty()) else {
             continue;
@@ -306,6 +356,14 @@ pub fn apply_extension_processors(
                 position: position + 1,
                 source_position: src + 1,
             });
+        };
+        // The copy's own processing rules ran first (#891).
+        let source = match &specs[position] {
+            SetSpec::Copy {
+                processed: Some(own),
+                ..
+            } => own,
+            _ => source,
         };
         let done = ext
             .process_payloads(name, source, bases.get(position).map_or("", String::as_str))
@@ -344,18 +402,104 @@ fn origin(v: &Value) -> (String, bool) {
 }
 
 fn entry_json(e: &HistEntry) -> Value {
-    let mut v = json!({
-        "id": e.id, "request": util::b64_encode(&e.req_raw), "host": e.host, "port": e.port, "secure": e.https,
-        "notes": e.note.clone().unwrap_or_default(), "edited": e.edited, "time": e.ts, "listenerPort": e.listener_port,
-        "highlight": e.highlight.and_then(|i| crate::ext_host::HIGHLIGHT_COLOURS.get(i as usize).copied()),
-    });
+    let mut v = history_item_meta(e);
+    v["request"] = util::b64_encode(&e.req_raw).into();
     if let Some(r) = &e.resp_raw {
         v["response"] = util::b64_encode(r).into();
     }
     v
 }
 
+/// A Proxy history item as the Montoya bridge builds a
+/// `ProxyHttpRequestResponse` from it (`Engine.historyItem`), without the
+/// request and response, which the caller adds: the notes, highlight, edited
+/// flag, time, listener port, the response before the proxy changed it, and
+/// the timing. Bambda rows carry it beside their own message bytes.
+pub fn history_item_meta(e: &HistEntry) -> Value {
+    let mut v = json!({
+        "id": e.id, "host": e.host, "port": e.port, "secure": e.https,
+        "notes": e.note.clone().unwrap_or_default(), "edited": e.edited, "time": e.ts, "listenerPort": e.listener_port,
+        "highlight": e.highlight.and_then(|i| crate::ext_host::HIGHLIGHT_COLOURS.get(i as usize).copied()),
+    });
+    // #942: an auto-modified item's messages before the proxy's rules,
+    // hooks or interception changed them.
+    if let Some(r) = &e.orig_req {
+        v["originalRequest"] = util::b64_encode(r).into();
+    }
+    if let Some(r) = &e.orig_resp {
+        v["originalResponse"] = util::b64_encode(r).into();
+    }
+    if let Some(t) = e.timing {
+        v["timing"] = timing_json(t);
+    }
+    v
+}
+
+/// Burp's timingData(): when the request went out, and the nanoseconds to
+/// the response's first and last byte (null where not measured).
+pub fn timing_json(t: webprobe_support::hist::Timing) -> Value {
+    json!({ "sent": t.sent_ms, "start": t.start_nanos, "end": t.end_nanos })
+}
+
 /// A message an extension handed over, as a history entry.
+/// Burp's site map holds one message per URL (golden montoya-scope): a
+/// later add fills a node that has no response yet and is otherwise
+/// ignored, and a URL with a query also gets a node without a response for
+/// its path.
+fn site_map_add(shared: &Shared, mut e: HistEntry) {
+    fn same(a: &HistEntry, https: bool, host: &str, port: u16, path: &str) -> bool {
+        a.https == https && a.port == port && a.host.eq_ignore_ascii_case(host) && a.path == path
+    }
+    let rows = shared.crawl.items.snapshot();
+    if let Some(old) = rows
+        .iter()
+        .find(|r| same(r, e.https, &e.host, e.port, &e.path))
+    {
+        if old.resp_raw.is_none() && e.resp_raw.is_some() {
+            shared.crawl.items.update(old.id, |r| {
+                let id = r.id;
+                *r = e;
+                r.id = id;
+            });
+        }
+        return;
+    }
+    if let Some((base, _)) = e.path.split_once('?')
+        && !rows.iter().any(|r| same(r, e.https, &e.host, e.port, base))
+    {
+        let mut node = e.clone();
+        node.req_raw = without_query(&e.req_raw).into();
+        node.path = base.to_string();
+        node.resp_raw = None;
+        node.status = Default::default();
+        node.resp_len = 0;
+        node.id = shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst);
+        shared.crawl.items.push(node);
+    }
+    e.id = shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst);
+    shared.crawl.items.push(e);
+}
+
+/// The request with the query cut from its request-line target.
+fn without_query(req: &[u8]) -> Vec<u8> {
+    let line_end = req.iter().position(|&b| b == b'\n').unwrap_or(req.len());
+    let line = &req[..line_end];
+    let Some(s1) = line.iter().position(|&b| b == b' ') else {
+        return req.to_vec();
+    };
+    let s2 = line[s1 + 1..]
+        .iter()
+        .position(|&b| b == b' ')
+        .map_or(line.len(), |i| s1 + 1 + i);
+    let Some(q) = line[s1 + 1..s2].iter().position(|&b| b == b'?') else {
+        return req.to_vec();
+    };
+    let mut out = Vec::with_capacity(req.len());
+    out.extend_from_slice(&req[..s1 + 1 + q]);
+    out.extend_from_slice(&req[s2..]);
+    out
+}
+
 fn entry_of(v: &Value) -> Option<HistEntry> {
     let req = b64(v, "request")?;
     let parts = util::parse_http(&req);
@@ -400,24 +544,99 @@ pub fn register_bambda_import(importer: BambdaImporter) {
 }
 
 /// The open project's file path, as the app last reported it (M4 row 5,
-/// #612). Kept in a tool-state slot (ADR 0002); empty until the app sets it.
+/// #612), and its id (#642), kept together so `project.info` reads one
+/// project's name and id. A tool-state slot (ADR 0002); empty until set.
 #[derive(Clone, Default)]
-struct OpenProject(std::sync::Arc<webprobe_support::sync::Mutex<String>>);
+struct OpenProject(std::sync::Arc<webprobe_support::sync::Mutex<OpenProjectState>>);
+
+#[derive(Default)]
+struct OpenProjectState {
+    path: String,
+    /// Empty until a project is opened or the id is first asked for.
+    id: String,
+}
 
 /// Tell the extension bridge which project file is open. The app calls this
-/// each frame; it only stores when the path changed.
+/// each frame; it only stores when the path changed. The id stays: a Save
+/// as or a move keeps the project's id (#642).
 pub fn set_open_project(shared: &Shared, path: &str) {
     let slot: OpenProject = shared.tool_state.get_or_insert();
     let mut held = slot.0.lock();
-    if *held != path {
-        *held = path.to_string();
+    if held.path != path {
+        held.path = path.to_string();
     }
 }
 
+/// A project was opened at `path` (#642). `saved` is the id its file
+/// carries: `None` for a new project with no file yet, which gets a fresh
+/// id. A file from before ids were saved, or one whose id is not a UUID,
+/// takes the id its path gave before (a temporary or empty path: a fresh
+/// one), and the next save writes it. Returns the id now in force.
+pub fn open_project_identity(shared: &Shared, path: &str, saved: Option<&str>) -> String {
+    let id = match saved {
+        Some(id) if is_uuid(id) => id.to_ascii_lowercase(),
+        Some(_) if !project_identity(path).0.eq("WebProbe project") => project_identity(path).1,
+        _ => new_project_id(),
+    };
+    let slot: OpenProject = shared.tool_state.get_or_insert();
+    let mut held = slot.0.lock();
+    held.path = path.to_string();
+    held.id = id.clone();
+    id
+}
+
+/// The id Montoya's `project().id()` reports and a save writes (#642). Set
+/// when a project is opened; before that, a fresh id, kept from then on.
+pub fn project_id(shared: &Shared) -> String {
+    let slot: OpenProject = shared.tool_state.get_or_insert();
+    let mut held = slot.0.lock();
+    if held.id.is_empty() {
+        held.id = new_project_id();
+    }
+    held.id.clone()
+}
+
+/// The open project's name and id, read together.
+fn project_name_and_id(shared: &Shared) -> (String, String) {
+    let slot: OpenProject = shared.tool_state.get_or_insert();
+    let mut held = slot.0.lock();
+    if held.id.is_empty() {
+        held.id = new_project_id();
+    }
+    (project_identity(&held.path).0, held.id.clone())
+}
+
+/// True for a UUID in the 8-4-4-4-12 hex form.
+fn is_uuid(s: &str) -> bool {
+    s.len() == 36
+        && s.char_indices().all(|(i, c)| match i {
+            8 | 13 | 18 | 23 => c == '-',
+            _ => c.is_ascii_hexdigit(),
+        })
+}
+
+/// A fresh random (version 4) UUID, for a new project.
+pub fn new_project_id() -> String {
+    let mut h: u128 = rand::random();
+    h = (h & !(0xf_u128 << 76)) | (0x4_u128 << 76);
+    h = (h & !(0x3_u128 << 62)) | (0x2_u128 << 62);
+    let hex = format!("{h:032x}");
+    format!(
+        "{}-{}-{}-{}-{}",
+        &hex[0..8],
+        &hex[8..12],
+        &hex[12..16],
+        &hex[16..20],
+        &hex[20..32]
+    )
+}
+
 /// The name and id Montoya's `project()` reports for a project file: the
-/// file name without its extension, and a UUID derived from the path (stable
-/// while the file stays where it is, not stored in the project file). No
-/// path, or the temporary recovery project, reads as "WebProbe project".
+/// file name with its extension, as Burp 2026.7.1 reports it (golden
+/// montoya-runtime: `s.burp`), and a UUID derived from the path. The
+/// id is only what a file from before ids were saved migrates to
+/// ([`open_project_identity`]).
+/// No path, or the temporary recovery project, reads as "WebProbe project".
 fn project_identity(path: &str) -> (String, String) {
     let file = std::path::Path::new(path);
     let stem = file
@@ -427,7 +646,8 @@ fn project_identity(path: &str) -> (String, String) {
     let name = if path.is_empty() || stem.is_empty() || stem.starts_with("webprobe-temporary-") {
         "WebProbe project".to_string()
     } else {
-        stem
+        file.file_name()
+            .map_or(stem, |n| n.to_string_lossy().into_owned())
     };
     // FNV-1a, 128 bits: no new dependency, and the same value on every run.
     let mut h: u128 = 0x6c62272e07bb014262b821756295c58d;
@@ -503,18 +723,31 @@ fn timeout_notice(opts: &SendOpts, up: &crate::net::Upstream) -> Option<&'static
 /// (`ext_host::SendOpts`): HTTP mode and SNI as scopes, the response timeout
 /// on an explicit send context (HTTP/1 only), redirects followed per mode
 /// (max 10 hops).
+#[cfg(test)]
 fn send_with_opts(
     shared: &Shared,
     svc: &webprobe_support::ext::HttpService,
     req: &[u8],
     opts: Option<&SendOpts>,
 ) -> Result<Vec<u8>, SendError> {
+    send_with_opts_timed(shared, svc, req, opts).map(|sent| sent.response)
+}
+
+/// [`send_with_opts`], with the timing of the exchange whose response it
+/// returns (the last hop's, after redirects).
+fn send_with_opts_timed(
+    shared: &Shared,
+    svc: &webprobe_support::ext::HttpService,
+    req: &[u8],
+    opts: Option<&SendOpts>,
+) -> Result<crate::ext_host::Sent, SendError> {
     let opts = opts.cloned().unwrap_or_default();
     let _h2 = opts.mode.map(crate::net::http2_scope);
     let _sni = crate::net::sni_scope_opt(opts.sni.clone());
     // The timeout travels on an explicit context, not a thread scope.
     let ctx = crate::net::SendContext {
         response_timeout_ms: opts.timeout_ms,
+        extension_send: true,
         ..crate::net::SendContext::capture()
     };
     let mut svc_cur = svc.clone();
@@ -529,16 +762,26 @@ fn send_with_opts(
         if let Some(line) = timeout_notice(&opts, &up) {
             shared.log(line);
         }
+        let timing = up.timing;
+        let handled = up.handled;
         let resp = up.resp.ok_or_else(|| {
             SendError::NoResponse(up.error.unwrap_or_else(|| "no response".to_string()))
         })?;
         let Some((next_svc, next_req)) =
             redirect_next(shared, svc, &svc_cur, &body, &resp, opts.redirect)
         else {
-            return Ok(resp);
+            return Ok(crate::ext_host::Sent {
+                response: resp,
+                timing,
+                handled,
+            });
         };
         if hops >= 10 {
-            return Ok(resp);
+            return Ok(crate::ext_host::Sent {
+                response: resp,
+                timing,
+                handled,
+            });
         }
         hops += 1;
         svc_cur = next_svc;
@@ -767,6 +1010,12 @@ fn audit_add(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, Aud
         crate::net::history_host(&entry),
         entry.path
     );
+    // Counted when the request is added, as Burp does: the extension can
+    // read it before the task runs.
+    let count = {
+        let config = crate::scan_config::run_config(shared).lock().clone();
+        crate::scan::burp_point_count(&String::from_utf8_lossy(&entry.req_raw), &config)
+    };
     let id = crate::tasks::enqueue_audit(
         shared,
         name,
@@ -776,6 +1025,7 @@ fn audit_add(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, Aud
             ranges,
             points: 0,
             note: String::new(),
+            count,
         },
     );
     Ok(json!(id))
@@ -863,7 +1113,7 @@ pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_h
     std::sync::Arc::new(crate::ext_host::HostLink {
         send: Box::new(move |svc, req, opts| {
             let shared = a.upgrade().ok_or("WebProbe is shutting down")?;
-            send_with_opts(&shared, svc, req, opts).map_err(|e| e.to_string())
+            send_with_opts_timed(&shared, svc, req, opts).map_err(|e| e.to_string())
         }),
         event: Box::new(move |level, msg| {
             if let Some(shared) = b.upgrade() {
@@ -926,15 +1176,123 @@ pub fn dispatch(
 ) -> Result<Value, CallError> {
     match op {
         "proxy.history" => Ok(Value::Array(shared.history.with_rows(|rows| rows.iter().map(entry_json).collect()))),
-        "proxy.ws-history" => Ok(Value::Array(
-            shared.ws.history.with_rows(|rows| rows.iter().map(|w| json!({"id": w.id, "time": w.ts, "host": w.host, "direction": w.direction, "opcode": w.opcode, "payload": w.text(), "bytes": util::b64_encode(&w.payload)})).collect()),
-        )),
+        // Messages only, as Burp lists them: text and binary, each with the
+        // upgrade request of its socket and its annotations (golden
+        // montoya-websocket).
+        "proxy.ws-history" => {
+            let notes = shared.ws.annotations.lock().clone();
+            Ok(Value::Array(shared.ws.history.with_rows(|rows| {
+                let upgrade: std::collections::HashMap<u64, String> = rows
+                    .iter()
+                    .filter(|w| w.direction == "handshake" && w.opcode == "request")
+                    .map(|w| (w.socket, util::b64_encode(&w.payload)))
+                    .collect();
+                rows.iter()
+                    .filter(|w| w.id != 0 && (w.opcode == "text" || w.opcode == "binary"))
+                    .map(|w| {
+                        let ann = notes.get(&w.id).cloned().unwrap_or_default();
+                        json!({"id": w.id, "time": w.ts, "host": w.host, "direction": w.direction, "opcode": w.opcode,
+                            "payload": w.text(), "bytes": util::b64_encode(&w.payload), "socket": w.socket,
+                            "upgrade": upgrade.get(&w.socket),
+                            "notes": ann.notes, "highlight": ann.colour_name()})
+                    })
+                    .collect()
+            })))
+        }
         "proxy.intercept" => {
             crate::net::set_intercept(shared, args["on"].as_bool().unwrap_or(false));
             shared.wake();
             Ok(Value::Null)
         }
         "proxy.intercept-state" => Ok(shared.intercept.on.load(Ordering::SeqCst).into()),
+        // M5 (#635): Montoya rankingUtils ANOMALY ranks as Burp computes
+        // them (webprobe_variations::anomaly_ranks), one per entry of
+        // `responses` (base64, or null for an entry with no response).
+        "response.rank" => {
+            let raws: Vec<Option<Vec<u8>>> = args["responses"]
+                .as_array()
+                .map(|v| v.as_slice())
+                .unwrap_or_default()
+                .iter()
+                .map(|r| r.as_str().map(|s| util::b64_decode(s).unwrap_or_default()))
+                .collect();
+            let refs: Vec<Option<&[u8]>> = raws.iter().map(|r| r.as_deref()).collect();
+            Ok(json!(webprobe_variations::anomaly_ranks(&refs)))
+        }
+        // M5 (#635): Montoya keyword counts as Burp counts them
+        // (webprobe_variations::keyword_counts), one list of counts per
+        // response in `responses` (base64), in `keywords` order.
+        // M5 (#635): Montoya CryptoUtils digests the JDK lacks (Burp takes
+        // them from BouncyCastle), from the Decoder's hash list. `alg` is the
+        // DigestAlgorithm name; letters and digits must match a list label
+        // (SHA_512_224 = SHA-512/224). A Haraka input of the wrong size is
+        // an `error`, which the bridge throws as IllegalStateException.
+        "crypto.digest" => {
+            let norm = |s: &str| -> String {
+                s.chars()
+                    .filter(char::is_ascii_alphanumeric)
+                    .map(|c| c.to_ascii_uppercase())
+                    .collect()
+            };
+            let want = norm(args["alg"].as_str().unwrap_or_default());
+            let data = util::b64_decode(args["data"].as_str().unwrap_or_default()).unwrap_or_default();
+            Ok(
+                match webprobe_support::hash_list::MENU
+                    .iter()
+                    .find(|s| norm(s.label) == want)
+                {
+                    Some(spec) => match webprobe_support::hash_list::digest(spec, &data) {
+                        Ok(d) => json!({ "digest": util::b64_encode(&d) }),
+                        Err(e) => json!({ "error": e }),
+                    },
+                    None => json!({ "error": format!("unsupported digest {want}") }),
+                },
+            )
+        }
+        // M5 (#635): CompressionUtils.decompress(.., BROTLI); the JDK has no
+        // brotli decoder.
+        "compression.brotli" => {
+            let data = util::b64_decode(args["data"].as_str().unwrap_or_default()).unwrap_or_default();
+            Ok(json!({ "data": util::b64_encode(&webprobe_codec::codec::brotli_decompress_lenient(&data)) }))
+        }
+        "response.keywords" => {
+            let keywords: Vec<String> = args["keywords"]
+                .as_array()
+                .map(|a| a.iter().map(|k| k.as_str().unwrap_or_default().to_string()).collect())
+                .unwrap_or_default();
+            Ok(Value::Array(
+                args["responses"]
+                    .as_array()
+                    .map(|v| v.as_slice())
+                    .unwrap_or_default()
+                    .iter()
+                    .map(|r| {
+                        let raw = util::b64_decode(r.as_str().unwrap_or_default()).unwrap_or_default();
+                        json!(webprobe_variations::keyword_counts(&raw, &keywords))
+                    })
+                    .collect(),
+            ))
+        }
+        // M5 (#635): Montoya response attributes from Burp's attribute
+        // engine (webprobe_variations, burp.Zx33), one object per response
+        // in `responses` (base64), keyed by AttributeType name.
+        "response.attributes" => Ok(Value::Array(
+            args["responses"]
+                .as_array()
+                .map(|v| v.as_slice())
+                .unwrap_or_default()
+                .iter()
+                .map(|r| {
+                    let raw = util::b64_decode(r.as_str().unwrap_or_default()).unwrap_or_default();
+                    Value::Object(
+                        webprobe_variations::montoya_attributes(&raw)
+                            .into_iter()
+                            .map(|(k, v)| (k.to_string(), json!(v)))
+                            .collect(),
+                    )
+                })
+                .collect(),
+        )),
         "scope.in" => Ok(crate::net::in_scope(shared, args["url"].as_str().unwrap_or_default()).into()),
         "scope.include" | "scope.exclude" => {
             // In advanced mode the URL becomes the advanced rule Burp makes
@@ -950,20 +1308,47 @@ pub fn dispatch(
             Ok(Value::Array(v))
         }
         "sitemap.add" => {
-            let mut e = entry_of(args).ok_or(CallError::NoRequest)?;
-            e.id = shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst);
-            shared.crawl.items.push(e);
+            let e = entry_of(args).ok_or(CallError::NoRequest)?;
+            site_map_add(shared, e);
             shared.wake();
             Ok(Value::Null)
         }
-        "scanner.issues" => Ok(Value::Array(
-            shared
+        // Every issue, or with `tasks` only the issues those scan tasks
+        // reported (#1105: an extension audit's own findings, not every
+        // issue on the hosts it audited).
+        "scanner.issues" => {
+            let tasks: Option<std::collections::HashSet<u64>> = args["tasks"]
+                .as_array()
+                .map(|a| a.iter().filter_map(Value::as_u64).collect());
+            // Issues first, then owners: writers record an issue's owner
+            // before the issue is visible, so every issue read here has its
+            // owner in the later snapshot (#1105 review).
+            // "builtin": only the scanner's own findings. Burp's
+            // Audit.issues() leaves out what extension checks reported
+            // (golden montoya-scanner).
+            let builtin = args["builtin"].as_bool().unwrap_or(false);
+            let extension_type = webprobe_support::issues::issue_type_id("Extension generated issue");
+            let bambda_type = webprobe_support::issues::issue_type_id(webprobe_support::issues::BAMBDA_ISSUE_NAME);
+            let listed: Vec<(u64, Value)> = shared
                 .issues
                 .lock()
                 .iter()
-                .map(|i| json!({"name": i.name, "detail": i.detail, "severity": i.sev, "confidence": i.confidence, "baseUrl": format!("https://{}{}", i.host, i.path)}))
-                .collect(),
-        )),
+                .filter(|i| !builtin || (i.type_id != extension_type && i.type_id != bambda_type))
+                .map(|i| (i.id, json!({"name": i.name, "detail": i.detail, "severity": i.sev, "confidence": i.confidence, "baseUrl": i.base_url.clone().unwrap_or_else(|| format!("https://{}{}", i.host, i.path))})))
+                .collect();
+            let owners = tasks.as_ref().map(|_| crate::scan::issue_owners(shared));
+            let mine = |id: u64| match (&tasks, &owners) {
+                (Some(tasks), Some(owners)) => owners.get(&id).is_some_and(|t| tasks.contains(t)),
+                _ => true,
+            };
+            Ok(Value::Array(
+                listed
+                    .into_iter()
+                    .filter(|(id, _)| mine(*id))
+                    .map(|(_, v)| v)
+                    .collect(),
+            ))
+        }
         "scanner.add-issues" => {
             let issues = args["issues"].as_array().map(|a| a.iter().map(|i| issue_of(i, extension)).collect()).unwrap_or_default();
             crate::scan::add_issues(shared, issues);
@@ -993,17 +1378,21 @@ pub fn dispatch(
         "intruder.send" => {
             let req = b64(args, "request").ok_or(CallError::NoRequest)?;
             let (target, https) = origin(args);
-            shared.tool_sends.lock().push(ToolSend::Intruder { request: String::from_utf8_lossy(&req).into_owned(), target, https });
+            let tab_name = args["tab_name"].as_str().unwrap_or_default().to_string();
+            shared.ui_events.push(crate::net::EngineEvent::ToolSend(ToolSend::Intruder {
+                request: String::from_utf8_lossy(&req).into_owned(),
+                target,
+                https,
+                tab_name,
+            }));
             shared.wake();
             Ok(Value::Null)
         }
         "comparer.send" | "decoder.send" => {
             let items: Vec<Vec<u8>> = args["items"].as_array().map(|a| a.iter().filter_map(|x| x.as_str()).filter_map(|x| util::b64_decode(x).ok()).collect()).unwrap_or_default();
-            let mut sends = shared.tool_sends.lock();
             for item in items {
-                sends.push(if op == "decoder.send" { ToolSend::Decoder(String::from_utf8_lossy(&item).into_owned()) } else { ToolSend::Comparer(item) });
+                shared.ui_events.push(crate::net::EngineEvent::ToolSend(if op == "decoder.send" { ToolSend::Decoder(item) } else { ToolSend::Comparer(item) }));
             }
-            drop(sends);
             shared.wake();
             Ok(Value::Null)
         }
@@ -1018,7 +1407,11 @@ pub fn dispatch(
             let svc_host = args["host"].as_str().unwrap_or_default();
             let svc_port = u16::try_from(args["port"].as_u64().unwrap_or(80)).unwrap_or(80);
             let svc_secure = args["secure"].as_bool().unwrap_or(false);
-            shared.organizer.lock().add_with_service(&name, "", &String::from_utf8_lossy(&req), &String::from_utf8_lossy(&resp), util::now_secs(), svc_host, svc_port, svc_secure);
+            {
+                let mut org = shared.organizer.lock();
+                let id = org.add_with_service(&name, "", &String::from_utf8_lossy(&req), &String::from_utf8_lossy(&resp), util::now_secs(), svc_host, svc_port, svc_secure);
+                org.set_tool(id, "Extensions");
+            }
             shared.wake();
             Ok(Value::Null)
         }
@@ -1051,9 +1444,22 @@ pub fn dispatch(
             let mine: Vec<_> = tasks.iter().filter(|t| ids.contains(&t.id)).collect();
             let open = mine.iter().any(|t| t.state.is_open());
             let (points, note) = crate::audit_plan::totals(shared, &ids);
+            // Each item's state in Burp's words (golden montoya-scanner):
+            // Audit.statusMessage() is these, joined.
+            let states: Vec<&str> = mine
+                .iter()
+                .map(|t| match t.state {
+                    crate::tasks::TaskState::Running => "scanning",
+                    s if s.is_open() => "waiting",
+                    _ => "finished",
+                })
+                .collect();
             Ok(json!({
                 "points": points,
                 "note": note,
+                "sent": crate::audit_plan::sent(shared, &ids),
+                "count": crate::audit_plan::count(shared, &ids),
+                "states": states,
                 "requests": mine.iter().map(|t| t.done).sum::<usize>(),
                 "issues": mine.iter().map(|t| t.issues_found).sum::<usize>(),
                 "errors": mine.iter().map(|t| crate::tasks::errors_of(shared, t)).sum::<usize>(),
@@ -1079,15 +1485,46 @@ pub fn dispatch(
         }
         // Montoya bambda().importBambda(text): add the script to the
         // library (M4 row 4, #612).
-        "bambda.import" => match BAMBDA_IMPORTER.get() {
-            Some(import) => Ok(json!({"errors": import(args["text"].as_str().unwrap_or_default())})),
-            None => Err(CallError::Unsupported(op.to_string())),
-        },
+        // Burp's own field check runs first, so a file Burp refuses is
+        // refused with Burp's words before the library sees it.
+        "bambda.import" => {
+            let text = args["text"].as_str().unwrap_or_default();
+            let missing = webprobe_bambda::bambda_library::import_field_errors(text);
+            if !missing.is_empty() {
+                return Ok(json!({ "errors": missing }));
+            }
+            match BAMBDA_IMPORTER.get() {
+                Some(import) => Ok(json!({"errors": import(text)})),
+                None => Err(CallError::Unsupported(op.to_string())),
+            }
+        }
+        // Montoya ai() (F-21): isEnabled is configuration; the prompt
+        // execute overloads are one blocking completion behind the
+        // per-extension, per-session consent and the 64 KB content cap.
+        "ai.enabled" => Ok(crate::ext_ai::ext_ai().configured().into()),
+        "ai.prompt" => {
+            let messages: Vec<crate::ai::AiMessage> = args["messages"]
+                .as_array()
+                .map(|ms| {
+                    ms.iter()
+                        .map(|m| crate::ai::AiMessage {
+                            role: m["role"].as_str().unwrap_or("user").to_string(),
+                            content: m["content"].as_str().unwrap_or_default().to_string(),
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
+            let options = crate::ai::AiOptions {
+                temperature: args["temperature"].as_f64(),
+            };
+            match crate::ext_ai::ext_ai().prompt(shared, extension, &messages, options) {
+                Ok(reply) => Ok(reply.into()),
+                Err(e) => Err(CallError::Failed(e.to_string())),
+            }
+        }
         // Montoya project(): the open project's name and id (row 5, #612).
         "project.info" => {
-            let slot: OpenProject = shared.tool_state.get_or_insert();
-            let path = slot.0.lock().clone();
-            let (name, id) = project_identity(&path);
+            let (name, id) = project_name_and_id(shared);
             Ok(json!({"name": name, "id": id}))
         }
         // burpSuite().exportProjectOptionsAsJson(paths...): the options
@@ -1101,17 +1538,57 @@ pub fn dispatch(
             };
             let http = crate::scan_config::http_options(shared);
             let mut all = crate::burp_config::export_project_options(&listener, &http);
-            crate::burp_config::add_streaming_options(&mut all, &shared.streaming.lock());
+            crate::burp_config::add_streaming_options(&mut all, &shared.streaming().lock());
+            {
+                let request = shared.mr.request.lock().clone();
+                let response = shared.mr.response.lock().clone();
+                crate::burp_config::add_match_replace_options(&mut all, request.rules(), response.rules());
+            }
             let scope_notes = {
                 let scope = shared.scope.lock();
                 crate::burp_config::add_scope_options(&mut all, &scope);
                 crate::burp_config::scope_export_notes(&scope)
             };
+            // #633 row 2: the out-of-scope request handling (#831) and the
+            // WebSocket intercept switches.
+            crate::burp_config::add_out_of_scope_options(
+                &mut all,
+                &crate::net::out_of_scope_requests(shared),
+            );
+            crate::burp_config::add_ws_intercept_options(
+                &mut all,
+                shared.ws.intercept_client.load(Ordering::SeqCst),
+                shared.ws.intercept_server.load(Ordering::SeqCst),
+                shared.ws.intercept_in_scope.load(Ordering::SeqCst),
+            );
+            if let Some(p) = all.get_mut("proxy").and_then(Value::as_object_mut) {
+                let rules = shared.ws.rules.lock().rules().to_vec();
+                p.insert(
+                    "ws_match_replace_rules".into(),
+                    serde_json::to_value(rules).unwrap_or_else(|_| json!([])),
+                );
+            }
+            crate::burp_config::add_proxy_switches(
+                &mut all,
+                crate::burp_config::ProxySwitches {
+                    match_replace_in_scope_only: Some(crate::net::mr_in_scope_only(shared)),
+                    ws_match_replace_in_scope_only: Some(shared.ws.rules_in_scope_only.load(Ordering::SeqCst)),
+                    strip_ws_extensions: Some(shared.ws.strip_extensions.load(Ordering::SeqCst)),
+                },
+            );
+            // #633: which tools' traffic updates the cookie jar, and the
+            // session macros (shape from a Burp 2026.7.3 export).
+            crate::burp_config::add_cookie_jar_options(&mut all, &shared.session.cookie_jar.lock().update_from);
+            if let Some(s) = all.get_mut("sessions").and_then(Value::as_object_mut) {
+                let macros = shared.session.macros.lock().clone();
+                s.insert("macros".into(), crate::burp_config::export_macros(&macros));
+            }
+            crate::burp_config::nest_project_options(&mut all);
             let paths: Vec<String> = args["paths"]
                 .as_array()
                 .map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
                 .unwrap_or_default();
-            let chosen = crate::burp_config::select_paths(&all, &paths);
+            let chosen = crate::burp_config::select_paths_or_all(&all, &paths);
             // The notes describe target.scope; log them only when the
             // caller's paths keep that section in the export.
             if crate::burp_config::scope_notes_apply(&all, &chosen, &paths) {
@@ -1119,10 +1596,12 @@ pub fn dispatch(
                     shared.log(&note);
                 }
             }
-            Ok(Value::String(serde_json::to_string_pretty(&chosen).map_err(|e| CallError::Failed(e.to_string()))?))
+            Ok(Value::String(crate::burp_config::burp_json(&chosen)))
         }
         // The extension imports project options JSON. The HTTP/2 switch,
-        // HTTP/1 keep-alive and the streaming-response settings are applied; a proxy listener change, which would rebind the proxy
+        // HTTP/1 keep-alive, the streaming-response settings, the match and
+        // replace rules, the scope, the out-of-scope request handling and
+        // the WebSocket intercept switches are applied; a proxy listener change, which would rebind the proxy
         // for an extension, and every setting WebProbe does not model are
         // reported in the event log and left alone.
         "suite.import-project-options" => {
@@ -1135,8 +1614,7 @@ pub fn dispatch(
                 ..Default::default()
             };
             let mut listener = current_listener.clone();
-            let slot = crate::scan_config::shared_config(shared);
-            let mut http = slot.lock().http.clone();
+            let mut http = crate::scan_config::http_options(shared);
             let mut notes: Vec<String> = Vec::new();
             crate::burp_config::apply_project_options(&tree, &mut listener, &mut http, &mut notes);
             if listener.port != current_listener.port || listener.running != current_listener.running {
@@ -1144,7 +1622,8 @@ pub fn dispatch(
             }
             crate::scan_config::apply_http_options(shared, &http);
             let streaming_line = {
-                let mut streaming = shared.streaming.lock();
+                let streaming_slot = shared.streaming();
+                let mut streaming = streaming_slot.lock();
                 if crate::burp_config::apply_streaming_options(&tree, &mut streaming, &mut notes) {
                     format!(
                         ", streaming responses: {} URL prefix(es), event-stream header {}, store {}, strip chunked metadata {}",
@@ -1157,6 +1636,93 @@ pub fn dispatch(
                     String::new()
                 }
             };
+            // #633 row 2: proxy.match_replace_rules replaces both rule lists.
+            let mr_line = match crate::burp_config::match_replace_from_options(&tree, &mut notes) {
+                Some((request, response)) => {
+                    let line = format!(", match and replace: {} request and {} response rule(s)", request.len(), response.len());
+                    *shared.mr.request.lock() = std::sync::Arc::new(webprobe_analysis::rules::CompiledMrRules::new(request));
+                    *shared.mr.response.lock() = std::sync::Arc::new(webprobe_analysis::rules::CompiledMrRules::new(response));
+                    line
+                }
+                None => String::new(),
+            };
+            let oos_line = match crate::burp_config::out_of_scope_from_options(&tree, &mut notes) {
+                Some(oos) => {
+                    let line = format!(
+                        ", out-of-scope requests: drop all {} ({} scope)",
+                        if oos.drop_all { "on" } else { "off" },
+                        oos.scope.key()
+                    );
+                    crate::net::set_out_of_scope_requests(shared, oos);
+                    line
+                }
+                None => String::new(),
+            };
+            let ws_line = match crate::burp_config::ws_intercept_from_options(&tree, &mut notes) {
+                Some(w) => {
+                    let ws = &shared.ws;
+                    for (value, flag) in [
+                        (w.client_to_server, &ws.intercept_client),
+                        (w.server_to_client, &ws.intercept_server),
+                        (w.in_scope_only, &ws.intercept_in_scope),
+                    ] {
+                        if let Some(v) = value {
+                            flag.store(v, Ordering::SeqCst);
+                        }
+                    }
+                    let on = |f: &std::sync::atomic::AtomicBool| if f.load(Ordering::SeqCst) { "on" } else { "off" };
+                    format!(
+                        ", WebSocket intercept: client to server {}, server to client {}, in-scope only {}",
+                        on(&ws.intercept_client),
+                        on(&ws.intercept_server),
+                        on(&ws.intercept_in_scope)
+                    )
+                }
+                None => String::new(),
+            };
+            let ws_rules_line = match crate::burp_config::ws_rules_from_options(&tree, &mut notes) {
+                Some(rules) => {
+                    let n = rules.len();
+                    *shared.ws.rules.lock() = webprobe_session::ws_rules::CompiledWsRules::new(rules);
+                    format!(", {n} WebSocket match and replace rule(s)")
+                }
+                None => String::new(),
+            };
+            let switches = crate::burp_config::proxy_switches_from_options(&tree, &mut notes);
+            let mut switch_parts = Vec::new();
+            if let Some(v) = switches.match_replace_in_scope_only {
+                crate::net::set_mr_in_scope_only(shared, v);
+                switch_parts.push(format!("match and replace in-scope only {}", if v { "on" } else { "off" }));
+            }
+            if let Some(v) = switches.ws_match_replace_in_scope_only {
+                shared.ws.rules_in_scope_only.store(v, Ordering::SeqCst);
+                switch_parts.push(format!("WebSocket match and replace in-scope only {}", if v { "on" } else { "off" }));
+            }
+            if let Some(v) = switches.strip_ws_extensions {
+                shared.ws.strip_extensions.store(v, Ordering::SeqCst);
+                switch_parts.push(format!("strip Sec-WebSocket-Extensions {}", if v { "on" } else { "off" }));
+            }
+            // #633: session macros, merged as WebProbe's own project-options
+            // load does (a macro of the same name is replaced, others added).
+            if let Some(m) = tree.pointer("/sessions/macros").or_else(|| tree.pointer("/project_options/sessions/macros")) {
+                let mut macros = shared.session.macros.lock().clone();
+                let before = macros.len();
+                crate::burp_config::apply_macros(m, &mut macros, &mut notes);
+                let (total, added) = (macros.len(), macros.len().saturating_sub(before));
+                *shared.session.macros.lock() = macros;
+                switch_parts.push(format!("macros: {total} ({added} added)"));
+            }
+            if let Some(monitors) = crate::burp_config::cookie_jar_monitors_from_options(&tree, &mut notes) {
+                let mut jar = shared.session.cookie_jar.lock();
+                for (tool, on) in monitors {
+                    jar.update_from.retain(|t| t != tool);
+                    if on {
+                        jar.update_from.push(tool.to_string());
+                    }
+                }
+                switch_parts.push(format!("cookie jar updated from: {}", if jar.update_from.is_empty() { "no tool".to_string() } else { jar.update_from.join(", ") }));
+            }
+            let switch_line: String = switch_parts.iter().map(|p| format!(", {p}")).collect();
             if let Some(scope) = crate::burp_config::scope_from_options(&tree, &mut notes) {
                 *shared.scope.lock() = scope;
                 shared.wake();
@@ -1168,7 +1734,7 @@ pub fn dispatch(
                 crate::ext_host::scope_changed(shared);
             }
             let applied = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
-            shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}{streaming_line}){applied}", if http.http2_enabled { "on" } else { "off" }));
+            shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}{streaming_line}{mr_line}{ws_rules_line}{oos_line}{ws_line}{switch_line}){applied}", if http.http2_enabled { "on" } else { "off" }));
             Ok(Value::Null)
         }
         // burpSuite().exportUserOptionsAsJson(paths...): the modelled REST
@@ -1180,8 +1746,8 @@ pub fn dispatch(
                 .as_array()
                 .map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
                 .unwrap_or_default();
-            let chosen = crate::burp_config::select_paths(&all, &paths);
-            Ok(Value::String(serde_json::to_string_pretty(&chosen).map_err(|e| CallError::Failed(e.to_string()))?))
+            let chosen = crate::burp_config::select_paths_or_all(&all, &paths);
+            Ok(Value::String(crate::burp_config::burp_json(&chosen)))
         }
         // The extension imports user options JSON. The modelled REST API
         // settings are stored in the API state; the running API server is
@@ -1216,17 +1782,6 @@ pub fn dispatch(
             // and the relay records it in WebSockets history.
             live.ext_inject.send((to_server, frame)).map_err(|_| CallError::WsClosed)?;
             Ok(Value::Null)
-        }
-        // The primary proxy listener's port while the proxy runs, else null.
-        // websockets().createWebSocket connects through it, so the socket
-        // is listed in WebSockets history and its messages reach the
-        // handlers, match and replace and the intercept like any other.
-        "ws.proxy-port" => {
-            if shared.listen.running.load(Ordering::SeqCst) {
-                Ok(json!(shared.listen.proxy_port.load(Ordering::SeqCst)))
-            } else {
-                Ok(Value::Null)
-            }
         }
         // Close both sides with a normal-closure frame each.
         "ws.close" => {
@@ -1281,6 +1836,10 @@ pub fn dispatch(
         // cannot run either way.
         "scanner.import-bcheck" => {
             let script = args["script"].as_str().unwrap_or_default().to_string();
+            // Burp's message for an empty script (burp.Zbsh).
+            if script.trim().is_empty() {
+                return Ok(json!({"status": "LOADED_WITH_ERRORS", "errors": ["Content was blank."]}));
+            }
             match webprobe_bcheck::bcheck::parse(&script) {
                 Ok(_) => {
                     let slot = crate::scan_config::shared_config(shared);
@@ -1362,10 +1921,119 @@ mod tests {
     fn bambda_import_reports_the_importers_errors() {
         register_bambda_import(fake_bambda_import);
         let shared = Shared::in_memory();
-        let ok = dispatch(&shared, "x", "bambda.import", &json!({"text": "id: 1"})).unwrap();
+        let fields = "function: VIEW_FILTER\nlocation: PROXY_HTTP_HISTORY\nsource: return true;\n";
+        let ok = dispatch(
+            &shared,
+            "x",
+            "bambda.import",
+            &json!({"text": format!("id: 1\nname: n\n{fields}")}),
+        )
+        .unwrap();
         assert_eq!(ok["errors"], json!([]));
+        // A file Burp's check accepts goes to the importer, which may still refuse it.
+        let refused = dispatch(
+            &shared,
+            "x",
+            "bambda.import",
+            &json!({"text": format!("name: n\nid: 1\n{fields}")}),
+        )
+        .unwrap();
+        assert_eq!(refused["errors"], json!(["not a bambda: name: n"]));
+        // Burp's field check runs first (golden montoya-runtime).
         let bad = dispatch(&shared, "x", "bambda.import", &json!({"text": "junk"})).unwrap();
-        assert_eq!(bad["errors"], json!(["not a bambda: junk"]));
+        assert_eq!(
+            bad["errors"],
+            json!([
+                "id is required",
+                "name is required",
+                "function is required",
+                "location is required"
+            ])
+        );
+    }
+
+    /// F-21: `ai.enabled` is configuration; consent is per extension per
+    /// session (the first prompt asks, later ones do not); a refusal, an
+    /// over-cap prompt and an unconfigured endpoint are the bridge's
+    /// errors, never requests. One test, because the bridge state is a
+    /// process global.
+    #[test]
+    fn ai_enabled_consent_cap_and_round_trip() {
+        use std::io::{Read, Write};
+        // #1351: no Montoya test that expects AI off runs while this one
+        // has it configured.
+        let _config = crate::ext_ai::test_config_change();
+        let ai = crate::ext_ai::ext_ai();
+        // Unconfigured is refused with the sidecar's PromptException text.
+        ai.set_config(crate::ext_ai::ExtAiConfig::default());
+        assert_eq!(
+            crate::ext_ai::ExtAiError::Unavailable.to_string(),
+            crate::ext_ai::AI_UNAVAILABLE
+        );
+        let shared = Shared::in_memory();
+        assert_eq!(
+            dispatch(&shared, "x", "ai.enabled", &json!({})).unwrap(),
+            json!(false)
+        );
+        let err = dispatch(&shared, "x", "ai.prompt", &json!({"messages": []})).unwrap_err();
+        assert_eq!(err.to_string(), crate::ext_ai::AI_UNAVAILABLE);
+
+        // Configured: enabled, and prompts round-trip against the endpoint.
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            while let Ok((mut s, _)) = l.accept() {
+                let mut buf = vec![0u8; 65536];
+                let _ = s.read(&mut buf).unwrap();
+                let body = r#"{"choices":[{"message":{"role":"assistant","content":"pong"}}]}"#;
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        });
+        ai.set_config(crate::ext_ai::ExtAiConfig {
+            endpoint: format!("http://127.0.0.1:{port}"),
+            model: "m".into(),
+            key: String::new(),
+        });
+        assert_eq!(
+            dispatch(&shared, "x", "ai.enabled", &json!({})).unwrap(),
+            json!(true)
+        );
+        let asked = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = std::sync::Arc::clone(&asked);
+        ai.set_consent_hook(Box::new(move |_| {
+            count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            true
+        }));
+        let call = |ext: &str, content: String| {
+            dispatch(
+                &shared,
+                ext,
+                "ai.prompt",
+                &json!({"messages": [{"role": "user", "content": content}], "temperature": 0.5}),
+            )
+        };
+        assert_eq!(call("a", "ping".into()).unwrap(), json!("pong"));
+        assert_eq!(call("a", "ping".into()).unwrap(), json!("pong"));
+        assert_eq!(call("b", "ping".into()).unwrap(), json!("pong"));
+        // a asked once, b asked once; a's second prompt did not ask again.
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 2);
+
+        // The 64 KB content cap applies after consent.
+        let big = "x".repeat(crate::ext_ai::MAX_PROMPT_BYTES + 1);
+        let err = call("a", big).unwrap_err();
+        assert!(err.to_string().contains("at most"), "{err}");
+
+        // A refused consent is the bridge's error, not a request.
+        ai.set_consent_hook(Box::new(|_| false));
+        let err = call("ref", "hi".into()).unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            "The user did not allow ref to use WebProbe AI"
+        );
     }
 
     /// #661: `scanner.audit-status` sums the failed probe requests of the
@@ -1374,6 +2042,7 @@ mod tests {
     fn audit_status_reports_the_failed_requests_of_its_own_tasks() {
         let shared = Shared::in_memory();
         let task = |id: u64, errors: usize| crate::tasks::ScanTask {
+            config_name: None,
             id,
             name: "audit".into(),
             kind: crate::tasks::TaskKind::Audit(Vec::new()),
@@ -1437,7 +2106,10 @@ mod tests {
     #[test]
     fn project_identity_names_the_file_and_keeps_its_id() {
         let (name, id) = project_identity("/home/u/work/acme-audit.json");
-        assert_eq!(name, "acme-audit");
+        assert_eq!(
+            name, "acme-audit.json",
+            "Burp names a project by its file name"
+        );
         assert_eq!(id.len(), 36);
         assert_eq!(id.matches('-').count(), 4);
         assert_eq!(id.as_bytes()[14], b'5', "version nibble: {id}");
@@ -1467,10 +2139,57 @@ mod tests {
         let shared = Shared::in_memory();
         let empty = dispatch(&shared, "x", "project.info", &json!({})).unwrap();
         assert_eq!(empty["name"], "WebProbe project");
-        set_open_project(&shared, "/p/site.json");
+        // A file from before ids were saved: its path's id, as before.
+        open_project_identity(&shared, "/p/site.json", Some(""));
         let open = dispatch(&shared, "x", "project.info", &json!({})).unwrap();
-        assert_eq!(open["name"], "site");
+        assert_eq!(open["name"], "site.json");
         assert_eq!(open["id"], project_identity("/p/site.json").1);
+    }
+
+    /// #642: the id is decided when a project opens and travels with it.
+    #[test]
+    fn project_id_is_decided_on_open_and_travels_with_the_project() {
+        let shared = Shared::in_memory();
+        let id = |shared: &Shared| {
+            dispatch(shared, "x", "project.info", &json!({})).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_string()
+        };
+        // Nothing opened yet: a random id, kept, not the same for two.
+        let fresh = id(&shared);
+        assert_eq!(fresh.as_bytes()[14], b'4', "version nibble: {fresh}");
+        assert_eq!(id(&shared), fresh);
+        assert_ne!(id(&Shared::in_memory()), fresh);
+        // A saved id is reported as saved, and a save writes it.
+        let saved = "11111111-2222-4333-8444-555555555555";
+        open_project_identity(&shared, "/p/site.json", Some(saved));
+        assert_eq!(id(&shared), saved);
+        assert_eq!(project_id(&shared), saved, "what a save writes");
+        // Moved or saved as: the path changes, the id stays.
+        set_open_project(&shared, "/q/moved.json");
+        assert_eq!(id(&shared), saved);
+        // An older file: its old path id, fixed at open (a later move keeps it).
+        open_project_identity(&shared, "/p/old.json", Some(""));
+        let old = project_identity("/p/old.json").1;
+        assert_eq!(id(&shared), old);
+        set_open_project(&shared, "/q/old-moved.json");
+        assert_eq!(id(&shared), old);
+        // A saved id that is not a UUID is not passed on.
+        open_project_identity(&shared, "/p/odd.json", Some("not-a-uuid"));
+        assert_eq!(id(&shared), project_identity("/p/odd.json").1);
+        // Upper-case hex is read as the same UUID.
+        open_project_identity(&shared, "/p/up.json", Some(&saved.to_uppercase()));
+        assert_eq!(id(&shared), saved);
+        // A new project (no file yet), at a path or temporary: fresh ids,
+        // never the path's id or the project open before.
+        let a = open_project_identity(&shared, "/p/new.json", None);
+        let b = open_project_identity(&shared, "/p/new.json", None);
+        assert_ne!(a, b);
+        assert_ne!(a, project_identity("/p/new.json").1);
+        let t = open_project_identity(&shared, "/tmp/webprobe-temporary-1-2.json", Some(""));
+        assert_ne!(t, project_identity("/tmp/webprobe-temporary-1-2.json").1);
+        assert!(is_uuid(&t));
     }
 
     use super::*;
@@ -1597,6 +2316,12 @@ mod tests {
     #[test]
     fn redirect_same_origin_hop_keeps_credentials() {
         let shared = crate::net::Shared::in_memory();
+        // In-scope mode needs the hop in scope: an empty scope holds
+        // nothing (#909).
+        shared
+            .scope
+            .lock()
+            .push(crate::net::ScopeRule::include("127.0.0.1", false));
         let svc = webprobe_support::ext::HttpService::new("127.0.0.1", 8080, false);
         for mode in [
             RedirectMode::Always,
@@ -1933,6 +2658,346 @@ mod tests {
         dispatch(&shared, "x", "ws.close", &json!({"socket": 9})).unwrap();
     }
 
+    /// #1105: `scanner.issues` with `tasks` lists only the issues those
+    /// scan tasks reported, not every issue on the same host; a passive
+    /// audit's own findings are recorded as its task's.
+    #[test]
+    fn scanner_issues_for_tasks_are_only_their_own() {
+        let shared = crate::net::Shared::new();
+        let issue = |name: &str, path: &str| webprobe_support::issues::ScanIssue {
+            sev: "low".into(),
+            name: name.into(),
+            host: "same.test".into(),
+            path: path.into(),
+            confidence: "Firm".into(),
+            ..Default::default()
+        };
+        crate::scan::add_issues(
+            &shared,
+            vec![issue("A", "/a"), issue("B", "/b"), issue("C", "/c")],
+        );
+        let ids: Vec<u64> = shared.issues.lock().iter().map(|i| i.id).collect();
+        crate::scan::record_issue_owner(&shared, &ids[..1], 5);
+        crate::scan::record_issue_owner(&shared, &ids[1..2], 6);
+        let names = |args: Value| -> Vec<String> {
+            dispatch(&shared, "x", "scanner.issues", &args)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|i| i["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(
+            names(json!(null)),
+            ["A", "B", "C"],
+            "no filter: every issue"
+        );
+        assert_eq!(names(json!({"tasks": [5]})), ["A"]);
+        assert_eq!(names(json!({"tasks": [5, 6]})), ["A", "B"]);
+        assert!(
+            names(json!({"tasks": [7]})).is_empty(),
+            "another audit's task"
+        );
+        assert!(names(json!({"tasks": []})).is_empty());
+
+        // A passive audit's findings are its task's; one already listed is
+        // merged and stays with whoever reported it first.
+        let passive = issue("Strict transport security not enforced", "/");
+        assert!(crate::scan::is_burp_issue(&passive.name));
+        crate::scan::add_passive_issues_owned(&shared, vec![passive.clone()], Some(9));
+        assert_eq!(
+            names(json!({"tasks": [9]})),
+            ["Strict transport security not enforced"]
+        );
+        crate::scan::add_passive_issues_owned(&shared, vec![passive], Some(10));
+        assert!(
+            names(json!({"tasks": [10]})).is_empty(),
+            "merged into the listed one"
+        );
+    }
+
+    /// #633 row 2: `connections.out_of_scope_requests` and
+    /// `proxy.intercept_web_sockets_messages`, in the key names and with the
+    /// defaults of a Burp 2026 export
+    /// (`qa/burp-comparison-2026-12-07/mcp/project-options.json`).
+    #[test]
+    fn project_options_carry_out_of_scope_handling_and_websocket_intercept() {
+        let shared = crate::net::Shared::new();
+        let export = |s: &crate::net::Shared| -> Value {
+            let text = dispatch(s, "x", "suite.project-options", &json!({})).unwrap();
+            serde_json::from_str(text.as_str().unwrap()).unwrap()
+        };
+        let all = export(&shared);
+        assert_eq!(
+            all["proxy"]["intercept_web_sockets_messages"],
+            json!({
+                "client_to_server_messages": true,
+                "intercept_in_scope_only": false,
+                "server_to_client_messages": true,
+            })
+        );
+        let oos = &all["project_options"]["connections"]["out_of_scope_requests"];
+        assert_eq!(oos["drop_all_out_of_scope"], false);
+        assert_eq!(oos["scope_option"], "suite");
+        let import = |text: &str| {
+            dispatch(
+                &shared,
+                "x",
+                "suite.import-project-options",
+                &json!({ "json": text }),
+            )
+        };
+        import(
+            r#"{"proxy":{"intercept_web_sockets_messages":{"server_to_client_messages":false,"intercept_in_scope_only":true}},"project_options":{"connections":{"out_of_scope_requests":{"drop_all_out_of_scope":true,"scope_option":"suite"}}}}"#,
+        )
+        .unwrap();
+        assert!(
+            shared.ws.intercept_client.load(Ordering::SeqCst),
+            "a key not named stays as it was"
+        );
+        assert!(!shared.ws.intercept_server.load(Ordering::SeqCst));
+        assert!(shared.ws.intercept_in_scope.load(Ordering::SeqCst));
+        assert!(crate::net::out_of_scope_requests(&shared).drop_all);
+        let again = export(&shared);
+        assert_eq!(
+            again["proxy"]["intercept_web_sockets_messages"]["server_to_client_messages"],
+            false
+        );
+        assert_eq!(
+            again["project_options"]["connections"]["out_of_scope_requests"]["drop_all_out_of_scope"],
+            true
+        );
+        // A wrong type and an unknown key are reported and left alone.
+        import(r#"{"proxy":{"intercept_web_sockets_messages":{"client_to_server_messages":"no","made_up":true}}}"#)
+            .unwrap();
+        assert!(shared.ws.intercept_client.load(Ordering::SeqCst));
+        let log = shared.events.lock().join("\n");
+        assert!(
+            log.contains("proxy.intercept_web_sockets_messages.client_to_server_messages is not true or false")
+                && log.contains("unsupported setting `proxy.intercept_web_sockets_messages.made_up` ignored")
+                && log.contains("out-of-scope requests: drop all on (suite scope)")
+                && log.contains("WebSocket intercept: client to server on, server to client off, in-scope only on"),
+            "{log}"
+        );
+    }
+
+    /// #633 row 2: the two "only apply to in-scope items" switches of match
+    /// and replace and the Sec-WebSocket-Extensions strip, in Burp's key
+    /// names and defaults (`qa/burp-comparison-2026-12-07/mcp/project-options.json`).
+    #[test]
+    fn project_options_carry_the_proxy_switches() {
+        let shared = crate::net::Shared::new();
+        let export = |s: &crate::net::Shared| -> Value {
+            let text = dispatch(s, "x", "suite.project-options", &json!({})).unwrap();
+            serde_json::from_str(text.as_str().unwrap()).unwrap()
+        };
+        let all = export(&shared);
+        assert_eq!(all["proxy"]["match_replace_disable_out_of_scope"], false);
+        assert_eq!(all["proxy"]["ws_match_replace_disable_out_of_scope"], false);
+        assert_eq!(
+            all["proxy"]["miscellaneous"]["strip_sec_websocket_extensions_headers_in_incoming_requests"],
+            true
+        );
+        let import = |text: &str| {
+            dispatch(
+                &shared,
+                "x",
+                "suite.import-project-options",
+                &json!({ "json": text }),
+            )
+        };
+        import(
+            r#"{"proxy":{"match_replace_disable_out_of_scope":true,"miscellaneous":{"strip_sec_websocket_extensions_headers_in_incoming_requests":false,"disable_web_interface":true}}}"#,
+        )
+        .unwrap();
+        assert!(crate::net::mr_in_scope_only(&shared));
+        assert!(
+            !shared.ws.rules_in_scope_only.load(Ordering::SeqCst),
+            "a key not named stays as it was"
+        );
+        assert!(!shared.ws.strip_extensions.load(Ordering::SeqCst));
+        let again = export(&shared);
+        assert_eq!(again["proxy"]["match_replace_disable_out_of_scope"], true);
+        import(r#"{"proxy":{"ws_match_replace_disable_out_of_scope":1}}"#).unwrap();
+        assert!(!shared.ws.rules_in_scope_only.load(Ordering::SeqCst));
+        let log = shared.events.lock().join("\n");
+        assert!(
+            log.contains("unsupported setting `proxy.miscellaneous.disable_web_interface` ignored")
+                && log.contains("proxy.ws_match_replace_disable_out_of_scope is not true or false")
+                && log.contains(
+                    "match and replace in-scope only on, strip Sec-WebSocket-Extensions off"
+                ),
+            "{log}"
+        );
+    }
+
+    /// #633: the cookie jar's "Monitor the following tools' traffic" switches
+    /// in Burp's `sessions.cookie_jar` keys and defaults (Proxy only).
+    #[test]
+    fn project_options_carry_the_cookie_jar_monitors() {
+        let shared = crate::net::Shared::new();
+        let export = |s: &crate::net::Shared| -> Value {
+            let text = dispatch(s, "x", "suite.project-options", &json!({})).unwrap();
+            serde_json::from_str(text.as_str().unwrap()).unwrap()
+        };
+        let all = export(&shared);
+        let jar = &all["project_options"]["sessions"]["cookie_jar"];
+        assert_eq!(jar["monitor_proxy"], true);
+        for key in [
+            "monitor_scanner",
+            "monitor_repeater",
+            "monitor_intruder",
+            "monitor_sequencer",
+            "monitor_extender",
+            "monitor_burp_ai",
+        ] {
+            assert_eq!(jar[key], false, "{key}");
+        }
+        // The same keys and defaults as a real Burp export.
+        let burp: Value = serde_json::from_str(include_str!(
+            "../../../qa/burp-comparison-2026-12-07/mcp/project-options.json"
+        ))
+        .unwrap();
+        let burp_jar = burp
+            .pointer("/project_options/sessions/cookie_jar")
+            .or_else(|| burp.pointer("/sessions/cookie_jar"))
+            .unwrap();
+        assert_eq!(jar, burp_jar);
+        let import = |text: &str| {
+            dispatch(
+                &shared,
+                "x",
+                "suite.import-project-options",
+                &json!({ "json": text }),
+            )
+        };
+        import(r#"{"sessions":{"cookie_jar":{"monitor_repeater":true,"monitor_proxy":false,"monitor_extender":true,"monitor_scanner":"yes","made_up":true},"session_handling_rules":{"rules":[]}}}"#).unwrap();
+        let from = shared.session.cookie_jar.lock().update_from.clone();
+        assert_eq!(
+            from,
+            vec!["Repeater".to_string()],
+            "only keys present change"
+        );
+        assert_eq!(
+            export(&shared)["project_options"]["sessions"]["cookie_jar"]["monitor_repeater"],
+            true
+        );
+        let log = shared.events.lock().join("\n");
+        assert!(
+            log.contains("cookie jar updated from: Repeater")
+                && log.contains(
+                    "sessions.cookie_jar.monitor_extender: WebProbe does not feed that traffic"
+                )
+                && log.contains("sessions.cookie_jar.monitor_scanner is not true or false")
+                && log.contains("unsupported setting `sessions.cookie_jar.made_up` ignored")
+                && log.contains("unsupported setting `sessions.session_handling_rules` ignored")
+                && !log.contains("unsupported section `sessions`"),
+            "{log}"
+        );
+    }
+
+    /// #633: session macros through the extension export and import, in the
+    /// shape of a real Burp 2026.7.3 export.
+    #[test]
+    fn project_options_carry_session_macros() {
+        let shared = crate::net::Shared::new();
+        let export = |s: &crate::net::Shared| -> Value {
+            let text = dispatch(s, "x", "suite.project-options", &json!({})).unwrap();
+            serde_json::from_str(text.as_str().unwrap()).unwrap()
+        };
+        assert_eq!(
+            export(&shared)["project_options"]["sessions"]["macros"]["macros"],
+            json!([])
+        );
+        let burp = include_str!(
+            "../../../qa/burp-captures-2026-12-09/macro/project-options-with-macro.json"
+        );
+        dispatch(
+            &shared,
+            "x",
+            "suite.import-project-options",
+            &json!({ "json": burp }),
+        )
+        .unwrap();
+        let n = shared.session.macros.lock().len();
+        assert!(n >= 1, "the Burp export's macro is read");
+        let again = export(&shared);
+        let burp_v: Value = serde_json::from_str(burp).unwrap();
+        let want = burp_v
+            .pointer("/project_options/sessions/macros/macros/0/description")
+            .or_else(|| burp_v.pointer("/sessions/macros/macros/0/description"))
+            .cloned()
+            .unwrap();
+        assert_eq!(
+            again["project_options"]["sessions"]["macros"]["macros"][0]["description"],
+            want
+        );
+        // Importing the export again replaces the same-named macro.
+        let text = serde_json::to_string(&again).unwrap();
+        dispatch(
+            &shared,
+            "x",
+            "suite.import-project-options",
+            &json!({ "json": text }),
+        )
+        .unwrap();
+        assert_eq!(shared.session.macros.lock().len(), n);
+        let log = shared.events.lock().join("\n");
+        assert!(
+            log.contains(&format!("macros: {n} ({n} added)"))
+                && log.contains(&format!("macros: {n} (0 added)")),
+            "{log}"
+        );
+    }
+
+    /// #633 row 2: WebSocket match and replace rules round-trip in Burp's
+    /// `proxy.ws_match_replace_rules` shape; bad entries are reported.
+    #[test]
+    fn project_options_carry_websocket_match_replace_rules() {
+        let shared = crate::net::Shared::new();
+        let export = |s: &crate::net::Shared| -> Value {
+            let text = dispatch(s, "x", "suite.project-options", &json!({})).unwrap();
+            serde_json::from_str(text.as_str().unwrap()).unwrap()
+        };
+        assert_eq!(
+            export(&shared)["proxy"]["ws_match_replace_rules"],
+            json!([])
+        );
+        let text = json!({"proxy": {"ws_match_replace_rules": [
+            {"enabled": true, "rule_type": "client_to_server", "string_match": "ping", "string_replace": "pong", "is_simple_match": true, "comment": "c"},
+            {"enabled": true, "rule_type": "both_ways", "string_match": "a", "string_replace": "b", "is_simple_match": true},
+            {"enabled": "yes"}
+        ]}})
+        .to_string();
+        dispatch(
+            &shared,
+            "x",
+            "suite.import-project-options",
+            &json!({ "json": text }),
+        )
+        .unwrap();
+        let rules = shared.ws.rules.lock().rules().to_vec();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].string_replace, "pong");
+        let again = export(&shared);
+        assert_eq!(
+            again["proxy"]["ws_match_replace_rules"][0]["string_match"],
+            "ping"
+        );
+        assert_eq!(
+            again["proxy"]["ws_match_replace_rules"][0]["rule_type"],
+            "client_to_server"
+        );
+        let log = shared.events.lock().join("\n");
+        assert!(
+            log.contains("rule 2 has unknown type \"both_ways\"")
+                && log.contains("rule 3 is not a rule")
+                && log.contains("1 WebSocket match and replace rule(s)"),
+            "{log}"
+        );
+    }
+
     #[test]
     fn project_options_export_is_burp_shaped_json_filtered_by_path() {
         let shared = crate::net::Shared::new();
@@ -1940,7 +3005,7 @@ mod tests {
         let all = dispatch(&shared, "x", "suite.project-options", &json!({})).unwrap();
         let all: Value = serde_json::from_str(all.as_str().unwrap()).unwrap();
         assert_eq!(all["proxy"]["request_listeners"][0]["listener_port"], 8089);
-        assert!(all["http"]["http2"]["enable_http2"].is_boolean());
+        assert!(all["project_options"]["http"]["http2"]["enable_http2"].is_boolean());
         let part = dispatch(
             &shared,
             "x",
@@ -1949,7 +3014,7 @@ mod tests {
         )
         .unwrap();
         let part: Value = serde_json::from_str(part.as_str().unwrap()).unwrap();
-        assert!(part.get("http").is_none());
+        assert!(part.pointer("/project_options/http").is_none());
         assert_eq!(part["proxy"]["request_listeners"][0]["listener_port"], 8089);
     }
 
@@ -1962,13 +3027,13 @@ mod tests {
             &shared,
             "x",
             "suite.project-options",
-            &json!({"paths": ["http.streaming_responses"]}),
+            &json!({"paths": ["project_options.http.streaming_responses"]}),
         )
         .unwrap();
         let part: Value = serde_json::from_str(part.as_str().unwrap()).unwrap();
-        assert!(part["http"].get("http2").is_none());
+        assert!(part["project_options"]["http"].get("http2").is_none());
         assert_eq!(
-            part["http"]["streaming_responses"],
+            part["project_options"]["http"]["streaming_responses"],
             json!({"urls": [], "use_text_event_stream_header": true, "store": true, "strip_chunked_encoding_metadata": true})
         );
         let import = |json: &str| {
@@ -1984,7 +3049,8 @@ mod tests {
         )
         .unwrap();
         {
-            let s = shared.streaming.lock();
+            let streaming_slot = shared.streaming();
+            let s = streaming_slot.lock();
             assert_eq!(s.urls, vec!["https://a.test/live".to_string()]);
             assert!(!s.store);
             assert!(
@@ -1995,13 +3061,13 @@ mod tests {
         // Under project_options, as the settings' own names put it.
         import(r#"{"project_options":{"http":{"streaming_responses":{"use_text_event_stream_header":false}}}}"#)
             .unwrap();
-        assert!(!shared.streaming.lock().event_stream);
+        assert!(!shared.streaming().lock().event_stream);
         // A wrong type is left alone and reported.
         import(r#"{"http":{"streaming_responses":{"store":"yes","urls":[1],"made_up":1}}}"#)
             .unwrap();
         import(r#"{"http":{"streaming_responses":[]}}"#).unwrap();
-        assert!(!shared.streaming.lock().store);
-        assert_eq!(shared.streaming.lock().urls.len(), 1);
+        assert!(!shared.streaming().lock().store);
+        assert_eq!(shared.streaming().lock().urls.len(), 1);
         let log = shared.events.lock().join("\n");
         assert!(
             log.contains("streaming_responses.store is not true or false")
@@ -2015,11 +3081,11 @@ mod tests {
         let again = dispatch(&shared, "x", "suite.project-options", &json!({})).unwrap();
         let again: Value = serde_json::from_str(again.as_str().unwrap()).unwrap();
         assert_eq!(
-            again["http"]["streaming_responses"]["urls"],
+            again["project_options"]["http"]["streaming_responses"]["urls"],
             json!(["https://a.test/live"])
         );
         assert_eq!(
-            again["http"]["streaming_responses"]["use_text_event_stream_header"],
+            again["project_options"]["http"]["streaming_responses"]["use_text_event_stream_header"],
             json!(false)
         );
     }
@@ -2034,7 +3100,6 @@ mod tests {
         let http2 = |shared: &Shared| {
             crate::scan_config::shared_config(shared)
                 .lock()
-                .http
                 .http2_enabled
         };
         assert!(http2(&shared));
@@ -2292,8 +3357,8 @@ mod extension_crawl_tests {
         .unwrap();
         let logged = || {
             shared
-                .tool_log
-                .lock()
+                .ui_events
+                .tool_exchanges()
                 .iter()
                 .map(|e| (e.tool, e.path.clone()))
                 .collect::<Vec<_>>()

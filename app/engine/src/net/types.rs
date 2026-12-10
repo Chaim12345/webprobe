@@ -66,6 +66,57 @@ pub fn resolve_ip(shared: &Shared, host: &str) -> String {
     }
 }
 
+/// The address an exchange to `host` goes to, for an extension's
+/// destinationIpAddress (#885, #1095 review): an IP literal as it is, else
+/// the engine's own answer from the same OS resolver and cache the history
+/// "IP" column uses, so the address is the one the upstream connect tries
+/// first. A host not in the cache yet starts the usual bounded background
+/// lookup and waits for it at most [`HIST_DNS_TIMEOUT`]; empty when there
+/// is no answer by then (and for an empty host).
+pub(crate) fn destination_ip(shared: &Shared, host: &str) -> String {
+    if let HostIp::Known(ip) = host_ip(shared, host) {
+        return ip;
+    }
+    // Tests without a lookup hook do no DNS: nothing would ever answer.
+    #[cfg(test)]
+    {
+        let mode = current_lookup_mode();
+        if mode.hook.is_none() && !mode.os {
+            return String::new();
+        }
+    }
+    schedule_host_dns(shared, host);
+    let deadline = std::time::Instant::now() + HIST_DNS_TIMEOUT;
+    // Checked under the arrival lock, so an answer parked between the check
+    // and the wait still wakes this thread.
+    let (lock, arrived) = dns_arrived();
+    let mut generation = lock
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    loop {
+        if let HostIp::Known(ip) = host_ip(shared, host) {
+            return ip;
+        }
+        let now = std::time::Instant::now();
+        if now >= deadline {
+            return String::new();
+        }
+        generation = arrived
+            .wait_timeout(generation, deadline - now)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
+    }
+}
+
+/// Signalled each time a background lookup parks an answer, for
+/// [`destination_ip`]'s bounded wait. The count is only there to hold the
+/// lock's place; waiters re-read the cache.
+fn dns_arrived() -> &'static (std::sync::Mutex<u64>, std::sync::Condvar) {
+    static ARRIVED: std::sync::OnceLock<(std::sync::Mutex<u64>, std::sync::Condvar)> =
+        std::sync::OnceLock::new();
+    ARRIVED.get_or_init(Default::default)
+}
+
 /// An address the history row can store now, or a name that still needs DNS.
 pub(crate) enum HostIp {
     Known(String),
@@ -82,7 +133,8 @@ pub(crate) fn host_ip(shared: &Shared, host: &str) -> HostIp {
         return HostIp::Known(ip);
     }
     drain_dns(shared);
-    let cache = shared.ip_cache.lock();
+    let slot = ip_cache(shared);
+    let cache = slot.lock();
     match cache.get(host) {
         Some(ip) => HostIp::Known(ip.clone()),
         None => HostIp::Pending,
@@ -125,6 +177,11 @@ pub(crate) fn schedule_host_dns(shared: &Shared, host: &str) {
         let ip = blocking_lookup(&host, mode);
         if started.elapsed() <= timeout {
             dns_results().lock().insert(host, ip);
+            let (lock, arrived) = dns_arrived();
+            *lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) += 1;
+            arrived.notify_all();
         }
     });
     if spawned.is_err() {
@@ -154,8 +211,20 @@ fn ip_literal(host: &str) -> Option<String> {
         .map(|ip| ip.to_string())
 }
 
+crate::net::tool_slot!(
+    /// Host -> IP cache for the history "IP" column (was
+    /// `Shared::ip_cache`, F-15 #1309).
+    pub(crate) IpCache(webprobe_support::sync::Mutex<std::collections::HashMap<String, String>>)
+);
+
+/// The host -> IP cache.
+pub(crate) fn ip_cache(shared: &Shared) -> IpCache {
+    shared.tool_state.get_or_insert()
+}
+
 fn remember(shared: &Shared, host: &str, ip: &str) {
-    let mut cache = shared.ip_cache.lock();
+    let slot = ip_cache(shared);
+    let mut cache = slot.lock();
     if cache.len() > 4096 {
         cache.clear();
     }
@@ -545,6 +614,11 @@ pub struct InterceptItem {
     pub kind: InterceptKind,
     /// Unix seconds when the message was held (intercept table "Time").
     pub ts: u64,
+    /// For a held response, its request's method and full URL (the
+    /// intercept table's "Method" and "URL"); empty for other items, whose
+    /// own bytes say them.
+    pub method: String,
+    pub url: String,
 }
 
 impl InterceptItem {
@@ -564,7 +638,16 @@ impl InterceptItem {
             tx,
             kind,
             ts: util::now_secs(),
+            method: String::new(),
+            url: String::new(),
         }
+    }
+
+    /// A held response's request method and URL.
+    pub fn for_request(mut self, method: &str, url: &str) -> Self {
+        self.method = method.to_string();
+        self.url = url.to_string();
+        self
     }
 }
 
@@ -736,6 +819,19 @@ mod resolve_ip_tests {
 
     /// An address is returned as itself and does not start a lookup.
     #[test]
+    fn destination_ip_gives_literals_and_cached_answers_without_waiting() {
+        use super::{HIST_DNS_TIMEOUT, destination_ip, remember};
+        let shared = crate::net::Shared::in_memory();
+        assert_eq!(destination_ip(&shared, "10.1.2.3"), "10.1.2.3");
+        assert_eq!(destination_ip(&shared, "[::1]"), "::1");
+        assert_eq!(destination_ip(&shared, ""), "");
+        remember(&shared, "cached.test", "192.0.2.7");
+        let started = Instant::now();
+        assert_eq!(destination_ip(&shared, "cached.test"), "192.0.2.7");
+        assert!(started.elapsed() < HIST_DNS_TIMEOUT);
+    }
+
+    #[test]
     fn resolve_ip_returns_ip_literals_without_dns() {
         let _serial = serial();
         let called = Arc::new(AtomicBool::new(false));
@@ -804,6 +900,7 @@ mod resolve_ip_tests {
             8080,
             false,
             &Default::default(),
+            Default::default(),
         );
         assert_eq!(shared.history.last().unwrap().ip, "");
         assert!(
@@ -845,7 +942,10 @@ mod resolve_ip_tests {
             "timed-out lookup held its slot"
         );
         assert!(
-            shared.ip_cache.lock().get("late.example").is_none(),
+            super::ip_cache(&shared)
+                .lock()
+                .get("late.example")
+                .is_none(),
             "a late answer was cached"
         );
     }
@@ -900,7 +1000,12 @@ mod resolve_ip_tests {
             wait_until(|| super::dns_inflight().lock().is_empty()),
             "capped lookups did not finish"
         );
-        assert!(shared.ip_cache.lock().get("overflow.example").is_none());
+        assert!(
+            super::ip_cache(&shared)
+                .lock()
+                .get("overflow.example")
+                .is_none()
+        );
     }
 
     /// The real resolver runs off the caller. `localhost` is answered from
@@ -920,7 +1025,11 @@ mod resolve_ip_tests {
             wait_until(|| !crate::net::resolve_ip(&shared, "localhost").is_empty()),
             "localhost was not resolved in the background"
         );
-        let ip = shared.ip_cache.lock().get("localhost").cloned().unwrap();
+        let ip = super::ip_cache(&shared)
+            .lock()
+            .get("localhost")
+            .cloned()
+            .unwrap();
         assert!(
             ip == "127.0.0.1" || ip == "::1",
             "unexpected localhost address {ip}"
@@ -939,7 +1048,10 @@ mod resolve_ip_tests {
             .insert("parked.example".to_string(), "203.0.113.9".to_string());
         super::drain_dns(&shared);
         assert_eq!(
-            shared.ip_cache.lock().get("parked.example").cloned(),
+            super::ip_cache(&shared)
+                .lock()
+                .get("parked.example")
+                .cloned(),
             Some("203.0.113.9".to_string())
         );
         assert!(
@@ -989,7 +1101,8 @@ mod resolve_ip_tests {
                 producer.join().expect("producer panicked");
             }
             super::drain_dns(&shared);
-            let cache = shared.ip_cache.lock();
+            let slot = super::ip_cache(&shared);
+            let cache = slot.lock();
             for p in 0..PRODUCERS {
                 for i in 0..PER_PRODUCER {
                     let host = format!("drain-race-{round}-{p}-{i}.example");
@@ -1042,12 +1155,15 @@ mod resolve_ip_tests {
         inserter.join().unwrap();
         super::DRAIN_HOOK.with(|slot| *slot.borrow_mut() = None);
         assert!(
-            shared.ip_cache.lock().get("a.example").is_some(),
+            super::ip_cache(&shared).lock().get("a.example").is_some(),
             "the drained answer was not delivered"
         );
         super::drain_dns(&shared);
         assert_eq!(
-            shared.ip_cache.lock().get("b.example").map(String::as_str),
+            super::ip_cache(&shared)
+                .lock()
+                .get("b.example")
+                .map(String::as_str),
             Some("192.0.2.2"),
             "an answer inserted while the drain was in progress was dropped"
         );

@@ -32,10 +32,10 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
             let item = current_repeater_exchange(app);
             if let Some((req, resp)) = item {
                 let first = req.lines().next().unwrap_or("").to_string();
-                app.shared
-                    .organizer
-                    .lock()
-                    .add(&first, "", &req, &resp, util::now_secs());
+                let mut org = app.shared.organizer.lock();
+                let id = org.add(&first, "", &req, &resp, util::now_secs());
+                org.set_tool(id, "Repeater");
+                drop(org);
                 feedback::toast(feedback::Level::Success, "Sent to Organizer");
             }
         }
@@ -275,33 +275,6 @@ pub(crate) fn links_in_response(e: &net::HistEntry) -> String {
     links.join("\n")
 }
 
-/// The request as Burp hands it to Repeater/Intruder: origin form, without
-/// the hop-by-hop Proxy-Connection header the browser sent to the proxy.
-pub(crate) fn request_for_tools(raw: &[u8]) -> String {
-    let req = String::from_utf8_lossy(&util::origin_form(raw)).into_owned();
-    let (head, body) = match req.find("\r\n\r\n") {
-        Some(i) => (&req[..i], &req[i..]),
-        None => (req.as_str(), ""),
-    };
-    let kept: Vec<&str> = head
-        .split("\r\n")
-        .filter(|l| !l.to_ascii_lowercase().starts_with("proxy-connection:"))
-        .collect();
-    let text = format!("{}{}", kept.join("\r\n"), body);
-    // The text cannot carry a non-UTF-8 body; keep the bytes aside so a send
-    // can put them back (AR-09). They are remembered under the head the tool
-    // will show (origin form, no Proxy-Connection), because that is the head
-    // a later lookup compares with.
-    if let (Some(text_body), Some(raw_body)) = (
-        text.find("\r\n\r\n").map(|i| i + 4),
-        raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4),
-    ) {
-        let shown = [&text.as_bytes()[..text_body], &raw[raw_body..]].concat();
-        util::remember_binary_body(&shown);
-    }
-    text
-}
-
 pub fn send_history_to_repeater(app: &mut App) {
     let Some(id) = app.hist.sel else { return };
     let entry = app.shared.history.get(id);
@@ -364,6 +337,7 @@ pub(crate) fn repeater_tab_to_intruder(app: &mut App) {
         feedback::toast(feedback::Level::Warn, "The Repeater tab has no request");
         return;
     }
+    app.intr.tab_for_send(None);
     app.intr.req = req;
     app.intr.https = https;
     app.tab = Tab::Intruder;
@@ -400,6 +374,8 @@ pub fn send_history_to_intruder(app: &mut App) {
 }
 
 pub(crate) fn send_entry_to_intruder(app: &mut App, e: &net::HistEntry) {
+    // #663: a new tab unless the current one is still empty, as in Burp.
+    app.intr.tab_for_send(None);
     app.intr.req = request_for_tools(&e.req_raw);
     app.intr.https = e.https;
     app.tab = Tab::Intruder;
@@ -407,23 +383,27 @@ pub(crate) fn send_entry_to_intruder(app: &mut App, e: &net::HistEntry) {
 
 /// Add `e` to the Organizer (history and Logger menus). Returns the toast-free
 /// result so tests can assert on the Organizer contents.
-pub(crate) fn send_entry_to_organizer(app: &mut App, e: &net::HistEntry) {
+pub(crate) fn send_entry_to_organizer(app: &mut App, e: &net::HistEntry, tool: &str) {
     let req_text = String::from_utf8_lossy(&e.req_raw).into_owned();
     let resp_text = e
         .resp_raw
         .as_ref()
         .map(|r| String::from_utf8_lossy(r).into_owned())
         .unwrap_or_default();
-    app.shared.organizer.lock().add_with_service(
-        &format!("{} {}", e.method, e.path),
-        "",
-        &req_text,
-        &resp_text,
-        util::now_secs(),
-        &e.host,
-        e.port,
-        e.https,
-    );
+    {
+        let mut org = app.shared.organizer.lock();
+        let id = org.add_with_service(
+            &format!("{} {}", e.method, e.path),
+            "",
+            &req_text,
+            &resp_text,
+            util::now_secs(),
+            &e.host,
+            e.port,
+            e.https,
+        );
+        org.set_tool(id, tool);
+    }
     app.shared
         .log(&format!("Sent {} {} to Organizer", e.method, e.path));
     feedback::toast(feedback::Level::Success, "Sent to Organizer");
@@ -479,7 +459,7 @@ pub(crate) fn logger_command(app: &mut App, e: &net::HistEntry, cmd: &str) {
         }
         "intruder" => send_entry_to_intruder(app, e),
         "repeater" => send_entry_to_repeater(app, e),
-        "organizer" => send_entry_to_organizer(app, e),
+        "organizer" => send_entry_to_organizer(app, e, "Logger"),
         "sequencer" => {
             app.sequencer.requests.push(e.clone());
             app.sequencer.req_sel = Some(app.sequencer.requests.len() - 1);

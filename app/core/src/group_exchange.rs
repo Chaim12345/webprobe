@@ -19,6 +19,9 @@ pub struct GroupItem {
     pub http2: bool,
     /// A WebSocket Repeater tab.
     pub websocket: bool,
+    /// The tab's "Override SNI" server name (#972): the TLS ClientHello
+    /// names it instead of `host`.
+    pub sni: Option<String>,
 }
 
 /// Raw upstream exchange for one group item: response bytes and, for a
@@ -97,6 +100,7 @@ pub(crate) fn open_conn(
     port: u16,
     https: bool,
     http2: bool,
+    sni: Option<&str>,
 ) -> Result<UpstreamConn, ConnectError> {
     let config = shared.upstream_for(host);
     shared.conn.opened.fetch_add(1, Ordering::SeqCst);
@@ -117,12 +121,13 @@ pub(crate) fn open_conn(
     } else {
         b"http/1.1".to_vec()
     }];
-    let name = rustls::pki_types::ServerName::try_from(host.to_owned()).map_err(|e| {
-        ConnectError::TlsName {
+    // #972: the tab's "Override SNI" name when it has one.
+    let server = net::effective_server_name_with(host, sni);
+    let name =
+        rustls::pki_types::ServerName::try_from(server).map_err(|e| ConnectError::TlsName {
             host: host.to_string(),
             reason: e.to_string(),
-        }
-    })?;
+        })?;
     let conn = rustls::ClientConnection::new(std::sync::Arc::new(cfg), name)
         .map_err(|e| ConnectError::TlsConfig(e.to_string()))?;
     let mut tls = rustls::StreamOwned::new(conn, tcp);
@@ -160,6 +165,8 @@ pub(crate) fn finish_item(
                 resp: Some(resp.clone()),
                 error: None,
                 protocol,
+                timing: None,
+                handled: None,
             };
             net::jar_response(shared, &ctx, &item.host, request, &up);
             net::session_after(shared, &ctx, &item.host);

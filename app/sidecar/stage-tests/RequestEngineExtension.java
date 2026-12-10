@@ -121,6 +121,26 @@ public class RequestEngineExtension implements BurpExtension {
         return HttpRequest.httpRequest(svc, "GET /g/" + tag + " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
     }
 
+    /** Hits for prefix0 .. prefix(n-1). */
+    private static int hitsOf(String prefix, int n) {
+        int sum = 0;
+        for (int i = 0; i < n; i++) sum += hits(prefix + i);
+        return sum;
+    }
+
+    /** The tag of a result: the last path segment of its request. */
+    private static String tagOf(RequestResult r) {
+        String path = r.requestResponse().request().path();
+        return path.substring(path.lastIndexOf('/') + 1);
+    }
+
+    /** Live threads whose name starts with prefix, by identity. */
+    private static java.util.Set<Thread> threadsNamed(String prefix) {
+        java.util.Set<Thread> out = new java.util.HashSet<>();
+        for (Thread t : Thread.getAllStackTraces().keySet()) if (t.getName().startsWith(prefix)) out.add(t);
+        return out;
+    }
+
     private static int count(RequestExecutionResult r, RequestStatus status) {
         int n = 0;
         for (RequestResult x : r.results()) if (x.status() == status) n++;
@@ -417,29 +437,42 @@ public class RequestEngineExtension implements BurpExtension {
         // (numbered 16-18 so #858's 14/15 and the other request-engine PRs
         //  merge without renumbering)
 
-        // 16. One bounded worker pool per engine (#713 j): two sequential
-        //     runs reuse the same 4 worker threads. Red on the old code:
-        //     its per-run threads carried the run id in the name, so the
-        //     webprobe-poolj-worker-* pattern never matched. When the last
-        //     run ends the pool shuts down and its threads exit instead of
-        //     idling for the JVM's life.
+        // 16. One bounded worker pool per engine (#713 j): a run of 8
+        //     requests is served by the same 4 worker threads, not one
+        //     thread per request. Red on the old code: its per-run threads
+        //     carried the run id in the name, so the webprobe-poolj-worker-*
+        //     pattern never matched. An engine has one run at a time (#713 t)
+        //     and its pool shuts down when that run ends, so the next run
+        //     gets new threads; both are checked by thread identity (#903).
         RequestExecutionEngine jp = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
                 .withName("poolj"));
-        for (int i = 0; i < 4; i++) jp.queue(reqGate(svc, "j1_" + i));
+        for (int i = 0; i < 8; i++) jp.queue(reqGate(svc, "j1_" + i));
         RequestExecution pr1 = jp.sendAll();
-        check(until(() -> hits("j1_0") + hits("j1_1") + hits("j1_2") + hits("j1_3") == 4), "poolj: first run on the wire");
+        check(until(() -> hitsOf("j1_", 8) == 4), "poolj: four of eight on the wire");
         Thread.sleep(300);
-        long jThreads = Thread.getAllStackTraces().keySet().stream()
-                .map(Thread::getName).filter(n -> n.startsWith("webprobe-poolj-worker-")).count();
-        check(jThreads == 4, "one pool per engine, saw " + jThreads + " poolj worker threads");
+        java.util.Set<Thread> firstWorkers = threadsNamed("webprobe-poolj-worker-");
+        check(firstWorkers.size() == 4, "one pool per engine, saw " + firstWorkers.size() + " poolj worker threads");
+        check(hitsOf("j1_", 8) == 4, "poolj: the other four wait for a worker, saw " + hitsOf("j1_", 8));
         for (int i = 0; i < 4; i++) release("j1_" + i);
-        pr1.lifetime().awaitCompletion();
-        for (int i = 0; i < 4; i++) jp.queue(req(svc, 10, "j2_" + i));
-        RequestExecutionResult pr2res = jp.sendAll().lifetime().awaitCompletion();
-        check(count(pr2res, RequestStatus.RESPONDED) == 4, "poolj: the second run completed on the same pool");
-        check(until(() -> Thread.getAllStackTraces().keySet().stream()
-                        .map(Thread::getName).noneMatch(n -> n.startsWith("webprobe-poolj-worker-"))),
-                "poolj: the worker pool shuts down when the last run ends");
+        check(until(() -> hitsOf("j1_", 8) == 8), "poolj: the waiting four went out");
+        java.util.Set<Thread> laterWorkers = threadsNamed("webprobe-poolj-worker-");
+        check(laterWorkers.equals(firstWorkers),
+                "poolj: the waiting four ran on the same 4 threads, saw " + laterWorkers.size() + " threads, "
+                        + (laterWorkers.equals(firstWorkers) ? "same" : "different") + " set");
+        for (int i = 4; i < 8; i++) release("j1_" + i);
+        check(count(pr1.lifetime().awaitCompletion(), RequestStatus.RESPONDED) == 8, "poolj: all eight answered");
+        check(until(() -> threadsNamed("webprobe-poolj-worker-").isEmpty()),
+                "poolj: the worker pool shuts down when the run ends");
+        jp.queue(reqGate(svc, "j2_0"));
+        RequestExecution pr2 = jp.sendAll();
+        check(until(() -> hits("j2_0") == 1), "poolj: second run on the wire");
+        java.util.Set<Thread> secondWorkers = threadsNamed("webprobe-poolj-worker-");
+        secondWorkers.retainAll(firstWorkers);
+        check(secondWorkers.isEmpty(), "poolj: the second run has a new pool, not the ended one's threads");
+        release("j2_0");
+        check(count(pr2.lifetime().awaitCompletion(), RequestStatus.RESPONDED) == 1, "poolj: the second run completed");
+        check(until(() -> threadsNamed("webprobe-poolj-worker-").isEmpty()),
+                "poolj: the second pool shuts down too");
 
         // 17. A run ends at its deadline even when every worker is on the
         //     wire (#713 j review): 8 gated requests, 4 workers, so 4
@@ -456,6 +489,18 @@ public class RequestEngineExtension implements BurpExtension {
         RequestExecutionResult lateRes = swept.lifetime().awaitCompletion();
         check(count(lateRes, RequestStatus.TIMED_OUT) == 4 && count(lateRes, RequestStatus.RESPONDED) == 4,
                 "sweepj: 4 timed out, 4 answered");
+        // #903: and the right four of each: the ones on the wire answered,
+        // the ones that never started timed out and never reached the server
+        // (after a drain, so a late wrong send is still counted).
+        Thread.sleep(300);
+        check(lateRes.results().size() == 8, "sweepj: " + lateRes.results().size() + " results for 8 requests");
+        for (RequestResult x : lateRes.results()) {
+            String tag = tagOf(x);
+            boolean onWire = tag.equals("jd0") || tag.equals("jd1") || tag.equals("jd2") || tag.equals("jd3");
+            check(x.status() == (onWire ? RequestStatus.RESPONDED : RequestStatus.TIMED_OUT),
+                    "sweepj: " + tag + " is " + x.status());
+            check(hits(tag) == (onWire ? 1 : 0), "sweepj: " + tag + " reached the server " + hits(tag) + " time(s)");
+        }
 
         // 18. awaitCompletion returns only after the completion handlers
         //     have run (#713 j review): the handler sleeps before counting,
@@ -567,6 +612,232 @@ public class RequestEngineExtension implements BurpExtension {
                 "one winner, one rejection: " + wins.get() + "/" + losses.get());
         release("jr0");
         check(until(() -> hits("jr0") == 1), "racej: the winning run sent the request");
+
+        // 23. Cancel during sendAll, many times (#863, #713 g). The gap
+        //     between take() and the send is microseconds wide and inside a
+        //     worker, so no test can place a cancel in it without a seam in
+        //     Bridge.java. This hammers the race instead, with the cancel at
+        //     0-98 microseconds into the run, and checks on every round what
+        //     can be seen from outside: a request the run reports DROPPED
+        //     never reached the server, a RESPONDED one reached it once, and
+        //     after cancel returned no more than the 4 workers' sends arrive.
+        int rounds = 300, wrong = 0, overrun = 0;
+        String firstWrong = "";
+        Map<String, RequestStatus> outcome = new java.util.LinkedHashMap<>();
+        for (int round = 0; round < rounds; round++) {
+            RequestExecutionEngine stressEngine = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions()
+                    .withName("stressj"));
+            String prefix = "x" + round + "_";
+            for (int i = 0; i < 8; i++) stressEngine.queue(req(svc, 0, prefix + i));
+            RequestExecution run = stressEngine.sendAll();
+            long spinUntil = System.nanoTime() + (round % 50) * 2_000L;
+            while (System.nanoTime() < spinUntil) Thread.onSpinWait();
+            run.lifetime().cancel();
+            long cancelReturned = System.nanoTime();
+            RequestExecutionResult stressRes = run.lifetime().awaitCompletion();
+            // Every request has exactly one result, DROPPED or RESPONDED: a
+            // missing result or any other status is a failure too.
+            java.util.Set<String> tags = new java.util.HashSet<>();
+            for (RequestResult x : stressRes.results()) {
+                String tag = tagOf(x);
+                tags.add(tag);
+                outcome.put(tag, x.status());
+                if (x.status() != RequestStatus.DROPPED && x.status() != RequestStatus.RESPONDED) {
+                    if (wrong++ == 0) firstWrong = tag + " " + x.status();
+                }
+            }
+            if (stressRes.results().size() != 8 || tags.size() != 8) {
+                if (wrong++ == 0) firstWrong = "round " + round + ": " + stressRes.results().size() + " results";
+            }
+            // Arrivals after cancel returned, by the server's own clock (the
+            // same JVM's nanoTime), not a sample taken after cancel: only a
+            // send already on the wire may still arrive, at most one per
+            // worker.
+            int afterCancel = 0;
+            for (int i = 0; i < 8; i++) {
+                Long at = ARRIVED.get(prefix + i);
+                if (at != null && at - cancelReturned > 0) afterCancel++;
+            }
+            if (afterCancel > 4) overrun++;
+        }
+        // A wrongly sent DROPPED request could still be on its way when its
+        // run completed: let the loopback server drain before the final
+        // per-request count.
+        Thread.sleep(500);
+        for (Map.Entry<String, RequestStatus> e : outcome.entrySet()) {
+            int expected = e.getValue() == RequestStatus.DROPPED ? 0 : 1;
+            if (hits(e.getKey()) != expected) {
+                if (wrong++ == 0) firstWrong = e.getKey() + " " + e.getValue() + " hits=" + hits(e.getKey());
+            }
+        }
+        check(outcome.size() == rounds * 8, "stressj: " + outcome.size() + " results for " + (rounds * 8) + " requests");
+        check(wrong == 0, "stressj: " + wrong + " request(s) missing, failed or disagreeing with the server, first: " + firstWrong);
+        check(overrun == 0, "stressj: " + overrun + " round(s) had more than the in-flight four arrive after cancel returned");
+
+        // 24. A ResponseHandler is told of every sent request, and its
+        //     Retention decides what results() keeps; stats count all (#633).
+        RequestExecutionEngine rh = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("rhj"));
+        for (int i = 0; i < 4; i++) rh.queue(req(svc, 0, "rh" + i), "RH" + i);
+        AtomicInteger told = new AtomicInteger();
+        RequestExecutionResult rhRes = rh.sendAll((burp.api.montoya.http.execution.ResponseHandler) (r, ex) -> {
+            told.incrementAndGet();
+            check(ex != null, "the handler gets the execution");
+            int n = Integer.parseInt(r.label().substring(2));
+            return n % 2 == 0 ? burp.api.montoya.http.execution.Retention.KEEP : burp.api.montoya.http.execution.Retention.DROP;
+        }).lifetime().awaitCompletion();
+        check(told.get() == 4, "rhj: handler told of 4 responses, got " + told.get());
+        java.util.Set<String> kept = new java.util.TreeSet<>();
+        for (RequestResult x : rhRes.results()) kept.add(x.label());
+        check(kept.equals(new java.util.TreeSet<>(List.of("RH0", "RH2"))), "rhj: kept only the KEEP results: " + kept);
+        check(rhRes.stats().completed() == 4 && rhRes.stats().requested() == 4,
+                "rhj: stats count dropped results too: " + rhRes.stats().completed() + "/" + rhRes.stats().requested());
+
+        // 25. A handler can queue a follow-up on the running execution
+        //     (RequestExecution.queue); it is sent and reported (#633).
+        RequestExecutionEngine fq = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("fqj"));
+        fq.queue(req(svc, 0, "fq0"), "FQ0");
+        RequestExecutionResult fqRes = fq.sendAll((burp.api.montoya.http.execution.ResponseHandler) (r, ex) -> {
+            if (r.label().equals("FQ0")) ex.queue(req(svc, 0, "fq1"), "FQ1");
+            return burp.api.montoya.http.execution.Retention.KEEP;
+        }).lifetime().awaitCompletion();
+        java.util.Set<String> fql = new java.util.TreeSet<>();
+        for (RequestResult x : fqRes.results()) fql.add(x.label() + ":" + x.status());
+        check(fql.equals(new java.util.TreeSet<>(List.of("FQ0:RESPONDED", "FQ1:RESPONDED"))), "fqj: the follow-up was sent: " + fql);
+        check(hits("fq1") == 1, "fqj: fq1 reached the server once");
+        // A handler that waits for its own execution is refused at once
+        // rather than hanging the run (#633 review).
+        RequestExecutionEngine sw = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("selfwait"));
+        sw.queue(req(svc, 0, "sw0"), "SW0");
+        java.util.concurrent.atomic.AtomicReference<String> swSaw = new java.util.concurrent.atomic.AtomicReference<>("not called");
+        RequestExecution swRun = sw.sendAll((burp.api.montoya.http.execution.ResponseHandler) (r, ex) -> {
+            try { ex.lifetime().awaitCompletion(); swSaw.set("returned"); }
+            catch (IllegalStateException e) { swSaw.set("refused"); }
+            return burp.api.montoya.http.execution.Retention.KEEP;
+        });
+        check(until(() -> swRun.lifetime().finished()), "selfwait: the run finishes");
+        check(swSaw.get().equals("refused"), "selfwait: awaitCompletion from its own handler is refused: " + swSaw.get());
+
+        // 26. queue() on an execution that is still running adds to it; on a
+        //     finished one it is refused (#633).
+        RequestExecutionEngine qe = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("qej"));
+        qe.queue(reqGate(svc, "qe0"), "QE0");
+        RequestExecution qrun = qe.sendAll();
+        check(until(() -> hits("qe0") == 1), "qej: qe0 on the wire");
+        qrun.queue(req(svc, 0, "qe1"), "QE1");
+        release("qe0");
+        RequestExecutionResult qres = qrun.lifetime().awaitCompletion();
+        check(qres.results().size() == 2 && qres.stats().requested() == 2, "qej: two results, two requested: " + qres.results().size());
+        boolean refused = false;
+        try { qrun.queue(req(svc, 0, "qe2")); } catch (IllegalStateException e) { refused = true; }
+        check(refused, "qej: queue on a finished execution is refused");
+        check(hits("qe2") == 0, "qej: the refused request was not sent");
+
+        // 27. A RequestSource is pulled until it returns null, with its
+        //     labels; RequestSource.from(stream) works too (#633).
+        AtomicInteger pulled = new AtomicInteger();
+        burp.api.montoya.http.execution.RequestSource five = () -> {
+            int n = pulled.getAndIncrement();
+            return n < 5 ? burp.api.montoya.http.execution.SourcedRequest.sourcedRequest(req(svc, 0, "src" + n), "S" + n) : null;
+        };
+        RequestExecutionEngine se = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("srcj"));
+        RequestExecutionResult sres = se.sendAll(five).lifetime().awaitCompletion();
+        java.util.Set<String> sl = new java.util.TreeSet<>();
+        for (RequestResult x : sres.results()) sl.add(x.label());
+        check(sl.equals(new java.util.TreeSet<>(List.of("S0", "S1", "S2", "S3", "S4"))), "srcj: every sourced request with its label: " + sl);
+        check(hitsOf("src", 5) == 5, "srcj: each sourced request reached the server once");
+        RequestExecutionEngine se2 = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("srcs"));
+        se2.queue(req(svc, 0, "sq0"), "SQ0");
+        RequestExecutionResult srcs2 = se2.sendAll(burp.api.montoya.http.execution.RequestSource.from(
+                java.util.stream.Stream.of(req(svc, 0, "ss0"), req(svc, 0, "ss1")))).lifetime().awaitCompletion();
+        check(srcs2.results().size() == 3 && hits("sq0") == 1 && hitsOf("ss", 2) == 2,
+                "srcs: the engine queue and the stream source are both sent: " + srcs2.results().size());
+
+        // 28. An endless source ends at the sendAll deadline, without hanging
+        //     (#633): pulling stops, and the run finishes.
+        AtomicInteger endless = new AtomicInteger();
+        burp.api.montoya.http.execution.RequestSource forever = () -> burp.api.montoya.http.execution.SourcedRequest.sourcedRequest(req(svc, 20, "inf" + endless.getAndIncrement()));
+        RequestExecutionEngine fe = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("infj"));
+        long infStart = System.nanoTime();
+        RequestExecution frun = fe.sendAll(forever, Duration.ofMillis(400));
+        check(until(() -> frun.lifetime().finished()), "infj: an endless source ends at the deadline");
+        long infMs = (System.nanoTime() - infStart) / 1_000_000;
+        int pulledAtEnd = endless.get();
+        check(pulledAtEnd > 1, "infj: the source was pulled while the run ran: " + pulledAtEnd);
+        check(infMs >= 350, "infj: the run lasted until its deadline, not less: " + infMs + " ms");
+        Thread.sleep(200);
+        check(endless.get() == pulledAtEnd, "infj: nothing is pulled after the run ended");
+
+        // 29. Throttle: sends from one pool start at least the throttle apart
+        //     (#633). Four workers are free, so without it all four would
+        //     start together.
+        RequestExecutionEngine te = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("thrj")
+                .withResourcePool(ResourcePool.resourcePool().withConcurrentRequestLimit(4).withThrottle(Duration.ofMillis(150))));
+        for (int i = 0; i < 4; i++) te.queue(req(svc, 0, "thr" + i));
+        te.sendAll().lifetime().awaitCompletion();
+        List<Long> at = new ArrayList<>();
+        for (int i = 0; i < 4; i++) at.add(ARRIVED.get("thr" + i));
+        java.util.Collections.sort(at);
+        for (int i = 1; i < 4; i++) {
+            long gapMs = (at.get(i) - at.get(i - 1)) / 1_000_000;
+            check(gapMs >= 120, "thrj: sends " + (i - 1) + " and " + i + " started " + gapMs + " ms apart, throttle 150 ms");
+        }
+        boolean negative = false;
+        try { ResourcePool.resourcePool().withThrottle(Duration.ofMillis(-1)); } catch (IllegalArgumentException e) { negative = true; }
+        check(negative, "thrj: a negative throttle is refused");
+
+        // 30. Retries: a send that gets no response is tried again up to the
+        //     pool's count; a response ends the attempts (#633). The closer
+        //     accepts and hangs up at once, counting connections.
+        ServerSocket closer = new ServerSocket(0);
+        AtomicInteger accepts = new AtomicInteger();
+        Thread ct = new Thread(() -> {
+            try {
+                while (!closer.isClosed()) {
+                    Socket s = closer.accept();
+                    accepts.incrementAndGet();
+                    s.close();
+                }
+            } catch (Exception e) {
+                // closed at the end
+            }
+        });
+        ct.setDaemon(true);
+        ct.start();
+        HttpService dead = HttpService.httpService("127.0.0.1", closer.getLocalPort(), false);
+        HttpRequest toDead = HttpRequest.httpRequest(dead, "GET /x HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n");
+        RequestExecutionEngine once = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("rt0"));
+        once.queue(toDead);
+        RequestExecutionResult onceRes = once.sendAll().lifetime().awaitCompletion();
+        int base = accepts.getAndSet(0);
+        check(count(onceRes, RequestStatus.CONNECTION_FAILED) == 1 && base >= 1, "rt0: one failed send, " + base + " connection(s)");
+        RequestExecutionEngine thrice = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("rt2")
+                .withResourcePool(ResourcePool.resourcePool().withMaxRetries(2)));
+        thrice.queue(toDead);
+        RequestExecutionResult thriceRes = thrice.sendAll().lifetime().awaitCompletion();
+        int tried = accepts.get();
+        check(count(thriceRes, RequestStatus.CONNECTION_FAILED) == 1 && tried == 3 * base,
+                "rt2: two retries make three attempts: " + tried + " connection(s) against " + base + " for one attempt");
+        RequestExecutionEngine okRetry = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("rt3")
+                .withResourcePool(ResourcePool.resourcePool().withMaxRetries(3)));
+        okRetry.queue(req(svc, 0, "rtok"));
+        okRetry.sendAll().lifetime().awaitCompletion();
+        check(hits("rtok") == 1, "rt3: a response is not retried");
+        closer.close();
+        boolean negRetries = false;
+        try { ResourcePool.resourcePool().withMaxRetries(-1); } catch (IllegalArgumentException e) { negRetries = true; }
+        check(negRetries, "rt: negative retries are refused");
+
+        // 31. existingResourcePool: the default pool by name; an unknown name
+        //     falls back to the default pool and still runs (#633).
+        RequestExecutionEngine ep = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("epj")
+                .withResourcePool(ResourcePool.existingResourcePool("Default resource pool")));
+        ep.queue(req(svc, 0, "ep0"));
+        RequestExecutionEngine eu = api.http().createRequestEngine(RequestEngineOptions.requestEngineOptions().withName("euj")
+                .withResourcePool(ResourcePool.existingResourcePool("no such pool")));
+        eu.queue(req(svc, 0, "eu0"));
+        check(count(ep.sendAll().lifetime().awaitCompletion(), RequestStatus.RESPONDED) == 1, "epj: default pool by name");
+        check(count(eu.sendAll().lifetime().awaitCompletion(), RequestStatus.RESPONDED) == 1, "euj: unknown pool name still runs");
+        check(burp.api.montoya.http.execution.SourcedRequest.sourcedRequest(req(svc, 0, "lbl")).label().isEmpty(), "sourcedRequest without a label reads empty");
 
         api.logging().logToOutput("request engine regression passed");
     }

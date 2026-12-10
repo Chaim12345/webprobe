@@ -1,5 +1,13 @@
 // Utilities: codecs, HTTP parsing, PNG writing. No external crates.
 
+/// The time now in milliseconds since the Unix epoch.
+pub fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -73,17 +81,21 @@ pub fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
 }
 
 // ---------- URL ----------
-fn is_url_safe(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~')
-}
 
+/// Intruder > Payload processing > Encode > URL-encode key characters, as
+/// Burp does it (#894, Burp Suite Professional 2026.7.3, 2026-12-09): only
+/// `# % & + : ; = ? @` become lowercase `%xx`, a space becomes `+`, and
+/// everything else, non-ASCII included, stays as it is. It is the same rule
+/// as the legacy extension API's `urlEncode` (#1193).
 pub fn url_encode_key(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
-    for b in s.bytes() {
-        if is_url_safe(b as char) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
+    for ch in s.chars() {
+        match ch {
+            ' ' => out.push('+'),
+            '#' | '%' | '&' | '+' | ':' | ';' | '=' | '?' | '@' => {
+                out.push_str(&format!("%{:02x}", ch as u32));
+            }
+            _ => out.push(ch),
         }
     }
     out

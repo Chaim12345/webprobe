@@ -2,19 +2,24 @@
 use crate::App;
 use crate::feedback;
 use crate::intruder;
+pub(crate) use crate::msgpane::sub_tabs;
+pub use crate::nav::Tab;
 use crate::net;
 /// Burp's Host column: scheme://host, with the port only when it is not the
 /// scheme default.
 pub(crate) use crate::net::history_host;
+pub(crate) use crate::reqfmt::{request_for_tools, update_content_length};
 use crate::scan;
 use crate::tab_order::{TabDrop, tab_drop_index};
 use crate::table;
 use crate::theme::{self, c};
+pub(crate) use crate::timefmt::{history_time, time_of_day};
 use crate::util;
 use eframe::egui::{self, RichText, Ui};
 use std::sync::atomic::Ordering;
 
 mod history;
+pub(crate) mod menus;
 pub(crate) use history::*;
 
 mod proxy;
@@ -47,29 +52,10 @@ pub(crate) use target::*;
 mod views;
 pub(crate) use views::*;
 
+pub(crate) mod title_bar;
+
 #[cfg(test)]
 mod tests;
-
-#[derive(PartialEq, Clone, Copy)]
-pub enum Tab {
-    Dashboard,
-    Target,
-    Proxy,
-    Scanner,
-    Intruder,
-    Repeater,
-    Sequencer,
-    Comparer,
-    Logger,
-    Organizer,
-    Sessions,
-    Decoder,
-    Search,
-    Collaborator,
-    Extensions,
-    BurpAi,
-    Discover,
-}
 
 /// Burp's 13 top-level tools, in Burp's order (live 52685 window).
 const TABS: [(&str, Tab); 13] = [
@@ -98,36 +84,6 @@ pub fn tab_names() -> Vec<&'static str> {
 const UTILITIES_WIDTH: f32 = 290.0;
 /// Width of the "»" button that holds the tabs that did not fit.
 const OVERFLOW_WIDTH: f32 = 34.0;
-
-/// Orange line on the left or right edge of a tab in the horizontal strip.
-fn tab_drop_line(ui: &egui::Ui, rect: egui::Rect, from: usize, to: usize) {
-    let x = if to > from { rect.right() } else { rect.left() };
-    ui.painter().vline(
-        x,
-        rect.y_range(),
-        egui::Stroke::new(2.0_f32, c(theme::ORANGE_1)),
-    );
-}
-
-/// Orange line on the top or bottom edge of a row in the vertical "»" menu.
-fn tab_drop_hline(ui: &egui::Ui, rect: egui::Rect, from: usize, to: usize) {
-    let y = if to > from { rect.bottom() } else { rect.top() };
-    // The open menu fades in, which would tint this marker. The tab strip's
-    // line is solid orange, so this one is too.
-    let mut painter = ui.painter().clone();
-    painter.set_opacity(1.0);
-    painter.hline(
-        rect.x_range(),
-        y,
-        egui::Stroke::new(2.0_f32, c(theme::ORANGE_1)),
-    );
-}
-
-/// Where the pointer is for a tool-tab drop. On release, `hover_pos` can be
-/// empty while `interact_pos` still holds the point.
-fn tab_drag_pointer(ui: &egui::Ui) -> Option<egui::Pos2> {
-    ui.input(|i| i.pointer.hover_pos().or_else(|| i.pointer.interact_pos()))
-}
 
 /// How many of the tabs, with these widths, fit in `room`. When not all do,
 /// the "»" button's width comes out of the room first.
@@ -210,7 +166,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         run_shortcut(app, idx);
     }
     settings_window(app, ctx);
-    crate::menus::project_window(app, ctx);
+    crate::ui::menus::project_window(app, ctx);
     crate::intruder_ui::attack_config::window(app, ctx);
     crate::project_start::window(app, ctx);
     // Toasts are drawn once, by App::ui after this function returns, so
@@ -300,28 +256,28 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     ui.separator();
                     off(ui, "Rename");
                     if ui.button("Save copy").clicked() {
-                        crate::menus::save_project_copy(app);
+                        crate::ui::menus::save_project_copy(app);
                         ui.close();
                     }
                     if ui.button("Import project file").clicked() {
-                        ui.data_mut(|d| d.insert_temp(crate::menus::project_window_id(), true));
+                        ui.data_mut(|d| d.insert_temp(crate::ui::menus::project_window_id(), true));
                         ui.close();
                     }
                     ui.separator();
                     if ui.button("Project file\u{2026}").clicked() {
-                        ui.data_mut(|d| d.insert_temp(crate::menus::project_window_id(), true));
+                        ui.data_mut(|d| d.insert_temp(crate::ui::menus::project_window_id(), true));
                         ui.close();
                     }
                 });
                 ui.menu_button("Intruder", |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.spacing_mut().button_padding.y = 4.0;
-                    crate::menus::intruder_menu(app, ui);
+                    crate::ui::menus::intruder_menu(app, ui);
                 });
                 ui.menu_button("Repeater", |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.spacing_mut().button_padding.y = 4.0;
-                    crate::menus::repeater_menu(app, ui);
+                    crate::ui::menus::repeater_menu(app, ui);
                 });
                 ui.menu_button("View", |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -344,21 +300,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         }
                     }
                 });
+                // F-19: Burp 2026.11's title bar shows the open project and
+                // switches it from there; the title names the project by its
+                // stem, "Temporary project" while the session has no file.
                 let title = format!(
                     "WebProbe - {}",
-                    std::path::Path::new(&app.proj.path)
-                        .file_name()
-                        .map(|f| f.to_string_lossy().into_owned())
-                        .unwrap_or_default()
+                    crate::ui::title_bar::project_display_name(&app.proj)
                 );
                 let full = ui.max_rect();
                 let help = ui.menu_button("Help", |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.spacing_mut().button_padding.y = 4.0;
-                    crate::menus::help_menu(app, ui);
+                    crate::ui::menus::help_menu(app, ui);
                 });
                 // The project title sits in the middle of the bar, and is
                 // only painted when it clears the menus on its left (#379).
+                // Clicking it opens the project switcher (F-19).
                 let galley = ui.painter().layout_no_wrap(
                     title,
                     egui::FontId::proportional(12.5),
@@ -369,7 +326,25 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         full.center().x - galley.size().x / 2.0,
                         full.center().y - galley.size().y / 2.0,
                     );
-                    ui.painter().galley(at, galley, theme::ink_dim());
+                    let rect = egui::Rect::from_min_size(at, galley.size());
+                    let hit = ui.interact(
+                        rect,
+                        egui::Id::unique("title_project"),
+                        egui::Sense::click(),
+                    );
+                    let ink = if hit.hovered() {
+                        theme::ink()
+                    } else {
+                        theme::ink_dim()
+                    };
+                    ui.painter().galley(at, galley, ink);
+                    if hit.hovered() {
+                        ui.painter().line_segment(
+                            [rect.left_bottom(), rect.right_bottom()],
+                            egui::Stroke::new(1.0, ink),
+                        );
+                    }
+                    egui::Popup::menu(&hit).show(|ui| crate::ui::title_bar::switcher_menu(app, ui));
                 }
             });
         });
@@ -447,7 +422,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 if shown < ordered.len() {
                     let hidden_selected = ordered[shown..].iter().any(|(_, t)| app.tab == *t);
                     let drag_from = app.shell.tab_order.drag_from;
-                    let pointer = tab_drag_pointer(ui);
+                    let pointer = crate::widgets::tab_drag::drag_pointer(ui);
                     let more = ui
                         .add(egui::Button::new(
                             RichText::new("\u{bb}")
@@ -493,7 +468,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                         ordered.len(),
                                     )
                                 {
-                                    tab_drop_hline(ui, resp.rect, from, to);
+                                    crate::widgets::tab_drag::drop_hline(ui, resp.rect, from, to);
                                 }
                             }
                             if resp.clicked() {
@@ -525,7 +500,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 // Drop on a visible tab, on the "»" button (first overflow
                 // slot), or on a row of the open "»" menu.
                 if let Some(from) = app.shell.tab_order.drag_from {
-                    let pointer = tab_drag_pointer(ui);
+                    let pointer = crate::widgets::tab_drag::drag_pointer(ui);
                     let on_row = pointer.and_then(|p| {
                         overflow_rows
                             .iter()
@@ -536,12 +511,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         pointer.is_some_and(|p| overflow_rect.is_some_and(|rect| rect.contains(p)));
                     let in_menu =
                         pointer.is_some_and(|p| menu_rect.is_some_and(|rect| rect.contains(p)));
-                    // The tab's own rect. Matching x alone also hits the tool
-                    // pane under that tab, and a release there would reorder.
+                    // The tab's own rect, not the tool pane under it.
                     let on_visible = if in_menu {
                         None
                     } else {
-                        pointer.and_then(|p| rects.iter().position(|rect| rect.contains(p)))
+                        crate::widgets::tab_drag::tab_under(&rects, pointer)
                     };
                     let drop_on = if let Some(index) = on_row {
                         Some(TabDrop::Slot(index))
@@ -561,16 +535,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             TabDrop::Slot(_) => None,
                         };
                         if let Some(rect) = rect {
-                            tab_drop_line(ui, rect, from, to);
+                            crate::widgets::tab_drag::drop_line(ui, rect, from, to);
                         }
                     }
-                    if ui.input(|i| i.pointer.any_released()) {
-                        app.shell.tab_order.drag_from = None;
-                        if let Some((_, to)) = landed
-                            && app.shell.tab_order.move_tab(from, to)
-                        {
-                            app.shell.tab_order.save(&tab_names());
-                        }
+                    // A drop on the "»" button can land the tab on its own
+                    // slot index, so compare indices here, not in release().
+                    let ended = ui.input(|i| i.pointer.any_released());
+                    let _ = crate::widgets::tab_drag::release(
+                        ui,
+                        &mut app.shell.tab_order.drag_from,
+                        None,
+                    );
+                    if ended
+                        && let Some((_, to)) = landed
+                        && app.shell.tab_order.move_tab(from, to)
+                    {
+                        app.shell.tab_order.save(&tab_names());
                     }
                 }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -652,7 +632,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 };
                 ui.add_space(6.0);
                 if link(ui, "Event log") {
-                    app.event_log_open = !app.event_log_open;
+                    app.shell.event_log_open = !app.shell.event_log_open;
                 }
                 ui.add_space(14.0);
                 if link(ui, "All issues") {

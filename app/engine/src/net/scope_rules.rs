@@ -127,8 +127,70 @@ impl AdvancedScopeRule {
     }
 }
 
+/// #953: the most a URL-list file may hold; a larger file is refused.
+pub const URL_LIST_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+/// What a URL-list import did: rules added, URLs whose rule was already
+/// there (in any state), and lines that were not URLs.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct UrlListImport {
+    pub added: usize,
+    pub present: usize,
+    pub bad: usize,
+}
+
+/// The rules of a URL list (Burp's Paste URL and Load): one URL per line,
+/// blank lines and lines starting with `#` skipped, a leading byte-order
+/// mark ignored. Returns the rules and the number of lines that were not
+/// URLs.
+pub fn parse_url_list(text: &str, include: bool) -> (Vec<AdvancedScopeRule>, usize) {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let mut out = Vec::new();
+    let mut bad = 0;
+    for line in text.lines().map(str::trim) {
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        match AdvancedScopeRule::from_url(line, include) {
+            Some(rule) => out.push(rule),
+            None => bad += 1,
+        }
+    }
+    (out, bad)
+}
+
+/// Read a URL-list file, refusing one past [`URL_LIST_MAX_BYTES`].
+pub fn read_url_list(path: &std::path::Path) -> std::io::Result<String> {
+    use std::io::Read;
+    let file = std::fs::File::open(path)?;
+    let mut text = String::new();
+    file.take(URL_LIST_MAX_BYTES + 1)
+        .read_to_string(&mut text)?;
+    if text.len() as u64 > URL_LIST_MAX_BYTES {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("larger than {} MiB", URL_LIST_MAX_BYTES / (1024 * 1024)),
+        ));
+    }
+    Ok(text)
+}
+
+impl AdvancedScopeRule {
+    /// The rule apart from Enabled: an imported URL whose rule is already
+    /// there, enabled or not, is not added again.
+    fn identity(&self) -> (bool, &'static str, &str, &str, &str) {
+        (
+            self.include,
+            self.protocol.key(),
+            &self.host,
+            &self.port,
+            &self.file,
+        )
+    }
+}
+
 /// What an advanced rule looks at in a URL.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct UrlParts {
     secure: bool,
     host: String,
@@ -386,6 +448,17 @@ pub struct SessionRule {
 pub const SESSION_DEFAULT_TOOLS: [&str; 5] =
     ["Target", "Scanner", "Repeater", "Intruder", "Sequencer"];
 
+/// The name Burp gives a duplicated session rule or macro: " - copy" is
+/// appended unless the name already ends with it (burp.Zu1v rules,
+/// burp.Zub7 macros).
+pub fn duplicate_name(name: &str) -> String {
+    if name.ends_with(" - copy") {
+        name.to_string()
+    } else {
+        format!("{name} - copy")
+    }
+}
+
 impl SessionRule {
     pub fn new() -> Self {
         Self {
@@ -445,12 +518,23 @@ enum PatternMatcher {
     /// An invalid regex: the rule stays in the set and matches nothing, so
     /// an invalid include does not turn into "no includes, all in scope".
     Never,
+    /// A literal that is a whole URL: Burp's URL prefix (golden
+    /// montoya-scope). Scheme, host (any case) and port (the scheme's default
+    /// when none is given) must be equal, and the path and query must start
+    /// with the prefix's, ignoring case.
+    UrlPrefix(UrlParts),
 }
 
 impl PatternMatcher {
     fn new(pattern: &str, is_regex: bool) -> Option<Self> {
         if is_regex {
             Some(regex::Regex::new(pattern).map_or(Self::Never, Self::Regex))
+        } else if pattern.contains("://")
+            && let Some(mut p) = UrlParts::parse(pattern)
+        {
+            p.host = p.host.to_ascii_lowercase();
+            p.file = p.file.to_ascii_lowercase();
+            Some(Self::UrlPrefix(p))
         } else {
             Some(Self::Literal(pattern.to_string()))
         }
@@ -460,6 +544,12 @@ impl PatternMatcher {
         match self {
             Self::Literal(needle) => text.contains(needle.as_str()),
             Self::Regex(re) => re.is_match(text),
+            Self::UrlPrefix(p) => UrlParts::parse(text).is_some_and(|u| {
+                u.secure == p.secure
+                    && u.port == p.port
+                    && u.host.eq_ignore_ascii_case(&p.host)
+                    && u.file.to_ascii_lowercase().starts_with(&p.file)
+            }),
             Self::Never => false,
         }
     }
@@ -515,6 +605,39 @@ impl ScopeRules {
         &self.advanced
     }
 
+    /// #953: add the rules of a URL list to the advanced list. A URL whose
+    /// rule is already there (enabled or not) is counted, not added again,
+    /// so a disabled rule stays disabled. The mode is unchanged.
+    pub fn import_url_list(&mut self, text: &str, include: bool) -> UrlListImport {
+        let (found, bad) = parse_url_list(text, include);
+        let mut advanced = self.advanced.clone();
+        let mut seen: std::collections::HashSet<(bool, &'static str, String, String, String)> =
+            self.advanced
+                .iter()
+                .map(|r| {
+                    let (i, p, h, po, f) = r.identity();
+                    (i, p, h.to_string(), po.to_string(), f.to_string())
+                })
+                .collect();
+        let mut out = UrlListImport {
+            bad,
+            ..Default::default()
+        };
+        for rule in found {
+            let (i, p, h, po, f) = rule.identity();
+            if seen.insert((i, p, h.to_string(), po.to_string(), f.to_string())) {
+                advanced.push(rule);
+                out.added += 1;
+            } else {
+                out.present += 1;
+            }
+        }
+        if out.added > 0 {
+            *self = Self::with_advanced(self.rules.clone(), advanced, self.advanced_mode);
+        }
+        out
+    }
+
     pub fn push_advanced(&mut self, rule: AdvancedScopeRule) {
         if rule.enabled {
             self.advanced_compiled
@@ -554,6 +677,14 @@ impl ScopeRules {
     /// The site-map tree's depth-0 shading: a host shows in scope unless
     /// the scope narrows and leaves it out (#853 tree shading).
     pub fn tree_host_in_scope(&self, url: &str) -> bool {
+        self.in_scope_or_unscoped(url)
+    }
+
+    /// "All traffic until a scope is set": true for every URL while the
+    /// scope does not narrow (simple mode with no enabled include rule),
+    /// else [`in_scope`](Self::in_scope). For WebProbe's own defaults that
+    /// predate the Burp rule (#909); a Burp scope test uses `in_scope`.
+    pub fn in_scope_or_unscoped(&self, url: &str) -> bool {
         !self.narrows() || self.in_scope(url)
     }
 
@@ -562,7 +693,9 @@ impl ScopeRules {
         if self.advanced_mode {
             self.advanced.iter().any(|r| r.enabled && r.include)
         } else {
-            self.rules.iter().any(|r| r.enabled && r.include)
+            self.rules
+                .iter()
+                .any(|r| r.enabled && r.include && !r.pattern.trim().is_empty())
         }
     }
 
@@ -570,9 +703,9 @@ impl ScopeRules {
     /// scope whose enabled includes all match nothing (#751 J2, #1064): the
     /// [`NEVER_MATCHING`] marker in any field, an invalid regular expression
     /// (an include with one matches nothing), or an Unknown protocol. A simple
-    /// scope with no include at all is not this: it admits everything, and so
-    /// does one whose only includes are blank (a blank pattern is never
-    /// compiled, as in [`ScopeRules::in_scope`]). The in-scope history uses this to
+    /// scope with no include at all holds nothing too (#909, as in Burp), and a
+    /// blank include is no include (it is never compiled, as in
+    /// [`ScopeRules::in_scope`]). The in-scope history uses this to
     /// explain an empty table (#915).
     pub fn admits_nothing(&self) -> bool {
         // Read from the matchers compiled when the list was edited, so a
@@ -587,14 +720,12 @@ impl ScopeRules {
                 .zip(&self.advanced_compiled)
                 .any(|(r, c)| r.include && !advanced_include_matches_nothing(r, c))
         } else {
-            let mut includes = self
+            !self
                 .rules
                 .iter()
                 .filter(|r| r.enabled && !r.pattern.trim().is_empty())
                 .zip(&self.compiled)
-                .filter(|(_, c)| c.include)
-                .peekable();
-            includes.peek().is_some() && includes.all(|(r, c)| simple_include_matches_nothing(r, c))
+                .any(|(r, c)| c.include && !simple_include_matches_nothing(r, c))
         }
     }
 
@@ -678,6 +809,37 @@ impl ScopeRules {
         }))
     }
 
+    /// The one-shot transport's port checkpoint (F-22, the CEO ruling on
+    /// the #1345 review's finding 1): on a non-default port only an
+    /// advanced include rule that explicitly names the port satisfies the
+    /// scope - a rule with no port expression matches nothing here, and a
+    /// simple-mode rule carries no port at all. Default ports (80/443 as
+    /// the scheme implies) are covered by the exchange check alone. Scope
+    /// is a safety boundary and fails closed.
+    pub fn include_names_port(&self, https: bool, host: &str, port: u16, path: &str) -> bool {
+        if port == if https { 443 } else { 80 } {
+            return true;
+        }
+        if !self.advanced_mode {
+            return false;
+        }
+        let parts = UrlParts {
+            secure: https,
+            host: bare_host(host, port).to_string(),
+            port,
+            file: if path.is_empty() {
+                "/".into()
+            } else {
+                path.to_string()
+            },
+        };
+        self.advanced
+            .iter()
+            .filter(|r| r.enabled)
+            .zip(&self.advanced_compiled)
+            .any(|(r, c)| r.include && !r.port.trim().is_empty() && c.is_match(&parts))
+    }
+
     /// Burp's own scope test (burp.Zex.ZU): an include rule must match and
     /// no exclude rule may, so an empty scope holds nothing. One look at one
     /// state of the scope.
@@ -737,10 +899,11 @@ impl ScopeRules {
         key
     }
 
-    /// True when the URL is in target scope. In simple mode no include
-    /// entries means everything is in scope; in advanced mode an enabled
-    /// include rule must match, so an empty scope holds nothing (#853).
-    /// An exclude entry always wins.
+    /// True when the URL is in target scope: an enabled include rule must
+    /// match and no exclude rule may, in either mode, so a scope with no
+    /// include rule holds nothing, as in Burp (#853 advanced, #909 simple).
+    /// A caller that means "all traffic until a scope is set" says so with
+    /// [`in_scope_or_unscoped`](Self::in_scope_or_unscoped).
     pub fn in_scope(&self, url: &str) -> bool {
         if self.advanced_mode {
             // A URL that cannot be read has no protocol, host or port to
@@ -754,11 +917,11 @@ impl ScopeRules {
         {
             return false;
         }
-        let mut includes = self.compiled.iter().filter(|r| r.include);
-        let Some(first) = includes.next() else {
-            return true;
-        };
-        first.matcher.is_match(url) || includes.any(|r| r.matcher.is_match(url))
+        // A blank rule is not compiled: it is the one the editor adds before
+        // a pattern is typed, and selects nothing (#246).
+        self.compiled
+            .iter()
+            .any(|r| r.include && r.matcher.is_match(url))
     }
 }
 
@@ -778,6 +941,12 @@ impl From<Vec<ScopeRule>> for ScopeRules {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn duplicates_are_named_as_burp_names_them() {
+        assert_eq!(super::duplicate_name("Login"), "Login - copy");
+        assert_eq!(super::duplicate_name("Login - copy"), "Login - copy");
+    }
+
     use super::*;
 
     #[test]
@@ -806,7 +975,7 @@ mod tests {
         assert!(rules.in_scope("https://example.com/a"));
         assert!(!rules.in_scope("https://example.com/logout"));
         assert!(!rules.in_scope("https://other.test/a"));
-        assert!(ScopeRules::default().in_scope("anything"));
+        assert!(!ScopeRules::default().in_scope("anything"), "#909");
     }
 
     fn advanced(
@@ -1007,8 +1176,8 @@ mod tests {
         assert!(s.in_scope("https://example.com/a"));
         assert!(!s.in_scope("https://example.com/logout"));
         assert!(!s.in_scope("https://other.test/a"));
-        // Simple mode is unchanged by #853: no includes, everything in scope.
-        assert!(ScopeRules::default().in_scope("https://example.com/"));
+        // #909: simple mode too, as in Burp.
+        assert!(!ScopeRules::default().in_scope("https://example.com/"));
     }
 
     #[test]
@@ -1165,17 +1334,33 @@ mod tests {
         }
     }
 
+    /// #909: "all traffic until a scope is set" is said with its own call,
+    /// not read from an empty scope.
+    #[test]
+    fn unscoped_traffic_is_explicit() {
+        let empty = ScopeRules::default();
+        assert!(!empty.in_scope("https://a.test/"));
+        assert!(empty.in_scope_or_unscoped("https://a.test/"));
+        let set = ScopeRules::new(vec![ScopeRule::include("a.test", false)]);
+        assert!(set.in_scope_or_unscoped("https://a.test/"));
+        assert!(!set.in_scope_or_unscoped("https://b.test/"));
+        let advanced = ScopeRules::with_advanced(Vec::new(), Vec::new(), true);
+        assert!(!advanced.in_scope_or_unscoped("https://a.test/"), "#853");
+    }
+
     #[test]
     fn push_and_retain_recompile() {
         let mut rules = ScopeRules::default();
         rules.push(ScopeRule::include("^https://a\\.test/", true));
         assert!(rules.in_scope("https://a.test/x"));
         assert!(!rules.in_scope("https://b.test/x"));
-        rules.retain(|r| r.pattern.contains("b.test"));
+        rules.push(ScopeRule::include("^https://b\\.test/", true));
+        rules.retain(|r| r.pattern.contains("b\\.test"));
         assert!(rules.in_scope("https://b.test/x"));
+        rules.retain(|_| false);
         assert!(
-            rules.in_scope("https://a.test/x"),
-            "no include, all in scope"
+            !rules.in_scope("https://a.test/x"),
+            "no include, nothing in scope (#909)"
         );
     }
 
@@ -1225,8 +1410,8 @@ mod tests {
             true,
         );
         assert!(!mixed.admits_nothing());
-        // A simple scope with no includes admits everything.
-        assert!(!ScopeRules::default().admits_nothing());
+        // A simple scope with no includes admits nothing either (#909).
+        assert!(ScopeRules::default().admits_nothing());
         // Advanced mode with no include admits nothing (#853).
         assert!(ScopeRules::with_advanced(Vec::new(), Vec::new(), true).admits_nothing());
     }
@@ -1266,10 +1451,11 @@ mod tests {
         let simple =
             |pattern: &str, is_regex| ScopeRules::new(vec![ScopeRule::include(pattern, is_regex)]);
         assert!(simple("(unclosed", true).admits_nothing());
-        // A blank include is never compiled: it admits everything, as in_scope
-        // does, so the history must not blame the scope for an empty view.
-        assert!(!simple("  ", false).admits_nothing());
-        assert!(simple("  ", false).in_scope("https://example/x"));
+        // A blank include is never compiled: it is no include, so the scope
+        // holds nothing (#909) and the history says so.
+        assert!(simple("  ", false).admits_nothing());
+        assert!(!simple("  ", false).in_scope("https://example/x"));
+        assert!(!simple("  ", false).has_includes());
         // ...and beside an include that cannot match it changes nothing.
         let blank_and_bad = ScopeRules::new(vec![
             ScopeRule::include("  ", false),

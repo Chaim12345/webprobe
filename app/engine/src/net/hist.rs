@@ -121,7 +121,8 @@ pub fn record(
     listener_port: u16,
     edited: bool,
     ann: &webprobe_support::ext::Annotations,
-) {
+    originals: Originals,
+) -> u64 {
     // History shows the decoded message: chunked bodies reassembled and
     // content coding removed (MECHANICS.md A-01/A-02). The bytes forwarded to
     // the server or client are untouched.
@@ -138,7 +139,8 @@ pub fn record(
         edited,
         ann,
         true,
-    );
+        originals,
+    )
 }
 
 /// Record one proxied exchange whose response is already in its history
@@ -159,7 +161,8 @@ pub fn record_entry(
     edited: bool,
     ann: &webprobe_support::ext::Annotations,
     scan: bool,
-) {
+    originals: Originals,
+) -> u64 {
     let req = webprobe_codec::codec::normalize_request(req);
     record_entry_verbatim(
         shared,
@@ -172,7 +175,8 @@ pub fn record_entry(
         edited,
         ann,
         scan,
-    );
+        originals,
+    )
 }
 
 /// Like [`record_entry`] but stores the request bytes exactly as captured
@@ -193,7 +197,8 @@ pub fn record_entry_verbatim(
     edited: bool,
     ann: &webprobe_support::ext::Annotations,
     scan: bool,
-) {
+    originals: Originals,
+) -> u64 {
     let parts = util::parse_http(req);
     let (host, port) = host_of(&parts, default_port);
     // Proxied responses feed the session-handling cookie jar (Burp's default).
@@ -233,9 +238,18 @@ pub fn record_entry_verbatim(
         resp_raw: resp,
         note,
         highlight: None,
+        // F-26 (#1317): stable item identity at capture when the
+        // team-server feature is built in (design D1); `None` otherwise.
+        #[cfg(feature = "f26")]
+        item_uuid: Some(webprobe_support::ids::new_item_uuid()),
+        #[cfg(not(feature = "f26"))]
+        item_uuid: None,
         audited: false,
         params: false,
         edited,
+        orig_req: None,
+        orig_resp: None,
+        timing: None,
         extension: String::new(),
         title: String::new(),
         cookies: String::new(),
@@ -245,6 +259,14 @@ pub fn record_entry_verbatim(
     };
     let mut e = e;
     annotate(&mut e, ann);
+    // #942: the originals ride on the row from the start, so a snapshot,
+    // an autosave or the history table never sees the row without them.
+    e.timing = originals.timing;
+    if originals.req.is_some() || originals.resp.is_some() {
+        e.orig_req = originals.req.as_ref().map(webprobe_support::body::spill);
+        e.orig_resp = originals.resp.as_ref().map(webprobe_support::body::spill);
+        e.edited = true;
+    }
     let derived = derive_history_fields(&e);
     e.params = derived.0;
     e.extension = derived.1;
@@ -270,21 +292,23 @@ pub fn record_entry_verbatim(
         e.port,
         e.path.split('?').next().unwrap_or("")
     );
-    e.diffs = shared.diff_tracker.lock().diff(&loc, diff_attrs(&e));
+    let tracker: DiffTrackerSlot = shared.tool_state.get_or_insert();
+    e.diffs = tracker.lock().diff(&loc, diff_attrs(&e));
     e.audited = shared.scan_cfg.enabled.load(Ordering::SeqCst) && e.path != "/favicon.ico";
     shared.push_history(e.clone());
     if pending_dns {
         schedule_host_dns(shared, &e.host);
     }
     // Live passive crawl (Dashboard task 1): "Add links. Add item itself, same
-    // domain and URLs in suite scope."
-    if shared.crawl.capture.load(Ordering::SeqCst)
-        && let (Some(resp), Some(hooks)) = (&e.resp_raw, scan_hooks())
-    {
-        let origin = history_host(&e);
-        let mut links = shared.crawl.links.lock();
-        for path in hooks.crawl_links(&origin, &e.path, resp) {
-            links.insert((origin.clone(), path));
+    // domain and URLs in suite scope." #1324 D: while task execution is
+    // paused the response waits in the crawl's queue (Burp's "Responses
+    // queued") and is processed on Resume.
+    if shared.crawl.capture.load(Ordering::SeqCst) && e.resp_raw.is_some() {
+        if shared.scan_cfg.enabled.load(Ordering::SeqCst) {
+            crawl_drain_queue(shared);
+            crawl_process(shared, &e);
+        } else {
+            shared.crawl.progress.lock().queue(e.id);
         }
     }
     // live passive audit (AuditDefaults.json: scan_type_passive enabled),
@@ -304,7 +328,12 @@ pub fn record_entry_verbatim(
         );
         // Scope rules match full URLs ("https://host/..."): the location key
         // has no scheme, so with any include rule nothing was ever in scope.
-        let within_scope = in_scope(shared, &(history_host(&e) + &e.path));
+        // This built-in live audit covers all traffic until a scope is set
+        // (#909: said explicitly, not through an empty scope).
+        let within_scope = shared
+            .scope
+            .lock()
+            .in_scope_or_unscoped(&(history_host(&e) + &e.path));
         let within_cap = {
             let mut locs = shared.scan_cfg.locations.lock();
             if locs.contains(&loc) || locs.len() < hooks.crawl_max_unique_locations() {
@@ -322,11 +351,54 @@ pub fn record_entry_verbatim(
             hooks.add_passive_issues(shared, issues);
         }
     }
+    // #1028: live tasks the user added that take Proxy traffic.
+    if scan {
+        observe(shared, "Proxy", &e, &SendContext::capture());
+    }
+    e.id
+}
+
+/// An Organizer item in the form [`browser_item_response`] reads: its stored
+/// service, method, request and response.
+fn organizer_browser_entry(shared: &Shared, id: u64) -> Option<HistEntry> {
+    let organizer = shared.organizer.lock();
+    let item = organizer.get(id)?;
+    let (host, port, https) = item.http_service();
+    Some(HistEntry {
+        id,
+        method: item
+            .request
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .to_string(),
+        host,
+        port,
+        https,
+        req_raw: item.request.as_bytes().to_vec().into(),
+        resp_raw: (!item.response.is_empty()).then(|| item.response.as_bytes().to_vec().into()),
+        ..Default::default()
+    })
+}
+
+/// #942: what the client sent and what the server answered, when the
+/// proxy's rules, hooks or interception changed either before it went on
+/// (Burp's "Original request" / "Original response" beside
+/// "Auto-modified"), in the form history shows. Empty when nothing changed.
+#[derive(Clone, Debug, Default)]
+pub struct Originals {
+    pub req: Option<webprobe_support::body::Body>,
+    pub resp: Option<webprobe_support::body::Body>,
+    /// Not an original, but known at the same moment and kept on the row
+    /// from the start for the same reason: when the request went out and
+    /// how long the response took (Burp's `timingData()`).
+    pub timing: Option<webprobe_support::hist::Timing>,
 }
 
 /// `/show/<id>`: the stored response verbatim. `/repeat/<id>`: make the
 /// browser issue the stored request (a redirect for GET, an auto-submitting
-/// form otherwise).
+/// form otherwise). `<id>` is a Proxy history id, or `organizer/<id>` for
+/// an Organizer item (#933).
 pub fn browser_item_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
     let p = path.split('?').next().unwrap_or(path);
     let (kind, id) = if let Some(n) = p.strip_prefix("/show/") {
@@ -335,8 +407,10 @@ pub fn browser_item_response(shared: &Shared, path: &str) -> Option<Vec<u8>> {
         let n = p.strip_prefix("/repeat/")?;
         ("repeat", n)
     };
-    let id: u64 = id.trim_end_matches('/').parse().ok()?;
-    let e = shared.history.get(id)?;
+    let e = match id.strip_prefix("organizer/") {
+        Some(id) => organizer_browser_entry(shared, id.trim_end_matches('/').parse().ok()?)?,
+        None => shared.history.get(id.trim_end_matches('/').parse().ok()?)?,
+    };
     if kind == "show" {
         let resp = e.resp_raw.clone()?;
         return Some(
@@ -413,9 +487,12 @@ pub fn burp_mime_of(entry: &HistEntry) -> &'static str {
         return "";
     };
     let parts = webprobe_support::util::parse_http(resp);
-    let value =
-        webprobe_support::util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
-    webprobe_support::mime::burp_mime(&value, &resp[parts.head_len.min(resp.len())..])
+    let types = parts
+        .headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("Content-Type"))
+        .map(|(_, v)| v.as_str());
+    webprobe_support::mime::burp_mime_all(types, &resp[parts.head_len.min(resp.len())..])
 }
 
 #[cfg(test)]
@@ -456,5 +533,53 @@ mod tests {
     fn utf8_before_an_uppercase_title_does_not_shift_the_slice() {
         assert_eq!(extract_html_title("café — <TITLE>Héllo</TITLE>"), "Héllo");
         assert_eq!(extract_html_title("日本語"), "");
+    }
+}
+
+crate::net::tool_slot!(
+    /// Diff-count state for the history table ("Diff count",
+    /// burp.Zxwu.java:56; was `Shared::diff_tracker`, F-15 #1309).
+    DiffTrackerSlot(webprobe_support::sync::Mutex<DiffTracker>)
+);
+
+/// The live passive crawl's work on one response: its links go into the
+/// site map, and it counts in the crawl's panel, counters and log.
+fn crawl_process(shared: &Shared, e: &HistEntry) {
+    let origin = history_host(e);
+    if let (Some(resp), Some(hooks)) = (&e.resp_raw, scan_hooks()) {
+        let mut links = shared.crawl.links.lock();
+        for path in hooks.crawl_links(&origin, &e.path, resp) {
+            links.insert((origin.clone(), path));
+        }
+    }
+    // #1329: the crawl's "Items added to site map" panel lists the
+    // responses the crawl processed, so a response that arrived while
+    // capturing was off never shows as a crawl item.
+    shared.crawl.note_processed(e.id);
+    // #1324 C/D: the crawl's Task progress counters and Task log.
+    shared
+        .crawl
+        .progress
+        .lock()
+        .note_response(&format!("{origin}{}", e.path));
+}
+
+/// #1324 D: process the responses the live crawl queued while task
+/// execution was paused, in arrival order. Does nothing while still paused.
+pub fn crawl_drain_queue(shared: &Shared) {
+    if !shared.scan_cfg.enabled.load(Ordering::SeqCst) {
+        return;
+    }
+    let queued: Vec<u64> = {
+        let mut p = shared.crawl.progress.lock();
+        if p.queued.is_empty() {
+            return;
+        }
+        p.queued.drain(..).collect()
+    };
+    for id in queued {
+        if let Some(e) = shared.history.get(id) {
+            crawl_process(shared, &e);
+        }
     }
 }

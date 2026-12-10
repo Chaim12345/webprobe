@@ -292,6 +292,9 @@ struct StreamRx {
     mode: Option<webprobe_support::streaming::BodyMode>,
     /// Streaming: the client went away; the body is drained, not sent.
     client_gone: bool,
+    /// When the stream's first HEADERS frame arrived (Burp's "start of
+    /// response" in its TimingData).
+    first_at: Option<std::time::Instant>,
 }
 
 impl StreamRx {
@@ -308,6 +311,7 @@ impl StreamRx {
             stream_window,
             mode: None,
             client_gone: false,
+            first_at: None,
         }
     }
 
@@ -510,6 +514,9 @@ pub struct Conn<S> {
     stream_idle: Option<fn(&mut S, u64)>,
     /// The hook ran in the current (or last) exchange.
     stream_idle_applied: bool,
+    /// The last [`Conn::exchange`]'s timing: when its request went out and
+    /// the nanoseconds to the response's first HEADERS and to its end.
+    last_timing: Option<webprobe_support::hist::Timing>,
 }
 
 impl<S: Read + Write> Conn<S> {
@@ -545,6 +552,7 @@ impl<S: Read + Write> Conn<S> {
             peer_max_streams: None,
             stream_idle: None,
             stream_idle_applied: false,
+            last_timing: None,
         }
     }
 
@@ -792,11 +800,19 @@ impl<S: Read + Write> Conn<S> {
         } else {
             Some(req.body.as_slice())
         };
+        let sent_ms = webprobe_support::util::now_millis();
+        let sent = std::time::Instant::now();
         let outcome = self.pump(id, body, &mut sink);
         let Some(srx) = self.streams.remove(&id) else {
             self.retired = true;
             return Err(StreamError::fatal("h2: stream state lost"));
         };
+        let nanos = |d: std::time::Duration| u64::try_from(d.as_nanos()).unwrap_or(u64::MAX);
+        self.last_timing = Some(webprobe_support::hist::Timing {
+            sent_ms,
+            start_nanos: srx.first_at.map(|t| nanos(t.duration_since(sent))),
+            end_nanos: Some(nanos(sent.elapsed())),
+        });
         if let Err(e) = outcome {
             // Any pump failure leaves the connection in an unknown framing
             // state: never pool it, even when the streaming sink keeps the
@@ -816,6 +832,12 @@ impl<S: Read + Write> Conn<S> {
                 Err(error)
             }
         }
+    }
+
+    /// When the last [`Conn::exchange`]'s request went out and how long its
+    /// response took (Burp's TimingData).
+    pub fn last_timing(&self) -> Option<webprobe_support::hist::Timing> {
+        self.last_timing
     }
 
     /// Continue an h2c upgrade (RFC 7540 §3.2): stream 1 *is* the HTTP/1.1
@@ -1135,6 +1157,7 @@ impl<S: Read + Write> Conn<S> {
                     .map_err(StreamError::fatal)?
                     .to_vec();
                 let s = self.streams.get_mut(&f.stream).expect("checked above");
+                s.first_at.get_or_insert_with(std::time::Instant::now);
                 s.block.extend_from_slice(&fragment);
                 if s.block.len() > MAX_HEADER_BLOCK {
                     return Err(StreamError::fatal("h2: header block too large"));

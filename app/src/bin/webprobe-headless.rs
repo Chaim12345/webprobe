@@ -31,6 +31,16 @@
 //!         read from CERT. A .p12 or .pfx file needs its password, which may
 //!         be blank.
 //!
+//!         --scope-urls FILE, --scope-exclude-urls FILE (proxy and scan,
+//!         repeatable): add a rule to Target > Scope's "Include in scope" or
+//!         "Exclude from scope" table for each URL in FILE, one per line
+//!         (blank lines and # comments skipped), as the Scope tab's Load
+//!         does (#953). Advanced scope control is then on for the run.
+//!
+//!         --export-ca DIR (proxy and scan): write the CA certificate as
+//!         webprobe-ca.pem and webprobe-ca.der into DIR before the run, as
+//!         Discover and Proxy settings do (#1038).
+//!
 //!     webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH]
 //!         The Decoder without a window: run the named operations in order
 //!         over the input (standard input when neither --input nor --file is
@@ -46,12 +56,23 @@
 //!         fails exits 1 and names the step; nothing is printed to stdout.
 //!
 //!     webprobe-headless scan [URL...] [--request FILE]... [--https] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--scan-concurrency N]
-//!                           [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]
+//!                           [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]
 //!         Audit the given URLs (crawl first with --crawl) and print each
 //!         issue this run found as one JSON object per line. Issues already
 //!         stored in an opened project are not printed. `--https` sends
 //!         every `--request` file over TLS. --report also writes Burp's
 //!         HTML report or XML issue export, by the file's extension.
+//!         --junit FILE writes the run's issues as JUnit XML: an issue at
+//!         or above the --fail-on severity (High when --fail-on is absent)
+//!         fails its test case; a false positive is skipped. --fail-on
+//!         high|medium|low|info exits 4 when the run found an issue at or
+//!         above that severity (0 clean, 1 error, 2 usage); the check runs
+//!         last, after the project and report files are written.
+//!         --baseline PROJECT compares the run's issues with an earlier
+//!         project's by the engine's merge key: the summary prints new /
+//!         still open / resolved counts, --diff-report writes that
+//!         comparison as HTML, and --fail-on then counts only NEW issues,
+//!         so CI fails on newly introduced risk, not known findings.
 //!         `--collaborator-from-project` (also in proxy mode) uses the
 //!         Collaborator server saved in the --project file. Only use it
 //!         with a project file you trust: a project can name any server,
@@ -79,7 +100,7 @@ use webprobe_core::decoder_ops;
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -162,6 +183,10 @@ fn take_burp_flags(args: &mut Vec<String>) -> BurpFlags {
 /// Also the client TLS certificates of
 /// `project_options.ssl.client_certificates`, resolved from their files in
 /// file order; a file that cannot be used notes itself and is skipped.
+/// A --config-file's `target.scope` and its out-of-scope request handling
+/// (#831), each from the last file that has one.
+type ConfigScope = (Option<net::ScopeRules>, Option<net::OutOfScopeRequests>);
+
 fn load_burp_configs(
     flags: &BurpFlags,
 ) -> (
@@ -170,7 +195,7 @@ fn load_burp_configs(
     burp_config::ApiConfig,
     Vec<scan_library::LibraryConfig>,
     Vec<net::ClientCertRule>,
-    Option<net::ScopeRules>,
+    ConfigScope,
 ) {
     let mut listener = burp_config::ProxyListener::default();
     let mut http = burp_config::HttpOptions::default();
@@ -179,6 +204,8 @@ fn load_burp_configs(
     let mut client_certs = Vec::new();
     // `target.scope` of the last config file that has one.
     let mut scope = None;
+    // `connections.out_of_scope_requests` likewise (#831).
+    let mut out_of_scope = None;
     let read = |path: &str| -> String {
         std::fs::read_to_string(path).unwrap_or_else(|e| {
             eprintln!("cannot read {path}: {e}");
@@ -195,6 +222,9 @@ fn load_burp_configs(
         burp_config::apply_project_options(&json, &mut listener, &mut http, &mut notes);
         if let Some(s) = burp_config::scope_from_options(&json, &mut notes) {
             scope = Some(s);
+        }
+        if let Some(o) = burp_config::out_of_scope_from_options(&json, &mut notes) {
+            out_of_scope = Some(o);
         }
         for n in notes {
             eprintln!("{f}: {n}");
@@ -235,7 +265,14 @@ fn load_burp_configs(
             eprintln!("{f}: {n}");
         }
     }
-    (listener, http, api, configs, client_certs, scope)
+    (
+        listener,
+        http,
+        api,
+        configs,
+        client_certs,
+        (scope, out_of_scope),
+    )
 }
 
 /// Overlay the loaded scan configurations on the shared scan settings
@@ -462,7 +499,14 @@ fn save_project(
     // AR-02: everything the engine holds, not only history and issues. An
     // opened project keeps the rest of what it had (settings, Repeater tabs).
     let data = project::capture_engine_over(shared, opened.unwrap_or_default());
-    project::save(std::path::Path::new(path), &data).map_err(String::from)
+    project::save(std::path::Path::new(path), &data).map_err(String::from)?;
+    // #886 item 4: the desktop's warning for a file that holds keys.
+    if project::snapshot_holds_client_keys(&data) {
+        eprintln!(
+            "{path} holds client certificate private keys as cleartext. Do not share it or attach it to a report."
+        );
+    }
+    Ok(())
 }
 
 /// `--client-cert HOST=CERT.pem[,KEY.pem]` or `HOST=FILE.p12[,PASSWORD]`
@@ -483,6 +527,87 @@ fn take_client_certs(args: &mut Vec<String>) -> Vec<net::ClientCertRule> {
     rules
 }
 
+/// `--scope-urls FILE` and `--scope-exclude-urls FILE` (#953), each
+/// repeatable: the URL lists for the Scope tab's two tables.
+#[derive(Default)]
+struct ScopeLists {
+    include: Vec<String>,
+    exclude: Vec<String>,
+}
+
+fn take_scope_lists(args: &mut Vec<String>) -> ScopeLists {
+    let mut lists = ScopeLists::default();
+    while let Some(path) = take_opt(args, "--scope-urls") {
+        lists.include.push(path);
+    }
+    while let Some(path) = take_opt(args, "--scope-exclude-urls") {
+        lists.exclude.push(path);
+    }
+    lists
+}
+
+/// Add each list's rules to the scope, as the Scope tab's Load does, and
+/// turn advanced scope control on, since those tables are what decide.
+/// A file that cannot be read ends the run.
+fn apply_scope_lists(shared: &net::Shared, lists: &ScopeLists) {
+    let files = lists
+        .include
+        .iter()
+        .map(|p| (p, true))
+        .chain(lists.exclude.iter().map(|p| (p, false)));
+    let mut any = false;
+    for (path, include) in files {
+        any = true;
+        let option = if include {
+            "--scope-urls"
+        } else {
+            "--scope-exclude-urls"
+        };
+        let text = net::read_url_list(std::path::Path::new(path)).unwrap_or_else(|e| {
+            eprintln!("{option} {path}: {e}");
+            std::process::exit(1);
+        });
+        let out = shared.scope.lock().import_url_list(&text, include);
+        eprintln!(
+            "scope: {path}: added {} {} rule(s), {} already there, {} line(s) not URLs",
+            out.added,
+            if include { "include" } else { "exclude" },
+            out.present,
+            out.bad
+        );
+    }
+    if any {
+        let mut scope = shared.scope.lock();
+        if !scope.advanced_mode() {
+            *scope = net::ScopeRules::with_advanced(
+                scope.rules().to_vec(),
+                scope.advanced_rules().to_vec(),
+                true,
+            );
+            eprintln!("scope: advanced scope control is on for this run");
+        }
+    }
+}
+
+/// `--export-ca DIR` (#1038): write the CA certificate as PEM and DER into
+/// DIR, as Discover and Proxy settings do, and say where. A folder that
+/// cannot be written ends the run.
+fn export_ca(shared: &net::Shared, dir: &str) {
+    use webprobe_core::ca_export::{DER_NAME, PEM_NAME, write_ca};
+    for (name, bytes) in [
+        (PEM_NAME, shared.mitm.ca_pem().as_bytes().to_vec()),
+        (DER_NAME, shared.mitm.ca_der().to_vec()),
+    ] {
+        match write_ca(dir, name, &bytes) {
+            Ok(path) => eprintln!("CA certificate written to {}", path.display()),
+            Err(e) => {
+                eprintln!("--export-ca {dir}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
 /// Command-line certificates go before the project's: the first match wins.
 fn add_client_certs(shared: &net::Shared, rules: Vec<net::ClientCertRule>) {
     if !rules.is_empty() {
@@ -490,14 +615,60 @@ fn add_client_certs(shared: &net::Shared, rules: Vec<net::ClientCertRule>) {
     }
 }
 
+/// --config-file's certificates go in front of the project's, merged the
+/// way the desktop merges them: a project entry with the same host and
+/// certificate is dropped, and each drop is printed (#698 l, #886 item 4).
+fn add_config_certs(shared: &net::Shared, config: Vec<net::ClientCertRule>) {
+    if config.is_empty() {
+        return;
+    }
+    let (merged, notes) = {
+        let certs = shared.egress.client_certs.lock();
+        net::ClientCertRule::merge_config_rules(&config, &certs)
+    };
+    *shared.egress.client_certs.lock() = merged;
+    for note in notes {
+        eprintln!("{note}");
+    }
+}
+
 /// --project names a file that exists: open it, as Burp's --project-file
 /// does. Its settings and what it recorded go into the engine, and the run
 /// adds to it. A file that cannot be read as a project ends the run, so it
 /// is never overwritten.
+#[cfg(test)]
 fn open_project(shared: &net::Shared, path: Option<&str>) -> Option<project::ProjectData> {
+    let mut certs = None;
+    let data = open_project_with(shared, path, &mut certs);
+    print_client_cert_notes(shared, certs.as_ref());
+    data
+}
+
+/// The client-certificate notes for the rules in effect (#698 a, i;
+/// #886 item 6): printed once the config-file and command-line rules are in,
+/// so a project entry they replaced gets no note about its key.
+fn print_client_cert_notes(shared: &net::Shared, load: Option<&project::ClientCertLoad>) {
+    let Some(load) = load else {
+        return;
+    };
+    let rules = shared.egress.client_certs.lock().clone();
+    for note in project::notes_for_effective_client_certs(load, &rules) {
+        eprintln!("{note}");
+    }
+}
+
+/// [`open_project`] that hands back the client-certificate load in `certs`
+/// instead of printing its notes.
+fn open_project_with(
+    shared: &net::Shared,
+    path: Option<&str>,
+    certs: &mut Option<project::ClientCertLoad>,
+) -> Option<project::ProjectData> {
     let path = path?;
     let file = std::path::Path::new(path);
     if !file.exists() {
+        // #642: a new project at this path gets its own id.
+        webprobe_core::ext_calls::open_project_identity(shared, path, None);
         return None;
     }
     match project::load(file) {
@@ -505,13 +676,13 @@ fn open_project(shared: &net::Shared, path: Option<&str>) -> Option<project::Pro
             // The port is --port, a headless proxy never holds a message,
             // and unfinished tasks stay in the file: listeners, interception
             // and those tasks are not restored.
-            let client_cert_load = project::apply_engine_settings(shared, &data);
+            // #698 a, i: the desktop shows the certificate notes on open; a
+            // headless run prints them, from the same one read of the key
+            // files, once the rules in effect are known.
+            *certs = Some(project::apply_engine_settings(shared, &data));
             project::apply_engine_content(shared, &data);
-            // #698 a, i: the desktop shows these on open; a headless run
-            // prints them, from the same one read of the key files.
-            for note in project::notes_for_client_cert_load(&client_cert_load) {
-                eprintln!("{note}");
-            }
+            // #642: the project's saved id (an older file: its path's id).
+            webprobe_core::ext_calls::open_project_identity(shared, path, Some(&data.project_id));
             // #698 g: a project written by a newer build says so on load.
             if let Some(warning) = project::version_floor_warning(&data) {
                 eprintln!("{warning}");
@@ -695,7 +866,8 @@ impl BambdaPrint {
 
 fn proxy(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
-    let (listener, http, api, scan_configs, config_certs, config_scope) = load_burp_configs(&flags);
+    let (listener, http, api, scan_configs, config_certs, (config_scope, config_oos)) =
+        load_burp_configs(&flags);
     // Without a --config-file the headless default stays 8090; with one,
     // the config's listener port applies and an explicit --port beats it.
     let default_port = if flags.config_files.is_empty() {
@@ -729,18 +901,38 @@ fn proxy(mut args: Vec<String>) {
     let scan_concurrency = take_scan_concurrency(&mut args);
     let static_js = take_static_js(&mut args);
     let client_certs = take_client_certs(&mut args);
+    let export_ca_dir = take_opt(&mut args, "--export-ca");
+    let scope_lists = take_scope_lists(&mut args);
     let extensions = take_extension_args(&mut args, |k| std::env::var(k).ok());
     if let Some(problem) = leftover_problem(&args, false) {
         usage_because(&problem);
     }
     let shared = net::Shared::new();
     // The project's settings first; options given on the command line win.
-    let opened = open_project(&shared, project_file.as_deref());
+    let mut cert_load = None;
+    let opened = open_project_with(&shared, project_file.as_deref(), &mut cert_load);
+    // Upstream and SOCKS proxies from --user-config-file, over the project's.
+    for f in &flags.user_config_files {
+        if let Some(json) = std::fs::read_to_string(f)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        {
+            let mut notes = Vec::new();
+            burp_config::apply_user_connections(&json, &shared, &mut notes);
+            for n in notes {
+                eprintln!("{f}: {n}");
+            }
+        }
+    }
     // --config-file's certificates sit between the project's and the
     // --client-cert ones: the later, explicit source wins, so splicing the
     // command line last leaves it first.
-    add_client_certs(&shared, config_certs);
+    add_config_certs(&shared, config_certs);
     add_client_certs(&shared, client_certs);
+    print_client_cert_notes(&shared, cert_load.as_ref());
+    if let Some(dir) = export_ca_dir.as_deref() {
+        export_ca(&shared, dir);
+    }
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
     }
@@ -750,6 +942,16 @@ fn proxy(mut args: Vec<String>) {
     if let Some(scope) = config_scope.clone() {
         *shared.scope.lock() = scope;
     }
+    // #831: and its out-of-scope request handling.
+    if let Some(oos) = config_oos.clone() {
+        net::set_out_of_scope_requests(&shared, oos);
+    }
+    // #1007: the user's enabled library BChecks run here too.
+    webprobe_core::bcheck_library::install(
+        &shared,
+        webprobe_core::bcheck_library::library_dir().as_deref(),
+    );
+    apply_scope_lists(&shared, &scope_lists);
     apply_scan_configs(&shared, &scan_configs);
     let collab_pump = pick_collaborator(collaborator, &collab_args, opened.as_ref())
         .map(|choice| start_collaborator(&shared, &choice));
@@ -936,19 +1138,36 @@ fn take_collab_args(args: &mut Vec<String>) -> CollabArgs {
     }
 }
 
-fn read_collab_token(a: &CollabArgs) -> Result<String, String> {
-    match (&a.token_env, &a.token_file) {
+/// The Collaborator token from --collaborator-token-env or
+/// --collaborator-token-file, with the environment lookup given, so a test does
+/// not depend on the process environment (#887). A token with a control
+/// character is refused here, naming where it came from.
+fn read_collab_token_with(
+    a: &CollabArgs,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, String> {
+    let (token, source) = match (&a.token_env, &a.token_file) {
         (Some(_), Some(_)) => {
-            Err("give --collaborator-token-env or --collaborator-token-file, not both".into())
+            return Err(
+                "give --collaborator-token-env or --collaborator-token-file, not both".into(),
+            );
         }
-        (Some(name), None) => std::env::var(name)
-            .map(|t| t.trim().to_string())
-            .map_err(|_| format!("--collaborator-token-env {name}: the variable is not set")),
-        (None, Some(path)) => std::fs::read_to_string(path)
-            .map(|t| t.trim().to_string())
-            .map_err(|e| format!("--collaborator-token-file {path}: {e}")),
-        (None, None) => Ok(String::new()),
-    }
+        (Some(name), None) => (
+            env(name).map(|t| t.trim().to_string()).ok_or_else(|| {
+                format!("--collaborator-token-env {name}: the variable is not set")
+            })?,
+            format!("--collaborator-token-env {name}"),
+        ),
+        (None, Some(path)) => (
+            std::fs::read_to_string(path)
+                .map(|t| t.trim().to_string())
+                .map_err(|e| format!("--collaborator-token-file {path}: {e}"))?,
+            format!("--collaborator-token-file {path}"),
+        ),
+        (None, None) => return Ok(String::new()),
+    };
+    webprobe_core::interactsh::check_token(&token).map_err(|e| format!("{source}: {e}"))?;
+    Ok(token)
 }
 
 /// Pick the Collaborator server. An explicit `--collaborator SERVER` wins.
@@ -960,7 +1179,16 @@ fn choose_collaborator(
     args: &CollabArgs,
     saved: Option<&str>,
 ) -> Result<Option<CollabChoice>, String> {
-    let token = read_collab_token(args)?;
+    choose_collaborator_with(explicit, args, saved, &|name| std::env::var(name).ok())
+}
+
+fn choose_collaborator_with(
+    explicit: Option<String>,
+    args: &CollabArgs,
+    saved: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<CollabChoice>, String> {
+    let token = read_collab_token_with(args, env)?;
     if let Some(server) = explicit {
         return Ok(Some(CollabChoice {
             server,
@@ -1004,10 +1232,24 @@ fn pick_collaborator(
 
 fn scan_urls(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
-    let (_listener, http, _api, scan_configs, config_certs, config_scope) =
+    let (_listener, http, _api, scan_configs, config_certs, (config_scope, config_oos)) =
         load_burp_configs(&flags);
     let crawl = take_flag(&mut args, "--crawl");
     let report_file = take_opt(&mut args, "--report");
+    // Roadmap F-20: JUnit XML beside --report's formats, and a severity
+    // threshold that decides the process exit code.
+    let junit_file = take_opt(&mut args, "--junit");
+    // Roadmap F-24: compare the run's issues with an earlier project's.
+    let baseline_file = take_opt(&mut args, "--baseline");
+    let diff_report_file = take_opt(&mut args, "--diff-report");
+    let fail_on = match take_opt(&mut args, "--fail-on").as_deref() {
+        None => None,
+        Some("high") => Some(0),
+        Some("medium") => Some(1),
+        Some("low") => Some(2),
+        Some("info") | Some("information") => Some(3),
+        Some(_) => usage(),
+    };
     // AR-02: out-of-band checks need Collaborator payloads, which only the
     // desktop app used to mint. Opt-in: the scan contacts this server.
     let collaborator = take_opt(&mut args, "--collaborator");
@@ -1037,6 +1279,8 @@ fn scan_urls(mut args: Vec<String>) {
     }
     let request_https = take_flag(&mut args, "--https");
     let client_certs = take_client_certs(&mut args);
+    let export_ca_dir = take_opt(&mut args, "--export-ca");
+    let scope_lists = take_scope_lists(&mut args);
     let extensions = take_extension_args(&mut args, |k| std::env::var(k).ok());
     if let Some(problem) = leftover_problem(&args, request_files.is_empty()) {
         usage_because(&problem);
@@ -1052,12 +1296,30 @@ fn scan_urls(mut args: Vec<String>) {
         .collect();
     let shared = net::Shared::new();
     // The project's settings first; options given on the command line win.
-    let opened = open_project(&shared, project_file.as_deref());
+    let mut cert_load = None;
+    let opened = open_project_with(&shared, project_file.as_deref(), &mut cert_load);
+    // Upstream and SOCKS proxies from --user-config-file, over the project's.
+    for f in &flags.user_config_files {
+        if let Some(json) = std::fs::read_to_string(f)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        {
+            let mut notes = Vec::new();
+            burp_config::apply_user_connections(&json, &shared, &mut notes);
+            for n in notes {
+                eprintln!("{f}: {n}");
+            }
+        }
+    }
     // --config-file's certificates sit between the project's and the
     // --client-cert ones: the later, explicit source wins, so splicing the
     // command line last leaves it first.
-    add_client_certs(&shared, config_certs);
+    add_config_certs(&shared, config_certs);
     add_client_certs(&shared, client_certs);
+    print_client_cert_notes(&shared, cert_load.as_ref());
+    if let Some(dir) = export_ca_dir.as_deref() {
+        export_ca(&shared, dir);
+    }
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
     }
@@ -1071,6 +1333,16 @@ fn scan_urls(mut args: Vec<String>) {
     if let Some(scope) = config_scope.clone() {
         *shared.scope.lock() = scope;
     }
+    // #831: and its out-of-scope request handling.
+    if let Some(oos) = config_oos.clone() {
+        net::set_out_of_scope_requests(&shared, oos);
+    }
+    // #1007: the user's enabled library BChecks run here too.
+    webprobe_core::bcheck_library::install(
+        &shared,
+        webprobe_core::bcheck_library::library_dir().as_deref(),
+    );
+    apply_scope_lists(&shared, &scope_lists);
     apply_scan_configs(&shared, &scan_configs);
     static_js.apply(&shared);
     // The run's settings, scope and certificates are all in place: extensions
@@ -1121,6 +1393,42 @@ fn scan_urls(mut args: Vec<String>) {
         found.len(),
         started.elapsed().as_secs_f32()
     );
+    // Roadmap F-24: with --baseline, compare against that project's stored
+    // issues by the engine's merge key (name, host, path, pervasive id).
+    let baseline_diff =
+        baseline_file
+            .as_deref()
+            .map(|path| match project::load(std::path::Path::new(path)) {
+                Ok(data) => {
+                    let d = webprobe_report::diff::diff(&data.issues, &issues);
+                    eprintln!(
+                        "baseline {path}: {} new, {} still open, {} resolved",
+                        d.new_issues.len(),
+                        d.open.len(),
+                        d.resolved.len()
+                    );
+                    d
+                }
+                Err(e) => {
+                    eprintln!("could not read baseline {path}: {e}");
+                    std::process::exit(1);
+                }
+            });
+    if let Some(path) = diff_report_file {
+        match &baseline_diff {
+            Some(d) => match std::fs::write(&path, webprobe_report::diff::render_html(d)) {
+                Ok(()) => eprintln!("scan diff written to {path}"),
+                Err(e) => {
+                    eprintln!("could not write {path}: {e}");
+                    std::process::exit(1);
+                }
+            },
+            None => {
+                eprintln!("--diff-report needs --baseline");
+                std::process::exit(1);
+            }
+        }
+    }
     if let Some(path) = &project_file {
         match save_project(&shared, path, opened) {
             Ok(()) => eprintln!("saved the scan to {path}"),
@@ -1144,13 +1452,56 @@ fn scan_urls(mut args: Vec<String>) {
             report::KnowledgeBase::default()
         });
         let items = report::build_report_issues(&chosen, &known, &kb);
-        let text = report::render(&items, &options, webprobe_core::util::now_secs());
+        let text = webprobe_report::render(&items, &options, webprobe_core::util::now_secs());
         match std::fs::write(&path, text) {
             Ok(()) => eprintln!("report of {} issue(s) written to {path}", items.len()),
             Err(e) => {
                 eprintln!("could not write {path}: {e}");
                 std::process::exit(1);
             }
+        }
+    }
+    if let Some(path) = junit_file {
+        // A fresh selection with default options: JUnit has no per-format
+        // choices, and --report's options stay its own.
+        let mut known: Vec<net::HistEntry> = shared.crawl.items.snapshot();
+        known.extend(shared.history.snapshot().iter().cloned());
+        let chosen = report::select_issues(&issues, &report::ReportOptions::default());
+        let kb = report::KnowledgeBase::discover_checked().unwrap_or_else(|missing| {
+            eprintln!("{missing}");
+            report::KnowledgeBase::default()
+        });
+        let items = report::build_report_issues(&chosen, &known, &kb);
+        let text = webprobe_report::junit::junit_report(&items, fail_on.unwrap_or(0));
+        match std::fs::write(&path, text) {
+            Ok(()) => eprintln!("JUnit report of {} issue(s) written to {path}", items.len()),
+            Err(e) => {
+                eprintln!("could not write {path}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    // The threshold gate runs last, after every artifact is written, so a
+    // CI run keeps its reports on a breach.
+    if let Some(threshold) = fail_on {
+        // With --baseline the gate counts only New issues: CI fails on
+        // newly introduced risk, not on findings it already knows.
+        let (breaches, scope) = match &baseline_diff {
+            Some(d) => (d.new_breaches(threshold), "new "),
+            None => (
+                found
+                    .iter()
+                    .filter(|i| !i.false_positive && report::severity_index(&i.sev) <= threshold)
+                    .count(),
+                "",
+            ),
+        };
+        if breaches > 0 {
+            eprintln!(
+                "--fail-on {}: {breaches} {scope}issue(s) at or above it",
+                report::SEVERITIES[threshold].to_ascii_lowercase()
+            );
+            std::process::exit(4);
         }
     }
 }
@@ -1324,8 +1675,19 @@ fn decode_cmd(mut args: Vec<String>) {
 }
 
 fn main() {
+    // #1191: Script-mode match and replace rules run through the sidecar.
+    webprobe_core::mr_script::install();
     webprobe_core::diagnostics::init_stderr();
     webprobe_core::register_runtime();
+    // #1026 (1): built with the `keychain` feature, a headless run uses the
+    // same OS key store as the desktop, so a project's key references
+    // resolve here too. A default build keeps the in-memory store: a
+    // reference reads as missing and says so, and no key is ever written
+    // into the project in its place.
+    #[cfg(feature = "keychain")]
+    webprobe_core::keystore::set_key_store(std::sync::Arc::new(
+        webprobe_core::keystore::OsKeyStore,
+    ));
     let mut args: Vec<String> = std::env::args().skip(1).collect();
     if args.is_empty() {
         usage();
@@ -1362,14 +1724,107 @@ fn main() {
 
 #[cfg(test)]
 mod tests {
+    /// #1026 (1): a default build installs no OS key store, so a project's
+    /// key reference reads as missing on open, the note names the
+    /// reference, and no key is loaded in its place.
+    #[cfg(not(feature = "keychain"))]
+    #[test]
+    fn a_default_build_reports_a_key_reference_as_missing() {
+        let shared = net::Shared::in_memory();
+        let (cert_pem, _key) = shared.mitm.client_certificate("client").unwrap();
+        let reference =
+            webprobe_core::keystore::new_client_cert_key_reference("kc.test", &cert_pem).unwrap();
+        let mut data = project::ProjectData::default();
+        data.proxy.client_certificates = vec![project::ProjectClientCertificate {
+            host: "kc.test".into(),
+            certificate_pem: cert_pem,
+            key_keychain: reference.clone(),
+            ..Default::default()
+        }];
+        let load = project::apply_engine_settings(&shared, &data);
+        assert_eq!(
+            load.keychain_missing,
+            vec![("kc.test".to_string(), reference.clone())]
+        );
+        assert!(load.rules[0].key_pem.is_empty());
+        assert_eq!(
+            load.rules[0].key_keychain, reference,
+            "the reference is kept"
+        );
+        let notes = project::notes_for_client_cert_load(&load);
+        assert!(notes.iter().any(|n| n.contains(&reference)), "{notes:?}");
+    }
+
+    /// #886 item 6: a project entry a config-file rule replaced gets no
+    /// missing-key note; one still in effect does.
+    #[test]
+    fn notes_describe_only_the_rules_in_effect() {
+        let shared = net::Shared::in_memory();
+        let (cert, key) = shared.mitm.client_certificate("client").unwrap();
+        let mut data = project::ProjectData::default();
+        data.proxy.client_certificates = ["gone.test", "kept.test"]
+            .iter()
+            .map(|h| project::ProjectClientCertificate {
+                host: (*h).into(),
+                certificate_pem: cert.clone(),
+                key_path: "/definitely/not/there/key.pem".into(),
+                ..Default::default()
+            })
+            .collect();
+        let load = project::apply_engine_settings(&shared, &data);
+        add_config_certs(
+            &shared,
+            vec![net::ClientCertRule {
+                host_pattern: "GONE.test".into(),
+                cert_pem: cert.clone(),
+                key_pem: key,
+                ..Default::default()
+            }],
+        );
+        let rules = shared.egress.client_certs.lock().clone();
+        let notes = project::notes_for_effective_client_certs(&load, &rules);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].contains("kept.test") && !notes[0].contains("gone.test"),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn config_file_certificates_replace_the_matching_project_entry() {
+        // #886 item 4: a --config-file certificate drops the project entry
+        // with the same host (any case) and certificate, as the desktop does.
+        let shared = net::Shared::in_memory();
+        let rule = |host: &str, cert: &str| net::ClientCertRule {
+            host_pattern: host.into(),
+            cert_pem: cert.into(),
+            ..Default::default()
+        };
+        shared.egress.client_certs.lock().extend([
+            rule("h.test", "CERT"),
+            rule("other.test", "CERT2"),
+            rule("same-cert.test", "CERT"),
+        ]);
+        add_config_certs(&shared, vec![rule("H.test", "CERT")]);
+        let rules = shared.egress.client_certs.lock();
+        assert_eq!(rules.len(), 3);
+        assert_eq!(rules[0].host_pattern, "H.test");
+        assert_eq!(rules[1].host_pattern, "other.test");
+        assert_eq!(
+            rules[2].host_pattern, "same-cert.test",
+            "another host's rule stays"
+        );
+    }
+
     /// #985: Decoder operations from the command line, chained left to right.
     #[test]
     fn decode_runs_the_named_operations_in_order() {
         assert_eq!(run_decode("hex-encode", "255"), Ok("ff".into()));
-        // "hi?" -> base64 "aGk/" -> URL-encoded "aGk%2F".
+        // "hi?" -> base64 "aGk/" -> URL-encoded, every byte as Burp's
+        // Decoder does (#894).
         assert_eq!(
             run_decode("base64-encode,url-encode", "hi?"),
-            Ok("aGk%2F".into())
+            Ok("%61%47%6b%2f".into())
         );
         assert_eq!(
             run_decode("Base64-Decode, rot13", "dXJ5eWI="),
@@ -1522,13 +1977,41 @@ mod tests {
     /// #842: the flag with nothing saved, or a token source that is missing,
     /// fails with a message that names the problem.
     #[test]
+    fn a_token_with_a_control_character_is_refused() {
+        for bad in ["abc\r\nX-Evil: 1", "a\nb", "a\u{0}b", "a\tb"] {
+            let err = choose_collaborator_with(
+                Some("collab.example".into()),
+                &collab_args(false, Some("WP_TOKEN"), None),
+                None,
+                &|_| Some(bad.to_string()),
+            )
+            .unwrap_err();
+            assert!(err.contains("--collaborator-token-env WP_TOKEN"), "{err}");
+            assert!(err.contains("control character"), "{err}");
+        }
+        // Surrounding whitespace, a trailing newline included, is trimmed.
+        let ok = choose_collaborator_with(
+            Some("collab.example".into()),
+            &collab_args(false, Some("WP_TOKEN"), None),
+            None,
+            &|_| Some(" s3cret-token\n".to_string()),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(ok.token, "s3cret-token");
+    }
+
+    #[test]
     fn a_missing_saved_server_or_token_source_is_a_clear_error() {
         let none = choose_collaborator(None, &collab_args(true, None, None), None).unwrap_err();
         assert!(none.contains("saves no Collaborator server"), "{none}");
-        let env = choose_collaborator(
+        // The lookup is injected, so a variable of that name in the test's
+        // environment cannot make this pass or fail (#887).
+        let env = choose_collaborator_with(
             None,
             &collab_args(true, Some("WP_NO_SUCH_COLLAB_TOKEN_842"), None),
             Some("collab.example"),
+            &|_| None,
         )
         .unwrap_err();
         assert!(
@@ -1776,6 +2259,7 @@ mod tests {
             type_id: 1,
             evidence: Vec::new(),
             ident: String::new(),
+            insertion_point: String::new(),
         }
     }
 

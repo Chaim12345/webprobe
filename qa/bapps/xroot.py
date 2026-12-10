@@ -4,21 +4,44 @@
 MCP shots capture only the egui window; Swing windows shown by the Montoya
 bridge (Turbo Intruder, Reshaper, ...) are separate X windows and never
 appear in them. This captures the whole X root via xwd and converts with
-zlib/struct. Usage: xroot.py OUT.png   (DISPLAY from the environment).
+zlib/struct. Usage: xroot.py OUT.png [--settle N]   (DISPLAY from the
+environment). --settle N dumps the root up to N times, a second apart, and
+keeps the first dump that matches the one before it, so a Swing repaint that
+lags on Xvfb has finished before the capture (#706 item 15).
 """
 import os
+import shutil
 import struct
 import subprocess
 import sys
+import time
 import zlib
 
 
 def main():
     out = sys.argv[1]
+    if not os.environ.get("DISPLAY"):
+        sys.exit("HARNESS: DISPLAY is not set; xroot captures the QA display only")
+    if shutil.which("xwd") is None:
+        sys.exit("HARNESS: xwd not found (Debian/Ubuntu package x11-apps); "
+                 "see qa/bapps/README.md dependencies (#706 item 20)")
+    settle = 1
+    if len(sys.argv) > 3 and sys.argv[2] == "--settle":
+        settle = max(1, int(sys.argv[3]))
     xwd_path = out + ".xwd"
-    subprocess.run(["xwd", "-root", "-silent", "-out", xwd_path], check=True)
-    with open(xwd_path, "rb") as fh:
-        d = fh.read()
+    d = None
+    for i in range(settle):
+        if i:
+            time.sleep(1)
+        subprocess.run(["xwd", "-root", "-silent", "-out", xwd_path], check=True)
+        with open(xwd_path, "rb") as fh:
+            prev, d = d, fh.read()
+        if prev == d:
+            break
+    else:
+        if settle > 1:
+            print(f"xroot: screen still changing after {settle} dumps; "
+                  "kept the last", file=sys.stderr)
     os.remove(xwd_path)
     be = struct.unpack(">25I", d[:100])
     hsize, w, h, bpl = be[0], be[4], be[5], be[12]

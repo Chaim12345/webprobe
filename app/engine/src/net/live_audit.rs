@@ -64,6 +64,22 @@ impl LiveAudit {
         false
     }
 
+    /// [`Self::enqueue`] for a tool's own send (#1028): the entry travels
+    /// with that send's context, and a full queue waits for room instead of
+    /// running the checks on the sender's thread, so the worker keeps the
+    /// stateful passive checks in order. False when no worker runs.
+    pub fn enqueue_wait(&self, entry: &HistEntry, context: SendContext) -> bool {
+        let Some(sender) = self.queue.lock().clone() else {
+            return false;
+        };
+        *self.pending() += 1;
+        if sender.send((entry.clone(), context)).is_ok() {
+            return true;
+        }
+        self.finished_one();
+        false
+    }
+
     /// The worker finished (or gave up on) one queued entry.
     pub fn finished_one(&self) {
         let mut n = self.pending();

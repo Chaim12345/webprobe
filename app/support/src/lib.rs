@@ -4,6 +4,7 @@
 //! poison-tolerant sync wrappers.
 
 pub mod body;
+pub mod cancel;
 pub mod charset;
 pub mod compare;
 pub mod dedup;
@@ -15,6 +16,8 @@ mod haraka_tables;
 pub mod hash_list;
 pub mod hist;
 pub mod hotkey;
+pub mod html_forms;
+pub mod ids;
 pub mod insertion;
 pub mod intercept_rules;
 pub mod io_traits;

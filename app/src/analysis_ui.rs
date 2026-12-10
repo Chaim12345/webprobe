@@ -83,16 +83,26 @@ pub fn show_sequencer_report(ui: &mut Ui, report: &analysis::SequencerReport) {
 
 // ================= Comparer =================
 
-/// Bit-level results (Burp's Sequencer summary): the overall rating, the
-/// effective entropy at each significance level, a bar per bit position and
-/// the export buttons. `export_path` is the file the buttons write to.
+/// The Sequencer results (Burp's analysis window): the overall result, the
+/// effective entropy at each significance level, the reliability, notes, a
+/// bar per bit, the character- and bit-level test details and the export
+/// buttons. `export_path` is the file the buttons write to.
 pub fn show_bit_report(
     ui: &mut egui::Ui,
-    report: &crate::seq_bits::BitReport,
+    report: &crate::seq_bits::Report,
     samples: &[Vec<u8>],
     export_path: &mut String,
 ) {
     use crate::seq_bits as sb;
+    let heading = |ui: &mut Ui, text: &str| {
+        ui.add_space(6.0);
+        ui.label(
+            egui::RichText::new(text)
+                .strong()
+                .size(13.0)
+                .color(theme::ink()),
+        );
+    };
     ui.add_space(10.0);
     ui.label(
         egui::RichText::new("Overall result")
@@ -100,18 +110,8 @@ pub fn show_bit_report(
             .size(14.0)
             .color(theme::ink()),
     );
-    ui.label(
-        egui::RichText::new(sb::summary(report))
-            .size(12.5)
-            .color(theme::ink_dim()),
-    );
-    ui.add_space(6.0);
-    ui.label(
-        egui::RichText::new("Effective entropy")
-            .strong()
-            .size(13.0)
-            .color(theme::ink()),
-    );
+    hint(ui, &sb::summary(report));
+    heading(ui, "Effective entropy");
     egui::Grid::new("seq_effective_entropy")
         .striped(true)
         .num_columns(2)
@@ -128,36 +128,50 @@ pub fn show_bit_report(
                     .color(theme::ink_faint()),
             );
             ui.end_row();
-            for (label, bits) in sb::LEVEL_LABELS.iter().zip(report.effective_entropy) {
+            for (label, bits) in sb::LEVEL_LABELS.iter().zip(report.overall) {
                 ui.label(egui::RichText::new(*label).size(12.5).color(theme::ink()));
                 ui.label(
-                    egui::RichText::new(format!("{bits} of {}", report.token_bits))
+                    egui::RichText::new(sb::decimal(bits))
                         .size(12.5)
                         .color(theme::ink_dim()),
                 );
                 ui.end_row();
             }
         });
+    heading(ui, "Reliability");
+    hint(ui, &sb::reliability_text(report));
+    for note in sb::notes(report) {
+        hint(ui, &note);
+    }
+    heading(ui, "Sample");
+    hint(
+        ui,
+        &format!(
+            "{} tokens, length {} to {} ({} padded), {} bits analysed per token.",
+            report.samples, report.min_length, report.max_length, report.padded, report.total_bits
+        ),
+    );
     ui.add_space(6.0);
     ui.label(
         egui::RichText::new(
-            "Bit-level results (one bar per variable bit position; higher test p-value, red fails at 1%)",
+            "Bit-level significance (one bar per bit, bit 0 at the left; red is below 1%)",
         )
         .size(12.5)
         .color(theme::ink()),
     );
-    // One bar per bit: height is the combined p-value on a log scale from
-    // 0.001% (empty) to 100% (full), as in Burp's bit-level chart.
+    // One bar per bit: height is the significance on a log scale from
+    // 0.0001% (empty) to 100% (full).
+    let sig = &report.bit_significance;
     let width = ui
         .available_width()
-        .min(report.bits.len() as f32 * 6.0 + 2.0)
+        .min(sig.len() as f32 * 6.0 + 2.0)
         .max(60.0);
     let (rect, _) = ui.allocate_exact_size(egui::vec2(width, 90.0), egui::Sense::hover());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 0.0, theme::chrome());
-    let step = rect.width() / report.bits.len().max(1) as f32;
-    for (i, bit) in report.bits.iter().enumerate() {
-        let frac = ((bit.combined.max(1e-5).log10() + 5.0) / 5.0).clamp(0.0, 1.0) as f32;
+    let step = rect.width() / sig.len().max(1) as f32;
+    for (i, &p) in sig.iter().enumerate() {
+        let frac = ((p.max(1e-6).log10() + 6.0) / 6.0).clamp(0.0, 1.0) as f32;
         let x0 = rect.left() + i as f32 * step;
         let bar = egui::Rect::from_min_max(
             egui::pos2(x0 + 0.5, rect.bottom() - 2.0 - frac * (rect.height() - 4.0)),
@@ -166,19 +180,23 @@ pub fn show_bit_report(
         painter.rect_filled(
             bar,
             0.0,
-            if bit.combined >= 0.01 {
+            if p >= 0.01 {
                 c(theme::GOOD)
             } else {
                 c(theme::BAD)
             },
         );
     }
+    show_test_details(ui, report);
     ui.add_space(6.0);
     ui.horizontal(|ui| {
-        ui.add(
-            egui::TextEdit::singleline(export_path)
-                .hint_text("file")
-                .desired_width(260.0),
+        crate::file_chooser::path_field(
+            ui,
+            "analysis_export",
+            export_path,
+            "file",
+            290.0,
+            crate::file_chooser::Mode::Save,
         );
         let write = |what: &str, bytes: Vec<u8>, path: &str| {
             if path.trim().is_empty() {
@@ -223,4 +241,91 @@ pub fn show_bit_report(
             );
         }
     });
+}
+
+/// One collapsible section per test: significance summary, FIPS passes and
+/// the anomalies Burp lists (the first 100, with the total).
+fn show_test_details(ui: &mut Ui, report: &crate::seq_bits::Report) {
+    use crate::seq_bits as sb;
+    let anomalies = |ui: &mut Ui, a: &sb::Anomalies| {
+        for item in &a.items {
+            hint(ui, item);
+        }
+        if a.total > a.items.len() {
+            hint(ui, &format!("... {} more", a.total - a.items.len()));
+        }
+    };
+    let lowest = |v: &[f64]| v.iter().copied().fold(1.0f64, f64::min);
+    ui.add_space(6.0);
+    egui::CollapsingHeader::new("Character-level analysis")
+        .id_salt("seq_char_level")
+        .show(ui, |ui| {
+            if report.char_tests_skipped {
+                hint(
+                    ui,
+                    "Not performed: the sample is too small for the character set.",
+                );
+            }
+            for (name, test) in [
+                ("Count analysis", &report.count),
+                ("Transition analysis", &report.transitions),
+            ] {
+                let Some(t) = test else { continue };
+                ui.label(egui::RichText::new(name).strong().size(12.5));
+                egui::Grid::new(("seq_char_grid", name))
+                    .striped(true)
+                    .num_columns(3)
+                    .show(ui, |ui| {
+                        for h in ["Position", "Characters", "Significance"] {
+                            ui.label(egui::RichText::new(h).size(12.0).color(theme::ink_faint()));
+                        }
+                        ui.end_row();
+                        for (j, p) in t.significance.iter().enumerate() {
+                            ui.monospace(j.to_string());
+                            ui.monospace(report.charset_sizes[j].to_string());
+                            ui.monospace(number(*p));
+                            ui.end_row();
+                        }
+                    });
+                anomalies(ui, &t.anomalies);
+            }
+        });
+    egui::CollapsingHeader::new("Bit-level analysis")
+        .id_salt("seq_bit_level")
+        .show(ui, |ui| {
+            for (name, test) in [
+                ("FIPS monobit test", &report.monobit),
+                ("FIPS poker test", &report.poker),
+                ("FIPS runs tests", &report.runs),
+                ("FIPS long runs test", &report.long_run),
+                ("Spectral tests", &report.spectral),
+                ("Correlation test", &report.correlation),
+            ] {
+                let Some(t) = test else { continue };
+                let mut line = format!(
+                    "{name}: lowest significance {}",
+                    number(lowest(&t.significance))
+                );
+                if let Some(pass) = &t.fips_pass {
+                    line.push_str(&format!(
+                        ", {} of {} bits pass FIPS 140-2",
+                        pass.iter().filter(|p| **p).count(),
+                        pass.len()
+                    ));
+                }
+                ui.label(egui::RichText::new(line).size(12.5).color(theme::ink()));
+                anomalies(ui, &t.anomalies);
+            }
+            if let Some(cz) = &report.compression {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Compression test: highest ratio {}",
+                        number(cz.ratio.iter().copied().fold(0.0f64, f64::max))
+                    ))
+                    .size(12.5)
+                    .color(theme::ink()),
+                );
+                anomalies(ui, &cz.notes);
+            }
+        });
 }

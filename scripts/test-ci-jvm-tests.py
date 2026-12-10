@@ -66,6 +66,39 @@ class JvmGateTests(unittest.TestCase):
             module.validate_log(NAMES + "test result: ok. 5 passed; 0 failed; 0 ignored;\n" * 2)
 
 
+LEGACY_NAMES = "".join(f"test {name} ... ok\n" for name in module.JAR_DEPENDENT_TESTS)
+LEGACY_OK = LEGACY_NAMES + "test result: ok. 10 passed; 0 failed; 0 ignored;"
+
+
+class LegacyGateTests(unittest.TestCase):
+    def test_legacy_ok(self):
+        module.validate_legacy_log(LEGACY_OK)
+
+    def test_legacy_skip_rejected(self):
+        with self.assertRaises(ValueError):
+            module.validate_legacy_log(
+                "skipping: no user-supplied Burp jar\n" + LEGACY_OK
+            )
+
+    def test_legacy_missing_name_rejected(self):
+        with self.assertRaises(ValueError):
+            module.validate_legacy_log(
+                LEGACY_NAMES.split("\n", 1)[1] + "test result: ok. 10 passed; 0 failed; 0 ignored;"
+            )
+
+    def test_legacy_too_few_rejected(self):
+        with self.assertRaises(ValueError):
+            module.validate_legacy_log(
+                LEGACY_NAMES + "test result: ok. 4 passed; 0 failed; 0 ignored;"
+            )
+
+    def test_legacy_failure_rejected(self):
+        with self.assertRaises(ValueError):
+            module.validate_legacy_log(
+                LEGACY_NAMES + "test result: FAILED. 9 passed; 1 failed; 0 ignored;"
+            )
+
+
 DEMO_NAME = f"test {module.DEMO_TEST} ... ok\n"
 DEMO_OK = DEMO_NAME + "test result: ok. 1 passed; 0 failed; 0 ignored;"
 

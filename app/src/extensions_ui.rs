@@ -5,12 +5,80 @@ use eframe::egui::{self, RichText, Ui};
 use crate::App;
 use crate::theme::{self, c};
 
+/// F-21: the "may this extension use WebProbe AI?" queue. The engine's
+/// consent hook (installed in `main`) pushes one entry and blocks the
+/// extension's call until the frame loop answers; consent is per extension
+/// per session and is never persisted. An app that exits with a question
+/// open answers it Deny: the dropped receiver makes the hook return false.
+/// One unanswered question: the extension's id and its answer channel.
+pub type AiConsentQueue = std::sync::Arc<
+    std::sync::Mutex<std::collections::VecDeque<(String, std::sync::mpsc::Sender<bool>)>>,
+>;
+
+#[derive(Default)]
+pub struct AiConsent {
+    pub pending: AiConsentQueue,
+}
+
+impl AiConsent {
+    /// The engine's consent question: enqueue, wake the UI, wait for the
+    /// answer. `wake` repaints the window (`Shared::wake` in the app).
+    pub fn hook(
+        &self,
+        wake: impl Fn() + Send + Sync + 'static,
+    ) -> webprobe_core::ext_ai::ConsentHook {
+        let pending = std::sync::Arc::clone(&self.pending);
+        Box::new(move |ext| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            pending.lock().unwrap().push_back((ext.to_string(), tx));
+            wake();
+            rx.recv().unwrap_or(false)
+        })
+    }
+}
+
+/// The oldest unanswered AI consent question, as a modal over whichever
+/// tab is shown (called from the frame loop).
+pub fn show_ai_consent(app: &mut App, ctx: &egui::Context) {
+    let ext = {
+        let p = app.ext.ai_consent.pending.lock().unwrap();
+        match p.front() {
+            Some((e, _)) => e.clone(),
+            None => return,
+        }
+    };
+    let mut answer = None;
+    egui::Window::new("WebProbe AI")
+        .default_pos(theme::window_pos(ctx))
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.label(format!("The extension \"{ext}\" wants to use WebProbe AI."));
+            ui.label("The prompt content it sends goes to the configured AI endpoint.");
+            ui.label("Allow it for this session?");
+            ui.horizontal(|ui| {
+                if ui.button("Allow").clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Deny").clicked() {
+                    answer = Some(false);
+                }
+            });
+        });
+    if let Some(allow) = answer {
+        let q = app.ext.ai_consent.pending.lock().unwrap().pop_front();
+        if let Some((_, tx)) = q {
+            let _ = tx.send(allow);
+        }
+    }
+}
+
 pub fn extensions(app: &mut App, ui: &mut Ui) {
     // Burp's Extensions (live 52685): Installed | BApp Store | APIs | Custom
     // scan checks | Bambda library | Extensions settings. Installed shows the
     // system-impact bar, the extension table with Add / Remove / Up / Down,
     // and Details / Output / Errors for the selection.
-    if let Some(v) = crate::ui::sub_tabs_pub(
+    if let Some(v) = crate::msgpane::sub_tabs(
         ui,
         &[
             "Installed",
@@ -38,6 +106,7 @@ pub fn extensions(app: &mut App, ui: &mut Ui) {
                     .color(theme::ink()),
             );
             ui.label(RichText::new("WebProbe extension API v1: any program speaking JSON lines on stdin/stdout can edit or drop requests and responses, report issues of its own declared types and show a tab (docs/extensions.md; example: extensions/examples/marker_reflection.py). Montoya API: Java extensions run against Burp's own Montoya classes through the sidecar JVM (initialize, logging, request/response continue-or-drop). Rust extensions implement ProxyHooks in-process.").size(12.5).color(theme::ink_dim()));
+            api_doc_links(ui);
         }
         3 => bcheck_checks(app, ui),
         4 => crate::bambda_ui::show(app, ui),
@@ -57,8 +126,88 @@ pub fn extensions(app: &mut App, ui: &mut Ui) {
                     .size(12.5)
                     .color(theme::ink_dim()),
             );
+            ui.add_space(8.0);
+            extension_settings(ui);
         }
     }
+}
+
+/// #1009: Burp's Java extension settings, saved per user. Changes apply to
+/// the next start (startup reload) and the next extension load (library
+/// folder).
+fn extension_settings(ui: &mut Ui) {
+    let id = egui::Id::unique("ext_settings");
+    let before: webprobe_core::ext_store::ExtSettings = ui
+        .data_mut(|d| d.get_temp(id))
+        .unwrap_or_else(webprobe_core::ext_store::load_ext_settings);
+    let mut s = before.clone();
+    ui.checkbox(
+        &mut s.reload_on_startup,
+        "Automatically reload extensions on startup",
+    )
+    .on_hover_text("Off: the installed extensions are listed at start but not loaded.");
+    ui.checkbox(
+        &mut s.hide_reload_dialog,
+        "Hide the load dialog when an extension loads successfully",
+    );
+    ui.add_space(6.0);
+    ui.label(RichText::new("Java environment").strong().size(13.0));
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Folder for loading library JAR files (optional)").size(12.5));
+        ui.add(egui::TextEdit::singleline(&mut s.java_library_dir).desired_width(320.0));
+    });
+    let jars = s.library_jars().len();
+    if !s.java_library_dir.trim().is_empty() {
+        ui.label(
+            RichText::new(format!(
+                "{jars} jar(s) in the folder go on every Java extension's class path."
+            ))
+            .size(12.0)
+            .color(theme::ink_dim()),
+        );
+    }
+    if s != before
+        && let Err(e) = webprobe_core::ext_store::save_ext_settings(&s)
+    {
+        crate::feedback::toast(
+            crate::feedback::Level::Error,
+            format!("Could not save the extension settings: {e}"),
+        );
+    }
+    ui.data_mut(|d| d.insert_temp(id, s));
+}
+
+/// The public Montoya API javadoc (#1006).
+pub(crate) const MONTOYA_JAVADOC_URL: &str =
+    "https://portswigger.github.io/burp-extensions-montoya-api/javadoc/";
+/// The public BApp Store page, for downloading a BApp by hand (#1005).
+pub(crate) const BAPP_STORE_URL: &str = "https://portswigger.net/bappstore";
+/// WebProbe's own extension API guide, built in so it reads offline (#1006).
+const EXTENSION_API_GUIDE: &str = include_str!("../docs/extensions.md");
+
+/// Extensions > APIs: where the full API documentation is (#1006): the
+/// public Montoya javadoc, and WebProbe's own guide shown in place. No
+/// source browser.
+fn api_doc_links(ui: &mut Ui) {
+    ui.add_space(8.0);
+    ui.hyperlink_to(
+        "Montoya API reference (javadoc, opens in your browser)",
+        MONTOYA_JAVADOC_URL,
+    );
+    egui::CollapsingHeader::new("WebProbe extension API guide")
+        .id_salt("ext_api_guide")
+        .show(ui, |ui| {
+            egui::ScrollArea::vertical()
+                .max_height(420.0)
+                .show(ui, |ui| {
+                    ui.label(
+                        RichText::new(EXTENSION_API_GUIDE)
+                            .monospace()
+                            .size(12.0)
+                            .color(theme::ink_dim()),
+                    );
+                });
+        });
 }
 
 /// Extensions > BApp Store: the installable catalogue
@@ -74,6 +223,21 @@ fn bapp_store(app: &mut App, ui: &mut Ui) {
             .color(theme::ink()),
     );
     ui.label(RichText::new("Extensions in this installation's catalogue. Install starts one in the background and keeps it in your extension list. Burp .jar extensions (BApps) load through Installed > Add > Java.").size(12.5).color(theme::ink_dim()));
+    // #1005: no online catalogue; point to the public page for a manual
+    // download, then Installed > Add. WebProbe fetches nothing from it.
+    ui.horizontal_wrapped(|ui| {
+        ui.label(
+            RichText::new("More BApps:")
+                .size(12.5)
+                .color(theme::ink_dim()),
+        );
+        ui.hyperlink_to("download one from the BApp Store web page", BAPP_STORE_URL);
+        ui.label(
+            RichText::new("and add the file under Installed.")
+                .size(12.5)
+                .color(theme::ink_dim()),
+        );
+    });
     ui.add_space(6.0);
     let Some(dir) = ext_store::catalogue_dir() else {
         ui.label(RichText::new("The extension catalogue could not be written out to WebProbe's data directory (set WEBPROBE_EXTENSIONS_DIR or WEBPROBE_DATA_DIR).").size(12.5).color(theme::ink_dim()));
@@ -206,6 +370,34 @@ fn bapp_store(app: &mut App, ui: &mut Ui) {
 /// Extensions > Installed: the extension table (Add / Remove / Up / Down,
 /// enable checkbox) and Details / Output / Errors / the extension's own tab
 /// for the selection. User-added extensions are remembered (ext_store).
+/// #1003: whether an extension's name matches the Installed table's
+/// Search (any case; everything when the search is empty).
+pub(crate) fn name_matches(name: &str, search: &str) -> bool {
+    let needle = search.trim().to_lowercase();
+    needle.is_empty() || name.to_lowercase().contains(&needle)
+}
+
+/// #1003: switch "Reload extension automatically when file changes" for the
+/// loaded extension at `index` (the watcher starts when one asks for it).
+/// False when it has no file (a built-in extension) and nothing changed.
+pub(crate) fn set_auto_reload(
+    shared: &std::sync::Arc<webprobe_core::net::Shared>,
+    index: usize,
+    on: bool,
+) -> bool {
+    let changed = webprobe_core::ext_host::with_host(shared, |h| {
+        h.extensions
+            .get_mut(index)
+            .and_then(|e| e.source.as_mut())
+            .map(|s| s.auto_reload = on)
+            .is_some()
+    });
+    if changed && on {
+        webprobe_core::ext_store::watch_for_changes(shared);
+    }
+    changed
+}
+
 fn extensions_installed(app: &mut App, ui: &mut Ui) {
     use std::sync::atomic::Ordering as O;
     use webprobe_core::ext_store;
@@ -278,6 +470,16 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
         });
     }
     ui.add_space(6.0);
+    // #1003: Burp's Search above the Installed table (it matches names).
+    ui.horizontal(|ui| {
+        ui.add_space(8.0 + 90.0 + 8.0);
+        ui.label("Search:");
+        ui.add(
+            egui::TextEdit::singleline(&mut app.ext.search)
+                .desired_width(260.0)
+                .hint_text("Extension name"),
+        );
+    });
     let mut action: Option<&str> = None;
     ui.horizontal_top(|ui| {
         ui.add_space(8.0);
@@ -298,40 +500,49 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
             crate::table::Column::new("Loaded", 60.0),
             crate::table::Column::new("Type", 70.0),
             crate::table::Column::new("Name", 360.0),
-            crate::table::Column::new("Hooks", 360.0),
+            crate::table::Column::new("Hooks", 300.0),
+            crate::table::Column::new("Auto-reload", 90.0),
         ];
-        let rows: Vec<(usize, bool, String, String, String)> =
-            webprobe_core::ext_host::with_host(&app.shared, |h| {
-                h.extensions
-                    .iter()
-                    .enumerate()
-                    .map(|(i, e)| {
-                        let hooks = e.hooks.hooks_registered().to_string();
-                        let ty = match &e.source {
-                            Some(src) => src.kind.label(),
-                            None if hooks.contains("sidecar") => "Java",
-                            None if hooks.contains("process") => "Process",
-                            None => "Rust",
-                        };
-                        let name = if e.hooks.healthy() {
-                            e.hooks.extension_name().to_string()
-                        } else {
-                            format!("{} (stopped)", e.hooks.extension_name())
-                        };
-                        (i, e.enabled, ty.to_string(), name, hooks)
-                    })
-                    .collect()
-            });
+        type Row = (usize, bool, String, String, String, Option<bool>);
+        let rows: Vec<Row> = webprobe_core::ext_host::with_host(&app.shared, |h| {
+            h.extensions
+                .iter()
+                .enumerate()
+                .map(|(i, e)| {
+                    let hooks = e.hooks.hooks_registered().to_string();
+                    let ty = match &e.source {
+                        Some(src) => src.kind.label(),
+                        None if hooks.contains("sidecar") => "Java",
+                        None if hooks.contains("process") => "Process",
+                        None => "Rust",
+                    };
+                    let name = if e.hooks.healthy() {
+                        e.hooks.extension_name().to_string()
+                    } else {
+                        format!("{} (stopped)", e.hooks.extension_name())
+                    };
+                    let auto = e.source.as_ref().map(|s| s.auto_reload);
+                    (i, e.enabled, ty.to_string(), name, hooks, auto)
+                })
+                .collect()
+        });
+        let search = app.ext.search.clone();
+        let rows: Vec<Row> = rows
+            .into_iter()
+            .filter(|r| name_matches(&r.3, &search))
+            .collect();
         let mut st = app.ext.table.clone();
         let mut rows = rows;
         crate::table::sort_rows(&mut rows, &st, |r, col| match col {
             0 => r.1.to_string(),
             1 => r.2.clone(),
             2 => r.3.clone(),
-            _ => r.4.clone(),
+            3 => r.4.clone(),
+            _ => format!("{:?}", r.5),
         });
         let mut pick = None;
         let mut toggle = None;
+        let mut auto_toggle = None;
         let sel = app.ext.sel;
         ui.allocate_ui_with_layout(
             egui::vec2(ui.available_width() - 16.0, 160.0),
@@ -345,7 +556,7 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                     &mut st,
                     19.0,
                     130.0,
-                    &mut |(i, en, ty, name, hooks), ui| {
+                    &mut |(i, en, ty, name, hooks, auto), ui| {
                         let rr = egui::Rect::from_min_size(
                             ui.cursor().min,
                             egui::vec2(ui.available_width(), 19.0),
@@ -371,11 +582,25 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                                 crate::table::cell_w(
                                     ui,
                                     &cols[3],
-                                    360.0,
+                                    300.0,
                                     hooks.clone(),
                                     None,
                                     19.0,
                                 );
+                                ui.add_space(crate::table::DIVIDER);
+                                // #1003: "Reload extension automatically when
+                                // file changes" (#1002); built-in extensions
+                                // have no file to watch.
+                                let mut on = auto.unwrap_or(false);
+                                if ui
+                                    .add_enabled(auto.is_some(), egui::Checkbox::new(&mut on, ""))
+                                    .on_hover_text(
+                                        "Reload extension automatically when file changes",
+                                    )
+                                    .changed()
+                                {
+                                    auto_toggle = Some((*i, on));
+                                }
                             })
                             .response
                             .interact(egui::Sense::click());
@@ -389,6 +614,11 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
         app.ext.table = st;
         if pick.is_some() {
             app.ext.sel = pick;
+        }
+        if let Some((i, on)) = auto_toggle
+            && set_auto_reload(&app.shared, i, on)
+        {
+            save(app);
         }
         if let Some(i) = toggle {
             {
@@ -527,16 +757,25 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                         ];
                         if let Some(src) = source {
                             rows.push(("Source", format!("{} {}", src.kind.label(), src.source)));
-                            // Dependency view: the runtime it needs and whether it is there.
-                            let rt = webprobe_core::ext_store::runtime_of(src);
-                            let ok = webprobe_core::ext_store::program_available(&rt);
-                            rows.push((
-                                "Runtime",
-                                format!(
-                                    "{rt} ({})",
-                                    if ok { "available" } else { "not found on PATH" }
-                                ),
-                            ));
+                            // Dependency view: the runtime it needs and whether
+                            // it is there. A Wasm extension's runtime is
+                            // embedded, so there is nothing to find on PATH.
+                            match webprobe_core::ext_store::runtime_of(src) {
+                                Some(rt) => {
+                                    let ok = webprobe_core::ext_store::program_available(&rt);
+                                    rows.push((
+                                        "Runtime",
+                                        format!(
+                                            "{rt} ({})",
+                                            if ok { "available" } else { "not found on PATH" }
+                                        ),
+                                    ));
+                                }
+                                None => rows.push((
+                                    "Runtime",
+                                    "wasmtime (embedded in WebProbe)".to_string(),
+                                )),
+                            }
                         }
                         if let Some(t) = hooks.tab_title() {
                             rows.push(("Tab", t));
@@ -594,8 +833,22 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                     .color(theme::ink()),
                 );
             }
-            (k, Some((_, hooks, _))) => {
+            (k, Some((_, hooks, src))) => {
                 let want_err = k == 2;
+                // #1002: a stream routed to a file or the console says
+                // where it went; the lines kept here are the last ones.
+                let stream = if want_err {
+                    webprobe_core::ext_store::Stream::Errors
+                } else {
+                    webprobe_core::ext_store::Stream::Output
+                };
+                if let Some(note) = src.as_ref().and_then(|s| s.routing.elsewhere(stream)) {
+                    ui.label(
+                        RichText::new(format!("{note}. The last lines are kept here too."))
+                            .size(12.5)
+                            .color(theme::ink_dim()),
+                    );
+                }
                 let name = hooks.extension_name().to_string();
                 for ev in events.iter().filter(|e| {
                     e.contains(name.as_str()) || e.contains("Sidecar") || e.contains("Extension")
@@ -611,114 +864,352 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                         );
                     }
                 }
-                if want_err {
-                    for e in hooks.errors() {
-                        ui.label(
-                            RichText::new(e)
-                                .monospace()
-                                .size(12.0)
-                                .color(theme::ink_dim()),
-                        );
-                    }
+                for e in stream_lines(hooks.as_ref(), want_err) {
+                    ui.label(
+                        RichText::new(e)
+                            .monospace()
+                            .size(12.0)
+                            .color(theme::ink_dim()),
+                    );
                 }
             }
         });
-    if app.ext.add_open {
-        let mut open = true;
-        let loading = app.ext.loading.load(O::SeqCst);
-        egui::Window::new("Load extension")
-            .default_pos(crate::theme::window_pos(ui.ctx()))
-            .open(&mut open)
-            .collapsible(false)
-            .default_width(560.0)
-            .show(ui.ctx(), |ui| {
-                ui.label(RichText::new("Extension details").strong().size(13.0));
-                ui.horizontal(|ui| {
-                    ui.label("Extension type:");
-                    ui.radio_value(
-                        &mut app.ext.add_kind,
-                        ext_store::Kind::Process,
-                        "WebProbe (process)",
-                    );
-                    ui.radio_value(
-                        &mut app.ext.add_kind,
-                        ext_store::Kind::Java,
-                        "Java (Montoya API, sidecar JVM)",
-                    );
-                });
-                ui.horizontal(|ui| {
-                    let (label, hint) = match app.ext.add_kind {
-                        ext_store::Kind::Process => (
-                            "Command:",
-                            "python3 -I extensions/examples/marker_reflection.py",
-                        ),
-                        ext_store::Kind::Java => {
-                            ("Extension file (.jar):", "/path/to/extension.jar")
-                        }
-                    };
-                    ui.label(label);
-                    ui.add_enabled(
-                        !loading,
-                        egui::TextEdit::singleline(&mut app.ext.add_path)
-                            .hint_text(hint)
-                            .desired_width(360.0),
-                    );
-                });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    let next = egui::Button::new(
-                        RichText::new(if loading { "Loading..." } else { "Next" })
-                            .strong()
-                            .color(egui::Color32::WHITE),
-                    )
-                    .fill(c(theme::ORANGE_1));
-                    if ui
-                        .add_enabled(!loading && !app.ext.add_path.trim().is_empty(), next)
-                        .clicked()
-                    {
-                        let item = ext_store::Installed {
-                            kind: app.ext.add_kind,
-                            source: app.ext.add_path.trim().to_string(),
-                            enabled: true,
-                        };
-                        app.ext.loading.store(true, O::SeqCst);
-                        let (flag, done, shared) = (
-                            std::sync::Arc::clone(&app.ext.loading),
-                            std::sync::Arc::clone(&app.ext.add_done),
-                            std::sync::Arc::clone(&app.shared),
-                        );
-                        ext_store::start_in_background(&app.shared, item, move |res| {
-                            flag.store(false, O::SeqCst);
-                            match res {
-                                Ok(name) => {
-                                    done.store(true, O::SeqCst);
-                                    // The dialog closes; its field is emptied when it
-                                    // opens again (ExtView::open_add_dialog).
-                                    if let Err(e) = ext_store::save(&ext_store::current(&shared)) {
-                                        shared.log(&format!(
-                                            "Could not save the extension list: {e}"
-                                        ));
-                                    }
-                                    crate::feedback::toast(
-                                        crate::feedback::Level::Success,
-                                        format!("Loaded extension {name}"),
-                                    );
-                                }
-                                Err(e) => crate::feedback::toast(
-                                    crate::feedback::Level::Error,
-                                    format!("Could not load the extension: {e}"),
-                                ),
+    add_dialog(app, ui.ctx());
+}
+
+/// The Add dialog's result screen (#1002): whether the load worked, and
+/// the extension's output and errors (or why it failed).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AddResult {
+    pub loaded: bool,
+    pub name: String,
+    pub output: Vec<String>,
+    pub errors: Vec<String>,
+    /// The instance just added: its lines are read as they arrive, so
+    /// startup output written after the load still shows (#1002 review).
+    pub live: Option<webprobe_core::ext_store::LiveHooks>,
+}
+
+impl AddResult {
+    /// The output and error lines to show now.
+    pub fn lines(&self) -> (Vec<String>, Vec<String>) {
+        match &self.live {
+            Some(live) => split_streams(live.lines()),
+            None => (self.output.clone(), self.errors.clone()),
+        }
+    }
+}
+
+/// #1002: an extension's kept lines split into its output and its errors.
+/// Sidecar lines carry "[out] " / "[error] "; a process extension's are
+/// "stderr: " lines (errors).
+/// The lines an installed extension's Output (`want_err` false) or Errors
+/// tab shows. The sidecar keeps both streams in one list, `[out] ` marking
+/// the extension's output; before this the Errors tab showed all of it and
+/// the Output tab showed none (an extension's printOutput was invisible
+/// where Burp shows it).
+pub(crate) fn stream_lines(
+    hooks: &dyn webprobe_core::ext_host::ProxyHooks,
+    want_err: bool,
+) -> Vec<String> {
+    let (output, errors) = split_streams(hooks.errors());
+    if want_err { errors } else { output }
+}
+
+pub(crate) fn split_streams(lines: Vec<String>) -> (Vec<String>, Vec<String>) {
+    let mut output = Vec::new();
+    let mut errors = Vec::new();
+    for line in lines {
+        if let Some(rest) = line.strip_prefix("[out] ") {
+            output.push(rest.to_string());
+        } else if line.starts_with("[event ") {
+            // #1210: an event the extension raised (raiseInfoEvent and the
+            // like) goes to the Event log, as in Burp, not to Errors; Errors
+            // holds what the extension wrote to its error stream.
+            continue;
+        } else {
+            errors.push(
+                line.strip_prefix("[error] ")
+                    .or_else(|| line.strip_prefix("stderr: "))
+                    .unwrap_or(&line)
+                    .to_string(),
+            );
+        }
+    }
+    (output, errors)
+}
+
+/// The result screen for a finished load from the Add dialog.
+pub(crate) fn add_result_of(
+    res: Result<(String, webprobe_core::ext_store::LiveHooks), String>,
+) -> AddResult {
+    match res {
+        Ok((name, live)) => AddResult {
+            loaded: true,
+            name,
+            live: Some(live),
+            ..AddResult::default()
+        },
+        Err(e) => AddResult {
+            loaded: false,
+            errors: e.split(" | ").map(str::to_string).collect(),
+            ..AddResult::default()
+        },
+    }
+}
+
+/// One stream's choice in the Add dialog: Burp's three destinations.
+fn stream_choice(
+    ui: &mut Ui,
+    title: &str,
+    to: &mut webprobe_core::ext_store::OutputTo,
+    file: &mut String,
+    enabled: bool,
+) {
+    ui.label(RichText::new(title).strong().size(12.5));
+    ui.add_enabled_ui(enabled, |ui| {
+        ui.radio_value(
+            to,
+            webprobe_core::ext_store::OutputTo::Console,
+            "Output to system console",
+        );
+        ui.horizontal(|ui| {
+            ui.radio_value(
+                to,
+                webprobe_core::ext_store::OutputTo::File,
+                "Save to file:",
+            );
+            ui.add_enabled(
+                *to == webprobe_core::ext_store::OutputTo::File,
+                egui::TextEdit::singleline(file)
+                    .hint_text("/path/to/output.txt")
+                    .desired_width(300.0),
+            );
+        });
+        ui.radio_value(to, webprobe_core::ext_store::OutputTo::Ui, "Show in UI");
+    });
+}
+
+/// Burp's "Load extension" dialog: the details, then the load's result
+/// with its output and errors (#1002).
+fn add_dialog(app: &mut App, ctx: &egui::Context) {
+    if !app.ext.add_open {
+        return;
+    }
+    let mut open = true;
+    let mut close = false;
+    let loading = app.ext.loading.load(std::sync::atomic::Ordering::SeqCst);
+    let result = app.ext.add_result.lock().ok().and_then(|r| r.clone());
+    // #1009: "Hide the load dialog" closes it once the extension loaded.
+    if result.as_ref().is_some_and(|r| r.loaded)
+        && webprobe_core::ext_store::load_ext_settings().hide_reload_dialog
+    {
+        if let Some(r) = &result {
+            crate::feedback::toast(
+                crate::feedback::Level::Success,
+                format!("Extension loaded: {}", r.name),
+            );
+        }
+        app.ext.add_open = false;
+        if let Ok(mut r) = app.ext.add_result.lock() {
+            *r = None;
+        }
+        return;
+    }
+    egui::Window::new("Load extension")
+        .default_pos(crate::theme::window_pos(ctx))
+        .open(&mut open)
+        .collapsible(false)
+        .default_width(600.0)
+        .show(ctx, |ui| {
+            if let Some(r) = &result {
+                ui.label(
+                    RichText::new(if r.loaded {
+                        format!("The extension loaded successfully: {}", r.name)
+                    } else {
+                        "The extension failed to load".to_string()
+                    })
+                    .strong()
+                    .size(13.0)
+                    .color(if r.loaded {
+                        theme::ink()
+                    } else {
+                        c(theme::BAD)
+                    }),
+                );
+                let (output, errors) = r.lines();
+                for (title, lines, id) in [
+                    ("Output", &output, "ext_add_out"),
+                    ("Errors", &errors, "ext_add_err"),
+                ] {
+                    ui.add_space(6.0);
+                    ui.label(RichText::new(title).strong().size(12.5));
+                    egui::ScrollArea::vertical()
+                        .id_salt(id)
+                        .max_height(140.0)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            if lines.is_empty() {
+                                ui.label(
+                                    RichText::new("(none)").size(12.0).color(theme::ink_faint()),
+                                );
+                            }
+                            for l in lines {
+                                ui.label(
+                                    RichText::new(l)
+                                        .monospace()
+                                        .size(12.0)
+                                        .color(theme::ink_dim()),
+                                );
                             }
                         });
+                }
+                ui.add_space(8.0);
+                if ui.button("Close").clicked() {
+                    close = true;
+                }
+                return;
+            }
+            ui.label(RichText::new("Extension details").strong().size(13.0));
+            ui.horizontal(|ui| {
+                ui.label("Extension type:");
+                ui.radio_value(
+                    &mut app.ext.add_kind,
+                    webprobe_core::ext_store::Kind::Process,
+                    "WebProbe (process)",
+                );
+                ui.radio_value(
+                    &mut app.ext.add_kind,
+                    webprobe_core::ext_store::Kind::Java,
+                    "Java (Montoya API, sidecar JVM)",
+                );
+                ui.radio_value(
+                    &mut app.ext.add_kind,
+                    webprobe_core::ext_store::Kind::Wasm,
+                    "WebAssembly (sandboxed)",
+                );
+            });
+            ui.horizontal(|ui| {
+                let (label, hint) = match app.ext.add_kind {
+                    webprobe_core::ext_store::Kind::Process => (
+                        "Command:",
+                        "python3 -I extensions/examples/marker_reflection.py",
+                    ),
+                    webprobe_core::ext_store::Kind::Java => {
+                        ("Extension file (.jar):", "/path/to/extension.jar")
                     }
-                    if ui.button("Cancel").clicked() {
-                        app.ext.add_open = false;
-                    }
+                    webprobe_core::ext_store::Kind::Wasm => (
+                        "Extension manifest (extension.toml):",
+                        "/path/to/extension/extension.toml",
+                    ),
+                };
+                ui.label(label);
+                ui.add_enabled_ui(!loading, |ui| {
+                    crate::file_chooser::path_field(
+                        ui,
+                        "extension_add",
+                        &mut app.ext.add_path,
+                        hint,
+                        390.0,
+                        crate::file_chooser::Mode::Open,
+                    );
                 });
             });
-        // Close once a load started from the dialog has finished.
-        if !open || app.ext.add_done.swap(false, O::SeqCst) {
-            app.ext.add_open = false;
+            if app.ext.add_kind == webprobe_core::ext_store::Kind::Wasm {
+                ui.label(
+                    RichText::new(
+                        "Wasm extensions are verified (manifest + SHA-256) but cannot start yet: the sandboxed runtime lands with F-25 slice c.",
+                    )
+                    .size(12.0)
+                    .color(theme::ink_dim()),
+                );
+                ui.add_space(4.0);
+            }
+            ui.add_enabled(
+                !loading,
+                egui::Checkbox::new(
+                    &mut app.ext.add_auto_reload,
+                    "Reload extension automatically when file changes",
+                ),
+            );
+            ui.add_space(6.0);
+            let routing = &mut app.ext.add_routing;
+            stream_choice(
+                ui,
+                "Standard output",
+                &mut routing.output,
+                &mut routing.output_file,
+                !loading,
+            );
+            ui.add_space(4.0);
+            stream_choice(
+                ui,
+                "Standard error",
+                &mut routing.errors,
+                &mut routing.errors_file,
+                !loading,
+            );
+            ui.add_space(8.0);
+            let problem = app.ext.add_routing.problem();
+            ui.horizontal(|ui| {
+                let next = egui::Button::new(
+                    RichText::new(if loading { "Loading..." } else { "Next" })
+                        .strong()
+                        .color(egui::Color32::WHITE),
+                )
+                .fill(c(theme::ORANGE_1));
+                if ui
+                    .add_enabled(
+                        !loading && !app.ext.add_path.trim().is_empty() && problem.is_none(),
+                        next,
+                    )
+                    .on_disabled_hover_text(problem.unwrap_or("Enter the extension first"))
+                    .clicked()
+                {
+                    let item = webprobe_core::ext_store::Installed {
+                        kind: app.ext.add_kind,
+                        source: app.ext.add_path.trim().to_string(),
+                        enabled: true,
+                        routing: app.ext.add_routing.clone(),
+                        auto_reload: app.ext.add_auto_reload,
+                    };
+                    app.ext
+                        .loading
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    let (flag, slot, shared) = (
+                        std::sync::Arc::clone(&app.ext.loading),
+                        std::sync::Arc::clone(&app.ext.add_result),
+                        std::sync::Arc::clone(&app.shared),
+                    );
+                    webprobe_core::ext_store::start_in_background_live(
+                        &app.shared,
+                        item,
+                        move |res| {
+                            if res.is_ok()
+                                && let Err(e) = webprobe_core::ext_store::save(
+                                    &webprobe_core::ext_store::current(&shared),
+                                )
+                            {
+                                shared.log(&format!("Could not save the extension list: {e}"));
+                            }
+                            let r = add_result_of(res.map_err(|e| e.to_string()));
+                            if let Ok(mut g) = slot.lock() {
+                                *g = Some(r);
+                            }
+                            flag.store(false, std::sync::atomic::Ordering::SeqCst);
+                            shared.wake();
+                        },
+                    );
+                }
+                if ui.button("Cancel").clicked() {
+                    close = true;
+                }
+            });
+        });
+    if !open || close {
+        app.ext.add_open = false;
+        if let Ok(mut r) = app.ext.add_result.lock() {
+            *r = None;
         }
     }
 }
@@ -843,7 +1334,16 @@ impl BcheckUiCache {
 /// text, and an unbounded read lets a mistyped path stall the UI.
 const BCHECK_MAX_FILE_BYTES: u64 = 1_048_576;
 
+/// The Custom scan checks tab scrolls as a whole: the editor and the
+/// tester below the library can be taller than the window.
 fn bcheck_checks(app: &mut App, ui: &mut Ui) {
+    egui::ScrollArea::vertical()
+        .id_salt("bcheck_checks_scroll")
+        .auto_shrink([false, false])
+        .show(ui, |ui| bcheck_checks_body(app, ui));
+}
+
+fn bcheck_checks_body(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         ui.label(
@@ -858,6 +1358,17 @@ fn bcheck_checks(app: &mut App, ui: &mut Ui) {
         ui.label(RichText::new("BChecks are PortSwigger's definition language for custom scan checks (v2-beta). Loaded checks run in every audit: passive checks on the traffic, active checks per request, host, path and insertion point.").size(12.5).color(theme::ink_dim()));
     });
     ui.add_space(6.0);
+    bcheck_library_table(app, ui);
+    ui.add_space(10.0);
+    ui.horizontal(|ui| {
+        ui.add_space(8.0);
+        ui.label(
+            RichText::new("Loaded in this project")
+                .strong()
+                .size(13.0)
+                .color(theme::ink()),
+        );
+    });
     // Copy the sources out and drop the lock immediately: the scanner
     // threads take the same mutex, and parsing must never happen under it.
     let sources = webprobe_core::scan_config::shared_config(&app.shared)
@@ -911,10 +1422,13 @@ fn bcheck_checks(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         ui.add_space(8.0);
         ui.label(RichText::new("File:").size(12.5).color(theme::ink()));
-        ui.add(
-            egui::TextEdit::singleline(&mut app.ext.bcheck_load_path)
-                .desired_width(360.0)
-                .font(egui::TextStyle::Monospace),
+        crate::file_chooser::path_field(
+            ui,
+            "bcheck_load",
+            &mut app.ext.bcheck_load_path,
+            "/path/to/check.bcheck",
+            390.0,
+            crate::file_chooser::Mode::Open,
         );
         if ui.button("Load").clicked() {
             let path = app.ext.bcheck_load_path.trim();
@@ -951,28 +1465,411 @@ fn bcheck_checks(app: &mut App, ui: &mut Ui) {
             }
         }
     });
-    bambda_checks(app, ui);
 }
 
-/// Extensions > Custom scan checks, second half (S-03): the saved Bambda
-/// passive scan checks and whether each runs after every scan. They are
-/// written, tested and enabled in Extensions > Bambda library.
-fn bambda_checks(app: &mut App, ui: &mut Ui) {
-    use webprobe_core::bambda_library::Store;
-    ui.add_space(14.0);
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
+/// #1007: the BCheck library (per user): Search, Import, New, the table
+/// (Name, Author, Tags, Enabled) and an editor for the selected check.
+fn bcheck_library_table(app: &mut App, ui: &mut Ui) {
+    let Some(dir) = webprobe_core::bcheck_library::library_dir() else {
         ui.label(
-            RichText::new("Custom scan checks (Bambdas)")
-                .strong()
-                .size(14.0)
-                .color(theme::ink()),
+            RichText::new("No configuration folder: the BCheck library is unavailable.").size(12.5),
         );
-    });
+        return;
+    };
+    let id = egui::Id::unique("bcheck_library_ui");
+    let mut st: BcheckLibraryUi = ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
+    let mut changed = false;
+    let mut open_bambda_library = false;
+    let report = |r: Result<String, String>| match r {
+        Ok(m) => crate::feedback::toast(crate::feedback::Level::Success, m),
+        Err(m) => crate::feedback::toast(crate::feedback::Level::Error, m),
+    };
     ui.horizontal(|ui| {
         ui.add_space(8.0);
-        ui.label(RichText::new("A Bambda passive scan check is Java that returns an AuditResult for one exchange; what it raises is reported as \"Bambda generated issue\". Write, test and enable checks in Extensions > Bambda library.").size(12.5).color(theme::ink_dim()));
+        ui.label(RichText::new("Search").size(12.5));
+        ui.add(egui::TextEdit::singleline(&mut st.search).desired_width(180.0));
+        ui.add_space(12.0);
+        crate::file_chooser::path_field(
+            ui,
+            "bcheck_import",
+            &mut st.import_path,
+            "/path/to/check.bcheck",
+            280.0,
+            crate::file_chooser::Mode::Open,
+        );
+        if ui.button("Import").clicked() {
+            let r = webprobe_core::bcheck_library::import(
+                &dir,
+                std::path::Path::new(st.import_path.trim()),
+            );
+            changed |= r.is_ok();
+            report(
+                r.map(|f| format!("Imported {f} into the BCheck library"))
+                    .map_err(|e| format!("BCheck not imported: {e}")),
+            );
+        }
+        ui.add_space(12.0);
+        crate::file_chooser::path_field(
+            ui,
+            "bcheck_export",
+            &mut st.export_path,
+            "/path/to/export.bcheck",
+            220.0,
+            crate::file_chooser::Mode::Save,
+        );
+        if ui.button("New").clicked() {
+            match webprobe_core::bcheck_library::write_new(
+                &dir,
+                "New check",
+                webprobe_core::bcheck_library::TEMPLATE,
+            ) {
+                Ok(f) => {
+                    st.editing = Some((f, webprobe_core::bcheck_library::TEMPLATE.to_string()));
+                    changed = true;
+                }
+                Err(e) => report(Err(format!("Could not create a BCheck: {e}"))),
+            }
+        }
     });
+    let rows = webprobe_core::bcheck_library::list(&dir);
+    let bambdas = bambda_check_states(app, ui);
+    let shown = library_rows(&rows, &bambdas, &st.search);
+    egui::Grid::new("bcheck_library_grid")
+        .striped(true)
+        .num_columns(6)
+        .show(ui, |g| {
+            for h in ["Enabled", "Name", "Type", "Author", "Tags", ""] {
+                g.label(RichText::new(h).size(11.5).color(theme::ink_faint()));
+            }
+            g.end_row();
+            for r in &shown {
+                let mut on = r.enabled;
+                match r.kind {
+                    CheckKind::BCheck => {
+                        if g.checkbox(&mut on, "").changed() {
+                            if let Err(e) =
+                                webprobe_core::bcheck_library::set_enabled(&dir, &r.key, on)
+                            {
+                                report(Err(format!("Could not switch {}: {e}", r.key)));
+                            }
+                            changed = true;
+                        }
+                    }
+                    // A Bambda is Java code: it is enabled where it is
+                    // reviewed and trusted, in the Bambda library.
+                    CheckKind::Bambda => {
+                        g.add_enabled(false, egui::Checkbox::without_text(&mut on))
+                            .on_disabled_hover_text(
+                                "Enable or disable it in Extensions > Bambda library",
+                            );
+                    }
+                }
+                let name = RichText::new(&r.name).size(12.5);
+                match &r.error {
+                    Some(e) => g
+                        .label(name.color(c(theme::BAD)))
+                        .on_hover_text(format!("Invalid; it does not run: {e}")),
+                    None => g.label(name),
+                };
+                g.label(RichText::new(r.kind.label()).size(12.5));
+                g.label(RichText::new(&r.author).size(12.5));
+                g.label(RichText::new(r.tags.join(", ")).size(12.5));
+                g.horizontal(|ui| match r.kind {
+                    CheckKind::BCheck => {
+                        if ui.small_button("Edit").clicked()
+                            && let Ok(src) = webprobe_core::bcheck_library::source(&dir, &r.key)
+                        {
+                            st.editing = Some((r.key.clone(), src));
+                        }
+                        if ui
+                            .small_button("Duplicate")
+                            .on_hover_text("Copy this check into a new library entry")
+                            .clicked()
+                            && let Ok(src) = webprobe_core::bcheck_library::source(&dir, &r.key)
+                        {
+                            // The copy is named "<name> - copy", Burp's naming
+                            // for duplicated rules and macros, so the two rows differ.
+                            let copy_name = format!("{} - copy", r.name);
+                            let src = src.replacen(
+                                &format!("name: \"{}\"", r.name),
+                                &format!("name: \"{copy_name}\""),
+                                1,
+                            );
+                            let res =
+                                webprobe_core::bcheck_library::write_new(&dir, &copy_name, &src);
+                            changed |= res.is_ok();
+                            report(
+                                res.map(|f| format!("Duplicated as {f}"))
+                                    .map_err(|e| format!("Could not duplicate {}: {e}", r.key)),
+                            );
+                        }
+                        if ui
+                            .small_button("Export")
+                            .on_hover_text("Write this check to the export path above")
+                            .clicked()
+                        {
+                            let path = st.export_path.trim().to_string();
+                            let res = if path.is_empty() {
+                                Err("choose an export path first".to_string())
+                            } else {
+                                webprobe_core::bcheck_library::source(&dir, &r.key)
+                                    .map_err(|e| e.to_string())
+                                    .and_then(|src| {
+                                        std::fs::write(&path, src).map_err(|e| e.to_string())
+                                    })
+                            };
+                            report(
+                                res.map(|()| format!("Exported {} to {path}", r.key))
+                                    .map_err(|e| format!("Not exported: {e}")),
+                            );
+                        }
+                        if ui.small_button("Delete").clicked() {
+                            let res = webprobe_core::bcheck_library::remove(&dir, &r.key);
+                            changed |= res.is_ok();
+                            if let Err(e) = res {
+                                report(Err(format!("Could not delete {}: {e}", r.key)));
+                            }
+                        }
+                    }
+                    CheckKind::Bambda => {
+                        if ui
+                            .small_button("Open")
+                            .on_hover_text("Edit, test and enable it in the Bambda library")
+                            .clicked()
+                        {
+                            open_bambda_library = true;
+                        }
+                    }
+                });
+                g.end_row();
+            }
+        });
+    if rows.is_empty() && bambdas.is_empty() {
+        ui.label(
+            RichText::new(
+                "The library is empty: Import a .bcheck file or create one with New. \
+                 Bambda scan checks saved in Extensions > Bambda library are listed here too.",
+            )
+            .size(12.5)
+            .color(theme::ink_dim()),
+        );
+    }
+    let mut close = false;
+    if let Some((file, src)) = &mut st.editing {
+        ui.add_space(6.0);
+        ui.label(RichText::new(format!("Editing {file}")).strong().size(12.5));
+        ui.add(
+            egui::TextEdit::multiline(src)
+                .code_editor()
+                .desired_rows(14)
+                .desired_width(f32::INFINITY),
+        );
+        ui.horizontal(|ui| {
+            if ui.button("Save").clicked() {
+                let r = webprobe_core::bcheck_library::save(&dir, file, src);
+                changed |= r.is_ok();
+                report(
+                    r.map(|()| format!("Saved {file}"))
+                        .map_err(|e| format!("Not saved: {e}")),
+                );
+            }
+            if ui.button("Close").clicked() {
+                close = true;
+            }
+        });
+        // Burp's custom scan check tester: the edited text, saved or not,
+        // run once against a test request.
+        ui.add_space(8.0);
+        ui.label(RichText::new("Test").strong().size(12.5));
+        ui.label(
+            RichText::new(
+                "Runs the check above against one request, as a scan would for that item. \
+                 Requests go only to the request's own host and port; issues are listed here, \
+                 not added to the project.",
+            )
+            .size(12.0)
+            .color(theme::ink_dim()),
+        );
+        ui.add(
+            egui::TextEdit::multiline(&mut st.test_request)
+                .code_editor()
+                .desired_rows(6)
+                .desired_width(f32::INFINITY)
+                .hint_text("GET / HTTP/1.1\nHost: example.com"),
+        );
+        let running = st
+            .test_run
+            .as_ref()
+            .is_some_and(|r| r.report.lock().is_none());
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut st.test_https, "HTTPS");
+            if ui
+                .add_enabled(
+                    !running && !st.test_request.trim().is_empty(),
+                    egui::Button::new("Run test"),
+                )
+                .clicked()
+            {
+                let run = TesterRun {
+                    report: std::sync::Arc::new(crate::sync::Mutex::new(None)),
+                    stop: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+                };
+                let (shared, src, req, https) = (
+                    app.shared.clone(),
+                    src.clone(),
+                    tester_request(&st.test_request),
+                    st.test_https,
+                );
+                let (slot, stop) = (run.report.clone(), run.stop.clone());
+                webprobe_core::util::spawn_named("bcheck-tester", move || {
+                    let r = webprobe_core::scan::bcheck_checks::test_bcheck(
+                        &shared, &src, &req, https, &stop,
+                    );
+                    *slot.lock() = Some(r);
+                    shared.wake();
+                });
+                st.test_run = Some(run);
+            }
+            if running {
+                if ui.button("Stop").clicked()
+                    && let Some(r) = &st.test_run
+                {
+                    r.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                ui.spinner();
+                ui.ctx()
+                    .request_repaint_after(std::time::Duration::from_millis(200));
+            }
+        });
+        if let Some(rep) = st.test_run.as_ref().and_then(|r| r.report.lock().clone()) {
+            let section = |ui: &mut Ui, title: String| {
+                ui.add_space(4.0);
+                ui.label(RichText::new(title).strong().size(12.0));
+            };
+            section(ui, format!("Issues ({})", rep.issues.len()));
+            for (name, sev, conf) in &rep.issues {
+                ui.label(RichText::new(format!("{name}  ({sev}, {conf})")).size(12.0));
+            }
+            section(ui, format!("Requests sent ({})", rep.sent.len()));
+            egui::ScrollArea::vertical()
+                .id_salt("bcheck_tester_sent")
+                .max_height(160.0)
+                .show(ui, |ui| {
+                    for (i, (req, resp)) in rep.sent.iter().enumerate() {
+                        let first = |b: &[u8]| {
+                            String::from_utf8_lossy(
+                                b.split(|c| *c == b'\n').next().unwrap_or_default(),
+                            )
+                            .trim()
+                            .to_string()
+                        };
+                        let status = resp
+                            .as_deref()
+                            .map_or_else(|| "no response".to_string(), first);
+                        ui.label(
+                            RichText::new(format!("{}. {}  ->  {status}", i + 1, first(req)))
+                                .monospace()
+                                .size(11.5),
+                        );
+                    }
+                });
+            section(ui, "Event log".to_string());
+            for line in &rep.log {
+                ui.label(RichText::new(line).size(11.5).color(theme::ink_dim()));
+            }
+        }
+    }
+    if close {
+        st.editing = None;
+    }
+    if changed {
+        webprobe_core::bcheck_library::install(&app.shared, Some(&dir));
+    }
+    if open_bambda_library {
+        app.ext.sub = BAMBDA_LIBRARY_SUB;
+    }
+    ui.data_mut(|d| d.insert_temp(id, st));
+}
+
+/// Extensions > Bambda library's sub-tab index.
+const BAMBDA_LIBRARY_SUB: usize = 4;
+
+/// What kind of custom scan check a library row is (#1007: Burp lists
+/// BChecks and Bambda checks in one table).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CheckKind {
+    BCheck,
+    Bambda,
+}
+
+impl CheckKind {
+    fn label(self) -> &'static str {
+        match self {
+            CheckKind::BCheck => "BCheck",
+            CheckKind::Bambda => "Bambda",
+        }
+    }
+}
+
+/// One row of the Custom scan checks table.
+#[derive(Clone, Debug, PartialEq)]
+struct LibraryRow {
+    kind: CheckKind,
+    /// The BCheck's file name, or the Bambda's id.
+    key: String,
+    name: String,
+    author: String,
+    tags: Vec<String>,
+    enabled: bool,
+    error: Option<String>,
+}
+
+/// The table's rows: the BChecks, then the Bambda scan checks
+/// (`(name, id, enabled)`), each kept when the search matches. A Bambda
+/// matches on its name or on "bambda".
+fn library_rows(
+    bchecks: &[webprobe_core::bcheck_library::LibraryEntry],
+    bambdas: &[(String, String, bool)],
+    search: &str,
+) -> Vec<LibraryRow> {
+    let q = search.trim().to_lowercase();
+    let mut rows: Vec<LibraryRow> = bchecks
+        .iter()
+        .filter(|r| webprobe_core::bcheck_library::matches(r, search))
+        .map(|r| LibraryRow {
+            kind: CheckKind::BCheck,
+            key: r.file.clone(),
+            name: r.name.clone(),
+            author: r.author.clone(),
+            tags: r.tags.clone(),
+            enabled: r.enabled,
+            error: r.error.clone(),
+        })
+        .collect();
+    rows.extend(
+        bambdas
+            .iter()
+            .filter(|(name, _, _)| {
+                q.is_empty() || name.to_lowercase().contains(&q) || "bambda".contains(&q)
+            })
+            .map(|(name, id, on)| LibraryRow {
+                kind: CheckKind::Bambda,
+                key: id.clone(),
+                name: name.clone(),
+                author: String::new(),
+                tags: Vec::new(),
+                enabled: *on,
+                error: None,
+            }),
+    );
+    rows
+}
+
+/// The saved Bambda passive scan checks as `(name, id, enabled)`. Which are
+/// enabled is read from the library's trust file about once a second, not
+/// every frame.
+fn bambda_check_states(app: &mut App, ui: &mut Ui) -> Vec<(String, String, bool)> {
+    use webprobe_core::bambda_library::Store;
     app.bambdas.ensure_loaded();
     let checks: Vec<_> = app
         .bambdas
@@ -982,18 +1879,8 @@ fn bambda_checks(app: &mut App, ui: &mut Ui) {
         .cloned()
         .collect();
     if checks.is_empty() {
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new("No Bambda scan checks are saved.")
-                    .size(12.5)
-                    .color(theme::ink_hint()),
-            );
-        });
-        return;
+        return Vec::new();
     }
-    // Which are enabled is read from the library's trust file about once a
-    // second, not every frame.
     let id = egui::Id::unique("bambda_scan_check_states");
     let now = ui.input(|i| i.time);
     let cached: Option<(f64, Vec<bool>)> = ui.data(|d| d.get_temp(id));
@@ -1006,26 +1893,147 @@ fn bambda_checks(app: &mut App, ui: &mut Ui) {
             states
         }
     };
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        egui::Grid::new("bambda_scan_checks")
-            .striped(true)
-            .show(ui, |ui| {
-                ui.strong("Name");
-                ui.strong("Runs after every scan");
-                ui.end_row();
-                for (check, on) in checks.iter().zip(enabled) {
-                    ui.label(&check.name).on_hover_text(&check.id);
-                    ui.label(if on { "Yes" } else { "No" });
-                    ui.end_row();
-                }
-            });
-    });
+    checks
+        .into_iter()
+        .zip(enabled)
+        .map(|(c, on)| (c.name, c.id, on))
+        .collect()
+}
+
+/// The BCheck library panel's own state (egui temp memory).
+#[derive(Clone, Default)]
+struct BcheckLibraryUi {
+    search: String,
+    import_path: String,
+    /// Where a row's Export writes the check.
+    export_path: String,
+    /// The check open in the editor: its file and the edited text.
+    editing: Option<(String, String)>,
+    /// Burp's custom scan check tester: the test request, its scheme, and
+    /// the run in progress or done.
+    test_request: String,
+    test_https: bool,
+    test_run: Option<TesterRun>,
+}
+
+/// One tester run on its own thread: the report once it finishes, and the
+/// flag its Stop button sets.
+#[derive(Clone)]
+struct TesterRun {
+    report: std::sync::Arc<
+        crate::sync::Mutex<Option<webprobe_core::scan::bcheck_checks::CheckTestReport>>,
+    >,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+/// The tester's request with CRLF line ends and a complete head, whatever
+/// line ends the text box gave it.
+fn tester_request(text: &str) -> Vec<u8> {
+    let mut req = text.replace("\r\n", "\n").replace('\n', "\r\n");
+    if !req.contains("\r\n\r\n") {
+        let trimmed = req.trim_end_matches("\r\n").len();
+        req.truncate(trimmed);
+        req.push_str("\r\n\r\n");
+    }
+    req.into_bytes()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// F-21: the consent hook blocks the asking thread until the answer,
+    /// and the question names the extension.
+    #[test]
+    fn ai_consent_blocks_until_the_ui_answers() {
+        let q = AiConsent::default();
+        let hook = q.hook(|| {});
+        let ask = std::thread::spawn(move || hook("acme.ext"));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!ask.is_finished(), "the hook waits for the answer");
+        let (ext, tx) = q.pending.lock().unwrap().pop_front().unwrap();
+        assert_eq!(ext, "acme.ext");
+        tx.send(true).unwrap();
+        assert!(ask.join().unwrap());
+        // No answer (the app closed) is a denial.
+        let hook = q.hook(|| {});
+        let ask = std::thread::spawn(move || hook("gone.ext"));
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        q.pending.lock().unwrap().pop_front();
+        assert!(!ask.join().unwrap());
+    }
+
+    /// The tester's text box may hold LF line ends and no blank line; the
+    /// request sent is CRLF with a complete head, and a body is kept.
+    #[test]
+    fn tester_request_is_crlf_with_a_complete_head() {
+        assert_eq!(
+            tester_request("GET / HTTP/1.1\nHost: a\n"),
+            b"GET / HTTP/1.1\r\nHost: a\r\n\r\n"
+        );
+        assert_eq!(
+            tester_request("GET / HTTP/1.1\r\nHost: a"),
+            b"GET / HTTP/1.1\r\nHost: a\r\n\r\n"
+        );
+        assert_eq!(
+            tester_request("POST / HTTP/1.1\nHost: a\n\nx=1"),
+            b"POST / HTTP/1.1\r\nHost: a\r\n\r\nx=1"
+        );
+    }
+
+    /// #1007: Burp lists BChecks and Bambda checks in one table; the
+    /// search covers both, and a Bambda keeps its enabled state.
+    #[test]
+    fn one_table_lists_bchecks_then_bambdas_and_searches_both() {
+        let b = webprobe_core::bcheck_library::LibraryEntry {
+            file: "leak.bcheck".into(),
+            enabled: true,
+            name: "Key leak".into(),
+            author: "qa".into(),
+            tags: vec!["xss".into()],
+            error: None,
+        };
+        let bambdas = vec![
+            ("XSS sink".to_string(), "bmb-1".to_string(), false),
+            ("Server banner".to_string(), "bmb-2".to_string(), true),
+        ];
+        let all = library_rows(std::slice::from_ref(&b), &bambdas, "");
+        assert_eq!(
+            all.iter()
+                .map(|r| (r.kind, r.name.as_str(), r.enabled))
+                .collect::<Vec<_>>(),
+            [
+                (CheckKind::BCheck, "Key leak", true),
+                (CheckKind::Bambda, "XSS sink", false),
+                (CheckKind::Bambda, "Server banner", true),
+            ]
+        );
+        let xss = library_rows(std::slice::from_ref(&b), &bambdas, "xss");
+        assert_eq!(
+            xss.iter().map(|r| r.key.as_str()).collect::<Vec<_>>(),
+            ["leak.bcheck", "bmb-1"]
+        );
+        assert_eq!(
+            library_rows(std::slice::from_ref(&b), &bambdas, "bambda").len(),
+            2
+        );
+        assert_eq!(CheckKind::Bambda.label(), "Bambda");
+    }
+
+    /// #1005, #1006: the links are public HTTPS pages and the built-in
+    /// guide is WebProbe's own API document.
+    #[test]
+    fn extension_doc_links_are_public_pages_and_the_guide_is_built_in() {
+        assert_eq!(
+            MONTOYA_JAVADOC_URL,
+            "https://portswigger.github.io/burp-extensions-montoya-api/javadoc/"
+        );
+        assert_eq!(BAPP_STORE_URL, "https://portswigger.net/bappstore");
+        assert!(
+            EXTENSION_API_GUIDE.contains("JSON"),
+            "the guide is the extension API document"
+        );
+    }
 
     #[test]
     fn bcheck_ui_cache_summarizes_valid_and_invalid_sources() {
@@ -1049,5 +2057,153 @@ mod tests {
         let before = format!("{:?}", cache.summaries);
         cache.refresh(&[valid.to_string(), invalid.to_string()]);
         assert_eq!(format!("{:?}", cache.summaries), before);
+    }
+}
+
+#[cfg(test)]
+mod add_dialog_tests {
+    /// #1002: the result screen splits the kept lines into output and
+    /// errors, and a failed load shows why.
+    #[test]
+    fn the_result_screen_splits_output_and_errors() {
+        let (out, err) = super::split_streams(vec![
+            "[out] loaded v2".into(),
+            "[error] warn".into(),
+            "stderr: boom".into(),
+            "bridge: lost".into(),
+        ]);
+        assert_eq!(out, ["loaded v2"]);
+        assert_eq!(err, ["warn", "boom", "bridge: lost"]);
+        let r = super::add_result_of(Err("no class | at line 3".into()));
+        assert!(!r.loaded);
+        assert_eq!(r.lines().1, ["no class", "at line 3"]);
+    }
+
+    /// An installed extension's Output tab shows its printOutput lines and
+    /// its Errors tab everything else, as in Burp.
+    #[test]
+    fn installed_output_and_errors_tabs_split_the_streams() {
+        struct Lines;
+        impl webprobe_core::ext_host::ProxyHooks for Lines {
+            fn extension_name(&self) -> &str {
+                "x"
+            }
+            fn errors(&self) -> Vec<String> {
+                vec![
+                    "[out] Loaded v1".into(),
+                    "[error] bad".into(),
+                    "[out] Print request: GET /".into(),
+                ]
+            }
+        }
+        assert_eq!(
+            super::stream_lines(&Lines, false),
+            ["Loaded v1", "Print request: GET /"]
+        );
+        assert_eq!(super::stream_lines(&Lines, true), ["bad"]);
+    }
+
+    /// #1002 review: the result screen reads the added instance's lines as
+    /// they arrive, not a copy taken when the load finished.
+    #[test]
+    fn the_result_screen_follows_the_added_instance() {
+        struct Lines(std::sync::Mutex<Vec<String>>);
+        impl webprobe_core::ext_host::ProxyHooks for Lines {
+            fn extension_name(&self) -> &str {
+                "x"
+            }
+            fn errors(&self) -> Vec<String> {
+                self.0.lock().unwrap().clone()
+            }
+        }
+        let typed = std::sync::Arc::new(Lines(std::sync::Mutex::new(vec!["[out] v1".into()])));
+        let hooks: std::sync::Arc<dyn webprobe_core::ext_host::ProxyHooks> = typed.clone();
+        let live = webprobe_core::ext_store::LiveHooks(std::sync::Arc::downgrade(&hooks));
+        let r = super::add_result_of(Ok(("x".into(), live)));
+        assert_eq!(r.lines(), (vec!["v1".to_string()], vec![]));
+        typed.0.lock().unwrap().push("[error] late".into());
+        assert_eq!(
+            r.lines(),
+            (vec!["v1".to_string()], vec!["late".to_string()])
+        );
+        drop((hooks, typed));
+        assert_eq!(r.lines(), (vec![], vec![]), "unloaded: nothing to follow");
+    }
+}
+
+#[cfg(test)]
+mod installed_table_tests {
+    use webprobe_core::ext_host::{LoadedExtension, ProxyHooks};
+    use webprobe_core::ext_store::{Installed, Kind};
+
+    struct Named(String);
+    impl ProxyHooks for Named {
+        fn extension_name(&self) -> &str {
+            &self.0
+        }
+    }
+
+    /// #1003 acceptance: with five extensions, typing part of a name leaves
+    /// one row; Auto-reload switched in the table is in the saved list, so
+    /// it survives a restart.
+    #[test]
+    fn search_narrows_the_table_and_auto_reload_is_saved() {
+        let names = [
+            "Logger++",
+            "Autorize",
+            "JWT Editor",
+            "Param Miner",
+            "Turbo Intruder",
+        ];
+        let shared = webprobe_core::net::Shared::in_memory();
+        webprobe_core::ext_host::with_host(&shared, |h| {
+            for (i, n) in names.iter().enumerate() {
+                let mut e = LoadedExtension::new(Named(n.to_string()));
+                e.source = Some(Installed {
+                    kind: Kind::Process,
+                    source: format!("python3 ext{i}.py"),
+                    ..Default::default()
+                });
+                h.extensions.push(e);
+            }
+        });
+        let left: Vec<_> = names
+            .iter()
+            .filter(|n| super::name_matches(n, "miner"))
+            .collect();
+        assert_eq!(left, [&"Param Miner"]);
+        assert_eq!(
+            names.iter().filter(|n| super::name_matches(n, "")).count(),
+            5
+        );
+
+        assert!(super::set_auto_reload(&shared, 3, true));
+        let file = std::env::temp_dir().join(format!("wp-ext-list-{}.json", std::process::id()));
+        webprobe_core::ext_store::save_to(&file, &webprobe_core::ext_store::current(&shared))
+            .unwrap();
+        let restored = webprobe_core::ext_store::load_from(&file);
+        assert!(restored.known[3].auto_reload, "kept across a restart");
+        assert!(!restored.known[2].auto_reload);
+        let _ = std::fs::remove_file(&file);
+        // A built-in extension has no file to watch.
+        webprobe_core::ext_host::with_host(&shared, |h| {
+            h.extensions
+                .push(LoadedExtension::new(Named("built-in".into())))
+        });
+        assert!(!super::set_auto_reload(&shared, 5, true));
+    }
+
+    /// #1210: a raised event is not an error. InQL's "InQL Started" info
+    /// event left a clean load with a non-empty Errors tab.
+    #[test]
+    fn raised_events_stay_out_of_output_and_errors() {
+        let (output, errors) = super::split_streams(vec![
+            "[out] loaded".into(),
+            "[event info] InQL Started".into(),
+            "[event error] raised, not written".into(),
+            "[error] real stderr".into(),
+        ]);
+        assert_eq!(output, vec!["loaded".to_string()]);
+        assert_eq!(errors, vec!["real stderr".to_string()]);
     }
 }

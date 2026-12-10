@@ -10,7 +10,7 @@
 use eframe::egui::{self, RichText, Ui};
 
 use crate::net::{self, HistEntry};
-use crate::theme::{self, c};
+use crate::theme;
 
 #[derive(Clone)]
 pub struct HistoryFilter {
@@ -209,10 +209,12 @@ impl HistoryFilter {
             "script" => self.show_script,
             "XML" => self.show_xml,
             "CSS" => self.show_css,
-            "JSON" | "text" => self.show_other_text,
-            "PNG" | "JPEG" | "GIF" | "ICO" | "image" => self.show_images,
+            // Burp files JSON under script (burp.Zsvz), and RTF with other text.
+            "JSON" => self.show_script,
+            "text" | "RTF" => self.show_other_text,
+            "PNG" | "JPEG" | "GIF" | "BMP" | "TIFF" | "image" => self.show_images,
             "flash" => self.show_flash,
-            "app" => self.show_other_binary,
+            "app" | "sound" | "video" | "woff" => self.show_other_binary,
             _ => true,
         };
         if !shown {
@@ -728,29 +730,7 @@ impl CompiledHistoryFilter<'_> {
 
 /// An iOS-style switch, Burp's "Filter on" control.
 pub fn toggle(on: &mut bool) -> impl egui::Widget + '_ {
-    move |ui: &mut Ui| {
-        let size = egui::vec2(24.0, 13.0);
-        let (rect, mut resp) = ui.allocate_exact_size(size, egui::Sense::click());
-        if resp.clicked() {
-            *on = !*on;
-            resp.mark_changed();
-        }
-        let state = *on;
-        resp.widget_info(|| {
-            egui::WidgetInfo::selected(egui::accesskit::Role::Switch, true, state, "Toggle")
-        });
-        let t = ui.ctx().animate_bool(resp.id, *on);
-        let bg = if *on {
-            c(0x26649D)
-        } else {
-            theme::line_strong()
-        };
-        ui.painter().rect_filled(rect, rect.height() / 2.0, bg);
-        let x = egui::lerp((rect.left() + 6.5)..=(rect.right() - 6.5), t);
-        ui.painter()
-            .circle_filled(egui::pos2(x, rect.center().y), 4.5, egui::Color32::WHITE);
-        resp
-    }
+    crate::widgets::ToggleSwitch::new(on)
 }
 
 #[cfg(test)]
@@ -774,6 +754,7 @@ mod tests {
         HistEntry {
             id: 1,
             ts: 0,
+            item_uuid: None,
             method: method.into(),
             host: host.into(),
             port: 80,
@@ -792,6 +773,9 @@ mod tests {
             audited: false,
             params: false,
             edited: false,
+            orig_req: None,
+            orig_resp: None,
+            timing: None,
             extension: String::new(),
             title: String::new(),
             cookies: String::new(),
@@ -893,12 +877,12 @@ mod tests {
     fn in_scope_uses_the_shared_scope_list() {
         let shared = shared();
         let e = entry("GET", "api.example.com", "/v1", "200", None);
-        // An empty scope means "everything is in scope", as in the original.
+        // An empty scope holds nothing, as in Burp (#909).
         let f = HistoryFilter {
             in_scope_only: true,
             ..Default::default()
         };
-        assert!(f.matches(&e, &shared));
+        assert!(!f.matches(&e, &shared));
 
         // With an include rule, only matching URLs pass.
         shared.scope.lock().push(net::ScopeRule {
@@ -1580,5 +1564,198 @@ mod tests {
         assert_eq!(burp_mime("image/png", b""), "PNG");
         assert_eq!(burp_mime("application/octet-stream", b""), "app");
         assert_eq!(burp_mime("", b"<!DOCTYPE html><html>"), "HTML");
+    }
+}
+
+/// Burp's `proxy.http_history_display_filter` in project options (shape and
+/// defaults from a Burp 2026.7 export,
+/// `qa/burp-comparison-2026-12-07/mcp/project-options.json`).
+impl HistoryFilter {
+    /// The filter as Burp writes it. Settings WebProbe does not offer are
+    /// written with Burp's defaults.
+    pub fn to_burp_options(&self) -> serde_json::Value {
+        use serde_json::json;
+        let hide: Vec<String> = self
+            .hide_items
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
+        json!({
+            "by_annotation": {
+                "show_only_commented_items": false,
+                "show_only_highlighted_items": false
+            },
+            "by_file_extension": {
+                "hide_items": hide,
+                "hide_specific": self.hide_specific,
+                "show_items": ["asp", "aspx", "jsp", "php"],
+                "show_only_specific": false
+            },
+            "by_listener": { "port": "" },
+            "by_mime_type": {
+                "show_css": self.show_css,
+                "show_flash": self.show_flash,
+                "show_html": self.show_html,
+                "show_images": self.show_images,
+                "show_other_binary": self.show_other_binary,
+                "show_other_text": self.show_other_text,
+                "show_script": self.show_script,
+                "show_xml": self.show_xml
+            },
+            "by_request_type": {
+                "hide_items_without_responses": self.hide_without_response,
+                "show_only_in_scope_items": self.in_scope_only,
+                "show_only_parameterized_requests": self.only_parameterized
+            },
+            "by_search": {
+                "case_sensitive": false,
+                "negative_search": false,
+                "regex": self.regex,
+                "term": self.text
+            },
+            "by_status_code": {
+                "show_2xx": self.show_status[0],
+                "show_3xx": self.show_status[1],
+                "show_4xx": self.show_status[2],
+                "show_5xx": self.show_status[3]
+            },
+            "filter_disabled": !self.enabled,
+            "filter_mode": "SETTINGS"
+        })
+    }
+
+    /// Takes the settings a Burp options file holds. Absent keys keep their
+    /// value; settings WebProbe does not offer, when switched on, are
+    /// reported in `notes` and ignored.
+    pub fn apply_burp_options(&mut self, v: &serde_json::Value, notes: &mut Vec<String>) {
+        let flag = |path: &str| v.pointer(path).and_then(serde_json::Value::as_bool);
+        let set = |slot: &mut bool, path: &str| {
+            if let Some(b) = flag(path) {
+                *slot = b;
+            }
+        };
+        if let Some(b) = flag("/filter_disabled") {
+            self.enabled = !b;
+        }
+        set(&mut self.show_css, "/by_mime_type/show_css");
+        set(&mut self.show_flash, "/by_mime_type/show_flash");
+        set(&mut self.show_html, "/by_mime_type/show_html");
+        set(&mut self.show_images, "/by_mime_type/show_images");
+        set(
+            &mut self.show_other_binary,
+            "/by_mime_type/show_other_binary",
+        );
+        set(&mut self.show_other_text, "/by_mime_type/show_other_text");
+        set(&mut self.show_script, "/by_mime_type/show_script");
+        set(&mut self.show_xml, "/by_mime_type/show_xml");
+        for (i, code) in ["2xx", "3xx", "4xx", "5xx"].iter().enumerate() {
+            set(
+                &mut self.show_status[i],
+                &format!("/by_status_code/show_{code}"),
+            );
+        }
+        set(&mut self.hide_specific, "/by_file_extension/hide_specific");
+        if let Some(items) = v
+            .pointer("/by_file_extension/hide_items")
+            .and_then(serde_json::Value::as_array)
+        {
+            self.hide_items = items
+                .iter()
+                .filter_map(serde_json::Value::as_str)
+                .collect::<Vec<_>>()
+                .join(",");
+        }
+        set(
+            &mut self.hide_without_response,
+            "/by_request_type/hide_items_without_responses",
+        );
+        set(
+            &mut self.in_scope_only,
+            "/by_request_type/show_only_in_scope_items",
+        );
+        set(
+            &mut self.only_parameterized,
+            "/by_request_type/show_only_parameterized_requests",
+        );
+        set(&mut self.regex, "/by_search/regex");
+        if let Some(t) = v
+            .pointer("/by_search/term")
+            .and_then(serde_json::Value::as_str)
+        {
+            self.text = t.to_string();
+        }
+        let unsupported = [
+            "/by_annotation/show_only_commented_items",
+            "/by_annotation/show_only_highlighted_items",
+            "/by_file_extension/show_only_specific",
+            "/by_search/case_sensitive",
+            "/by_search/negative_search",
+        ];
+        for path in unsupported {
+            if flag(path) == Some(true) {
+                notes.push(format!(
+                    "proxy.http_history_display_filter{} is not supported; ignored",
+                    path.replace('/', ".")
+                ));
+            }
+        }
+        if v.pointer("/by_listener/port")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|p| !p.is_empty())
+        {
+            notes.push(
+                "proxy.http_history_display_filter.by_listener.port is not supported; ignored"
+                    .to_string(),
+            );
+        }
+        if v.pointer("/filter_mode")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|m| m != "SETTINGS")
+        {
+            notes.push("proxy.http_history_display_filter.filter_mode other than SETTINGS is not supported; the settings filter is used".to_string());
+        }
+    }
+}
+
+#[cfg(test)]
+mod burp_options_tests {
+    use super::HistoryFilter;
+
+    /// A Burp 2026.7 export, read back and written again, gives the same
+    /// `proxy.http_history_display_filter` object.
+    #[test]
+    fn burp_export_round_trips() {
+        let text = include_str!("../../qa/burp-comparison-2026-12-07/mcp/project-options.json");
+        let json: serde_json::Value = serde_json::from_str(text).unwrap();
+        let burp = json.pointer("/proxy/http_history_display_filter").unwrap();
+        let mut f = HistoryFilter::default();
+        let mut notes = Vec::new();
+        f.apply_burp_options(burp, &mut notes);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(&f.to_burp_options(), burp);
+        // A fresh WebProbe filter writes Burp's defaults.
+        assert_eq!(&HistoryFilter::default().to_burp_options(), burp);
+    }
+
+    #[test]
+    fn settings_are_read_and_unsupported_ones_reported() {
+        let v = serde_json::json!({
+            "filter_disabled": true,
+            "by_status_code": { "show_4xx": false },
+            "by_request_type": { "show_only_in_scope_items": true },
+            "by_file_extension": { "hide_items": ["map", "txt"], "show_only_specific": true },
+            "by_search": { "term": "admin", "regex": true, "negative_search": true }
+        });
+        let mut f = HistoryFilter::default();
+        let mut notes = Vec::new();
+        f.apply_burp_options(&v, &mut notes);
+        assert!(!f.enabled && !f.show_status[2] && f.in_scope_only && f.regex);
+        assert_eq!(
+            (f.hide_items.as_str(), f.text.as_str()),
+            ("map,txt", "admin")
+        );
+        assert!(f.show_status[0], "absent keys keep their value");
+        assert_eq!(notes.len(), 2, "{notes:?}");
     }
 }

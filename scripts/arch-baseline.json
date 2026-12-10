@@ -1,48 +1,15 @@
 {
-  "cycles": [
-    [
-      "report:report",
-      "report:sarif"
-    ],
-    [
-      "support:notice",
-      "support:sync"
-    ],
-    [
-      "webprobe:collaborator_ui",
-      "webprobe:discovery",
-      "webprobe:engagement",
-      "webprobe:extensions_ui",
-      "webprobe:intruder_ui",
-      "webprobe:issue_view",
-      "webprobe:manual_issue_ui",
-      "webprobe:menus",
-      "webprobe:msgpane",
-      "webprobe:project_io",
-      "webprobe:project_start",
-      "webprobe:recovery",
-      "webprobe:repeater_groups",
-      "webprobe:repeater_ops",
-      "webprobe:scan_library_ui",
-      "webprobe:sequencer_ui",
-      "webprobe:sessions_ui",
-      "webprobe:settings_dialog",
-      "webprobe:sitemap_compare_ui",
-      "webprobe:tool_state",
-      "webprobe:tools",
-      "webprobe:ui"
-    ]
-  ],
+  "cycles": [],
   "metrics": {
     "allow_attributes": 0,
-    "app_fields": 42,
+    "app_fields": 24,
     "console_prints_core": 0,
     "path_mounts_core": 8,
     "result_string_core": 89,
-    "shared_fields": 35,
+    "shared_fields": 27,
     "test_ca_default_shared": 214,
     "thread_locals": 12,
-    "thread_sleeps": 30,
-    "thread_spawns": 2
+    "thread_sleeps": 25,
+    "thread_spawns": 3
   }
 }

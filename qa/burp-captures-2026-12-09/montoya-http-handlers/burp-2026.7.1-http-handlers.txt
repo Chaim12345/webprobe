@@ -1,0 +1,29 @@
+hh.registered = true
+hh.ext /hello = GET http://127.0.0.1:18777/hello hh=false -> 200 [Set-Cookie: sid=abc; Path=/, Content-Type: text/plain, Content-Length: 5] body=hello ann=/NONE
+hh.ext.events /hello = [req Extensions /hello fromProxy=false fromExt=true scope=false ann=null/NONE id>0=true, resp Extensions /hello 200 ann=null/NONE sameId=true initHH=false]
+hh.ext /echo?edit=1 = GET http://127.0.0.1:18777/echo?edit=1&hh=1 hh=true -> 200 [Content-Type: text/plain, Content-Length: 30, X-HR: 1] body=GET /echo?edit=1&hh=1  cookie= ann=hh-note/PINK
+hh.ext.events /echo?edit=1 = [req Extensions /echo?edit=1 fromProxy=false fromExt=true scope=false ann=null/NONE id>0=true, resp Extensions /echo?edit=1&hh=1 200 ann=hh-note/GREEN sameId=true initHH=true]
+hh.ext /missing = GET http://127.0.0.1:18777/missing hh=false -> 404 [Content-Type: text/plain, Content-Length: 7] body=missing ann=/NONE
+hh.ext.events /missing = [req Extensions /missing fromProxy=false fromExt=true scope=false ann=null/NONE id>0=true, resp Extensions /missing 404 ann=null/NONE sameId=true initHH=false]
+hh.ext /redir = GET http://127.0.0.1:18777/redir hh=false -> 302 [Location: /hello, Content-Type: text/plain, Content-Length: 0] body= ann=/NONE
+hh.ext.events /redir = [req Extensions /redir fromProxy=false fromExt=true scope=false ann=null/NONE id>0=true, resp Extensions /redir 302 ann=null/NONE sameId=true initHH=false]
+hh.proxy /hello = HTTP/1.1 200 OK [Set-Cookie: sid=abc; Path=/, Content-Type: text/plain, Content-Length: 5] body=hello
+hh.proxy.events /hello = [req Proxy /hello fromProxy=true fromExt=false scope=false ann=null/NONE id>0=true, resp Proxy /hello 200 ann=null/NONE sameId=true initHH=false]
+hh.proxy /echo?edit=1 = HTTP/1.1 200 OK [Content-Type: text/plain, Content-Length: 30, X-HR: 1] body=GET /echo?edit=1&hh=1  cookie=
+hh.proxy.events /echo?edit=1 = [req Proxy /echo?edit=1 fromProxy=true fromExt=false scope=false ann=null/NONE id>0=true, resp Proxy /echo?edit=1&hh=1 200 ann=hh-note/GREEN sameId=true initHH=true]
+hh.proxy /missing = HTTP/1.1 404 Not Found [Content-Type: text/plain, Content-Length: 7] body=missing
+hh.proxy.events /missing = [req Proxy /missing fromProxy=true fromExt=false scope=false ann=null/NONE id>0=true, resp Proxy /missing 404 ann=null/NONE sameId=true initHH=false]
+hh.proxy /redir = HTTP/1.1 302 Found [Location: /hello, Content-Type: text/plain, Content-Length: 0] body=
+hh.proxy.events /redir = [req Proxy /redir fromProxy=true fromExt=false scope=false ann=null/NONE id>0=true, resp Proxy /redir 302 ann=null/NONE sameId=true initHH=false]
+hh.deregister = ok
+hh.registered.after = false
+hh.ext.after = GET http://127.0.0.1:18777/echo?after=1 hh=false -> 200 [Content-Type: text/plain, Content-Length: 26] body=GET /echo?after=1  cookie= ann=/NONE
+hh.proxy.after = HTTP/1.1 200 OK [Content-Type: text/plain, Content-Length: 26] body=GET /echo?after=2  cookie=
+hh.events.after = []
+hh.history.n = 5
+hh.history.GET /hello = 200 edited=false notes= hl=NONE req.hh=false resp.hr=false orig.hr=false
+hh.history.GET /echo?edit=1 = 200 edited=false notes=hh-note hl=PINK req.hh=false resp.hr=true orig.hr=true
+hh.history.GET /missing = 404 edited=false notes= hl=NONE req.hh=false resp.hr=false orig.hr=false
+hh.history.GET /redir = 302 edited=false notes= hl=NONE req.hh=false resp.hr=false orig.hr=false
+hh.history.GET /echo?after=2 = 200 edited=false notes= hl=NONE req.hh=false resp.hr=false orig.hr=false
+hh.done = ok

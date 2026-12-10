@@ -12,6 +12,8 @@
 //! main menu (burp.Zxut). The functions here operate on stored history only:
 //! nothing is sent.
 
+pub(crate) use crate::site_index::{origin_of, site_entries, url_of};
+
 use eframe::egui;
 
 use std::collections::BTreeSet;
@@ -48,16 +50,6 @@ pub struct FindResults {
     /// (URL, matched text)
     pub rows: Vec<(String, String)>,
     pub sel: Option<usize>,
-}
-
-/// Burp's site-map host label for an entry (`scheme://host[:port]`).
-pub fn origin_of(e: &HistEntry) -> String {
-    crate::ui::history_host(e)
-}
-
-/// Absolute URL of a stored item (origin plus the request path).
-pub fn url_of(e: &HistEntry) -> String {
-    format!("{}{}", origin_of(e), e.path)
 }
 
 /// Items in the branch `prefix` of `origin` (an empty prefix or "/" = the
@@ -333,13 +325,6 @@ pub fn find_references(entries: &[HistEntry], origin: &str, path: &str) -> Vec<(
     rows
 }
 
-/// Everything the site map shows: proxy history plus crawler items.
-pub fn site_entries(app: &crate::App) -> Vec<HistEntry> {
-    let mut v = app.shared.history.snapshot();
-    v.extend(app.shared.crawl.items.snapshot().iter().cloned());
-    v
-}
-
 /// Site map node context menu: copy URLs and the Engagement tools submenu.
 /// `origin` is the host node (`scheme://host`), `branch` the node path.
 /// Host of an origin such as `http://app.test:8080` as issues record it
@@ -393,6 +378,18 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             format!("Excluded {location} from target scope"),
         );
         ui.close();
+    }
+    // #1232: "Record an issue" on a site map item, for its latest message
+    // with a response (Burp's Target > Site map context menu).
+    let latest: Option<HistEntry> = in_branch(&site_entries(app), origin, branch)
+        .into_iter()
+        .rev()
+        .find(|e| e.resp_raw.is_some())
+        .cloned();
+    if let Some(e) = latest.filter(|_| !whole_host)
+        && let Some(pick) = crate::manual_issue_ui::record_menu(ui, true, true)
+    {
+        crate::manual_issue_ui::open_for_entry(app, pick, &e, &e.req_raw, e.resp_raw.as_deref());
     }
     ui.separator();
     let scan = |ui: &mut egui::Ui, app: &mut crate::App, prefix: &str, active: bool| {
@@ -452,7 +449,15 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
         if ui.button("Delete issues").clicked() {
             let mut issues = app.shared.issues.lock();
             let ids = issues_in_branch(&issues, origin, branch);
+            let gone: Vec<_> = issues
+                .iter()
+                .filter(|i| ids.contains(&i.id))
+                .cloned()
+                .collect();
             issues.retain(|i| !ids.contains(&i.id));
+            drop(issues);
+            // #1336 item 5: Burp's Audit log records each deleted issue.
+            crate::scan::audit_log_note_deleted(&app.shared, &gone);
             crate::feedback::toast(
                 crate::feedback::Level::Success,
                 format!("Deleted {} issue(s)", ids.len()),

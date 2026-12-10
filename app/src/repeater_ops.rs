@@ -1,4 +1,8 @@
 // Repeater and message-editor operations (E-02, E-03, E-04, E-06, P-06,
+pub(crate) use crate::repeater_groups::{CloseWhich, ClosedTab, close_tabs, new_tab};
+pub(crate) use crate::reqfmt::is_http2;
+#[cfg(test)]
+use crate::reqfmt::{encode_typed, live_url_encode, paste_line_breaks, with_protocol};
 // B-09 history view). Pure functions live here with their tests; ui.rs only
 // wires them to widgets.
 //
@@ -110,21 +114,10 @@ impl Service {
         )
     }
 
-    /// The service a Repeater tab sends to: the configured target, the Host
-    /// header's port overriding it as `repeater_send` does.
-    pub fn of_tab(host: &str, port: u16, https: bool, request: &str) -> Option<Self> {
-        let parts = util::parse_http(request.as_bytes());
-        let header = util::get_header(&parts.headers, "Host").unwrap_or_default();
-        let header = header.trim();
-        if header.is_empty() && host.is_empty() {
-            return None;
-        }
-        let (h, p) = if header.is_empty() {
-            (host.to_string(), port)
-        } else {
-            net::split_h_p(header, port)
-        };
-        Some(Self::new(&h, p, https))
+    /// The service a Repeater tab sends to: its target, and only that (the
+    /// Host header is request text, #972). None for a tab with no target.
+    pub fn of_tab(host: &str, port: u16, https: bool) -> Option<Self> {
+        (!host.trim().is_empty()).then(|| Self::new(host, port, https))
     }
 }
 
@@ -424,7 +417,7 @@ pub fn redirect_request(
 }
 
 /// Burp's scope test (Zex.ZU): an include rule must match and no exclude
-/// rule may. Unlike `net::in_scope`, an empty scope holds nothing.
+/// rule may. An empty scope holds nothing (as `net::in_scope` since #909).
 pub fn burp_in_scope(shared: &net::Shared, url: &str) -> bool {
     shared.scope.lock().burp_in_scope(url)
 }
@@ -509,6 +502,15 @@ fn send_once(
     let mut ann = Annotations::default();
     let mut bytes = webprobe_core::util::restore_binary_body(req.as_bytes());
     if !ext_host::run_http_request_hooks(&exts, "Repeater", &svc, &mut bytes, &mut ann) {
+        // A handler's spoof answers the send: nothing goes out and no
+        // response handler runs (Burp 2026.7).
+        if let Some(resp) = ann.spoofed_response.take() {
+            return net::Upstream {
+                resp: Some(resp),
+                error: None,
+                ..net::Upstream::default()
+            };
+        }
         return net::Upstream {
             resp: None,
             error: Some("request dropped by extension".into()),
@@ -523,7 +525,7 @@ fn send_once(
         service.origin(),
         req.split_whitespace().nth(1).unwrap_or("/")
     );
-    let settings = shared.streaming.lock().clone();
+    let settings = shared.streaming().lock().clone();
     let mut sink = webprobe_core::streaming::LiveSink::new(&url, settings, cancelled, progress);
     let mut up = if service.https {
         net::send_tls_raw_with(
@@ -915,90 +917,6 @@ pub fn toggle_body_encoding(req: &str, boundary: &str) -> String {
     join_message(&lines, &new_body)
 }
 
-/// Characters "URL-encode as you type" replaces. Burp's documentation names
-/// "& and ="; the set is Burp's own key-character list (the Intruder
-/// payload-encoding default, Zg3x/Zr71).
-pub const LIVE_ENCODE_CHARS: &str = " ./\\=<>?+&*;:\"{}|^`#";
-
-/// URL-encode the key characters of typed text; None when nothing changes.
-pub fn encode_typed(inserted: &str) -> Option<String> {
-    if !inserted.chars().any(|ch| LIVE_ENCODE_CHARS.contains(ch)) {
-        return None;
-    }
-    let mut out = String::with_capacity(inserted.len() * 3);
-    for ch in inserted.chars() {
-        if LIVE_ENCODE_CHARS.contains(ch) {
-            out.push_str(&format!("%{:02x}", ch as u32));
-        } else {
-            out.push(ch);
-        }
-    }
-    Some(out)
-}
-
-/// "URL-encode as you type": compare the text before and after an edit;
-/// when the edit typed (inserted at most a few characters, not a paste)
-/// key characters on one line, return the text with them encoded and the
-/// cursor (char index) after the encoded run.
-pub fn live_url_encode(before: &str, after: &str) -> Option<(String, usize)> {
-    if after.len() <= before.len() {
-        return None;
-    }
-    let prefix = before
-        .bytes()
-        .zip(after.bytes())
-        .take_while(|(a, b)| a == b)
-        .count();
-    let mut prefix = prefix.min(before.len());
-    while !after.is_char_boundary(prefix) || !before.is_char_boundary(prefix) {
-        prefix -= 1;
-    }
-    let max_suffix = before.len() - prefix;
-    let suffix = before
-        .bytes()
-        .rev()
-        .zip(after.bytes().rev())
-        .take(max_suffix)
-        .take_while(|(a, b)| a == b)
-        .count();
-    let mut end = after.len() - suffix;
-    while !after.is_char_boundary(end) {
-        end += 1;
-    }
-    if before.len() - suffix != prefix && before.len() - suffix > prefix {
-        return None; // a replacement, not a pure insertion
-    }
-    let inserted = &after[prefix..end];
-    if inserted.is_empty() || inserted.chars().count() > 4 || inserted.contains(['\r', '\n']) {
-        return None;
-    }
-    let enc = encode_typed(inserted)?;
-    let text = format!("{}{enc}{}", &after[..prefix], &after[end..]);
-    let cursor = after[..prefix].chars().count() + enc.chars().count();
-    Some((text, cursor))
-}
-
-/// UAT-06: text pasted into an HTTP message editor. egui-winit turns CRLF
-/// into LF before the paste reaches the widget; an editor holding a CRLF
-/// message (or an empty one: HTTP/1 is CRLF) gets its line breaks back as
-/// CRLF, an LF-only buffer keeps LF. Lone CRs stay as they are.
-pub fn paste_line_breaks(buffer: &str, pasted: &str) -> String {
-    let crlf = buffer.is_empty() || buffer.contains("\r\n");
-    if !crlf {
-        return pasted.replace("\r\n", "\n");
-    }
-    let mut out = String::with_capacity(pasted.len() + 16);
-    let mut prev = '\0';
-    for ch in pasted.chars() {
-        if ch == '\n' && prev != '\r' {
-            out.push('\r');
-        }
-        out.push(ch);
-        prev = ch;
-    }
-    out
-}
-
 // ====================== E-03 Copy as curl ======================
 
 /// Bash $'...' quoting as Burp's Zc2z.ZX writes it.
@@ -1177,124 +1095,6 @@ pub fn request_url(req: &str, service: &Service) -> String {
 
 // ====================== E-04 Tab management ======================
 
-/// A fresh Repeater tab.
-pub fn new_tab(id: u64, host: &str, port: u16, https: bool, request: String) -> net::RepTab {
-    net::RepTab {
-        id,
-        name: id.to_string(),
-        host: host.to_string(),
-        port,
-        https,
-        request,
-        response: None,
-        result_line: String::new(),
-        history: Vec::new(),
-        response_sources: Vec::new(),
-        hist_pos: 0,
-        ws: None,
-    }
-}
-
-/// A closed tab, kept for "Reopen closed tab".
-pub struct ClosedTab {
-    pub name: String,
-    pub host: String,
-    pub port: u16,
-    pub https: bool,
-    pub request: String,
-    pub response: Option<Vec<u8>>,
-    pub result_line: String,
-    pub history: Vec<net::RepHistoryEntry>,
-    pub response_sources: Vec<Option<net::RepResponseSource>>,
-}
-
-impl ClosedTab {
-    fn of(t: net::RepTab) -> Self {
-        Self {
-            name: t.name,
-            host: t.host,
-            port: t.port,
-            https: t.https,
-            request: t.request,
-            response: t.response,
-            result_line: t.result_line,
-            history: t.history,
-            response_sources: t.response_sources,
-        }
-    }
-
-    fn reopen(self, id: u64) -> net::RepTab {
-        let hist_pos = self.history.len().saturating_sub(1);
-        net::RepTab {
-            id,
-            name: self.name,
-            host: self.host,
-            port: self.port,
-            https: self.https,
-            request: self.request,
-            response: self.response,
-            result_line: self.result_line,
-            history: self.history,
-            response_sources: self.response_sources,
-            hist_pos,
-            ws: None,
-        }
-    }
-}
-
-/// Which tabs a close command removes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CloseWhich {
-    This,
-    Others,
-    Left,
-    Right,
-}
-
-/// Close tabs relative to `idx`; returns the new selection. The closed tabs
-/// go on the reopen stack. Repeater always keeps one tab: closing the last
-/// one leaves a fresh empty tab with `fresh_id`.
-pub fn close_tabs(
-    reps: &mut Vec<net::RepTab>,
-    idx: usize,
-    which: CloseWhich,
-    closed: &mut Vec<ClosedTab>,
-    fresh_id: impl FnOnce() -> u64,
-) -> usize {
-    if idx >= reps.len() {
-        return reps.len().saturating_sub(1);
-    }
-    let keep = |i: usize| match which {
-        CloseWhich::This => i != idx,
-        CloseWhich::Others => i == idx,
-        CloseWhich::Left => i >= idx,
-        CloseWhich::Right => i <= idx,
-    };
-    let selected_id = reps[idx].id;
-    let mut kept = Vec::with_capacity(reps.len());
-    for (i, t) in std::mem::take(reps).into_iter().enumerate() {
-        if keep(i) {
-            kept.push(t);
-        } else {
-            closed.push(ClosedTab::of(t));
-        }
-    }
-    // Burp's reopen list is short; keep the last 20.
-    if closed.len() > 20 {
-        let n = closed.len() - 20;
-        closed.drain(..n);
-    }
-    *reps = kept;
-    if reps.is_empty() {
-        reps.push(new_tab(fresh_id(), "", 80, false, String::new()));
-        return 0;
-    }
-    match reps.iter().position(|t| t.id == selected_id) {
-        Some(i) => i,
-        None => idx.saturating_sub(1).min(reps.len() - 1),
-    }
-}
-
 /// "Duplicate tab": a copy of the request and target, inserted after the
 /// original; returns its index.
 pub fn duplicate_tab(reps: &mut Vec<net::RepTab>, idx: usize, id: u64) -> Option<usize> {
@@ -1345,18 +1145,31 @@ pub fn rename_tab(reps: &mut [net::RepTab], id: u64, name: &str) -> bool {
 
 // ====================== UI state ======================
 
-/// Columns of Burp's intercepted-messages table (Zxwp), in Burp's order,
-/// with whether each shows by default.
-pub const INTERCEPT_COLUMNS: [(&str, bool); 9] = [
+/// Columns of Burp's intercepted-messages table, in Burp's order, with
+/// whether each shows by default: all twenty of burp.Zxwp (2026.7.1; the
+/// static column fields and the constructor's order, read from the
+/// bytecode). Host, IP, TLS and the columns after Listener port start hidden.
+pub const INTERCEPT_COLUMNS: [(&str, bool); 20] = [
     ("Time", true),
     ("Type", true),
     ("Direction", true),
     ("Host", false),
     ("Method", true),
     ("URL", true),
+    ("Status code", true),
     ("Length", true),
+    ("IP", false),
     ("TLS", false),
     ("Listener port", false),
+    ("Params", false),
+    ("MIME type", false),
+    ("Extension", false),
+    ("Title", false),
+    ("Cookies", false),
+    ("Start response timer", false),
+    ("End response timer", false),
+    ("WebSocket ID", false),
+    ("Notes", false),
 ];
 
 /// WebSockets history display filter (ProjectDefaults.json
@@ -1371,6 +1184,89 @@ pub struct WsFilter {
     pub negative: bool,
     pub regex: bool,
     pub hide_control: bool,
+}
+
+/// Burp's `proxy.web_sockets_history_display_filter` in project options
+/// (shape and defaults from a Burp 2026.7 export,
+/// `qa/burp-comparison-2026-12-07/mcp/project-options.json`). WebProbe's
+/// own "hide control frames" switch has no Burp key and is not written.
+impl WsFilter {
+    pub fn to_burp_options(&self) -> serde_json::Value {
+        serde_json::json!({
+            "by_annotation": {
+                "show_only_commented_items": false,
+                "show_only_highlighted_items": false
+            },
+            "by_listener": { "listener_port": "" },
+            "by_request_type": {
+                "hide_incoming_messages": self.hide_incoming,
+                "hide_outgoing_messages": self.hide_outgoing,
+                "show_only_in_scope_items": self.in_scope_only
+            },
+            "by_search": {
+                "case_sensitive": self.case_sensitive,
+                "negative_search": self.negative,
+                "regex": self.regex,
+                "term": self.term
+            },
+            "filter_disabled": false,
+            "filter_mode": "SETTINGS"
+        })
+    }
+
+    /// Absent keys keep their value; settings WebProbe does not offer,
+    /// when switched on, are reported in `notes`.
+    pub fn apply_burp_options(&mut self, v: &serde_json::Value, notes: &mut Vec<String>) {
+        let flag = |path: &str| v.pointer(path).and_then(serde_json::Value::as_bool);
+        for (slot, path) in [
+            (
+                &mut self.hide_incoming,
+                "/by_request_type/hide_incoming_messages",
+            ),
+            (
+                &mut self.hide_outgoing,
+                "/by_request_type/hide_outgoing_messages",
+            ),
+            (
+                &mut self.in_scope_only,
+                "/by_request_type/show_only_in_scope_items",
+            ),
+            (&mut self.case_sensitive, "/by_search/case_sensitive"),
+            (&mut self.negative, "/by_search/negative_search"),
+            (&mut self.regex, "/by_search/regex"),
+        ] {
+            if let Some(b) = flag(path) {
+                *slot = b;
+            }
+        }
+        if let Some(t) = v
+            .pointer("/by_search/term")
+            .and_then(serde_json::Value::as_str)
+        {
+            self.term = t.to_string();
+        }
+        for path in [
+            "/by_annotation/show_only_commented_items",
+            "/by_annotation/show_only_highlighted_items",
+            "/filter_disabled",
+        ] {
+            if flag(path) == Some(true) {
+                notes.push(format!(
+                    "proxy.web_sockets_history_display_filter{} is not supported; ignored",
+                    path.replace('/', ".")
+                ));
+            }
+        }
+        if v.pointer("/by_listener/listener_port")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|p| !p.is_empty())
+        {
+            notes.push(
+                "proxy.web_sockets_history_display_filter.by_listener.listener_port is not supported; ignored"
+                    .to_string(),
+            );
+        }
+    }
 }
 
 /// Burp's direction wording in WebSockets history and the intercept table.
@@ -1441,6 +1337,10 @@ pub fn normalize_http1_line_endings(req: &str) -> String {
 
 /// Repeater / intercept / WebSockets UI state owned by this module.
 pub struct State {
+    /// #1334: the request editor's selection when "Record an issue" was
+    /// picked from its menu; the action handler turns it into the
+    /// evidence's highlight.
+    pub issue_sel: Option<String>,
     pub follow: FollowMode,
     pub process_cookies: bool,
     /// Repeater "Allow HTTP/2 ALPN override" (ProjectDefaults.json
@@ -1466,6 +1366,8 @@ pub struct State {
     /// "URL-encode as you type" in the Repeater request editor.
     pub url_encode_live: bool,
     /// Tab being renamed: (tab id, edit buffer).
+    /// "Tab view settings" (#974): wrap the tab strip or scroll it.
+    pub tab_view: TabView,
     pub renaming: Option<(u64, String)>,
     /// Focus the rename field on its first frame.
     pub rename_focus: bool,
@@ -1495,11 +1397,160 @@ pub struct State {
     /// WebSockets history column chooser (#269): which built-in columns
     /// are shown.
     pub ws_cols: crate::table::TableState,
+    /// "New WebSocket tab" (#973): the URL being typed, while its dialog is open.
+    pub new_ws_url: Option<String>,
+    /// The Send button's mode from its caret menu (#971).
+    pub send_mode: SendMode,
+    /// #1205: the Custom actions panel's run state and last output.
+    pub actions: crate::custom_actions::Panel,
+}
+
+/// What the Repeater Send button sends (#971, Burp's caret menu).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum SendMode {
+    #[default]
+    Tab,
+    Group(webprobe_core::send_group::GroupMode),
+}
+
+impl SendMode {
+    /// The caret menu's entries, in Burp's order.
+    pub const ALL: [SendMode; 4] = [
+        SendMode::Tab,
+        SendMode::Group(webprobe_core::send_group::GroupMode::SingleConnection),
+        SendMode::Group(webprobe_core::send_group::GroupMode::Separate),
+        SendMode::Group(webprobe_core::send_group::GroupMode::Parallel),
+    ];
+
+    pub fn menu_label(self) -> &'static str {
+        use webprobe_core::send_group::GroupMode as G;
+        match self {
+            SendMode::Tab => "Send (current tab)",
+            SendMode::Group(G::SingleConnection) => "Send group in sequence (single connection)",
+            SendMode::Group(G::Separate) => "Send group in sequence (separate connections)",
+            SendMode::Group(G::Parallel) => "Send group in parallel (last-byte sync)",
+        }
+    }
+
+    /// The mode that applies to a tab: a group mode only while the tab is
+    /// in a group.
+    pub fn effective(self, grouped: bool) -> SendMode {
+        if grouped { self } else { SendMode::Tab }
+    }
+
+    /// The Send button's label for the mode in force.
+    pub fn button_label(self, grouped: bool) -> &'static str {
+        use webprobe_core::send_group::GroupMode as G;
+        match self.effective(grouped) {
+            SendMode::Tab => "Send",
+            SendMode::Group(G::SingleConnection) => "Send group (single connection)",
+            SendMode::Group(G::Separate) => "Send group (separate connections)",
+            SendMode::Group(G::Parallel) => "Send group (parallel)",
+        }
+    }
+}
+
+/// A `ws://` or `wss://` URL as a WebSocket Repeater target: (host, port,
+/// TLS, path with query). None for any other scheme or no host.
+pub fn ws_target(url: &str) -> Option<(String, u16, bool, String)> {
+    let url = url.trim();
+    // The scheme is case-insensitive (#973 review).
+    let lower = url.get(..6).unwrap_or(url).to_ascii_lowercase();
+    let (tls, rest) = if lower.starts_with("wss://") {
+        (true, &url[6..])
+    } else if lower.starts_with("ws://") {
+        (false, &url[5..])
+    } else {
+        return None;
+    };
+    let (authority, path) = match rest.find(['/', '?']) {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let path = if path.starts_with('?') {
+        format!("/{path}")
+    } else {
+        path.to_string()
+    };
+    let default = if tls { 443 } else { 80 };
+    // A bracketed IPv6 host keeps its colons; only a port after the
+    // closing bracket counts, and the brackets are not part of the host.
+    let (host, port_text) = if let Some(v6) = authority.strip_prefix('[') {
+        let (h, after) = v6.split_once(']')?;
+        match after {
+            "" => (h.to_string(), None),
+            p => (h.to_string(), Some(p.strip_prefix(':')?)),
+        }
+    } else {
+        match authority.rsplit_once(':') {
+            Some((h, p)) => (h.to_string(), Some(p)),
+            None => (authority.to_string(), None),
+        }
+    };
+    let port = match port_text {
+        Some(p) => p.parse::<u16>().ok()?,
+        None => default,
+    };
+    if host.is_empty() {
+        return None;
+    }
+    Some((host, port, tls, path))
+}
+
+/// "New WebSocket tab" (#973): a WebSocket Repeater tab for `url`, not yet
+/// connected, with an upgrade request the user can edit before Connect.
+/// Returns the new tab's index.
+pub fn open_ws_tab(shared: &net::Shared, url: &str) -> Result<usize, String> {
+    let (host, port, tls, path) =
+        ws_target(url).ok_or_else(|| "Enter a ws:// or wss:// URL with a host".to_string())?;
+    let default = if tls { 443 } else { 80 };
+    let bracketed = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.clone()
+    };
+    let host_header = if port == default {
+        bracketed
+    } else {
+        format!("{bracketed}:{port}")
+    };
+    // A fresh 16-byte nonce per handshake (RFC 6455 4.1), not a fixed key.
+    let key = {
+        use rand::RngCore;
+        let mut nonce = [0u8; 16];
+        rand::thread_rng().fill_bytes(&mut nonce);
+        crate::util::b64_encode(&nonce)
+    };
+    let handshake = format!(
+        "GET {path} HTTP/1.1\r\nHost: {host_header}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Key: {key}\r\n\r\n"
+    );
+    let session =
+        webprobe_core::ws_repeater::new_session(shared, &host, port, tls, &handshake, None);
+    let id = shared.rep.new_tab_id();
+    let mut reps = shared.repeaters.lock();
+    reps.push(net::RepTab {
+        id,
+        name: format!("WS {id}"),
+        host,
+        port,
+        https: tls,
+        request: String::new(),
+        response: None,
+        result_line: String::new(),
+        history: Vec::new(),
+        response_sources: Vec::new(),
+        hist_pos: 0,
+        ws: Some(session.id),
+    });
+    Ok(reps.len() - 1)
 }
 
 impl Default for State {
     fn default() -> Self {
         Self {
+            issue_sel: None,
+            new_ws_url: None,
+            send_mode: SendMode::Tab,
             follow: FollowMode::Never,
             process_cookies: false,
             h2_alpn_override: false,
@@ -1511,6 +1562,7 @@ impl Default for State {
             url_encode_live: false,
             renaming: None,
             rename_focus: false,
+            tab_view: TabView::default(),
             closed: Vec::new(),
             drag_from: None,
             paste_url_pending: None,
@@ -1525,6 +1577,7 @@ impl Default for State {
             ws_sort: None,
             ws_handshake: false,
             ws_cols: crate::table::TableState::default(),
+            actions: Default::default(),
         }
     }
 }
@@ -1663,6 +1716,9 @@ pub fn request_menu(
         Some(crate::manual_issue_ui::Pick::AddTo) => out = Some(RepAction::AddToIssue),
         None => {}
     }
+    if matches!(out, Some(RepAction::CreateIssue | RepAction::AddToIssue)) {
+        st.issue_sel = sel_text.filter(|s| !s.is_empty()).map(str::to_owned);
+    }
     ui.separator();
     if item(ui, "Change request method") {
         out = Some(RepAction::ChangeMethod);
@@ -1723,9 +1779,26 @@ pub enum TabCommand {
     Close(CloseWhich),
     Duplicate,
     Reopen,
+    View(TabView),
 }
 
-pub fn tab_menu(ui: &mut Ui, idx: usize, count: usize, can_reopen: bool) -> Option<TabCommand> {
+/// Burp's "Tab view settings" (#974): what the tab strip does when the tabs
+/// do not fit on one row. Wrapped (more rows) is Burp's default; Scrolling
+/// keeps one row that scrolls sideways.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum TabView {
+    #[default]
+    Wrapped,
+    Scrolling,
+}
+
+pub fn tab_menu(
+    ui: &mut Ui,
+    idx: usize,
+    count: usize,
+    can_reopen: bool,
+    view: TabView,
+) -> Option<TabCommand> {
     let mut out = None;
     let mut item = |ui: &mut Ui, label: &str, enabled: bool, cmd: TabCommand| {
         if ui
@@ -1766,6 +1839,19 @@ pub fn tab_menu(ui: &mut Ui, idx: usize, count: usize, can_reopen: bool) -> Opti
     );
     ui.separator();
     item(ui, "Reopen closed tab", can_reopen, TabCommand::Reopen);
+    ui.separator();
+    // Burp's order and wording (captured from 2026.7.3, #974).
+    ui.menu_button(RichText::new("Tab view settings").size(13.0), |ui| {
+        for (v, label) in [
+            (TabView::Scrolling, "Scrolling view"),
+            (TabView::Wrapped, "Wrapped view"),
+        ] {
+            if ui.radio(view == v, label).clicked() {
+                ui.close();
+                out = Some(TabCommand::View(v));
+            }
+        }
+    });
     out
 }
 
@@ -1774,6 +1860,7 @@ pub fn tab_menu(ui: &mut Ui, idx: usize, count: usize, can_reopen: bool) -> Opti
 pub fn apply_tab_command(
     shared: &net::Shared,
     st: &mut State,
+    sni: &mut std::collections::HashMap<u64, String>,
     idx: usize,
     selected: usize,
     cmd: TabCommand,
@@ -1781,6 +1868,10 @@ pub fn apply_tab_command(
     let mut reps = shared.repeaters.lock();
     let sel_id = reps.get(selected).map(|t| t.id);
     match cmd {
+        TabCommand::View(v) => {
+            st.tab_view = v;
+            selected
+        }
         TabCommand::Rename => {
             if let Some(t) = reps.get(idx) {
                 st.renaming = Some((t.id, t.name.clone()));
@@ -1788,20 +1879,81 @@ pub fn apply_tab_command(
             selected
         }
         TabCommand::Close(which) => {
+            let before: Vec<u64> = reps.iter().map(|t| t.id).collect();
+            // #1131: each WebSocket tab's session, by tab id.
+            let ws_of: std::collections::HashMap<u64, u64> = reps
+                .iter()
+                .filter_map(|t| t.ws.map(|s| (t.id, s)))
+                .collect();
             let fallback = close_tabs(&mut reps, idx, which, &mut st.closed, || {
                 shared.rep.new_tab_id()
             });
+            // #972 review: a closed tab's "Override SNI" goes with it onto
+            // the reopen stack (the newest entries, in closing order).
+            let gone: Vec<u64> = before
+                .into_iter()
+                .filter(|id| !reps.iter().any(|t| t.id == *id))
+                .collect();
+            let n = gone.len().min(st.closed.len());
+            let start = st.closed.len() - n;
+            for (c, id) in st.closed[start..].iter_mut().zip(&gone[gone.len() - n..]) {
+                c.sni = sni.get(id).cloned();
+                c.ws_handshake = ws_of
+                    .get(id)
+                    .and_then(|s| webprobe_core::ws_repeater::session_by_id(shared, *s))
+                    .map(|s| s.handshake.lock().clone());
+            }
+            // #1131: a closed WebSocket tab's session goes with it.
+            for id in &gone {
+                if let Some(s) = ws_of.get(id) {
+                    webprobe_core::ws_repeater::forget(shared, *s);
+                }
+            }
+            for id in &gone {
+                sni.remove(id);
+            }
             sel_id
                 .and_then(|id| reps.iter().position(|t| t.id == id))
                 .unwrap_or(fallback)
         }
         TabCommand::Duplicate => {
             let id = shared.rep.new_tab_id();
-            duplicate_tab(&mut reps, idx, id).unwrap_or(selected)
+            if let Some(name) = reps.get(idx).and_then(|t| sni.get(&t.id)).cloned() {
+                sni.insert(id, name);
+            }
+            let src_ws = reps.get(idx).and_then(|t| t.ws);
+            let at = duplicate_tab(&mut reps, idx, id);
+            // #1131: a duplicated WebSocket tab gets a session of its own
+            // (Burp's Clone), not the original's or none.
+            if let Some(at) = at
+                && let Some(src) =
+                    src_ws.and_then(|s| webprobe_core::ws_repeater::session_by_id(shared, s))
+            {
+                reps[at].ws = Some(webprobe_core::ws_repeater::clone_session(shared, &src).id);
+            }
+            at.unwrap_or(selected)
         }
         TabCommand::Reopen => {
             let id = shared.rep.new_tab_id();
-            reopen_tab(&mut reps, &mut st.closed, id).unwrap_or(selected)
+            if let Some(name) = st.closed.last().and_then(|c| c.sni.clone()) {
+                sni.insert(id, name);
+            }
+            let ws = st.closed.last().and_then(|c| {
+                c.ws_handshake
+                    .clone()
+                    .map(|h| (c.host.clone(), c.port, c.https, h))
+            });
+            let at = reopen_tab(&mut reps, &mut st.closed, id);
+            // #1131: a reopened WebSocket tab is a WebSocket tab again.
+            if let (Some(at), Some((host, port, tls, handshake))) = (at, ws) {
+                reps[at].ws = Some(
+                    webprobe_core::ws_repeater::new_session(
+                        shared, &host, port, tls, &handshake, None,
+                    )
+                    .id,
+                );
+            }
+            at.unwrap_or(selected)
         }
     }
 }
@@ -1811,6 +1963,115 @@ pub fn apply_tab_command(
 /// The Repeater tab strip: click selects, double-click renames in place,
 /// drag reorders, the cross closes, right-click opens Burp's tab menu, "+"
 /// adds a tab.
+/// The Repeater "+" menu (#973): New HTTP tab, New WebSocket tab, New tab
+/// group, Reopen closed tab, Close all tabs.
+fn plus_menu(app: &mut crate::App, ui: &mut Ui) {
+    let item = |ui: &mut Ui, label: &str, enabled: bool| -> bool {
+        ui.add_enabled(
+            enabled,
+            egui::Button::new(RichText::new(label).size(13.0))
+                .wrap_mode(egui::TextWrapMode::Extend),
+        )
+        .clicked()
+    };
+    ui.set_min_width(180.0);
+    if item(ui, "New HTTP tab", true) {
+        ui.close();
+        let id = app.shared.rep.new_tab_id();
+        let mut reps = app.shared.repeaters.lock();
+        reps.push(new_tab(id, "", 80, false, String::new()));
+        app.repeater.sel = reps.len() - 1;
+    }
+    if item(ui, "New WebSocket tab...", true) {
+        ui.close();
+        app.rops.new_ws_url = Some("wss://".into());
+    }
+    let current = {
+        let reps = app.shared.repeaters.lock();
+        selected(app.repeater.sel, reps.len()).map(|i| reps[i].id)
+    };
+    let grouped = current.is_some_and(|t| {
+        webprobe_core::send_group::group_of(&app.repeater.groups.groups, t).is_some()
+    });
+    if item(ui, "New tab group...", current.is_some() && !grouped) {
+        ui.close();
+        if let Some(tab) = current {
+            let colour = webprobe_core::send_group::next_colour(&app.repeater.groups.groups);
+            app.repeater.groups.dialog = Some(crate::repeater_groups::GroupDialog {
+                group: None,
+                tab,
+                name: String::new(),
+                colour,
+            });
+        }
+    }
+    ui.separator();
+    let can_reopen = !app.rops.closed.is_empty();
+    if item(ui, "Reopen closed tab", can_reopen) {
+        ui.close();
+        let sel = app.repeater.sel;
+        app.repeater.sel = apply_tab_command(
+            &app.shared,
+            &mut app.rops,
+            &mut app.repeater.sni,
+            sel,
+            sel,
+            TabCommand::Reopen,
+        );
+    }
+    let any = !app.shared.repeaters.lock().is_empty();
+    if item(ui, "Close all tabs", any) {
+        ui.close();
+        app.repeater.sel = apply_tab_command(
+            &app.shared,
+            &mut app.rops,
+            &mut app.repeater.sni,
+            0,
+            0,
+            TabCommand::Close(CloseWhich::All),
+        );
+        // The closed tabs leave their groups, as on the tab strip.
+        crate::repeater_groups::prune(app);
+    }
+}
+
+/// The "New WebSocket tab" dialog: a ws:// or wss:// URL, then OK opens
+/// the tab (not connected yet).
+fn new_ws_dialog(app: &mut crate::App, ctx: &egui::Context) {
+    let Some(mut url) = app.rops.new_ws_url.take() else {
+        return;
+    };
+    let mut keep = true;
+    let mut ok = false;
+    egui::Window::new("New WebSocket tab")
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.label("WebSocket URL (ws:// or wss://)");
+            let r = ui.add(egui::TextEdit::singleline(&mut url).desired_width(320.0));
+            let valid = ws_target(&url).is_some();
+            ui.horizontal(|ui| {
+                if ui.add_enabled(valid, egui::Button::new("OK")).clicked()
+                    || (valid && r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                {
+                    ok = true;
+                }
+                if ui.button("Cancel").clicked() {
+                    keep = false;
+                }
+            });
+        });
+    if ok {
+        match open_ws_tab(&app.shared, &url) {
+            Ok(i) => app.repeater.sel = i,
+            Err(e) => crate::feedback::toast(crate::feedback::Level::Error, e),
+        }
+        app.shared.wake();
+    } else if keep {
+        app.rops.new_ws_url = Some(url);
+    }
+}
+
 /// The index of the selected Repeater tab among `len` tabs: the selection
 /// clamped into the list, `None` when there are no tabs.
 pub(crate) fn selected(sel: usize, len: usize) -> Option<usize> {
@@ -1831,11 +2092,12 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
         .collect();
     let n = tabs.len();
     let can_reopen = !app.rops.closed.is_empty();
+    let view = app.rops.tab_view;
     let mut cmd: Option<(usize, TabCommand)> = None;
     let mut rects: Vec<egui::Rect> = Vec::with_capacity(n);
     let mut commit: Option<(u64, String)> = None;
     let mut cancel_rename = false;
-    ui.horizontal(|ui| {
+    let strip = |ui: &mut Ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         for (i, (id, name)) in tabs.iter().enumerate() {
             let sel = app.repeater.sel == i;
@@ -1876,7 +2138,7 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
                             }
                         }
                     } else {
-                        crate::repeater_groups::chip(ui, &app.rep_groups, *id);
+                        crate::repeater_groups::chip(ui, &app.repeater.groups.groups, *id);
                         let label = name.strip_prefix("Rep ").unwrap_or(name).to_string();
                         let l = ui.add(
                             egui::Label::new(
@@ -1906,7 +2168,7 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
                         }
                         l.on_hover_text("Double-click to rename, drag to reorder")
                             .context_menu(|ui| {
-                                if let Some(c) = tab_menu(ui, i, n, can_reopen) {
+                                if let Some(c) = tab_menu(ui, i, n, can_reopen, view) {
                                     cmd = Some((i, c));
                                 }
                                 // R-12: group items (add/remove/edit/send group).
@@ -1939,50 +2201,38 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
             });
             rects.push(inner.response.rect);
         }
-        if ui
-            .add(egui::Button::new(RichText::new("+").size(14.0)).frame(false))
-            .on_hover_text("New tab")
-            .clicked()
-        {
-            let id = app.shared.rep.new_tab_id();
-            let mut reps = app.shared.repeaters.lock();
-            reps.push(new_tab(id, "", 80, false, String::new()));
-            app.repeater.sel = reps.len() - 1;
+        // Burp's "+" opens a menu of tab actions (#973).
+        ui.menu_button(RichText::new("+").size(14.0), |ui| {
+            plus_menu(app, ui);
+        })
+        .response
+        .on_hover_text("New tab and tab actions");
+    };
+    match view {
+        TabView::Wrapped => {
+            ui.horizontal_wrapped(strip);
         }
-    });
+        TabView::Scrolling => {
+            egui::ScrollArea::horizontal()
+                .id_salt("repeater_tab_strip")
+                .show(ui, |ui| ui.horizontal(strip));
+        }
+    }
+    new_ws_dialog(app, ui.ctx());
     if cancel_rename {
         app.rops.renaming = None;
     } else if let Some((id, name)) = commit {
         rename_tab(&mut app.shared.repeaters.lock(), id, &name);
         app.rops.renaming = None;
     }
-    // Drag-and-drop reorder: drop on another tab's slot.
+    // Drag-and-drop reorder: drop on another tab (its own rect, not the
+    // editor under it), as the top tool tabs do.
     if let Some(from) = app.rops.drag_from {
-        let pointer = ui.input(|i| i.pointer.hover_pos());
-        let target = pointer.and_then(|p| {
-            rects
-                .iter()
-                .position(|r| p.x >= r.left() && p.x <= r.right())
-        });
-        if let (Some(t), Some(p)) = (target, pointer)
-            && t != from
+        let target = crate::widgets::tab_drag::strip_target(ui, &rects, from);
+        if let Some((from, t)) =
+            crate::widgets::tab_drag::release(ui, &mut app.rops.drag_from, target)
         {
-            let r = rects[t];
-            let x = if t > from {
-                r.right() + 1.0
-            } else {
-                r.left() - 1.0
-            };
-            let _ = p;
-            ui.painter().vline(
-                x,
-                r.y_range(),
-                egui::Stroke::new(2.0_f32, c(theme::ORANGE_1)),
-            );
-        }
-        if ui.input(|i| i.pointer.any_released()) {
-            app.rops.drag_from = None;
-            if let Some(t) = target.filter(|t| *t != from) {
+            {
                 let mut reps = app.shared.repeaters.lock();
                 let sel_id = reps.get(app.repeater.sel).map(|r| r.id);
                 move_tab(&mut reps, from, t);
@@ -1997,7 +2247,14 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
         if c == TabCommand::Rename {
             app.rops.rename_focus = true;
         }
-        app.repeater.sel = apply_tab_command(&app.shared, &mut app.rops, i, app.repeater.sel, c);
+        app.repeater.sel = apply_tab_command(
+            &app.shared,
+            &mut app.rops,
+            &mut app.repeater.sni,
+            i,
+            app.repeater.sel,
+            c,
+        );
         if closed_any {
             crate::repeater_groups::prune(app);
         }
@@ -2028,7 +2285,7 @@ pub fn settings_menu(ui: &mut Ui, app: &mut crate::App) {
 pub fn current_tab(app: &crate::App) -> Option<(String, Service, Option<Vec<u8>>)> {
     let reps = app.shared.repeaters.lock();
     let r = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)))?;
-    let service = Service::of_tab(&r.host, r.port, r.https, &r.request)?;
+    let service = Service::of_tab(&r.host, r.port, r.https)?;
     Some((r.request.clone(), service, r.response.clone()))
 }
 
@@ -2049,7 +2306,7 @@ fn redirect_source(app: &crate::App) -> Option<(String, Service, Option<Vec<u8>>
     } else {
         (
             r.request.clone(),
-            Service::of_tab(&r.host, r.port, r.https, &r.request)?,
+            Service::of_tab(&r.host, r.port, r.https)?,
         )
     };
     Some((req, service, r.response.clone()))
@@ -2114,11 +2371,28 @@ pub fn tab_entry(app: &crate::App) -> Option<net::HistEntry> {
     })
 }
 
+/// #1334: where an editor selection sits in the request bytes, as one byte
+/// range. The editor hands over the selected text, not its offsets, so the
+/// range is its first occurrence (the same rule the extension menu context
+/// uses), with the editor's line breaks matched as the request's CRLF.
+/// Empty when the text is not found.
+pub(crate) fn selection_marks(request: &[u8], sel: &str) -> Vec<(usize, usize)> {
+    let crlf = sel.replace("\r\n", "\n").replace('\n', "\r\n");
+    for want in [crlf.as_str(), sel] {
+        if !want.is_empty()
+            && let Some(at) = util::find_sub(request, want.as_bytes())
+        {
+            return vec![(at, at + want.len())];
+        }
+    }
+    Vec::new()
+}
+
 /// Run a request-menu action that needs no ui.rs helper. Returns false for
 /// the ones ui.rs handles itself (active scan, Intruder, Repeater, follow).
 pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction) -> bool {
     use crate::feedback::{Level, toast};
-    use crate::ui::Tab;
+    use crate::nav::Tab;
     let Some((req, svc, resp)) = current_tab(app).or_else(|| {
         // An empty tab still takes "Paste URL as request".
         (action == RepAction::PasteUrl).then(|| (String::new(), Service::new("", 80, false), None))
@@ -2139,7 +2413,21 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                     crate::manual_issue_ui::Pick::AddTo
                 };
                 let req = e.req_raw.to_vec();
-                crate::manual_issue_ui::open_for_entry(app, pick, &e, &req);
+                // #1334: the editor's selection is the evidence's highlight.
+                let marks = app
+                    .rops
+                    .issue_sel
+                    .take()
+                    .map(|s| selection_marks(&req, &s))
+                    .unwrap_or_default();
+                crate::manual_issue_ui::open_for_entry_marked(
+                    app,
+                    pick,
+                    &e,
+                    &req,
+                    e.resp_raw.as_deref(),
+                    &marks,
+                );
             }
         }
         RepAction::PassiveScan => {
@@ -2167,15 +2455,15 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
             toast(Level::Success, "Sent to Comparer");
         }
         RepAction::ToDecoder => {
-            app.decoder.input = req;
+            app.decoder.input = req.into_bytes();
             app.tab = Tab::Decoder;
         }
         RepAction::ToOrganizer => {
             let first = req.lines().next().unwrap_or("").to_string();
-            app.shared
-                .organizer
-                .lock()
-                .add(&first, "", &req, &resp_text, util::now_secs());
+            let mut org = app.shared.organizer.lock();
+            let id = org.add(&first, "", &req, &resp_text, util::now_secs());
+            org.set_tool(id, "Repeater");
+            drop(org);
             toast(Level::Success, "Sent to Organizer");
         }
         RepAction::ChangeMethod => {
@@ -2218,9 +2506,10 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
         RepAction::CopyPython => ctx.copy_text(python_for_tab(&req, &svc)),
         RepAction::CopyRaw => ctx.copy_text(req.clone()),
         RepAction::BothToComparer => {
-            app.comparer
-                .push_bytes(&crate::util::restore_binary_body(req.as_bytes()));
-            app.comparer.push_bytes(resp.as_deref().unwrap_or_default());
+            app.comparer.push_pair(
+                &crate::util::restore_binary_body(req.as_bytes()),
+                resp.as_deref().unwrap_or_default(),
+            );
             toast(Level::Success, "Request and response sent to Comparer");
         }
         RepAction::CompareWithPrevious => {
@@ -2234,8 +2523,8 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 .and_then(|t| previous_response(&t.history));
             match previous {
                 Some(prev) => {
-                    app.comparer.push_bytes(&prev);
-                    app.comparer.push_bytes(resp.as_deref().unwrap_or_default());
+                    app.comparer
+                        .push_pair(&prev, resp.as_deref().unwrap_or_default());
                     app.tab = Tab::Comparer;
                     toast(
                         Level::Success,
@@ -2257,8 +2546,7 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
                 .and_then(|t| previous_request(&t.history));
             match previous {
                 Some(prev) => {
-                    app.comparer.items.push(prev);
-                    app.comparer.items.push(req.clone());
+                    app.comparer.push_pair(prev.as_bytes(), req.as_bytes());
                     app.tab = Tab::Comparer;
                     toast(
                         Level::Success,
@@ -2326,11 +2614,7 @@ pub fn poll_paste_url(app: &mut crate::App, ui: &mut Ui) {
         return;
     };
     app.rops.paste_url_pending = None;
-    let keep_alive = app
-        .shared
-        .conn
-        .keep_alive
-        .load(std::sync::atomic::Ordering::SeqCst);
+    let keep_alive = webprobe_core::scan_config::keep_alive(&app.shared);
     match paste_url_as_request(&text, keep_alive) {
         Ok((svc, req)) => {
             let mut reps = app.shared.repeaters.lock();
@@ -2379,31 +2663,50 @@ pub fn held_rows(shared: &net::Shared) -> Vec<HeldRow> {
         .lock()
         .iter()
         .map(|i| {
-            let (kind, dir, method, url, tls) = match i.kind {
+            // The message as a history row, for the columns history derives
+            // the same way (Params, MIME type, Extension, Title, Cookies).
+            let mut row = net::HistEntry {
+                host: i.host.clone(),
+                port: i.port,
+                ..Default::default()
+            };
+            let (kind, dir, method, url, status, tls) = match i.kind {
                 net::InterceptKind::Request { https } => {
                     let parts = util::parse_http(i.edited.as_bytes());
                     let svc = Service::new(&i.host, i.port, https);
+                    row.req_raw = i.edited.as_bytes().to_vec().into();
+                    row.path = request_path(&parts.path).to_string();
                     (
                         "HTTP",
                         "\u{2192} Request",
                         parts.method.clone(),
                         format!("{}{}", svc.origin(), request_path(&parts.path)),
+                        String::new(),
                         https,
                     )
                 }
                 net::InterceptKind::Response { https } => {
                     let parts = util::parse_http(i.edited.as_bytes());
                     let svc = Service::new(&i.host, i.port, https);
+                    row.resp_raw = Some(i.edited.as_bytes().to_vec().into());
+                    row.req_raw = format!("{} {} HTTP/1.1\r\n\r\n", i.method, i.url)
+                        .into_bytes()
+                        .into();
                     (
                         "HTTP",
                         "\u{2190} Response",
+                        i.method.clone(),
+                        if i.url.is_empty() {
+                            svc.origin()
+                        } else {
+                            i.url.clone()
+                        },
                         parts
                             .status
                             .split_whitespace()
                             .next()
                             .unwrap_or("")
                             .to_string(),
-                        svc.origin(),
                         https,
                     )
                 }
@@ -2416,23 +2719,51 @@ pub fn held_rows(shared: &net::Shared) -> Vec<HeldRow> {
                     },
                     String::new(),
                     i.host.clone(),
+                    String::new(),
                     false,
                 ),
             };
+            let http = !matches!(i.kind, net::InterceptKind::WebSocket { .. });
+            let (params, extension, title, cookies) = if http {
+                net::derive_history_fields(&row)
+            } else {
+                (false, String::new(), String::new(), String::new())
+            };
+            let mime = if row.resp_raw.is_some() {
+                crate::history_filter::HistoryFilter::burp_mime_of(&row).to_string()
+            } else {
+                String::new()
+            };
+            let tick = |on: bool| {
+                if on {
+                    "\u{2713}".to_string()
+                } else {
+                    String::new()
+                }
+            };
             let cells = vec![
-                crate::ui::time_of_day(i.ts),
+                crate::timefmt::time_of_day(i.ts),
                 kind.to_string(),
                 dir.to_string(),
                 i.host.clone(),
                 method,
                 url,
+                status,
                 i.edited.len().to_string(),
-                if tls {
-                    "\u{2713}".into()
-                } else {
-                    String::new()
-                },
+                // IP, the response timers, WebSocket ID and Notes: not known
+                // for a held message yet.
+                String::new(),
+                tick(tls),
                 listener.to_string(),
+                tick(http && params),
+                mime,
+                extension,
+                title,
+                cookies,
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
             ];
             HeldRow { id: i.id, cells }
         })
@@ -2470,6 +2801,11 @@ pub fn intercept_table(ui: &mut Ui, st: &mut State, rows: &[HeldRow], height: f3
         "Direction" => 100.0,
         "Host" => 160.0,
         "Listener port" => 90.0,
+        "Status code" => 80.0,
+        "Title" | "Cookies" => 140.0,
+        "MIME type" | "Extension" => 74.0,
+        "Start response timer" | "End response timer" => 130.0,
+        "WebSocket ID" => 96.0,
         _ => 64.0,
     };
     ui.horizontal(|ui| {
@@ -2531,11 +2867,29 @@ pub fn intercept_table(ui: &mut Ui, st: &mut State, rows: &[HeldRow], height: f3
                     })
                     .response
                     .interact(egui::Sense::click());
+                painted_row_a11y(&resp, sel, cols.iter().map(|&k| row.cells[k].as_str()));
                 if resp.clicked() {
                     st.intercept_sel = Some(row.id);
                 }
             }
         });
+}
+
+/// A row whose cells are painted, not widgets, has no accessibility node of
+/// its own: screen readers and AT-SPI clients (egui-mcp) see an empty table
+/// (#626). The row's response carries one, labelled with its visible cells.
+fn painted_row_a11y<'a>(
+    resp: &egui::Response,
+    selected: bool,
+    cells: impl Iterator<Item = &'a str>,
+) {
+    let label = cells
+        .filter(|t| !t.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    resp.widget_info(|| {
+        egui::WidgetInfo::selected(egui::accesskit::Role::Row, true, selected, &label)
+    });
 }
 
 // ====================== B-09 WebSockets history ======================
@@ -2865,7 +3219,7 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                     },
                     e.payload.len().to_string(),
                     e.opcode.clone(),
-                    crate::ui::time_of_day(e.ts),
+                    crate::timefmt::time_of_day(e.ts),
                 ];
                 if let Some(index) = bambda_column {
                     debug_assert_eq!(index, cells.len());
@@ -2912,6 +3266,15 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                     })
                     .response
                     .interact(egui::Sense::click());
+                painted_row_a11y(
+                    &resp,
+                    sel,
+                    cells
+                        .iter()
+                        .enumerate()
+                        .filter(|(i, _)| shown[*i])
+                        .map(|(_, t)| t.as_str()),
+                );
                 if resp.clicked() {
                     st.ws_sel = Some(e.id);
                 }
@@ -3247,10 +3610,127 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
 
 #[cfg(test)]
 mod tests {
+    /// The intercept table has Burp's twenty columns in Burp's order, and a
+    /// held response shows its request's method and URL, its status code
+    /// and the columns history derives (burp.Zxwp, 2026.7.1).
+    #[test]
+    fn intercept_table_has_burps_columns_and_a_response_row_fills_them() {
+        let names: Vec<&str> = super::INTERCEPT_COLUMNS.iter().map(|c| c.0).collect();
+        assert_eq!(
+            names,
+            [
+                "Time",
+                "Type",
+                "Direction",
+                "Host",
+                "Method",
+                "URL",
+                "Status code",
+                "Length",
+                "IP",
+                "TLS",
+                "Listener port",
+                "Params",
+                "MIME type",
+                "Extension",
+                "Title",
+                "Cookies",
+                "Start response timer",
+                "End response timer",
+                "WebSocket ID",
+                "Notes",
+            ]
+        );
+        let shown: Vec<&str> = super::INTERCEPT_COLUMNS
+            .iter()
+            .filter(|c| c.1)
+            .map(|c| c.0)
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "Time",
+                "Type",
+                "Direction",
+                "Method",
+                "URL",
+                "Status code",
+                "Length"
+            ]
+        );
+        let shared = webprobe_core::net::Shared::in_memory();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let body = "<html><head><title>Hi</title></head></html>";
+        let resp = format!(
+            "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nSet-Cookie: s=1\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        shared.intercept.queue.lock().push(
+            webprobe_core::net::InterceptItem::new(
+                1,
+                "a.test",
+                443,
+                resp.clone(),
+                tx,
+                webprobe_core::net::InterceptKind::Response { https: true },
+            )
+            .for_request("POST", "https://a.test/page.php?x=1"),
+        );
+        let rows = super::held_rows(&shared);
+        let cell = |name: &str| {
+            let k = super::INTERCEPT_COLUMNS
+                .iter()
+                .position(|c| c.0 == name)
+                .unwrap();
+            rows[0].cells[k].clone()
+        };
+        assert_eq!(cell("Method"), "POST");
+        assert_eq!(cell("URL"), "https://a.test/page.php?x=1");
+        assert_eq!(cell("Status code"), "404");
+        assert_eq!(cell("Length"), resp.len().to_string());
+        assert_eq!(cell("TLS"), "\u{2713}");
+        assert_eq!(cell("Params"), "\u{2713}");
+        assert_eq!(cell("MIME type"), "HTML");
+        assert_eq!(cell("Extension"), "php");
+        assert_eq!(cell("Title"), "Hi");
+        assert_eq!(cell("Cookies"), "s=1");
+        assert_eq!(rows[0].cells.len(), super::INTERCEPT_COLUMNS.len());
+    }
+
     use super::*;
 
     fn svc(h: &str, p: u16, s: bool) -> Service {
         Service::new(h, p, s)
+    }
+
+    /// #974: Burp's default is the wrapped tab strip; the tab menu's view
+    /// command switches it and leaves the tabs and the selection alone.
+    #[test]
+    fn tab_view_defaults_to_wrapped_and_the_menu_switches_it() {
+        let shared = net::Shared::in_memory();
+        let mut st = State::default();
+        assert_eq!(st.tab_view, TabView::Wrapped);
+        let mut sni = std::collections::HashMap::new();
+        let before = shared.repeaters.lock().len();
+        let sel = apply_tab_command(
+            &shared,
+            &mut st,
+            &mut sni,
+            0,
+            0,
+            TabCommand::View(TabView::Scrolling),
+        );
+        assert_eq!((st.tab_view, sel), (TabView::Scrolling, 0));
+        assert_eq!(shared.repeaters.lock().len(), before);
+        apply_tab_command(
+            &shared,
+            &mut st,
+            &mut sni,
+            0,
+            0,
+            TabCommand::View(TabView::Wrapped),
+        );
+        assert_eq!(st.tab_view, TabView::Wrapped);
     }
 
     #[test]
@@ -3472,6 +3952,7 @@ mod tests {
                 enabled: true,
                 hooks: sc.clone(),
                 source: None,
+                launch: Default::default(),
             })
         });
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -4074,6 +4555,64 @@ mod tests {
     }
 
     #[test]
+    fn send_mode_labels_and_fallback() {
+        use webprobe_core::send_group::GroupMode as G;
+        let par = SendMode::Group(G::Parallel);
+        assert_eq!(par.menu_label(), "Send group in parallel (last-byte sync)");
+        assert_eq!(par.button_label(true), "Send group (parallel)");
+        // A tab outside any group sends itself whatever the menu says.
+        assert_eq!(par.effective(false), SendMode::Tab);
+        assert_eq!(par.button_label(false), "Send");
+        assert_eq!(
+            SendMode::ALL,
+            [
+                SendMode::Tab,
+                SendMode::Group(G::SingleConnection),
+                SendMode::Group(G::Separate),
+                SendMode::Group(G::Parallel),
+            ]
+        );
+    }
+
+    #[test]
+    fn plus_menu_close_all_and_ws_target() {
+        // #973: Close all tabs leaves one fresh tab and every tab reopens.
+        let mut v = tabs(3);
+        let mut closed = Vec::new();
+        assert_eq!(
+            close_tabs(&mut v, 0, CloseWhich::All, &mut closed, || 99),
+            0
+        );
+        assert_eq!(ids(&v), [99]);
+        assert_eq!(closed.len(), 3);
+        // New WebSocket tab: the URL gives host, port, TLS and path.
+        assert_eq!(
+            ws_target("wss://h.test/chat?x=1"),
+            Some(("h.test".into(), 443, true, "/chat?x=1".into()))
+        );
+        assert_eq!(
+            ws_target("ws://127.0.0.1:8080"),
+            Some(("127.0.0.1".into(), 8080, false, "/".into()))
+        );
+        assert_eq!(ws_target("https://h.test/"), None);
+        assert_eq!(ws_target("wss://"), None);
+        assert_eq!(ws_target("ws://h:notaport/"), None);
+        assert_eq!(
+            ws_target("WSS://H.test"),
+            Some(("H.test".into(), 443, true, "/".into()))
+        );
+        assert_eq!(
+            ws_target("wss://[::1]/s"),
+            Some(("::1".into(), 443, true, "/s".into()))
+        );
+        assert_eq!(
+            ws_target("ws://[::1]:9000"),
+            Some(("::1".into(), 9000, false, "/".into()))
+        );
+        assert_eq!(ws_target("ws://[::1"), None);
+    }
+
+    #[test]
     fn tab_close_variants_and_reopen() {
         let mut closed = Vec::new();
         let mut v = tabs(5);
@@ -4145,6 +4684,8 @@ mod tests {
             response_b64: None,
             request_body_b64: None,
             history: Vec::new(),
+            sni: None,
+            ws: None,
         };
         let d = crate::project::ProjectData {
             repeaters: vec![
@@ -4216,6 +4757,57 @@ mod tests {
         assert!(ws_handshake_text(&[]).contains("no longer in the history"));
     }
 
+    /// #626: WebSockets history rows are painted, so without their own node
+    /// an AT-SPI client (egui-mcp, a screen reader) sees an empty table and
+    /// cannot target a row for its context menu.
+    #[test]
+    fn ws_history_rows_carry_an_accessible_row_node() {
+        let shared = net::Shared::in_memory();
+        shared.ws.history.push(net::WsEntry {
+            id: 1,
+            ts: 0,
+            host: "http://127.0.0.1:9/chat".into(),
+            direction: "client -> server".into(),
+            opcode: "text".into(),
+            payload: b"hello".as_slice().into(),
+            socket: 0,
+        });
+        let mut app = crate::App::new(shared);
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut rows = Vec::new();
+        for _ in 0..3 {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(1200.0, 800.0),
+                    )),
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| ws_history_view(&mut app, ui));
+                },
+            );
+            let update = out.platform_output.accesskit_update.take();
+            out.drop_without_applying_deltas();
+            rows = update
+                .map(|u| {
+                    u.nodes
+                        .iter()
+                        .filter(|(_, n)| n.role() == egui::accesskit::Role::Row)
+                        .map(|(_, n)| n.label().unwrap_or_default().to_owned())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+        }
+        assert_eq!(rows.len(), 1, "one row node per message: {rows:?}");
+        assert!(
+            rows[0].contains("http://127.0.0.1:9/chat") && rows[0].contains("text"),
+            "the row's label reads its visible cells: {rows:?}"
+        );
+    }
+
     #[test]
     fn ws_sort_keys_order_numbers_as_numbers_and_text_without_case() {
         let entry = |id: u64, host: &str, len: usize| net::WsEntry {
@@ -4245,6 +4837,23 @@ mod tests {
             payload: p.as_bytes().into(),
             socket: 0,
         };
+        // Burp's export round-trips, and a fresh filter writes its defaults.
+        let text = include_str!("../../qa/burp-comparison-2026-12-07/mcp/project-options.json");
+        let json: serde_json::Value = serde_json::from_str(text).unwrap();
+        let burp = json
+            .pointer("/proxy/web_sockets_history_display_filter")
+            .unwrap();
+        let mut g = WsFilter::default();
+        let mut notes = Vec::new();
+        g.apply_burp_options(burp, &mut notes);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(&g.to_burp_options(), burp);
+        assert_eq!(&WsFilter::default().to_burp_options(), burp);
+        g.apply_burp_options(
+            &serde_json::json!({"by_request_type": {"hide_outgoing_messages": true}, "by_annotation": {"show_only_highlighted_items": true}}),
+            &mut notes,
+        );
+        assert!(g.hide_outgoing && notes.len() == 1, "{notes:?}");
         let mut f = WsFilter::default();
         let out = e("client -> server", "text", "Hello");
         let inc = e("server -> client", "text", "world");
@@ -4280,33 +4889,6 @@ mod tests {
         };
         assert!(!ws_row_visible(&f, &out, |_| false));
     }
-}
-
-/// True when a request is written as HTTP/2 (its request line's version).
-pub fn is_http2(req: &str) -> bool {
-    let first = req.lines().next().unwrap_or("");
-    matches!(first.split_whitespace().nth(2), Some(v) if v.eq_ignore_ascii_case("HTTP/2") || v.eq_ignore_ascii_case("HTTP/2.0"))
-}
-
-/// The request with its request line's version switched: HTTP/2 or
-/// HTTP/1.1 (Burp's Inspector "Protocol" control).
-pub fn with_protocol(req: &str, http2: bool) -> String {
-    let (first, rest) = match req.find('\n') {
-        Some(i) => (&req[..i], &req[i..]),
-        None => (req, ""),
-    };
-    let cr = first.ends_with('\r');
-    let words: Vec<&str> = first.trim_end_matches('\r').split_whitespace().collect();
-    if words.len() < 2 {
-        return req.to_string();
-    }
-    let version = if http2 { "HTTP/2" } else { "HTTP/1.1" };
-    format!(
-        "{} {} {version}{}{rest}",
-        words[0],
-        words[1],
-        if cr { "\r" } else { "" }
-    )
 }
 
 /// How Repeater sends this request (Burp's rules): an HTTP/2 request only
@@ -4430,6 +5012,18 @@ fn retarget_line(target: &str, authority: &str) -> String {
 #[cfg(test)]
 mod protocol_tests {
     use super::*;
+
+    /// #1334: an editor selection becomes one byte range into the request,
+    /// with the editor's LF line breaks matched as the request's CRLF.
+    #[test]
+    fn an_editor_selection_becomes_a_byte_range_in_the_request() {
+        let req = b"POST /login HTTP/1.1\r\nHost: a\r\n\r\nuser=bob&pass=x";
+        assert_eq!(selection_marks(req, "user=bob"), [(33, 41)]);
+        // A selection over a line break, as the editor shows it (LF).
+        assert_eq!(selection_marks(req, "HTTP/1.1\nHost"), [(12, 26)]);
+        assert!(selection_marks(req, "absent").is_empty());
+        assert!(selection_marks(req, "").is_empty());
+    }
 
     #[test]
     fn protocol_control_rewrites_the_version_and_picks_the_send_mode() {

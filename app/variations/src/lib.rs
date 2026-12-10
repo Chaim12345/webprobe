@@ -191,6 +191,12 @@ fn parse_attrs(s: &str) -> Vec<(String, String)> {
     out
 }
 
+/// HTML void elements, as Burp's tokenizer lists them (burp.Zws9).
+const VOID_ELEMENTS: [&str; 14] = [
+    "hr", "img", "embed", "meta", "br", "area", "base", "input", "col", "source", "link", "track",
+    "wbr", "param",
+];
+
 /// A small HTML tokenizer producing Burp's five token kinds. Script and
 /// style bodies are one raw text token.
 fn tokenize(html: &str) -> Vec<Tok> {
@@ -234,7 +240,9 @@ fn tokenize(html: &str) -> Vec<Tok> {
             continue;
         }
         let attrs = parse_attrs(&inner[name_end..]);
-        if inner.trim_end().ends_with('/') {
+        // A void element's opening tag is self-closing with or without the
+        // slash (burp.Zws9, burp.Zh1g); its end tag stays an end tag.
+        if inner.trim_end().ends_with('/') || VOID_ELEMENTS.contains(&name.as_str()) {
             out.push(Tok::SelfClose(name, attrs));
         } else {
             let raw = name == "script" || name == "style";
@@ -260,6 +268,155 @@ fn is_header_open(t: &Tok) -> bool {
 }
 fn is_header_close(t: &Tok) -> bool {
     matches!(t, Tok::End(n) if HEADER_TAGS.contains(&n.as_str()))
+}
+
+/// Montoya's `AttributeType` names, in the API's order, with the attribute
+/// of Burp's engine each one reads (Burp maps one onto the other, burp.Zb6a,
+/// and its `ResponseVariationsAnalyzer` (burp.Zm7a) compares these integers).
+pub const MONTOYA_ATTRIBUTES: [(&str, Attr); 33] = [
+    ("STATUS_CODE", Attr::StatusCode),
+    ("ETAG_HEADER", Attr::EtagHeader),
+    ("LAST_MODIFIED_HEADER", Attr::LastModifiedHeader),
+    ("CONTENT_TYPE", Attr::ContentType),
+    ("CONTENT_LENGTH", Attr::ContentLength),
+    ("COOKIE_NAMES", Attr::CookieNames),
+    ("TAG_NAMES", Attr::TagNames),
+    ("TAG_IDS", Attr::TagIds),
+    ("DIV_IDS", Attr::DivIds),
+    ("BODY_CONTENT", Attr::BodyContent),
+    ("VISIBLE_TEXT", Attr::VisibleText),
+    ("WORD_COUNT", Attr::WordCount),
+    ("VISIBLE_WORD_COUNT", Attr::VisibleWordCount),
+    ("COMMENTS", Attr::Comments),
+    ("INITIAL_CONTENT", Attr::InitialContent),
+    ("CANONICAL_LINK", Attr::CanonicalLink),
+    ("PAGE_TITLE", Attr::PageTitle),
+    ("FIRST_HEADER_TAG", Attr::FirstHeaderTag),
+    ("HEADER_TAGS", Attr::HeaderTags),
+    ("ANCHOR_LABELS", Attr::AnchorLabels),
+    ("INPUT_SUBMIT_LABELS", Attr::InputSubmitLabels),
+    ("BUTTON_SUBMIT_LABELS", Attr::ButtonSubmitLabels),
+    ("CSS_CLASSES", Attr::CssClasses),
+    ("LINE_COUNT", Attr::LineCount),
+    ("LIMITED_BODY_CONTENT", Attr::LimitedBodyContent),
+    ("OUTBOUND_EDGE_COUNT", Attr::PotentialActionCount),
+    ("OUTBOUND_EDGE_TAG_NAMES", Attr::PotentialActionTagNames),
+    ("INPUT_IMAGE_LABELS", Attr::InputImageLabels),
+    ("CONTENT_LOCATION", Attr::ContentLocation),
+    ("LOCATION", Attr::Location),
+    ("NON_HIDDEN_FORM_INPUT_TYPES", Attr::NonHiddenFormInputTypes),
+    ("COLON_COUNT", Attr::ColonCount),
+    ("HEADER_NAMES", Attr::HeadersNames),
+];
+
+/// A response's attributes under Montoya's names, every type present: one
+/// the engine does not record for this response (no ETag header, no cookies)
+/// is 0 (WebProbe's choice; Burp's value for an absent attribute was not
+/// measured).
+pub fn montoya_attributes(resp: &[u8]) -> Vec<(&'static str, i32)> {
+    let fp = fingerprint(resp);
+    MONTOYA_ATTRIBUTES
+        .iter()
+        .map(|(name, attr)| (*name, fp.get(attr).copied().unwrap_or(0)))
+        .collect()
+}
+
+/// The ten attributes Burp's ANOMALY ranking compares (burp.Zbrx.Zq), in
+/// its order.
+pub const RANK_ATTRIBUTES: [Attr; 10] = [
+    Attr::StatusCode,
+    Attr::ContentLength,
+    Attr::BodyContent,
+    Attr::VisibleText,
+    Attr::WordCount,
+    Attr::VisibleWordCount,
+    Attr::LineCount,
+    Attr::TagNames,
+    Attr::HeadersNames,
+    Attr::ColonCount,
+];
+
+/// Montoya `rankingUtils().rank` with `RankingAlgorithm.ANOMALY`, ported
+/// from Burp (burp.Zbrx, burp.Zs00, burp.Zcr8, burp.Zuy3, burp.Z_f). One
+/// rank per entry, in the order given; an entry without a response is -1.
+///
+/// For each of the ten [`RANK_ATTRIBUTES`], every response's value is
+/// counted; each attribute's weight starts at 1.0 and is multiplied by 0.9
+/// each time a value is seen for the first time. Only attributes with more
+/// than one distinct value take part. A response's rank is
+/// round(10000 * sum(weight / number of responses with its value)): rare
+/// values score high, and an attribute where every value is new (no
+/// pattern) counts for little. Identical responses all rank 0.
+pub fn anomaly_ranks(responses: &[Option<&[u8]>]) -> Vec<i32> {
+    let values: Vec<Option<[i32; 10]>> = responses
+        .iter()
+        .map(|r| {
+            r.map(|raw| {
+                let fp = fingerprint(raw);
+                RANK_ATTRIBUTES.map(|a| fp.get(&a).copied().unwrap_or(0))
+            })
+        })
+        .collect();
+    let mut counts: [BTreeMap<i32, usize>; 10] = Default::default();
+    let mut weight = [1.0f64; 10];
+    for v in values.iter().flatten() {
+        for (i, value) in v.iter().enumerate() {
+            let n = counts[i].entry(*value).or_insert(0);
+            *n += 1;
+            if *n == 1 {
+                weight[i] *= 0.9;
+            }
+        }
+    }
+    values
+        .iter()
+        .map(|v| match v {
+            None => -1,
+            Some(v) => {
+                let mut sum = 0.0f64;
+                for (i, value) in v.iter().enumerate() {
+                    if counts[i].len() > 1 {
+                        sum += weight[i] / counts[i][value] as f64;
+                    }
+                }
+                // Java Math.round: floor(x + 0.5).
+                (sum * 10000.0 + 0.5).floor() as i32
+            }
+        })
+        .collect()
+}
+
+/// Montoya `HttpResponse.keywordCounts` as Burp counts (burp.Ziwz over
+/// burp.Zpbf): each keyword's low bytes (Java chars cut to 8 bits, burp
+/// net.portswigger.Zhs.Zq) searched in the whole response, ASCII case
+/// ignored, each search resuming at the end of the last match, so matches do
+/// not overlap. An empty keyword counts every position, length + 1, as
+/// measured on real Burp 2026.11.2 (docs/parity/2026-11-22-real-burp).
+/// Case folding beyond ASCII was not measured and is not done.
+pub fn keyword_counts(resp: &[u8], keywords: &[String]) -> Vec<usize> {
+    keywords
+        .iter()
+        .map(|k| {
+            let needle: Vec<u8> = k.chars().map(|c| c as u32 as u8).collect();
+            count_ignore_ascii_case(resp, &needle)
+        })
+        .collect()
+}
+
+fn count_ignore_ascii_case(hay: &[u8], needle: &[u8]) -> usize {
+    if needle.is_empty() {
+        return hay.len() + 1;
+    }
+    let (mut n, mut i) = (0, 0);
+    while i + needle.len() <= hay.len() {
+        if hay[i..i + needle.len()].eq_ignore_ascii_case(needle) {
+            n += 1;
+            i += needle.len();
+        } else {
+            i += 1;
+        }
+    }
+    n
 }
 
 /// burp.Zx33: the response attributes Burp compares.
@@ -806,6 +963,64 @@ mod tests {
             body.len()
         )
         .into_bytes()
+    }
+
+    #[test]
+    fn montoya_attributes_name_every_type_once_from_the_engine() {
+        let r = resp(
+            200,
+            "<html><head><title>Hi</title></head><body><h1>x</h1></body></html>",
+        );
+        let got = montoya_attributes(&r);
+        assert_eq!(got.len(), 33);
+        let names: std::collections::BTreeSet<&str> = got.iter().map(|(n, _)| *n).collect();
+        assert_eq!(names.len(), 33, "no name twice");
+        let fp = fingerprint(&r);
+        for (name, attr) in MONTOYA_ATTRIBUTES {
+            let v = got.iter().find(|(n, _)| *n == name).unwrap().1;
+            assert_eq!(v, fp.get(&attr).copied().unwrap_or(0), "{name}");
+        }
+        let status = got.iter().find(|(n, _)| *n == "STATUS_CODE").unwrap().1;
+        assert_eq!(status, 200);
+        // No ETag header: recorded as 0.
+        assert_eq!(got.iter().find(|(n, _)| *n == "ETAG_HEADER").unwrap().1, 0);
+    }
+
+    #[test]
+    fn anomaly_ranks_follow_burps_formula() {
+        let ok = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html><title>Home</title><body>hello</body></html>".as_slice();
+        let odd = b"HTTP/1.1 500 Error\r\nContent-Type: application/json\r\nSet-Cookie: e=1\r\n\r\n{\"error\":\"boom\"}".as_slice();
+        // One response, or identical ones: nothing varies, rank 0.
+        assert_eq!(anomaly_ranks(&[Some(ok)]), vec![0]);
+        assert_eq!(anomaly_ranks(&[Some(ok), Some(ok)]), vec![0, 0]);
+        let r = anomaly_ranks(&[Some(ok), Some(ok), None, Some(odd), Some(ok)]);
+        assert_eq!(r[2], -1, "no response");
+        assert!(r[0] == r[1] && r[1] == r[4]);
+        // By hand: every varying attribute has two values (weight 0.81);
+        // the odd one is alone (0.81 / 1), the others share (0.81 / 3).
+        let fo = fingerprint(odd);
+        let fk = fingerprint(ok);
+        let varying = RANK_ATTRIBUTES
+            .iter()
+            .filter(|a| fo.get(a).copied().unwrap_or(0) != fk.get(a).copied().unwrap_or(0))
+            .count() as f64;
+        assert_eq!(r[3], (varying * 0.81 * 10000.0 + 0.5).floor() as i32);
+        assert_eq!(r[0], (varying * 0.27 * 10000.0 + 0.5).floor() as i32);
+    }
+
+    #[test]
+    fn keyword_counts_follow_burps_search() {
+        let r = b"HTTP/1.1 200 OK\r\nX-Flag: on\r\n\r\ntoken TOKEN Token aaaaa";
+        let k = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        // Case ignored, as measured on real Burp.
+        assert_eq!(keyword_counts(r, &k(&["token"])), vec![3]);
+        assert_eq!(keyword_counts(r, &k(&["x-flag", "absent"])), vec![1, 0]);
+        // Non-overlapping: "aa" in "aaaaa" is 2, not 4.
+        assert_eq!(keyword_counts(r, &k(&["aa"])), vec![2]);
+        // Empty keyword: length + 1.
+        assert_eq!(keyword_counts(r, &k(&[""])), vec![r.len() + 1]);
+        // Chars are cut to their low byte, as Burp does.
+        assert_eq!(keyword_counts(b"\xe9t\xe9", &k(&["\u{e9}t"])), vec![1]);
     }
 
     #[test]
