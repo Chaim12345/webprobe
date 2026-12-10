@@ -1144,6 +1144,7 @@ mod tests {
     fn seeded_issue(id: u64, sev: &str, ts: u64) -> webprobe_support::issues::ScanIssue {
         webprobe_support::issues::ScanIssue {
             base_url: None,
+            insertion_point: String::new(),
             id,
             sev: sev.to_string(),
             name: format!("Issue {id}"),

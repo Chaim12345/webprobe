@@ -39,6 +39,8 @@ pub struct DashView {
     pub audit_table: table::TableState,
     pub audit_sel: Option<u64>,
     pub audit_sev: [bool; 4],
+    /// The selected task's Event log tab (#1336 items 1 and 2).
+    pub events: crate::event_log_view::EventLogView,
     pub new_scan_open: bool,
     pub new_scan_urls: String,
     /// New scan > Scan scope: excluded URL prefixes, one per line (#1027).
@@ -95,6 +97,7 @@ impl Default for DashView {
             audit_table: table::TableState::sorted(),
             audit_sel: None,
             audit_sev: [true; 4],
+            events: crate::event_log_view::EventLogView::default(),
             new_scan_open: false,
             new_scan_urls: String::new(),
             new_scan_exclude: String::new(),

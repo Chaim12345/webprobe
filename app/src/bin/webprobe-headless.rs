@@ -2259,6 +2259,7 @@ mod tests {
             type_id: 1,
             evidence: Vec::new(),
             ident: String::new(),
+            insertion_point: String::new(),
         }
     }
 

@@ -93,6 +93,9 @@ pub struct AuditLogEntry {
     /// row's Advisory / Request / Response detail and its issue actions
     /// (#1336 item 2); 0 for a row restored from a file that predates it.
     pub issue_id: u64,
+    /// "Insertion point": where an active check found the issue, empty
+    /// when it has none (#1411).
+    pub insertion_point: String,
 }
 
 /// Record the issues an audit phase reported (Burp's "found a new issue"
@@ -157,6 +160,7 @@ fn audit_log_note(
             confidence: i.confidence.clone(),
             comment: String::new(),
             issue_id: i.id,
+            insertion_point: i.insertion_point.clone(),
         });
     }
 }
@@ -220,6 +224,35 @@ mod tests {
             i.type_id = issue_type_id(MANUAL_ISSUE_TYPE);
         }
         i
+    }
+
+    /// #1411: an active check's issue names its insertion point, and the
+    /// Audit log row carries it.
+    #[test]
+    fn a_point_issue_carries_its_insertion_point_to_the_audit_log() {
+        let shared = Shared::in_memory();
+        let ip = webprobe_support::insertion::InsertionPoint::new(
+            webprobe_support::insertion::IpKind::Query,
+            "q",
+            "1",
+        );
+        let i = crate::scan::mk_point(
+            "SQL injection",
+            "high",
+            "Firm",
+            &crate::net::HistEntry::default(),
+            &ip,
+            "d",
+        );
+        assert_eq!(i.insertion_point, ip.describe_short(false));
+        assert!(i.insertion_point.contains('q'), "{}", i.insertion_point);
+        audit_log_note_found(&shared, std::slice::from_ref(&i), None);
+        assert_eq!(
+            audit_log_rows(&shared)[0].insertion_point,
+            i.insertion_point
+        );
+        // A passive issue has none.
+        assert!(issue("XSS", false).insertion_point.is_empty());
     }
 
     #[test]

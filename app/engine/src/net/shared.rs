@@ -192,9 +192,13 @@ impl Shared {
         fields: &[webprobe_support::diagnostics::Field],
     ) {
         webprobe_support::diagnostics::emit(level, code, message, fields);
-        self.log(&webprobe_support::diagnostics::summary(
-            code, message, fields,
-        ));
+        let line = webprobe_support::diagnostics::summary(code, message, fields);
+        self.log_as(
+            super::event_log::type_of_level(level),
+            super::event_log::source_of_code(code),
+            None,
+            &line,
+        );
     }
 
     /// Legacy UI-only messages. Never forward these to an external subscriber:
@@ -213,7 +217,34 @@ impl Shared {
     }
 
     pub fn log(&self, msg: &str) {
+        self.log_as(
+            super::event_log::classify_type(msg),
+            super::event_log::classify_source(msg),
+            None,
+            msg,
+        );
+    }
+
+    /// [`Shared::log`] for a line a scan task raised: the Dashboard shows it
+    /// on that task's Event log.
+    pub fn log_for_task(&self, task: u64, msg: &str) {
+        self.log_as(
+            super::event_log::classify_type(msg),
+            "Scanner",
+            Some(task),
+            msg,
+        );
+    }
+
+    fn log_as(
+        &self,
+        kind: super::event_log::EventType,
+        source: &'static str,
+        task: Option<u64>,
+        msg: &str,
+    ) {
         let ts = util::now_secs();
+        super::event_log::push_event(self, ts, kind, source, task, msg);
         {
             let mut ev = self.events.lock();
             ev.push(format!("[{ts}] {msg}"));
@@ -406,6 +437,7 @@ fn ext_scan_issues(
             .flat_map(|e| e.take_issues())
             .map(|i| webprobe_support::issues::ScanIssue {
                 base_url: None,
+                insertion_point: String::new(),
                 id: 0,
                 sev: match i.severity.to_ascii_lowercase().as_str() {
                     s @ ("high" | "medium" | "low") => s.to_string(),

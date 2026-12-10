@@ -1314,6 +1314,10 @@ pub struct ProjectIssue {
     /// older files.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub ident: String,
+    /// The insertion point an active check found it at (#1411); absent in
+    /// older files and for issues without one.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub insertion_point: String,
 }
 
 /// One confirming request/response pair of an issue, base64 so binary
@@ -1380,6 +1384,9 @@ pub struct ProjectAuditLogEntry {
     /// The issue the row is about (#1336 item 2); absent in older files.
     #[serde(default, skip_serializing_if = "is_zero")]
     pub issue_id: u64,
+    /// The row's "Insertion point" (#1411); absent when there is none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub insertion_point: String,
 }
 
 impl ProjectAuditLogEntry {
@@ -1396,6 +1403,7 @@ impl ProjectAuditLogEntry {
             confidence: e.confidence.clone(),
             comment: e.comment.clone(),
             issue_id: e.issue_id,
+            insertion_point: e.insertion_point.clone(),
         }
     }
 
@@ -1413,6 +1421,7 @@ impl ProjectAuditLogEntry {
             confidence: self.confidence.clone(),
             comment: self.comment.clone(),
             issue_id: self.issue_id,
+            insertion_point: self.insertion_point.clone(),
         })
     }
 
@@ -2813,6 +2822,7 @@ impl ProjectIssue {
                 })
                 .collect(),
             ident: i.ident.clone(),
+            insertion_point: i.insertion_point.clone(),
         }
     }
 
@@ -2839,6 +2849,7 @@ impl ProjectIssue {
                 })
                 .collect(),
             ident: self.ident.clone(),
+            insertion_point: self.insertion_point.clone(),
         }
     }
 }
@@ -4469,6 +4480,7 @@ mod tests {
                     Some(&[b'H', 0xff, 0x00, b'\n']),
                 )],
                 ident: "Session: sid".into(),
+                insertion_point: String::new(),
             }],
             websockets: vec![
                 ProjectWebsocket {
@@ -6134,10 +6146,13 @@ mod tests {
                 ProjectEvidence::encode(&request, None),
             ],
             ident: String::new(),
+            insertion_point: "q parameter".into(),
         };
         let json = serde_json::to_string(&issue).unwrap();
         let back: ProjectIssue = serde_json::from_str(&json).unwrap();
         assert_eq!(back.type_id, 1_049_088);
+        assert_eq!(back.insertion_point, "q parameter");
+        assert_eq!(back.to_issue().insertion_point, "q parameter");
         assert_eq!(back.evidence.len(), 2);
         assert_eq!(
             back.evidence[0].decode(),
@@ -6151,6 +6166,12 @@ mod tests {
         let old: ProjectIssue = serde_json::from_str(old).unwrap();
         assert_eq!((old.type_id, old.evidence.len()), (0, 0));
         assert!(!serde_json::to_string(&old).unwrap().contains("evidence"));
+        assert!(old.insertion_point.is_empty());
+        assert!(
+            !serde_json::to_string(&old)
+                .unwrap()
+                .contains("insertion_point")
+        );
         // Damaged base64 is skipped, not a panic.
         assert_eq!(
             ProjectEvidence {
