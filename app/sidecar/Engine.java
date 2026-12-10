@@ -457,9 +457,20 @@ final class Engine {
 
     static burp.api.montoya.scope.Scope scope() {
         return Api.obj()
-                .on("isInScope", a -> Boolean.TRUE.equals(Wire.call("scope.in", "{\"url\":" + Wire.Json.esc(String.valueOf(a[0])) + "}")))
-                .on("includeInScope", a -> { Wire.call("scope.include", "{\"url\":" + Wire.Json.esc(String.valueOf(a[0])) + "}"); scopeChanged(); return null; })
-                .on("excludeFromScope", a -> { Wire.call("scope.exclude", "{\"url\":" + Wire.Json.esc(String.valueOf(a[0])) + "}"); scopeChanged(); return null; })
+                // Burp 2026.7.1's checks (golden montoya-scope).
+                .on("isInScope", a -> {
+                    if (a[0] == null) throw new IllegalArgumentException("URL cannot be null");
+                    if (!isUrl((String) a[0])) throw new IllegalArgumentException("Invalid URL");
+                    return Boolean.TRUE.equals(Wire.call("scope.in", "{\"url\":" + Wire.Json.esc((String) a[0]) + "}"));
+                })
+                .on("includeInScope", a -> {
+                    if (!isUrl((String) a[0])) throw new IllegalArgumentException("Invalid URL");
+                    Wire.call("scope.include", "{\"url\":" + Wire.Json.esc((String) a[0]) + "}"); scopeChanged(); return null;
+                })
+                .on("excludeFromScope", a -> {
+                    if (!isUrl((String) a[0])) throw new IllegalArgumentException("URL is invalid");
+                    Wire.call("scope.exclude", "{\"url\":" + Wire.Json.esc((String) a[0]) + "}"); scopeChanged(); return null;
+                })
                 .on("registerScopeChangeHandler", a -> Bridge.register(SCOPE_HANDLERS, a[0]))
                 .as(burp.api.montoya.scope.Scope.class);
     }
@@ -475,23 +486,38 @@ final class Engine {
         }
     }
 
+    /** An absolute URL Java can read (Burp's test for scope URLs). */
+    static boolean isUrl(String s) {
+        if (s == null) return false;
+        try { java.net.URI.create(s).toURL(); return true; }
+        catch (IllegalArgumentException | java.net.MalformedURLException e) { return false; }
+    }
+
     static burp.api.montoya.sitemap.SiteMap siteMap() {
         return Api.obj()
                 .on("requestResponses", 0, a -> pairs(Wire.call("sitemap.items", null)))
                 .on("requestResponses", 1, a -> {
                     List<HttpRequestResponse> out = new ArrayList<>();
+                    if (a[0] == null) return out; // Burp: no filter, no items
                     for (HttpRequestResponse rr : pairs(Wire.call("sitemap.items", null))) if (((burp.api.montoya.sitemap.SiteMapFilter) a[0]).matches(node(rr))) out.add(rr);
                     return out;
                 })
                 .on("issues", 0, a -> issues())
                 .on("issues", 1, a -> {
                     List<AuditIssue> out = new ArrayList<>();
+                    if (a[0] == null) return out;
                     for (AuditIssue i : issues()) if (((burp.api.montoya.sitemap.SiteMapFilter) a[0]).matches(node(i.baseUrl()))) out.add(i);
                     return out;
                 })
-                .on("add", a -> {
-                    if (a[0] instanceof AuditIssue i) Wire.call("scanner.add-issues", "{\"issues\":[" + issueJson(i) + "]}");
-                    else { HttpRequestResponse rr = (HttpRequestResponse) a[0]; Wire.call("sitemap.add", msg(rr.request(), rr.response())); }
+                .on("add", AuditIssue.class, a -> {
+                    if (a[0] == null) throw new IllegalArgumentException("Issue cannot be null");
+                    Wire.call("scanner.add-issues", "{\"issues\":[" + issueJson((AuditIssue) a[0]) + "]}");
+                    return null;
+                })
+                .on("add", HttpRequestResponse.class, a -> {
+                    if (a[0] == null) throw new NullPointerException("Cannot invoke \"burp.api.montoya.http.message.HttpRequestResponse.request()\" because \"<parameter1>\" is null");
+                    HttpRequestResponse rr = (HttpRequestResponse) a[0];
+                    Wire.call("sitemap.add", msg(rr.request(), rr.response()));
                     return null;
                 })
                 .as(burp.api.montoya.sitemap.SiteMap.class);

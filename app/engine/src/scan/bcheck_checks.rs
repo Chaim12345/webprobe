@@ -353,6 +353,7 @@ fn to_scan_issue(
         h = h.wrapping_mul(0x0000_0100_0000_01b3);
     }
     ScanIssue {
+        base_url: None,
         id: 0, // assigned by add_issues
         sev: i.severity.to_ascii_lowercase(),
         name: i.name.clone(),

@@ -57,6 +57,10 @@ pub struct ScanIssue {
     /// (an SSN, a cookie name, a library and version). Part of the merge
     /// key; empty for issues keyed by location only.
     pub ident: String,
+    /// The URL an extension reported the issue at (`AuditIssue.baseUrl()`),
+    /// kept as given so its scheme and port survive; None for WebProbe's own
+    /// findings, which are located by host and path.
+    pub base_url: Option<String>,
 }
 
 /// Detail text for an issue whose words come from outside (an extension, a

@@ -190,7 +190,7 @@ impl AdvancedScopeRule {
 }
 
 /// What an advanced rule looks at in a URL.
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct UrlParts {
     secure: bool,
     host: String,
@@ -518,12 +518,23 @@ enum PatternMatcher {
     /// An invalid regex: the rule stays in the set and matches nothing, so
     /// an invalid include does not turn into "no includes, all in scope".
     Never,
+    /// A literal that is a whole URL: Burp's URL prefix (golden
+    /// montoya-scope). Scheme, host (any case) and port (the scheme's default
+    /// when none is given) must be equal, and the path and query must start
+    /// with the prefix's, ignoring case.
+    UrlPrefix(UrlParts),
 }
 
 impl PatternMatcher {
     fn new(pattern: &str, is_regex: bool) -> Option<Self> {
         if is_regex {
             Some(regex::Regex::new(pattern).map_or(Self::Never, Self::Regex))
+        } else if pattern.contains("://")
+            && let Some(mut p) = UrlParts::parse(pattern)
+        {
+            p.host = p.host.to_ascii_lowercase();
+            p.file = p.file.to_ascii_lowercase();
+            Some(Self::UrlPrefix(p))
         } else {
             Some(Self::Literal(pattern.to_string()))
         }
@@ -533,6 +544,12 @@ impl PatternMatcher {
         match self {
             Self::Literal(needle) => text.contains(needle.as_str()),
             Self::Regex(re) => re.is_match(text),
+            Self::UrlPrefix(p) => UrlParts::parse(text).is_some_and(|u| {
+                u.secure == p.secure
+                    && u.port == p.port
+                    && u.host.eq_ignore_ascii_case(&p.host)
+                    && u.file.to_ascii_lowercase().starts_with(&p.file)
+            }),
             Self::Never => false,
         }
     }
