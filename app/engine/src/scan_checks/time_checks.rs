@@ -277,3 +277,121 @@ impl RequestCheck for RequestSmugglingTimeout {
         cx.progress();
     }
 }
+
+/// Sends client-side desync pairs on one new connection each, and gadget
+/// probes as ordinary scanner requests.
+struct DesyncSender<'a> {
+    cx: &'a ScanCtx,
+}
+
+impl crate::scan::timing::client_desync::PairSend for DesyncSender<'_> {
+    type Evidence = ScanEvidence;
+    fn pair(
+        &mut self,
+        first: &str,
+        second: &str,
+        wait: Duration,
+    ) -> Option<crate::scan::timing::client_desync::Pair<ScanEvidence>> {
+        use crate::scan::timing::client_desync::Pair;
+        if self.cx.stopped() {
+            return None;
+        }
+        crate::tasks::wait_while_paused(&self.cx.shared);
+        let up = crate::net::send_pair(
+            &self.cx.shared,
+            self.cx.entry.https,
+            &self.cx.host,
+            self.cx.port,
+            first.as_bytes(),
+            second.as_bytes(),
+            wait,
+        );
+        Some(match (up.first, up.second) {
+            (None, _) => Pair::FirstFailed,
+            (Some(_), None) => Pair::SecondFailed,
+            (Some(r1), Some(r2)) => Pair::Answered {
+                e1: ScanEvidence::new(first.as_bytes(), Some(&r1)),
+                e2: ScanEvidence::new(second.as_bytes(), Some(&r2)),
+                r1,
+                r2,
+                sent2: up.second_sent.len(),
+            },
+        })
+    }
+    fn send(&mut self, request: &str) -> Option<Option<Vec<u8>>> {
+        if self.cx.stopped() {
+            return None;
+        }
+        Some(self.cx.exchange(request.as_bytes()).resp)
+    }
+}
+
+/// Client-side desync (Burp `Zhao`, #1419), once per host, for a request
+/// without a body: high severity; firm when a gadget's response came back
+/// to the smuggled request, tentative otherwise.
+///
+/// Not registered in `interface.rs` yet (#1428): its 62 s pause pass holds
+/// WebProbe's one-at-a-time task queue, where Burp runs the next audit
+/// alongside it.
+pub struct ClientSideDesync;
+
+impl RequestCheck for ClientSideDesync {
+    fn id(&self) -> &'static str {
+        "active.client-side-desync"
+    }
+    fn issue(&self) -> &'static str {
+        "Client-side desync"
+    }
+    fn scope(&self) -> Scope {
+        Scope::Host
+    }
+    fn run(&self, cx: &ScanCtx) {
+        use crate::scan::timing::client_desync::{
+            Confidence, GadgetCache, Waits, detail, has_body, run_client_desync,
+        };
+        let (scheme, _) = origin_of(cx);
+        let key = format!("csd|{scheme}://{}:{}", cx.host, cx.port);
+        if cx.stopped() || has_body(&cx.req) || !cx.state().openapi_hosts.lock().insert(key) {
+            cx.progress();
+            return;
+        }
+        let host = cx
+            .req
+            .split("\r\n")
+            .skip(1)
+            .take_while(|l| !l.is_empty())
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.trim()
+                    .eq_ignore_ascii_case("host")
+                    .then(|| v.trim().to_string())
+            })
+            .unwrap_or_else(|| cx.host.clone());
+        let mut sender = DesyncSender { cx };
+        let mut cache = GadgetCache::default();
+        let mut rnd = |n| crate::scan::active_checks::rnd_lower(n);
+        if let Some(hit) = run_client_desync(
+            &mut sender,
+            &cx.req,
+            &host,
+            Waits::BURP,
+            &mut cache,
+            &mut rnd,
+        ) {
+            let path = cx.req.split(' ').nth(1).unwrap_or("/");
+            let mut i = mk(
+                "high",
+                "Client-side desync",
+                &cx.entry,
+                detail(path, hit.pause, hit.confidence),
+            );
+            i.confidence = match hit.confidence {
+                Confidence::Firm => "Firm",
+                Confidence::Tentative => "Tentative",
+            }
+            .into();
+            cx.report(vec![i.with_evidence(vec![hit.e1, hit.e2])]);
+        }
+        cx.progress();
+    }
+}
