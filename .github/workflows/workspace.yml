@@ -91,6 +91,11 @@ jobs:
         run: cargo check --locked --bin webprobe
       - name: Execute all workspace tests with the mcp feature, unfiltered
         run: cargo test --workspace --features mcp --locked
+      # F-25 (#1316): wasm-ext is on by default; with it off the extension
+      # store must fail closed. The default-features variant is covered by
+      # the workspace run above.
+      - name: Extension store with the wasm-ext feature off
+        run: cargo test -p webprobe-core --no-default-features --lib ext_store --locked
 
   jvm-bridge:
     needs: changes
