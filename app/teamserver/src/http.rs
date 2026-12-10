@@ -7,14 +7,14 @@
 use std::io::Read;
 use std::net::{SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use webprobe_support::util::spawn_named;
 
+use crate::ServerState;
 use crate::routes::{self, IncomingRequest, Response};
 use crate::store::MAX_UPLOAD_BYTES;
-use crate::ServerState;
 
 /// Following the REST API's `MAX_API_CLIENTS` (design §6).
 pub const MAX_CLIENTS: usize = 32;

@@ -5,9 +5,9 @@
 
 use serde_json::json;
 
+use crate::ServerState;
 use crate::accounts::AccountStore;
 use crate::store::{self, Role, StoreError};
-use crate::ServerState;
 
 /// One parsed HTTP/1.1 request (the reader lives in `http`).
 pub struct IncomingRequest {
@@ -76,11 +76,23 @@ fn authenticate(request: &IncomingRequest, accounts: &AccountStore) -> Option<St
 
 /// `POST /v1/team/projects`: upload a project file once (design §3 import
 /// bridge, D4 redaction inside `store::create_project`).
+/// A project document body: the on-disk form (`WEBPROBE PROJECT
+/// <version>` header line, then the JSON) or bare JSON. A desktop export
+/// carries the header, so the import bridge must take it.
+fn parse_project_body(body: &[u8]) -> Result<webprobe_engine::project::ProjectData, String> {
+    let text = String::from_utf8_lossy(body);
+    let json = text
+        .strip_prefix(webprobe_engine::project::PROJECT_MAGIC)
+        .and_then(|rest| rest.split_once('\n').map(|(_, json)| json))
+        .unwrap_or(&text);
+    serde_json::from_str(json).map_err(|e| e.to_string())
+}
+
 fn upload(request: &IncomingRequest, state: &ServerState, account: &str) -> Response {
-    let data: webprobe_engine::project::ProjectData = match serde_json::from_slice(&request.body) {
+    let data: webprobe_engine::project::ProjectData = match parse_project_body(&request.body) {
         Ok(data) => data,
         Err(e) => {
-            return Response::json_error(400, &format!("body is not a project document: {e}"))
+            return Response::json_error(400, &format!("body is not a project document: {e}"));
         }
     };
     // Serializes the meta/audit write against concurrent imports.
@@ -112,10 +124,7 @@ fn list(state: &ServerState, account: &str) -> Response {
 /// `GET /v1/team/projects/{id}`: the project's meta, any member.
 fn meta(state: &ServerState, id: &str, account: &str) -> Response {
     match store::role_of(&state.data_dir, id, account) {
-        Ok(Some(role)) => Response::json(
-            200,
-            json!({"project_id": id, "role": role}),
-        ),
+        Ok(Some(role)) => Response::json(200, json!({"project_id": id, "role": role})),
         Ok(None) => Response::json_error(403, "not a member of this project"),
         Err(StoreError::NotFound(_)) => Response::json_error(404, "no such project"),
         Err(e) => Response::json_error(500, &format!("read failed: {e}")),
@@ -153,10 +162,7 @@ mod tests {
     fn request(method: &str, path: &str, token: Option<&str>, body: &[u8]) -> IncomingRequest {
         let mut headers = vec![("Host".to_string(), "127.0.0.1".to_string())];
         if let Some(token) = token {
-            headers.push((
-                "Authorization".to_string(),
-                format!("Bearer {token}"),
-            ));
+            headers.push(("Authorization".to_string(), format!("Bearer {token}")));
         }
         IncomingRequest {
             method: method.to_string(),
@@ -168,9 +174,8 @@ mod tests {
 
     fn state_with_account(tag: &str) -> (std::path::PathBuf, Arc<ServerState>, String) {
         let dir = crate::test_dir(tag);
-        let token =
-            crate::accounts::add(&dir.join(crate::accounts::ACCOUNTS_FILE_NAME), "ana")
-                .expect("add");
+        let token = crate::accounts::add(&dir.join(crate::accounts::ACCOUNTS_FILE_NAME), "ana")
+            .expect("add");
         let state = Arc::new(ServerState::new(dir.clone()));
         (dir, state, token)
     }
@@ -192,7 +197,10 @@ mod tests {
             let denied = dispatch(&request(method, path, Some("wrong"), &[]), &state);
             assert_eq!(denied.status, 401, "{method} {path} bad token");
         }
-        let ok = dispatch(&request("GET", "/v1/team/projects", Some(&token), &[]), &state);
+        let ok = dispatch(
+            &request("GET", "/v1/team/projects", Some(&token), &[]),
+            &state,
+        );
         assert_eq!(ok.status, 200);
     }
 
@@ -203,11 +211,19 @@ mod tests {
             &request("POST", "/v1/team/projects", Some(&token), &project_doc()),
             &state,
         );
-        assert_eq!(created.status, 201, "{}", String::from_utf8_lossy(&created.body));
+        assert_eq!(
+            created.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&created.body)
+        );
         let body: serde_json::Value = serde_json::from_slice(&created.body).expect("json");
         let id = body["project_id"].as_str().expect("id").to_string();
 
-        let listed = dispatch(&request("GET", "/v1/team/projects", Some(&token), &[]), &state);
+        let listed = dispatch(
+            &request("GET", "/v1/team/projects", Some(&token), &[]),
+            &state,
+        );
         assert_eq!(listed.status, 200);
         assert!(String::from_utf8_lossy(&listed.body).contains(&id));
 
@@ -219,12 +235,25 @@ mod tests {
         assert!(String::from_utf8_lossy(&meta.body).contains("\"admin\""));
 
         let exported = dispatch(
-            &request("GET", &format!("/v1/team/projects/{id}/export"), Some(&token), &[]),
+            &request(
+                "GET",
+                &format!("/v1/team/projects/{id}/export"),
+                Some(&token),
+                &[],
+            ),
             &state,
         );
         assert_eq!(exported.status, 200);
+        // Byte-faithful to the stored snapshot: the on-disk header line
+        // leads the JSON.
+        assert!(
+            exported
+                .body
+                .starts_with(webprobe_engine::project::PROJECT_MAGIC.as_bytes()),
+            "export keeps the on-disk document form"
+        );
         let parsed: webprobe_engine::project::ProjectData =
-            serde_json::from_slice(&exported.body).expect("export parses as a project");
+            parse_project_body(&exported.body).expect("export parses as a project");
         let uploaded: webprobe_engine::project::ProjectData =
             serde_json::from_slice(&project_doc()).expect("upload parses as a project");
         assert_eq!(parsed.version, uploaded.version);
@@ -257,6 +286,8 @@ mod tests {
                 "Connection: close\r\n\r\n"
             ),
             doc.len(),
+            port = port,
+            token = token,
         );
         let mut stream = std::net::TcpStream::connect(addr).expect("connect");
         stream.write_all(request_text.as_bytes()).expect("write");
@@ -271,9 +302,7 @@ mod tests {
         let unauthenticated = format!(
             "GET /v1/team/projects HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
         );
-        stream
-            .write_all(unauthenticated.as_bytes())
-            .expect("write");
+        stream.write_all(unauthenticated.as_bytes()).expect("write");
         let mut response = Vec::new();
         stream.read_to_end(&mut response).expect("read");
         assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 401"));

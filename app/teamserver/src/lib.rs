@@ -65,7 +65,9 @@ pub(crate) fn test_dir(tag: &str) -> std::path::PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "webprobe-teamserver-{tag}-{}-{:x}",
         std::process::id(),
-        random_bytes::<8>().iter().fold(0u64, |a, b| (a << 8) | u64::from(*b))
+        random_bytes::<8>()
+            .iter()
+            .fold(0u64, |a, b| (a << 8) | u64::from(*b))
     ));
     std::fs::create_dir_all(&dir).expect("test dir");
     dir

@@ -228,7 +228,10 @@ mod tests {
     fn a_generated_token_is_64_lowercase_hex_and_distinct() {
         let (a, b) = (generate_token(), generate_token());
         assert_eq!((a.len(), b.len()), (64, 64));
-        assert!(a.bytes().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(
+            a.bytes()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
+        );
         assert_ne!(a, b);
     }
 

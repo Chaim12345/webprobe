@@ -94,7 +94,7 @@ pub enum StoreError {
     NotFound(String),
 }
 
-fn io(action: &'static str, path: &Path) -> impl Fn(std::io::Error) -> StoreError + '_ {
+fn io<'a>(action: &'static str, path: &'a Path) -> impl Fn(std::io::Error) -> StoreError + 'a {
     move |source| StoreError::Io {
         action,
         path: path.to_path_buf(),
@@ -164,7 +164,7 @@ pub(crate) fn write_json_atomic<T: Serialize>(
 /// named in the summary.
 pub fn redact_import(data: &mut ProjectData) -> ImportSummary {
     let mut dropped_keys = Vec::new();
-    for cert in &mut data.client_certificates {
+    for cert in &mut data.proxy.client_certificates {
         let mut dropped = false;
         if !cert.key_pem.is_empty() {
             cert.key_pem.clear();
@@ -180,7 +180,7 @@ pub fn redact_import(data: &mut ProjectData) -> ImportSummary {
     }
     ImportSummary {
         dropped_keys,
-        client_certificates: data.client_certificates.len(),
+        client_certificates: data.proxy.client_certificates.len(),
         history_items: data.history.len(),
         logger_rows: data.logger.len(),
     }
@@ -219,9 +219,12 @@ fn append_audit(
         "item_uuid": serde_json::Value::Null,
         "op_id": op_id,
     });
-    let mut line = serde_json::to_vec(&record).map_err(std::io::Error::other)?;
-    line.push(b'\n');
     let path = pdir.join(AUDIT_FILE);
+    let mut line = serde_json::to_vec(&record).map_err(|source| StoreError::Parse {
+        path: path.clone(),
+        source,
+    })?;
+    line.push(b'\n');
     let mut file = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
@@ -352,7 +355,7 @@ mod tests {
     #[test]
     fn import_redacts_embedded_keys_and_names_them() {
         let mut data = ProjectData::new_project();
-        data.client_certificates = vec![
+        data.proxy.client_certificates = vec![
             // #571: a cleartext key with no keychain reference.
             ProjectClientCertificate {
                 host: "a.test".to_string(),
@@ -374,11 +377,23 @@ mod tests {
             },
         ];
         let summary = redact_import(&mut data);
-        assert_eq!(summary.dropped_keys, vec!["a.test".to_string(), "b.test".to_string()]);
-        assert!(data.client_certificates[0].key_pem.is_empty());
-        assert!(!project::has_private_key(&data.client_certificates[1].certificate_pem));
-        assert!(data.client_certificates[1].certificate_pem.contains("CERTIFICATE"));
-        assert_eq!(data.client_certificates[1].key_keychain, "keychain-ref-1");
+        assert_eq!(
+            summary.dropped_keys,
+            vec!["a.test".to_string(), "b.test".to_string()]
+        );
+        assert!(data.proxy.client_certificates[0].key_pem.is_empty());
+        assert!(!project::has_private_key(
+            &data.proxy.client_certificates[1].certificate_pem
+        ));
+        assert!(
+            data.proxy.client_certificates[1]
+                .certificate_pem
+                .contains("CERTIFICATE")
+        );
+        assert_eq!(
+            data.proxy.client_certificates[1].key_keychain,
+            "keychain-ref-1"
+        );
     }
 
     #[test]
@@ -399,7 +414,10 @@ mod tests {
 
         let exported = export_project(&dir, &id, "ana").expect("export");
         let stored = std::fs::read(projects_dir(&dir).join(&id).join(SNAPSHOT_FILE)).expect("read");
-        assert_eq!(exported, stored, "export is byte-faithful to the stored snapshot");
+        assert_eq!(
+            exported, stored,
+            "export is byte-faithful to the stored snapshot"
+        );
 
         // The audit trail records both mutations, sequenced (§7).
         let audit_path = projects_dir(&dir).join(&id).join(AUDIT_FILE);
@@ -415,8 +433,16 @@ mod tests {
     fn ids_that_are_not_server_generated_never_reach_the_disk() {
         let dir = crate::test_dir("store-ids");
         create_project(&dir, "ana", ProjectData::new_project()).expect("create");
-        for bad in ["../accounts", "..%2f", "ABC", "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz"] {
-            assert!(matches!(role_of(&dir, bad, "ana"), Err(StoreError::NotFound(_))), "{bad}");
+        for bad in [
+            "../accounts",
+            "..%2f",
+            "ABC",
+            "zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+        ] {
+            assert!(
+                matches!(role_of(&dir, bad, "ana"), Err(StoreError::NotFound(_))),
+                "{bad}"
+            );
         }
     }
 

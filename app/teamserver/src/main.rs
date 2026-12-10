@@ -22,7 +22,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use webprobe_teamserver::{accounts, http, ServerState};
+use webprobe_teamserver::{ServerState, accounts, http};
 
 fn main() {
     std::process::exit(run());
@@ -43,8 +43,14 @@ fn run() -> i32 {
 fn usage() {
     let mut err = std::io::stderr().lock();
     let _ = writeln!(err, "usage:");
-    let _ = writeln!(err, "  webprobe-server serve --data-dir DIR [--listen 127.0.0.1:8722]");
-    let _ = writeln!(err, "  webprobe-server account add|revoke|rotate NAME --data-dir DIR");
+    let _ = writeln!(
+        err,
+        "  webprobe-server serve --data-dir DIR [--listen 127.0.0.1:8722]"
+    );
+    let _ = writeln!(
+        err,
+        "  webprobe-server account add|revoke|rotate NAME --data-dir DIR"
+    );
     let _ = writeln!(err, "  webprobe-server account list --data-dir DIR");
 }
 
@@ -84,7 +90,8 @@ fn parse(args: &[String]) -> Result<Cli, CliError> {
             "--listen" => {
                 listen = Some(
                     it.next()
-                        .ok_or_else(|| CliError::Usage("--listen needs a value".to_string()))?,
+                        .ok_or_else(|| CliError::Usage("--listen needs a value".to_string()))?
+                        .to_string(),
                 )
             }
             other if other.starts_with("--") => {
@@ -93,8 +100,8 @@ fn parse(args: &[String]) -> Result<Cli, CliError> {
             other => positional.push(other.to_string()),
         }
     }
-    let data_dir = data_dir
-        .ok_or_else(|| CliError::Usage("--data-dir DIR is required".to_string()))?;
+    let data_dir =
+        data_dir.ok_or_else(|| CliError::Usage("--data-dir DIR is required".to_string()))?;
     Ok(Cli {
         data_dir: PathBuf::from(data_dir),
         listen,
