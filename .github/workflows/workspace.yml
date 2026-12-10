@@ -91,6 +91,16 @@ jobs:
         run: cargo check --locked --bin webprobe
       - name: Execute all workspace tests with the mcp feature, unfiltered
         run: cargo test --workspace --features mcp --locked
+      # F-22 (#1314): the agent feature is off by default, so nothing above
+      # compiles its code. Name it here so every pull request and every push
+      # to a parity branch (side merges included) builds, lints and tests it,
+      # and a feature-on break fails this job (#1371).
+      - name: Agent feature (F-22) lints clean
+        run: cargo clippy --workspace --all-targets --features mcp,agent --locked -- -D warnings
+      - name: Agent feature (F-22) engine tests
+        run: cargo test -p webprobe-engine --features agent --locked --lib -- agent:: net::oneshot::
+      - name: Agent feature (F-22) desktop tests
+        run: cargo test -p webprobe --features agent --locked --bin webprobe -- agent_card::
       # F-25 (#1316): wasm-ext is on by default; with it off the extension
       # store must fail closed. The default-features variant is covered by
       # the workspace run above.
