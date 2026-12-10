@@ -984,7 +984,9 @@ mod tests {
         let shared = Shared::new();
         let log = MemoryIntentLog::default();
         let mut other = ScopeRules::default();
-        other.add_origin(false, "127.0.0.1", 1);
+        // Simple-mode origin rules match by scheme and host and ignore the
+        // port, so the other origin has to be another host.
+        other.add_origin(false, "10.255.255.1", 80);
         let outcome = execute(
             &shared,
             &log,
