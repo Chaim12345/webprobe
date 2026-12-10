@@ -85,6 +85,7 @@ not weaken the offline default.
 | F-22 | Agentic testing tasks (Burp AT equivalent): a tool-using loop over the WebProbe engine APIs, one Dashboard card per task, user can pause/redirect | XL | Depends on F-21 and F-11; scope creep | Scripted lab scenario: agent task finds a seeded vulnerability and writes an issue with evidence, no human input after the prompt | ai |
 | F-23 | Extension registry CI: the four verified BApps plus 10 more load-tested nightly against the sidecar; compatibility table published in docs | M | BApp downloads and licenses; jars fetched at test time, never vendored | Nightly job matrix passes or files an issue naming the unsupported Montoya call | ext-montoya |
 | F-24 | Reporting upgrade: branded HTML/PDF reports, CVSS vectors per issue, scan-vs-scan diff, remediation status field | M | PDF rendering dependency choice | Golden-file report tests; diff of two lab scans shows the fixed issue as resolved | reporting |
+| F-29 | Manually create a detected issue: create-issue action on HTTP history, site map and message-editor selections with name, service, path, severity, confidence, detail and remediation; evidence attach now and later; manual issues persist in the project file, marked manual, included in counts and exports (#1232) | S-M | Low; UI plus project-file schema addition | Fixture: create, reload project, add evidence; manual issues appear in the Issues view and exports | ui |
 
 ## 7. Milestone F-E: beyond Burp, phase 2 (P3, bigger bets)
 
