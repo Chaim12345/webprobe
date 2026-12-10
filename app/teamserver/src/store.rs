@@ -63,6 +63,9 @@ pub struct ImportSummary {
     pub client_certificates: usize,
     pub history_items: usize,
     pub logger_rows: usize,
+    /// Rows the server minted an identity for (D1: the server owns
+    /// identity at the boundary).
+    pub uuids_assigned: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -276,6 +279,27 @@ fn append_audit(
     write_json_atomic(&pdir.join(META_FILE), meta).map_err(io("write", &pdir.join(META_FILE)))
 }
 
+/// Design D1: the server owns identity at the import boundary. Every
+/// history or logger row that lacks an `item_uuid` gets a fresh one; rows
+/// that carry one keep it as an opaque value (it was minted by the
+/// client's slice-1 build). All annotation ops address items by this id.
+fn stamp_item_identity(data: &mut ProjectData) -> usize {
+    let mut assigned = 0;
+    for row in &mut data.history {
+        if row.item_uuid.is_none() {
+            row.item_uuid = Some(webprobe_support::ids::new_item_uuid());
+            assigned += 1;
+        }
+    }
+    for row in &mut data.logger {
+        if row.item_uuid.is_none() {
+            row.item_uuid = Some(webprobe_support::ids::new_item_uuid());
+            assigned += 1;
+        }
+    }
+    assigned
+}
+
 /// Import an uploaded project: redact (D4), store the snapshot, make the
 /// uploader the first member (an admin, §8) and record the mutation.
 pub fn create_project(
@@ -292,7 +316,8 @@ pub fn create_project(
     if count >= MAX_PROJECTS {
         return Err(StoreError::Capacity(MAX_PROJECTS));
     }
-    let summary = redact_import(&mut data);
+    let mut summary = redact_import(&mut data);
+    summary.uuids_assigned = stamp_item_identity(&mut data);
     let id = new_project_id();
     let pdir = dir.join(&id);
     std::fs::create_dir(&pdir).map_err(io("create", &pdir))?;
@@ -395,7 +420,7 @@ pub fn list_projects(data_dir: &Path, account: &str) -> Result<Vec<ListedProject
 #[cfg(test)]
 mod tests {
     use super::*;
-    use webprobe_engine::project::ProjectClientCertificate;
+    use webprobe_engine::project::{ProjectClientCertificate, ProjectHistory};
 
     #[test]
     fn import_redacts_embedded_keys_and_names_them() {
@@ -439,6 +464,33 @@ mod tests {
             data.proxy.client_certificates[1].key_keychain,
             "keychain-ref-1"
         );
+    }
+
+    #[test]
+    fn import_stamps_missing_item_uuids_and_keeps_existing_ones() {
+        let dir = crate::test_dir("store-identity");
+        let mut data = ProjectData::new_project();
+        let mut minted = webprobe_support::hist::HistEntry::default();
+        minted.item_uuid = Some("client-minted-id".to_string());
+        data.history.push(ProjectHistory::from_entry(&minted));
+        data.history.push(ProjectHistory::from_entry(
+            &webprobe_support::hist::HistEntry::default(),
+        ));
+
+        let (id, summary) = create_project(&dir, "ana", data).expect("create");
+        assert_eq!(summary.history_items, 2);
+        assert_eq!(summary.uuids_assigned, 1, "only the bare row is stamped");
+
+        let stored = project::load(&projects_dir(&dir).join(&id).join(SNAPSHOT_FILE))
+            .expect("stored snapshot loads");
+        assert_eq!(
+            stored.history[0].item_uuid.as_deref(),
+            Some("client-minted-id"),
+            "existing identities are kept as opaque values"
+        );
+        let stamped = stored.history[1].item_uuid.as_deref().expect("stamped");
+        assert_eq!(stamped.len(), 36, "a server-minted uuid v7");
+        assert_ne!(stamped, "client-minted-id");
     }
 
     #[test]
