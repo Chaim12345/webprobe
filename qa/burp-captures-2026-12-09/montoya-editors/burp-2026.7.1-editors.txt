@@ -1,0 +1,57 @@
+ed.raw.nullOptions = java.lang.NullPointerException: Cannot read the array length because "elements" is null
+ed.raw.nullOption = java.lang.NullPointerException: null
+ed.req.fresh.modified = false
+ed.req.fresh.caret = 0
+ed.req.fresh.selection = empty
+ed.req.fresh.names = messageEditor=true syntaxTextArea=true
+ed.req.fresh.root = jcomponent=true name=messageAnalyser
+ed.req.set.modified = false
+ed.req.set.request = POST /p?a=1 HTTP/1.1\r\nHost: 127.0.0.1:18781\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 3\r\n\r\nx=1
+ed.req.set.service = http://127.0.0.1:18781
+ed.req.set.caret = 0
+ed.req.set.same = true
+ed.req.set.editable = true
+ed.req.set.text = POST /p?a=1 HTTP/1.1\r\nHost: 127.0.0.1:18781\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 3\r\n\r\nx=1
+ed.req.typed.modified = true
+ed.req.typed.request = POST /p?a=1 HTTP/1.1\r\nHost: 127.0.0.1:18781\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 3\r\n\r\nx=1&y=2
+ed.req.typed.caret = 122
+ed.req.selected = 0-4 POST
+ed.req.setCaret.5 = 5
+ed.req.setCaret.minus1 = 0
+ed.req.setCaret.huge = 122
+ed.req.setSearch = ok
+ed.req.setSearch.null = ok
+ed.req.reset.modified = false
+ed.req.setNull = null
+ed.req.setNull.modified = false
+ed.req.noService = null
+ed.ro.editable = false
+ed.ro.modified = false
+ed.ro.names = messageEditor=true syntaxTextArea=true
+ed.ro.root = jcomponent=true name=messageAnalyser
+ed.resp.fresh.modified = false
+ed.resp.set.response = HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\n\r\nhello
+ed.resp.set.modified = false
+ed.resp.set.status = 200
+ed.resp.setNull = []
+ed.resp.names = messageEditor=true syntaxTextArea=true
+ed.resp.root = jcomponent=true name=messageAnalyser
+ed.raw.fresh.contents = [] len=0
+ed.raw.fresh.modified = false
+ed.raw.set.contents = abc\r\ndef
+ed.raw.set.modified = false
+ed.raw.set.caret = 0
+ed.raw.typed.contents = Xabc\r\ndef
+ed.raw.typed.modified = true
+ed.raw.setEditable.false = false
+ed.raw.setEditable.true = true
+ed.raw.setNull = []
+ed.raw.binary = 0 1 255 97
+ed.raw.names = messageEditor=true syntaxTextArea=true
+ed.raw.root = jcomponent=true name=null
+ed.ws.fresh.contents = []
+ed.ws.set.contents = hi there
+ed.ws.set.modified = false
+ed.ws.names = messageEditor=true syntaxTextArea=true
+ed.ws.root = jcomponent=true name=messageAnalyser
+ed.done = ok

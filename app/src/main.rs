@@ -21,6 +21,8 @@ mod intercept_view;
 use intercept_view::InterceptView;
 mod search_view;
 use search_view::SearchView;
+#[cfg(feature = "agent")]
+mod agent_card;
 mod dash_view;
 use dash_view::DashView;
 mod hist_view;

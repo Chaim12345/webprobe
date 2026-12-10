@@ -41,22 +41,6 @@ final class Bridge {
 
     /** The annotations of the exchange the current thread is handling. */
     private static final ThreadLocal<Annotations> CURRENT = new ThreadLocal<>();
-    /** True on a handler's thread and on the threads it starts: a handler that
-     *  creates a WebSocket from a worker thread would otherwise send it through
-     *  the proxy, which calls the waiting handler again (#996). Inherited at
-     *  thread creation only; `CURRENT` itself stays per thread.
-     *
-     *  Limit: a pooled worker that already exists when the handler runs does
-     *  not see the flag (it was created before), and a worker the handler
-     *  itself creates keeps it after the handler returns. A handler that hands
-     *  the WebSocket creation to a long-lived pool therefore may still go
-     *  through the proxy (and stall until the proxy's wait ends), and a pool
-     *  thread created inside a handler later creates its sockets directly. The
-     *  extension API gives no hook to follow a task onto a pool thread, so
-     *  this covers plain and handler-started threads only. */
-    private static final InheritableThreadLocal<Boolean> HANDLER_SCOPE = new InheritableThreadLocal<>() {
-        @Override protected Boolean initialValue() { return false; }
-    };
     /** Completion handlers run off the engine worker pools: a handler may
      *  queue and wait on a follow-on run of the same engine, and with one
      *  bounded worker pool per engine (#713 j) an inline handler can starve
@@ -84,11 +68,7 @@ final class Bridge {
 
     static void setCurrent(Annotations a) {
         CURRENT.set(a);
-        HANDLER_SCOPE.set(a != null);
     }
-
-    /** True on a thread that is inside an extension's handler call. */
-    static boolean inHandler() { return CURRENT.get() != null || HANDLER_SCOPE.get(); }
 
     static <T> Object register(List<T> list, T item) {
         list.add(item);
@@ -1139,6 +1119,8 @@ final class Bridge {
     static Object engineObj(EngineState st) {
         Api.Obj o = Api.obj().state(st);
         o.onP("queue", (self, px, a) -> {
+            // Burp 2026.7.1's message for a null request.
+            if (a[0] == null) throw new IllegalArgumentException("Request cannot be null");
             EngineState s = (EngineState) self.state;
             synchronized (s.queued) {
                 s.queued.add((HttpRequest) a[0]);
@@ -1482,7 +1464,11 @@ final class Bridge {
                     for (Object r : Messages.many(new Object[] { a[0] })) out.add(sendWith((HttpRequest) r, o));
                     return out;
                 })
-                .on("createRequestEngine", a -> createRequestEngine(a.length > 0 ? a[0] : null))
+                .on("createRequestEngine", a -> {
+                    // Burp 2026.7.1: a null options object is refused.
+                    if (a.length > 0 && a[0] == null) throw new IllegalArgumentException("Invalid RequestEngineOptions");
+                    return createRequestEngine(a.length > 0 ? a[0] : null);
+                })
                 .as(Http.class);
     }
 

@@ -184,7 +184,7 @@ pub fn run(shared: &Shared, task: &mut AgentTask, model: &dyn Model) -> Terminal
                     task.touched.insert(*id);
                 }
                 task.usage.response_bytes += result.context.len() as u64;
-                if tool == Tool::SendOne {
+                if tool == Tool::SendOne && tools::counted_send_result(&result.result) {
                     task.usage.sends += 1;
                 }
                 journal_outcome(
@@ -221,7 +221,7 @@ fn run_tool(
                 task: task.id,
                 project: &task.project,
                 scope: &task.scope,
-                cancel: task.cancel.as_ref(),
+                cancel: &task.cancel,
                 deadline: task.usage.started + task.budgets.wall,
                 budget: StepBudget {
                     max_response_bytes: task.budgets.max_response_bytes,
@@ -344,8 +344,10 @@ fn checkpoint(task: &AgentTask) {
     let _ = write_atomic(&task.journal_path, &task.journal);
 }
 
-/// Journal the terminal state, write the journal, and return the state.
-fn finish(task: &mut AgentTask, state: TerminalState) -> TerminalState {
+/// Journal the terminal state, write the journal, and return the
+/// state. pub(super): the worker's parked-cancel path journals its
+/// terminal through here too (mod.rs; reviewer, #1373 r1).
+pub(super) fn finish(task: &mut AgentTask, state: TerminalState) -> TerminalState {
     task.journal.push(JournalEntry::Terminal {
         turn: task.usage.turns + 1,
         state: state.clone(),

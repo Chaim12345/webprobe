@@ -1,0 +1,42 @@
+ws.proxy.upgrade = HTTP/1.1 101 Switching Protocols
+ws.proxy.events.open = [created Proxy /px, proxy.created /px]
+ws.proxy.send hello = 1:echo:hello
+ws.proxy.events hello = [proxy.recv CLIENT_TO_SERVER hello ann=/NONE, proxy.send CLIENT_TO_SERVER hello ann=/NONE, ws.text CLIENT_TO_SERVER hello, ws.text SERVER_TO_CLIENT echo:hello, proxy.recv SERVER_TO_CLIENT echo:hello ann=/NONE, proxy.send SERVER_TO_CLIENT echo:hello ann=/NONE]
+ws.proxy.send pedit = 1:echo:pedited
+ws.proxy.events pedit = [proxy.recv CLIENT_TO_SERVER pedit ann=/NONE, proxy.send CLIENT_TO_SERVER pedited ann=/NONE, ws.text CLIENT_TO_SERVER pedited, ws.text SERVER_TO_CLIENT echo:pedited, proxy.recv SERVER_TO_CLIENT echo:pedited ann=/NONE, proxy.send SERVER_TO_CLIENT echo:pedited ann=/NONE]
+ws.proxy.send pnote = 1:echo:pnote
+ws.proxy.events pnote = [proxy.recv CLIENT_TO_SERVER pnote ann=/NONE, proxy.send CLIENT_TO_SERVER pnote ann=ws-note/CYAN, ws.text CLIENT_TO_SERVER pnote, ws.text SERVER_TO_CLIENT echo:pnote, proxy.recv SERVER_TO_CLIENT echo:pnote ann=/NONE, proxy.send SERVER_TO_CLIENT echo:pnote ann=/NONE]
+ws.proxy.send edit-me = 1:echo:edited
+ws.proxy.events edit-me = [proxy.recv CLIENT_TO_SERVER edit-me ann=/NONE, proxy.send CLIENT_TO_SERVER edit-me ann=/NONE, ws.text CLIENT_TO_SERVER edit-me, ws.text SERVER_TO_CLIENT echo:edited, proxy.recv SERVER_TO_CLIENT echo:edited ann=/NONE, proxy.send SERVER_TO_CLIENT echo:edited ann=/NONE]
+ws.proxy.send pdrop = timeout
+ws.proxy.events pdrop = [proxy.recv CLIENT_TO_SERVER pdrop ann=/NONE]
+ws.proxy.send drop-me = timeout
+ws.proxy.events drop-me = [proxy.recv CLIENT_TO_SERVER drop-me ann=/NONE, proxy.send CLIENT_TO_SERVER drop-me ann=/NONE, ws.text CLIENT_TO_SERVER drop-me]
+ws.proxy.send binary = 2:hex:030201
+ws.proxy.events binary = [proxy.recv.binary CLIENT_TO_SERVER 3, proxy.send.binary CLIENT_TO_SERVER 3, ws.binary CLIENT_TO_SERVER 3, ws.binary SERVER_TO_CLIENT 3, proxy.recv.binary SERVER_TO_CLIENT 3, proxy.send.binary SERVER_TO_CLIENT 3]
+ws.proxy.close = 8:hex:03e8
+ws.proxy.events.closed = [proxy.close, ws.close]
+ws.ext.status = SUCCESS
+ws.ext.upgrade = 101 websocket
+ws.ext.events.open = [created Extensions /ext]
+ws.ext.events hello-ext = [ws.text CLIENT_TO_SERVER hello-ext, ws.text SERVER_TO_CLIENT echo:hello-ext, ext.recv SERVER_TO_CLIENT echo:hello-ext]
+ws.ext.events edit-me = [ws.text CLIENT_TO_SERVER edit-me, ws.text SERVER_TO_CLIENT echo:edited, ext.recv SERVER_TO_CLIENT echo:edited]
+ws.ext.events drop-me = [ws.text CLIENT_TO_SERVER drop-me]
+ws.ext.events.closed = [ext.onClose, ws.close]
+ws.after.send = 1:echo:after
+ws.after.events = []
+ws.history.n = 13
+ws.history./px CLIENT_TO_SERVER = hello edited=null notes= hl=NONE
+ws.history./px SERVER_TO_CLIENT = echo:hello edited=null notes= hl=NONE
+ws.history./px CLIENT_TO_SERVER = pedited edited=null notes= hl=NONE
+ws.history./px SERVER_TO_CLIENT = echo:pedited edited=null notes= hl=NONE
+ws.history./px CLIENT_TO_SERVER = pnote edited=null notes=ws-note hl=CYAN
+ws.history./px SERVER_TO_CLIENT = echo:pnote edited=null notes= hl=NONE
+ws.history./px CLIENT_TO_SERVER = edit-me edited=null notes= hl=NONE
+ws.history./px SERVER_TO_CLIENT = echo:edited edited=null notes= hl=NONE
+ws.history./px CLIENT_TO_SERVER = drop-me edited=null notes= hl=NONE
+ws.history./px CLIENT_TO_SERVER = hex:010203 edited=null notes= hl=NONE
+ws.history./px SERVER_TO_CLIENT = hex:030201 edited=null notes= hl=NONE
+ws.history./after CLIENT_TO_SERVER = after edited=null notes= hl=NONE
+ws.history./after SERVER_TO_CLIENT = echo:after edited=null notes= hl=NONE
+ws.done = ok

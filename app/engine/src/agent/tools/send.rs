@@ -20,13 +20,16 @@ use crate::net::oneshot::{
 
 use super::{ToolResult, redact_for_model};
 
-/// The task state a send needs: its scope snapshot, cancel token,
-/// deadline, intent log and id. The loop owns one per task.
+/// The task state a send needs: its scope snapshot, live cancel token
+/// (the port polls it before each stage and between read slices, so a
+/// cancel aborts an in-flight send instead of waiting out the wall;
+/// reviewer, #1373 r1), deadline, intent log and id. The loop owns one
+/// per task.
 pub struct SendContext<'a> {
     pub task: u64,
     pub project: &'a str,
     pub scope: &'a ScopeRules,
-    pub cancel: &'a AtomicBool,
+    pub cancel: &'a Arc<AtomicBool>,
     pub deadline: Instant,
     pub budget: StepBudget,
     pub log: &'a dyn IntentLog,
@@ -85,10 +88,13 @@ pub fn send_one(
         },
         request,
     };
+    // The task's LIVE cancel flag, not a snapshot: the port polls it
+    // before each stage and between read slices, so a cancel from the
+    // card aborts even a hung send (reviewer, #1373 r1).
     let host_ctx = HostContext {
         scope: ctx.scope.clone(),
         scope_rev: 1,
-        cancel: Arc::new(AtomicBool::new(ctx.cancel.load(Ordering::SeqCst))),
+        cancel: ctx.cancel.clone(),
         deadline: ctx.deadline,
         budget: ctx.budget,
     };
@@ -234,4 +240,88 @@ fn record_exchange(
     // new row shows without a refresh.
     shared.push_history(entry);
     Some(id)
+}
+
+#[cfg(test)]
+mod tests {
+    //! #1373 r1 item 3: a cancel from the card reaches an in-flight
+    //! send through the live flag; a hung response aborts between read
+    //! slices instead of waiting out the wall.
+
+    use std::io::Read;
+    use std::net::TcpListener;
+    use std::time::{Duration, Instant};
+
+    use crate::net::oneshot::MemoryIntentLog;
+
+    use super::*;
+
+    /// The lab app: one connection, the request read, the cancel posted,
+    /// then silence until the client hangs up. The send is hung mid-read
+    /// with the cancel already posted; it must abort on the flag, not on
+    /// an EOF or the wall. No sleeps: the flag is set strictly after the
+    /// request bytes arrive, and the read slices (READ_POLL) bound the
+    /// wait. The elapsed guard is captured before the fixture joins.
+    #[test]
+    fn a_cancel_mid_send_aborts_the_hung_read() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let cancel_server = cancel.clone();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap();
+            let got = buf[..n].to_vec();
+            cancel_server.store(true, Ordering::SeqCst);
+            // Hold the connection open, unanswered, until the client
+            // hangs up: the send must end on the cancel, not on an EOF.
+            let mut sink = [0u8; 64];
+            let _ = s.read(&mut sink);
+            got
+        });
+        let shared = Shared::new();
+        let scope = crate::agent::r#loop::build_scope(&[format!("http://127.0.0.1:{port}/")]);
+        let log = MemoryIntentLog::default();
+        let ctx = SendContext {
+            task: 1,
+            project: "p",
+            scope: &scope,
+            cancel: &cancel,
+            deadline: Instant::now() + Duration::from_secs(30),
+            budget: StepBudget {
+                max_response_bytes: 64 * 1024,
+            },
+            log: &log,
+        };
+        // The request head names the target, port included: the port's
+        // framing check refuses a Host that does not.
+        let request = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let args = serde_json::json!({
+            "https": false,
+            "host": "127.0.0.1",
+            "port": port,
+            "request_b64": util::b64_encode(request.as_bytes()),
+        });
+        let started = Instant::now();
+        let out = send_one(&shared, &ctx, &args, "c1");
+        let elapsed = started.elapsed();
+        // Outcome first: an early refusal (scope, args) fails here with
+        // its reason instead of hanging the fixture's join below.
+        assert_eq!(out.result, "possibly_sent", "{}", out.context);
+        assert!(
+            out.context.contains("cancelled while reading"),
+            "{}",
+            out.context
+        );
+        assert!(
+            elapsed < Duration::from_secs(10),
+            "a cancelled hung send must not run to the wall: {elapsed:?}"
+        );
+        let got = server.join().unwrap();
+        assert!(
+            got.starts_with(b"GET / "),
+            "the request reached the lab app"
+        );
+    }
 }

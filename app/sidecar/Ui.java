@@ -47,6 +47,7 @@ import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import javax.swing.AbstractButton;
 import javax.swing.JComponent;
+import javax.swing.JPanel;
 import javax.swing.JFrame;
 import javax.swing.JMenu;
 import javax.swing.JScrollPane;
@@ -804,30 +805,49 @@ final class Ui {
 
     // ------------------------------------------------------------ editors WebProbe creates for extensions
 
-    /** Plain text-area editors (createRawEditor / createHttpRequestEditor
-     *  / ...): what extensions embed in their own panels. */
+    /** Text-area editors (createRawEditor / createHttpRequestEditor /
+     *  ...): what extensions embed in their own panels. They behave as
+     *  Burp 2026.7.1's do (golden qa/burp-captures-2026-12-09/montoya-editors/):
+     *  null options throw, setting a message leaves the editor unmodified, a
+     *  user's edit marks it modified, the caret is clamped to the text,
+     *  setRequest(null) empties it (getRequest() is then null), a request
+     *  keeps its own service (none when it has none), and setContents(null)
+     *  empties it. */
     static final class TextEditor {
         static Object create(Class<?> iface, Object[] a) {
+            // Burp's messages (List.of over the varargs array).
+            if (a.length == 1 && a[0] == null)
+                throw new NullPointerException("Cannot read the array length because \"elements\" is null");
             boolean readOnly = false;
-            for (Object o : Messages.many(a)) if (o == EditorOptions.READ_ONLY) readOnly = true;
+            for (Object o : Messages.many(a)) {
+                if (o == null) throw new NullPointerException();
+                if (o == EditorOptions.READ_ONLY) readOnly = true;
+            }
             JTextArea area = new JTextArea();
             area.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 13));
             area.setEditable(!readOnly);
             JScrollPane scroll = new JScrollPane(area);
-            // Burp's names (observed in 2026.7.3: every editor's uiComponent()
-            // holds a JScrollPane "messageEditor" around a JTextArea
-            // "syntaxTextArea"). Extensions look the text area up by name:
-            // InQL's initialize() fails without it (#606).
+            // Burp's names: the text area is "syntaxTextArea" inside a
+            // "messageEditor"; an HTTP or WebSocket editor's own component is
+            // the "messageAnalyser" around it, a raw editor's is unnamed.
+            // Extensions look the text area up by name: InQL's initialize()
+            // fails without it (#606).
             area.setName("syntaxTextArea");
             scroll.setName("messageEditor");
-            JComponent ui = scroll;
+            JPanel ui = new JPanel(new java.awt.BorderLayout());
+            ui.add(scroll, java.awt.BorderLayout.CENTER);
+            if (iface != burp.api.montoya.ui.editor.RawEditor.class) ui.setName("messageAnalyser");
             String[] original = { "" };
-            Messages.Svc[] svc = { new Messages.Svc("", 80, false) };
+            Messages.Svc[] svc = { null };
             Api.Obj o = Api.obj()
                     .on("uiComponent", x -> ui)
                     .on("isModified", x -> !area.getText().equals(original[0]))
                     .on("caretPosition", x -> area.getCaretPosition())
-                    .on("setCaretPosition", x -> { area.setCaretPosition(((Number) x[0]).intValue()); return null; })
+                    .on("setCaretPosition", x -> {
+                        int at = ((Number) x[0]).intValue();
+                        onEdt(() -> area.setCaretPosition(Math.max(0, Math.min(at, area.getDocument().getLength()))));
+                        return null;
+                    })
                     .on("setSearchExpression", x -> null)
                     .on("setEditable", x -> { area.setEditable((Boolean) x[0]); return null; })
                     .on("selection", x -> {
@@ -837,11 +857,16 @@ final class Ui {
                         return Optional.of(selection(Messages.bytes(b), s, e));
                     })
                     .on("getContents", x -> Messages.bytes(area.getText().getBytes(Messages.L1)))
-                    .on("setContents", x -> { set(area, original, new String(((burp.api.montoya.core.ByteArray) x[0]).getBytes(), Messages.L1)); return null; })
-                    .on("getRequest", x -> Messages.request(area.getText().getBytes(Messages.L1), svc[0], null, HttpRequest.class))
+                    .on("setContents", x -> {
+                        burp.api.montoya.core.ByteArray b = (burp.api.montoya.core.ByteArray) x[0];
+                        set(area, original, b == null ? "" : new String(b.getBytes(), Messages.L1));
+                        return null;
+                    })
+                    .on("getRequest", x -> area.getText().isEmpty() ? null
+                            : Messages.request(area.getText().getBytes(Messages.L1), svc[0], null, HttpRequest.class))
                     .on("setRequest", x -> {
                         HttpRequest q = (HttpRequest) x[0];
-                        if (q != null && q.httpService() != null) svc[0] = Messages.svcOf(q.httpService());
+                        svc[0] = q == null || q.httpService() == null ? null : Messages.svcOf(q.httpService());
                         set(area, original, q == null ? "" : new String(Messages.rawOf(q), Messages.L1));
                         return null;
                     })

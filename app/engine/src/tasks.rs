@@ -41,6 +41,26 @@ pub struct ScanOps {
 
 static SCAN_OPS: OnceLock<ScanOps> = OnceLock::new();
 
+/// Pause/resume/cancel as the agent hook sees them (F-22).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AgentHookChange {
+    Pause,
+    Resume,
+    Cancel,
+}
+
+/// Agent task state changes route through the agent module's steering
+/// channel instead of the scanner flags. The agent module registers the
+/// hook when it is built in; unset (feature off), nothing changes.
+pub type AgentStateHook = fn(&Shared, u64, AgentHookChange) -> bool;
+
+static AGENT_STATE_HOOK: OnceLock<AgentStateHook> = OnceLock::new();
+
+/// Register the agent module's state-change handler (idempotent).
+pub fn register_agent_state_hook(h: AgentStateHook) {
+    let _ = AGENT_STATE_HOOK.set(h);
+}
+
 /// Register the scan engine's task entry points (app and headless startup).
 pub fn register_scan_ops(ops: ScanOps) {
     let _ = SCAN_OPS.set(ops);
@@ -56,7 +76,7 @@ fn scan_ops() -> Option<&'static ScanOps> {
 #[derive(Clone, Default)]
 struct TaskSignal(Arc<(std::sync::Mutex<u64>, std::sync::Condvar)>);
 
-fn notify_change(shared: &Shared) {
+pub(crate) fn notify_change(shared: &Shared) {
     let signal: TaskSignal = shared.tool_state.get_or_insert();
     let (count, changed) = &*signal.0;
     *count
@@ -68,7 +88,7 @@ fn notify_change(shared: &Shared) {
 /// Wait for the next queue or task-state change, at most `at_most`. The
 /// bound covers what is not signalled here: the scanner going idle and the
 /// stop flag, which other modules set.
-fn wait_for_change(shared: &Shared, at_most: Duration) {
+pub(crate) fn wait_for_change(shared: &Shared, at_most: Duration) {
     let signal: TaskSignal = shared.tool_state.get_or_insert();
     let (count, changed) = &*signal.0;
     let guard = count
@@ -302,6 +322,15 @@ fn state_of(shared: &Shared, id: u64) -> Option<TaskState> {
 /// cancel can neither be overwritten by a start that read an older state nor
 /// overwrite a state that already ended.
 pub fn pause(shared: &Shared, id: u64) {
+    // Agent tasks own their transitions (F-22): no scanner flags, and
+    // the steering channel is tripped so the loop actually parks. The
+    // hook is a fn pointer (the ScanOps pattern): tasks never references
+    // the agent module, keeping the module graph one-directional.
+    if let Some(h) = AGENT_STATE_HOOK.get()
+        && h(shared, id, AgentHookChange::Pause)
+    {
+        return;
+    }
     let changed = {
         let mut tasks = shared.tasks.lock();
         match tasks.iter_mut().find(|t| t.id == id) {
@@ -325,6 +354,11 @@ pub fn pause(shared: &Shared, id: u64) {
 
 /// Resume a paused task (a queued-then-paused one goes back in the queue).
 pub fn resume(shared: &Shared, id: u64) {
+    if let Some(h) = AGENT_STATE_HOOK.get()
+        && h(shared, id, AgentHookChange::Resume)
+    {
+        return;
+    }
     let changed = {
         let mut tasks = shared.tasks.lock();
         match tasks.iter_mut().find(|t| t.id == id) {
@@ -352,6 +386,11 @@ pub fn resume(shared: &Shared, id: u64) {
 /// Cancel a task; a running one is stopped. A task that already finished or
 /// was cancelled keeps that state.
 pub fn cancel(shared: &Shared, id: u64) {
+    if let Some(h) = AGENT_STATE_HOOK.get()
+        && h(shared, id, AgentHookChange::Cancel)
+    {
+        return;
+    }
     let changed = {
         let mut tasks = shared.tasks.lock();
         match tasks.iter_mut().find(|t| t.id == id) {

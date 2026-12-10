@@ -104,6 +104,13 @@ impl ExtAi {
         c.endpoint.starts_with("http://") || c.endpoint.starts_with("https://")
     }
 
+    /// The current connection settings (endpoint, model, key). The
+    /// agent worker snapshots them at claim; the key never reaches the
+    /// journal.
+    pub fn config(&self) -> ExtAiConfig {
+        self.config.lock().clone()
+    }
+
     /// Point the bridge at the AI connection the app uses (the AI tab's
     /// session settings); session-only, never persisted.
     pub fn set_config(&self, config: ExtAiConfig) {
