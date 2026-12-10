@@ -626,6 +626,8 @@ pub enum Kind {
     /// A WebProbe API v1 executable (ext_process).
     #[default]
     Process,
+    /// A WebAssembly module sandboxed by wasmtime (F-25, issue #1316).
+    Wasm,
 }
 
 /// Where one of an extension's streams goes (#1002, Burp's "Standard
@@ -725,6 +727,7 @@ impl Kind {
         match self {
             Kind::Java => "Java",
             Kind::Process => "Process",
+            Kind::Wasm => "Wasm",
         }
     }
 }
@@ -743,7 +746,8 @@ impl Kind {
 #[serde(deny_unknown_fields)]
 pub struct Installed {
     pub kind: Kind,
-    /// The .jar path (Java) or the command line (Process).
+    /// The .jar path (Java), the command line (Process), or the
+    /// extension.toml path (Wasm).
     pub source: String,
     #[serde(default = "yes")]
     pub enabled: bool,

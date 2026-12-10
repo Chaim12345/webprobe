@@ -757,16 +757,25 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                         ];
                         if let Some(src) = source {
                             rows.push(("Source", format!("{} {}", src.kind.label(), src.source)));
-                            // Dependency view: the runtime it needs and whether it is there.
-                            let rt = webprobe_core::ext_store::runtime_of(src);
-                            let ok = webprobe_core::ext_store::program_available(&rt);
-                            rows.push((
-                                "Runtime",
-                                format!(
-                                    "{rt} ({})",
-                                    if ok { "available" } else { "not found on PATH" }
-                                ),
-                            ));
+                            // Dependency view: the runtime it needs and whether
+                            // it is there. A Wasm extension's runtime is
+                            // embedded, so there is nothing to find on PATH.
+                            match webprobe_core::ext_store::runtime_of(src) {
+                                Some(rt) => {
+                                    let ok = webprobe_core::ext_store::program_available(&rt);
+                                    rows.push((
+                                        "Runtime",
+                                        format!(
+                                            "{rt} ({})",
+                                            if ok { "available" } else { "not found on PATH" }
+                                        ),
+                                    ));
+                                }
+                                None => rows.push((
+                                    "Runtime",
+                                    "wasmtime (embedded in WebProbe)".to_string(),
+                                )),
+                            }
                         }
                         if let Some(t) = hooks.tab_title() {
                             rows.push(("Tab", t));
@@ -1074,6 +1083,11 @@ fn add_dialog(app: &mut App, ctx: &egui::Context) {
                     webprobe_core::ext_store::Kind::Java,
                     "Java (Montoya API, sidecar JVM)",
                 );
+                ui.radio_value(
+                    &mut app.ext.add_kind,
+                    webprobe_core::ext_store::Kind::Wasm,
+                    "WebAssembly (sandboxed)",
+                );
             });
             ui.horizontal(|ui| {
                 let (label, hint) = match app.ext.add_kind {
@@ -1084,6 +1098,10 @@ fn add_dialog(app: &mut App, ctx: &egui::Context) {
                     webprobe_core::ext_store::Kind::Java => {
                         ("Extension file (.jar):", "/path/to/extension.jar")
                     }
+                    webprobe_core::ext_store::Kind::Wasm => (
+                        "Extension manifest (extension.toml):",
+                        "/path/to/extension/extension.toml",
+                    ),
                 };
                 ui.label(label);
                 ui.add_enabled_ui(!loading, |ui| {
@@ -1097,6 +1115,16 @@ fn add_dialog(app: &mut App, ctx: &egui::Context) {
                     );
                 });
             });
+            if app.ext.add_kind == webprobe_core::ext_store::Kind::Wasm {
+                ui.label(
+                    RichText::new(
+                        "Wasm extensions are verified (manifest + SHA-256) but cannot start yet: the sandboxed runtime lands with F-25 slice c.",
+                    )
+                    .size(12.0)
+                    .color(theme::ink_dim()),
+                );
+                ui.add_space(4.0);
+            }
             ui.add_enabled(
                 !loading,
                 egui::Checkbox::new(

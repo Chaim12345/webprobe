@@ -10,7 +10,12 @@ rust-version.workspace = true
 workspace = true
 
 [features]
-default = []
+# F-25: the Wasm extension sandbox (webprobe-wasmext). On by default (CEO
+# ruling on #1348: a product feature, unlike an experiment); a build with
+# `--no-default-features` still loads and verifies nothing Wasm and fails
+# every Wasm extension closed.
+default = ["wasm-ext"]
+wasm-ext = ["dep:webprobe-wasmext"]
 # Test builds keep the CA in memory (forwarded by the desktop crate tests).
 test-ca = ["webprobe-support/test-ca", "webprobe-engine/test-ca"]
 # #690: forwards the engine's OS-keychain store (see engine/Cargo.toml).
@@ -45,6 +50,7 @@ webprobe-inspector = { path = "../inspector" }
 webprobe-stored = { path = "../stored" }
 webprobe-bambda = { path = "../bambda" }
 webprobe-ext-process = { path = "../ext_process" }
+webprobe-wasmext = { path = "../wasmext", optional = true }
 webprobe-url-payloads = { path = "../url_payloads" }
 webprobe-bcheck = { path = "../bcheck" }
 webprobe-h2 = { path = "../h2" }
