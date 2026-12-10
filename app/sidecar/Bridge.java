@@ -393,8 +393,16 @@ final class Bridge {
         o.onP("withConnectionId", (self, px, a) -> { ReqOpts n = ((ReqOpts) self.state).copy(); n.connectionId = String.valueOf(a[0]); return reqOptsObj(n); });
         o.onP("withUpstreamTLSVerification", (self, px, a) -> { ReqOpts n = ((ReqOpts) self.state).copy(); n.upstreamTls = true; return reqOptsObj(n); });
         o.onP("withRedirectionMode", (self, px, a) -> { ReqOpts n = ((ReqOpts) self.state).copy(); n.redirect = (burp.api.montoya.http.RedirectionMode) a[0]; return reqOptsObj(n); });
-        o.onP("withServerNameIndicator", (self, px, a) -> { ReqOpts n = ((ReqOpts) self.state).copy(); n.sni = String.valueOf(a[0]); return reqOptsObj(n); });
-        o.onP("withResponseTimeout", (self, px, a) -> { ReqOpts n = ((ReqOpts) self.state).copy(); n.timeoutMs = ((Number) a[0]).longValue(); return reqOptsObj(n); });
+        o.onP("withServerNameIndicator", (self, px, a) -> {
+            // Burp 2026.7.1 (golden montoya-misc): a null name is refused.
+            if (a[0] == null) throw new IllegalArgumentException("Invalid server name: null");
+            ReqOpts n = ((ReqOpts) self.state).copy(); n.sni = (String) a[0]; return reqOptsObj(n);
+        });
+        o.onP("withResponseTimeout", (self, px, a) -> {
+            long ms = ((Number) a[0]).longValue();
+            if (ms < 0) throw new IllegalArgumentException("Invalid response timeout: " + ms);
+            ReqOpts n = ((ReqOpts) self.state).copy(); n.timeoutMs = ms; return reqOptsObj(n);
+        });
         return o.as(burp.api.montoya.http.RequestOptions.class);
     }
 
@@ -438,6 +446,8 @@ final class Bridge {
         /** When the next send from this pool may start (nanoTime); guarded by turn. */
         long nextStart;
         boolean anyStarted;
+        /** Burp's default and named pools: Burp manages them, so they cannot be tuned. */
+        boolean managed;
         PoolSpec copy() {
             PoolSpec n = new PoolSpec();
             n.limit = limit;
@@ -479,6 +489,7 @@ final class Bridge {
         Api.Obj o = Api.obj().state(st);
         o.onP("withName", (self, px, a) -> { EngOpts n = ((EngOpts) self.state).copy(); n.name = String.valueOf(a[0]); return engOptsObj(n); });
         o.onP("withResourcePool", (self, px, a) -> {
+            if (a[0] == null) throw new IllegalArgumentException("resourcePool must not be null");
             EngOpts n = ((EngOpts) self.state).copy();
             if (Api.stateOf(a[0]) instanceof PoolSpec p) {
                 n.limit = p.limit;
@@ -501,6 +512,7 @@ final class Bridge {
     private static PoolSpec defaultPool() {
         PoolSpec p = new PoolSpec();
         p.permits = new java.util.concurrent.Semaphore(ENGINE_WORKERS);
+        p.managed = true;
         return p;
     }
 
@@ -514,30 +526,36 @@ final class Bridge {
      *  with an event-log line, so an extension that names a pool configured
      *  in Burp still runs (WebProbe's choice; unverified against Burp). */
     static Object existingResourcePool(Object name) {
-        String n = name == null ? "" : String.valueOf(name);
+        if (name == null || String.valueOf(name).isBlank()) throw new IllegalArgumentException("resource pool name must not be null or blank");
+        String n = String.valueOf(name);
         if (!n.trim().equalsIgnoreCase(DEFAULT_POOL_NAME))
             Logs.error("ResourcePool.existingResourcePool: WebProbe has no resource pool named \"" + n
                     + "\"; the default resource pool is used");
         return poolObj(DEFAULT_POOL);
     }
 
+    private static void managedCheck(Object st) {
+        if (st instanceof PoolSpec p && p.managed)
+            throw new IllegalStateException("This resource pool is managed by Burp and cannot be customised; use ResourcePool.resourcePool() to build a tunable pool.");
+    }
+
     static Object poolObj(PoolSpec st) {
         Api.Obj o = Api.obj().state(st);
         o.onP("withConcurrentRequestLimit", (self, px, a) -> {
+            managedCheck(self.state);
             PoolSpec n = ((PoolSpec) self.state).copy();
             n.limit = ((Number) a[0]).intValue();
-            // The Montoya javadoc gives the range; 0 would read as "not set".
             if (n.limit < 1 || n.limit > 999)
-                throw new IllegalArgumentException("concurrent request limit must be between 1 and 999: " + n.limit);
+                throw new IllegalArgumentException("concurrentRequestLimit must be between 1 and 999");
             n.permits = new java.util.concurrent.Semaphore(n.limit);
             return poolObj(n);
         });
         // #633: the throttle spaces the starts of sends from this pool; a
         // pool built from another keeps its permits but gets its own clock.
         o.onP("withThrottle", (self, px, a) -> {
-            if (!(a[0] instanceof java.time.Duration d))
-                throw new IllegalArgumentException("throttle must be a Duration");
-            if (d.isNegative()) throw new IllegalArgumentException("throttle must not be negative: " + d);
+            managedCheck(self.state);
+            if (!(a[0] instanceof java.time.Duration d) || d.isNegative())
+                throw new IllegalArgumentException("throttle delay must be non-null and non-negative");
             PoolSpec n = ((PoolSpec) self.state).copy();
             long nanos;
             try { nanos = d.toNanos(); } catch (ArithmeticException e) { throw new IllegalArgumentException("throttle too long: " + d); }
@@ -547,8 +565,9 @@ final class Bridge {
         // #633: a send that gets no response (connect, TLS, timeout, reset)
         // is tried again, up to this many more times.
         o.onP("withMaxRetries", (self, px, a) -> {
+            managedCheck(self.state);
             int k = ((Number) a[0]).intValue();
-            if (k < 0) throw new IllegalArgumentException("max retries must not be negative: " + k);
+            if (k < 0) throw new IllegalArgumentException("maxRetries must not be negative");
             PoolSpec n = ((PoolSpec) self.state).copy();
             n.maxRetries = k;
             return poolObj(n);

@@ -412,8 +412,10 @@ final class Ui {
     static burp.api.montoya.ui.menu.Menu menu(String caption, List<burp.api.montoya.ui.menu.MenuItem> items) {
         Api.Obj o = Api.obj();
         o.on("caption", a -> caption).on("menuItems", a -> items)
-         .on("withCaption", a -> menu(String.valueOf(a[0]), items))
+         .on("withCaption", a -> menu((String) a[0], items))
          .on("withMenuItems", a -> {
+             // Burp copies the items with Arrays.asList / the list given: null throws.
+             if (a[0] == null) throw new NullPointerException();
              List<burp.api.montoya.ui.menu.MenuItem> l = new ArrayList<>();
              for (Object x : Messages.many(a)) l.add((burp.api.montoya.ui.menu.MenuItem) x);
              return menu(caption, l);
@@ -425,7 +427,7 @@ final class Ui {
         return Api.obj().on("caption", a -> caption)
                 .on("action", a -> { if (action != null) action.run(); return null; })
                 .on("withAction", a -> basicMenuItem(caption, (Runnable) a[0]))
-                .on("withCaption", a -> basicMenuItem(String.valueOf(a[0]), action))
+                .on("withCaption", a -> basicMenuItem((String) a[0], action))
                 .as(burp.api.montoya.ui.menu.BasicMenuItem.class);
     }
 
