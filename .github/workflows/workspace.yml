@@ -102,6 +102,18 @@ jobs:
       # runner whatever the workspace run unifies, then assert every host
       # and engine test is in the binary so the job goes red instead of
       # silently skipping them (CTO ruling on the slice c PR).
+      # F-25 (#1316, design 6.8): build the sample guest with the pinned
+      # toolchain and require byte-equality with the committed artifact -
+      # the acceptance test pins the reviewed bytes by sha256, and this
+      # proves they come from the committed source.
+      - name: Sample Wasm guest builds byte-identical to the committed artifact
+        run: |
+          rustup target add wasm32-unknown-unknown
+          sh wasmext/examples/server-header/build-guest.sh
+          git diff --exit-code -- wasmext/examples/server-header/server-header.wasm || {
+            echo "committed server-header.wasm differs from a fresh build; rebuild with build-guest.sh and re-review"
+            exit 1
+          }
       - name: Wasmtime host tests (F-25, wasmext runtime feature)
         run: cargo test -p webprobe-wasmext --features runtime --locked
       - name: Wasmtime host tests are present, not silently skipped
@@ -128,10 +140,18 @@ jobs:
             engine::tests::tail_call_is_rejected \
             engine::tests::fuel_is_metered \
             engine::tests::plain_core_modules_still_compile \
+            artifact_hash_is_the_reviewed_one \
+            sample_registers_one_passive_check \
+            server_header_yields_one_issue \
+            no_server_header_no_issue \
+            header_split_across_read_chunks_is_found \
+            fuzz_manifest_bytes_never_panic \
+            fuzz_module_bytes_fail_closed \
+            fuzz_host_calls_with_arbitrary_args \
           ; do
             echo "$listing" | grep -q "^${t}: test$" || { echo "MISSING wasmtime test: $t"; missing=1; }
           done
-          [ "$missing" -eq 0 ] && echo "all 19 wasmtime host/engine tests present in the test binary"
+          [ "$missing" -eq 0 ] && echo "all 27 wasmtime host/engine/sample/fuzz tests present in the test binaries"
 
   jvm-bridge:
     needs: changes

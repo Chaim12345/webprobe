@@ -72,6 +72,9 @@ f26 = ["webprobe-core/f26"]
 # Unit tests in this crate build webprobe-core without cfg(test); this feature
 # makes its Shared::new() use an in-memory CA, never the user's real one.
 webprobe-core = { path = "core", features = ["test-ca"] }
+# The F-25 headless test hashes the committed sample guest artifact into its
+# extension.toml; already a workspace dependency, nothing new.
+sha2.workspace = true
 
 [patch.crates-io]
 egui-mcp-client = { path = "../vendor/egui-mcp-client" }
@@ -83,7 +86,7 @@ opt-level = 2
 # cargo-nextest): nearly every test builds a net::Shared, which generates a
 # 2048-bit RSA CA key (tls.rs); unoptimized rsa/bigint cost seconds per test.
 [profile.dev.package."*"]
-opt-level = 2
+opt-level = 1
 
 # Keep panic line numbers but write far less DWARF (faster link, smaller
 # target/). Mirrors ~/.cargo/config.toml so the crate is fast on any box.
