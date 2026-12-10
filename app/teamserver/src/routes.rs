@@ -79,13 +79,13 @@ fn authenticate(request: &IncomingRequest, accounts: &AccountStore) -> Option<St
 /// A project document body: the on-disk form (`WEBPROBE PROJECT
 /// <version>` header line, then the JSON) or bare JSON. A desktop export
 /// carries the header, so the import bridge must take it.
-fn parse_project_body(body: &[u8]) -> Result<webprobe_engine::project::ProjectData, String> {
+fn parse_project_body(body: &[u8]) -> serde_json::Result<webprobe_engine::project::ProjectData> {
     let text = String::from_utf8_lossy(body);
     let json = text
         .strip_prefix(webprobe_engine::project::PROJECT_MAGIC)
         .and_then(|rest| rest.split_once('\n').map(|(_, json)| json))
         .unwrap_or(&text);
-    serde_json::from_str(json).map_err(|e| e.to_string())
+    serde_json::from_str(json)
 }
 
 fn upload(request: &IncomingRequest, state: &ServerState, account: &str) -> Response {
