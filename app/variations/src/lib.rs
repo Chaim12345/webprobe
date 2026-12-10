@@ -191,6 +191,12 @@ fn parse_attrs(s: &str) -> Vec<(String, String)> {
     out
 }
 
+/// HTML void elements, as Burp's tokenizer lists them (burp.Zws9).
+const VOID_ELEMENTS: [&str; 14] = [
+    "hr", "img", "embed", "meta", "br", "area", "base", "input", "col", "source", "link", "track",
+    "wbr", "param",
+];
+
 /// A small HTML tokenizer producing Burp's five token kinds. Script and
 /// style bodies are one raw text token.
 fn tokenize(html: &str) -> Vec<Tok> {
@@ -234,7 +240,9 @@ fn tokenize(html: &str) -> Vec<Tok> {
             continue;
         }
         let attrs = parse_attrs(&inner[name_end..]);
-        if inner.trim_end().ends_with('/') {
+        // A void element's opening tag is self-closing with or without the
+        // slash (burp.Zws9, burp.Zh1g); its end tag stays an end tag.
+        if inner.trim_end().ends_with('/') || VOID_ELEMENTS.contains(&name.as_str()) {
             out.push(Tok::SelfClose(name, attrs));
         } else {
             let raw = name == "script" || name == "style";
