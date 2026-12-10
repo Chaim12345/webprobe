@@ -77,6 +77,13 @@ pub struct LogEntry {
     pub highlight: Option<u8>,
     /// The stored request or response was cut at the capture cap.
     pub truncated: bool,
+    /// F-26 (#1317): stable identity for the team-server design (decision
+    /// D1). One exchange has one identity: a row mirrored from proxy
+    /// history (`hist_id = Some`) arrives carrying the history item's uuid
+    /// and keeps it; a tool row (`hist_id = None`) gets its own at push
+    /// under the `f26` feature, and a row with none gains one on first
+    /// annotation. Never an ordering signal.
+    pub item_uuid: Option<String>,
 }
 
 /// Filter applied to the log view. All set fields must match.
@@ -209,6 +216,15 @@ impl Logger {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         entry.id = id;
+        // F-26 (#1317): stable identity at capture (design D1). A row
+        // mirrored from proxy history arrives with the history item's uuid
+        // and keeps it (one exchange, one identity); only a row with none
+        // gets a fresh one. Without the `f26` feature the field stays
+        // `None` and nothing changes.
+        #[cfg(feature = "f26")]
+        if entry.item_uuid.is_none() {
+            entry.item_uuid = Some(crate::ids::new_item_uuid());
+        }
         let (request, cut_req) = capped(entry.request.take(), self.request_cap);
         let (response, cut_resp) = capped(entry.response.take(), self.response_cap);
         entry.request = request;
@@ -254,6 +270,12 @@ impl Logger {
     pub fn annotate(&mut self, id: u64, change: impl FnOnce(&mut LogEntry)) -> bool {
         match self.entries.iter_mut().find(|e| e.id == id) {
             Some(entry) => {
+                // F-26 (#1317): a row from before the feature existed gets
+                // its stable identity on first annotation (design D1).
+                #[cfg(feature = "f26")]
+                if entry.item_uuid.is_none() {
+                    entry.item_uuid = Some(crate::ids::new_item_uuid());
+                }
                 change(entry);
                 true
             }
@@ -392,6 +414,27 @@ mod tests {
             "{csv}"
         );
         assert!(csv.contains("\"check, \"\"later\"\"\""), "{csv}");
+    }
+
+    #[cfg(feature = "f26")]
+    #[test]
+    fn f26_push_assigns_and_annotate_backfills_item_uuid() {
+        let mut log = Logger::new(10);
+        let first = log.push(sample());
+        let second = log.push(sample());
+        let a = log.get(first).unwrap().item_uuid.clone().unwrap();
+        let b = log.get(second).unwrap().item_uuid.clone().unwrap();
+        assert_ne!(a, b, "each captured row gets its own identity");
+        // A row from before the feature existed (no identity yet) gains one
+        // on first annotation, and the identity survives the edit.
+        log.entries
+            .iter_mut()
+            .find(|e| e.id == first)
+            .unwrap()
+            .item_uuid = None;
+        assert!(log.annotate(first, |e| e.note = "x".into()));
+        let backfilled = log.get(first).unwrap().item_uuid.clone().unwrap();
+        assert_ne!(backfilled, b);
     }
 
     fn sample() -> LogEntry {

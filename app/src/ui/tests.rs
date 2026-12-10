@@ -392,6 +392,7 @@ mod suite {
         HistEntry {
             id,
             ts: 0,
+            item_uuid: None,
             method: "GET".to_string(),
             host: host.to_string(),
             port: 80,

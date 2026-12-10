@@ -17,6 +17,8 @@ test-ca = ["webprobe-support/test-ca", "webprobe-engine/test-ca"]
 keychain = ["webprobe-engine/keychain"]
 # F-22: forwards the engine's agent support (see engine/Cargo.toml).
 agent = ["webprobe-engine/agent"]
+# F-26 (#1317): forwards the engine's team-server item identity.
+f26 = ["webprobe-engine/f26"]
 
 [dependencies]
 # S-04: resolving a <script src> against its page.

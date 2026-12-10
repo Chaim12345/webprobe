@@ -351,6 +351,13 @@ pub fn observe(shared: &Shared, tool: &str, e: &HistEntry, ctx: &SendContext) {
             let mut item = e.clone();
             item.id = shared.ids.next_id.fetch_add(1, Ordering::SeqCst);
             item.ts = util::now_secs();
+            // F-26 (#1317): the copy is a new item and gets its own
+            // identity; keeping the source's uuid would put two items
+            // under one identity (design D1).
+            #[cfg(feature = "f26")]
+            {
+                item.item_uuid = Some(webprobe_support::ids::new_item_uuid());
+            }
             shared.crawl.items.push(item);
         }
         let mut links = shared.crawl.links.lock();

@@ -14,6 +14,50 @@ fn entry(req: &str, resp: Option<&str>) -> HistEntry {
     }
 }
 
+/// F-26 (#1317): capture assigns a fresh stable identity per item when the
+/// team-server feature is built in (design D1).
+#[cfg(feature = "f26")]
+#[test]
+fn f26_capture_assigns_a_fresh_item_uuid() {
+    let shared = Shared::in_memory();
+    let req = b"GET / HTTP/1.1
+Host: a.test
+
+";
+    let first = record_entry_verbatim(
+        &shared,
+        req,
+        None,
+        None,
+        80,
+        false,
+        0,
+        false,
+        &Annotations::default(),
+        false,
+        Originals::default(),
+    );
+    let second = record_entry_verbatim(
+        &shared,
+        req,
+        None,
+        None,
+        80,
+        false,
+        0,
+        false,
+        &Annotations::default(),
+        false,
+        Originals::default(),
+    );
+    assert_ne!(first, second, "history ids are the per-session counter");
+    let first = shared.history.get(first).unwrap();
+    let second = shared.history.get(second).unwrap();
+    let (a, b) = (first.item_uuid.unwrap(), second.item_uuid.unwrap());
+    assert_eq!((a.len(), b.len()), (36, 36));
+    assert_ne!(a, b, "each captured item gets its own identity");
+}
+
 #[test]
 fn history_host_omits_default_ports() {
     let mut e = entry("GET / HTTP/1.1\r\n\r\n", None);

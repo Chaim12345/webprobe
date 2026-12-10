@@ -239,6 +239,10 @@ pub struct ProjectHistory {
     /// reopened project shows the same table (added after version 2; older
     /// files load with the defaults).
     pub highlight: Option<u8>,
+    /// F-26 (#1317): stable item identity for the team-server design
+    /// (decision D1). Optional so every existing file still loads
+    /// (`#[serde(default)]`); never an ordering signal.
+    pub item_uuid: Option<String>,
     pub edited: bool,
     pub ip: String,
     pub listener_port: u16,
@@ -266,6 +270,8 @@ struct HistoryOut<'a> {
     note: Option<&'a str>,
     #[serde(skip_serializing_if = "Option::is_none")]
     highlight: Option<u8>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    item_uuid: Option<&'a str>,
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     edited: bool,
     #[serde(skip_serializing_if = "str::is_empty")]
@@ -302,6 +308,8 @@ struct HistoryIn {
     note: Option<String>,
     #[serde(default)]
     highlight: Option<u8>,
+    #[serde(default)]
+    item_uuid: Option<String>,
     #[serde(default)]
     edited: bool,
     #[serde(default)]
@@ -378,6 +386,7 @@ impl Serialize for ProjectHistory {
             response,
             note: self.note.as_deref(),
             highlight: self.highlight,
+            item_uuid: self.item_uuid.as_deref(),
             edited: self.edited,
             ip: &self.ip,
             listener_port: self.listener_port,
@@ -414,6 +423,7 @@ impl<'de> Deserialize<'de> for ProjectHistory {
             }),
             note: h.note,
             highlight: h.highlight,
+            item_uuid: h.item_uuid,
             edited: h.edited,
             ip: h.ip,
             listener_port: h.listener_port,
@@ -1447,6 +1457,11 @@ pub struct ProjectLoggerEntry {
     /// older files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hist_id: Option<u64>,
+    /// F-26 (#1317): the row's stable identity. A row mirrored from
+    /// history carries the history item's uuid (one exchange, one
+    /// identity, design D1); older files load with `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_uuid: Option<String>,
 }
 
 /// One Organizer item: a request the user pinned for later.
@@ -2614,6 +2629,7 @@ impl ProjectHistory {
             response: e.resp_raw.clone(),
             note: e.note.clone(),
             highlight: e.highlight,
+            item_uuid: e.item_uuid.clone(),
             edited: e.edited,
             ip: e.ip.clone(),
             listener_port: e.listener_port,
@@ -2638,6 +2654,7 @@ impl ProjectHistory {
             resp_raw: self.response.clone(),
             note: self.note.clone(),
             highlight: self.highlight,
+            item_uuid: self.item_uuid.clone(),
             edited: self.edited,
             ip: self.ip.clone(),
             listener_port: self.listener_port,
@@ -3570,6 +3587,43 @@ static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(test)]
 mod tests {
+    /// F-26 (#1317): the stable item identity round-trips through the file
+    /// when present, and a file written before the field existed still
+    /// loads with `None` (serde default, AGENTS.md rule).
+    #[test]
+    fn item_uuid_round_trips_and_older_files_load_without_it() {
+        let mut entry = crate::net::HistEntry {
+            id: 7,
+            method: "GET".into(),
+            host: "example.com".into(),
+            path: "/".into(),
+            ..Default::default()
+        };
+        entry.item_uuid = Some("0190a5d2-3f4e-7c1b-8f2a-1d2c3b4a5968".into());
+        let saved = ProjectHistory::from_entry(&entry);
+        let json = serde_json::to_value(&saved).unwrap();
+        assert_eq!(
+            json.get("item_uuid").and_then(|v| v.as_str()),
+            Some("0190a5d2-3f4e-7c1b-8f2a-1d2c3b4a5968")
+        );
+        let loaded: ProjectHistory = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(loaded.item_uuid.as_deref(), entry.item_uuid.as_deref());
+        assert_eq!(loaded.to_entry().item_uuid, entry.item_uuid);
+        // An older file without the field loads with `None`.
+        let mut old = json;
+        old.as_object_mut().unwrap().remove("item_uuid");
+        let loaded: ProjectHistory = serde_json::from_value(old).unwrap();
+        assert_eq!(loaded.item_uuid, None);
+        // And a `None` identity is not written back out.
+        let none = ProjectHistory::from_entry(&crate::net::HistEntry::default());
+        assert!(
+            serde_json::to_value(&none)
+                .unwrap()
+                .get("item_uuid")
+                .is_none()
+        );
+    }
+
     /// #940: a new project lists every preset, all disabled; an older file
     /// without the rule lists keeps none; the presets do what they say.
     #[test]
@@ -4154,6 +4208,7 @@ mod tests {
                 font_scale: 1.1,
             },
             history: vec![ProjectHistory {
+                item_uuid: Default::default(),
                 id: 7,
                 timestamp: 1_760_000_000,
                 method: "GET".into(),
@@ -4329,6 +4384,7 @@ mod tests {
                 mime: "JSON".into(),
                 source: "proxy".into(),
                 hist_id: Some(7),
+                item_uuid: None,
             }],
             organizer: vec![ProjectOrganizerItem {
                 id: 19,
@@ -4415,6 +4471,7 @@ mod tests {
             upstream_rules: Vec::new(),
             listener_port: 8080,
             crawl_items: vec![ProjectHistory {
+                item_uuid: Default::default(),
                 id: 29,
                 timestamp: 1_760_000_007,
                 method: "GET".into(),
@@ -5856,6 +5913,7 @@ mod tests {
         let mut data = sample();
         data.history = (0..1000)
             .map(|i| ProjectHistory {
+                item_uuid: Default::default(),
                 id: i,
                 timestamp: 1_760_000_000 + i,
                 method: "GET".into(),

@@ -13,6 +13,9 @@ workspace = true
 default = []
 # Test builds keep the CA in memory: no test reads or writes the user CA.
 test-ca = []
+# F-26 (#1317): team-server item identity (docs/specs/F-26-collaboration-server-design.md).
+# Off by default: without it no item_uuid is assigned and nothing changes.
+f26 = []
 
 # Stage A (#37): acyclic leaf modules extracted from webprobe-core so the
 # core crate is smaller and these compile in parallel. No dependency on

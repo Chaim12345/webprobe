@@ -754,6 +754,7 @@ mod tests {
         HistEntry {
             id: 1,
             ts: 0,
+            item_uuid: None,
             method: method.into(),
             host: host.into(),
             port: 80,

@@ -3300,6 +3300,7 @@ fn listener_restart_keeps_history() {
         listener_port: 0,
         ip: String::new(),
         diffs: 0,
+        item_uuid: None,
     });
     assert!(set_listeners(&shared, vec![ListenerSpec::new("127.0.0.1", free_port())]).is_ok());
     std::thread::sleep(Duration::from_millis(600));
