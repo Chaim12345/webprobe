@@ -57,14 +57,14 @@ final class Factory {
             case "httpService":
                 if (a.length == 1) {
                     // Burp's httpService(String) takes a URL; a bare host is refused.
-                    if (!String.valueOf(a[0]).contains("://")) throw new IllegalArgumentException("Invalid URL: " + a[0]);
+                    if (!String.valueOf(a[0]).contains("://")) throw new IllegalArgumentException(a[0] + " is invalid");
                     return Messages.service(Messages.svcFromUrl(String.valueOf(a[0])));
                 }
                 if (a.length == 2) {
                     boolean secure = (Boolean) a[1];
-                    return Messages.service(new Messages.Svc(String.valueOf(a[0]), secure ? 443 : 80, secure));
+                    return Messages.service(new Messages.Svc((String) a[0], secure ? 443 : 80, secure));
                 }
-                return Messages.service(new Messages.Svc(String.valueOf(a[0]), ((Number) a[1]).intValue(), (Boolean) a[2]));
+                return Messages.service(new Messages.Svc((String) a[0], ((Number) a[1]).intValue(), (Boolean) a[2]));
             case "requestOptions": return Bridge.requestOptions();
             case "requestEngineOptions": return Bridge.requestEngineOptions();
             case "resourcePool": return Bridge.resourcePool();
@@ -89,10 +89,12 @@ final class Factory {
             case "httpRequestResponse":
                 return Messages.requestResponse((HttpRequest) a[0], (HttpResponse) a[1], a.length > 2 ? (Annotations) a[2] : Messages.annotations("", HighlightColor.NONE));
             case "annotations": {
+                // By parameter type: an explicit null colour is kept (burp.Zmwp).
                 String notes = "";
                 HighlightColor c = HighlightColor.NONE;
-                for (Object o : a) {
-                    if (o instanceof HighlightColor hc) c = hc; else if (o != null) notes = String.valueOf(o);
+                Class<?>[] ps = m.getParameterTypes();
+                for (int i = 0; i < a.length; i++) {
+                    if (ps[i] == HighlightColor.class) c = (HighlightColor) a[i]; else notes = (String) a[i];
                 }
                 return Messages.annotations(notes, c);
             }
