@@ -148,6 +148,15 @@ pub fn task_configuration(
                 configuration: "Audit checks - active".into(),
                 show_capturing: false,
             },
+            // F-22 D1 stub: the full agent card lands with D2. Until then
+            // the card says plainly that this is a placeholder.
+            Some(crate::tasks::TaskKind::Agent(spec)) => TaskConfiguration {
+                task_type: "Agent task (stub)",
+                scope: spec.scope_origins.join(", "),
+                configuration: "Agent task card placeholder - the full card lands with F-22 D2"
+                    .into(),
+                show_capturing: false,
+            },
             None => live_audit(),
         },
         _ => live_audit(),

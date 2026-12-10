@@ -241,7 +241,9 @@ fn enqueue_as(
     let total = match &kind {
         TaskKind::Audit(e) => Some(e.len()),
         TaskKind::Single { .. } => Some(1),
-        TaskKind::CrawlAudit { .. } | TaskKind::Crawl { .. } => None,
+        // An agent task's turn budget is its bound; there is no request
+        // count to show.
+        TaskKind::Agent(_) | TaskKind::CrawlAudit { .. } | TaskKind::Crawl { .. } => None,
     };
     shared.tasks.lock().push(ScanTask {
         config_name: None,
@@ -428,7 +430,9 @@ fn claim_next(shared: &Shared) -> Option<(u64, TaskKind)> {
         } else {
             tasks
                 .iter_mut()
-                .find(|t| t.state == TaskState::Queued)
+                // Agent tasks are claimed by the dedicated agent worker,
+                // never by the scan runner (F-22 D1, design 5.1).
+                .find(|t| t.state == TaskState::Queued && !matches!(t.kind, TaskKind::Agent(_)))
                 .map(|t| {
                     // The base before the id: once the id points at this
                     // task, a status read must not subtract the previous
@@ -525,6 +529,9 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
             wait_idle(shared);
             Vec::new()
         }
+        // claim_next never claims agent tasks (the dedicated agent worker
+        // is their only claimant); a queued one stays queued.
+        TaskKind::Agent(_) => Vec::new(),
     };
     if !items.is_empty() {
         shared.oob.want(true);
