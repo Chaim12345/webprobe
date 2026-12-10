@@ -433,6 +433,7 @@ public class MontoyaBridge {
         Annotations[] ann = { Messages.annotations(Wire.str(msg, "notes", ""), color(Wire.str(msg, "highlight", ""))) };
         byte[] raw = original;
         boolean drop = false;
+        byte[] spoof = null;
         try {
             Bridge.setCurrent(ann[0]);
             if (isRequest) {
@@ -449,6 +450,8 @@ public class MontoyaBridge {
                 for (HttpHandler h : drop ? List.<HttpHandler>of() : Bridge.HTTP_HANDLERS) {
                     HttpRequestToBeSent r = (HttpRequestToBeSent) Messages.request(raw, svc, extras(id, ann, tool, null, listener, net), HttpRequestToBeSent.class);
                     Verdict v = verdict(h.handleHttpRequestToBeSent(r), ann);
+                    // A spoof ends the chain: later handlers never see the request (Burp 2026.7).
+                    if (v.spoof != null) { spoof = v.spoof; break; }
                     if (v.drop) { drop = true; break; }
                     if (v.raw != null) raw = v.raw;
                 }
@@ -476,11 +479,14 @@ public class MontoyaBridge {
             Logs.error("[bridge] handler failed on message " + id + ": " + Logs.trace(t));
             raw = original;
             drop = false;
+            spoof = null;
         } finally {
             Bridge.setCurrent(null);
         }
-        StringBuilder reply = new StringBuilder("{\"id\":" + id + ",\"action\":\"" + (drop ? "drop" : "continue") + "\"");
-        if (!drop && !Arrays.equals(raw, original)) reply.append(",\"raw\":").append(Wire.Json.esc(Wire.b64(raw)));
+        String verdict = spoof != null ? "spoof" : drop ? "drop" : "continue";
+        StringBuilder reply = new StringBuilder("{\"id\":" + id + ",\"action\":\"" + verdict + "\"");
+        if (spoof != null) reply.append(",\"response\":").append(Wire.Json.esc(Wire.b64(spoof)));
+        else if (!drop && !Arrays.equals(raw, original)) reply.append(",\"raw\":").append(Wire.Json.esc(Wire.b64(raw)));
         reply.append(",\"notes\":").append(Wire.Json.esc(ann[0].notes()));
         HighlightColor c = ann[0].highlightColor();
         reply.append(",\"highlight\":").append(c == null || c == HighlightColor.NONE ? "null" : Wire.Json.esc(c.name()));
@@ -503,7 +509,11 @@ public class MontoyaBridge {
         return o;
     }
 
-    record Verdict(boolean drop, byte[] raw) {}
+    /** A handler's verdict: drop, the message to continue with, or (an
+     *  HTTP handler's spoof) the response to answer with instead of sending. */
+    record Verdict(boolean drop, byte[] raw, byte[] spoof) {
+        Verdict(boolean drop, byte[] raw) { this(drop, raw, null); }
+    }
 
     /** The addresses of one intercepted message (#885). The source is the
      *  client's address as WebProbe saw it; the destination is the address
@@ -547,7 +557,14 @@ public class MontoyaBridge {
             ann[0].setHighlightColor(an.highlightColor());
         }
         if (k.equals("DROP")) return new Verdict(true, null);
-        if (k.startsWith("SPOOF")) Api.unsupported("RequestToBeSentAction", "spoof");
+        if (k.startsWith("SPOOF")) {
+            // RequestToBeSentAction has no response accessor: the response
+            // is in the action's state (Factory.action), as in burp.Ziv7.
+            Object r = null;
+            if (Api.stateOf(act) instanceof Factory.Value fv) for (Object f : fv.fields()) if (f instanceof HttpResponse) r = f;
+            if (r == null) return new Verdict(true, null);
+            return new Verdict(false, null, Messages.rawOf(r));
+        }
         Object m = call(act, "request");
         if (m == null) m = call(act, "response");
         return new Verdict(false, m instanceof HttpRequest || m instanceof HttpResponse ? Messages.rawOf(m) : null);

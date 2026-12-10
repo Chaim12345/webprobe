@@ -65,11 +65,21 @@ final class Engine {
     static Object historyItem(Map<String, Object> m) {
         HttpRequestResponse rr = Ui.pair(m);
         int id = (int) Wire.num(m.get("id"));
+        // As Burp 2026.7.3 builds the item (burp.Ziv6): request() and
+        // finalRequest() are the request as sent, edits included; response()
+        // and originalResponse() are the response as the server sent it,
+        // before any rule, hook or interception changed it; contains()
+        // searches the notes before the messages; time() is in the system
+        // zone (qa/burp-captures-2026-12-09/proxy-history/).
+        Object orig = m.get("originalResponse");
+        HttpResponse resp = orig instanceof String s && !s.isEmpty() ? (HttpResponse) Messages.response(Wire.unb64(s), null, HttpResponse.class) : rr.response();
+        String notes = Wire.str(m, "notes", "");
         return Api.obj()
                 .on("request", a -> rr.request()).on("finalRequest", a -> rr.request())
-                .on("response", a -> rr.response()).on("originalResponse", a -> rr.response())
-                .on("hasResponse", a -> rr.response() != null)
-                .on("annotations", a -> Messages.annotations(Wire.str(m, "notes", ""), MontoyaBridge.color(Wire.str(m, "highlight", ""))))
+                .on("response", a -> resp).on("originalResponse", a -> resp)
+                .on("hasResponse", a -> resp != null)
+                .on("mimeType", a -> rr.response() == null ? burp.api.montoya.http.message.MimeType.NONE : rr.response().mimeType())
+                .on("annotations", a -> Messages.annotations(notes, MontoyaBridge.color(Wire.str(m, "highlight", ""))))
                 .on("httpService", a -> rr.request().httpService())
                 .on("url", a -> rr.request().url()).on("method", a -> rr.request().method()).on("path", a -> rr.request().path())
                 .on("host", a -> Messages.svcOf(rr.request().httpService()).host()).on("port", a -> Messages.svcOf(rr.request().httpService()).port())
@@ -77,13 +87,19 @@ final class Engine {
                 .on("httpServiceString", a -> String.valueOf(rr.request().httpService()))
                 .on("requestHttpVersion", a -> rr.request().httpVersion()).on("requestBody", a -> rr.request().bodyToString())
                 .on("edited", a -> Boolean.TRUE.equals(m.get("edited")))
-                .on("time", a -> java.time.ZonedDateTime.ofInstant(java.time.Instant.ofEpochSecond((long) Wire.num(m.get("time"))), java.time.ZoneOffset.UTC))
+                .on("time", a -> java.time.ZonedDateTime.ofInstant(java.time.Instant.ofEpochSecond((long) Wire.num(m.get("time"))), java.time.ZoneId.systemDefault()))
                 .on("listenerPort", a -> (int) Wire.num(m.get("listenerPort")))
                 .on("id", a -> id)
-                .on("contains", a -> a[0] instanceof java.util.regex.Pattern p ? rr.request().contains(p) || (rr.response() != null && rr.response().contains(p))
-                        : rr.request().contains((String) a[0], (Boolean) a[1]) || (rr.response() != null && rr.response().contains((String) a[0], (Boolean) a[1])))
+                .on("contains", a -> a[0] instanceof java.util.regex.Pattern p ? p.matcher(notes).find() || rr.request().contains(p) || (resp != null && resp.contains(p))
+                        : notesContain(notes, (String) a[0], (Boolean) a[1]) || rr.request().contains((String) a[0], (Boolean) a[1]) || (resp != null && resp.contains((String) a[0], (Boolean) a[1])))
                 .text(rr.request().url())
                 .as(burp.api.montoya.proxy.ProxyHttpRequestResponse.class);
+    }
+
+    /** Burp's notes search in a history item's contains (burp.Zg7w). */
+    static boolean notesContain(String notes, String term, boolean caseSensitive) {
+        if (notes == null || term == null) return false;
+        return caseSensitive ? notes.contains(term) : notes.toLowerCase(java.util.Locale.UK).contains(term.toLowerCase(java.util.Locale.UK));
     }
 
     @SuppressWarnings({ "unchecked", "rawtypes" })

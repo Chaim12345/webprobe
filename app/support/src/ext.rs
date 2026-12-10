@@ -549,6 +549,12 @@ pub struct Annotations {
     /// when an upstream proxy carries the exchange and resolves the target
     /// itself.
     pub destination_host: String,
+    /// Output, not an annotation: the response an extension's HTTP handler
+    /// returned instead of letting the request go out (Montoya
+    /// `RequestToBeSentAction.spoof`). The handler chain stops there, as in
+    /// Burp 2026.7: later handlers never see the request, nothing is sent,
+    /// no response handler runs, and the caller answers with these bytes.
+    pub spoofed_response: Option<Vec<u8>>,
 }
 
 /// Montoya `HighlightColor` names, in the order of [`Annotations::highlight`].
@@ -821,7 +827,7 @@ pub fn run_request_hooks_annotated(
             e.handle_request(svc, method, path, req, ann)
         }));
         match r {
-            Ok(action) => !matches!(action, ProxyAction::Drop),
+            Ok(action) => !matches!(action, ProxyAction::Drop) && ann.spoofed_response.is_none(),
             // A panicking extension is skipped, not fatal: it must not kill
             // the proxied connection or drop the message (panic policy, #32).
             Err(_) => {
@@ -881,7 +887,7 @@ pub fn run_http_request_hooks(
         match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             e.handle_http_request(tool, svc, req, ann)
         })) {
-            Ok(action) => !matches!(action, ProxyAction::Drop),
+            Ok(action) => !matches!(action, ProxyAction::Drop) && ann.spoofed_response.is_none(),
             Err(_) => {
                 crate::notice::toast(
                     crate::notice::Level::Warn,
