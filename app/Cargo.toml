@@ -58,6 +58,9 @@ test-ca = ["webprobe-core/test-ca"]
 # with it, the desktop offers it and the headless binary resolves project
 # key references through it (#1026); without it both use the in-memory store.
 keychain = ["webprobe-core/keychain"]
+# F-22: the agentic task support (part of #1314). Off by default for the
+# desktop and the headless binary; no new dependencies.
+agent = ["webprobe-core/agent"]
 
 [dev-dependencies]
 # Unit tests in this crate build webprobe-core without cfg(test); this feature
