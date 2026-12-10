@@ -292,7 +292,8 @@ pub fn record_entry_verbatim(
         e.port,
         e.path.split('?').next().unwrap_or("")
     );
-    e.diffs = shared.diff_tracker.lock().diff(&loc, diff_attrs(&e));
+    let tracker: DiffTrackerSlot = shared.tool_state.get_or_insert();
+    e.diffs = tracker.lock().diff(&loc, diff_attrs(&e));
     e.audited = shared.scan_cfg.enabled.load(Ordering::SeqCst) && e.path != "/favicon.ico";
     shared.push_history(e.clone());
     if pending_dns {
@@ -538,3 +539,9 @@ mod tests {
         assert_eq!(extract_html_title("日本語"), "");
     }
 }
+
+crate::net::tool_slot!(
+    /// Diff-count state for the history table ("Diff count",
+    /// burp.Zxwu.java:56; was `Shared::diff_tracker`, F-15 #1309).
+    DiffTrackerSlot(webprobe_support::sync::Mutex<DiffTracker>)
+);

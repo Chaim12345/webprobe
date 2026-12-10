@@ -9,8 +9,6 @@ pub struct Shared {
     pub events: Mutex<Vec<String>>,
     pub repeaters: Mutex<Vec<RepTab>>,
     /// The private listener of the embedded browser (0 until first opened).
-    /// Browsers opened from WebProbe (main pid, profile dir), closed on exit.
-    pub browsers: Mutex<Vec<(u32, String)>>,
     pub issues: Mutex<Vec<webprobe_support::issues::ScanIssue>>,
     /// Streaming responses (Settings > Network > HTTP; R-06).
     pub streaming: Mutex<webprobe_support::streaming::StreamSettings>,
@@ -18,8 +16,6 @@ pub struct Shared {
     pub organizer: Mutex<webprobe_support::organizer::Organizer>,
     /// The active scanner's run state (claim, stop, pause, progress).
     pub scan: Arc<webprobe_scan_state::scan_run::ScanRun>,
-    /// The current scan run's dedup sets (swapped fresh at run start).
-    pub scan_state: Mutex<Arc<webprobe_support::dedup::ScanDedup>>,
     /// Collaborator ids: the payload pool, registered ids and matching.
     pub oob: webprobe_collab::oob::OobState,
     /// Stored input pairing of the current scan run (D-10).
@@ -61,15 +57,11 @@ pub struct Shared {
     pub listen: ListenState,
     /// WebSocket history, rules, interception switches and live sockets.
     pub ws: WsState,
-    /// Diff-count state for the history table ("Diff count", burp.Zxwu.java:56).
-    pub diff_tracker: Mutex<DiffTracker>,
     /// Extension host (Montoya-shaped, Path A): hooks run in the proxy pipeline.
     /// The extension hook source (the extension host, once ext_store or an
     /// extension call installs it). Trait object so net never names the
     /// host type.
     pub ext_hooks: Mutex<Box<dyn ExtHookSource>>,
-    /// Host -> IP cache for the history "IP" column.
-    pub ip_cache: Mutex<std::collections::HashMap<String, String>>,
     /// What the engine has for the desktop UI, one typed queue (AR-07):
     /// tool exchanges for the Logger and extension sends to Intruder,
     /// Comparer and Decoder. The app takes them every frame.
@@ -149,12 +141,10 @@ impl Shared {
                 ws: None,
             }]),
             messages: std::sync::atomic::AtomicUsize::new(0),
-            browsers: Mutex::new(Vec::new()),
             issues: Mutex::new(Vec::new()),
             streaming: Mutex::new(webprobe_support::streaming::StreamSettings::default()),
             organizer: Mutex::new(webprobe_support::organizer::Organizer::new()),
             scan: Default::default(),
-            scan_state: Default::default(),
             oob: Default::default(),
             stored: Default::default(),
             passive: Default::default(),
@@ -180,9 +170,7 @@ impl Shared {
             crawl: CrawlState::default(),
             scan_cfg: ScanSettings::default(),
             tool_state: ToolState::new(),
-            diff_tracker: Mutex::new(DiffTracker::default()),
             ext_hooks: Mutex::new(Box::new(NoExtHooks)),
-            ip_cache: Mutex::new(std::collections::HashMap::new()),
             ui_events: UiEvents::default(),
         });
         // A Collaborator payload belongs to the scan that embedded it, so a
@@ -214,7 +202,14 @@ impl Shared {
     /// The scan run's current dedup sets (the ones swapped in when the
     /// latest scan run started; `Shared::new`'s until then).
     pub fn scan_dedup(&self) -> Arc<webprobe_support::dedup::ScanDedup> {
-        Arc::clone(&self.scan_state.lock())
+        let slot: ScanDedupSlot = self.tool_state.get_or_insert();
+        Arc::clone(&slot.lock())
+    }
+
+    /// Start the next scan run on fresh dedup sets.
+    pub fn reset_scan_dedup(&self) {
+        let slot: ScanDedupSlot = self.tool_state.get_or_insert();
+        *slot.lock() = Arc::new(webprobe_support::dedup::ScanDedup::default());
     }
 
     pub fn log(&self, msg: &str) {
@@ -539,3 +534,9 @@ mod diagnostic_tests {
         );
     }
 }
+
+crate::net::tool_slot!(
+    /// The current scan run's dedup sets (swapped fresh at run start; was
+    /// `Shared::scan_state`, F-15 #1309).
+    ScanDedupSlot(Mutex<Arc<webprobe_support::dedup::ScanDedup>>)
+);

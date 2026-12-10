@@ -133,7 +133,8 @@ pub(crate) fn host_ip(shared: &Shared, host: &str) -> HostIp {
         return HostIp::Known(ip);
     }
     drain_dns(shared);
-    let cache = shared.ip_cache.lock();
+    let slot = ip_cache(shared);
+    let cache = slot.lock();
     match cache.get(host) {
         Some(ip) => HostIp::Known(ip.clone()),
         None => HostIp::Pending,
@@ -210,8 +211,20 @@ fn ip_literal(host: &str) -> Option<String> {
         .map(|ip| ip.to_string())
 }
 
+crate::net::tool_slot!(
+    /// Host -> IP cache for the history "IP" column (was
+    /// `Shared::ip_cache`, F-15 #1309).
+    pub(crate) IpCache(webprobe_support::sync::Mutex<std::collections::HashMap<String, String>>)
+);
+
+/// The host -> IP cache.
+pub(crate) fn ip_cache(shared: &Shared) -> IpCache {
+    shared.tool_state.get_or_insert()
+}
+
 fn remember(shared: &Shared, host: &str, ip: &str) {
-    let mut cache = shared.ip_cache.lock();
+    let slot = ip_cache(shared);
+    let mut cache = slot.lock();
     if cache.len() > 4096 {
         cache.clear();
     }
@@ -929,7 +942,10 @@ mod resolve_ip_tests {
             "timed-out lookup held its slot"
         );
         assert!(
-            shared.ip_cache.lock().get("late.example").is_none(),
+            super::ip_cache(&shared)
+                .lock()
+                .get("late.example")
+                .is_none(),
             "a late answer was cached"
         );
     }
@@ -984,7 +1000,12 @@ mod resolve_ip_tests {
             wait_until(|| super::dns_inflight().lock().is_empty()),
             "capped lookups did not finish"
         );
-        assert!(shared.ip_cache.lock().get("overflow.example").is_none());
+        assert!(
+            super::ip_cache(&shared)
+                .lock()
+                .get("overflow.example")
+                .is_none()
+        );
     }
 
     /// The real resolver runs off the caller. `localhost` is answered from
@@ -1004,7 +1025,11 @@ mod resolve_ip_tests {
             wait_until(|| !crate::net::resolve_ip(&shared, "localhost").is_empty()),
             "localhost was not resolved in the background"
         );
-        let ip = shared.ip_cache.lock().get("localhost").cloned().unwrap();
+        let ip = super::ip_cache(&shared)
+            .lock()
+            .get("localhost")
+            .cloned()
+            .unwrap();
         assert!(
             ip == "127.0.0.1" || ip == "::1",
             "unexpected localhost address {ip}"
@@ -1023,7 +1048,10 @@ mod resolve_ip_tests {
             .insert("parked.example".to_string(), "203.0.113.9".to_string());
         super::drain_dns(&shared);
         assert_eq!(
-            shared.ip_cache.lock().get("parked.example").cloned(),
+            super::ip_cache(&shared)
+                .lock()
+                .get("parked.example")
+                .cloned(),
             Some("203.0.113.9".to_string())
         );
         assert!(
@@ -1073,7 +1101,8 @@ mod resolve_ip_tests {
                 producer.join().expect("producer panicked");
             }
             super::drain_dns(&shared);
-            let cache = shared.ip_cache.lock();
+            let slot = super::ip_cache(&shared);
+            let cache = slot.lock();
             for p in 0..PRODUCERS {
                 for i in 0..PER_PRODUCER {
                     let host = format!("drain-race-{round}-{p}-{i}.example");
@@ -1126,12 +1155,15 @@ mod resolve_ip_tests {
         inserter.join().unwrap();
         super::DRAIN_HOOK.with(|slot| *slot.borrow_mut() = None);
         assert!(
-            shared.ip_cache.lock().get("a.example").is_some(),
+            super::ip_cache(&shared).lock().get("a.example").is_some(),
             "the drained answer was not delivered"
         );
         super::drain_dns(&shared);
         assert_eq!(
-            shared.ip_cache.lock().get("b.example").map(String::as_str),
+            super::ip_cache(&shared)
+                .lock()
+                .get("b.example")
+                .map(String::as_str),
             Some("192.0.2.2"),
             "an answer inserted while the drain was in progress was dropped"
         );
