@@ -535,7 +535,7 @@ pub fn message_lines(bytes: &[u8], pretty: bool) -> Vec<(LineKind, String)> {
     if has_body {
         out.push((LineKind::Body, String::new()));
         let b = if pretty {
-            pretty_body(body)
+            grpc_pretty(head, bytes).unwrap_or_else(|| pretty_body(body))
         } else {
             body.to_string()
         };
@@ -544,6 +544,32 @@ pub fn message_lines(bytes: &[u8], pretty: bool) -> Vec<(LineKind, String)> {
         }
     }
     out
+}
+
+/// F-27 slice 1 (#1318): the Pretty view of a gRPC message is its decoded
+/// messages, read from the raw body bytes (protobuf is binary, so the text
+/// form has already lost bytes). `None` for anything that is not gRPC.
+fn grpc_pretty(head: &str, bytes: &[u8]) -> Option<String> {
+    let header = |name: &str| {
+        head.split('\n').skip(1).find_map(|l| {
+            let (k, v) = l.split_once(':')?;
+            k.trim()
+                .eq_ignore_ascii_case(name)
+                .then(|| v.trim().to_string())
+        })
+    };
+    if !webprobe_core::grpc::is_grpc(&header("content-type")?) {
+        return None;
+    }
+    let start = bytes
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| i + 4)
+        .or_else(|| bytes.windows(2).position(|w| w == b"\n\n").map(|i| i + 2))?;
+    let body = util::restore_binary_body(bytes);
+    let body = body.get(start..)?;
+    let text = webprobe_core::grpc::render_body(body, header("grpc-encoding").as_deref());
+    Some(text.trim_end_matches('\n').to_string())
 }
 
 /// `match_ranges` with an explicit case-sensitivity switch.
@@ -1849,6 +1875,31 @@ mod tests {
                 .any(|(_, l)| l.contains("\"b\"")),
             "same length, other content"
         );
+    }
+
+    /// F-27 slice 1 (#1318): the Pretty view of a gRPC message decodes its
+    /// protobuf messages; Raw keeps the wire bytes.
+    #[test]
+    fn grpc_messages_read_decoded_in_pretty() {
+        let mut m = b"HTTP/1.1 200 OK\r\ncontent-type: application/grpc\r\n\r\n".to_vec();
+        m.extend([0, 0, 0, 0, 7, 0x0a, 2, b'h', b'i', 0x10, 0x96, 0x01]);
+        let pretty: Vec<String> = message_lines(&m, true)
+            .into_iter()
+            .map(|(_, l)| l)
+            .collect();
+        assert_eq!(
+            pretty[pretty.len() - 3..],
+            ["# message 1 (7 bytes)", "1: \"hi\"", "2: 150"],
+            "{pretty:?}"
+        );
+        let raw = message_lines(&m, false);
+        assert!(!raw.iter().any(|(_, l)| l.starts_with("# message")));
+        // Not gRPC: the usual Pretty view.
+        let json = message_lines(
+            b"HTTP/1.1 200 OK\r\ncontent-type: application/json\r\n\r\n{\"a\":1}",
+            true,
+        );
+        assert!(json.iter().any(|(_, l)| l == "  \"a\": 1"), "{json:?}");
     }
 
     #[test]
