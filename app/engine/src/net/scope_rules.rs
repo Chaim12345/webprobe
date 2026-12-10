@@ -792,6 +792,37 @@ impl ScopeRules {
         }))
     }
 
+    /// The one-shot transport's port checkpoint (F-22, the CEO ruling on
+    /// the #1345 review's finding 1): on a non-default port only an
+    /// advanced include rule that explicitly names the port satisfies the
+    /// scope - a rule with no port expression matches nothing here, and a
+    /// simple-mode rule carries no port at all. Default ports (80/443 as
+    /// the scheme implies) are covered by the exchange check alone. Scope
+    /// is a safety boundary and fails closed.
+    pub fn include_names_port(&self, https: bool, host: &str, port: u16, path: &str) -> bool {
+        if port == if https { 443 } else { 80 } {
+            return true;
+        }
+        if !self.advanced_mode {
+            return false;
+        }
+        let parts = UrlParts {
+            secure: https,
+            host: bare_host(host, port).to_string(),
+            port,
+            file: if path.is_empty() {
+                "/".into()
+            } else {
+                path.to_string()
+            },
+        };
+        self.advanced
+            .iter()
+            .filter(|r| r.enabled)
+            .zip(&self.advanced_compiled)
+            .any(|(r, c)| r.include && !r.port.trim().is_empty() && c.is_match(&parts))
+    }
+
     /// Burp's own scope test (burp.Zex.ZU): an include rule must match and
     /// no exclude rule may, so an empty scope holds nothing. One look at one
     /// state of the scope.

@@ -17,7 +17,7 @@
 //! byte-preserving mode).
 
 use std::io::{Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -48,8 +48,9 @@ pub struct TargetOrigin {
 pub struct OneShotCall {
     /// The agent task this send belongs to.
     pub task: u64,
-    /// Unique per task. A repeated id returns the recorded outcome; no
-    /// second send ever happens under one id.
+    /// Unique per task. A repeated id returns the recorded outcome of the
+    /// same target and request bytes; no second send ever happens under
+    /// one id, and a different send under a taken id is refused.
     pub id: String,
     /// The project the call's evidence belongs to.
     pub project: String,
@@ -153,6 +154,10 @@ pub enum IntentError {
     /// The id is reserved by a call still in flight.
     #[error("call id {0} is already reserved")]
     InFlight(String),
+    /// The id is recorded for a different request or target: replaying it
+    /// would answer a send that never happened.
+    #[error("call id {0} is already recorded for a different request or target")]
+    Conflict(String),
 }
 
 /// The journal seam. Intent is reserved before any network activity and
@@ -162,10 +167,19 @@ pub enum IntentError {
 pub trait IntentLog: Send + Sync {
     /// Atomically claim the call id. `Ok(None)`: claimed, proceed.
     /// `Ok(Some(outcome))`: this id already ran; the recorded outcome
-    /// stands in and no second send happens. `Err`: refused; nothing
-    /// may be sent.
+    /// stands in and no second send happens. A replay is only honest for
+    /// the same send: an implementation must compare the recorded
+    /// outcome's target and request bytes against the call and refuse
+    /// with [`IntentError::Conflict`] when they differ. `Err`: refused;
+    /// nothing may be sent.
     fn reserve(&self, call: &OneShotCall) -> Result<Option<OneShotOutcome>, IntentError>;
     /// Persist the outcome of a claimed call.
+    ///
+    /// The port journals a call once it is reserved: every refusal
+    /// before the reservation (unsupported mode, framing, name scope,
+    /// cancel, deadline) is returned to the caller but not recorded
+    /// here, so an id refused that way stays reusable. The task's own
+    /// journal records those refusals if it wants them.
     fn record(&self, outcome: &OneShotOutcome);
 }
 
@@ -186,7 +200,13 @@ impl IntentLog for MemoryIntentLog {
     fn reserve(&self, call: &OneShotCall) -> Result<Option<OneShotOutcome>, IntentError> {
         let mut entries = self.entries.lock();
         match entries.get(&call.id) {
-            Some(MemoryEntry::Done(o)) => Ok(Some(o.clone())),
+            Some(MemoryEntry::Done(o)) => {
+                if o.target == call.target && &*o.request == call.request.as_slice() {
+                    Ok(Some(o.clone()))
+                } else {
+                    Err(IntentError::Conflict(call.id.clone()))
+                }
+            }
             Some(MemoryEntry::InFlight) => Err(IntentError::InFlight(call.id.clone())),
             None => {
                 entries.insert(call.id.clone(), MemoryEntry::InFlight);
@@ -324,7 +344,7 @@ pub fn execute(
         }
     }
 
-    let outcome = run(call, host, &finish);
+    let outcome = run(call, host, &live, &path, &finish);
     log.record(&outcome);
     outcome
 }
@@ -342,7 +362,15 @@ type FinishFn<'a> = dyn Fn(
     ) -> OneShotOutcome
     + 'a;
 
-fn run(call: &OneShotCall, host: &HostContext, finish: &FinishFn<'_>) -> OneShotOutcome {
+fn run(
+    call: &OneShotCall,
+    host: &HostContext,
+    live: &ScopeRules,
+    path: &str,
+    finish: &FinishFn<'_>,
+) -> OneShotOutcome {
+    let head_method = call.request.starts_with(b"HEAD ");
+    let is_complete = |buf: &[u8]| framing_complete(buf, head_method);
     let remaining = || -> Option<Duration> {
         let left = host.deadline.saturating_duration_since(Instant::now());
         if left.is_zero() {
@@ -356,8 +384,8 @@ fn run(call: &OneShotCall, host: &HostContext, finish: &FinishFn<'_>) -> OneShot
     // bounds the stages around it, and cancellation is honored before
     // and after.
     let address = (call.target.host.as_str(), call.target.port);
-    let mut addrs = match address.to_socket_addrs() {
-        Ok(a) => a,
+    let addrs: Vec<std::net::SocketAddr> = match address.to_socket_addrs() {
+        Ok(a) => a.collect(),
         Err(e) => {
             return finish(
                 Certainty::NotStarted,
@@ -370,6 +398,77 @@ fn run(call: &OneShotCall, host: &HostContext, finish: &FinishFn<'_>) -> OneShot
             );
         }
     };
+
+    // --- The last checkpoint before the wire (CEO ruling on the #1345
+    // review's finding 1; reviewer finding 7). Scope is a safety boundary
+    // and fails closed.
+    //
+    // The port: a scope rule with no port matches NOTHING on a
+    // non-default port; 80/443 only when the scheme implies them. The
+    // name check above is necessary but not sufficient, because the
+    // simple rules ignore the port.
+    let port_named =
+        host.scope
+            .include_names_port(call.target.https, &call.target.host, call.target.port, path)
+            && (!live.has_includes()
+                || live.include_names_port(
+                    call.target.https,
+                    &call.target.host,
+                    call.target.port,
+                    path,
+                ));
+    if !port_named {
+        return finish(
+            Certainty::NotStarted,
+            OneShotReason::ScopeRejected,
+            0,
+            0,
+            false,
+            None,
+            Some(format!(
+                "port {} is not named by the scope; a scope rule with no port matches nothing on a non-default port",
+                call.target.port
+            )),
+        );
+    }
+    // The resolved addresses: a scoped name that resolves to a local
+    // address (loopback, private, link-local, the metadata address, ...)
+    // connects only when the scope names that address directly, on the
+    // effective port. A name in scope is not a grant to whatever the
+    // resolver answers.
+    let mut seen = std::collections::BTreeSet::new();
+    for addr in &addrs {
+        if !seen.insert(addr.ip()) {
+            continue;
+        }
+        if !is_local_address(addr.ip()) {
+            continue;
+        }
+        let text = addr.ip().to_string();
+        let covered = host.scope.has_includes()
+            && host
+                .scope
+                .in_scope_exchange(false, &text, call.target.port, path)
+            && host
+                .scope
+                .include_names_port(false, &text, call.target.port, path)
+            && (!live.has_includes()
+                || (live.in_scope_exchange(false, &text, call.target.port, path)
+                    && live.include_names_port(false, &text, call.target.port, path)));
+        if !covered {
+            return finish(
+                Certainty::NotStarted,
+                OneShotReason::ScopeRejected,
+                0,
+                0,
+                false,
+                None,
+                Some(format!(
+                    "{text} is a local address the scope does not name directly; refusing to connect"
+                )),
+            );
+        }
+    }
     if host.cancel.load(Ordering::SeqCst) {
         return finish(
             Certainty::NotStarted,
@@ -394,8 +493,8 @@ fn run(call: &OneShotCall, host: &HostContext, finish: &FinishFn<'_>) -> OneShot
     };
     let mut stream = None;
     let mut last_err = None;
-    for addr in addrs.by_ref() {
-        match TcpStream::connect_timeout(&addr, left) {
+    for addr in &addrs {
+        match TcpStream::connect_timeout(addr, left) {
             Ok(s) => {
                 stream = Some(s);
                 break;
@@ -513,7 +612,7 @@ fn run(call: &OneShotCall, host: &HostContext, finish: &FinishFn<'_>) -> OneShot
                 OneShotReason::Deadline,
                 written as u64,
                 buf.len() as u64,
-                framing_complete(&buf),
+                is_complete(&buf),
                 nonempty(&buf),
                 Some("the deadline passed while reading".into()),
             );
@@ -524,7 +623,7 @@ fn run(call: &OneShotCall, host: &HostContext, finish: &FinishFn<'_>) -> OneShot
                 OneShotReason::Io,
                 written as u64,
                 buf.len() as u64,
-                framing_complete(&buf),
+                is_complete(&buf),
                 nonempty(&buf),
                 Some(format!("read timeout not applied: {e}")),
             );
@@ -532,7 +631,7 @@ fn run(call: &OneShotCall, host: &HostContext, finish: &FinishFn<'_>) -> OneShot
         let want = READ_BUF.min(host.budget.max_response_bytes.saturating_sub(buf.len()));
         if want == 0 {
             return finish(
-                Certainty::ResponseReceived,
+                certainty_after_write(written, buf.len()),
                 OneShotReason::ResponseCapped,
                 written as u64,
                 buf.len() as u64,
@@ -549,7 +648,7 @@ fn run(call: &OneShotCall, host: &HostContext, finish: &FinishFn<'_>) -> OneShot
             Ok(0) => {
                 // Clean EOF: a lengthless body is complete now; a framed
                 // one is truncated.
-                let complete = framing_complete(&buf) || lengthless(&buf);
+                let complete = is_complete(&buf) || lengthless(&buf);
                 let reason = if complete {
                     OneShotReason::Success
                 } else {
@@ -574,7 +673,7 @@ fn run(call: &OneShotCall, host: &HostContext, finish: &FinishFn<'_>) -> OneShot
             }
             Ok(n) => {
                 buf.extend_from_slice(&chunk[..n]);
-                if framing_complete(&buf) {
+                if is_complete(&buf) {
                     return finish(
                         Certainty::ResponseReceived,
                         OneShotReason::Success,
@@ -620,7 +719,7 @@ fn run(call: &OneShotCall, host: &HostContext, finish: &FinishFn<'_>) -> OneShot
                     reason,
                     written as u64,
                     buf.len() as u64,
-                    framing_complete(&buf),
+                    is_complete(&buf),
                     nonempty(&buf),
                     Some(format!("the response stalled: {e}")),
                 );
@@ -631,7 +730,7 @@ fn run(call: &OneShotCall, host: &HostContext, finish: &FinishFn<'_>) -> OneShot
                     OneShotReason::Io,
                     written as u64,
                     buf.len() as u64,
-                    framing_complete(&buf),
+                    is_complete(&buf),
                     nonempty(&buf),
                     Some(format!("read failed: {e}")),
                 );
@@ -684,6 +783,8 @@ enum FramingError {
     PseudoHeader,
     #[error("the header line {0:?} is malformed")]
     MalformedHeader(String),
+    #[error("the head holds a bare control byte; only CRLF separators are legal")]
+    ControlByte,
     #[error("two Host headers")]
     DuplicateHost,
     #[error("two Content-Length headers")]
@@ -706,6 +807,60 @@ enum FramingError {
     BodyWithoutLength(usize),
 }
 
+/// The head's lines, split on CRLF pairs only: a bare CR or LF stays
+/// inside its line, where the control-byte check finds it.
+fn split_crlf(mut buf: &[u8]) -> Vec<&[u8]> {
+    let mut out = Vec::new();
+    while let Some(i) = util::find_sub(buf, b"\r\n") {
+        out.push(&buf[..i]);
+        buf = &buf[i + 2..];
+    }
+    out.push(buf);
+    out
+}
+
+/// An address an agent must never reach unless the scope names it
+/// directly (reviewer finding 7): loopback, private, link-local (the
+/// cloud metadata address among them), multicast, unspecified and the
+/// reserved ranges. A scoped name is not a grant to whatever the
+/// resolver answers. Comparing against the scope is the caller's job.
+fn is_local_address(ip: IpAddr) -> bool {
+    if let IpAddr::V6(v6) = ip
+        && let Some(v4) = v6.to_ipv4_mapped()
+    {
+        return is_local_address(IpAddr::V4(v4));
+    }
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            v4.is_loopback()
+                || v4.is_private()
+                || v4.is_link_local()
+                || v4.is_unspecified()
+                || v4.is_multicast()
+                || v4.is_broadcast()
+                // CGNAT 100.64/10.
+                || (o[0] == 100 && (o[1] & 0xc0) == 64)
+                // IETF protocol assignments 192.0.0/24.
+                || (o[0] == 192 && o[1] == 0 && o[2] == 0)
+                // Benchmarking 198.18/15.
+                || (o[0] == 198 && (o[1] & 0xfe) == 18)
+                // Reserved 240/4.
+                || o[0] >= 240
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            v6.is_loopback()
+                || v6.is_unspecified()
+                || v6.is_multicast()
+                // Unique local fc00::/7.
+                || (s[0] & 0xfe00) == 0xfc00
+                // Link-local fe80::/10.
+                || (s[0] & 0xffc0) == 0xfe80
+        }
+    }
+}
+
 fn validate_framing(call: &OneShotCall) -> Result<String, FramingError> {
     let raw = &call.request;
     if raw.is_empty() {
@@ -716,9 +871,18 @@ fn validate_framing(call: &OneShotCall) -> Result<String, FramingError> {
     let Some(head_end) = util::find_sub(raw, b"\r\n\r\n").map(|i| i + 4) else {
         return Err(FramingError::HeadNotCrlf);
     };
-    let head = String::from_utf8_lossy(&raw[..head_end]);
-    let mut lines = head.split("\r\n");
-    let request_line = lines.next().unwrap_or("");
+    // Byte-level lines, split on CRLF pairs only. Any control byte left
+    // inside a line - a bare CR or LF, a NUL, anything below space or DEL
+    // - is an ambiguity this port refuses (reviewer finding 6): the
+    // parser and a proxy ahead must never read two heads from one.
+    let head_lines = split_crlf(&raw[..head_end - 4]);
+    for line in &head_lines {
+        if line.iter().any(|b| *b < 0x20 || *b == 0x7f) {
+            return Err(FramingError::ControlByte);
+        }
+    }
+    let mut lines = head_lines.iter().map(|l| String::from_utf8_lossy(l));
+    let request_line = lines.next().unwrap_or_default();
     let parts: Vec<&str> = request_line.split(' ').collect();
     let [method, path, version] = parts.as_slice() else {
         return Err(FramingError::BadRequestLine(request_line.to_string()));
@@ -744,6 +908,11 @@ fn validate_framing(call: &OneShotCall) -> Result<String, FramingError> {
         let Some((name, value)) = line.split_once(':') else {
             return Err(FramingError::MalformedHeader(line.to_string()));
         };
+        // No whitespace in or around the name: "Host : x" lets a lenient
+        // reader take a header the strict reader dropped.
+        if name.is_empty() || name.bytes().any(|b| b == b' ' || b == b'\t') {
+            return Err(FramingError::MalformedHeader(line.to_string()));
+        }
         if name.eq_ignore_ascii_case("host") {
             if host_header.is_some() {
                 return Err(FramingError::DuplicateHost);
@@ -783,24 +952,27 @@ fn validate_framing(call: &OneShotCall) -> Result<String, FramingError> {
     }
 }
 
-/// The response in `buf` is complete per its own framing: the head and
-/// exactly the Content-Length body, or a chunked body that decodes in
-/// full. Lengthless responses are never complete this way; they complete
-/// on the peer's EOF.
-fn framing_complete(buf: &[u8]) -> bool {
+/// The response in `buf` is complete per its own framing. A response
+/// that carries no body by definition - the answer to HEAD, a 1xx, a 204
+/// or a 304 - is complete at the end of its head, so a keep-alive server
+/// never stalls the port waiting for bytes that cannot come (reviewer
+/// finding 3). Otherwise the head and exactly the framed body: chunked
+/// when Transfer-Encoding says so, because Transfer-Encoding beats
+/// Content-Length (RFC 9112 6.3), or exactly the Content-Length body.
+/// Lengthless responses are never complete this way; they complete on
+/// the peer's EOF, which prepared requests should force with
+/// `Connection: close` - the port sends the prepared bytes exactly and
+/// adds no header of its own.
+fn framing_complete(buf: &[u8], head_method: bool) -> bool {
     let Some(head_end) = util::find_sub(buf, b"\r\n\r\n").map(|i| i + 4) else {
         return false;
     };
     let parts = util::parse_http(&buf[..head_end]);
-    let body = &buf[head_end..];
-    for (name, value) in &parts.headers {
-        if name.eq_ignore_ascii_case("content-length") {
-            let Ok(n) = value.trim().parse::<usize>() else {
-                return false;
-            };
-            return body.len() >= n;
-        }
+    let status: u16 = parts.status.parse().unwrap_or(0);
+    if head_method || (100..200).contains(&status) || status == 204 || status == 304 {
+        return true;
     }
+    let body = &buf[head_end..];
     let chunked = parts
         .headers
         .iter()
@@ -809,6 +981,14 @@ fn framing_complete(buf: &[u8]) -> bool {
         return webprobe_codec::codec::decode_chunked(body)
             .map(|(_, used)| used == body.len())
             .unwrap_or(false);
+    }
+    for (name, value) in &parts.headers {
+        if name.eq_ignore_ascii_case("content-length") {
+            let Ok(n) = value.trim().parse::<usize>() else {
+                return false;
+            };
+            return body.len() >= n;
+        }
     }
     false
 }
@@ -827,6 +1007,7 @@ fn lengthless(buf: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::scope_rules::{AdvancedScopeRule, ScopeProtocol};
     use std::net::TcpListener;
 
     /// One accepted connection's received bytes, for assertions.
@@ -889,9 +1070,14 @@ mod tests {
     }
 
     fn scoped(port: u16) -> ScopeRules {
-        let mut scope = ScopeRules::default();
-        scope.add_origin(false, "127.0.0.1", port);
-        scope
+        // Advanced mode with the port named: the port checkpoint fails
+        // closed on a non-default port unless a scope rule names it (CEO
+        // ruling on the #1345 review's finding 1).
+        ScopeRules::with_advanced(
+            vec![],
+            vec![AdvancedScopeRule::from_url(&format!("http://127.0.0.1:{port}/"), true).unwrap()],
+            true,
+        )
     }
 
     fn call(id: &str, port: u16, request: &str) -> OneShotCall {
@@ -1218,6 +1404,21 @@ mod tests {
             ),
             ("f7", "GET /x HTTP/1.1\nHost: 127.0.0.1:1\n\n", "bare LF"),
             (
+                "f9",
+                "GET /x HTTP/1.1\r\nX-A: b\nc\r\nHost: 127.0.0.1:1\r\n\r\n",
+                "bare LF inside a header line",
+            ),
+            (
+                "f10",
+                "GET /x HTTP/1.1\r\nHost: 127.0.0.1:1\r\nX-N: \x00\r\n\r\n",
+                "NUL in a header value",
+            ),
+            (
+                "f11",
+                "GET /x HTTP/1.1\r\nHost : 127.0.0.1:1\r\n\r\n",
+                "whitespace before the colon",
+            ),
+            (
                 "f8",
                 "GET /x HTTP/1.1\r\nHost: 127.0.0.1:1\r\n\r\nSTRAY",
                 "body without CL",
@@ -1233,6 +1434,232 @@ mod tests {
             assert_eq!(outcome.reason, OneShotReason::FramingRejected, "{why}");
             assert_eq!(outcome.certainty, Certainty::NotStarted, "{why}");
         }
+    }
+
+    #[test]
+    fn a_non_default_port_the_scope_does_not_name_is_refused_before_the_wire() {
+        let (port, got, _t) = fixture(|_s| {
+            panic!("a port the scope does not name must never connect");
+        });
+        let shared = Shared::new();
+        let log = MemoryIntentLog::default();
+        // Simple mode: the host name matches, but no simple rule can name
+        // the port, and a port-less rule matches nothing on a non-default
+        // port (CEO ruling on the #1345 review's finding 1).
+        let mut simple = ScopeRules::default();
+        simple.add_origin(false, "127.0.0.1", port);
+        let outcome = execute(
+            &shared,
+            &log,
+            &call("p1", port, &get_request(port)),
+            &ctx(simple, 65536, 10),
+        );
+        assert_eq!(outcome.reason, OneShotReason::ScopeRejected);
+        assert_eq!(outcome.certainty, Certainty::NotStarted);
+        assert_eq!(outcome.bytes_written, 0);
+        assert!(got.lock().is_empty(), "nothing reached the origin");
+        // The listener thread keeps waiting; do not join it.
+    }
+
+    #[test]
+    fn the_port_checkpoint_names_only_explicit_ports() {
+        let mut simple = ScopeRules::default();
+        simple.add_origin(false, "127.0.0.1", 80);
+        // Default ports are scheme-implied and need no rule.
+        assert!(simple.include_names_port(false, "127.0.0.1", 80, "/"));
+        assert!(simple.include_names_port(true, "127.0.0.1", 443, "/"));
+        // A simple rule carries no port: nothing on a non-default port.
+        assert!(!simple.include_names_port(false, "127.0.0.1", 8080, "/"));
+        // An advanced rule names its port.
+        let adv = ScopeRules::with_advanced(
+            vec![],
+            vec![AdvancedScopeRule::from_url("http://127.0.0.1:8080/", true).unwrap()],
+            true,
+        );
+        assert!(adv.include_names_port(false, "127.0.0.1", 8080, "/x"));
+        assert!(!adv.include_names_port(false, "127.0.0.1", 9090, "/x"));
+        // An advanced rule with an empty port expression matches nothing
+        // on a non-default port either (fail closed).
+        let blank_port = ScopeRules::with_advanced(
+            vec![],
+            vec![AdvancedScopeRule {
+                enabled: true,
+                include: true,
+                protocol: ScopeProtocol::Any,
+                host: "^127\\.0\\.0\\.1$".into(),
+                port: String::new(),
+                file: String::new(),
+            }],
+            true,
+        );
+        assert!(!blank_port.include_names_port(false, "127.0.0.1", 8080, "/"));
+    }
+
+    #[test]
+    fn a_reused_id_with_different_bytes_is_refused_not_replayed() {
+        let (port, _got, t) = fixture(|s| {
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .unwrap();
+        });
+        let shared = Shared::new();
+        let log = MemoryIntentLog::default();
+        let first = execute(
+            &shared,
+            &log,
+            &call("r1", port, &get_request(port)),
+            &ctx(scoped(port), 65536, 10),
+        );
+        t.join().unwrap();
+        assert_eq!(first.reason, OneShotReason::Success);
+        let other = format!("GET /other HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let second = execute(
+            &shared,
+            &log,
+            &call("r1", port, &other),
+            &ctx(scoped(port), 65536, 10),
+        );
+        assert_eq!(second.certainty, Certainty::NotStarted);
+        assert!(
+            second
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("different request or target"),
+            "{:?}",
+            second.detail
+        );
+        // The recorded outcome still replays for the same bytes.
+        let third = execute(
+            &shared,
+            &log,
+            &call("r1", port, &get_request(port)),
+            &ctx(scoped(port), 65536, 10),
+        );
+        assert_eq!(third.reason, OneShotReason::Success);
+        assert_eq!(third.bytes_read, first.bytes_read);
+    }
+
+    #[test]
+    fn a_bodiless_status_completes_at_the_head() {
+        let (port, _got, t) = fixture(|s| {
+            s.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap();
+            // Keep-alive: the socket stays open; the port must not wait
+            // for an EOF that cannot come.
+            std::thread::sleep(Duration::from_secs(3));
+        });
+        let shared = Shared::new();
+        let log = MemoryIntentLog::default();
+        let t0 = Instant::now();
+        let outcome = execute(
+            &shared,
+            &log,
+            &call("b1", port, &get_request(port)),
+            &ctx(scoped(port), 65536, 10),
+        );
+        t.join().unwrap();
+        assert_eq!(outcome.reason, OneShotReason::Success);
+        assert!(outcome.complete);
+        assert_eq!(
+            &*outcome.response.unwrap(),
+            b"HTTP/1.1 204 No Content\r\n\r\n"
+        );
+        assert!(t0.elapsed() < Duration::from_secs(2), "no waiting for EOF");
+    }
+
+    #[test]
+    fn a_head_response_completes_at_the_head() {
+        let (port, _got, t) = fixture(|s| {
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n")
+                .unwrap();
+            std::thread::sleep(Duration::from_secs(3));
+        });
+        let shared = Shared::new();
+        let log = MemoryIntentLog::default();
+        let req = format!("HEAD /x HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let t0 = Instant::now();
+        let outcome = execute(
+            &shared,
+            &log,
+            &call("b2", port, &req),
+            &ctx(scoped(port), 65536, 10),
+        );
+        t.join().unwrap();
+        assert_eq!(outcome.reason, OneShotReason::Success);
+        assert!(outcome.complete);
+        assert_eq!(
+            &*outcome.response.unwrap(),
+            b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n"
+        );
+        assert!(t0.elapsed() < Duration::from_secs(2), "no waiting for EOF");
+    }
+
+    #[test]
+    fn transfer_encoding_beats_content_length() {
+        let (port, _got, t) = fixture(|s| {
+            s.write_all(
+                b"HTTP/1.1 200 OK\r\nContent-Length: 999\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
+            )
+            .unwrap();
+        });
+        let shared = Shared::new();
+        let log = MemoryIntentLog::default();
+        let outcome = execute(
+            &shared,
+            &log,
+            &call("b3", port, &get_request(port)),
+            &ctx(scoped(port), 65536, 10),
+        );
+        t.join().unwrap();
+        assert_eq!(outcome.reason, OneShotReason::Success);
+        assert!(
+            outcome.complete,
+            "chunked framing decides, not the stale Content-Length"
+        );
+    }
+
+    #[test]
+    fn a_zero_response_cap_reports_nothing_received() {
+        let (port, _got, t) = fixture(|s| {
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n")
+                .unwrap();
+        });
+        let shared = Shared::new();
+        let log = MemoryIntentLog::default();
+        let outcome = execute(
+            &shared,
+            &log,
+            &call("b4", port, &get_request(port)),
+            &ctx(scoped(port), 0, 10),
+        );
+        t.join().unwrap();
+        assert_eq!(outcome.reason, OneShotReason::ResponseCapped);
+        assert_eq!(outcome.certainty, Certainty::PossiblySent);
+        assert!(outcome.response.is_none());
+    }
+
+    #[test]
+    fn a_scoped_name_resolving_to_a_local_address_is_refused_before_the_wire() {
+        let (port, got, _t) = fixture(|_s| {
+            panic!("a name resolving to an unscoped local address must never connect");
+        });
+        let shared = Shared::new();
+        let log = MemoryIntentLog::default();
+        // The task scope names localhost and its port: the name and port
+        // checks pass. Resolution reaches 127.0.0.1, which the scope does
+        // not name directly (reviewer finding 7).
+        let scope = ScopeRules::with_advanced(
+            vec![],
+            vec![AdvancedScopeRule::from_url(&format!("http://localhost:{port}/"), true).unwrap()],
+            true,
+        );
+        let req = format!("GET /x HTTP/1.1\r\nHost: localhost:{port}\r\n\r\n");
+        let mut c = call("l1", port, &req);
+        c.target.host = "localhost".into();
+        let outcome = execute(&shared, &log, &c, &ctx(scope, 65536, 10));
+        assert_eq!(outcome.reason, OneShotReason::ScopeRejected);
+        assert_eq!(outcome.certainty, Certainty::NotStarted);
+        assert!(got.lock().is_empty(), "nothing reached the origin");
+        // The listener thread keeps waiting; do not join it.
     }
 
     #[test]
