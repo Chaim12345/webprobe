@@ -810,9 +810,9 @@ mod logger_menu_tests {
         assert!(e.https, "TLS on a non-443 port is kept");
         assert_eq!(e.port, 8443);
         assert_eq!(e.host, "example.test");
-        let before = app.shared.organizer.lock().len();
+        let before = app.shared.organizer().lock().len();
         logger_command(&mut app, &e, "organizer");
-        assert_eq!(app.shared.organizer.lock().len(), before + 1);
+        assert_eq!(app.shared.organizer().lock().len(), before + 1);
         let reps_before = app.shared.repeaters.lock().len();
         logger_command(&mut app, &e, "repeater");
         assert_eq!(app.shared.repeaters.lock().len(), reps_before + 1);
@@ -1476,7 +1476,8 @@ fn send_to_organizer_hotkey_files_the_repeater_tab_or_the_history_selection() {
     app.tab = Tab::Repeater;
     run_shortcut(&mut app, idx);
     {
-        let org = app.shared.organizer.lock();
+        let organizer_slot = app.shared.organizer();
+        let org = organizer_slot.lock();
         let items = org.list();
         assert_eq!(items.len(), 1);
         assert!(items[0].request.starts_with("GET /from-repeater "));
@@ -1488,7 +1489,7 @@ fn send_to_organizer_hotkey_files_the_repeater_tab_or_the_history_selection() {
     app.tab = Tab::Proxy;
     app.hist.sel = None;
     run_shortcut(&mut app, idx);
-    assert_eq!(app.shared.organizer.lock().len(), 1);
+    assert_eq!(app.shared.organizer().lock().len(), 1);
 }
 
 /// Burp's Ctrl+Shift+L and Ctrl+Shift+O open the Logger and Organizer tabs.
@@ -1573,7 +1574,8 @@ fn organizer_and_assistant_hotkeys_take_the_history_selection() {
     app.hist.sel = Some(41);
     run_shortcut(&mut app, idx("send_to_organizer"));
     {
-        let org = app.shared.organizer.lock();
+        let organizer_slot = app.shared.organizer();
+        let org = organizer_slot.lock();
         let items = org.list();
         assert_eq!(items.len(), 1);
         assert!(items[0].request.starts_with("GET /from-history "));
@@ -1974,7 +1976,7 @@ fn a_group_send_needs_every_tab_targeted() {
 #[test]
 fn organizer_send_to_entries_reach_every_tool() {
     let mut app = crate::App::new(net::Shared::in_memory());
-    let id = app.shared.organizer.lock().add_with_service(
+    let id = app.shared.organizer().lock().add_with_service(
         "item",
         "",
         "GET /org-933 HTTP/1.1\r\nHost: wrong.example\r\n\r\n",
@@ -1999,7 +2001,7 @@ fn organizer_send_to_entries_reach_every_tool() {
             "Send to Comparer (response)",
         ]
     );
-    let e = super::views::organizer_entry(&app.shared.organizer.lock().get(id).cloned().unwrap());
+    let e = super::views::organizer_entry(&app.shared.organizer().lock().get(id).cloned().unwrap());
     assert_eq!(
         (e.method.as_str(), e.path.as_str(), e.status.as_str()),
         ("GET", "/org-933", "201")
@@ -2034,7 +2036,8 @@ fn organizer_send_to_entries_reach_every_tool() {
     assert!(app.tab == Tab::Comparer);
 
     super::views::organizer_command(&mut app, id, "organizer");
-    let org = app.shared.organizer.lock();
+    let organizer_slot = app.shared.organizer();
+    let org = organizer_slot.lock();
     assert_eq!(org.len(), 2);
     assert_eq!(
         org.list()
@@ -2136,7 +2139,7 @@ fn websocket_repeater_tabs_survive_save_and_reopen() {
 #[test]
 fn organizer_copy_and_export_entries() {
     let app = crate::App::new(net::Shared::in_memory());
-    let id = app.shared.organizer.lock().add_with_service(
+    let id = app.shared.organizer().lock().add_with_service(
         "item",
         "",
         "POST /org-copy?x=1 HTTP/1.1\r\nHost: lab.local:8443\r\nContent-Length: 3\r\n\r\na=b",
@@ -2146,7 +2149,7 @@ fn organizer_copy_and_export_entries() {
         8443,
         true,
     );
-    let item = app.shared.organizer.lock().get(id).cloned().unwrap();
+    let item = app.shared.organizer().lock().get(id).cloned().unwrap();
     let labels: Vec<&str> = super::views::ORGANIZER_ITEM_ACTIONS
         .iter()
         .map(|(l, _)| *l)
@@ -2191,7 +2194,7 @@ fn organizer_copy_and_export_entries() {
     );
     app.org.sel = Some(id);
     super::views::organizer_item_action(&mut app, &ctx, id, "delete");
-    assert!(app.shared.organizer.lock().get(id).is_none());
+    assert!(app.shared.organizer().lock().get(id).is_none());
     assert_eq!(app.org.sel, None);
 }
 
@@ -2274,7 +2277,7 @@ fn intruder_tabs_keep_their_own_attack() {
 #[test]
 fn organizer_scan_and_browser_entries() {
     let mut app = crate::App::new(net::Shared::in_memory());
-    let id = app.shared.organizer.lock().add_with_service(
+    let id = app.shared.organizer().lock().add_with_service(
         "item",
         "",
         "GET /org-scan HTTP/1.1\r\nHost: lab.local\r\n\r\n",

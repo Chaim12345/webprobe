@@ -1408,7 +1408,8 @@ pub fn dispatch(
             let svc_port = u16::try_from(args["port"].as_u64().unwrap_or(80)).unwrap_or(80);
             let svc_secure = args["secure"].as_bool().unwrap_or(false);
             {
-                let mut org = shared.organizer.lock();
+                let organizer_slot = shared.organizer();
+                let mut org = organizer_slot.lock();
                 let id = org.add_with_service(&name, "", &String::from_utf8_lossy(&req), &String::from_utf8_lossy(&resp), util::now_secs(), svc_host, svc_port, svc_secure);
                 org.set_tool(id, "Extensions");
             }
@@ -1416,7 +1417,7 @@ pub fn dispatch(
             Ok(Value::Null)
         }
         "organizer.items" => Ok(Value::Array(
-            shared.organizer.lock().list().into_iter().map(|i| {
+            shared.organizer().lock().list().into_iter().map(|i| {
                 let (h, port, secure) = i.http_service();
                 let mut v = json!({"id": i.id, "request": util::b64_encode(i.request.as_bytes()), "host": h, "port": port, "secure": secure, "notes": i.note, "status": i.status.name()});
                 if !i.response.is_empty() {
@@ -2416,7 +2417,7 @@ mod tests {
     #[test]
     fn organizer_items_report_the_captured_service() {
         let shared = crate::net::Shared::in_memory();
-        shared.organizer.lock().add_with_service(
+        shared.organizer().lock().add_with_service(
             "GET /secure",
             "",
             "GET /secure HTTP/1.1\r\nHost: example.com\r\n\r\n",

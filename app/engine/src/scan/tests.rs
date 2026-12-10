@@ -5772,3 +5772,45 @@ fn a_scan_with_login_credentials_reaches_a_page_behind_the_login() {
         ) == b"GET / HTTP/1.1\r\n\r\n".to_vec()
     );
 }
+
+/// #851: a second scan of the same items in the same project audits them
+/// again (a new Burp scan task does): it sends about as many probes as the
+/// first, not none.
+#[test]
+fn a_second_scan_of_the_same_items_audits_them_again() {
+    let (port, hits) = guestbook(false);
+    let shared = Shared::in_memory();
+    let items = || {
+        vec![
+            guestbook_entry(port, "POST", "/comment", "c=hi"),
+            guestbook_entry(port, "GET", "/list", ""),
+        ]
+    };
+    run_task(&shared, items());
+    let first = hits.swap(0, Ordering::SeqCst);
+    run_task(&shared, items());
+    let second = hits.load(Ordering::SeqCst);
+    assert!(first > 10, "first scan probes: {first}");
+    assert!(
+        second * 2 >= first,
+        "the second scan sent {second} requests, the first {first}"
+    );
+}
+
+/// #851: the same for Crawl and audit: a second run from the same start URL
+/// in the same project crawls and audits again.
+#[test]
+fn a_second_crawl_and_audit_of_the_same_start_url_audits_again() {
+    let (port, hits) = guestbook(false);
+    let shared = Shared::in_memory();
+    let start = vec![format!("http://127.0.0.1:{port}/list")];
+    crate::scan::engine::crawl_and_audit(&shared, &start, false);
+    let first = hits.swap(0, Ordering::SeqCst);
+    crate::scan::engine::crawl_and_audit(&shared, &start, false);
+    let second = hits.load(Ordering::SeqCst);
+    assert!(first > 5, "first run requests: {first}");
+    assert!(
+        second * 2 >= first,
+        "the second run sent {second} requests, the first {first}"
+    );
+}

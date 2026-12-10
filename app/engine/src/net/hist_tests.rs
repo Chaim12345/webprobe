@@ -336,7 +336,7 @@ fn burp_mime_of_follows_the_response_content_type() {
 #[test]
 fn organizer_items_open_in_the_browser() {
     let shared = Shared::in_memory();
-    let id = shared.organizer.lock().add_with_service(
+    let id = shared.organizer().lock().add_with_service(
         "item",
         "",
         "GET /org-item?x=1 HTTP/1.1\r\nHost: lab.local:8443\r\n\r\n",

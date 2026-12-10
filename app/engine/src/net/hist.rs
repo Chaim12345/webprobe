@@ -361,7 +361,8 @@ pub fn record_entry_verbatim(
 /// An Organizer item in the form [`browser_item_response`] reads: its stored
 /// service, method, request and response.
 fn organizer_browser_entry(shared: &Shared, id: u64) -> Option<HistEntry> {
-    let organizer = shared.organizer.lock();
+    let organizer_slot = shared.organizer();
+    let organizer = organizer_slot.lock();
     let item = organizer.get(id)?;
     let (host, port, https) = item.http_service();
     Some(HistEntry {
