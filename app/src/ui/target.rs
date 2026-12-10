@@ -837,7 +837,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                     hint(ui, "Nothing logged yet.");
                                 }
                                 egui::Grid::new("dash_audit_log_grid")
-                                    .num_columns(9)
+                                    .num_columns(10)
                                     .striped(true)
                                     .show(ui, |ui| {
                                         for h in [
@@ -850,6 +850,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                             "Path",
                                             "Severity",
                                             "Confidence",
+                                            "Comment",
                                         ] {
                                             ui.label(
                                                 RichText::new(h)
@@ -885,12 +886,30 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                                 e.path.clone(),
                                                 sev.to_string(),
                                                 e.confidence.clone(),
+                                                e.comment.clone(),
                                             ] {
-                                                ui.label(
-                                                    RichText::new(cell)
-                                                        .size(12.5)
-                                                        .color(theme::ink_dim()),
-                                                );
+                                                // Burp: right-click a log
+                                                // entry > Add comment.
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        RichText::new(cell)
+                                                            .size(12.5)
+                                                            .color(theme::ink_dim()),
+                                                    )
+                                                    .sense(egui::Sense::click()),
+                                                )
+                                                .context_menu(|ui| {
+                                                    let label = if e.comment.is_empty() {
+                                                        "Add comment"
+                                                    } else {
+                                                        "Edit comment"
+                                                    };
+                                                    if ui.button(label).clicked() {
+                                                        app.dash.audit_comment =
+                                                            Some((e.n, e.comment.clone()));
+                                                        ui.close();
+                                                    }
+                                                });
                                             }
                                             ui.end_row();
                                         }
@@ -903,6 +922,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
         });
 
     crate::live_task_ui::dialog(app, ui.ctx());
+    audit_comment_dialog(app, ui.ctx());
     if app.dash.new_scan_open {
         let mut open = true;
         egui::Window::new("New scan").default_pos(crate::theme::window_pos(ui.ctx()))
@@ -1533,6 +1553,48 @@ enum TaskRows {
     Ids(std::collections::HashSet<u64>),
     /// A crawl-audit task: rows under its seed URLs.
     Urls(Vec<String>),
+}
+
+/// #1336 item 4: Burp's "Add comment" on an Audit log item, a small
+/// dialog over the Dashboard; OK stores the comment on the row.
+fn audit_comment_dialog(app: &mut App, ctx: &egui::Context) {
+    let Some((n, mut text)) = app.dash.audit_comment.take() else {
+        return;
+    };
+    let mut open = true;
+    let mut done = None;
+    egui::Window::new("Add comment")
+        .default_pos(crate::theme::window_pos(ctx))
+        .open(&mut open)
+        .collapsible(false)
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.label(
+                RichText::new(format!("Comment for Audit log item {n}"))
+                    .size(12.5)
+                    .color(theme::ink_dim()),
+            );
+            let edit = ui.add(egui::TextEdit::singleline(&mut text).desired_width(360.0));
+            if edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+                done = Some(true);
+            }
+            ui.horizontal(|ui| {
+                if ui.button("OK").clicked() {
+                    done = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    done = Some(false);
+                }
+            });
+        });
+    match done {
+        Some(true) => {
+            crate::scan::audit_log_set_comment(&app.shared, n, &text);
+        }
+        Some(false) => {}
+        None if open => app.dash.audit_comment = Some((n, text)),
+        None => {}
+    }
 }
 
 fn task_rows(tasks: &[crate::tasks::ScanTask], card: crate::dash_view::DashCard) -> TaskRows {
