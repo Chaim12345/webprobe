@@ -877,7 +877,7 @@ mod tests {
         // seq 1 (the other client's blue).
         ui.push(record(2, "ana", "red"));
         assert_eq!(ui.runtime().seq, 0, "seq 2 buffers until seq 1 arrives");
-        assert!(ui.runtime().annotations.get("item-a").is_none());
+        assert!(!ui.runtime().annotations.contains_key("item-a"));
         ui.push(record(1, "boaz", "blue"));
         assert_eq!(ui.runtime().seq, 2);
         assert_eq!(
@@ -905,8 +905,10 @@ mod tests {
         let ana = accounts::add(&dir.join(accounts::ACCOUNTS_FILE_NAME), "ana").expect("add ana");
         let state = Arc::new(webprobe_teamserver::ServerState::new(dir.clone()));
         let mut data = webprobe_engine::project::ProjectData::new_project();
-        let mut entry = webprobe_support::hist::HistEntry::default();
-        entry.item_uuid = Some("item-a".to_string());
+        let entry = webprobe_support::hist::HistEntry {
+            item_uuid: Some("item-a".to_string()),
+            ..Default::default()
+        };
         data.history
             .push(webprobe_engine::project::ProjectHistory::from_entry(&entry));
         let created = routes::dispatch(
