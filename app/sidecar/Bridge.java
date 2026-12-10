@@ -1461,11 +1461,15 @@ final class Bridge {
         if (o.connectionId != null) Logs.error("sendRequest: connectionId is not pinned by this sender; the pooled connection is used");
         if (o.upstreamTls) Logs.error("sendRequest: withUpstreamTLSVerification is always on in this sender");
         String[] err = { null };
+        Object[] timing = { null };
         byte[] resp = Wire.sendRequest(req.toByteArray().getBytes(), svc.host(), svc.port(), svc.secure(), err,
                 o.mode == null ? null : o.mode.name(), o.sni, o.timeoutMs < 0 ? null : o.timeoutMs,
-                o.redirect == null ? null : o.redirect.name());
+                o.redirect == null ? null : o.redirect.name(), timing);
         if (resp == null) Logs.error("sendRequest to " + svc + " failed: " + err[0]);
         HttpResponse response = resp == null ? null : (HttpResponse) Messages.response(resp, null, HttpResponse.class);
-        return Messages.requestResponse(req, response, Messages.annotations("", HighlightColor.NONE));
+        // Burp's timingData() on a sent message: the exchange's own timer,
+        // in nanoseconds; empty when no response came back.
+        return Messages.requestResponse(req, response, Messages.annotations("", HighlightColor.NONE),
+                response == null ? null : Messages.timing(timing[0], false));
     }
 }

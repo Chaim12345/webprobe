@@ -267,6 +267,7 @@ impl State {
                             secure: entry.https,
                             request: entry.req_raw.to_vec(),
                             response: entry.resp_raw.as_ref().map(|b| b.to_vec()),
+                            item: Some(webprobe_core::ext_calls::history_item_meta(entry)),
                         });
                     }
                     let results = program

@@ -108,6 +108,7 @@ pub fn exchange_from_text(request: &str, response: Option<&[u8]>) -> Option<Exch
         host,
         port,
         secure: port == 443,
+        item: None,
         request: request.as_bytes().to_vec(),
         response: response.map(<[u8]>::to_vec),
     })

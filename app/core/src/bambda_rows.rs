@@ -57,6 +57,7 @@ pub fn history_row(entry: &HistEntry) -> Option<Exchange> {
         host: entry.host.clone(),
         port: entry.port,
         secure: entry.https,
+        item: Some(webprobe_engine::ext_calls::history_item_meta(entry)),
         request,
         response,
     })
@@ -112,11 +113,36 @@ fn log_row(entry: &LogEntry, history: &ProxyHistory) -> Option<Exchange> {
         (None, None) => None,
     };
     let size = request.len() + response.as_ref().map_or(0, Vec::len) + entry.host.len();
-    fits(size).then(|| Exchange {
+    if !fits(size) {
+        return None;
+    }
+    // The item as the bridge reads it: a mirrored row starts from its history
+    // item (edited flag, listener port, original response); the Logger's own
+    // id, time, annotations and timing win.
+    let mut item = mirrored.as_ref().map_or_else(
+        || serde_json::json!({ "host": entry.host, "port": entry.port, "secure": entry.https }),
+        webprobe_engine::ext_calls::history_item_meta,
+    );
+    item["id"] = entry.id.into();
+    item["time"] = entry.ts.into();
+    item["notes"] = entry.note.clone().into();
+    item["highlight"] = entry
+        .highlight
+        .and_then(|i| {
+            webprobe_support::ext::HIGHLIGHT_COLOURS
+                .get(i as usize)
+                .copied()
+        })
+        .into();
+    if let Some(t) = entry.timing.or(mirrored.as_ref().and_then(|h| h.timing)) {
+        item["timing"] = webprobe_engine::ext_calls::timing_json(t);
+    }
+    Some(Exchange {
         id: entry.id,
         host: entry.host.clone(),
         port: entry.port,
         secure: entry.https,
+        item: Some(item),
         request,
         response,
     })
@@ -174,6 +200,7 @@ fn websocket_row(entry: &WsEntry) -> Option<Exchange> {
         // A message has no origin of its own; the connection upgrade did.
         port: 443,
         secure: true,
+        item: None,
         request,
         response: None,
     })

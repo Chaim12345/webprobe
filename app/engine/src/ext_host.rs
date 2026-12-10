@@ -277,7 +277,15 @@ struct Router {
 /// apply) and `Logging.raise*Event` (the event log).
 /// `Http.sendRequest` through WebProbe's sender.
 pub type HostSend =
-    Box<dyn Fn(&HttpService, &[u8], Option<&SendOpts>) -> Result<Vec<u8>, String> + Send + Sync>;
+    Box<dyn Fn(&HttpService, &[u8], Option<&SendOpts>) -> Result<Sent, String> + Send + Sync>;
+
+/// What an extension's send got back: the response, and when the request
+/// went out and how long the response took (Montoya `timingData()`).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Sent {
+    pub response: Vec<u8>,
+    pub timing: Option<webprobe_support::hist::Timing>,
+}
 /// `Logging.raise*Event` (the event log).
 pub type HostEvent = Box<dyn Fn(&str, &str) + Send + Sync>;
 /// Engine calls (the ext_calls module): (extension, op, args).
@@ -1314,8 +1322,12 @@ fn serve_send(
             ),
         };
         let reply = match result {
-            Ok(resp) => {
-                serde_json::json!({"type": "sent", "sid": sid, "raw": webprobe_support::util::b64_encode(&resp)})
+            Ok(sent) => {
+                let mut v = serde_json::json!({"type": "sent", "sid": sid, "raw": webprobe_support::util::b64_encode(&sent.response)});
+                if let Some(t) = sent.timing {
+                    v["timing"] = serde_json::json!({ "sent": t.sent_ms, "start": t.start_nanos, "end": t.end_nanos });
+                }
+                v
             }
             Err(e) => serde_json::json!({"type": "sent", "sid": sid, "error": e}),
         };
@@ -3435,6 +3447,34 @@ mod tests {
             log.iter()
                 .any(|line| line.contains("http modes regression passed")),
             "http modes checks did not finish: {log:#?}"
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// #635: Http.sendRequest's timingData() is the exchange's own timer, in
+    /// nanoseconds (burp.Zgcw), and empty when no response came back.
+    #[test]
+    fn montoya_send_request_has_timing_data() {
+        let Some(dir) = stage_extension("SendTimingExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("send timing extension loads");
+        sc.unload();
+        let log = sc.errors();
+        assert!(
+            log.iter()
+                .any(|line| line.contains("send timing regression passed")),
+            "send timing checks did not finish: {log:#?}"
         );
         let _ = std::fs::remove_dir_all(dir);
     }

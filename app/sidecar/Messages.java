@@ -732,10 +732,18 @@ final class Messages {
      *  timing at all is null (burp.Zgcw.Zh). As on a Proxy history item,
      *  the durations are whole milliseconds. */
     static burp.api.montoya.http.handler.TimingData timing(Object t) {
+        return timing(t, true);
+    }
+
+    /** A history item's timing is built from whole milliseconds (burp.Ziv6);
+     *  a message an extension sent keeps the measured nanoseconds (burp.Zgcw
+     *  over the exchange's own timer). */
+    static burp.api.montoya.http.handler.TimingData timing(Object t, boolean wholeMillis) {
         if (!(t instanceof java.util.Map<?, ?> m)) return null;
+        long unit = wholeMillis ? 1_000_000L : 1L;
         long sent = (long) Wire.num(m.get("sent"));
-        Long start = m.get("start") == null ? null : (long) Wire.num(m.get("start")) / 1_000_000L * 1_000_000L;
-        Long end = m.get("end") == null ? null : (long) Wire.num(m.get("end")) / 1_000_000L * 1_000_000L;
+        Long start = m.get("start") == null ? null : (long) Wire.num(m.get("start")) / unit * unit;
+        Long end = m.get("end") == null ? null : (long) Wire.num(m.get("end")) / unit * unit;
         if (start == null && end == null && sent == 0L) return null;
         long sNs = start == null ? -2147483648L : start, eNs = end == null ? -2147483648L : end;
         return Api.obj()

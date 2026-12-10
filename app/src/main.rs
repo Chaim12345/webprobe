@@ -277,6 +277,7 @@ fn mirror_tool_log(logger: &mut logger::Logger, sent: Vec<net::ToolExchange>) {
             source: t.tool.to_ascii_lowercase(),
             request: Some(t.request),
             response: t.response,
+            timing: t.timing,
             ..Default::default()
         });
     }

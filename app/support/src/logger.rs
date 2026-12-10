@@ -84,6 +84,10 @@ pub struct LogEntry {
     /// under the `f26` feature, and a row with none gains one on first
     /// annotation. Never an ordering signal.
     pub item_uuid: Option<String>,
+    /// When the request went out and how long the response took (Burp's
+    /// `timingData()` on a Logger item). Tool rows carry their own; rows
+    /// mirrored from Proxy history read the history item's.
+    pub timing: Option<crate::hist::Timing>,
 }
 
 /// Filter applied to the log view. All set fields must match.
