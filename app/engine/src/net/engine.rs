@@ -1427,11 +1427,17 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                 shared.log("Response dropped by an extension hook");
                 return true;
             }
-            let Some(resp) =
-                intercept_response(shared, resp, &host, port, use_tls, &url, req_state, &|| {
-                    !client_gone(&*stream)
-                })
-            else {
+            let Some(resp) = intercept_response(
+                shared,
+                resp,
+                &host,
+                port,
+                use_tls,
+                &parts.method,
+                &url,
+                req_state,
+                &|| !client_gone(&*stream),
+            ) else {
                 return true;
             };
             let status = util::parse_http(&resp)

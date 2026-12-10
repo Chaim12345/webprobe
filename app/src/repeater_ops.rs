@@ -1145,18 +1145,31 @@ pub fn rename_tab(reps: &mut [net::RepTab], id: u64, name: &str) -> bool {
 
 // ====================== UI state ======================
 
-/// Columns of Burp's intercepted-messages table (Zxwp), in Burp's order,
-/// with whether each shows by default.
-pub const INTERCEPT_COLUMNS: [(&str, bool); 9] = [
+/// Columns of Burp's intercepted-messages table, in Burp's order, with
+/// whether each shows by default: all twenty of burp.Zxwp (2026.7.1; the
+/// static column fields and the constructor's order, read from the
+/// bytecode). Host, IP, TLS and the columns after Listener port start hidden.
+pub const INTERCEPT_COLUMNS: [(&str, bool); 20] = [
     ("Time", true),
     ("Type", true),
     ("Direction", true),
     ("Host", false),
     ("Method", true),
     ("URL", true),
+    ("Status code", true),
     ("Length", true),
+    ("IP", false),
     ("TLS", false),
     ("Listener port", false),
+    ("Params", false),
+    ("MIME type", false),
+    ("Extension", false),
+    ("Title", false),
+    ("Cookies", false),
+    ("Start response timer", false),
+    ("End response timer", false),
+    ("WebSocket ID", false),
+    ("Notes", false),
 ];
 
 /// WebSockets history display filter (ProjectDefaults.json
@@ -2610,31 +2623,50 @@ pub fn held_rows(shared: &net::Shared) -> Vec<HeldRow> {
         .lock()
         .iter()
         .map(|i| {
-            let (kind, dir, method, url, tls) = match i.kind {
+            // The message as a history row, for the columns history derives
+            // the same way (Params, MIME type, Extension, Title, Cookies).
+            let mut row = net::HistEntry {
+                host: i.host.clone(),
+                port: i.port,
+                ..Default::default()
+            };
+            let (kind, dir, method, url, status, tls) = match i.kind {
                 net::InterceptKind::Request { https } => {
                     let parts = util::parse_http(i.edited.as_bytes());
                     let svc = Service::new(&i.host, i.port, https);
+                    row.req_raw = i.edited.as_bytes().to_vec().into();
+                    row.path = request_path(&parts.path).to_string();
                     (
                         "HTTP",
                         "\u{2192} Request",
                         parts.method.clone(),
                         format!("{}{}", svc.origin(), request_path(&parts.path)),
+                        String::new(),
                         https,
                     )
                 }
                 net::InterceptKind::Response { https } => {
                     let parts = util::parse_http(i.edited.as_bytes());
                     let svc = Service::new(&i.host, i.port, https);
+                    row.resp_raw = Some(i.edited.as_bytes().to_vec().into());
+                    row.req_raw = format!("{} {} HTTP/1.1\r\n\r\n", i.method, i.url)
+                        .into_bytes()
+                        .into();
                     (
                         "HTTP",
                         "\u{2190} Response",
+                        i.method.clone(),
+                        if i.url.is_empty() {
+                            svc.origin()
+                        } else {
+                            i.url.clone()
+                        },
                         parts
                             .status
                             .split_whitespace()
                             .next()
                             .unwrap_or("")
                             .to_string(),
-                        svc.origin(),
                         https,
                     )
                 }
@@ -2647,8 +2679,27 @@ pub fn held_rows(shared: &net::Shared) -> Vec<HeldRow> {
                     },
                     String::new(),
                     i.host.clone(),
+                    String::new(),
                     false,
                 ),
+            };
+            let http = !matches!(i.kind, net::InterceptKind::WebSocket { .. });
+            let (params, extension, title, cookies) = if http {
+                net::derive_history_fields(&row)
+            } else {
+                (false, String::new(), String::new(), String::new())
+            };
+            let mime = if row.resp_raw.is_some() {
+                crate::history_filter::HistoryFilter::burp_mime_of(&row).to_string()
+            } else {
+                String::new()
+            };
+            let tick = |on: bool| {
+                if on {
+                    "\u{2713}".to_string()
+                } else {
+                    String::new()
+                }
             };
             let cells = vec![
                 crate::timefmt::time_of_day(i.ts),
@@ -2657,13 +2708,22 @@ pub fn held_rows(shared: &net::Shared) -> Vec<HeldRow> {
                 i.host.clone(),
                 method,
                 url,
+                status,
                 i.edited.len().to_string(),
-                if tls {
-                    "\u{2713}".into()
-                } else {
-                    String::new()
-                },
+                // IP, the response timers, WebSocket ID and Notes: not known
+                // for a held message yet.
+                String::new(),
+                tick(tls),
                 listener.to_string(),
+                tick(http && params),
+                mime,
+                extension,
+                title,
+                cookies,
+                String::new(),
+                String::new(),
+                String::new(),
+                String::new(),
             ];
             HeldRow { id: i.id, cells }
         })
@@ -2701,6 +2761,11 @@ pub fn intercept_table(ui: &mut Ui, st: &mut State, rows: &[HeldRow], height: f3
         "Direction" => 100.0,
         "Host" => 160.0,
         "Listener port" => 90.0,
+        "Status code" => 80.0,
+        "Title" | "Cookies" => 140.0,
+        "MIME type" | "Extension" => 74.0,
+        "Start response timer" | "End response timer" => 130.0,
+        "WebSocket ID" => 96.0,
         _ => 64.0,
     };
     ui.horizontal(|ui| {
@@ -3505,6 +3570,93 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
 
 #[cfg(test)]
 mod tests {
+    /// The intercept table has Burp's twenty columns in Burp's order, and a
+    /// held response shows its request's method and URL, its status code
+    /// and the columns history derives (burp.Zxwp, 2026.7.1).
+    #[test]
+    fn intercept_table_has_burps_columns_and_a_response_row_fills_them() {
+        let names: Vec<&str> = super::INTERCEPT_COLUMNS.iter().map(|c| c.0).collect();
+        assert_eq!(
+            names,
+            [
+                "Time",
+                "Type",
+                "Direction",
+                "Host",
+                "Method",
+                "URL",
+                "Status code",
+                "Length",
+                "IP",
+                "TLS",
+                "Listener port",
+                "Params",
+                "MIME type",
+                "Extension",
+                "Title",
+                "Cookies",
+                "Start response timer",
+                "End response timer",
+                "WebSocket ID",
+                "Notes",
+            ]
+        );
+        let shown: Vec<&str> = super::INTERCEPT_COLUMNS
+            .iter()
+            .filter(|c| c.1)
+            .map(|c| c.0)
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                "Time",
+                "Type",
+                "Direction",
+                "Method",
+                "URL",
+                "Status code",
+                "Length"
+            ]
+        );
+        let shared = webprobe_core::net::Shared::in_memory();
+        let (tx, _rx) = std::sync::mpsc::channel();
+        let body = "<html><head><title>Hi</title></head></html>";
+        let resp = format!(
+            "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nSet-Cookie: s=1\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        shared.intercept.queue.lock().push(
+            webprobe_core::net::InterceptItem::new(
+                1,
+                "a.test",
+                443,
+                resp.clone(),
+                tx,
+                webprobe_core::net::InterceptKind::Response { https: true },
+            )
+            .for_request("POST", "https://a.test/page.php?x=1"),
+        );
+        let rows = super::held_rows(&shared);
+        let cell = |name: &str| {
+            let k = super::INTERCEPT_COLUMNS
+                .iter()
+                .position(|c| c.0 == name)
+                .unwrap();
+            rows[0].cells[k].clone()
+        };
+        assert_eq!(cell("Method"), "POST");
+        assert_eq!(cell("URL"), "https://a.test/page.php?x=1");
+        assert_eq!(cell("Status code"), "404");
+        assert_eq!(cell("Length"), resp.len().to_string());
+        assert_eq!(cell("TLS"), "\u{2713}");
+        assert_eq!(cell("Params"), "\u{2713}");
+        assert_eq!(cell("MIME type"), "HTML");
+        assert_eq!(cell("Extension"), "php");
+        assert_eq!(cell("Title"), "Hi");
+        assert_eq!(cell("Cookies"), "s=1");
+        assert_eq!(rows[0].cells.len(), super::INTERCEPT_COLUMNS.len());
+    }
+
     use super::*;
 
     fn svc(h: &str, p: u16, s: bool) -> Service {
