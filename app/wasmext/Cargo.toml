@@ -10,12 +10,15 @@ rust-version.workspace = true
 workspace = true
 
 # F-25 (issue #1316, docs/specs/F-25-wasm-extension-sandbox-design.md): the
-# Wasm extension sandbox. This crate owns the extension.toml manifest and
-# the module verification; the wasmtime host lands behind a `runtime`
-# feature with a later slice. It depends on nothing engine-side; core and
+# Wasm extension sandbox. This crate owns the extension.toml manifest, the
+# module verification and, behind the `runtime` feature, the wasmtime host
+# that runs a verified module. It depends on nothing engine-side; core and
 # the front ends depend on it.
 [features]
 default = []
+# The wasmtime host (design §5 alternative B, §6.7). Off, the crate stops at
+# manifest verification and a build carries no wasmtime at all.
+runtime = ["dep:wasmtime"]
 
 [dependencies]
 serde.workspace = true
@@ -24,6 +27,17 @@ thiserror = "2"
 # The extension.toml manifest. Licences (MIT OR Apache-2.0 / MIT) are on the
 # app/deny.toml allow list; the table is in the slice PR.
 toml = "0.9"
+# The sandbox runtime. Pinned to the 48.0.x LTS line (24-month support,
+# security backports; design §9); 48.0.11's rust-version is 1.95.0, the repo
+# floor. Minimal feature set: std + runtime + cranelift, no defaults (no
+# WASI, no async, no component model, no cache - the compilation cache is
+# deferred to slice d, design §6.7). The licence table for the whole tree is
+# in the slice PR; cargo deny/audit gate it in CI.
+wasmtime = { version = "48.0.11", optional = true, default-features = false, features = ["std", "runtime", "cranelift"] }
 
 [dev-dependencies]
 tempfile = "3"
+# The host tests build their modules from WAT so no committed binary or
+# guest toolchain is needed (the CI-built sample guest is slice d, design
+# §6.8).
+wat = "1"
