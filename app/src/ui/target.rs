@@ -776,40 +776,25 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         scanner_of(app, ui, Some(&own))
                     }
                     3 => {
-                        // The task's Event log; sub 5 (Audit log) has its
-                        // own renderer below.
-                        let events: Vec<String> =
-                            app.shared.events.lock().iter().rev().cloned().collect();
-                        egui::ScrollArea::vertical()
-                            .id_salt("dash_events")
-                            .auto_shrink([false, false])
-                            .show(ui, |ui| {
-                                if events.is_empty() {
-                                    hint(ui, "Nothing logged yet.");
-                                }
-                                for ev in &events {
-                                    let (ts, msg) =
-                                        ev.split_once("] ").unwrap_or(("", ev.as_str()));
-                                    let t = ts
-                                        .trim_start_matches('[')
-                                        .parse::<u64>()
-                                        .map(history_time)
-                                        .unwrap_or_default();
-                                    ui.horizontal(|ui| {
-                                        ui.add_sized(
-                                            [150.0, 16.0],
-                                            egui::Label::new(
-                                                RichText::new(t)
-                                                    .size(12.0)
-                                                    .color(theme::ink_faint()),
-                                            ),
-                                        );
-                                        ui.label(
-                                            RichText::new(msg).size(12.5).color(theme::ink_dim()),
-                                        );
-                                    });
-                                }
-                            });
+                        // #1336 item 1: the task's own events, as Burp
+                        // scopes a task's Event log (the status bar's
+                        // Event log window shows every event).
+                        let card = app.dash.task;
+                        let events: Vec<crate::net::EventRecord> =
+                            crate::net::event_log_rows(&app.shared)
+                                .into_iter()
+                                .filter(|e| match (card, e.task) {
+                                    (crate::dash_view::DashCard::Task(c), Some(t)) => c == t,
+                                    (crate::dash_view::DashCard::Direct, Some(0)) => true,
+                                    (
+                                        crate::dash_view::DashCard::Audit
+                                        | crate::dash_view::DashCard::Crawl,
+                                        None,
+                                    ) => e.source == "Scanner",
+                                    _ => false,
+                                })
+                                .collect();
+                        super::event_log_table(ui, "dash_events", events, &mut app.dash.events);
                     }
                     5 => audit_log_tab(app, ui),
                     _ => logger_view(app, ui),

@@ -2538,6 +2538,94 @@ fn the_audit_log_filters_and_shows_the_selected_rows_issue() {
     );
 }
 
+/// #1336 items 1 and 2: a Dashboard card's Event log shows its own events
+/// with Type and Source, filters by type and search, and shows the selected
+/// event; the status bar's Event log window shows every event.
+#[test]
+fn the_event_log_is_scoped_typed_filtered_and_shows_the_selected_event() {
+    let mut app = App::new(net::Shared::in_memory());
+    app.tab = Tab::Dashboard;
+    app.dash.task = crate::dash_view::DashCard::Audit;
+    app.dash.sub = 3;
+    app.shared.log("Proxy listener started on 127.0.0.1:1");
+    app.shared.log("Host probe incomplete: no valid response");
+    app.shared.log_for_task(5, "Task 5 ended: 0 issue(s)");
+    app.shared.log("Scan configuration: Scanner note for the live audit");
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 900.0));
+    let texts = |out: &egui::FullOutput| -> Vec<String> {
+        out.shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect()
+    };
+    let render = |app: &mut App| {
+        let mut t: Vec<String> = Vec::new();
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| target::dashboard(app, ui));
+            t = texts(&out);
+            out.drop_without_applying_deltas();
+        }
+        t
+    };
+    let has = |t: &[String], s: &str| t.iter().any(|x| x.contains(s));
+    let t = render(&mut app);
+    assert!(has(&t, "Host probe incomplete"), "{t:?}");
+    assert!(has(&t, "Scanner note for the live audit"), "{t:?}");
+    assert!(has(&t, "Scanner") && has(&t, "Error"), "{t:?}");
+    // Not this card's: the proxy's and another task's.
+    assert!(!has(&t, "Proxy listener started"), "{t:?}");
+    assert!(!has(&t, "Task 5 ended"), "{t:?}");
+    // Error switched off.
+    app.dash.events.types[crate::net::EventType::Error.index()] = false;
+    let t = render(&mut app);
+    assert!(!has(&t, "Host probe incomplete"));
+    assert!(has(&t, "Scanner note for the live audit"));
+    app.dash.events.types = [true; 4];
+    // The search box.
+    app.dash.events.table.filter = "probe".into();
+    let t = render(&mut app);
+    assert!(has(&t, "Host probe incomplete"));
+    assert!(!has(&t, "Scanner note for the live audit"));
+    app.dash.events.table.filter.clear();
+    // The selected event's detail.
+    let n = crate::net::event_log_rows(&app.shared)
+        .iter()
+        .find(|e| e.message.contains("Host probe"))
+        .unwrap()
+        .n;
+    app.dash.events.sel = Some(n);
+    let t = render(&mut app);
+    assert!(has(&t, "·  Error  ·  Scanner"), "{t:?}");
+    // The window: every event.
+    app.shell.event_log_open = true;
+    let mut t = Vec::new();
+    for _ in 0..3 {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| super::event_log_window(&mut app, ui.ctx()));
+        t = texts(&out);
+        out.drop_without_applying_deltas();
+    }
+    for s in [
+        "Proxy listener started",
+        "Task 5 ended",
+        "Host probe incomplete",
+        "Scanner note for the live audit",
+    ] {
+        assert!(has(&t, s), "{s}: {t:?}");
+    }
+}
+
 /// #1336 item 4: a row's comment shows in its Comment cell, and the Add
 /// comment dialog stores what is typed.
 #[test]
