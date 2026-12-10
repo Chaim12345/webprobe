@@ -3632,6 +3632,8 @@ mod tests {
     /// throws PromptException for every overload.
     #[test]
     fn montoya_ai_prompt_is_refused_gracefully() {
+        // #1351: ai().isEnabled() must read the default, unconfigured state.
+        let _ai = crate::ext_ai::test_default_config();
         let Some(dir) = stage_extension("AiUnavailableExtension") else {
             assert!(
                 std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
@@ -7569,6 +7571,8 @@ mod tests {
     /// generator and processor feed a real attack.
     #[test]
     fn stage4_scan_checks_and_engine_calls() {
+        // #1351: the extension logs ai().isEnabled(), expected false.
+        let _ai = crate::ext_ai::test_default_config();
         let Some(dir) = stage_extension("Stage4Extension") else {
             eprintln!("skipping: no JDK or Montoya API jar");
             return;

@@ -1959,6 +1959,9 @@ mod tests {
     #[test]
     fn ai_enabled_consent_cap_and_round_trip() {
         use std::io::{Read, Write};
+        // #1351: no Montoya test that expects AI off runs while this one
+        // has it configured.
+        let _config = crate::ext_ai::test_config_change();
         let ai = crate::ext_ai::ext_ai();
         // Unconfigured is refused with the sidecar's PromptException text.
         ai.set_config(crate::ext_ai::ExtAiConfig::default());
