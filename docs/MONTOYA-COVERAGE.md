@@ -44,6 +44,8 @@ The core value types (`HttpService`, `Range`, `Marker`, `Annotations`, `Highligh
 
 Intruder value types behave as Burp 2026.7.1's on a 53-call corpus (`qa/burp-captures-2026-12-09/montoya-intruder/`): `httpRequestTemplate(request, options)` finds the same insertion points as Burp for query, cookie, urlencoded and multipart bodies, JSON (every scalar value) and XML (element text and attribute values), none in the path or other headers, with an empty range at a value's end for APPEND; the offsets list given to `httpRequestTemplate(.., List)` is kept as given (null becomes empty); null arguments throw Burp's messages for the overload called; `GeneratedPayload.payload(null)` keeps null and a string payload becomes bytes by each char's low byte.
 
+JSON nodes (`JsonNode.jsonNode`, the `json*Node` factories, object and array editing, typed getters, conversions, `toJsonString`) behave as Burp 2026.7.1's on a 180-call corpus (`qa/burp-captures-2026-12-09/montoya-json/`), including its lenient parsing (unquoted names, trailing commas and single quotes are accepted; a number beyond a long is not), numbers held in the smallest Java type that fits (`5` is a Byte, `12.75` a Float), hash order for a new object node and source order for a parsed one, and null values: `putString`/`addString` refuse null at once ("Value is null"), while a null node or key is accepted and fails only when printed.
+
 Session handling: extension actions are available as the rule action "invoke extension"; they receive
 an empty macro list.
 
