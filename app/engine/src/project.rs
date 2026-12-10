@@ -1351,6 +1351,66 @@ fn default_confidence() -> String {
     "Firm".into()
 }
 
+/// One Audit log row (#1336 item 3), as the Dashboard's table shows it.
+#[derive(Clone, Serialize, Deserialize, PartialEq, Debug)]
+pub struct ProjectAuditLogEntry {
+    pub n: u64,
+    pub timestamp: u64,
+    /// The scan task's id; absent for the live audit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<u64>,
+    pub action: String,
+    pub issue: String,
+    pub host: String,
+    pub path: String,
+    pub severity: String,
+    pub confidence: String,
+}
+
+impl ProjectAuditLogEntry {
+    pub fn from_entry(e: &crate::scan::AuditLogEntry) -> Self {
+        ProjectAuditLogEntry {
+            n: e.n,
+            timestamp: e.ts,
+            task: e.task,
+            action: e.action.label().into(),
+            issue: e.issue.clone(),
+            host: e.host.clone(),
+            path: e.path.clone(),
+            severity: e.sev.clone(),
+            confidence: e.confidence.clone(),
+        }
+    }
+
+    /// The row, or None for an action this build does not know.
+    pub fn to_entry(&self) -> Option<crate::scan::AuditLogEntry> {
+        Some(crate::scan::AuditLogEntry {
+            n: self.n,
+            ts: self.timestamp,
+            task: self.task,
+            action: crate::scan::AuditLogAction::from_label(&self.action)?,
+            issue: self.issue.clone(),
+            host: self.host.clone(),
+            path: self.path.clone(),
+            sev: self.severity.clone(),
+            confidence: self.confidence.clone(),
+        })
+    }
+
+    /// The whole log as a project saves it.
+    pub fn capture(shared: &crate::net::Shared) -> Vec<Self> {
+        crate::scan::audit_log_rows(shared)
+            .iter()
+            .map(Self::from_entry)
+            .collect()
+    }
+
+    /// Put a saved log back (rows of unknown actions are skipped).
+    pub fn restore(shared: &crate::net::Shared, rows: &[Self]) {
+        crate::scan::audit_log_restore(shared, rows.iter().filter_map(Self::to_entry).collect());
+    }
+}
+
 /// One captured WebSocket record.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ProjectWebsocket {
@@ -2463,6 +2523,10 @@ pub struct ProjectData {
     pub repeater_groups: Vec<ProjectRepeaterGroup>,
     #[serde(default)]
     pub issues: Vec<ProjectIssue>,
+    /// The Dashboard's Audit log (#1336 item 3); absent in older files,
+    /// which open with an empty log, and not written while it is empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub audit_log: Vec<ProjectAuditLogEntry>,
     #[serde(default)]
     pub websockets: Vec<ProjectWebsocket>,
     /// TLS flag and port of the connections in `websockets` (#650 item 6);
@@ -2593,6 +2657,7 @@ impl Default for ProjectData {
             repeaters: Vec::new(),
             repeater_groups: Vec::new(),
             issues: Vec::new(),
+            audit_log: Vec::new(),
             websockets: Vec::new(),
             websocket_services: Vec::new(),
             logger: Vec::new(),
@@ -2765,6 +2830,7 @@ pub fn settings_only(data: &ProjectData) -> ProjectData {
         repeaters: Vec::new(),
         repeater_groups: Vec::new(),
         issues: Vec::new(),
+        audit_log: Vec::new(),
         websockets: Vec::new(),
         websocket_services: Vec::new(),
         logger: Vec::new(),
@@ -3228,6 +3294,7 @@ pub fn capture_engine(shared: &crate::net::Shared) -> ProjectData {
             .iter()
             .map(ProjectIssue::from_issue)
             .collect(),
+        audit_log: ProjectAuditLogEntry::capture(shared),
         crawl_items: shared
             .crawl
             .items
@@ -3255,6 +3322,7 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
     let mut out = ProjectData {
         history: now.history,
         issues: now.issues,
+        audit_log: now.audit_log,
         crawl_items: now.crawl_items,
         site_links: now.site_links,
         websockets: now.websockets,
@@ -3423,6 +3491,7 @@ pub fn apply_engine_content(shared: &crate::net::Shared, data: &ProjectData) {
         .history
         .replace_all(data.history.iter().map(|h| h.to_entry()));
     *shared.issues.lock() = data.issues.iter().map(ProjectIssue::to_issue).collect();
+    ProjectAuditLogEntry::restore(shared, &data.audit_log);
     shared
         .crawl
         .items
@@ -4223,6 +4292,7 @@ mod tests {
     fn sample() -> ProjectData {
         ProjectData {
             out_of_scope_requests: None,
+            audit_log: Vec::new(),
             intruder_tabs: Vec::new(),
             intruder_active: None,
             intruder_attacks: Vec::new(),
@@ -5920,6 +5990,52 @@ mod tests {
         // A project written before the jar existed has no such section.
         let old: ProjectData = serde_json::from_str(r#"{"version":1}"#).unwrap();
         assert!(old.cookie_jar.is_none());
+    }
+
+    #[test]
+    fn the_audit_log_is_saved_and_restored_with_its_numbering() {
+        // #1336 item 3: the Dashboard's Audit log goes into the project file
+        // and comes back on open, and the next row numbers on from it.
+        let shared = crate::net::Shared::new();
+        let issue = |name: &str| webprobe_support::issues::ScanIssue {
+            name: name.into(),
+            host: "x.test".into(),
+            path: "/a".into(),
+            sev: "high".into(),
+            confidence: "Certain".into(),
+            ..Default::default()
+        };
+        crate::scan::audit_log_note_found(
+            &shared,
+            &[issue("SQL injection"), issue("XSS")],
+            Some(4),
+        );
+        let data = capture_engine(&shared);
+        assert_eq!(data.audit_log.len(), 2);
+        let json = serde_json::to_string(&data).unwrap();
+        let back: ProjectData = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.audit_log, data.audit_log);
+
+        let other = crate::net::Shared::new();
+        apply_engine_content(&other, &back);
+        let rows = crate::scan::audit_log_rows(&other);
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.n, r.issue.as_str(), r.task))
+                .collect::<Vec<_>>(),
+            [(1, "SQL injection", Some(4)), (2, "XSS", Some(4))]
+        );
+        crate::scan::audit_log_note_found(&other, &[issue("Third")], None);
+        assert_eq!(crate::scan::audit_log_rows(&other)[2].n, 3);
+
+        // An older file has no key and opens with an empty log; an empty log
+        // writes no key; a row with an action this build does not know is
+        // skipped.
+        let empty = serde_json::to_string(&capture_engine(&crate::net::Shared::new())).unwrap();
+        assert!(!empty.contains("audit_log"));
+        let mut odd = back.audit_log[0].clone();
+        odd.action = "Removed issue".into();
+        assert!(odd.to_entry().is_none());
     }
 
     #[test]
