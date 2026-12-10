@@ -159,11 +159,18 @@ pub(crate) fn detail(app: &mut App, ui: &mut Ui) {
                                 )
                                 .changed()
                             {
-                                app.shared.history.update(e.id, |h| {
-                                    h.note = if note.is_empty() { None } else { Some(note) }
-                                });
-                                // The filtered rows are cached copies: refresh the Notes column now.
-                                app.hist.cache_key.clear();
+                                let text = if note.is_empty() { None } else { Some(note) };
+                                let body = text.as_deref().unwrap_or("");
+                                let handled = e
+                                    .item_uuid
+                                    .as_deref()
+                                    .is_some_and(|uuid| crate::team_ui::add_note(app, uuid, body));
+                                if !handled {
+                                    app.shared.history.update(e.id, |h| h.note = text);
+                                    // The filtered rows are cached copies:
+                                    // refresh the Notes column now.
+                                    app.hist.cache_key.clear();
+                                }
                             }
                         }
                     }

@@ -12,7 +12,10 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
 use std::time::Duration;
 
-use webprobe_teamserver::ops::{self, Annotation, OpRecord, OpRequest, ProjectRuntime};
+// Re-exported so the desktop root crate needs only this crate: the op
+// shapes are the server's.
+pub use webprobe_teamserver::ops;
+use webprobe_teamserver::ops::{Annotation, OpRecord, OpRequest, ProjectRuntime};
 
 /// Loopback connects fail fast; there is no WAN in phase 1.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);

@@ -20,6 +20,13 @@ pub struct Chooser {
     /// with no file chosen, the file is named from it.
     name: String,
     checked: Option<(String, Result<project_files::Summary, String>)>,
+    /// F-26 "Connect to team server" state: address and bearer token, the
+    /// fetched project list, the pick, and the last connect error.
+    team_addr: String,
+    team_token: String,
+    team_projects: Vec<(String, String, String)>,
+    team_sel: Option<usize>,
+    team_error: Option<String>,
 }
 
 /// Burp's file name for a new project called `name` (burp.Zb4p / Ziqt):
@@ -74,6 +81,9 @@ fn after_switch(app: &mut App, path: &str, what: &str) {
     if !cfg!(test) {
         project_files::note_used(path);
     }
+    // Switching projects drops any team attach (F-26): the new project is
+    // a different document than the one the server holds.
+    app.proj.team = None;
     // The session now belongs to a project that loaded.
     app.proj.load_failed = false;
     app.proj.status = what.to_string();
@@ -90,6 +100,11 @@ fn save_current(app: &mut App) -> Result<(), String> {
     // The session never loaded from this path: saving it over the file would
     // replace a project that could not be read (or a file we never had).
     if app.proj.load_failed {
+        return Ok(());
+    }
+    // Attached to a team server, the server holds the project (F-26 section
+    // 9): there is nothing local to save.
+    if app.proj.team.is_some() {
         return Ok(());
     }
     crate::project_io::save_project(app, true)
@@ -340,6 +355,106 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     Err(e) => (e.clone(), crate::theme::c(theme::BAD)),
                 };
                 ui.label(RichText::new(text).size(12.0).color(colour));
+            }
+            // F-26 section 9: attach to a team server. Phase 1 is loopback
+            // with a bearer token, from a clean session only (R8).
+            ui.add_space(6.0);
+            ui.label(RichText::new("Team server").strong());
+            if app.proj.team.is_some() {
+                ui.horizontal(|ui| {
+                    let team = app.proj.team.as_ref().expect("checked is_some above");
+                    ui.label(format!(
+                        "Attached to {} project {}",
+                        team.address(),
+                        team.project_id()
+                    ));
+                    if ui.button("Disconnect").clicked() {
+                        action = Some(Box::new(|app| {
+                            crate::team_ui::disconnect(app);
+                            Ok(())
+                        }));
+                    }
+                });
+                let team = app.proj.team.as_ref().expect("checked is_some above");
+                if !team.online() {
+                    ui.label(
+                        RichText::new(format!("Offline: {}", team.offline_reason()))
+                            .size(12.0)
+                            .color(crate::theme::c(theme::BAD)),
+                    );
+                }
+            } else {
+                let clean = crate::team_ui::session_is_clean(app);
+                ui.horizontal(|ui| {
+                    ui.label("Address:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.proj.chooser.team_addr)
+                            .desired_width(170.0)
+                            .hint_text(crate::team_ui::DEFAULT_TEAM_ADDR),
+                    );
+                    ui.label("Token:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut app.proj.chooser.team_token)
+                            .desired_width(140.0)
+                            .password(true),
+                    );
+                    let have_token = !app.proj.chooser.team_token.trim().is_empty();
+                    if ui
+                        .add_enabled(clean && have_token, egui::Button::new("List projects"))
+                        .on_disabled_hover_text(if clean {
+                            "Enter the bearer token"
+                        } else {
+                            "Attach needs a clean session: save or close the current project"
+                        })
+                        .clicked()
+                    {
+                        let client = webprobe_teamclient::TeamClient::new(
+                            crate::team_ui::team_address(&app.proj.chooser.team_addr),
+                            app.proj.chooser.team_token.trim(),
+                        );
+                        match client.list_projects() {
+                            Ok(list) => {
+                                app.proj.chooser.team_projects =
+                                    crate::team_ui::project_rows(&list);
+                                app.proj.chooser.team_sel = None;
+                                app.proj.chooser.team_error = None;
+                            }
+                            Err(e) => {
+                                app.proj.chooser.team_projects.clear();
+                                app.proj.chooser.team_error = Some(e.to_string());
+                            }
+                        }
+                    }
+                });
+                for (i, (id, by, role)) in app.proj.chooser.team_projects.iter().enumerate() {
+                    let picked = app.proj.chooser.team_sel == Some(i);
+                    if ui
+                        .selectable_label(picked, format!("{id}  (by {by}, your role: {role})"))
+                        .clicked()
+                    {
+                        app.proj.chooser.team_sel = Some(i);
+                    }
+                }
+                let attach = app.proj.chooser.team_sel.and_then(|i| {
+                    app.proj.chooser.team_projects.get(i).map(|p| p.0.clone())
+                });
+                if let Some(e) = &app.proj.chooser.team_error {
+                    ui.label(
+                        RichText::new(e).size(12.0).color(crate::theme::c(theme::BAD)),
+                    );
+                }
+                if ui
+                    .add_enabled(attach.is_some(), egui::Button::new("Connect"))
+                    .on_disabled_hover_text("List the server's projects and pick one")
+                    .clicked()
+                {
+                    let addr = crate::team_ui::team_address(&app.proj.chooser.team_addr);
+                    let tok = app.proj.chooser.team_token.trim().to_string();
+                    let pid = attach.expect("the button is enabled only with a pick");
+                    action = Some(Box::new(move |app| {
+                        crate::team_ui::connect(app, &addr, &tok, &pid)
+                    }));
+                }
             }
             let recent = project_files::recent_file()
                 .map(|f| project_files::load_recent(&f))

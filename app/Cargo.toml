@@ -17,6 +17,7 @@ webprobe-browser = { path = "browser" }
 webprobe-core = { path = "core" }
 webprobe-glenv = { path = "glenv" }
 webprobe-report = { path = "report" }
+webprobe-teamclient = { path = "teamclient" }
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "clipboard", "links", "accesskit"] }
 egui_glow = "0.38"
 # egui 0.38 only bundles its emoji fonts (NotoEmoji, emoji-icon-font) behind
@@ -66,7 +67,7 @@ keychain = ["webprobe-core/keychain"]
 agent = ["webprobe-core/agent"]
 # F-26 (#1317): team-server item identity at capture and annotation
 # (docs/specs/F-26-collaboration-server-design.md). Off by default.
-f26 = ["webprobe-core/f26"]
+f26 = ["webprobe-core/f26", "webprobe-teamclient/f26"]
 
 [dev-dependencies]
 # Unit tests in this crate build webprobe-core without cfg(test); this feature
