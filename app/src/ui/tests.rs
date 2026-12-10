@@ -2444,7 +2444,7 @@ fn the_audit_log_tab_lists_the_cards_issue_events() {
     let has = |s: &str| texts.iter().any(|t| t == s);
     assert!(has("SQL injection"), "the found issue is listed: {texts:?}");
     assert!(has("/login"));
-    assert!(has("Found issue"));
+    assert!(has("Issue found"));
     assert!(has("High"));
     assert!(has("Certain"));
     assert!(

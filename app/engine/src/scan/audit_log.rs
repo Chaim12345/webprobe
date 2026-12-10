@@ -23,14 +23,21 @@ crate::net::tool_slot!(
 /// other records use: [`crate::net::crawl_state::CRAWL_CAPTURED_MAX`]).
 pub const AUDIT_LOG_MAX: usize = 10_000;
 
-/// The "Action" of an Audit log row. Burp also logs added evidence and
-/// removed issues; WebProbe has no engine source for either (consolidation
-/// merges duplicates silently, and no path removes an issue), so every row
-/// is a finding for now.
+/// The "Action" of an Audit log row, with Burp 2026.7.1's labels (the
+/// titles of its audit-log action enum, read from the class; #1336 item 5).
+/// Burp also has Collaborator and Infiltrator variants of "Evidence added"
+/// and "Known issue found"; WebProbe has no source for those.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AuditLogAction {
     /// "When Burp finds a new issue."
     FoundIssue,
+    /// "When Burp discovers that an issue is no longer present, and removes
+    /// it from the Issues list": an issue folded into a pervasive one, or
+    /// deleted from the Issues list.
+    IssueDeleted,
+    /// "When Burp discovers more evidence for a known issue": the issue the
+    /// others were folded into.
+    EvidenceAdded,
 }
 
 impl AuditLogAction {
@@ -38,7 +45,10 @@ impl AuditLogAction {
     /// label this build does not know (a newer file's action).
     pub fn from_label(label: &str) -> Option<Self> {
         match label {
-            "Found issue" => Some(AuditLogAction::FoundIssue),
+            // "Found issue" is what builds before #1336 item 5 wrote.
+            "Issue found" | "Found issue" => Some(AuditLogAction::FoundIssue),
+            "Issue deleted" => Some(AuditLogAction::IssueDeleted),
+            "Evidence added" => Some(AuditLogAction::EvidenceAdded),
             _ => None,
         }
     }
@@ -46,7 +56,9 @@ impl AuditLogAction {
     /// The table's "Action" cell.
     pub fn label(self) -> &'static str {
         match self {
-            AuditLogAction::FoundIssue => "Found issue",
+            AuditLogAction::FoundIssue => "Issue found",
+            AuditLogAction::IssueDeleted => "Issue deleted",
+            AuditLogAction::EvidenceAdded => "Evidence added",
         }
     }
 }
@@ -80,11 +92,45 @@ pub struct AuditLogEntry {
 /// rows). Manually created issues are not audit-phase events and are not
 /// recorded (the docs describe audit-phase issue events only; unconfirmed).
 pub fn audit_log_note_found(shared: &Shared, issues: &[super::ScanIssue], owner: Option<u64>) {
+    let rows: Vec<_> = issues.iter().map(|i| (i, owner)).collect();
+    audit_log_note(shared, &rows, AuditLogAction::FoundIssue);
+}
+
+/// Record issues that left the Issues list ("Issue deleted"), each with
+/// the scan that reported it as its source. Manual issues are skipped as in
+/// [`audit_log_note_found`].
+pub fn audit_log_note_deleted(shared: &Shared, issues: &[super::ScanIssue]) {
+    audit_log_note_owned(shared, issues, AuditLogAction::IssueDeleted);
+}
+
+/// Record issues that gained evidence ("Evidence added"), each with the
+/// scan that reported it as its source.
+pub fn audit_log_note_evidence(shared: &Shared, issues: &[super::ScanIssue]) {
+    audit_log_note_owned(shared, issues, AuditLogAction::EvidenceAdded);
+}
+
+fn audit_log_note_owned(shared: &Shared, issues: &[super::ScanIssue], action: AuditLogAction) {
+    if issues.is_empty() {
+        return;
+    }
+    let owners = super::issue_owners(shared);
+    let rows: Vec<_> = issues
+        .iter()
+        .map(|i| (i, owners.get(&i.id).copied()))
+        .collect();
+    audit_log_note(shared, &rows, action);
+}
+
+fn audit_log_note(
+    shared: &Shared,
+    issues: &[(&super::ScanIssue, Option<u64>)],
+    action: AuditLogAction,
+) {
     let log: AuditLog = shared.tool_state.get_or_insert();
     let seq: AuditLogSeq = shared.tool_state.get_or_insert();
     let ts = webprobe_support::util::now_secs();
     let mut log = log.lock();
-    for i in issues {
+    for &(i, owner) in issues {
         if super::is_manual_issue(i) {
             continue;
         }
@@ -96,7 +142,7 @@ pub fn audit_log_note_found(shared: &Shared, issues: &[super::ScanIssue], owner:
             n,
             ts,
             task: owner,
-            action: AuditLogAction::FoundIssue,
+            action,
             issue: i.name.clone(),
             host: i.host.clone(),
             path: i.path.clone(),
@@ -184,6 +230,40 @@ mod tests {
         assert_eq!(
             audit_log_rows(&shared)[0].n,
             2 + AUDIT_LOG_MAX as u64 + 5 + 1
+        );
+    }
+
+    #[test]
+    fn deleted_and_updated_issues_carry_burps_labels_and_their_scan() {
+        let shared = Shared::in_memory();
+        let mut a = issue("SQL injection", false);
+        a.id = 7;
+        let mut b = issue("XSS", false);
+        b.id = 8;
+        crate::scan::record_issue_owner(&shared, &[7], 4);
+        audit_log_note_deleted(&shared, &[a.clone(), issue("Mine", true)]);
+        audit_log_note_evidence(&shared, &[b]);
+        let rows = audit_log_rows(&shared);
+        assert_eq!(rows.len(), 2, "manual issues are not logged");
+        assert_eq!(rows[0].action.label(), "Issue deleted");
+        assert_eq!(rows[0].task, Some(4), "the scan that reported it");
+        assert_eq!(rows[1].action.label(), "Evidence added");
+        assert_eq!(rows[1].task, None, "no scan recorded for it");
+        for a in [
+            AuditLogAction::FoundIssue,
+            AuditLogAction::IssueDeleted,
+            AuditLogAction::EvidenceAdded,
+        ] {
+            assert_eq!(AuditLogAction::from_label(a.label()), Some(a));
+        }
+        assert_eq!(
+            AuditLogAction::label(AuditLogAction::FoundIssue),
+            "Issue found"
+        );
+        assert_eq!(
+            AuditLogAction::from_label("Found issue"),
+            Some(AuditLogAction::FoundIssue),
+            "the label older builds wrote still loads"
         );
     }
 }

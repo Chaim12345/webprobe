@@ -539,11 +539,24 @@ pub(crate) fn scanner_of(
                 ui.ctx().copy_text(url);
             }
         } else {
+            let gone: Vec<_> = if action == crate::issue_view::IssueAction::Delete {
+                app.shared
+                    .issues
+                    .lock()
+                    .iter()
+                    .filter(|i| i.id == id)
+                    .cloned()
+                    .collect()
+            } else {
+                Vec::new()
+            };
             if let Some(ids) =
                 crate::issue_view::apply_issue_action(&mut app.shared.issues.lock(), id, &action)
             {
                 report_ids = Some(ids);
             }
+            // #1336 item 5: Burp's Audit log records a deleted issue.
+            crate::scan::audit_log_note_deleted(&app.shared, &gone);
         }
         if action == crate::issue_view::IssueAction::Delete && app.dash.scan_sel == Some(id) {
             app.dash.scan_sel = None;
