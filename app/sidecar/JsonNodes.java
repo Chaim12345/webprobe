@@ -100,7 +100,7 @@ final class JsonNodes {
         @Override public List<JsonNode> asList() { return v; }
         @Override public JsonArrayNode asArray() { return this; }
         @Override public void add(JsonNode n) { v.add(n); }
-        @Override public void addString(String s) { v.add(new Str(Objects.requireNonNull(s, "value"))); }
+        @Override public void addString(String s) { v.add(new Str(Objects.requireNonNull(s, "Value is null"))); }
         @Override public void addBoolean(boolean b) { v.add(new Bool(b)); }
         @Override public void addNumber(long n) { v.add(new Num(n)); }
         @Override public void addNumber(double n) { v.add(new Num(n)); }
@@ -124,7 +124,7 @@ final class JsonNodes {
         @Override public Map<String, JsonNode> asMap() { return v; }
         @Override public JsonObjectNode asObject() { return this; }
         @Override public void put(String k, JsonNode n) { v.put(k, n); }
-        @Override public void putString(String k, String s) { v.put(k, new Str(Objects.requireNonNull(s, "value"))); }
+        @Override public void putString(String k, String s) { v.put(k, new Str(Objects.requireNonNull(s, "Value is null"))); }
         @Override public void putBoolean(String k, boolean b) { v.put(k, new Bool(b)); }
         @Override public void putNumber(String k, long n) { v.put(k, new Num(n)); }
         @Override public void putNumber(String k, double n) { v.put(k, new Num(n)); }
@@ -347,7 +347,8 @@ final class JsonNodes {
     private static final double SAFE = 9007199254740992d; // 2^53
 
     static void write(JsonNode n, StringBuilder b, int indent) {
-        Objects.requireNonNull(n, "The JSON value can not be null.");
+        // Burp accepts a null node in put/add and fails here, when printing.
+        if (n == null) throw new NullPointerException("Cannot invoke \"burp.api.montoya.utilities.json.JsonNode.isArray()\" because \"<parameter1>\" is null");
         if (n.isArray()) {
             List<JsonNode> l = n.asArray().getValue();
             if (l.isEmpty()) { b.append("[]"); return; }
@@ -366,6 +367,7 @@ final class JsonNodes {
             int k = 0;
             for (Map.Entry<String, JsonNode> e : m.entrySet()) {
                 pad(b, indent + 2);
+                if (e.getKey() == null) throw new IllegalArgumentException("key cannot be null");
                 quote(e.getKey(), b);
                 b.append(": ");
                 write(e.getValue(), b, indent + 2);

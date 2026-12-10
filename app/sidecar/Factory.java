@@ -182,7 +182,10 @@ final class Factory {
             case "auditInsertionPoint": return Engine.rangePoint((String) a[0], (HttpRequest) a[1], ((Number) a[2]).intValue(), ((Number) a[3]).intValue());
             case "persistedObject": return Persist.object(new Persist.Store());
             case "payload":
-                return Engine.generated(a[0] instanceof ByteArray b ? b : Messages.bytes(String.valueOf(a[0]).getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+                // burp: a null value stays null; a string becomes bytes by each
+                // char's low byte, as ByteArray.byteArray(String) does.
+                if (a[0] == null) return Engine.generated(null);
+                return Engine.generated(a[0] instanceof ByteArray b ? b : Messages.bytes(Messages.lowBytes((String) a[0])));
             case "payloadEnd": return Engine.generated(null);
             case "menu": return Ui.menu(String.valueOf(a[0]), List.of());
             case "basicMenuItem": return Ui.basicMenuItem(String.valueOf(a[0]), null);
@@ -218,10 +221,17 @@ final class Factory {
             case "jsonObjectNode":
                 if (a.length == 0) return JsonNodes.object();
                 return JsonNodes.object((java.util.Map<String, ? extends burp.api.montoya.utilities.json.JsonNode>) a[0]);
-            case "httpRequestTemplate":
-                if (a[1] instanceof burp.api.montoya.intruder.HttpRequestTemplateGenerationOptions opt) return Engine.template(a[0], opt);
-                if (a[1] == null && a.length == 2) throw new IllegalArgumentException("HttpRequestTemplateGenerationOptions cannot be null.");
+            case "httpRequestTemplate": {
+                // By parameter type: which overload was called decides the
+                // messages for null arguments (burp.Zcry).
+                Class<?>[] ps = m.getParameterTypes();
+                if (a[0] == null) throw new IllegalArgumentException(ps[0] == HttpRequest.class ? "HttpRequest cannot be null." : "ByteArray cannot be null.");
+                if (ps[1] == burp.api.montoya.intruder.HttpRequestTemplateGenerationOptions.class) {
+                    if (a[1] == null) throw new IllegalArgumentException("HttpRequestTemplateGenerationOptions cannot be null.");
+                    return Engine.template(a[0], (burp.api.montoya.intruder.HttpRequestTemplateGenerationOptions) a[1]);
+                }
                 return Engine.template(a[0], (List<?>) a[1]);
+            }
             default:
                 break;
         }
