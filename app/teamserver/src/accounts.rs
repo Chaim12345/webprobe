@@ -169,8 +169,11 @@ pub fn list(path: &Path) -> Result<Vec<Account>, AccountError> {
 }
 
 /// The serving side: a cached accounts file reloaded when the file on disk
-/// changes (mtime or length), so the admin CLI's add/revoke/rotate takes
-/// effect without a restart (R7).
+/// changes, so the admin CLI's add/revoke/rotate takes effect without a
+/// restart (R7). The stamp is a content hash: an mtime+length pair can
+/// serve a stale set after a same-length rewrite inside one mtime tick
+/// (rotate changes neither), a hash cannot. The file is small and auth
+/// requests are not hot, so reading it per request is the cheap path.
 pub struct AccountStore {
     path: PathBuf,
     cache: Mutex<Cached>,
@@ -178,7 +181,7 @@ pub struct AccountStore {
 
 struct Cached {
     file: AccountsFile,
-    stamp: Option<(Option<std::time::SystemTime>, u64)>,
+    stamp: Option<String>,
 }
 
 impl AccountStore {
@@ -192,23 +195,20 @@ impl AccountStore {
         }
     }
 
-    fn stamp(&self) -> Option<(Option<std::time::SystemTime>, u64)> {
-        std::fs::metadata(&self.path)
-            .ok()
-            .map(|m| (m.modified().ok(), m.len()))
-    }
-
     /// The account name for a presented bearer token. On a reload failure
     /// (a partially written file) the last good set keeps serving; the CLI
     /// writes atomically, so this is a belt-and-suspenders fallback.
     pub fn authenticate(&self, token: &str) -> Option<String> {
-        let stamp = self.stamp();
+        let bytes = std::fs::read(&self.path).ok();
         let mut cache = self.cache.lock();
-        if cache.stamp != stamp
-            && let Ok(file) = AccountsFile::load(&self.path)
-        {
-            cache.file = file;
-            cache.stamp = stamp;
+        if let Some(bytes) = bytes {
+            let stamp = hex_lower(&Sha256::digest(&bytes));
+            if cache.stamp.as_deref() != Some(stamp.as_str())
+                && let Ok(file) = serde_json::from_slice::<AccountsFile>(&bytes)
+            {
+                cache.file = file;
+                cache.stamp = Some(stamp);
+            }
         }
         let presented = hash_token(token);
         cache
@@ -259,6 +259,23 @@ mod tests {
             revoke(&path, "nobody"),
             Err(AccountError::Unknown(_))
         ));
+    }
+
+    #[test]
+    fn a_same_length_rewrite_is_not_served_stale() {
+        let dir = crate::test_dir("accounts-same-len");
+        let path = dir.join(ACCOUNTS_FILE_NAME);
+        let first = add(&path, "cy").expect("add");
+        let store = AccountStore::new(path.clone());
+        assert_eq!(store.authenticate(&first).as_deref(), Some("cy"));
+        // Same name, same token length: the file length does not change,
+        // and two writes inside one mtime tick would fool an mtime stamp.
+        let second = rotate(&path, "cy").expect("rotate");
+        assert_eq!(store.authenticate(&first), None);
+        assert_eq!(store.authenticate(&second).as_deref(), Some("cy"));
+        let third = rotate(&path, "cy").expect("rotate again");
+        assert_eq!(store.authenticate(&second), None);
+        assert_eq!(store.authenticate(&third).as_deref(), Some("cy"));
     }
 
     #[test]

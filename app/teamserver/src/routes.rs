@@ -76,16 +76,28 @@ fn authenticate(request: &IncomingRequest, accounts: &AccountStore) -> Option<St
 
 /// `POST /v1/team/projects`: upload a project file once (design §3 import
 /// bridge, D4 redaction inside `store::create_project`).
+#[derive(Debug, thiserror::Error)]
+enum BodyError {
+    /// from_utf8_lossy would silently mutate the bytes before the parse;
+    /// an invalid body is rejected instead.
+    #[error("the body is not valid UTF-8")]
+    NotUtf8,
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
+}
+
 /// A project document body: the on-disk form (`WEBPROBE PROJECT
 /// <version>` header line, then the JSON) or bare JSON. A desktop export
 /// carries the header, so the import bridge must take it.
-fn parse_project_body(body: &[u8]) -> serde_json::Result<webprobe_engine::project::ProjectData> {
-    let text = String::from_utf8_lossy(body);
+fn parse_project_body(
+    body: &[u8],
+) -> Result<webprobe_engine::project::ProjectData, BodyError> {
+    let text = std::str::from_utf8(body).map_err(|_| BodyError::NotUtf8)?;
     let json = text
         .strip_prefix(webprobe_engine::project::PROJECT_MAGIC)
         .and_then(|rest| rest.split_once('\n').map(|(_, json)| json))
-        .unwrap_or(&text);
-    serde_json::from_str(json)
+        .unwrap_or(text);
+    Ok(serde_json::from_str(json)?)
 }
 
 fn upload(request: &IncomingRequest, state: &ServerState, account: &str) -> Response {
@@ -182,6 +194,19 @@ mod tests {
 
     fn project_doc() -> Vec<u8> {
         serde_json::to_vec(&webprobe_engine::project::ProjectData::new_project()).expect("doc")
+    }
+
+    #[test]
+    fn invalid_utf8_is_rejected_not_lossy_parsed() {
+        assert!(matches!(
+            parse_project_body(&[0xff, 0xfe, b'{']),
+            Err(BodyError::NotUtf8)
+        ));
+        // The on-disk header form still parses.
+        let mut doc = webprobe_engine::project::PROJECT_MAGIC.to_string();
+        doc.push_str(" 14\n");
+        doc.push_str(&String::from_utf8(project_doc()).expect("utf8"));
+        assert!(parse_project_body(doc.as_bytes()).is_ok());
     }
 
     #[test]

@@ -200,10 +200,46 @@ fn load_members(pdir: &Path) -> Result<BTreeMap<String, Role>, StoreError> {
     Ok(members.members)
 }
 
+/// The last complete record's sequence, 0 for an empty or missing log.
+/// Reads only the tail; a torn final line (a crash mid-append) is skipped,
+/// the same recovery the op log will take in slice 3.
+fn last_audit_seq(pdir: &Path) -> u64 {
+    use std::io::{Read, Seek, SeekFrom};
+    let Ok(mut file) = std::fs::File::open(pdir.join(AUDIT_FILE)) else {
+        return 0;
+    };
+    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
+    if file.seek(SeekFrom::Start(len.saturating_sub(8192))).is_err() {
+        return 0;
+    }
+    let mut tail = Vec::new();
+    if file.read_to_end(&mut tail).is_err() {
+        return 0;
+    }
+    for line in tail.split(|&b| b == b'\n').rev() {
+        if line.is_empty() {
+            continue;
+        }
+        if let Ok(record) = serde_json::from_slice::<serde_json::Value>(line)
+            && let Some(seq) = record.get("seq").and_then(|s| s.as_u64())
+        {
+            return seq;
+        }
+    }
+    0
+}
+
 /// One audit record per mutation (§7), appended at the moment the
 /// operation is sequenced. Slice 2's mutations are import and export; the
 /// record shape is the generic one so later ops log through the same path.
 /// Retention caps land with the op log in slice 3.
+///
+/// The §7 invariant that wins a crash is "no silent gap" (D5): the record
+/// is flushed to the log BEFORE the counter is persisted, so a crash can
+/// leave the counter behind but never lose a record that acknowledged a
+/// mutation. The counter then reconciles against the log (the larger of
+/// the two), so that crash cannot mint a duplicate seq either. The server
+/// holds the project lock across this, so writers stay single-file.
 fn append_audit(
     pdir: &Path,
     meta: &mut ProjectMeta,
@@ -211,8 +247,9 @@ fn append_audit(
     op: &str,
     op_id: &str,
 ) -> Result<(), StoreError> {
+    let seq = meta.next_audit_seq.max(last_audit_seq(pdir) + 1);
     let record = serde_json::json!({
-        "seq": meta.next_audit_seq,
+        "seq": seq,
         "ts": now_secs(),
         "user": user,
         "op": op,
@@ -232,7 +269,7 @@ fn append_audit(
         .map_err(io("open", &path))?;
     file.write_all(&line).map_err(io("write", &path))?;
     file.sync_data().map_err(io("sync", &path))?;
-    meta.next_audit_seq += 1;
+    meta.next_audit_seq = seq + 1;
     write_json_atomic(&pdir.join(META_FILE), meta).map_err(io("write", &pdir.join(META_FILE)))
 }
 
@@ -301,6 +338,11 @@ pub fn export_project(
     project_id: &str,
     account: &str,
 ) -> Result<Vec<u8>, StoreError> {
+    // The guard belongs at the path-join site, not only in role_of:
+    // defense in depth for any future route that reaches export first.
+    if !valid_project_id(project_id) {
+        return Err(StoreError::NotFound(project_id.to_string()));
+    }
     let pdir = projects_dir(data_dir).join(project_id);
     let snapshot = pdir.join(SNAPSHOT_FILE);
     let bytes = std::fs::read(&snapshot).map_err(|e| {
@@ -443,7 +485,37 @@ mod tests {
                 matches!(role_of(&dir, bad, "ana"), Err(StoreError::NotFound(_))),
                 "{bad}"
             );
+            assert!(
+                matches!(export_project(&dir, bad, "ana"), Err(StoreError::NotFound(_))),
+                "{bad}"
+            );
         }
+    }
+
+    #[test]
+    fn a_crash_between_append_and_counter_write_cannot_duplicate_a_seq() {
+        let dir = crate::test_dir("store-seq");
+        let (id, _) = create_project(&dir, "ana", ProjectData::new_project()).expect("create");
+        let pdir = projects_dir(&dir).join(&id);
+        // The import record (seq 1) is flushed; the crash rolled the
+        // persisted counter back, so the log and meta disagree.
+        let mut meta: ProjectMeta =
+            serde_json::from_slice(&std::fs::read(pdir.join(META_FILE)).expect("meta"))
+                .expect("parse");
+        meta.next_audit_seq = 1;
+        write_json_atomic(&pdir.join(META_FILE), &meta).expect("write");
+
+        export_project(&dir, &id, "ana").expect("export");
+        let audit = std::fs::read_to_string(pdir.join(AUDIT_FILE)).expect("audit");
+        let seqs: Vec<u64> = audit
+            .lines()
+            .map(|line| {
+                serde_json::from_str::<serde_json::Value>(line).expect("json")["seq"]
+                    .as_u64()
+                    .expect("seq")
+            })
+            .collect();
+        assert_eq!(seqs, vec![1, 2], "the counter reconciles against the log");
     }
 
     #[test]
