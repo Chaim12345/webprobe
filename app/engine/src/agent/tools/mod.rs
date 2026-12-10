@@ -36,9 +36,14 @@ pub fn redact_for_model(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     for line in text.split_inclusive('\n') {
         let trimmed = line.trim_start();
-        let masked = ["authorization:", "cookie:", "set-cookie:"]
-            .iter()
-            .any(|h| trimmed.len() > h.len() && trimmed[..h.len()].eq_ignore_ascii_case(h));
+        let masked = [
+            "authorization:",
+            "proxy-authorization:",
+            "cookie:",
+            "set-cookie:",
+        ]
+        .iter()
+        .any(|h| trimmed.len() > h.len() && trimmed[..h.len()].eq_ignore_ascii_case(h));
         if masked {
             let name_end = line.find(':').unwrap_or(0);
             out.push_str(&line[..=name_end]);
@@ -92,9 +97,11 @@ mod tests {
 
     #[test]
     fn headers_and_bearers_are_masked() {
-        let text = "GET / HTTP/1.1\r\nAuthorization: Bearer abc.def.ghi\r\nCookie: sid=SECRET\r\nSet-Cookie: x=y\r\nHost: h\r\n\r\ntoken is Bearer zzz-9 and q=SECRET stays";
+        let text = "GET / HTTP/1.1\r\nAuthorization: Bearer abc.def.ghi\r\nProxy-Authorization: Basic dXNlcjpwYXNz\r\nCookie: sid=SECRET\r\nSet-Cookie: x=y\r\nHost: h\r\n\r\ntoken is Bearer zzz-9 and q=SECRET stays";
         let out = redact_for_model(text);
         assert!(out.contains("Authorization: [redacted]"), "{out}");
+        assert!(out.contains("Proxy-Authorization: [redacted]"), "{out}");
+        assert!(!out.contains("dXNlcjpwYXNz"), "{out}");
         assert!(out.contains("Cookie: [redacted]"), "{out}");
         assert!(out.contains("Set-Cookie: [redacted]"), "{out}");
         assert!(out.contains("Host: h"), "{out}");

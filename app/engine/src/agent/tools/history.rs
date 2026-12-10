@@ -41,9 +41,15 @@ pub fn history_list(shared: &Shared, scope: &ScopeRules, args: &serde_json::Valu
     let mut history = Vec::new();
     for e in &page_rows {
         history.push(e.id);
+        // The list is navigation metadata; query strings can carry
+        // tokens, so they stay out of the model context here. The full
+        // path comes from exchange_read (redacted) once the model picks
+        // an exchange by id (reviewer + CTO, #1354 r1; the loop also
+        // re-redacts every tool context centrally).
+        let path = e.path.split('?').next().unwrap_or("");
         context.push_str(&format!(
             "#{} {} {}:{}{} -> {} ({} bytes)\n",
-            e.id, e.method, e.host, e.port, e.path, e.status, e.resp_len
+            e.id, e.method, e.host, e.port, path, e.status, e.resp_len
         ));
     }
     ToolResult::ok(context, history)

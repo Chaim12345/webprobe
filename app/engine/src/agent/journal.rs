@@ -56,6 +56,13 @@ pub struct OutcomeRecord {
     /// credentials, Cookie/Authorization values).
     #[serde(default)]
     pub detail: Option<String>,
+    /// The bounded, redacted context the model saw for this outcome
+    /// (design 5.2: the journal is the loop's memory - without it a
+    /// resumed task is blind, and the reviewer caught exactly that:
+    /// the model saw the bare word "ok" every turn). Tool-bounded and
+    /// redaction-passed; full bodies remain in the history store.
+    #[serde(default)]
+    pub context: String,
 }
 
 /// One line of the journal, in loop order.
@@ -254,6 +261,7 @@ mod tests {
                 context_bytes: 512,
                 history: vec![1, 2],
                 detail: None,
+                context: "2 exchanges in scope".into(),
             },
         });
         journal.push(JournalEntry::Terminal {

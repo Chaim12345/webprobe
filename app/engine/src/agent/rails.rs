@@ -17,6 +17,10 @@ pub struct Budgets {
     pub max_sends: u32,
     pub max_response_bytes_total: u64,
     pub max_response_bytes: usize,
+    /// Wall-clock bound on the task's real elapsed time. Paused time
+    /// counts against it deliberately (CEO D4 semantics): a parked task
+    /// holds no budget-free sends, and the wall check at the next turn
+    /// after a resume still bounds it. Fail closed.
     pub wall: Duration,
     pub max_parse_retries: u32,
 }

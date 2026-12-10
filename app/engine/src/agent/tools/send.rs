@@ -177,7 +177,10 @@ fn record_exchange(
     if outcome.bytes_written == 0 && outcome.response.is_none() {
         return None;
     }
-    let id = shared.history.max_id() + 1;
+    // The shared history id counter, as live capture mints them:
+    // max_id()+1 races with the proxy and corrupts journal evidence
+    // refs and Logger mirror dedup (reviewer, #1354 r1).
+    let id = shared.ids.next_id.fetch_add(1, Ordering::SeqCst);
     let parts = util::parse_http(&call.request);
     let status = outcome
         .response
@@ -208,6 +211,12 @@ fn record_exchange(
             .map(|r| webprobe_support::body::Body::from(r.to_vec())),
         note: Some(format!("agent task {}", ctx.task)),
         highlight: None,
+        // F-26 (#1317, #1346): stable item identity at capture when the
+        // team-server feature is built in, as live capture assigns it.
+        #[cfg(feature = "f26")]
+        item_uuid: Some(webprobe_support::ids::new_item_uuid()),
+        #[cfg(not(feature = "f26"))]
+        item_uuid: None,
         audited: false,
         params: parts.path.contains('?'),
         edited: false,
@@ -220,6 +229,8 @@ fn record_exchange(
         ip: String::new(),
         diffs: 0,
     };
-    shared.history.push(entry);
+    // push_history, as live capture does: the front end wakes and the
+    // new row shows without a refresh.
+    shared.push_history(entry);
     Some(id)
 }
