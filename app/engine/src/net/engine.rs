@@ -1258,20 +1258,46 @@ pub fn upstream_and_deliver<S: ProxyIo>(
         split_stages: true,
         ..Default::default()
     };
-    if !shared.ext_handle_request(
+    let proxied = shared.ext_handle_request(
         &webprobe_support::ext::HttpService::new(&host, port, use_tls),
         &parts.method,
         &path_of(&parts),
         &mut req_out,
         &mut ann,
-    ) {
-        // #1383: "Drop all out-of-scope requests" (#831) comes before a
-        // handler's early answer: out of scope, the connection closes as
-        // #831 closes it and the handler's answer never reaches the wire.
-        if let Some(why) = super::out_of_scope_drop(shared, use_tls, &host, port, &req_out) {
-            shared.log(&why);
-            return true;
-        }
+    );
+    // #831, #1383: "Drop all out-of-scope requests", as Burp 2026.7.1 does
+    // it (qa/burp-captures-2026-12-09/scope-drop/): the proxy handlers see
+    // the request, then it is dropped. No HTTP handler runs, nothing goes
+    // upstream, the client gets the "No response received from remote
+    // server." page and Proxy history keeps the request without a
+    // response. A proxy handler's own answer does not reach the client.
+    if let Some(why) = super::out_of_scope_drop(shared, use_tls, &host, port, &req_out) {
+        let page = super::error_page::error_response(
+            super::error_page::NO_RESPONSE,
+            !parts.method.eq_ignore_ascii_case("HEAD"),
+        );
+        let _ = stream.write_all(&page);
+        let _ = stream.flush();
+        record(
+            shared,
+            &req_out,
+            None,
+            None,
+            default_port,
+            use_tls,
+            listener_port(shared),
+            was_edited,
+            &ann,
+            Originals {
+                req: original_request(&req, &req_out),
+                resp: None,
+                timing: None,
+            },
+        );
+        shared.log(&why);
+        return true;
+    }
+    if !proxied {
         // An HTTP handler's spoof: the browser gets the handler's response
         // byte for byte, nothing goes upstream, and no response rule, hook
         // or interception runs on it (Burp 2026.7,
@@ -1336,11 +1362,6 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     let req_hist = req_out.clone();
     let http_svc = webprobe_support::ext::HttpService::new(&host, port, use_tls);
     if !shared.ext_handle_http_request("Proxy", &http_svc, &mut req_out, &mut ann) {
-        // #1383: as for the proxy handlers above.
-        if let Some(why) = super::out_of_scope_drop(shared, use_tls, &host, port, &req_out) {
-            shared.log(&why);
-            return true;
-        }
         let page = match ann.spoofed_response.take() {
             Some(spoofed) => spoofed,
             None => super::error_page::error_response(
@@ -1367,13 +1388,6 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             },
         );
         shared.log("Request answered by an extension's HTTP handler");
-        return true;
-    }
-    // #831: "Drop all out-of-scope requests": nothing is sent and the
-    // browser's connection is closed (until what Burp answers is checked
-    // in live Burp); the event log says why.
-    if let Some(why) = super::out_of_scope_drop(shared, use_tls, &host, port, &req_out) {
-        shared.log(&why);
         return true;
     }
     let url = history_host(&HistEntry {
