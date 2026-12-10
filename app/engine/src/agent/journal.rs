@@ -173,6 +173,37 @@ fn sync_parent(path: &Path) {
     }
 }
 
+impl TaskSpec {
+    /// The loop's rails budgets from the spec's flattened fields.
+    pub fn budgets(&self) -> super::rails::Budgets {
+        super::rails::Budgets {
+            max_turns: self.max_turns,
+            max_sends: self.max_sends,
+            max_response_bytes_total: self.max_response_bytes_total,
+            max_response_bytes: self.max_response_bytes as usize,
+            wall: std::time::Duration::from_secs(self.wall_secs),
+            max_parse_retries: self.max_parse_retries,
+        }
+    }
+}
+
+impl From<&webprobe_support::tasks::AgentSpec> for TaskSpec {
+    fn from(s: &webprobe_support::tasks::AgentSpec) -> Self {
+        Self {
+            goal: s.goal.clone(),
+            scope_origins: s.scope_origins.clone(),
+            max_turns: s.max_turns,
+            max_sends: s.max_sends,
+            max_response_bytes_total: s.max_response_bytes_total,
+            max_response_bytes: s.max_response_bytes,
+            wall_secs: s.wall_secs,
+            max_parse_retries: s.max_parse_retries,
+            model_endpoint: s.model_endpoint.clone(),
+            model_name: s.model_name.clone(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -235,36 +266,5 @@ mod tests {
         // No temp file is left behind.
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
         std::fs::remove_dir_all(&dir).ok();
-    }
-}
-
-impl TaskSpec {
-    /// The loop's rails budgets from the spec's flattened fields.
-    pub fn budgets(&self) -> super::rails::Budgets {
-        super::rails::Budgets {
-            max_turns: self.max_turns,
-            max_sends: self.max_sends,
-            max_response_bytes_total: self.max_response_bytes_total,
-            max_response_bytes: self.max_response_bytes as usize,
-            wall: std::time::Duration::from_secs(self.wall_secs),
-            max_parse_retries: self.max_parse_retries,
-        }
-    }
-}
-
-impl From<&webprobe_support::tasks::AgentSpec> for TaskSpec {
-    fn from(s: &webprobe_support::tasks::AgentSpec) -> Self {
-        Self {
-            goal: s.goal.clone(),
-            scope_origins: s.scope_origins.clone(),
-            max_turns: s.max_turns,
-            max_sends: s.max_sends,
-            max_response_bytes_total: s.max_response_bytes_total,
-            max_response_bytes: s.max_response_bytes,
-            wall_secs: s.wall_secs,
-            max_parse_retries: s.max_parse_retries,
-            model_endpoint: s.model_endpoint.clone(),
-            model_name: s.model_name.clone(),
-        }
     }
 }

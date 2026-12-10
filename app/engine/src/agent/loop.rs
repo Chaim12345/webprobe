@@ -539,7 +539,8 @@ mod tests {
         // The send is in the history, tagged to the task.
         let sent = shared.history.get(42).expect("the send is history row 42");
         assert_eq!(sent.host, "127.0.0.1");
-        assert!(sent.note.contains("agent task 1"), "note: {}", sent.note);
+        let note = sent.note.as_deref().unwrap_or("");
+        assert!(note.contains("agent task 1"), "note: {note}");
         // The issue exists, Tentative and agent-marked, evidence row 42.
         let issues = shared.issues.lock();
         let issue = issues

@@ -59,7 +59,7 @@ fn redact_bearers(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut rest = text;
     while let Some(i) = find_bearer(rest) {
-        let after = &rest[i + "Bearer".len()..];
+        let after = &rest[i + "bearer ".len()..];
         let token_len = after
             .find(|c: char| !(c.is_ascii_alphanumeric() || "._~-+/=".contains(c)))
             .unwrap_or(after.len());
