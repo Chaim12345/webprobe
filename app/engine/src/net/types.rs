@@ -601,6 +601,11 @@ pub struct InterceptItem {
     pub kind: InterceptKind,
     /// Unix seconds when the message was held (intercept table "Time").
     pub ts: u64,
+    /// For a held response, its request's method and full URL (the
+    /// intercept table's "Method" and "URL"); empty for other items, whose
+    /// own bytes say them.
+    pub method: String,
+    pub url: String,
 }
 
 impl InterceptItem {
@@ -620,7 +625,16 @@ impl InterceptItem {
             tx,
             kind,
             ts: util::now_secs(),
+            method: String::new(),
+            url: String::new(),
         }
+    }
+
+    /// A held response's request method and URL.
+    pub fn for_request(mut self, method: &str, url: &str) -> Self {
+        self.method = method.to_string();
+        self.url = url.to_string();
+        self
     }
 }
 
