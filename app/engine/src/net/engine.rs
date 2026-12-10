@@ -1284,6 +1284,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                 Originals {
                     req: original_request(&req, &req_out),
                     resp: None,
+                    timing: None,
                 },
             );
             shared.log(&format!(
@@ -1348,6 +1349,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     // never sets TOOL, so post-request macros do not run on this path; the
     // flag is also saved/restored around them in `session_after`.)
     let exchange_reusable = LAST_EXCHANGE_REUSABLE.with(|c| c.get());
+    let up_timing = up.timing;
     if let Some(done) = sink.finish() {
         let reusable = client_keeps
             && done.clean
@@ -1377,6 +1379,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             Originals {
                 req: original_request(&req, &req_out),
                 resp: None,
+                timing: up_timing,
             },
         );
         shared.log(&format!(
@@ -1475,6 +1478,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                     Originals {
                         req: orig_req,
                         resp: None,
+                        timing: up_timing,
                     },
                 );
             } else {
@@ -1496,6 +1500,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                     Originals {
                         req: orig_req,
                         resp: orig_resp,
+                        timing: up_timing,
                     },
                 );
             }
@@ -1532,6 +1537,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                 Originals {
                     req: original_request(&req, &req_out),
                     resp: None,
+                    timing: None,
                 },
             );
             shared.log(&format!("Proxy error for {host}:{port}: {err}"));

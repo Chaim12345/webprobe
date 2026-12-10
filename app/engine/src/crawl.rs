@@ -2092,6 +2092,7 @@ pub fn replay_seen(shared: &Arc<Shared>, r: &SeenRequest) -> HistEntry {
             resp: Some(browser_response(h, b)),
             error: None,
             protocol: "HTTP/1.1",
+            timing: None,
         },
         (head, body) => {
             let missing = match (head.is_some(), body.is_some()) {

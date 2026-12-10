@@ -92,6 +92,9 @@ pub struct Upstream {
     /// written to a thread-local (AR-04, F6), so a sender on another thread
     /// still reports its own protocol.
     pub protocol: &'static str,
+    /// When the request went out and how long the response took, where the
+    /// exchange measured it (HTTP/1 on the wire; Burp's `TimingData`).
+    pub timing: Option<webprobe_support::hist::Timing>,
 }
 
 impl Default for Upstream {
@@ -100,6 +103,7 @@ impl Default for Upstream {
             resp: None,
             error: None,
             protocol: "HTTP/1.1",
+            timing: None,
         }
     }
 }

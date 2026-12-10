@@ -250,6 +250,9 @@ pub struct ProjectHistory {
     /// extensions changed them; None when that side was not changed.
     pub original_request: Option<webprobe_support::body::Body>,
     pub original_response: Option<webprobe_support::body::Body>,
+    /// When the request was sent and how long the response took (Burp's
+    /// `timingData()`); None for items saved before it was recorded.
+    pub timing: Option<webprobe_support::hist::Timing>,
 }
 
 /// The file form of [`ProjectHistory`] (unchanged since version 2):
@@ -290,6 +293,12 @@ struct HistoryOut<'a> {
     original_response: Option<std::borrow::Cow<'a, str>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     original_response_b64: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    time_sent_ms: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    start_response_ns: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    end_response_ns: Option<u64>,
 }
 
 #[derive(Deserialize)]
@@ -328,6 +337,12 @@ struct HistoryIn {
     original_response: Option<String>,
     #[serde(default)]
     original_response_b64: Option<String>,
+    #[serde(default)]
+    time_sent_ms: Option<u64>,
+    #[serde(default)]
+    start_response_ns: Option<u64>,
+    #[serde(default)]
+    end_response_ns: Option<u64>,
 }
 
 fn is_zero_port(p: &u16) -> bool {
@@ -396,6 +411,9 @@ impl Serialize for ProjectHistory {
             original_request_b64,
             original_response,
             original_response_b64,
+            time_sent_ms: self.timing.map(|t| t.sent_ms),
+            start_response_ns: self.timing.and_then(|t| t.start_nanos),
+            end_response_ns: self.timing.and_then(|t| t.end_nanos),
         }
         .serialize(s)
     }
@@ -437,6 +455,13 @@ impl<'de> Deserialize<'de> for ProjectHistory {
                     &decode_message(r, h.original_response_b64.as_deref()).into(),
                 )
             }),
+            timing: h
+                .time_sent_ms
+                .map(|sent_ms| webprobe_support::hist::Timing {
+                    sent_ms,
+                    start_nanos: h.start_response_ns,
+                    end_nanos: h.end_response_ns,
+                }),
         })
     }
 }
@@ -2635,6 +2660,7 @@ impl ProjectHistory {
             listener_port: e.listener_port,
             original_request: e.orig_req.clone(),
             original_response: e.orig_resp.clone(),
+            timing: e.timing,
         }
     }
 
@@ -2660,6 +2686,7 @@ impl ProjectHistory {
             listener_port: self.listener_port,
             orig_req: self.original_request.clone(),
             orig_resp: self.original_response.clone(),
+            timing: self.timing,
             ..Default::default()
         };
         let (params, extension, title, cookies) = crate::net::derive_history_fields(&e);
@@ -4226,6 +4253,7 @@ mod tests {
                 listener_port: 0,
                 original_request: None,
                 original_response: None,
+                timing: None,
             }],
             match_request: vec![ProjectRule {
                 enabled: true,
@@ -4489,6 +4517,7 @@ mod tests {
                 listener_port: 0,
                 original_request: None,
                 original_response: None,
+                timing: None,
             }],
             site_links: vec![("https://example.com".into(), "/unvisited".into())],
             scanner: ProjectScanner {
@@ -4758,6 +4787,46 @@ mod tests {
         assert!(!json.contains("original_"), "{json}");
         let back: ProjectHistory = serde_json::from_str(&json).unwrap();
         assert!(back.original_request.is_none() && back.original_response.is_none());
+    }
+
+    /// A history item keeps when its request was sent and how long the
+    /// response took through the project file (Burp's `timingData()`); an
+    /// unmeasured duration stays unmeasured, and an older item has none.
+    #[test]
+    fn history_timing_round_trips_and_older_items_load_without_it() {
+        let timing = webprobe_support::hist::Timing {
+            sent_ms: 1_796_000_000_123,
+            start_nanos: Some(61_000_000),
+            end_nanos: Some(212_500_000),
+        };
+        let entry = crate::net::HistEntry {
+            id: 9,
+            req_raw: b"GET / HTTP/1.1\r\n\r\n".to_vec().into(),
+            timing: Some(timing),
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&ProjectHistory::from_entry(&entry)).unwrap();
+        let back: ProjectHistory = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.to_entry().timing, Some(timing));
+
+        let half = webprobe_support::hist::Timing {
+            start_nanos: None,
+            ..timing
+        };
+        let entry = crate::net::HistEntry {
+            timing: Some(half),
+            ..entry
+        };
+        let json = serde_json::to_string(&ProjectHistory::from_entry(&entry)).unwrap();
+        assert!(!json.contains("start_response_ns"), "{json}");
+        let back: ProjectHistory = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.to_entry().timing, Some(half));
+
+        let old: ProjectHistory = serde_json::from_str(
+            r#"{"id":1,"timestamp":1,"method":"GET","host":"a","port":80,"path":"/","status":"","request":"GET / HTTP/1.1\r\n\r\n","response":null,"note":null}"#,
+        )
+        .unwrap();
+        assert!(old.to_entry().timing.is_none());
     }
 
     /// #942 review: save refuses what load would refuse.
@@ -5931,6 +6000,7 @@ mod tests {
                 listener_port: 0,
                 original_request: None,
                 original_response: None,
+                timing: None,
             })
             .collect();
 

@@ -125,10 +125,11 @@ pub fn send_from(
             "Slow upstream exchange (request and error text omitted)");
     }
     match r {
-        Ok((resp, protocol)) => Upstream {
+        Ok((resp, protocol, timing)) => Upstream {
             resp: Some(resp),
             error: None,
             protocol,
+            timing,
         },
         Err(e) => Upstream {
             resp: None,

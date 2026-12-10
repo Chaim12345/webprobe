@@ -89,6 +89,7 @@ final class Engine {
                 .on("edited", a -> Boolean.TRUE.equals(m.get("edited")))
                 .on("time", a -> java.time.ZonedDateTime.ofInstant(java.time.Instant.ofEpochSecond((long) Wire.num(m.get("time"))), java.time.ZoneId.systemDefault()))
                 .on("listenerPort", a -> (int) Wire.num(m.get("listenerPort")))
+                .on("timingData", a -> Messages.timing(m.get("timing")))
                 .on("id", a -> id)
                 .on("contains", a -> a[0] instanceof java.util.regex.Pattern p ? p.matcher(notes).find() || rr.request().contains(p) || (resp != null && resp.contains(p))
                         : notesContain(notes, (String) a[0], (Boolean) a[1]) || rr.request().contains((String) a[0], (Boolean) a[1]) || (resp != null && resp.contains((String) a[0], (Boolean) a[1])))

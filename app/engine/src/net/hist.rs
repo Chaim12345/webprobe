@@ -249,6 +249,7 @@ pub fn record_entry_verbatim(
         edited,
         orig_req: None,
         orig_resp: None,
+        timing: None,
         extension: String::new(),
         title: String::new(),
         cookies: String::new(),
@@ -260,6 +261,7 @@ pub fn record_entry_verbatim(
     annotate(&mut e, ann);
     // #942: the originals ride on the row from the start, so a snapshot,
     // an autosave or the history table never sees the row without them.
+    e.timing = originals.timing;
     if originals.req.is_some() || originals.resp.is_some() {
         e.orig_req = originals.req.as_ref().map(webprobe_support::body::spill);
         e.orig_resp = originals.resp.as_ref().map(webprobe_support::body::spill);
@@ -390,6 +392,10 @@ fn organizer_browser_entry(shared: &Shared, id: u64) -> Option<HistEntry> {
 pub struct Originals {
     pub req: Option<webprobe_support::body::Body>,
     pub resp: Option<webprobe_support::body::Body>,
+    /// Not an original, but known at the same moment and kept on the row
+    /// from the start for the same reason: when the request went out and
+    /// how long the response took (Burp's `timingData()`).
+    pub timing: Option<webprobe_support::hist::Timing>,
 }
 
 /// `/show/<id>`: the stored response verbatim. `/repeat/<id>`: make the

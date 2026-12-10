@@ -3301,6 +3301,7 @@ fn listener_restart_keeps_history() {
         ip: String::new(),
         diffs: 0,
         item_uuid: None,
+        timing: None,
     });
     assert!(set_listeners(&shared, vec![ListenerSpec::new("127.0.0.1", free_port())]).is_ok());
     std::thread::sleep(Duration::from_millis(600));
@@ -5554,4 +5555,44 @@ fn write_nonblocking_waits_for_a_slow_reader_and_delivers_everything() {
     let got = reader.join().unwrap();
     assert_eq!(got.len(), expected.len());
     assert!(got == expected, "bytes arrive in order");
+}
+
+/// Burp's TimingData for an exchange: the first byte of a response whose
+/// head comes 60 ms after the request and whose body comes 150 ms later
+/// gives a start near 60 ms and an end near 210 ms.
+#[test]
+fn exchange_times_the_first_and_last_byte_of_the_response() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = std::io::Read::read(&mut s, &mut buf);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        std::io::Write::write_all(&mut s, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n").unwrap();
+        std::io::Write::flush(&mut s).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        std::io::Write::write_all(&mut s, b"ok").unwrap();
+    });
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let before = webprobe_support::util::now_millis();
+    let (resp, _, timing) = crate::net::exchange(
+        &mut stream,
+        b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        None,
+    )
+    .unwrap();
+    server.join().unwrap();
+    assert!(resp.ends_with(b"ok"));
+    let ms = |n: Option<u64>| n.unwrap() / 1_000_000;
+    let (start, end) = (ms(timing.start_nanos), ms(timing.end_nanos));
+    assert!((50..200).contains(&start), "start {start} ms");
+    assert!(
+        end >= start + 140 && end < 2000,
+        "start {start} ms, end {end} ms"
+    );
+    assert!(timing.sent_ms >= before && timing.sent_ms <= before + 1000);
 }

@@ -829,6 +829,7 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
             resp: fr.response,
             error: fr.error,
             protocol: fr.protocol,
+            timing: None,
         };
         let followed = fr.followed;
         let source = net::RepResponseSource {

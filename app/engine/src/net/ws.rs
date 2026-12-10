@@ -798,6 +798,7 @@ fn handshake_originals(upstream: &[u8], delivered: &[u8]) -> super::hist::Origin
     super::hist::Originals {
         req: None,
         resp: (upstream != delivered).then(|| upstream.to_vec().into()),
+        timing: None,
     }
 }
 
