@@ -5779,7 +5779,7 @@ fn a_scan_with_login_credentials_reaches_a_page_behind_the_login() {
 #[test]
 fn a_second_scan_of_the_same_items_audits_them_again() {
     let (port, hits) = guestbook(false);
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     let items = || {
         vec![
             guestbook_entry(port, "POST", "/comment", "c=hi"),
@@ -5802,7 +5802,7 @@ fn a_second_scan_of_the_same_items_audits_them_again() {
 #[test]
 fn a_second_crawl_and_audit_of_the_same_start_url_audits_again() {
     let (port, hits) = guestbook(false);
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     let start = vec![format!("http://127.0.0.1:{port}/list")];
     crate::scan::engine::crawl_and_audit(&shared, &start, false);
     let first = hits.swap(0, Ordering::SeqCst);
