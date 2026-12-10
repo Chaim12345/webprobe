@@ -2037,9 +2037,18 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                             let mut pick = None;
                             let h = ui.available_height();
                             let sel = app.target.entry;
+                            // #1335: Ctrl and Shift click build a multi-row
+                            // selection; the row menu acts on all of it when
+                            // the clicked row is part of it (Burp's rule).
+                            let order: Vec<u64> = rows.iter().map(|&(c, e)| site_key((c, e.id))).collect();
+                            app.target.site_multi.retain_visible(&order);
+                            let multi = app.target.site_multi.clone();
+                            let mut click = None;
+                            let mut menu: Option<(u64, &'static str)> = None;
                             table::table_body(ui, "site_contents", &cols, &rows, &mut st, 19.0, h, &mut |&(is_crawl, e), ui| {
                                 let rr = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 19.0));
-                                if sel == Some((is_crawl, e.id)) {
+                                let key = site_key((is_crawl, e.id));
+                                if sel == Some((is_crawl, e.id)) || multi.ids.contains(&key) {
                                     ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
                                 }
                                 let row = ui.horizontal(|ui| {
@@ -2058,11 +2067,41 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                                 }).response.interact(egui::Sense::click());
                                 if row.clicked() {
                                     pick = Some((is_crawl, e.id));
+                                    let m = ui.input(|i| i.modifiers);
+                                    click = Some((key, m.command, m.shift));
                                 }
+                                row.context_menu(|ui| {
+                                    ui.set_min_width(240.0);
+                                    let n = multi.targets(&order, key).len();
+                                    let head = if n > 1 { format!("{n} items selected") } else { format!("{}{}", history_host(e), e.path) };
+                                    ui.label(RichText::new(head).strong().size(12.5));
+                                    ui.separator();
+                                    for (label, cmd) in [("Add to scope", "scope"), ("Scan", "scan"), ("Passive scan selected items", "passive")] {
+                                        if ui.button(label).clicked() {
+                                            menu = Some((key, cmd));
+                                            ui.close();
+                                        }
+                                    }
+                                    ui.separator();
+                                    // #1335: Burp's "Record an issue" takes
+                                    // "one or more rows in Target > Site map".
+                                    match crate::manual_issue_ui::record_menu(ui, true, e.resp_raw.is_some()) {
+                                        Some(crate::manual_issue_ui::Pick::Create) => menu = Some((key, "issue_create")),
+                                        Some(crate::manual_issue_ui::Pick::AddTo) => menu = Some((key, "issue_add")),
+                                        None => {}
+                                    }
+                                });
                             });
                             app.target.table = st;
                             if pick.is_some() {
                                 app.target.entry = pick;
+                            }
+                            if let Some((key, ctrl, shift)) = click {
+                                app.target.site_multi.click(&order, key, ctrl, shift);
+                            }
+                            if let Some((key, cmd)) = menu {
+                                let targets = site_selection_entries(&rows, &app.target.site_multi.targets(&order, key));
+                                site_rows_command(app, &targets, cmd);
                             }
                             // Extension hotkeys of the site-map contents
                             // table: on the selected row, while no text
@@ -2169,6 +2208,64 @@ pub(crate) fn site_sort_key(e: &net::HistEntry, col: usize) -> String {
     }
 }
 
+/// #1335: one site map Contents row as a single `u64` for the table's
+/// multi-row selection. Proxy history and crawler items number
+/// independently, so the crawl flag takes the top bit.
+pub(crate) fn site_key((is_crawl, id): (bool, u64)) -> u64 {
+    id | (u64::from(is_crawl) << 63)
+}
+
+/// #1335: the selected rows, in table order, for `keys` from `site_key`.
+pub(crate) fn site_selection_entries(
+    rows: &[(bool, &net::HistEntry)],
+    keys: &[u64],
+) -> Vec<net::HistEntry> {
+    rows.iter()
+        .filter(|&&(c, e)| keys.contains(&site_key((c, e.id))))
+        .map(|&(_, e)| e.clone())
+        .collect()
+}
+
+/// #1335: a site map Contents menu command on the selected rows. Scope,
+/// scan and passive scan work from each row's own messages, so crawler
+/// rows and history rows are treated alike; Record an issue attaches every
+/// row's request, with its response when it has one, and prefills from the
+/// first row in table order (as the HTTP history does, #1333).
+fn site_rows_command(app: &mut App, entries: &[net::HistEntry], cmd: &str) {
+    let Some(first) = entries.first() else { return };
+    match cmd {
+        "issue_create" | "issue_add" => {
+            let pick = if cmd == "issue_create" {
+                crate::manual_issue_ui::Pick::Create
+            } else {
+                crate::manual_issue_ui::Pick::AddTo
+            };
+            let messages: Vec<(Vec<u8>, Option<Vec<u8>>)> = entries
+                .iter()
+                .map(|e| {
+                    (
+                        util::restore_binary_body(
+                            crate::reqfmt::request_for_tools(&e.req_raw).as_bytes(),
+                        ),
+                        e.resp_raw.as_ref().map(|b| b.to_vec()),
+                    )
+                })
+                .collect();
+            if let [(q, s)] = messages.as_slice() {
+                crate::manual_issue_ui::open_for_entry(app, pick, first, q, s.as_deref());
+            } else {
+                let refs: Vec<(&[u8], Option<&[u8]>)> = messages
+                    .iter()
+                    .map(|(q, s)| (q.as_slice(), s.as_deref()))
+                    .collect();
+                crate::manual_issue_ui::open_for_entries(app, pick, first, &refs);
+            }
+        }
+        "scope" | "scan" | "passive" => history::bulk_history_command(app, entries, cmd),
+        _ => {}
+    }
+}
+
 /// The site map row a selection key points at. Proxy history and crawler items
 /// number independently, so the id alone is ambiguous: the key is (is_crawl, id).
 pub(crate) fn find_site_entry<'a>(
@@ -2249,6 +2346,41 @@ mod site_selection_tests {
             ..Default::default()
         };
         assert_eq!(site_sort_key(&body, 3), "true");
+    }
+
+    /// #1335: a multi-row selection keeps a crawler row and a history row
+    /// with the same id apart, and hands the commands the selected rows in
+    /// table order.
+    #[test]
+    fn multi_row_selection_keys_rows_by_source_and_keeps_table_order() {
+        let entry = |id, path: &str| net::HistEntry {
+            id,
+            path: path.into(),
+            ..Default::default()
+        };
+        let (h7, c7, h9) = (entry(7, "/hist7"), entry(7, "/crawl7"), entry(9, "/hist9"));
+        assert_ne!(site_key((false, 7)), site_key((true, 7)));
+        assert_eq!(site_key((false, 7)), 7);
+        let rows = vec![(false, &h9), (true, &c7), (false, &h7)];
+        let order: Vec<u64> = rows.iter().map(|&(c, e)| site_key((c, e.id))).collect();
+        let mut multi = table::MultiSelect::default();
+        multi.click(&order, site_key((false, 7)), false, false);
+        multi.click(&order, site_key((false, 9)), true, false);
+        // The crawler row with the same id is not selected.
+        let picked = site_selection_entries(&rows, &multi.targets(&order, site_key((false, 7))));
+        let paths: Vec<_> = picked.iter().map(|e| e.path.as_str()).collect();
+        assert_eq!(paths, ["/hist9", "/hist7"]);
+        // A right-click outside the selection acts on that row alone.
+        let one = site_selection_entries(&rows, &multi.targets(&order, site_key((true, 7))));
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].path, "/crawl7");
+        // Shift extends over every row between, crawler rows included.
+        multi.click(&order, site_key((false, 9)), false, false);
+        multi.click(&order, site_key((false, 7)), false, true);
+        assert_eq!(
+            site_selection_entries(&rows, &multi.targets(&order, site_key((true, 7)))).len(),
+            3
+        );
     }
 
     #[test]
