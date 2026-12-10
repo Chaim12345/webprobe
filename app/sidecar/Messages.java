@@ -32,9 +32,12 @@ final class Messages {
     // ------------------------------------------------------------ service
 
     record Svc(String host, int port, boolean secure) {
+        /** burp.Zw6q.toString: an IPv6 literal is bracketed, and the port is
+         *  left out only when it is the scheme's own. */
         String origin() {
-            boolean dflt = port == 0 || port == (secure ? 443 : 80);
-            return (secure ? "https://" : "http://") + host + (dflt ? "" : ":" + port);
+            String h = host != null && host.indexOf(':') >= 0 && !host.startsWith("[") ? "[" + host + "]" : host;
+            boolean dflt = port == (secure ? 443 : 80);
+            return (secure ? "https://" : "http://") + h + (dflt ? "" : ":" + port);
         }
     }
 
@@ -43,14 +46,20 @@ final class Messages {
                 .on("host", a -> s.host())
                 .on("port", a -> s.port())
                 .on("secure", a -> s.secure())
+                // Burp resolves through its own resolver and gives "" when the
+                // host does not resolve (burp.Zw6q.ipAddress).
                 .on("ipAddress", a -> {
                     try { return java.net.InetAddress.getByName(s.host()).getHostAddress(); }
-                    catch (Exception e) { throw new IllegalStateException("cannot resolve " + s.host(), e); }
+                    catch (Exception e) { return ""; }
                 })
                 // burp.Zw6q: host (case-sensitive), port and TLS; NetBeans-style hash.
                 .on("equals", a -> a[0] instanceof HttpService h && h.secure() == s.secure() && h.port() == s.port() && s.host().equals(h.host()))
                 .on("hashCode", a -> 89 * (89 * (89 * 3 + (s.host() == null ? 0 : s.host().hashCode())) + s.port()) + (s.secure() ? 1 : 0))
-                .text(s.origin())
+                // A null host is accepted; Burp's toString then fails on it.
+                .on("toString", 0, a -> {
+                    if (s.host() == null) throw new NullPointerException("Cannot invoke \"String.isEmpty()\" because \"<parameter1>\" is null");
+                    return s.origin();
+                })
                 .as(HttpService.class);
     }
 
@@ -175,7 +184,7 @@ final class Messages {
     /** HttpHeader.httpHeader(line) as Burp parses it (burp.Zs7t): split at the
      *  first colon, drop one space after it, and keep the line as toString. */
     static HttpHeader headerLine(String line) {
-        int c = line.indexOf(':');
+        int c = line.indexOf(":");
         int v = c != -1 && c + 1 < line.length() && line.charAt(c + 1) == ' ' ? c + 2 : c + 1;
         String name = c == -1 ? line : line.substring(0, c);
         String value = c == -1 ? "" : line.substring(v);
