@@ -353,29 +353,39 @@ fn extension_drop_shared() -> Arc<Shared> {
 }
 
 fn assert_extension_drop_page(response: &[u8]) {
+    // Burp 2026.7.1's page, headers and escaping (golden montoya-proxy):
+    // no length, the connection closes.
     let parsed = util::parse_http(response);
     assert_eq!(parsed.first, "HTTP/1.1 200 OK");
     assert_eq!(
         util::get_header(&parsed.headers, "Content-Type").as_deref(),
         Some("text/html; charset=utf-8")
     );
-    let body_start = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
-    let body = &response[body_start..];
     assert_eq!(
-        util::get_header(&parsed.headers, "Content-Length")
-            .unwrap()
-            .parse::<usize>()
-            .unwrap(),
-        body.len()
+        util::get_header(&parsed.headers, "Connection").as_deref(),
+        Some("close")
     );
-    let html = std::str::from_utf8(body).unwrap();
-    assert!(html.starts_with("<!doctype html>"));
-    assert!(html.contains("An extension dropped the request."));
-    assert!(html.contains("not sent to the destination server"));
+    assert!(util::get_header(&parsed.headers, "Content-Length").is_none());
+    let body_start = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let html = std::str::from_utf8(&response[body_start..]).unwrap();
+    assert!(html.starts_with("<html><head><title>WebProbe</title>"));
+    assert!(html.contains("<p>Request&#32;was&#32;dropped&#32;by&#32;Burp&#32;extension&#46;</p>"));
+    assert!(html.ends_with("</html>\r\n"));
     assert!(
         !html.contains("<script>"),
         "request content must not be reflected"
     );
+}
+
+/// Burp keeps a dropped request in Proxy history, without a response.
+fn assert_dropped_in_history(shared: &Shared, count: usize) {
+    let entries = shared.history.snapshot();
+    assert_eq!(
+        entries.len(),
+        count,
+        "one history entry per dropped request"
+    );
+    assert!(entries.iter().all(|e| e.resp_raw.is_none()));
 }
 
 #[test]
@@ -442,10 +452,7 @@ fn extension_drop_returns_html_without_contacting_origin() {
             origin.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
-        assert!(
-            shared.history.snapshot().is_empty(),
-            "not an origin response"
-        );
+        assert_dropped_in_history(&shared, 1);
     }
 }
 
@@ -485,7 +492,7 @@ fn extension_drop_head_returns_get_metadata_without_a_body_or_origin_connection(
         origin.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
-    assert!(shared.history.snapshot().is_empty());
+    assert_dropped_in_history(&shared, 2);
 }
 
 #[test]
@@ -536,7 +543,7 @@ fn extension_drop_returns_html_through_https_connect_without_contacting_origin()
         origin.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
-    assert!(shared.history.snapshot().is_empty());
+    assert_dropped_in_history(&shared, 1);
 }
 
 #[test]
@@ -4689,8 +4696,8 @@ fn connect_tunnel_inner_destination_follows_configured_listener_redirect() {
 #[test]
 fn connect_tunnel_inner_request_dropped_by_extension_has_zero_egress() {
     // A denied inner destination (extension drop) gets the local drop page;
-    // no bytes leave toward any destination and nothing is recorded as an
-    // origin exchange, exactly as for a direct request.
+    // no bytes leave toward any destination and history keeps the request
+    // without a response, exactly as for a direct request.
     let shared = extension_drop_shared();
     let origin = TcpListener::bind("127.0.0.1:0").unwrap();
     origin.set_nonblocking(true).unwrap();
@@ -4727,10 +4734,7 @@ fn connect_tunnel_inner_request_dropped_by_extension_has_zero_egress() {
         std::io::ErrorKind::WouldBlock,
         "a dropped inner request has zero egress"
     );
-    assert!(
-        shared.history.snapshot().is_empty(),
-        "a dropped request is not an origin exchange"
-    );
+    assert_dropped_in_history(&shared, 1);
 }
 
 #[test]

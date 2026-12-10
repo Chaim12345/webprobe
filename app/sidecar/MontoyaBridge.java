@@ -443,7 +443,11 @@ public class MontoyaBridge {
                         InterceptedRequest ir = (InterceptedRequest) Messages.request(raw, svc, extras(id, ann, tool, null, listener, net), InterceptedRequest.class);
                         Object act = pass == 0 ? h.handleRequestReceived(ir) : h.handleRequestToBeSent(ir);
                         Verdict v = verdict(act, ann);
-                        if (v.drop) { drop = true; break; }
+                        // Burp acts only on the received stage's drop: the
+                        // to-be-sent action is stored and never read
+                        // (burp.Zhsq.Zq, ProxyHandlerStageRunner), so its
+                        // edits and annotations apply and a drop does not.
+                        if (v.drop && pass == 0) { drop = true; break; }
                         if (v.raw != null) raw = v.raw;
                     }
                 }
@@ -468,7 +472,7 @@ public class MontoyaBridge {
                         InterceptedResponse ir = (InterceptedResponse) Messages.response(raw, extras(id, ann, tool, init, listener, net), InterceptedResponse.class);
                         Object act = pass == 0 ? h.handleResponseReceived(ir) : h.handleResponseToBeSent(ir);
                         Verdict v = verdict(act, ann);
-                        if (v.drop) { drop = true; break; }
+                        if (v.drop && pass == 0) { drop = true; break; }
                         if (v.raw != null) raw = v.raw;
                     }
                 }
