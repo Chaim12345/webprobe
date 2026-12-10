@@ -774,6 +774,28 @@ fn startup_chooser_allowed(autosave: bool, project_file: Option<&str>) -> bool {
     autosave && project_file.is_none()
 }
 
+/// `--help`, laid out as Burp 2026.7's (`burpsuite.jar --help`): Burp's
+/// flags in Burp's order with what each does in WebProbe, then WebProbe's
+/// own (F-11, #1305).
+pub(crate) const USAGE: &str = "Usage:
+--help                            Print this message
+--version                         Print version details
+--disable-extensions              Prevent loading of extensions on startup
+--diagnostics                     Print diagnostic information
+--use-defaults                    Start with default settings (the saved hotkeys are not read)
+--collaborator-server             Not supported: WebProbe does not run a Collaborator server
+--collaborator-config             Not supported: WebProbe does not run a Collaborator server
+--data-dir                        Specify data directory
+--project-file                    Open the specified project file
+--config-file                     Load the specified project configuration file(s); this option may be repeated to load multiple files
+--user-config-file                Load the specified user configuration file(s); this option may be repeated to load multiple files
+--auto-repair                     Accepted and ignored; WebProbe does not repair project files
+--unpause-spider-and-scanner      Accepted; WebProbe does not pause scans when it opens a project (each resumes as it was saved)
+--disable-auto-update             Accepted; WebProbe has no auto update
+--temporary-project               Start a temporary project: nothing is saved or restored
+--screenshot                      Draw about 120 frames without taking focus, save the window as the given PNG file and exit
+";
+
 fn main() {
     // #1191: Script-mode match and replace rules run through the sidecar.
     webprobe_core::mr_script::install();
@@ -840,6 +862,31 @@ fn main() {
                 i += 2;
             }
             "--unpause-spider-and-scanner" => i += 1,
+            // F-11: Burp's other flags. WebProbe has no updater, so there
+            // is nothing to suppress.
+            "--disable-auto-update" => i += 1,
+            "--use-defaults" => {
+                // Start with default settings: the user-level settings
+                // WebProbe keeps (the hotkeys file) are not read. The
+                // previous session's autosave is left alone, so nothing a
+                // later autosave writes can replace it.
+                // SAFETY: no worker threads exist yet; gl_env ran first.
+                unsafe { std::env::set_var("WEBPROBE_USE_DEFAULTS", "1") };
+                i += 1;
+            }
+            "--auto-repair" => {
+                eprintln!(
+                    "--auto-repair: accepted and ignored; WebProbe does not repair project files (a file that cannot be read is reported when it opens)"
+                );
+                i += 1;
+            }
+            "--collaborator-server" | "--collaborator-config" => {
+                eprintln!(
+                    "{}: WebProbe does not run a Collaborator server. Point WebProbe at a Burp Collaborator server or an interactsh server instead (Project options > Collaborator, or webprobe-headless --collaborator SERVER).",
+                    args[i]
+                );
+                std::process::exit(2);
+            }
             "--disable-extensions" => {
                 disable_extensions = true;
                 i += 1;
@@ -870,9 +917,7 @@ fn main() {
                 return;
             }
             "--help" => {
-                println!(
-                    "usage: webprobe [--project-file FILE] [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--disable-extensions] [--temporary-project] [--data-dir DIR] [--diagnostics] [--screenshot FILE]"
-                );
+                print!("{USAGE}");
                 return;
             }
             _ => i += 1,
@@ -1663,5 +1708,45 @@ mod layering_tests {
             });
             assert!(!found, "core/Cargo.toml must not depend on {gui}");
         }
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    /// F-11 (#1305): `--help` lists every flag Burp 2026.7's `--help`
+    /// lists, in Burp's order, and says what each does in WebProbe.
+    #[test]
+    fn help_lists_burps_flags_in_burps_order() {
+        let burp = [
+            "--help",
+            "--version",
+            "--disable-extensions",
+            "--diagnostics",
+            "--use-defaults",
+            "--collaborator-server",
+            "--collaborator-config",
+            "--data-dir",
+            "--project-file",
+            "--developer-extension-class-name",
+            "--config-file",
+            "--user-config-file",
+            "--auto-repair",
+            "--unpause-spider-and-scanner",
+            "--disable-auto-update",
+        ];
+        let flags: Vec<&str> = super::USAGE
+            .lines()
+            .filter_map(|l| l.split_whitespace().next())
+            .filter(|w| w.starts_with("--"))
+            .collect();
+        // Burp's flags appear in Burp's order (WebProbe's own follow).
+        let in_order: Vec<&str> = flags.iter().copied().filter(|f| burp.contains(f)).collect();
+        let expected: Vec<&str> = burp
+            .iter()
+            .copied()
+            .filter(|f| *f != "--developer-extension-class-name")
+            .collect();
+        assert_eq!(in_order, expected);
+        assert!(super::USAGE.starts_with("Usage:\n"));
     }
 }
