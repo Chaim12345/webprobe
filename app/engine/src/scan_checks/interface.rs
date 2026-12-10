@@ -88,6 +88,7 @@ pub static POINT_CHECKS: &[&dyn PointCheck] = &[
     &OpenRedirect,
     &SqlErrorInjection,
     &SqlBooleanInjection,
+    &SqlTimeInjection,
     &XmlInjectionOob,
     &XmlInjectionError,
     &LdapInjection,

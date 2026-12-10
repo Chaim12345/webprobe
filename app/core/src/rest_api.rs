@@ -1984,6 +1984,7 @@ mod tests {
                 resp: None,
                 raw: Vec::new(),
                 body: String::new(),
+                elapsed_ms: 0,
             },
             oob: Vec::new(),
             smtp: Vec::new(),

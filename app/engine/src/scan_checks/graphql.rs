@@ -1000,8 +1000,8 @@ impl PointCheck for LightProbes {
 /// burp.Zfw7 verdict). Each `nslookup -q=cname` payload carries its own
 /// Collaborator id; a DNS CNAME lookup of that id (burp.Zing.ZR) raises "OS
 /// command injection", high and firm (burp.Zwvy.ZR: Zrh confidence 2,
-/// severity 4). Burp's other flow (burp.Zxom, `ping` delays) is timing-based
-/// and not ported. Runs only when the scan has Collaborator ids.
+/// severity 4). Burp's other flow (burp.Zxom, `ping` delays) is timing-based:
+/// the engine is in `scan::timing`, this family is not wired to it yet. Runs only when the scan has Collaborator ids.
 pub struct OsCommandInjection;
 
 impl PointCheck for OsCommandInjection {
@@ -2040,7 +2040,7 @@ impl PointCheck for ClientTemplateInjection {
 
 /// PHP code injection, echo-based (burp.Zsn3 -> Zgeo.Zv -> Zxvv), on
 /// file-upload points only (Zcgg.Zw: the multipart parts that carry a
-/// filename). Burp's timing half of Zsn3 (Zwj_) is not ported.
+/// filename). Burp's timing half of Zsn3 (Zwj_) is not wired yet (`scan::timing`).
 pub struct PhpCodeInjection;
 
 impl PointCheck for PhpCodeInjection {

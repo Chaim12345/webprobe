@@ -223,5 +223,7 @@ pub fn scan_list<'a, S: TimedSend>(
     Outcome::Miss
 }
 
+pub mod sql;
+
 #[cfg(test)]
 mod tests;
