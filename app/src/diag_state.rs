@@ -12,6 +12,14 @@ pub struct DiagState {
     /// Status-bar memory gauge cache (process MB, machine MB).
     pub mem: (f64, f64),
     pub mem_at: Option<std::time::Instant>,
+    /// Proxied-message counter seen at the last frame: a change means live
+    /// traffic, which keeps the periodic repaint at the busy cadence so the
+    /// tail of a coalesced wake burst shows without waiting for the idle tick
+    /// (was `App::last_messages`; F-15 #1309).
+    pub last_messages: usize,
+    /// Whether the engine's wake-up calls point at this window yet (was
+    /// `App::waker_installed`).
+    pub waker_installed: bool,
 }
 
 impl Default for DiagState {
@@ -24,6 +32,8 @@ impl Default for DiagState {
             screenshot: None,
             mem: (0.0, 0.0),
             mem_at: None,
+            last_messages: 0,
+            waker_installed: false,
         }
     }
 }

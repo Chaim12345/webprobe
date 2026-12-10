@@ -31,6 +31,9 @@ pub struct ComparerState {
     pub export_path: String,
     /// Which Compare button opened the window (Words, Bytes, Characters).
     pub unit_label: &'static str,
+    /// The engine-side comparison of the two selected items (was
+    /// `App::comparer_state`; F-15 #1309).
+    pub analysis: analysis::ComparerState,
 }
 impl ComparerState {
     /// Add an item from bytes (a response, a file): shown as text, compared
@@ -170,6 +173,7 @@ impl Default for ComparerState {
                 .display()
                 .to_string(),
             unit_label: "Words",
+            analysis: analysis::ComparerState::default(),
         }
     }
 }
@@ -374,6 +378,9 @@ pub struct RepeaterState {
     /// (`ff` and `fe` are both U+FFFD), so the text alone cannot say which
     /// bytes a tab holds.
     pub bodies: std::collections::HashMap<u64, Vec<u8>>,
+    /// Repeater tab groups (R-12): membership and colours, the create/edit
+    /// dialog and the group send in flight (was `App::rep_grp`; F-15 #1309).
+    pub groups: crate::repeater_groups::RepGroupState,
 }
 
 /// Where the body of request text starts.
@@ -488,6 +495,7 @@ impl Default for RepeaterState {
             view: 0,
             req_view: 1,
             bodies: Default::default(),
+            groups: Default::default(),
         }
     }
 }

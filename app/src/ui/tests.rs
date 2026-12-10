@@ -1537,7 +1537,8 @@ fn send_group_items_carry_the_bytes_of_a_binary_body() {
     };
     webprobe_core::util::remember_binary_body(&raw);
     app.repeater.capture_body(tab, &text);
-    app.rep_grp
+    app.repeater
+        .groups
         .groups
         .push(webprobe_core::send_group::RepGroup {
             id: 7,
@@ -1937,7 +1938,8 @@ fn a_group_send_needs_every_tab_targeted() {
         reps[1].request = "GET / HTTP/1.1\r\nHost: b.test\r\n\r\n".into();
         (reps[0].id, reps[1].id)
     };
-    app.rep_grp
+    app.repeater
+        .groups
         .groups
         .push(webprobe_core::send_group::RepGroup {
             id: 9,
@@ -1951,7 +1953,7 @@ fn a_group_send_needs_every_tab_targeted() {
     app.repeater.update_cl = true;
     let before = app.shared.repeaters.lock()[1].request.clone();
     crate::repeater_groups::send(&mut app, 9, webprobe_core::send_group::GroupMode::Separate);
-    assert!(app.rep_grp.send.is_none(), "nothing started");
+    assert!(app.repeater.groups.send.is_none(), "nothing started");
     assert_eq!(app.shared.repeaters.lock()[1].request, before);
     app.shared.repeaters.lock()[1].host = "b.test".into();
     assert_eq!(crate::repeater_groups::group_sni(&app, 9), Ok(None));

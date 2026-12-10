@@ -275,7 +275,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
     // R-12: the Repeater groups, members as positions in the saved tab list.
     let locked_rep_groups = {
         let order: Vec<u64> = app.shared.repeaters.lock().iter().map(|r| r.id).collect();
-        webprobe_core::send_group::to_project(&app.rep_grp.groups, &order)
+        webprobe_core::send_group::to_project(&app.repeater.groups.groups, &order)
     };
     // AR-05: live passive audits run on their own thread. Give the queued
     // ones a moment, so a save right after the last response holds its
@@ -961,7 +961,7 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
         app.repeater.sni = sni;
         // R-12: the project's groups over the tabs' fresh ids.
         let fresh: Vec<u64> = app.shared.repeaters.lock().iter().map(|r| r.id).collect();
-        app.rep_grp.groups =
+        app.repeater.groups.groups =
             webprobe_core::send_group::from_project(&data.repeater_groups, &fresh, || {
                 app.shared.rep.new_tab_id()
             });
@@ -1605,9 +1605,9 @@ fn restore_comparer_view(app: &mut App, view: &project::ProjectComparerView) {
         "Characters" => crate::compare::Unit::Chars,
         _ => crate::compare::Unit::Words,
     };
-    app.comparer_state.left = app.comparer.items.get(a).cloned().unwrap_or_default();
-    app.comparer_state.right = app.comparer.items.get(b).cloned().unwrap_or_default();
-    app.comparer_state.recompute();
+    app.comparer.analysis.left = app.comparer.items.get(a).cloned().unwrap_or_default();
+    app.comparer.analysis.right = app.comparer.items.get(b).cloned().unwrap_or_default();
+    app.comparer.analysis.recompute();
     app.comparer.diff_cursor = [None; 2];
     app.comparer.result = Some(crate::compare::compare(
         &app.comparer.bytes_of(a),

@@ -128,20 +128,13 @@ pub type SiteCache = (Vec<net::HistEntry>, Vec<(String, String)>, Vec<bool>);
 pub struct App {
     pub bambdas: bambda_ui::State,
     pub shared: Arc<net::Shared>,
-    /// Proxied-message counter seen at the last frame: a change means live
-    /// traffic, which keeps the periodic repaint at the busy cadence so the
-    /// tail of a coalesced wake burst shows without waiting for the idle tick.
-    pub last_messages: usize,
     pub tab: ui::Tab,
     pub proxy_sub: usize,
-    /// Whether the engine's wake-up calls point at this window yet.
-    pub waker_installed: bool,
     /// UI automation hook. Live only in a build with the opt-in `mcp` feature
     /// (QA/CI); a no-op in the default build, and idle during `cargo test`.
     pub mcp: mcp_hook::Mcp,
     /// WebProbe AI (Burp AI slot).
     pub ai: ai::AiChat,
-    pub comparer_state: analysis::ComparerState,
     pub collab_state: collab_runtime::SharedCollaborator,
     /// The session macro editor's name and request text.
     pub macro_ed: sessions_ui::MacroEditor,
@@ -150,9 +143,6 @@ pub struct App {
     /// Reporting, engagement tools, content discovery, crash recovery.
     pub eng: engagement::State,
     pub repeater: tool_state::RepeaterState,
-    /// Repeater tab groups (R-12): membership and colours, the create/edit
-    /// dialog and the group send in flight.
-    pub rep_grp: repeater_groups::RepGroupState,
     pub comparer: tool_state::ComparerState,
     pub decoder: tool_state::DecoderState,
     pub sequencer: tool_state::SequencerState,
@@ -493,20 +483,20 @@ impl eframe::App for App {
         // a notice arrives (Shared::set_waker), so idle redraws are rare: once
         // a second for the clock and memory gauge, or five times a second
         // while a tool is working and its progress should move.
-        if !self.waker_installed {
+        if !self.diag.waker_installed {
             let c = ctx.clone();
             self.shared.set_waker(Arc::new(move || c.request_repaint()));
             let c = ctx.clone();
             notice::set_waker(Arc::new(move || c.request_repaint()));
-            self.waker_installed = true;
+            self.diag.waker_installed = true;
         }
         // Live proxy traffic counts as busy: Shared::wake coalesces bursts,
         // so the events at the tail of a burst rely on the periodic repaint;
         // the busy cadence (200 ms) shows them promptly instead of the idle
         // one (1 s).
         let messages = self.shared.messages.load(Ordering::SeqCst);
-        let fresh_traffic = messages != self.last_messages;
-        self.last_messages = messages;
+        let fresh_traffic = messages != self.diag.last_messages;
+        self.diag.last_messages = messages;
         let busy = self.shared.scan.is_busy()
             || self.shared.rep.is_busy()
             || crate::intruder_ui::is_running(self)
@@ -709,7 +699,6 @@ impl App {
         App {
             bambdas: bambda_ui::State::default(),
             shared,
-            last_messages: 0,
             tab: ui::Tab::Dashboard,
             proxy_sub: std::env::var("WEBPROBE_PROXY_SUB")
                 .ok()
@@ -720,20 +709,17 @@ impl App {
                 .unwrap_or(0),
             // QA hook: WEBPROBE_SELECT_ID=<id> preselects a row so the selected-row
             // highlight can be inspected without a pointer.
-            waker_installed: false,
             mcp: mcp_hook::Mcp::for_app(),
             // Proxy history opens newest-first, like Burp's HTTP history.
             ai: ai::AiChat::default(),
             // WEBPROBE_EXT_PAGE=<index> opens that Extensions sub-page at
             // start (scripted runs and screenshots, like WEBPROBE_TAB).
             // Burp starts with no Intruder request (its "To get started" state).
-            comparer_state: analysis::ComparerState::default(),
             collab_state,
             macro_ed: Default::default(),
             rops: repeater_ops::State::default(),
             eng: engagement::State::default(),
             repeater: tool_state::RepeaterState::default(),
-            rep_grp: Default::default(),
             comparer: tool_state::ComparerState::default(),
             decoder: tool_state::DecoderState::default(),
             sequencer: tool_state::SequencerState::default(),
@@ -1365,14 +1351,14 @@ fn main() {
         let gid = app.shared.rep.new_tab_id();
         let members = order[..2].to_vec();
         webprobe_core::send_group::create_group(
-            &mut app.rep_grp.groups,
+            &mut app.repeater.groups.groups,
             &mut order,
             gid,
             "login",
             5,
             &members,
         );
-        app.rep_grp.dialog = Some(repeater_groups::GroupDialog {
+        app.repeater.groups.dialog = Some(repeater_groups::GroupDialog {
             group: Some(gid),
             tab: members[0],
             name: "login".into(),
