@@ -334,14 +334,21 @@ pub fn start_with(
         Kind::Wasm => {
             // F-25: with the default `wasm-ext` feature the manifest
             // parses and the module's SHA-256 verifies here, so a
-            // malformed or tampered extension reports its real error.
-            // The wasmtime host itself lands with slice c; until then a
-            // verified extension still cannot start, and a build without
-            // the feature fails closed the same way.
+            // malformed or tampered extension reports its real error;
+            // a verified module starts in the wasmtime host (slice c).
+            // A build without the feature fails closed the same way.
             #[cfg(feature = "wasm-ext")]
-            let _verified =
-                webprobe_wasmext::load_verified(std::path::Path::new(item.source.trim()))
-                    .map_err(|e| StartError::Wasm(e.to_string()))?;
+            {
+                let verified = webprobe_wasmext::load_verified(std::path::Path::new(
+                    item.source.trim(),
+                ))
+                .map_err(|e| StartError::Wasm(e.to_string()))?;
+                LoadedExtension::new(
+                    crate::ext_wasm::WasmExtension::load(&verified)
+                        .map_err(|e| StartError::Wasm(e.to_string()))?,
+                )
+            }
+            #[cfg(not(feature = "wasm-ext"))]
             return Err(StartError::WasmUnavailable);
         }
     };
@@ -1968,7 +1975,7 @@ mod tests {
 
     #[cfg(feature = "wasm-ext")]
     #[test]
-    fn wasm_extension_verifies_then_reports_the_missing_runtime() {
+    fn wasm_extension_with_an_unparseable_module_reports_the_error() {
         let dir = wasm_extension_dir("verified", false);
         let item = item(
             Kind::Wasm,
@@ -1980,9 +1987,55 @@ mod tests {
             .err()
             .expect("fails closed");
         assert!(
-            matches!(err, StartError::WasmUnavailable),
-            "a verified Wasm extension fails closed until slice c: {err}"
+            matches!(&err, StartError::Wasm(reason) if reason.contains("does not parse")),
+            "a verified module that does not parse is a load error: {err}"
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// F-25 slice c: a verified Wasm extension starts in the wasmtime host
+    /// and its registered checks show on the UI surface (design §7.1).
+    #[cfg(feature = "wasm-ext")]
+    #[test]
+    fn wasm_extension_starts_and_registers_its_checks() {
+        let dir = wasm_extension_dir("starts", false);
+        let module = wat::parse_str(
+            r#"
+(module
+  (import "webprobe.v1" "register_passive_check" (func $register (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "Wasm sample: start wiring")
+  (func (export "register")
+    (drop (call $register (i32.const 0) (i32.const 24) (i32.const 1) (i32.const 2))))
+  (func (export "check") (param i32)))
+"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("demo.wasm"), &module).unwrap();
+        let sha = sha2::Sha256::digest(&module)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let manifest = std::fs::read_to_string(dir.join(webprobe_wasmext::MANIFEST_FILE))
+            .unwrap();
+        let manifest = manifest.replacen(
+            &sha2::Sha256::digest(b"\0asm demo")
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
+            &sha,
+            1,
+        );
+        std::fs::write(dir.join(webprobe_wasmext::MANIFEST_FILE), manifest).unwrap();
+        let item = item(
+            Kind::Wasm,
+            dir.join(webprobe_wasmext::MANIFEST_FILE).to_str().unwrap(),
+            true,
+        );
+        let shared = Shared::in_memory();
+        let loaded = start_with(&item, &shared, true, true).expect("a verified guest starts");
+        let ui = loaded.hooks.ui().expect("a Wasm extension reports a UI");
+        assert_eq!(ui.passive_checks, 1);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
