@@ -480,7 +480,7 @@ final class Messages {
         return Api.make(new Class<?>[] { iface }, o);
     }
 
-    private static ParsedHttpParameter parsed(BurpHttp.P p) {
+    static ParsedHttpParameter parsed(BurpHttp.P p) {
         return Api.obj()
                 .on("type", a -> p.type)
                 .on("name", a -> p.name)

@@ -356,6 +356,210 @@ jn.probe F 1.2e16 => "N Float \u00221.2E16\u0022"
 jn.probe D 9007199254740991 => "N Double \u00229007199254740991\u0022"
 jn.probe D -9007199254740991 => "N Double \u0022-9007199254740991\u0022"
 jn.probe F 9.007198717870080E15 => "N Float \u00229007198717870080\u0022"
+act.req => "CONTINUE|\u0022GET /x?y=1 HTTP/1.1\u005cu000d\u005cu000aHost: a.test\u005cu000d\u005cu000a\u005cu000d\u005cu000a\u0022|null"
+act.reqAn => "CONTINUE|\u0022note\u0022/RED"
+act.reqNull => throws IllegalArgumentException
+act.reqDrop => "DROP|null|null"
+act.reqDropAn => "DROP|\u0022note\u0022/RED"
+act.reqSpoof => "SPOOF_RESPONSE|null|null"
+act.reqSpoofAn => "SPOOF_RESPONSE|\u0022note\u0022/RED"
+act.reqEq => true
+act.resp => "CONTINUE|\u0022HTTP/1.1 200 OK\u005cu000d\u005cu000aContent-Length: 2\u005cu000d\u005cu000a\u005cu000d\u005cu000aok\u0022|null"
+act.respAn => "\u0022note\u0022/RED"
+act.prq => "CONTINUE|null"
+act.prqI => INTERCEPT
+act.prqN => DO_NOT_INTERCEPT
+act.prqD => "DROP|null|null"
+act.prqF => "DROP|\u0022note\u0022/RED"
+act.prqFnull => null
+act.prs => "CONTINUE|null"
+act.prsD => DROP
+act.prts => "CONTINUE|null"
+act.prtsD => DROP
+act.prtr => "CONTINUE|\u0022note\u0022/RED"
+act.prtrD => DROP
+act.sess => "\u0022GET /x?y=1 HTTP/1.1\u005cu000d\u005cu000aHost: a.test\u005cu000d\u005cu000a\u005cu000d\u005cu000a\u0022|null"
+act.sessAn => "\u0022note\u0022/RED"
+act.sessNull => "null"
+ws.txt => "CONTINUE|\u0022hi\u0022"
+ws.txtD => "DROP|null"
+ws.txtA => "DROP|\u0022p\u0022"
+ws.txtNull => "null"
+ws.bin => "CONTINUE|ab"
+ws.binD => "DROP|null"
+ws.binA => CONTINUE
+ws.ptr => "CONTINUE|\u0022t\u0022"
+ws.ptrI => INTERCEPT
+ws.ptrN => DO_NOT_INTERCEPT
+ws.ptrD => "DROP|null"
+ws.pbr => INTERCEPT
+ws.pbrD => "DROP|null"
+ws.pts => "CONTINUE|\u0022s\u0022"
+ws.ptsD => DROP
+ws.pbs => "CONTINUE|b"
+ws.pbsD => "DROP|null"
+pl.str => "abc"
+pl.bytes => "xy"
+pl.end => "null"
+pl.null => "null"
+pl.use => "USE_PAYLOAD|u"
+pl.skip => "SKIP_PAYLOAD|null"
+pl.ppr => "SKIP_PAYLOAD|v"
+sel.bytes => "sel|[-1, -1]"
+sel.range => "null|2-5"
+sel.both => "s|1-3"
+sel.bad => 5
+key.str => throws NullPointerException
+key.null => throws NullPointerException
+ar.list => 0
+ar.var => 0
+ar.null => "null"
+cc.seed => [https://a.test/, https://b.test/]
+cc.none => []
+ac.cfg => true
+src.req => "\u0022GET /x?y=1 HTTP/1.1\u005cu000d\u005cu000aHost: a.test\u005cu000d\u005cu000a\u005cu000d\u005cu000a\u0022|\u0022\u0022"
+src.lbl => "\u0022L1\u0022"
+src.null => "\u0022\u0022"
+hk.ok => "\u0022Do it\u0022|\u0022Ctrl+Shift+D\u0022"
+hk.null => "null"
+menu.cap => "\u0022M\u0022|0"
+menu.items => "2|\u0022b\u0022"
+menu.recap => "\u0022N\u0022"
+menu.immut => "\u0022M\u0022"
+mi.cap => "\u0022x\u0022"
+mi.run => 1
+mi.noact => "ran"
+mi.recap => "\u0022y\u0022"
+ro.make => true
+rp.make => true
+rp.dflt => true
+rp.exist => true
+reo.make => true
+ai.po => true
+ai.msgs => "true|true|true"
+pl.lists => "true|[3, 1]|[a, null]|2"
+po.make => "\u0022v\u0022|4|[k]|null|null"
+ip.make => throws NullPointerException
+ip.bad => throws NullPointerException
+ip.past => throws NullPointerException
+ba.len => "3|0"
+ba.neg => throws NegativeArraySizeException
+set.mk[0] => "ok"
+set.mk[1] => throws NullPointerException
+set.mk[2] => throws NullPointerException
+set.mk[3] => throws NullPointerException
+set.mk[4] => throws NullPointerException
+set.mk[5] => throws NullPointerException
+set.mk[6] => "ok"
+set.mk[7] => "ok"
+set.mk[8] => "ok"
+set.mk[9] => throws NullPointerException
+set.mk[10] => throws NullPointerException
+set.mk[11] => throws NullPointerException
+set.mk[12] => throws IllegalArgumentException
+set.mk[13] => throws IllegalArgumentException
+set.mk[14] => throws IllegalArgumentException
+set.mk[15] => throws IllegalArgumentException
+set.mk[16] => throws IllegalArgumentException
+set.mk[17] => throws IllegalArgumentException
+set.mk[18] => "ok"
+set.mk[19] => throws IllegalArgumentException
+set.mk[20] => throws IllegalArgumentException
+set.mk[21] => throws NullPointerException
+set.mk[22] => "ok"
+set.build => throws NullPointerException
+set.dup => throws NullPointerException
+set.foreign => throws IllegalArgumentException
+set.null => throws IllegalArgumentException
+set.empty => "0|\u0022\u0022"
+set.nokw => throws NullPointerException
+h2[0,0] => method="POST" path="/a/b?x=1&y=2" query="x=1&y=2" noQuery="/a/b" ext="" ct=URL_ENCODED ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://h.test/a/b?x=1&y=2" | URL "x"="1" @5..6/7..8 | URL "y"="2" @9..10/11..12 | COOKIE "a"="1" @0..1/2..3 | COOKIE "b"="2" @0..1/2..3 | BODY "x"="1" @0..1/2..3 | BODY "z"="3" @4..5/6..7 || raw="POST /a/b?x=1&y=2 HTTP/2\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aCookie: a=1; b=2\u000d\u000aX-Mixed: V\u000d\u000a\u000d\u000ax=1&z=3"
+h2[0,0].hdrs => "\u0022:method\u0022=\u0022POST\u0022 \u0022:path\u0022=\u0022/a/b?x=1&y=2\u0022 \u0022:authority\u0022=\u0022h.test\u0022 \u0022:scheme\u0022=\u0022https\u0022 \u0022content-type\u0022=\u0022application/x-www-form-urlencoded\u0022 \u0022cookie\u0022=\u0022a=1\u0022 \u0022cookie\u0022=\u0022b=2\u0022 \u0022X-Mixed\u0022=\u0022V\u0022 "
+h2[0,0].meta => "\u0022HTTP/2\u0022|\u0022POST\u0022|\u0022/a/b?x=1&y=2\u0022|\u0022https://h.test/a/b?x=1&y=2\u0022|7|\u0022POST /a/b?x=1&y=2 HTTP/2\u005cu000d\u005cu000aHost: h.test\u005cu000d\u005cu000aContent-Type: application/x-www-form-urlencoded\u005cu000d\u005cu000aCookie: a=1; b=2\u005cu000d\u005cu000aX-Mixed: V\u005cu000d\u005cu000a\u005cu000d\u005cu000ax=1&z=3\u0022"
+h2[0,1] => method="POST" path="/a/b?x=1&y=2" query="x=1&y=2" noQuery="/a/b" ext="" ct=NONE ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://h.test/a/b?x=1&y=2" | URL "x"="1" @5..6/7..8 | URL "y"="2" @9..10/11..12 | COOKIE "a"="1" @0..1/2..3 | COOKIE "b"="2" @0..1/2..3 || raw="POST /a/b?x=1&y=2 HTTP/2\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aCookie: a=1; b=2\u000d\u000aX-Mixed: V\u000d\u000a\u000d\u000a"
+h2[0,1].hdrs => "\u0022:method\u0022=\u0022POST\u0022 \u0022:path\u0022=\u0022/a/b?x=1&y=2\u0022 \u0022:authority\u0022=\u0022h.test\u0022 \u0022:scheme\u0022=\u0022https\u0022 \u0022content-type\u0022=\u0022application/x-www-form-urlencoded\u0022 \u0022cookie\u0022=\u0022a=1\u0022 \u0022cookie\u0022=\u0022b=2\u0022 \u0022X-Mixed\u0022=\u0022V\u0022 "
+h2[0,1].meta => "\u0022HTTP/2\u0022|\u0022POST\u0022|\u0022/a/b?x=1&y=2\u0022|\u0022https://h.test/a/b?x=1&y=2\u0022|0|\u0022POST /a/b?x=1&y=2 HTTP/2\u005cu000d\u005cu000aHost: h.test\u005cu000d\u005cu000aContent-Type: application/x-www-form-urlencoded\u005cu000d\u005cu000aCookie: a=1; b=2\u005cu000d\u005cu000aX-Mixed: V\u005cu000d\u005cu000a\u005cu000d\u005cu000a\u0022"
+h2[0,2] => method="POST" path="/a/b?x=1&y=2" query="x=1&y=2" noQuery="/a/b" ext="" ct=NONE ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://h.test/a/b?x=1&y=2" | URL "x"="1" @5..6/7..8 | URL "y"="2" @9..10/11..12 | COOKIE "a"="1" @0..1/2..3 | COOKIE "b"="2" @0..1/2..3 || raw="POST /a/b?x=1&y=2 HTTP/2\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aCookie: a=1; b=2\u000d\u000aX-Mixed: V\u000d\u000a\u000d\u000a"
+h2[0,2].hdrs => "\u0022:method\u0022=\u0022POST\u0022 \u0022:path\u0022=\u0022/a/b?x=1&y=2\u0022 \u0022:authority\u0022=\u0022h.test\u0022 \u0022:scheme\u0022=\u0022https\u0022 \u0022content-type\u0022=\u0022application/x-www-form-urlencoded\u0022 \u0022cookie\u0022=\u0022a=1\u0022 \u0022cookie\u0022=\u0022b=2\u0022 \u0022X-Mixed\u0022=\u0022V\u0022 "
+h2[0,2].meta => "\u0022HTTP/2\u0022|\u0022POST\u0022|\u0022/a/b?x=1&y=2\u0022|\u0022https://h.test/a/b?x=1&y=2\u0022|0|\u0022POST /a/b?x=1&y=2 HTTP/2\u005cu000d\u005cu000aHost: h.test\u005cu000d\u005cu000aContent-Type: application/x-www-form-urlencoded\u005cu000d\u005cu000aCookie: a=1; b=2\u005cu000d\u005cu000aX-Mixed: V\u005cu000d\u005cu000a\u005cu000d\u005cu000a\u0022"
+h2[1,0] => method="GET" path="/" query="" noQuery="/" ext="" ct=URL_ENCODED ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://h.test/" | BODY "x"="1" @0..1/2..3 | BODY "z"="3" @4..5/6..7 || raw="GET / HTTP/2\u000d\u000a\u000d\u000ax=1&z=3"
+h2[1,0].hdrs => "\u0022:method\u0022=\u0022GET\u0022 \u0022:path\u0022=\u0022/\u0022 "
+h2[1,0].meta => "\u0022HTTP/2\u0022|\u0022GET\u0022|\u0022/\u0022|\u0022https://h.test/\u0022|7|\u0022GET / HTTP/2\u005cu000d\u005cu000a\u005cu000d\u005cu000ax=1&z=3\u0022"
+h2[1,1] => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://h.test/" || raw="GET / HTTP/2\u000d\u000a\u000d\u000a"
+h2[1,1].hdrs => "\u0022:method\u0022=\u0022GET\u0022 \u0022:path\u0022=\u0022/\u0022 "
+h2[1,1].meta => "\u0022HTTP/2\u0022|\u0022GET\u0022|\u0022/\u0022|\u0022https://h.test/\u0022|0|\u0022GET / HTTP/2\u005cu000d\u005cu000a\u005cu000d\u005cu000a\u0022"
+h2[1,2] => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://h.test/" || raw="GET / HTTP/2\u000d\u000a\u000d\u000a"
+h2[1,2].hdrs => "\u0022:method\u0022=\u0022GET\u0022 \u0022:path\u0022=\u0022/\u0022 "
+h2[1,2].meta => "\u0022HTTP/2\u0022|\u0022GET\u0022|\u0022/\u0022|\u0022https://h.test/\u0022|0|\u0022GET / HTTP/2\u005cu000d\u005cu000a\u005cu000d\u005cu000a\u0022"
+h2[2,0] => method="PUT" path="/p" query="" noQuery="/p" ext="" ct=URL_ENCODED ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://h.test/p" | BODY "x"="1" @0..1/2..3 | BODY "z"="3" @4..5/6..7 || raw="PUT /p HTTP/2\u000d\u000aA: 1\u000d\u000a\u000d\u000ax=1&z=3"
+h2[2,0].hdrs => "\u0022:path\u0022=\u0022/p\u0022 \u0022:method\u0022=\u0022PUT\u0022 \u0022a\u0022=\u00221\u0022 "
+h2[2,0].meta => "\u0022HTTP/2\u0022|\u0022PUT\u0022|\u0022/p\u0022|\u0022https://h.test/p\u0022|7|\u0022PUT /p HTTP/2\u005cu000d\u005cu000aA: 1\u005cu000d\u005cu000a\u005cu000d\u005cu000ax=1&z=3\u0022"
+h2[2,1] => method="PUT" path="/p" query="" noQuery="/p" ext="" ct=NONE ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://h.test/p" || raw="PUT /p HTTP/2\u000d\u000aA: 1\u000d\u000a\u000d\u000a"
+h2[2,1].hdrs => "\u0022:path\u0022=\u0022/p\u0022 \u0022:method\u0022=\u0022PUT\u0022 \u0022a\u0022=\u00221\u0022 "
+h2[2,1].meta => "\u0022HTTP/2\u0022|\u0022PUT\u0022|\u0022/p\u0022|\u0022https://h.test/p\u0022|0|\u0022PUT /p HTTP/2\u005cu000d\u005cu000aA: 1\u005cu000d\u005cu000a\u005cu000d\u005cu000a\u0022"
+h2[2,2] => method="PUT" path="/p" query="" noQuery="/p" ext="" ct=NONE ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://h.test/p" || raw="PUT /p HTTP/2\u000d\u000aA: 1\u000d\u000a\u000d\u000a"
+h2[2,2].hdrs => "\u0022:path\u0022=\u0022/p\u0022 \u0022:method\u0022=\u0022PUT\u0022 \u0022a\u0022=\u00221\u0022 "
+h2[2,2].meta => "\u0022HTTP/2\u0022|\u0022PUT\u0022|\u0022/p\u0022|\u0022https://h.test/p\u0022|0|\u0022PUT /p HTTP/2\u005cu000d\u005cu000aA: 1\u005cu000d\u005cu000a\u005cu000d\u005cu000a\u0022"
+h2[3,0] => throws MalformedRequestException
+h2[3,0].hdrs => "\u0022a\u0022=\u00221\u0022 "
+h2[3,0].meta => throws MalformedRequestException
+h2[3,1] => throws MalformedRequestException
+h2[3,1].hdrs => "\u0022a\u0022=\u00221\u0022 "
+h2[3,1].meta => throws MalformedRequestException
+h2[3,2] => throws MalformedRequestException
+h2[3,2].hdrs => "\u0022a\u0022=\u00221\u0022 "
+h2[3,2].meta => throws MalformedRequestException
+h2[4,0] => throws MalformedRequestException
+h2[4,0].hdrs => ""
+h2[4,0].meta => throws MalformedRequestException
+h2[4,1] => throws MalformedRequestException
+h2[4,1].hdrs => ""
+h2[4,1].meta => throws MalformedRequestException
+h2[4,2] => throws MalformedRequestException
+h2[4,2].hdrs => ""
+h2[4,2].meta => throws MalformedRequestException
+h2[5,0] => method="GET" path="/" query="" noQuery="/" ext="" ct=URL_ENCODED ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://h.test/" | BODY "x"="1" @0..1/2..3 | BODY "z"="3" @4..5/6..7 || raw="GET / HTTP/2\u000d\u000aContent-Length: 99\u000d\u000a\u000d\u000ax=1&z=3"
+h2[5,0].hdrs => "\u0022:method\u0022=\u0022GET\u0022 \u0022:path\u0022=\u0022/\u0022 \u0022content-length\u0022=\u002299\u0022 "
+h2[5,0].meta => "\u0022HTTP/2\u0022|\u0022GET\u0022|\u0022/\u0022|\u0022https://h.test/\u0022|7|\u0022GET / HTTP/2\u005cu000d\u005cu000aContent-Length: 99\u005cu000d\u005cu000a\u005cu000d\u005cu000ax=1&z=3\u0022"
+h2[5,1] => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://h.test/" || raw="GET / HTTP/2\u000d\u000aContent-Length: 99\u000d\u000a\u000d\u000a"
+h2[5,1].hdrs => "\u0022:method\u0022=\u0022GET\u0022 \u0022:path\u0022=\u0022/\u0022 \u0022content-length\u0022=\u002299\u0022 "
+h2[5,1].meta => "\u0022HTTP/2\u0022|\u0022GET\u0022|\u0022/\u0022|\u0022https://h.test/\u0022|0|\u0022GET / HTTP/2\u005cu000d\u005cu000aContent-Length: 99\u005cu000d\u005cu000a\u005cu000d\u005cu000a\u0022"
+h2[5,2] => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://h.test/" || raw="GET / HTTP/2\u000d\u000aContent-Length: 99\u000d\u000a\u000d\u000a"
+h2[5,2].hdrs => "\u0022:method\u0022=\u0022GET\u0022 \u0022:path\u0022=\u0022/\u0022 \u0022content-length\u0022=\u002299\u0022 "
+h2[5,2].meta => "\u0022HTTP/2\u0022|\u0022GET\u0022|\u0022/\u0022|\u0022https://h.test/\u0022|0|\u0022GET / HTTP/2\u005cu000d\u005cu000aContent-Length: 99\u005cu000d\u005cu000a\u005cu000d\u005cu000a\u0022"
+h2[6,0] => method="GET" path="/q?x=%41" query="x=%41" noQuery="/q" ext="" ct=URL_ENCODED ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://other.test:8443/q?x=%41" | URL "x"="%41" @3..4/5..8 | BODY "x"="1" @0..1/2..3 | BODY "z"="3" @4..5/6..7 || raw="GET /q?x=%41 HTTP/2\u000d\u000aHost: other.test:8443\u000d\u000a\u000d\u000ax=1&z=3"
+h2[6,0].hdrs => "\u0022:method\u0022=\u0022GET\u0022 \u0022:path\u0022=\u0022/q?x=%41\u0022 \u0022:authority\u0022=\u0022other.test:8443\u0022 "
+h2[6,0].meta => "\u0022HTTP/2\u0022|\u0022GET\u0022|\u0022/q?x=%41\u0022|\u0022https://other.test:8443/q?x=%41\u0022|7|\u0022GET /q?x=%41 HTTP/2\u005cu000d\u005cu000aHost: other.test:8443\u005cu000d\u005cu000a\u005cu000d\u005cu000ax=1&z=3\u0022"
+h2[6,1] => method="GET" path="/q?x=%41" query="x=%41" noQuery="/q" ext="" ct=NONE ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://other.test:8443/q?x=%41" | URL "x"="%41" @3..4/5..8 || raw="GET /q?x=%41 HTTP/2\u000d\u000aHost: other.test:8443\u000d\u000a\u000d\u000a"
+h2[6,1].hdrs => "\u0022:method\u0022=\u0022GET\u0022 \u0022:path\u0022=\u0022/q?x=%41\u0022 \u0022:authority\u0022=\u0022other.test:8443\u0022 "
+h2[6,1].meta => "\u0022HTTP/2\u0022|\u0022GET\u0022|\u0022/q?x=%41\u0022|\u0022https://other.test:8443/q?x=%41\u0022|0|\u0022GET /q?x=%41 HTTP/2\u005cu000d\u005cu000aHost: other.test:8443\u005cu000d\u005cu000a\u005cu000d\u005cu000a\u0022"
+h2[6,2] => method="GET" path="/q?x=%41" query="x=%41" noQuery="/q" ext="" ct=NONE ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://other.test:8443/q?x=%41" | URL "x"="%41" @3..4/5..8 || raw="GET /q?x=%41 HTTP/2\u000d\u000aHost: other.test:8443\u000d\u000a\u000d\u000a"
+h2[6,2].hdrs => "\u0022:method\u0022=\u0022GET\u0022 \u0022:path\u0022=\u0022/q?x=%41\u0022 \u0022:authority\u0022=\u0022other.test:8443\u0022 "
+h2[6,2].meta => "\u0022HTTP/2\u0022|\u0022GET\u0022|\u0022/q?x=%41\u0022|\u0022https://other.test:8443/q?x=%41\u0022|0|\u0022GET /q?x=%41 HTTP/2\u005cu000d\u005cu000aHost: other.test:8443\u005cu000d\u005cu000a\u005cu000d\u005cu000a\u0022"
+h2[7,0] => method="GET" path="/" query="" noQuery="/" ext="" ct=URL_ENCODED ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://hh.test/" | BODY "x"="1" @0..1/2..3 | BODY "z"="3" @4..5/6..7 || raw="GET / HTTP/2\u000d\u000aHost: hh.test\u000d\u000a\u000d\u000ax=1&z=3"
+h2[7,0].hdrs => "\u0022:method\u0022=\u0022GET\u0022 \u0022:path\u0022=\u0022/\u0022 \u0022Host\u0022=\u0022hh.test\u0022 "
+h2[7,0].meta => "\u0022HTTP/2\u0022|\u0022GET\u0022|\u0022/\u0022|\u0022https://hh.test/\u0022|7|\u0022GET / HTTP/2\u005cu000d\u005cu000aHost: hh.test\u005cu000d\u005cu000a\u005cu000d\u005cu000ax=1&z=3\u0022"
+h2[7,1] => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://hh.test/" || raw="GET / HTTP/2\u000d\u000aHost: hh.test\u000d\u000a\u000d\u000a"
+h2[7,1].hdrs => "\u0022:method\u0022=\u0022GET\u0022 \u0022:path\u0022=\u0022/\u0022 \u0022Host\u0022=\u0022hh.test\u0022 "
+h2[7,1].meta => "\u0022HTTP/2\u0022|\u0022GET\u0022|\u0022/\u0022|\u0022https://hh.test/\u0022|0|\u0022GET / HTTP/2\u005cu000d\u005cu000aHost: hh.test\u005cu000d\u005cu000a\u005cu000d\u005cu000a\u0022"
+h2[7,2] => method="GET" path="/" query="" noQuery="/" ext="" ct=NONE ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://hh.test/" || raw="GET / HTTP/2\u000d\u000aHost: hh.test\u000d\u000a\u000d\u000a"
+h2[7,2].hdrs => "\u0022:method\u0022=\u0022GET\u0022 \u0022:path\u0022=\u0022/\u0022 \u0022Host\u0022=\u0022hh.test\u0022 "
+h2[7,2].meta => "\u0022HTTP/2\u0022|\u0022GET\u0022|\u0022/\u0022|\u0022https://hh.test/\u0022|0|\u0022GET / HTTP/2\u005cu000d\u005cu000aHost: hh.test\u005cu000d\u005cu000a\u005cu000d\u005cu000a\u0022"
+h2.bytes => method="POST" path="/a/b?x=1&y=2" query="x=1&y=2" noQuery="/a/b" ext="" ct=URL_ENCODED ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://h.test/a/b?x=1&y=2" | URL "x"="1" @5..6/7..8 | URL "y"="2" @9..10/11..12 | COOKIE "a"="1" @0..1/2..3 | COOKIE "b"="2" @0..1/2..3 | BODY "b\u00e9"="" @0..2/2..2 || raw="POST /a/b?x=1&y=2 HTTP/2\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aCookie: a=1; b=2\u000d\u000aX-Mixed: V\u000d\u000a\u000d\u000ab\u00e9"
+h2.nullHeaders => throws IllegalArgumentException
+h2.nullService => method="POST" path="/a/b?x=1&y=2" query="x=1&y=2" noQuery="/a/b" ext="" ct=URL_ENCODED ver="HTTP/2" bodyOffset=0 service=null | URL "x"="1" @5..6/7..8 | URL "y"="2" @9..10/11..12 | COOKIE "a"="1" @0..1/2..3 | COOKIE "b"="2" @0..1/2..3 | BODY "x"="" @0..1/1..1 || raw="POST /a/b?x=1&y=2 HTTP/2\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aCookie: a=1; b=2\u000d\u000aX-Mixed: V\u000d\u000a\u000d\u000ax"
+h2.edit.hdr => method="POST" path="/a/b?x=1&y=2" query="x=1&y=2" noQuery="/a/b" ext="" ct=URL_ENCODED ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://h.test/a/b?x=1&y=2" | URL "x"="1" @5..6/7..8 | URL "y"="2" @9..10/11..12 | COOKIE "a"="1" @0..1/2..3 | COOKIE "b"="2" @0..1/2..3 | BODY "x"="" @0..1/1..1 || raw="POST /a/b?x=1&y=2 HTTP/2\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aCookie: a=1; b=2\u000d\u000aX-Mixed: V\u000d\u000aNew: 1\u000d\u000a\u000d\u000ax"
+h2.edit.hdrs => "\u0022:method\u0022=\u0022POST\u0022 \u0022:path\u0022=\u0022/a/b?x=1&y=2\u0022 \u0022:authority\u0022=\u0022h.test\u0022 \u0022:scheme\u0022=\u0022https\u0022 \u0022content-type\u0022=\u0022application/x-www-form-urlencoded\u0022 \u0022X-Mixed\u0022=\u0022V\u0022 \u0022new\u0022=\u00221\u0022 "
+h2.edit.body => method="POST" path="/a/b?x=1&y=2" query="x=1&y=2" noQuery="/a/b" ext="" ct=URL_ENCODED ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://h.test/a/b?x=1&y=2" | URL "x"="1" @5..6/7..8 | URL "y"="2" @9..10/11..12 | COOKIE "a"="1" @0..1/2..3 | COOKIE "b"="2" @0..1/2..3 | BODY "longer body"="" @0..11/11..11 || raw="POST /a/b?x=1&y=2 HTTP/2\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aCookie: a=1; b=2\u000d\u000aX-Mixed: V\u000d\u000a\u000d\u000alonger body"
+h2.edit.method => method="PATCH" path="/a/b?x=1&y=2" query="x=1&y=2" noQuery="/a/b" ext="" ct=URL_ENCODED ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://h.test/a/b?x=1&y=2" | URL "x"="1" @5..6/7..8 | URL "y"="2" @9..10/11..12 | COOKIE "a"="1" @0..1/2..3 | COOKIE "b"="2" @0..1/2..3 | BODY "x"="" @0..1/1..1 || raw="PATCH /a/b?x=1&y=2 HTTP/2\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aCookie: a=1; b=2\u000d\u000aX-Mixed: V\u000d\u000a\u000d\u000ax"
+h2.edit.path => method="POST" path="/new?q" query="q" noQuery="/new" ext="" ct=URL_ENCODED ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://h.test/new?q" | URL "q"="" @5..6/6..6 | COOKIE "a"="1" @0..1/2..3 | COOKIE "b"="2" @0..1/2..3 | BODY "x"="" @0..1/1..1 || raw="POST /new?q HTTP/2\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aCookie: a=1; b=2\u000d\u000aX-Mixed: V\u000d\u000a\u000d\u000ax"
+h2.edit.param => method="POST" path="/a/b?x=1&y=2&u=v" query="x=1&y=2&u=v" noQuery="/a/b" ext="" ct=URL_ENCODED ver="HTTP/2" bodyOffset=0 service=h.test:443 tls "https://h.test" url="https://h.test/a/b?x=1&y=2&u=v" | URL "x"="1" @5..6/7..8 | URL "y"="2" @9..10/11..12 | URL "u"="v" @13..14/15..16 | COOKIE "a"="1" @0..1/2..3 | COOKIE "b"="2" @0..1/2..3 | BODY "x"="1" @0..1/2..3 || raw="POST /a/b?x=1&y=2&u=v HTTP/2\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/x-www-form-urlencoded\u000d\u000aCookie: a=1; b=2\u000d\u000aX-Mixed: V\u000d\u000a\u000d\u000ax=1"
+h2.eq => "true|false"
+smf[null] => "YYYY"
+smf[] => "YYYY"
+smf[https://h.test/a] => "YYnn"
+smf[HTTPS://h.test/a] => "nnnn"
+smf[https://h.test/a/b?x] => "nYnn"
 req[0] => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=81 service=null | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
 req[0].svc => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=81 service=h.test:8443 tls "https://h.test:8443" url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
 req[0].bytes => method="GET" path="/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" query="x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" noQuery="/a/b.php" ext="php" ct=NONE ver="HTTP/1.1" bodyOffset=81 service=null | URL "x"="1" @13..14/15..16 | URL "y"="%41" @17..18/19..22 | URL "x"="2" @23..24/25..26 | URL "flag"="" @27..31/31..31 | URL "a%5B%5D"="3" @35..42/43..44 | URL "e"="%E9+%20" @45..46/47..54 || raw="GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a"
