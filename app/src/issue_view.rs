@@ -744,6 +744,7 @@ mod tests {
     #[test]
     fn issue_actions_edit_the_list() {
         let mk = |id, sev: &str| ScanIssue {
+            base_url: None,
             id,
             sev: sev.into(),
             name: "X".into(),

@@ -55,6 +55,10 @@ final class Api {
 
         Obj onP(String name, int arity, ImplP f) { implP.put(name + "/" + arity, f); return this; }
 
+        /** Implement the overload of `name` whose first parameter is `type`
+         *  (overloads a null argument cannot tell apart). */
+        Obj on(String name, Class<?> type, Impl f) { impl.put(name + "#" + type.getName(), f); return this; }
+
         /** Attach builder state, read back from a built proxy by stateOf. */
         Obj state(Object s) { state = s; return this; }
 
@@ -82,7 +86,8 @@ final class Api {
             ImplP fp = o.implP.get(m.getName() + "/" + a.length);
             if (fp == null) fp = o.implP.get(m.getName());
             if (fp != null) return fp.call(o, proxy, a);
-            Impl f = o.impl.get(m.getName() + "/" + a.length);
+            Impl f = m.getParameterCount() > 0 ? o.impl.get(m.getName() + "#" + m.getParameterTypes()[0].getName()) : null;
+            if (f == null) f = o.impl.get(m.getName() + "/" + a.length);
             if (f == null) f = o.impl.get(m.getName());
             if (f != null) return f.call(a);
             switch (m.getName()) {

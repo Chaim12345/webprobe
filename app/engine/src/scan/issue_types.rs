@@ -15,6 +15,7 @@ pub fn issue_type_id(name: &str) -> u64 {
 
 pub fn mk(sev: &str, name: &str, e: &HistEntry, detail: impl Into<String>) -> ScanIssue {
     ScanIssue {
+        base_url: None,
         id: 0, // assigned by add_issues
         sev: sev.to_string(),
         name: name.into(),
@@ -485,6 +486,7 @@ pub fn mk_manual_issue(
         ));
     }
     Some(ScanIssue {
+        base_url: None,
         id: 0, // assigned by add_issues
         sev: sev.into(),
         name: form.name.clone(),

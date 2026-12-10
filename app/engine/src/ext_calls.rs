@@ -442,6 +442,64 @@ pub fn timing_json(t: webprobe_support::hist::Timing) -> Value {
 }
 
 /// A message an extension handed over, as a history entry.
+/// Burp's site map holds one message per URL (golden montoya-scope): a
+/// later add fills a node that has no response yet and is otherwise
+/// ignored, and a URL with a query also gets a node without a response for
+/// its path.
+fn site_map_add(shared: &Shared, mut e: HistEntry) {
+    fn same(a: &HistEntry, https: bool, host: &str, port: u16, path: &str) -> bool {
+        a.https == https && a.port == port && a.host.eq_ignore_ascii_case(host) && a.path == path
+    }
+    let rows = shared.crawl.items.snapshot();
+    if let Some(old) = rows
+        .iter()
+        .find(|r| same(r, e.https, &e.host, e.port, &e.path))
+    {
+        if old.resp_raw.is_none() && e.resp_raw.is_some() {
+            shared.crawl.items.update(old.id, |r| {
+                let id = r.id;
+                *r = e;
+                r.id = id;
+            });
+        }
+        return;
+    }
+    if let Some((base, _)) = e.path.split_once('?')
+        && !rows.iter().any(|r| same(r, e.https, &e.host, e.port, base))
+    {
+        let mut node = e.clone();
+        node.req_raw = without_query(&e.req_raw).into();
+        node.path = base.to_string();
+        node.resp_raw = None;
+        node.status = Default::default();
+        node.resp_len = 0;
+        node.id = shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst);
+        shared.crawl.items.push(node);
+    }
+    e.id = shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst);
+    shared.crawl.items.push(e);
+}
+
+/// The request with the query cut from its request-line target.
+fn without_query(req: &[u8]) -> Vec<u8> {
+    let line_end = req.iter().position(|&b| b == b'\n').unwrap_or(req.len());
+    let line = &req[..line_end];
+    let Some(s1) = line.iter().position(|&b| b == b' ') else {
+        return req.to_vec();
+    };
+    let s2 = line[s1 + 1..]
+        .iter()
+        .position(|&b| b == b' ')
+        .map_or(line.len(), |i| s1 + 1 + i);
+    let Some(q) = line[s1 + 1..s2].iter().position(|&b| b == b'?') else {
+        return req.to_vec();
+    };
+    let mut out = Vec::with_capacity(req.len());
+    out.extend_from_slice(&req[..s1 + 1 + q]);
+    out.extend_from_slice(&req[s2..]);
+    out
+}
+
 fn entry_of(v: &Value) -> Option<HistEntry> {
     let req = b64(v, "request")?;
     let parts = util::parse_http(&req);
@@ -1214,9 +1272,8 @@ pub fn dispatch(
             Ok(Value::Array(v))
         }
         "sitemap.add" => {
-            let mut e = entry_of(args).ok_or(CallError::NoRequest)?;
-            e.id = shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst);
-            shared.crawl.items.push(e);
+            let e = entry_of(args).ok_or(CallError::NoRequest)?;
+            site_map_add(shared, e);
             shared.wake();
             Ok(Value::Null)
         }
@@ -1234,7 +1291,7 @@ pub fn dispatch(
                 .issues
                 .lock()
                 .iter()
-                .map(|i| (i.id, json!({"name": i.name, "detail": i.detail, "severity": i.sev, "confidence": i.confidence, "baseUrl": format!("https://{}{}", i.host, i.path)})))
+                .map(|i| (i.id, json!({"name": i.name, "detail": i.detail, "severity": i.sev, "confidence": i.confidence, "baseUrl": i.base_url.clone().unwrap_or_else(|| format!("https://{}{}", i.host, i.path))})))
                 .collect();
             let owners = tasks.as_ref().map(|_| crate::scan::issue_owners(shared));
             let mine = |id: u64| match (&tasks, &owners) {

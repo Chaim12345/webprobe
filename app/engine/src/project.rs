@@ -2730,6 +2730,7 @@ impl ProjectIssue {
 
     pub fn to_issue(&self) -> webprobe_support::issues::ScanIssue {
         webprobe_support::issues::ScanIssue {
+            base_url: None,
             id: self.id,
             sev: self.severity.clone(),
             name: self.name.clone(),
