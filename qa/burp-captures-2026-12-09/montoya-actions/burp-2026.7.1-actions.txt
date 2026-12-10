@@ -1,0 +1,56 @@
+ac.prr.continue = action=CONTINUE request=GET /q HTTP/1.1 annotations=null
+ac.prr.continue.ann = action=CONTINUE request=GET /q HTTP/1.1 annotations=ann(note|RED)
+ac.prr.intercept = action=INTERCEPT request=GET /q HTTP/1.1 annotations=null
+ac.prr.intercept.ann = action=INTERCEPT request=GET /q HTTP/1.1 annotations=ann(note|RED)
+ac.prr.dni = action=DO_NOT_INTERCEPT request=GET /q HTTP/1.1 annotations=null
+ac.prr.dni.ann = action=DO_NOT_INTERCEPT request=GET /q HTTP/1.1 annotations=ann(note|RED)
+ac.prr.drop = action=DROP request=null annotations=null
+ac.prr.full = action=DROP request=GET /q HTTP/1.1 annotations=ann(note|RED)
+ac.prr.nullReq = action=CONTINUE request=null annotations=null
+ac.prr.nullAnn = action=CONTINUE request=GET /q HTTP/1.1 annotations=null
+ac.prr.full.nulls = action=null request=null annotations=null
+ac.pts.continue = action=CONTINUE request=GET /q HTTP/1.1 annotations=null
+ac.pts.continue.ann = action=CONTINUE request=GET /q HTTP/1.1 annotations=ann(note|RED)
+ac.pts.drop = action=DROP request=null annotations=null
+ac.prs.continue = action=CONTINUE response=HTTP/1.1 200 OK annotations=null
+ac.prs.continue.ann = action=CONTINUE response=HTTP/1.1 200 OK annotations=ann(note|RED)
+ac.prs.intercept = action=INTERCEPT response=HTTP/1.1 200 OK annotations=null
+ac.prs.dni = action=DO_NOT_INTERCEPT response=HTTP/1.1 200 OK annotations=null
+ac.prs.drop = action=DROP response=null annotations=null
+ac.prs.nullResp = action=CONTINUE response=null annotations=null
+ac.prt.continue = action=CONTINUE response=HTTP/1.1 200 OK annotations=null
+ac.prt.continue.ann = action=CONTINUE response=HTTP/1.1 200 OK annotations=ann(note|RED)
+ac.prt.drop = action=DROP response=null annotations=null
+ac.prt.full = action=DROP response=HTTP/1.1 200 OK annotations=ann(note|RED)
+ac.rtb.continue = action=CONTINUE request=GET /q HTTP/1.1 annotations=null
+ac.rtb.continue.ann = action=CONTINUE request=GET /q HTTP/1.1 annotations=ann(note|RED)
+ac.rtb.drop = action=DROP request=null annotations=null
+ac.rtb.drop.ann = action=DROP request=null annotations=ann(note|RED)
+ac.rtb.spoof = action=SPOOF_RESPONSE request=null annotations=null
+ac.rtb.spoof.ann = action=SPOOF_RESPONSE request=null annotations=ann(note|RED)
+ac.rtb.nullReq = java.lang.IllegalArgumentException: Request cannot be null.
+ac.rtb.nullAnn = action=CONTINUE request=GET /q HTTP/1.1 annotations=null
+ac.rr.continue = action=CONTINUE response=HTTP/1.1 200 OK annotations=null
+ac.rr.continue.ann = action=CONTINUE response=HTTP/1.1 200 OK annotations=ann(note|RED)
+ac.rr.nullResp = action=CONTINUE response=null annotations=null
+ac.pwt.continue = action=CONTINUE payload=hi
+ac.pwt.intercept = action=INTERCEPT payload=hi
+ac.pwt.dni = action=DO_NOT_INTERCEPT payload=hi
+ac.pwt.drop = action=DROP payload=null
+ac.pwt.null = action=CONTINUE payload=null
+ac.pwts.continue = action=CONTINUE payload=hi
+ac.pwts.drop = action=DROP payload=null
+ac.pwb.continue = action=CONTINUE payload=BA:b
+ac.pwb.intercept = action=INTERCEPT payload=BA:b
+ac.pwb.drop = action=DROP payload=null
+ac.pwbs.continue = action=CONTINUE payload=BA:b
+ac.pwbs.drop = action=DROP payload=null
+ac.wt.continue = action=CONTINUE payload=hi
+ac.wt.drop = action=DROP payload=null
+ac.wt.full = action=DROP payload=x
+ac.wt.full.nulls = action=null payload=null
+ac.wb.continue = action=CONTINUE payload=BA:b
+ac.wb.drop = action=DROP payload=null
+ac.wb.full = action=CONTINUE payload=BA:y
+ac.wb.null = action=CONTINUE payload=null
+ac.done

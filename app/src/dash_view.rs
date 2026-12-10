@@ -3,16 +3,44 @@
 
 use crate::*;
 
+/// The selected Dashboard card. The fixed live cards are named
+/// variants; a queued task's card carries its engine task id as-is -
+/// no offset encoding, so no task id can ever alias a fixed card at
+/// any id magnitude (reviewer, #1373 r1: the old `1000 + id` encoding
+/// collided once a session's task ids passed the offset).
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum DashCard {
+    /// The live passive crawl.
+    Crawl,
+    /// The live passive audit.
+    Audit,
+    /// A direct active scan.
+    Direct,
+    /// A queued task (any kind), by its engine task id.
+    Task(u64),
+}
+
 pub struct DashView {
-    /// Dashboard: selected task (0 crawl, 1 live audit, 2 active scan), task
-    /// sub-tab, task search, New scan dialog, crawl capture switch.
-    pub task: usize,
+    /// Dashboard: selected card (a DashCard), task sub-tab, task
+    /// search, New scan dialog, crawl capture switch.
+    pub task: DashCard,
     pub sub: usize,
     pub search: String,
     pub items_table: table::TableState,
     /// #1031: the Audit items row whose base request, base response and
     /// insertion points show below the table.
     pub items_sel: Option<u64>,
+    /// #1336 item 4: the Audit log row whose comment is being edited ("#"
+    /// and the text so far), the Add comment dialog's state.
+    pub audit_comment: Option<(u64, String)>,
+    /// #1336 item 2: the Audit log table (search, sort, columns), the
+    /// selected row ("#") and the severity filter (High, Medium, Low,
+    /// Information).
+    pub audit_table: table::TableState,
+    pub audit_sel: Option<u64>,
+    pub audit_sev: [bool; 4],
+    /// The selected task's Event log tab (#1336 items 1 and 2).
+    pub events: crate::event_log_view::EventLogView,
     pub new_scan_open: bool,
     pub new_scan_urls: String,
     /// New scan > Scan scope: excluded URL prefixes, one per line (#1027).
@@ -41,16 +69,35 @@ pub struct DashView {
     pub new_live: webprobe_core::net::LiveTask,
     pub new_live_scope: usize,
     pub new_live_custom: String,
+    /// #1253: the Intruder attack history the Dashboard lists, with the
+    /// close-window settings and dialog.
+    pub attacks: crate::intruder_history::AttackHistory,
+    /// F-22: the New agent task dialog (open, goal, scope origins one per
+    /// line) and the card's steering input draft.
+    pub new_agent_open: bool,
+    pub new_agent_goal: String,
+    pub new_agent_scope: String,
+    pub agent_draft: String,
+    /// F-22 D2: the selected agent card's parsed journal, re-read only
+    /// when the file's mtime changes - the card repaints every frame
+    /// (reviewer, #1373 r1).
+    #[cfg(feature = "agent")]
+    pub agent_journal: crate::agent_card::JournalCache,
 }
 
 impl Default for DashView {
     fn default() -> Self {
         DashView {
-            task: 1,
+            task: DashCard::Audit,
             sub: 0,
             search: String::new(),
             items_table: table::TableState::sorted(),
             items_sel: None,
+            audit_comment: None,
+            audit_table: table::TableState::sorted(),
+            audit_sel: None,
+            audit_sev: [true; 4],
+            events: crate::event_log_view::EventLogView::default(),
             new_scan_open: false,
             new_scan_urls: String::new(),
             new_scan_exclude: String::new(),
@@ -67,13 +114,18 @@ impl Default for DashView {
             new_live: crate::live_task_ui::draft(),
             new_live_scope: 0,
             new_live_custom: String::new(),
+            attacks: Default::default(),
+            new_agent_open: false,
+            new_agent_goal: String::new(),
+            new_agent_scope: String::new(),
+            agent_draft: String::new(),
+            #[cfg(feature = "agent")]
+            agent_journal: Default::default(),
         }
     }
 }
 
 /// The Task configuration card for the selected Dashboard task.
-/// Card 0 is the live crawl, 1 the live passive audit, 2 a direct active
-/// scan, and 1000 + id a queued scan task.
 pub struct TaskConfiguration {
     pub task_type: &'static str,
     pub scope: String,
@@ -85,25 +137,25 @@ pub struct TaskConfiguration {
 /// `config` is the scan configuration name recorded on the task
 /// (`ScanTask::config_name`, kept in the project file since #830), if any.
 pub fn task_configuration(
-    card: usize,
+    card: DashCard,
     task: Option<&crate::tasks::ScanTask>,
     config: Option<&str>,
 ) -> TaskConfiguration {
     match card {
-        0 => TaskConfiguration {
+        DashCard::Crawl => TaskConfiguration {
             task_type: "Live passive crawl",
             scope: "Proxy (all traffic)".into(),
             configuration: "Add links. Add item itself, same domain and URLs in suite scope."
                 .into(),
             show_capturing: true,
         },
-        2 => TaskConfiguration {
+        DashCard::Direct => TaskConfiguration {
             task_type: "Active scan",
             scope: "Requests sent directly to the scanner".into(),
             configuration: "Audit checks - active".into(),
             show_capturing: false,
         },
-        n if n >= 1000 => match task.map(|t| &t.kind) {
+        DashCard::Task(_) => match task.map(|t| &t.kind) {
             Some(crate::tasks::TaskKind::CrawlAudit { urls, audit_only }) => TaskConfiguration {
                 task_type: if *audit_only {
                     "Audit selected items"
@@ -144,9 +196,15 @@ pub fn task_configuration(
                 configuration: "Audit checks - active".into(),
                 show_capturing: false,
             },
+            Some(crate::tasks::TaskKind::Agent(spec)) => TaskConfiguration {
+                task_type: "Agent task",
+                scope: spec.scope_origins.join(", "),
+                configuration: format!("Agent (model: {})", spec.model_name),
+                show_capturing: false,
+            },
             None => live_audit(),
         },
-        _ => live_audit(),
+        DashCard::Audit => live_audit(),
     }
 }
 
@@ -159,7 +217,7 @@ fn live_audit() -> TaskConfiguration {
     }
 }
 
-/// The sub-tabs every Dashboard task has.
+/// The sub-tabs every auditing Dashboard task has.
 const TASK_TABS: [&str; 6] = [
     "Summary",
     "Audit items",
@@ -169,107 +227,58 @@ const TASK_TABS: [&str; 6] = [
     "Audit log",
 ];
 
-/// The live crawl card's own sub-tab (Burp's "Live crawl view"), after the
-/// shared ones.
-pub const LIVE_CRAWL_TAB: usize = TASK_TABS.len();
-
-/// The sub-tabs of the selected task: the live crawl card (0) adds its
-/// view of what the crawl found.
-pub fn task_tabs(card: usize) -> Vec<&'static str> {
-    let mut tabs = TASK_TABS.to_vec();
-    if card == 0 {
-        tabs.push("Live crawl view");
+/// The sub-tabs of the selected task. Burp's live passive crawl task has
+/// one sub-tab (Summary, with the crawl's own panels); the live audit and
+/// scan tasks have the six above (live Burp 2026.7.3, 2026-12-09; #1324).
+pub fn task_tabs(card: DashCard) -> Vec<&'static str> {
+    if card == DashCard::Crawl {
+        vec!["Summary"]
+    } else {
+        TASK_TABS.to_vec()
     }
-    tabs
 }
 
-/// The sub-tab to show for `card`: a tab that card does not have (the live
-/// crawl view of another task) falls back to Summary.
-pub fn task_sub(card: usize, sub: usize) -> usize {
+/// The sub-tab to show for `card`: a tab index the card does not have (a
+/// stale selection left over from another card) falls back to Summary.
+pub fn task_sub(card: DashCard, sub: usize) -> usize {
     if sub < task_tabs(card).len() { sub } else { 0 }
-}
-
-/// What the Live crawl view's rows were built from: they are rebuilt when
-/// any of these changes (new traffic, deleted rows, a replaced project,
-/// new links).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct LiveCrawlStamp {
-    pub history_rows: usize,
-    pub history_last: u64,
-    pub links: usize,
-}
-
-/// One location the live passive crawl found.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct LiveCrawlRow {
-    pub origin: String,
-    pub path: String,
-    /// A request for it is in the proxy history.
-    pub requested: bool,
-}
-
-/// The live crawl's locations in order (by origin, then path), each marked
-/// with whether it has been requested since.
-pub fn live_crawl_rows(
-    links: &std::collections::BTreeSet<(String, String)>,
-    requested: &std::collections::HashSet<(String, String)>,
-) -> Vec<LiveCrawlRow> {
-    links
-        .iter()
-        .map(|link| LiveCrawlRow {
-            origin: link.0.clone(),
-            path: link.1.clone(),
-            requested: requested.contains(link),
-        })
-        .collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// UI-DB-03: only the live crawl card has the Live crawl view, and its
-    /// rows say which found locations were requested since.
+    /// UI-DB-03 / #1324: Burp's live passive crawl task has one sub-tab
+    /// (Summary); the audit tasks have six. A stale sub-tab index falls
+    /// back to Summary.
     #[test]
-    fn the_live_crawl_card_has_its_own_view() {
-        assert_eq!(task_tabs(0).last(), Some(&"Live crawl view"));
-        assert_eq!(task_tabs(0).len(), LIVE_CRAWL_TAB + 1);
-        assert_eq!(task_tabs(1).len(), LIVE_CRAWL_TAB);
-        assert_eq!(task_sub(0, LIVE_CRAWL_TAB), LIVE_CRAWL_TAB);
-        assert_eq!(task_sub(1, LIVE_CRAWL_TAB), 0, "another task shows Summary");
-        assert_eq!(task_sub(1004, 3), 3);
-
-        let link = |o: &str, p: &str| (o.to_string(), p.to_string());
-        let links: std::collections::BTreeSet<_> = [
-            link("https://b.test", "/z"),
-            link("https://a.test", "/login"),
-            link("https://a.test", "/about"),
-        ]
-        .into();
-        let requested: std::collections::HashSet<_> = [link("https://a.test", "/login")].into();
-        let rows = live_crawl_rows(&links, &requested);
-        let shown: Vec<(&str, &str, bool)> = rows
-            .iter()
-            .map(|r| (r.origin.as_str(), r.path.as_str(), r.requested))
-            .collect();
+    fn the_live_crawl_card_has_only_the_summary_tab() {
+        assert_eq!(task_tabs(DashCard::Crawl), vec!["Summary"]);
+        assert_eq!(task_tabs(DashCard::Audit).len(), 6);
+        assert_eq!(task_tabs(DashCard::Task(1004)).len(), 6);
+        assert_eq!(task_sub(DashCard::Crawl, 0), 0);
         assert_eq!(
-            shown,
-            vec![
-                ("https://a.test", "/about", false),
-                ("https://a.test", "/login", true),
-                ("https://b.test", "/z", false),
-            ]
+            task_sub(DashCard::Crawl, 1),
+            0,
+            "the crawl card has no second tab"
         );
+        assert_eq!(task_sub(DashCard::Audit, 5), 5);
+        assert_eq!(
+            task_sub(DashCard::Audit, 6),
+            0,
+            "a stale index shows Summary"
+        );
+        assert_eq!(task_sub(DashCard::Task(1004), 3), 3);
     }
 
     #[test]
     fn the_selected_card_describes_itself() {
-        let live = task_configuration(1, None, None);
+        let live = task_configuration(DashCard::Audit, None, None);
         assert_eq!(live.task_type, "Live audit");
         assert!(live.show_capturing);
-        let crawl = task_configuration(0, None, None);
+        let crawl = task_configuration(DashCard::Crawl, None, None);
         assert_eq!(crawl.task_type, "Live passive crawl");
-        let direct = task_configuration(2, None, None);
+        let direct = task_configuration(DashCard::Direct, None, None);
         assert_eq!(direct.task_type, "Active scan");
         assert!(!direct.show_capturing);
 
@@ -289,9 +298,13 @@ mod tests {
             created: 0,
             finished: None,
         };
-        let cfg = task_configuration(1004, Some(&queued), None);
+        let cfg = task_configuration(DashCard::Task(4), Some(&queued), None);
         assert_eq!(cfg.configuration, "Not recorded for this task");
-        let named = task_configuration(1004, Some(&queued), Some("Crawl strategy - fastest"));
+        let named = task_configuration(
+            DashCard::Task(4),
+            Some(&queued),
+            Some("Crawl strategy - fastest"),
+        );
         assert_eq!(named.configuration, "Crawl strategy - fastest");
         assert_eq!(cfg.task_type, "Crawl and audit");
         assert_eq!(cfg.scope, "http://app.test and 1 more");

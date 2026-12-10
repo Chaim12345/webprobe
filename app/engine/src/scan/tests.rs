@@ -193,6 +193,7 @@ fn live_lab_scan() {
             .unwrap_or("/")
             .to_string();
         let entry = HistEntry {
+            item_uuid: None,
             id: 1,
             ts: 0,
             method: parts
@@ -222,6 +223,7 @@ fn live_lab_scan() {
             listener_port: 0,
             ip: String::new(),
             diffs: 0,
+            timing: None,
         };
         start_active_scan(shared.clone(), entry, &[], &[]);
         let t0 = std::time::Instant::now();
@@ -337,6 +339,7 @@ fn live_juice_scan() {
         );
         let resp = net::send_raw(&shared, th, port, raw.as_bytes()).resp;
         let mut entry = HistEntry {
+            item_uuid: None,
             id: 1,
             ts: 0,
             method: "GET".into(),
@@ -361,6 +364,7 @@ fn live_juice_scan() {
             listener_port: 0,
             ip: String::new(),
             diffs: 0,
+            timing: None,
         };
         entry.host = format!("{th}:{port}");
         let passive = passive_check(&entry);
@@ -523,6 +527,7 @@ fn active_scan_reports_traversal_against_a_vulnerable_server() {
     let shared = net::Shared::new();
     let req = format!("GET /read?file=about.txt HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     let entry = HistEntry {
+        item_uuid: None,
         id: 1,
         ts: 0,
         method: "GET".into(),
@@ -547,6 +552,7 @@ fn active_scan_reports_traversal_against_a_vulnerable_server() {
         listener_port: 0,
         ip: String::new(),
         diffs: 0,
+        timing: None,
     };
     start_active_scan(shared.clone(), entry, &[], &[]);
     let t0 = std::time::Instant::now();
@@ -1356,6 +1362,7 @@ fn live_smtp_injection_end_to_end() {
     let path = "/contact?email=a@b.c";
     let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     let entry = HistEntry {
+        item_uuid: None,
         id: 1,
         ts: 0,
         method: "GET".into(),
@@ -1380,6 +1387,7 @@ fn live_smtp_injection_end_to_end() {
         listener_port: 0,
         ip: String::new(),
         diffs: 0,
+        timing: None,
     };
     let a = collab.generate_payload();
     let b = collab.generate_payload();
@@ -1704,6 +1712,7 @@ fn entry_origin(path: &str, https: bool, origin: Option<&str>, resp: &str) -> Hi
     }
     req.push_str("\r\n");
     HistEntry {
+        item_uuid: None,
         id: 1,
         ts: 0,
         method: "GET".into(),
@@ -1728,6 +1737,7 @@ fn entry_origin(path: &str, https: bool, origin: Option<&str>, resp: &str) -> Hi
         listener_port: 0,
         ip: String::new(),
         diffs: 0,
+        timing: None,
     }
 }
 
@@ -4015,6 +4025,48 @@ fn guestbook(post_only: bool) -> (u16, std::sync::Arc<std::sync::atomic::AtomicU
                 } else {
                     "<html><body>report ready</body></html>".to_string()
                 })
+            } else if head.starts_with("GET /lookup") {
+                // The newest comment goes into `WHERE name = '<c>'`
+                // unescaped and the page lists the matching rows (the
+                // stored boolean SQL lab). A visit counter makes the page
+                // change on every request.
+                // The original comment "hi" matches its own row.
+                let newest = comments
+                    .lock()
+                    .last()
+                    .cloned()
+                    .unwrap_or_else(|| "hi".into());
+                // The query the app builds; a comment ends it. A side is a
+                // quoted literal ('' escapes a quote) or digits; anything
+                // else is a syntax error, which matches nothing.
+                let sql = format!("{newest}'");
+                let literal = |s: &str| -> Option<String> {
+                    let s = s.trim();
+                    match s.strip_prefix('\'').and_then(|s| s.strip_suffix('\'')) {
+                        Some(inner) if !inner.replace("''", "").contains('\'') => {
+                            Some(inner.replace("''", "'"))
+                        }
+                        Some(_) => None,
+                        None => (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+                            .then(|| s.to_string()),
+                    }
+                };
+                let condition = sql.split_once(" or ").map(|(_, cond)| {
+                    let cond = cond.split("-- ").next().unwrap_or(cond);
+                    let (l, r) = cond.split_once('=').unwrap_or((cond, ""));
+                    matches!((literal(l), literal(r)), (Some(a), Some(b)) if a == b)
+                });
+                let visits = comments.lock().len();
+                let rows = if condition == Some(true) {
+                    "<tr><td>alice</td></tr><tr><td>bob</td></tr><tr><td>hi</td></tr>"
+                } else if newest == "hi" {
+                    "<tr><td>hi</td></tr>"
+                } else {
+                    "<tr><td>No matching entries</td></tr>"
+                };
+                Some(format!(
+                    "<html><body><p>visit {visits}</p><table>{rows}</table></body></html>"
+                ))
             } else if head.starts_with("GET /widget") {
                 // The newest comment as a JavaScript string that a
                 // script writes into the page (the stored static
@@ -4523,7 +4575,30 @@ fn stage_a4_finds_second_order_sql_injection() {
     assert_eq!(h.evidence.len(), 2, "injection and retrieval exchanges");
     assert!(
         run("/list").is_empty(),
-        "a page that shows the input has no SQL error"
+        "a page that shows the input has no SQL error, and the true and false conditions do not tell apart"
+    );
+    // The boolean half: no error anywhere, but the page behind GET /lookup
+    // lists every row for a true condition and none for a false one.
+    let hits = run("/lookup");
+    let h = hits
+        .iter()
+        .find(|i| i.path == "/comment")
+        .expect("stored boolean SQL injection");
+    assert_eq!(
+        (h.sev.as_str(), h.confidence.as_str()),
+        ("high", "Tentative")
+    );
+    assert!(
+        h.detail
+            .contains("the later request \"GET /lookup HTTP/1.1\"")
+            && h.detail.contains("consistently different"),
+        "{}",
+        h.detail
+    );
+    assert_eq!(
+        h.evidence.len(),
+        4,
+        "injection and retrieval of each condition"
     );
 }
 
@@ -5466,6 +5541,7 @@ fn an_audit_records_its_phases_and_insertion_points() {
     let req = format!("GET /p?alpha=1&beta=2 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     let resp = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 28\r\n\r\n<html><body>ok</body></html>";
     let entry = HistEntry {
+        item_uuid: None,
         id: 31,
         ts: 0,
         method: "GET".into(),
@@ -5490,6 +5566,7 @@ fn an_audit_records_its_phases_and_insertion_points() {
         listener_port: 0,
         ip: String::new(),
         diffs: 0,
+        timing: None,
     };
     audit_requests(&shared, vec![entry]);
     let record = audit_record::AuditRecords::of(&shared)

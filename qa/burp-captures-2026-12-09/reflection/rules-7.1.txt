@@ -1,0 +1,81 @@
+### DECODE 0	URL-decode	Zw
+V	YW Jj	YW Jj
+V	YWJj
+ZA==	YWJj\x0aZA==
+V	YW-_	YW-_
+V	&#65&#x42;&#0;&#300;&AMP;&lt	&#65&#x42;&#0;&#300;&AMP;&lt
+V	%61%3c%26%e9+x	a<&\xe9 x
+V	a%2Bb%zz%4	a+b%zz%4
+V	&#97;&lt;&amp;&#xe9;&quot;&apos;&gt;&nbsp;&bogus;&#x;	&#97;&lt;&amp;&#xe9;&quot;&apos;&gt;&nbsp;&bogus;&#x;
+V	YTwm6Q==	YTwm6Q==
+V	YTwm6Q	YTwm6Q
+V	QSB6OSci	QSB6OSci
+V	!!	!!
+V	613c26e9	613c26e9
+V	61ZZ3	61ZZ3
+V	6	6
+### DECODE 1	HTML-decode	Zz
+V	YW Jj	YW Jj
+V	YWJj
+ZA==	YWJj\x0aZA==
+V	YW-_	YW-_
+V	&#65&#x42;&#0;&#300;&AMP;&lt	&#65B\x00,&&lt
+V	%61%3c%26%e9+x	%61%3c%26%e9+x
+V	a%2Bb%zz%4	a%2Bb%zz%4
+V	&#97;&lt;&amp;&#xe9;&quot;&apos;&gt;&nbsp;&bogus;&#x;	a<&\xe9"'> &bogus;\x00
+V	YTwm6Q==	YTwm6Q==
+V	YTwm6Q	YTwm6Q
+V	QSB6OSci	QSB6OSci
+V	!!	!!
+V	613c26e9	613c26e9
+V	61ZZ3	61ZZ3
+V	6	6
+### DECODE 2	Base64-decode	ZQ
+V	YW Jj	abc
+V	YWJj
+ZA==	abcd
+V	YW-_	EXC java.lang.IllegalArgumentException: Illegal base64 character 2d
+V	&#65&#x42;&#0;&#300;&AMP;&lt	EXC java.lang.IllegalArgumentException: Illegal base64 character 26
+V	%61%3c%26%e9+x	EXC java.lang.IllegalArgumentException: Illegal base64 character 25
+V	a%2Bb%zz%4	EXC java.lang.IllegalArgumentException: Illegal base64 character 25
+V	&#97;&lt;&amp;&#xe9;&quot;&apos;&gt;&nbsp;&bogus;&#x;	EXC java.lang.IllegalArgumentException: Illegal base64 character 26
+V	YTwm6Q==	a<&\xe9
+V	YTwm6Q	a<&\xe9
+V	QSB6OSci	A z9'"
+V	!!	EXC java.lang.IllegalArgumentException: Illegal base64 character 21
+V	613c26e9	\xeb]\xdc\xdb\xa7\xbd
+V	61ZZ3	EXC java.lang.IllegalArgumentException: Last unit does not have enough valid bits
+V	6	EXC java.lang.IllegalArgumentException: Input byte[] should at least have 2 bytes for base64 bytes
+### DECODE 3	Decode as ASCII hex	Zt
+V	YW Jj	YW Jj
+V	YWJj
+ZA==	YWJj\x0aZA==
+V	YW-_	YW-_
+V	&#65&#x42;&#0;&#300;&AMP;&lt	&#e&#xB;&#0;&#00;&AMP;&lt
+V	%61%3c%26%e9+x	%a%<%&%\xe9+x
+V	a%2Bb%zz%4	a%+b%zz%4
+V	&#97;&lt;&amp;&#xe9;&quot;&apos;&gt;&nbsp;&bogus;&#x;	&#\x97;&lt;&amp;&#x\xe9;&quot;&apos;&gt;&nbsp;&bogus;&#x;
+V	YTwm6Q==	YTwm6Q==
+V	YTwm6Q	YTwm6Q
+V	QSB6OSci	QS\xb6OSci
+V	!!	!!
+V	613c26e9	a<&\xe9
+V	61ZZ3	aZZ3
+V	6	6
+### CASE 0	To lower case	Zh
+V	hello World aBc	hello world abc
+V	ÉCOLE éte	\xc9cole \xe9te
+V	x1 y2-Z3_q	x1 y2-z3_q
+### CASE 1	To upper case	Zz
+V	hello World aBc	HELLO WORLD ABC
+V	ÉCOLE éte	\xc9COLE \xe9TE
+V	x1 y2-Z3_q	X1 Y2-Z3_Q
+### CASE 2	To Propername	Zk
+V	hello World aBc	Hello world abc
+V	ÉCOLE éte	\xc9cole \xe9te
+V	x1 y2-Z3_q	X1 y2-z3_q
+### CASE 3	To ProperName	ZF
+V	hello World aBc	Hello World aBc
+V	ÉCOLE éte	\xc9COLE \xe9te
+V	x1 y2-Z3_q	X1 y2-Z3_q
+### HASH_ALGOS	[MD2, MD5, SHA-1, SHA-224, SHA-256, SHA-384, SHA-512, SHA-512/224, SHA-512/256, SHA3-224, SHA3-256, SHA3-384, SHA3-512, SHAKE128-256, SHAKE256-512]

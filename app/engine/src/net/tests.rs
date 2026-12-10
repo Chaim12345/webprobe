@@ -353,29 +353,155 @@ fn extension_drop_shared() -> Arc<Shared> {
 }
 
 fn assert_extension_drop_page(response: &[u8]) {
+    // Burp 2026.7.1's page, headers and escaping (golden montoya-proxy):
+    // no length, the connection closes.
     let parsed = util::parse_http(response);
     assert_eq!(parsed.first, "HTTP/1.1 200 OK");
     assert_eq!(
         util::get_header(&parsed.headers, "Content-Type").as_deref(),
         Some("text/html; charset=utf-8")
     );
-    let body_start = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
-    let body = &response[body_start..];
     assert_eq!(
-        util::get_header(&parsed.headers, "Content-Length")
-            .unwrap()
-            .parse::<usize>()
-            .unwrap(),
-        body.len()
+        util::get_header(&parsed.headers, "Connection").as_deref(),
+        Some("close")
     );
-    let html = std::str::from_utf8(body).unwrap();
-    assert!(html.starts_with("<!doctype html>"));
-    assert!(html.contains("An extension dropped the request."));
-    assert!(html.contains("not sent to the destination server"));
+    assert!(util::get_header(&parsed.headers, "Content-Length").is_none());
+    let body_start = response.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+    let html = std::str::from_utf8(&response[body_start..]).unwrap();
+    assert!(html.starts_with("<html><head><title>WebProbe</title>"));
+    assert!(html.contains("<p>Request&#32;was&#32;dropped&#32;by&#32;Burp&#32;extension&#46;</p>"));
+    assert!(html.ends_with("</html>\r\n"));
     assert!(
         !html.contains("<script>"),
         "request content must not be reflected"
     );
+}
+
+/// Burp keeps a dropped request in Proxy history, without a response.
+fn assert_dropped_in_history(shared: &Shared, count: usize) {
+    let entries = shared.history.snapshot();
+    assert_eq!(
+        entries.len(),
+        count,
+        "one history entry per dropped request"
+    );
+    assert!(entries.iter().all(|e| e.resp_raw.is_none()));
+}
+
+/// An HTTP handler (the stage after the proxy handlers) that answers
+/// every request with its own response.
+struct SpoofAll;
+impl crate::ext_host::ProxyHooks for SpoofAll {
+    fn extension_name(&self) -> &str {
+        "Spoof regression"
+    }
+    fn handle_request_received(
+        &self,
+        _: &crate::ext_host::HttpService,
+        _: &str,
+        _: &str,
+        _: &mut Vec<u8>,
+    ) -> crate::ext_host::ProxyAction {
+        crate::ext_host::ProxyAction::Continue
+    }
+    fn handle_http_request(
+        &self,
+        _tool: &str,
+        _svc: &crate::ext_host::HttpService,
+        _req: &mut Vec<u8>,
+        ann: &mut webprobe_support::ext::Annotations,
+    ) -> crate::ext_host::ProxyAction {
+        ann.spoofed_response =
+            Some(b"HTTP/1.1 299 Spoofed\r\nContent-Length: 4\r\n\r\nfake".to_vec());
+        crate::ext_host::ProxyAction::Drop
+    }
+}
+
+/// #1383: with "Drop all out-of-scope requests" on, an extension that
+/// answers a request (a proxy handler's drop page, an HTTP handler's
+/// spoof) does not get its answer onto the wire for an out-of-scope
+/// request: the connection closes, as #831 closes it, the origin is not
+/// contacted, and the event log says why. An in-scope request still gets
+/// the handler's answer.
+#[test]
+fn out_of_scope_drop_comes_before_an_extensions_early_answer() {
+    for what in ["proxy handler drop", "HTTP handler spoof"] {
+        let shared = Shared::in_memory();
+        let hooks: Arc<dyn webprobe_support::ext::ProxyHooks> = if what.starts_with("proxy") {
+            Arc::new(DropRequest)
+        } else {
+            Arc::new(SpoofAll)
+        };
+        crate::ext_host::with_host(&shared, |host| {
+            host.extensions.push(crate::ext_host::LoadedExtension {
+                enabled: true,
+                hooks,
+                source: None,
+                launch: Default::default(),
+            });
+        });
+        let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+        origin.set_nonblocking(true).unwrap();
+        let port = origin.local_addr().unwrap().port();
+        *shared.scope.lock() =
+            ScopeRules::new(vec![ScopeRule::include("http://127.0.0.1/in", false)]);
+        super::set_out_of_scope_requests(
+            &shared,
+            super::OutOfScopeRequests {
+                drop_all: true,
+                ..Default::default()
+            },
+        );
+        let exchange = |path: &str| {
+            let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = proxy.local_addr().unwrap();
+            let proxy_shared = shared.clone();
+            let worker = std::thread::spawn(move || {
+                let (stream, _) = proxy.accept().unwrap();
+                handle_conn(proxy_shared, stream);
+            });
+            let mut client = TcpStream::connect(address).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            write!(
+                client,
+                "GET http://127.0.0.1:{port}{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut response = Vec::new();
+            let _ = client.read_to_end(&mut response);
+            worker.join().unwrap();
+            response
+        };
+        let out = exchange("/out");
+        assert!(
+            out.is_empty(),
+            "{what}: an out-of-scope answer reached the client: {}",
+            String::from_utf8_lossy(&out)
+        );
+        assert!(
+            shared.events.lock().iter().any(|l| l
+                .contains("Dropped out-of-scope request to http://127.0.0.1:")
+                && l.contains("/out")),
+            "{what}: the event log does not say why"
+        );
+        assert!(
+            shared.history.snapshot().is_empty(),
+            "{what}: a dropped out-of-scope request is not recorded (#831)"
+        );
+        // In scope, the handler's answer is served as before.
+        let inside = exchange("/in/a");
+        assert!(
+            inside.starts_with(b"HTTP/1.1 "),
+            "{what}: the in-scope request lost the handler's answer"
+        );
+        assert_eq!(
+            origin.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "{what}: the origin was contacted"
+        );
+    }
 }
 
 #[test]
@@ -442,10 +568,7 @@ fn extension_drop_returns_html_without_contacting_origin() {
             origin.accept().unwrap_err().kind(),
             std::io::ErrorKind::WouldBlock
         );
-        assert!(
-            shared.history.snapshot().is_empty(),
-            "not an origin response"
-        );
+        assert_dropped_in_history(&shared, 1);
     }
 }
 
@@ -485,7 +608,7 @@ fn extension_drop_head_returns_get_metadata_without_a_body_or_origin_connection(
         origin.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
-    assert!(shared.history.snapshot().is_empty());
+    assert_dropped_in_history(&shared, 2);
 }
 
 #[test]
@@ -536,7 +659,7 @@ fn extension_drop_returns_html_through_https_connect_without_contacting_origin()
         origin.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
-    assert!(shared.history.snapshot().is_empty());
+    assert_dropped_in_history(&shared, 1);
 }
 
 #[test]
@@ -2828,8 +2951,7 @@ fn resolve_ip_uses_cache_and_handles_empty_host() {
         "",
         "empty host resolves to nothing"
     );
-    shared
-        .ip_cache
+    super::types::ip_cache(&shared)
         .lock()
         .insert("cached.example".into(), "203.0.113.7".into());
     assert_eq!(
@@ -3300,6 +3422,8 @@ fn listener_restart_keeps_history() {
         listener_port: 0,
         ip: String::new(),
         diffs: 0,
+        item_uuid: None,
+        timing: None,
     });
     assert!(set_listeners(&shared, vec![ListenerSpec::new("127.0.0.1", free_port())]).is_ok());
     std::thread::sleep(Duration::from_millis(600));
@@ -3903,6 +4027,51 @@ fn connect_tunnel_carrying_cleartext_websocket_upgrade_is_served() {
     write!(
         client,
         "GET /ws HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+    )
+    .unwrap();
+    let head = read_response_head(&mut client).expect("no reply to cleartext request in tunnel");
+    assert!(
+        String::from_utf8_lossy(&head).starts_with("HTTP/1.1 101"),
+        "got: {}",
+        String::from_utf8_lossy(&head)
+    );
+    server.join().unwrap();
+}
+
+#[test]
+fn connect_tunnel_websocket_upgrade_with_a_portless_host_goes_to_the_connect_port() {
+    // #635: Burp's own extension handshake sends Host without the port; in a
+    // cleartext tunnel a portless Host means the CONNECT port, not 80.
+    let shared = Shared::in_memory();
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin_port = origin.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = origin.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let _ = read_request_head(&mut s);
+        s.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\n\r\n").unwrap();
+    });
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_port = proxy.local_addr().unwrap().port();
+    let sh = shared.clone();
+    std::thread::spawn(move || {
+        let (s, _) = proxy.accept().unwrap();
+        handle_conn(sh, s);
+    });
+    let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        client,
+        "CONNECT 127.0.0.1:{origin_port} HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\n\r\n"
+    )
+    .unwrap();
+    let head = read_response_head(&mut client).unwrap();
+    assert!(String::from_utf8_lossy(&head).starts_with("HTTP/1.1 200"));
+    write!(
+        client,
+        "GET /ws HTTP/1.1\r\nHost: 127.0.0.1\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
     )
     .unwrap();
     let head = read_response_head(&mut client).expect("no reply to cleartext request in tunnel");
@@ -4642,8 +4811,8 @@ fn connect_tunnel_inner_destination_follows_configured_listener_redirect() {
 #[test]
 fn connect_tunnel_inner_request_dropped_by_extension_has_zero_egress() {
     // A denied inner destination (extension drop) gets the local drop page;
-    // no bytes leave toward any destination and nothing is recorded as an
-    // origin exchange, exactly as for a direct request.
+    // no bytes leave toward any destination and history keeps the request
+    // without a response, exactly as for a direct request.
     let shared = extension_drop_shared();
     let origin = TcpListener::bind("127.0.0.1:0").unwrap();
     origin.set_nonblocking(true).unwrap();
@@ -4680,10 +4849,7 @@ fn connect_tunnel_inner_request_dropped_by_extension_has_zero_egress() {
         std::io::ErrorKind::WouldBlock,
         "a dropped inner request has zero egress"
     );
-    assert!(
-        shared.history.snapshot().is_empty(),
-        "a dropped request is not an origin exchange"
-    );
+    assert_dropped_in_history(&shared, 1);
 }
 
 #[test]
@@ -5280,8 +5446,8 @@ fn match_and_replace_keeps_the_original_messages_in_history() {
     let plain = run(&shared, "before");
     assert!(plain.orig_req.is_none() && plain.orig_resp.is_none() && !plain.edited);
 
-    *shared.mr_request.lock() = Arc::new(CompiledMrRules::new(vec![req_rule]));
-    *shared.mr_response.lock() = Arc::new(CompiledMrRules::new(vec![resp_rule]));
+    *shared.mr.request.lock() = Arc::new(CompiledMrRules::new(vec![req_rule]));
+    *shared.mr.response.lock() = Arc::new(CompiledMrRules::new(vec![resp_rule]));
     let edits_before_second = shared.history.edits();
     let e = run(&shared, "before");
     let text = |b: &webprobe_support::body::Body| String::from_utf8_lossy(b).into_owned();
@@ -5317,7 +5483,7 @@ fn an_incomplete_changed_response_keeps_the_received_bytes_as_the_evidence() {
     let mut rule = MrRule::new(MrScope::ResponseBody);
     rule.match_ = "server".into();
     rule.replacement = "rule".into();
-    *shared.mr_response.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
+    *shared.mr.response.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
     let upstream = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let uport = upstream.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -5475,7 +5641,7 @@ fn ws_handshake_response_passes_response_rules_and_hooks() {
     let mut rule = MrRule::new(MrScope::ResponseHeader);
     rule.match_ = "X-Origin: before".into();
     rule.replacement = "X-Origin: after".into();
-    *shared.mr_response.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
+    *shared.mr.response.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
     let (origin_port, origin) = ws_handshake_origin();
     let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
     let proxy_port = proxy.local_addr().unwrap().port();
@@ -5520,4 +5686,77 @@ fn ws_handshake_response_passes_response_rules_and_hooks() {
     assert!(
         text(row.orig_resp.as_ref().expect("server's response kept")).contains("X-Origin: before")
     );
+}
+
+/// AR-06: a non-blocking write larger than the socket buffers, to a peer
+/// that reads slowly, waits for the socket to drain (no sleep-and-retry)
+/// and delivers every byte in order.
+#[test]
+fn write_nonblocking_waits_for_a_slow_reader_and_delivers_everything() {
+    use std::io::Read;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let payload: Vec<u8> = (0..8_000_000u32).map(|i| (i % 251) as u8).collect();
+    let expected = payload.clone();
+    let reader = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let mut got = Vec::new();
+        let mut buf = [0u8; 65536];
+        loop {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+            match s.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => got.extend_from_slice(&buf[..n]),
+                Err(e) => panic!("{e}"),
+            }
+        }
+        got
+    });
+    let mut w = std::net::TcpStream::connect(addr).unwrap();
+    w.set_nonblocking(true).unwrap();
+    super::ws::write_nonblocking(&mut w, &payload).unwrap();
+    w.shutdown(std::net::Shutdown::Write).unwrap();
+    let got = reader.join().unwrap();
+    assert_eq!(got.len(), expected.len());
+    assert!(got == expected, "bytes arrive in order");
+}
+
+/// Burp's TimingData for an exchange: the first byte of a response whose
+/// head comes 60 ms after the request and whose body comes 150 ms later
+/// gives a start near 60 ms and an end near 210 ms.
+#[test]
+fn exchange_times_the_first_and_last_byte_of_the_response() {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 1024];
+        let _ = std::io::Read::read(&mut s, &mut buf);
+        std::thread::sleep(std::time::Duration::from_millis(60));
+        std::io::Write::write_all(&mut s, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n").unwrap();
+        std::io::Write::flush(&mut s).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        std::io::Write::write_all(&mut s, b"ok").unwrap();
+    });
+    let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let before = webprobe_support::util::now_millis();
+    let (resp, _, timing) = crate::net::exchange(
+        &mut stream,
+        b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        None,
+    )
+    .unwrap();
+    server.join().unwrap();
+    assert!(resp.ends_with(b"ok"));
+    let ms = |n: Option<u64>| n.unwrap() / 1_000_000;
+    let (start, end) = (ms(timing.start_nanos), ms(timing.end_nanos));
+    assert!((50..200).contains(&start), "start {start} ms");
+    assert!(
+        end >= start + 140 && end < 2000,
+        "start {start} ms, end {end} ms"
+    );
+    assert!(timing.sent_ms >= before && timing.sent_ms <= before + 1000);
 }

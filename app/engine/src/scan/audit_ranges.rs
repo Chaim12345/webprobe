@@ -63,7 +63,7 @@ pub fn before_scan(shared: &Shared, id: u64, entry: &HistEntry) -> Next {
             "Extension audit: no insertion point overlaps the ranges given, nothing was attacked",
             &[],
         );
-        shared.log(&format!("Extension audit task {id}: {note}"));
+        shared.log_for_task(id, &format!("Extension audit task {id}: {note}"));
         update(shared, id, |p| {
             p.points = 0;
             p.note = note;
@@ -586,6 +586,7 @@ mod tests {
             ranges,
             points: 0,
             note: String::new(),
+            count: 0,
         };
         crate::tasks::enqueue_audit(shared, name, entry, plan)
     }
@@ -715,6 +716,7 @@ mod tests {
                     ranges: Some(vec![span]),
                     points: 0,
                     note: String::new(),
+                    count: 0,
                 },
             );
         }

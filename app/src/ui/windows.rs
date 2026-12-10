@@ -1,28 +1,8 @@
 // Split from ui.rs (L5, issue #35). Item bodies unchanged; visibility
+pub use crate::nav::SettingsPane;
 // promoted to pub(crate) where siblings across the split need access.
 
 use super::*;
-
-/// Which page of the Settings window is showing (Burp: Settings is its own
-/// window, not a tab).
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum SettingsPane {
-    Appearance,
-    Hotkeys,
-    Proxy,
-    Sessions,
-    Intruder,
-    Repeater,
-    Sequencer,
-    Comparer,
-    Scope,
-    Collaborator,
-    Tasks,
-    Network,
-    Suite,
-    Extensions,
-    ConfigurationLibrary,
-}
 
 pub(crate) fn settings_window(app: &mut App, ctx: &egui::Context) {
     // Report, Find results, Discover content and crash-recovery windows
@@ -55,66 +35,167 @@ pub(crate) fn memory_usage(app: &mut App) -> (f64, f64) {
     app.diag.mem
 }
 
-/// Burp's Event log: a window listing the application log, newest first.
+pub use crate::event_log_view::EventLogView;
+
+/// #1336 items 1 and 2: Burp's Event log table, Time / Type / Source /
+/// Message, newest first, with the type filter, the search box, sorting
+/// and the selected event's detail under the table.
+pub(crate) fn event_log_table(
+    ui: &mut Ui,
+    salt: &str,
+    events: Vec<crate::net::EventRecord>,
+    view: &mut EventLogView,
+) {
+    use crate::net::EventType;
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Type:").size(12.5).color(theme::ink_dim()));
+        for t in EventType::ALL {
+            ui.checkbox(&mut view.types[t.index()], t.label());
+        }
+    });
+    let any = !events.is_empty();
+    let shown: Vec<_> = events
+        .into_iter()
+        .rev()
+        .filter(|e| view.types[e.kind.index()])
+        .collect();
+    let mut rows = table::filter_rows(&shown, &view.table, |e| {
+        format!("{} {} {}", e.kind.label(), e.source, e.message)
+    });
+    table::sort_rows(&mut rows, &view.table, |e, col| match col {
+        0 => format!("{:020}{:020}", e.ts, e.n),
+        1 => e.kind.label().to_string(),
+        2 => e.source.to_string(),
+        _ => e.message.clone(),
+    });
+    let columns = [
+        table::Column::new("Time", 140.0),
+        table::Column::new("Type", 70.0),
+        table::Column::new("Source", 90.0),
+        table::Column::new("Message", 520.0),
+    ];
+    let mut selected = view.sel;
+    let table_h = if selected.is_some() {
+        (ui.available_height() * 0.6).max(120.0)
+    } else {
+        ui.available_height() - 10.0
+    };
+    let row_h = theme::appearance().1.row_height();
+    egui::ScrollArea::vertical()
+        .id_salt(salt)
+        .max_height(table_h.max(120.0))
+        .show(ui, |ui| {
+            table::data_table(
+                ui,
+                salt,
+                &columns,
+                &rows,
+                &mut view.table,
+                row_h,
+                |e, ui| {
+                    if selected == Some(e.n) {
+                        let rr = egui::Rect::from_min_size(
+                            ui.cursor().min,
+                            egui::vec2(ui.available_width(), row_h),
+                        );
+                        ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
+                    }
+                    let colour = match e.kind {
+                        EventType::Critical | EventType::Error => Some(theme::c(theme::BAD)),
+                        _ => Some(theme::ink_dim()),
+                    };
+                    let row = ui
+                        .horizontal(|ui| {
+                            for (k, cell) in [
+                                crate::timefmt::history_time(e.ts),
+                                e.kind.label().to_string(),
+                                e.source.to_string(),
+                                e.message.clone(),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            {
+                                let c = if k == 1 {
+                                    colour
+                                } else {
+                                    Some(theme::ink_dim())
+                                };
+                                table::cell(ui, &columns[k], cell, c, row_h);
+                            }
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if row.clicked() {
+                        selected = Some(e.n);
+                    }
+                    row.context_menu(|ui| {
+                        if ui.button("Copy message").clicked() {
+                            ui.ctx().copy_text(e.message.clone());
+                            ui.close();
+                        }
+                    });
+                },
+            );
+            if rows.is_empty() {
+                hint(
+                    ui,
+                    if any {
+                        "No events match the filter."
+                    } else {
+                        "Nothing logged yet."
+                    },
+                );
+            }
+        });
+    view.sel = selected;
+    // Burp's Event detail panel: the selected event in full.
+    let Some(n) = selected else { return };
+    let Some(e) = rows.iter().find(|e| e.n == n) else {
+        return;
+    };
+    ui.add_space(4.0);
+    ui.separator();
+    ui.label(
+        RichText::new(format!(
+            "{}  ·  {}  ·  {}",
+            crate::timefmt::history_time(e.ts),
+            e.kind.label(),
+            e.source
+        ))
+        .size(12.5)
+        .color(theme::ink_faint()),
+    );
+    let mut text = e.message.clone();
+    egui::ScrollArea::vertical()
+        .id_salt((salt, "detail"))
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            ui.add(
+                egui::TextEdit::multiline(&mut text)
+                    .desired_width(f32::INFINITY)
+                    .font(egui::TextStyle::Monospace)
+                    .interactive(true),
+            );
+        });
+}
+
+/// Burp's Event log: a window listing the application log, newest first
+/// (the project-level view: every task's events).
 pub(crate) fn event_log_window(app: &mut App, ctx: &egui::Context) {
-    if !app.event_log_open {
+    if !app.shell.event_log_open {
         return;
     }
     let mut open = true;
     egui::Window::new("Event log")
         .default_pos(crate::theme::window_pos(ctx))
         .open(&mut open)
-        .default_size(egui::vec2(760.0, 320.0))
+        .default_size(egui::vec2(820.0, 380.0))
         .show(ctx, |ui| {
-            let lines: Vec<String> = app.shared.events.lock().clone();
-            let columns = [
-                table::Column::new("Time", 90.0),
-                table::Column::new("Type", 70.0),
-                table::Column::new("Source", 90.0),
-                table::Column::new("Message", 480.0),
-            ];
-            let rows: Vec<(usize, String)> = lines.into_iter().rev().enumerate().collect();
-            let mut st = app.event_log_table.clone();
-            table::table_body(
-                ui,
-                "event_log",
-                &columns,
-                &rows,
-                &mut st,
-                18.0,
-                ui.available_height(),
-                &mut |(_, l), ui| {
-                    let (ts, msg) = l.split_once("] ").unwrap_or(("", l.as_str()));
-                    let time = ts
-                        .trim_start_matches('[')
-                        .parse::<u64>()
-                        .map(time_of_day)
-                        .unwrap_or_default();
-                    let kind = if msg.to_ascii_lowercase().contains("fail")
-                        || msg.to_ascii_lowercase().contains("error")
-                    {
-                        "Error"
-                    } else {
-                        "Info"
-                    };
-                    table::cells(
-                        ui,
-                        &columns,
-                        &table::TableState::default(),
-                        18.0,
-                        &[
-                            (0, time.to_string(), None),
-                            (1, kind.to_string(), None),
-                            (2, "WebProbe".to_string(), None),
-                            (3, msg.to_string(), None),
-                        ],
-                    );
-                },
-            );
-            app.event_log_table = st;
+            let events = crate::net::event_log_rows(&app.shared);
+            event_log_table(ui, "event_log", events, &mut app.shell.event_log);
         });
     if !open {
-        app.event_log_open = false;
+        app.shell.event_log_open = false;
     }
 }
 

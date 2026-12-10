@@ -175,6 +175,52 @@ impl Script {
     }
 }
 
+/// What Burp 2026.7.1 reports for a Bambda file an extension imports
+/// (`importBambda`; burp.Zsue, burp.Zch9, burp.Zbgj): text that is not a
+/// YAML mapping is read as a script whose source is the whole text, then
+/// each blank or missing required field is named, in Burp's order. A
+/// function or location that is not one of the known values counts as
+/// missing. Empty when every field is present.
+pub fn import_field_errors(text: &str) -> Vec<String> {
+    let parsed = yaml_serde::from_str::<yaml_serde::Value>(text).ok();
+    let map = parsed.as_ref().filter(|v| v.as_mapping().is_some());
+    let field = |key: &str| -> Option<String> {
+        match map?.get(key)? {
+            yaml_serde::Value::String(s) => Some(s.clone()),
+            yaml_serde::Value::Number(n) => Some(n.to_string()),
+            yaml_serde::Value::Bool(b) => Some(b.to_string()),
+            _ => None,
+        }
+    };
+    let blank = |v: &Option<String>| v.as_deref().is_none_or(|s| s.trim().is_empty());
+    let source = if map.is_some() {
+        field("source")
+    } else {
+        Some(text.to_string())
+    };
+    let function = field("function")
+        .and_then(|f| yaml_serde::from_value::<Function>(yaml_serde::Value::String(f)).ok());
+    let location = field("location")
+        .and_then(|l| yaml_serde::from_value::<Location>(yaml_serde::Value::String(l)).ok());
+    let mut errors = Vec::new();
+    if blank(&field("id")) {
+        errors.push("id is required".to_string());
+    }
+    if blank(&field("name")) {
+        errors.push("name is required".to_string());
+    }
+    if blank(&source) {
+        errors.push("source is required".to_string());
+    }
+    if function.is_none() {
+        errors.push("function is required".to_string());
+    }
+    if location.is_none() {
+        errors.push("location is required".to_string());
+    }
+    errors
+}
+
 #[derive(Default, Debug)]
 pub struct LoadReport {
     pub scripts: Vec<Script>,

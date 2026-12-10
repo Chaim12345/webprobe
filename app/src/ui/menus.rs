@@ -244,7 +244,8 @@ pub fn repeater_menu(app: &mut App, ui: &mut Ui) {
     ui.menu_button("Streaming response timeout", |ui| {
         // Burp's setting (Tools > Repeater > Streaming responses): seconds,
         // 0 turns the timeout off.
-        let mut streaming = app.shared.streaming.lock();
+        let streaming_slot = app.shared.streaming();
+        let mut streaming = streaming_slot.lock();
         let mut seconds = streaming.repeater_idle_ms / 1000;
         ui.horizontal(|ui| {
             ui.label("Streaming response timeout (seconds):");
@@ -285,7 +286,7 @@ pub fn help_menu(app: &mut App, ui: &mut Ui) {
     }
     off(ui, "Using WebProbe");
     if ui.button("Keyboard shortcuts").clicked() {
-        app.shell.settings_help = crate::ui::SettingsPane::Hotkeys;
+        app.shell.settings_help = crate::nav::SettingsPane::Hotkeys;
         app.shell.settings_open = true;
         ui.close();
     }
@@ -300,7 +301,7 @@ pub fn help_menu(app: &mut App, ui: &mut Ui) {
             "Diagnostics: workers running: {}",
             webprobe_core::util::live_workers_summary()
         ));
-        app.event_log_open = true;
+        app.shell.event_log_open = true;
         ui.close();
     }
     if ui.button("Health check for WebProbe's browser").clicked() {

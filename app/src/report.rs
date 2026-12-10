@@ -3,6 +3,7 @@
 
 use eframe::egui;
 
+pub use webprobe_report::render;
 pub use webprobe_report::report::*;
 
 use std::path::Path;

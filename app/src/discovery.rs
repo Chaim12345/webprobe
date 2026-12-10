@@ -640,7 +640,7 @@ pub fn observed_names(
     let mut dirs = BTreeSet::new();
     for e in entries
         .iter()
-        .filter(|e| crate::ui::history_host(e) == origin)
+        .filter(|e| crate::net::history_host(e) == origin)
     {
         let p = e.path.split(['?', '#']).next().unwrap_or("");
         let segs: Vec<&str> = p.split('/').filter(|s| !s.is_empty()).collect();
@@ -720,7 +720,7 @@ fn start_from_ui(app: &mut crate::App) {
     let d_observed = d.observed_names;
     let origin = d.origin.clone();
     if d_observed {
-        let (f, dd) = observed_names(&crate::engagement::site_entries(app), &origin);
+        let (f, dd) = observed_names(&crate::site_index::site_entries(app), &origin);
         files.extend(f);
         dirs.extend(dd);
     }

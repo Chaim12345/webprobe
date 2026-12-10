@@ -20,21 +20,3 @@ pub(crate) fn add_marker(text: &str, sel: (usize, usize)) -> String {
 pub(crate) fn hint(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(12.0).color(theme::ink_hint()));
 }
-
-/// Small inline sub-tab strip. Returns the newly selected index, if any.
-pub(crate) fn sub_tabs_pub(ui: &mut Ui, labels: &[&str], current: usize) -> Option<usize> {
-    sub_tabs(ui, labels, current)
-}
-
-pub(crate) fn sub_tabs(ui: &mut Ui, labels: &[&str], current: usize) -> Option<usize> {
-    // Burp's sub-tab strip: plain labels, orange underline on the active one,
-    // a rule under the whole row.
-    let r = ui.horizontal(|ui| crate::msgpane::underline_tabs(ui, labels, current, 13.0));
-    let rect = r.response.rect;
-    ui.painter().hline(
-        ui.max_rect().x_range(),
-        rect.bottom(),
-        egui::Stroke::new(1.0, theme::line()),
-    );
-    r.inner
-}

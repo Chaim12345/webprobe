@@ -10,9 +10,37 @@ use std::collections::VecDeque;
 /// Default number of entries retained before the oldest is dropped.
 pub const DEFAULT_CAP: usize = 5000;
 
-/// Burp's default Logger memory limit for captured messages (live Burp
-/// 2026.7.3 capture filter: "Logger memory limit set to 50MB", #1206).
+/// Burp's default Logger memory limit for captured messages when its JVM may
+/// use at most 1GB (live Burp 2026.7.3 capture filter: "Logger memory limit
+/// set to 50MB", #1206). See [`burp_memory_limit`].
 pub const DEFAULT_MEMORY_LIMIT: usize = 50 * 1024 * 1024;
+
+/// Burp's default Logger memory limit for a JVM heap ceiling of `max_heap`
+/// bytes (burp.Zxu3: 100MB above 1GB, else 50MB; `ProjectDefaults.json`
+/// holds 100). Burp's launcher gives the JVM half the machine's RAM
+/// (`-XX:MaxRAMPercentage=50` in BurpSuite.vmoptions), so the desktop app
+/// passes half of its total memory.
+pub fn burp_memory_limit(max_heap: u64) -> usize {
+    if max_heap > 1024 * 1024 * 1024 {
+        100 * 1024 * 1024
+    } else {
+        DEFAULT_MEMORY_LIMIT
+    }
+}
+
+/// "1MB", "512KB", "100B" (Burp's `limit_request_response_size` values) as
+/// bytes; None for anything else.
+pub fn parse_size_label(s: &str) -> Option<usize> {
+    let s = s.trim();
+    let (num, mult) = if let Some(n) = s.strip_suffix("MB") {
+        (n, 1024 * 1024)
+    } else if let Some(n) = s.strip_suffix("KB") {
+        (n, 1024)
+    } else {
+        (s.strip_suffix('B')?, 1)
+    };
+    num.trim().parse::<usize>().ok()?.checked_mul(mult)
+}
 
 /// Burp captures requests and responses up to 1MB each by default; a longer
 /// message is stored cut at the cap and marked truncated (#1206).
@@ -49,6 +77,17 @@ pub struct LogEntry {
     pub highlight: Option<u8>,
     /// The stored request or response was cut at the capture cap.
     pub truncated: bool,
+    /// F-26 (#1317): stable identity for the team-server design (decision
+    /// D1). One exchange has one identity: a row mirrored from proxy
+    /// history (`hist_id = Some`) arrives carrying the history item's uuid
+    /// and keeps it; a tool row (`hist_id = None`) gets its own at push
+    /// under the `f26` feature, and a row with none gains one on first
+    /// annotation. Never an ordering signal.
+    pub item_uuid: Option<String>,
+    /// When the request went out and how long the response took (Burp's
+    /// `timingData()` on a Logger item). Tool rows carry their own; rows
+    /// mirrored from Proxy history read the history item's.
+    pub timing: Option<crate::hist::Timing>,
 }
 
 /// Filter applied to the log view. All set fields must match.
@@ -181,6 +220,15 @@ impl Logger {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         entry.id = id;
+        // F-26 (#1317): stable identity at capture (design D1). A row
+        // mirrored from proxy history arrives with the history item's uuid
+        // and keeps it (one exchange, one identity); only a row with none
+        // gets a fresh one. Without the `f26` feature the field stays
+        // `None` and nothing changes.
+        #[cfg(feature = "f26")]
+        if entry.item_uuid.is_none() {
+            entry.item_uuid = Some(crate::ids::new_item_uuid());
+        }
         let (request, cut_req) = capped(entry.request.take(), self.request_cap);
         let (response, cut_resp) = capped(entry.response.take(), self.response_cap);
         entry.request = request;
@@ -226,6 +274,12 @@ impl Logger {
     pub fn annotate(&mut self, id: u64, change: impl FnOnce(&mut LogEntry)) -> bool {
         match self.entries.iter_mut().find(|e| e.id == id) {
             Some(entry) => {
+                // F-26 (#1317): a row from before the feature existed gets
+                // its stable identity on first annotation (design D1).
+                #[cfg(feature = "f26")]
+                if entry.item_uuid.is_none() {
+                    entry.item_uuid = Some(crate::ids::new_item_uuid());
+                }
                 change(entry);
                 true
             }
@@ -366,6 +420,27 @@ mod tests {
         assert!(csv.contains("\"check, \"\"later\"\"\""), "{csv}");
     }
 
+    #[cfg(feature = "f26")]
+    #[test]
+    fn f26_push_assigns_and_annotate_backfills_item_uuid() {
+        let mut log = Logger::new(10);
+        let first = log.push(sample());
+        let second = log.push(sample());
+        let a = log.get(first).unwrap().item_uuid.clone().unwrap();
+        let b = log.get(second).unwrap().item_uuid.clone().unwrap();
+        assert_ne!(a, b, "each captured row gets its own identity");
+        // A row from before the feature existed (no identity yet) gains one
+        // on first annotation, and the identity survives the edit.
+        log.entries
+            .iter_mut()
+            .find(|e| e.id == first)
+            .unwrap()
+            .item_uuid = None;
+        assert!(log.annotate(first, |e| e.note = "x".into()));
+        let backfilled = log.get(first).unwrap().item_uuid.clone().unwrap();
+        assert_ne!(backfilled, b);
+    }
+
     fn sample() -> LogEntry {
         entry(
             "Proxy",
@@ -436,6 +511,18 @@ mod tests {
             ..sample()
         });
         assert!(!log.get(fits).unwrap().truncated);
+    }
+
+    #[test]
+    fn memory_limit_and_size_labels_follow_burp() {
+        // burp.Zxu3: above a 1GB heap ceiling 100MB, else 50MB.
+        assert_eq!(super::burp_memory_limit(4 << 30), 100 << 20);
+        assert_eq!(super::burp_memory_limit(1 << 30), 50 << 20);
+        for (label, bytes) in [("1MB", 1 << 20), ("512KB", 512 << 10), ("100B", 100)] {
+            assert_eq!(super::parse_size_label(label), Some(bytes));
+            assert_eq!(super::size_label(bytes), label);
+        }
+        assert_eq!(super::parse_size_label("lots"), None);
     }
 
     #[test]

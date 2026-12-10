@@ -1403,6 +1403,7 @@ mod tests {
             body.len()
         );
         HistEntry {
+            item_uuid: None,
             id: 1,
             ts: 0,
             method: "GET".into(),
@@ -1423,6 +1424,7 @@ mod tests {
             edited: false,
             orig_req: None,
             orig_resp: None,
+            timing: None,
             extension: String::new(),
             title: String::new(),
             cookies: String::new(),

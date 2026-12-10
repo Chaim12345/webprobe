@@ -28,26 +28,98 @@ pub fn store_file() -> Option<PathBuf> {
     crate::tls::default_ca_dir().map(|d| d.join("extensions.json"))
 }
 
-pub fn load() -> Vec<Installed> {
+/// The saved extension list as read: the entries this build understands,
+/// plus the raw JSON of entries it does not (a kind or fields a newer build
+/// wrote), kept verbatim so saving the list never drops them (F-25). Same
+/// idea as `ext_host`'s `not_loaded`, which keeps known entries that failed
+/// to start: what this build cannot use, it still owes safe-keeping.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InstalledList {
+    /// Entries that parsed as an [`Installed`] this build knows.
+    pub known: Vec<Installed>,
+    /// Entries that did not parse, exactly as they stood in the file.
+    pub unknown: Vec<serde_json::Value>,
+    /// The file this list was read from exists but could not be read or
+    /// parsed: the list then holds less than the file, so saving it would
+    /// overwrite good data with nothing (F-25 review). A list carrying
+    /// this is refused by [`save_to`].
+    pub load_error: Option<String>,
+    /// The startup load is still starting extensions in the background:
+    /// the list holds only what has started so far, so [`save_to`]
+    /// refuses it too.
+    pub loading: bool,
+}
+
+impl InstalledList {
+    /// A list that could not be read, carrying only the reason.
+    fn failed(reason: String) -> Self {
+        InstalledList {
+            load_error: Some(reason),
+            ..Default::default()
+        }
+    }
+    /// Parse the file's text entry by entry: the top level must be a JSON
+    /// array (anything else is a whole-file error), then each entry is an
+    /// [`Installed`] this build knows or is kept aside verbatim.
+    fn parse(text: &str) -> Result<Self, serde_json::Error> {
+        let entries: Vec<serde_json::Value> = serde_json::from_str(text)?;
+        let mut out = InstalledList::default();
+        for entry in entries {
+            match serde_json::from_value::<Installed>(entry.clone()) {
+                Ok(known) => out.known.push(known),
+                Err(_) => out.unknown.push(entry),
+            }
+        }
+        Ok(out)
+    }
+
+    /// The entries as one JSON array: the known ones in their current
+    /// state, then the unknown ones verbatim (appended like `not_loaded`
+    /// entries are: the file's order is the load order, and an entry no
+    /// build here loads has no order to keep).
+    fn to_json(&self) -> Result<Vec<u8>, serde_json::Error> {
+        let mut entries: Vec<serde_json::Value> = self
+            .known
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<_, _>>()?;
+        entries.extend(self.unknown.iter().cloned());
+        serde_json::to_vec_pretty(&entries)
+    }
+}
+
+pub fn load() -> InstalledList {
     store_file().map(|f| load_from(&f)).unwrap_or_default()
 }
 
 /// The saved list, with the reason when it cannot be had: a list that exists
 /// but cannot be read or parsed is an error here, not an empty list (a batch
 /// run that asked for the installed extensions must not quietly start
-/// without them). No file means nothing was ever installed.
-pub fn try_load() -> Result<Vec<Installed>, StoreError> {
+/// without them). No file means nothing was ever installed. An entry this
+/// build does not understand is an error too: the batch must not quietly
+/// start with a subset of what the operator installed.
+pub fn try_load() -> Result<InstalledList, StoreError> {
     try_load_from(&store_file().ok_or(StoreError::NoConfigDir)?)
 }
 
 /// [`try_load`] for a given file.
-pub fn try_load_from(file: &std::path::Path) -> Result<Vec<Installed>, StoreError> {
+pub fn try_load_from(file: &std::path::Path) -> Result<InstalledList, StoreError> {
     if !file.exists() {
-        return Ok(Vec::new());
+        return Ok(InstalledList::default());
     }
     let text = crate::util::read_text_file_capped(file, crate::util::MAX_TEXT_FILE_BYTES)
         .map_err(|e| StoreError::Read(format!("{}: {e}", file.display())))?;
-    serde_json::from_str(&text).map_err(|e| StoreError::Parse(format!("{}: {e}", file.display())))
+    let list = InstalledList::parse(&text)
+        .map_err(|e| StoreError::Parse(format!("{}: {e}", file.display())))?;
+    if !list.unknown.is_empty() {
+        return Err(StoreError::Parse(format!(
+            "{}: {} extension entr{} this build does not understand (written by a newer WebProbe?)",
+            file.display(),
+            list.unknown.len(),
+            if list.unknown.len() == 1 { "y" } else { "ies" },
+        )));
+    }
+    Ok(list)
 }
 
 /// Why the list of installed extensions could not be saved.
@@ -67,6 +139,16 @@ pub enum StoreError {
     /// The saved list is not a valid list of extensions.
     #[error("{0}")]
     Parse(String),
+    /// The file the list came from could not be read; saving would
+    /// overwrite it with less than it holds (F-25 review).
+    #[error(
+        "not saving extensions.json: it could not be read ({0}); fix or remove it and restart WebProbe"
+    )]
+    LoadFailed(String),
+    /// The startup load is still starting extensions; a save now would
+    /// drop the entries not yet started (F-25 review).
+    #[error("not saving extensions.json: extensions are still loading; try again in a moment")]
+    LoadInProgress,
 }
 
 /// Why an extension did not start.
@@ -80,6 +162,15 @@ pub enum StartError {
     Process(#[from] crate::ext_process::ProcessError),
     #[error("empty command")]
     EmptyCommand,
+    /// The Wasm extension's manifest or module did not verify (F-25).
+    /// Carried as text like the other store errors: WasmExtError holds an
+    /// io::Error, which is neither Clone nor Eq.
+    #[error("{0}")]
+    Wasm(String),
+    /// The Wasm extension verified, but the wasmtime runtime is not in
+    /// this build (the `wasm-ext` feature lands with F-25 slice c).
+    #[error("Wasm extensions verify but cannot run yet: this build has no Wasm runtime (F-25)")]
+    WasmUnavailable,
 }
 
 /// Callers that still carry errors as text keep working with `?`.
@@ -89,22 +180,43 @@ impl From<StartError> for String {
     }
 }
 
-pub fn save(list: &[Installed]) -> Result<(), StoreError> {
+pub fn save(list: &InstalledList) -> Result<(), StoreError> {
     save_to(&store_file().ok_or(StoreError::NoConfigDir)?, list)
 }
 
-pub fn load_from(f: &std::path::Path) -> Vec<Installed> {
-    crate::util::read_text_file_capped(f, crate::util::MAX_TEXT_FILE_BYTES)
-        .ok()
-        .and_then(|t| serde_json::from_str(&t).ok())
-        .unwrap_or_default()
+pub fn load_from(f: &std::path::Path) -> InstalledList {
+    // A missing file means nothing was ever installed; a file that exists
+    // but cannot be read or parsed is a failed load, marked so no save
+    // overwrites it (F-25 review).
+    if !f.exists() {
+        return InstalledList::default();
+    }
+    match crate::util::read_text_file_capped(f, crate::util::MAX_TEXT_FILE_BYTES) {
+        Ok(text) => match InstalledList::parse(&text) {
+            Ok(list) => list,
+            Err(e) => InstalledList::failed(format!("{}: {e}", f.display())),
+        },
+        Err(e) => InstalledList::failed(format!("{}: {e}", f.display())),
+    }
 }
 
-pub fn save_to(f: &std::path::Path, list: &[Installed]) -> Result<(), StoreError> {
+/// [`save`] for a given file. A list that stands for less than the file
+/// on disk (the file could not be read, or the startup load is still
+/// running) is refused: saving it would overwrite extensions.json with
+/// less than it holds.
+pub fn save_to(f: &std::path::Path, list: &InstalledList) -> Result<(), StoreError> {
+    if let Some(reason) = &list.load_error {
+        return Err(StoreError::LoadFailed(reason.clone()));
+    }
+    if list.loading {
+        return Err(StoreError::LoadInProgress);
+    }
     if let Some(d) = f.parent() {
         std::fs::create_dir_all(d).map_err(|e| StoreError::Io(e.to_string()))?;
     }
-    let json = serde_json::to_vec_pretty(list).map_err(|e| StoreError::Encode(e.to_string()))?;
+    let json = list
+        .to_json()
+        .map_err(|e| StoreError::Encode(e.to_string()))?;
     std::fs::write(f, json).map_err(|e| StoreError::Io(format!("{}: {e}", f.display())))
 }
 
@@ -218,6 +330,25 @@ pub fn start_with(
                 HOOK_TIMEOUT,
                 routing_tap(shared, &item.routing),
             )?)
+        }
+        Kind::Wasm => {
+            // F-25: with the default `wasm-ext` feature the manifest
+            // parses and the module's SHA-256 verifies here, so a
+            // malformed or tampered extension reports its real error;
+            // a verified module starts in the wasmtime host (slice c).
+            // A build without the feature fails closed the same way.
+            #[cfg(feature = "wasm-ext")]
+            {
+                let verified =
+                    webprobe_wasmext::load_verified(std::path::Path::new(item.source.trim()))
+                        .map_err(|e| StartError::Wasm(e.to_string()))?;
+                LoadedExtension::new(
+                    crate::ext_wasm::WasmExtension::load(&verified)
+                        .map_err(|e| StartError::Wasm(e.to_string()))?,
+                )
+            }
+            #[cfg(not(feature = "wasm-ext"))]
+            return Err(StartError::WasmUnavailable);
         }
     };
     loaded.enabled = item.enabled;
@@ -377,8 +508,9 @@ impl FileWatch {
     }
 }
 
-/// The files an installed extension is loaded from: the jar, or each word
-/// of a process command that names a file (its script).
+/// The files an installed extension is loaded from: the jar, each word
+/// of a process command that names a file (its script), or the Wasm
+/// extension's manifest and module.
 pub fn watched_files(item: &Installed) -> Vec<PathBuf> {
     match item.kind {
         Kind::Java => vec![PathBuf::from(item.source.trim())],
@@ -387,6 +519,21 @@ pub fn watched_files(item: &Installed) -> Vec<PathBuf> {
             .map(PathBuf::from)
             .filter(|p| p.is_file())
             .collect(),
+        Kind::Wasm => {
+            let manifest = PathBuf::from(item.source.trim());
+            #[cfg(feature = "wasm-ext")]
+            {
+                let mut files = vec![manifest.clone()];
+                if let Ok(module) = webprobe_wasmext::module_path_for(&manifest) {
+                    files.push(module);
+                }
+                files
+            }
+            #[cfg(not(feature = "wasm-ext"))]
+            {
+                vec![manifest]
+            }
+        }
     }
 }
 
@@ -594,9 +741,10 @@ impl Eq for LiveHooks {}
 
 /// The host's extensions that came from the store, in host order, with
 /// their current enabled state (what `save` should write).
-pub fn current(shared: &Shared) -> Vec<Installed> {
-    crate::ext_host::with_host(shared, |host| {
-        host.extensions
+pub fn current(shared: &Shared) -> InstalledList {
+    crate::ext_host::with_host(shared, |host| InstalledList {
+        known: host
+            .extensions
             .iter()
             .filter_map(|e| {
                 e.source.clone().map(|s| Installed {
@@ -607,7 +755,11 @@ pub fn current(shared: &Shared) -> Vec<Installed> {
             // Entries that failed to load stay remembered: saving after any other
             // change used to drop them from extensions.json.
             .chain(host.not_loaded.iter().cloned())
-            .collect()
+            .collect(),
+        // Entries this build does not understand stay verbatim (F-25).
+        unknown: host.unknown_entries.clone(),
+        load_error: host.load_error.clone(),
+        loading: host.startup_loading,
     })
 }
 
@@ -621,9 +773,30 @@ pub fn load_all(shared: &Arc<Shared>) {
 /// loaded and none is started.
 pub fn load_all_with(
     shared: &Arc<Shared>,
-    list: Vec<Installed>,
+    list: InstalledList,
     settings: &webprobe_support::ext::ExtSettings,
 ) {
+    // Entries this build does not understand are kept for the next save
+    // before anything else can return early (F-25). A load error goes to
+    // the host the same way, so every later save is refused instead of
+    // overwriting the unreadable file (F-25 review).
+    if let Some(reason) = &list.load_error {
+        shared.log(&format!(
+            "extensions.json could not be read ({reason}): no extensions loaded, and saving is refused until the file is fixed or removed"
+        ));
+    }
+    crate::ext_host::with_host(shared, |h| {
+        h.load_error = list.load_error.clone();
+        h.unknown_entries.extend(list.unknown.clone());
+    });
+    if !list.unknown.is_empty() {
+        shared.log(&format!(
+            "{} installed extension entr{} in extensions.json this build does not understand (written by a newer WebProbe?): kept in the file, not loaded",
+            list.unknown.len(),
+            if list.unknown.len() == 1 { "y" } else { "ies" },
+        ));
+    }
+    let list = list.known;
     if list.is_empty() {
         return;
     }
@@ -637,7 +810,11 @@ pub fn load_all_with(
         return;
     }
     let shared = Arc::clone(shared);
+    crate::ext_host::with_host(&shared, |h| h.startup_loading = true);
     crate::util::spawn_contained("ext_store", move || {
+        // Clears the flag even if a start panics (F-25 review): saves
+        // must not stay refused until WebProbe restarts.
+        let _settles = SettlesOnDrop(Arc::clone(&shared));
         if list.iter().any(|i| i.auto_reload) {
             watch_for_changes(&shared);
         }
@@ -665,6 +842,17 @@ pub fn load_all_with(
             shared.wake();
         }
     });
+}
+
+/// Clears the startup-loading flag when the load loop ends, however it
+/// ends (F-25 review).
+struct SettlesOnDrop(Arc<Shared>);
+
+impl Drop for SettlesOnDrop {
+    fn drop(&mut self) {
+        crate::ext_host::with_host(&self.0, |h| h.startup_loading = false);
+        self.0.wake();
+    }
 }
 
 /// What a batch run (`webprobe-headless`) asked to load before it starts
@@ -711,7 +899,7 @@ impl HeadlessExtensions {
     /// cannot be read is an error.
     pub fn prepare(&self) -> Result<Vec<Installed>, StoreError> {
         let installed = if self.is_requested() && self.installed {
-            try_load()?
+            try_load()?.known
         } else {
             Vec::new()
         };
@@ -890,12 +1078,12 @@ impl CatalogueEntry {
         let d = dir.to_string_lossy();
         // A process command is split like a shell line, so the directory is
         // quoted (installations live under paths with spaces); a jar path
-        // is used as it is.
+        // or Wasm manifest path is used as it is.
         let filled = match self.kind {
             Kind::Process => self
                 .command
                 .replace("{dir}", &format!("'{}'", d.replace('\'', "'\\''"))),
-            Kind::Java => self.command.replace("{dir}", &d),
+            Kind::Java | Kind::Wasm => self.command.replace("{dir}", &d),
         };
         Installed {
             kind: self.kind,
@@ -934,14 +1122,18 @@ pub fn program_available(program: &str) -> bool {
 }
 
 /// The runtime an installed extension depends on: the process command's
-/// program, or java for a Montoya jar.
-pub fn runtime_of(item: &Installed) -> String {
+/// program, or java for a Montoya jar. A Wasm extension's runtime is the
+/// wasmtime embedded in WebProbe, so there is nothing to find on PATH.
+pub fn runtime_of(item: &Installed) -> Option<String> {
     match item.kind {
-        Kind::Java => "java".into(),
-        Kind::Process => split_command(&item.source)
-            .into_iter()
-            .next()
-            .unwrap_or_default(),
+        Kind::Java => Some("java".into()),
+        Kind::Process => Some(
+            split_command(&item.source)
+                .into_iter()
+                .next()
+                .unwrap_or_default(),
+        ),
+        Kind::Wasm => None,
     }
 }
 
@@ -962,7 +1154,15 @@ mod tests {
             reload_on_startup: false,
             ..Default::default()
         };
-        load_all_with(&shared, vec![item.clone()], &off);
+        load_all_with(
+            &shared,
+            InstalledList {
+                known: vec![item.clone()],
+                unknown: Vec::new(),
+                ..Default::default()
+            },
+            &off,
+        );
         let (loaded, not_loaded) =
             crate::ext_host::with_host(&shared, |h| (h.extensions.len(), h.not_loaded.clone()));
         assert_eq!(loaded, 0);
@@ -1167,15 +1367,185 @@ mod tests {
         let file = dir.join("extensions.json");
         assert_eq!(
             try_load_from(&file),
-            Ok(Vec::new()),
+            Ok(InstalledList::default()),
             "no file: nothing installed"
         );
         std::fs::write(&file, "{ not json").unwrap();
         assert!(matches!(try_load_from(&file), Err(StoreError::Parse(_))));
         let list = vec![item(Kind::Java, "/x/a.jar", true)];
         std::fs::write(&file, serde_json::to_string(&list).unwrap()).unwrap();
-        assert_eq!(try_load_from(&file), Ok(list));
+        assert_eq!(
+            try_load_from(&file),
+            Ok(InstalledList {
+                known: list,
+                unknown: Vec::new(),
+                ..Default::default()
+            })
+        );
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F-25: an entry a newer build wrote (a kind or fields this build does
+    /// not know) is not a whole-file error for the desktop load, and saving
+    /// the list writes it back verbatim instead of dropping it.
+    #[test]
+    fn entries_from_a_newer_build_are_kept_and_rewritten_verbatim() {
+        let dir = std::env::temp_dir().join(format!("wp-ext-unknown-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("extensions.json");
+        let future = serde_json::json!({
+            "kind": "wasm",
+            "source": "/x/sample.wasm",
+            "enabled": true,
+            "grants": ["log"]
+        });
+        let list = vec![item(Kind::Java, "/x/a.jar", true)];
+        let mut entries: Vec<serde_json::Value> = list
+            .iter()
+            .map(serde_json::to_value)
+            .collect::<Result<_, _>>()
+            .unwrap();
+        entries.push(future.clone());
+        std::fs::write(&file, serde_json::to_string(&entries).unwrap()).unwrap();
+
+        let read = load_from(&file);
+        assert_eq!(read.known, list);
+        assert_eq!(read.unknown, vec![future.clone()], "kept verbatim");
+
+        // Saving after a change to a known entry keeps the unknown entry.
+        let mut changed = read.clone();
+        changed.known[0].enabled = false;
+        save_to(&file, &changed).unwrap();
+        let reread = load_from(&file);
+        assert!(!reread.known[0].enabled);
+        assert_eq!(reread.unknown, vec![future.clone()]);
+        let on_disk: Vec<serde_json::Value> =
+            serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
+        assert_eq!(on_disk.last(), Some(&future), "verbatim on disk");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F-25: the same tolerance covers fields this build does not know, and
+    /// a batch run still refuses a list it can only partially understand.
+    #[test]
+    fn unknown_fields_keep_the_entry_aside_and_batches_refuse_a_subset() {
+        let dir = std::env::temp_dir().join(format!("wp-ext-fields-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("extensions.json");
+        let entries = vec![
+            serde_json::json!({"kind": "process", "source": "/x/a.py"}),
+            serde_json::json!({"kind": "process", "source": "/x/b.py", "future_field": 1}),
+        ];
+        std::fs::write(&file, serde_json::to_string(&entries).unwrap()).unwrap();
+        let read = load_from(&file);
+        assert_eq!(read.known.len(), 1, "the entry this build knows");
+        assert_eq!(read.unknown, vec![entries[1].clone()]);
+        assert!(
+            matches!(try_load_from(&file), Err(StoreError::Parse(_))),
+            "a batch must not quietly start with a subset"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F-25 review finding 1: a whole-file parse failure must not become
+    /// an empty list the next save writes over the file.
+    #[test]
+    fn a_failed_load_refuses_to_save_over_the_file() {
+        let dir = std::env::temp_dir().join(format!("wp-ext-failed-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("extensions.json");
+        std::fs::write(&file, "{ not json").unwrap();
+
+        let list = load_from(&file);
+        assert!(list.known.is_empty() && list.unknown.is_empty());
+        let reason = list.load_error.clone().expect("marked as a failed load");
+        assert!(reason.contains("extensions.json"), "{reason}");
+
+        let err = save_to(&file, &list).unwrap_err();
+        assert!(matches!(err, StoreError::LoadFailed(_)), "{err}");
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            "{ not json",
+            "the unreadable file is left exactly as it was"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A missing file is not a failed load: nothing was ever installed,
+    /// and saving an empty list there is fine.
+    #[test]
+    fn a_missing_file_loads_empty_and_saves() {
+        let dir = std::env::temp_dir().join(format!("wp-ext-missing-{}", std::process::id()));
+        let file = dir.join("extensions.json");
+        let list = load_from(&file);
+        assert_eq!(list, InstalledList::default());
+        assert!(list.load_error.is_none());
+        save_to(&file, &list).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// F-25 review finding 2: while the startup load is still starting
+    /// extensions in the background, a save would write only the entries
+    /// started so far, so it is refused.
+    #[test]
+    fn a_save_during_the_startup_load_is_refused() {
+        let shared = Shared::in_memory();
+        crate::ext_host::with_host(&shared, |h| h.startup_loading = true);
+        let list = current(&shared);
+        assert!(list.loading);
+        let dir = std::env::temp_dir().join(format!("wp-ext-loading-{}", std::process::id()));
+        let file = dir.join("extensions.json");
+        let err = save_to(&file, &list).unwrap_err();
+        assert!(matches!(err, StoreError::LoadInProgress), "{err}");
+        assert!(!file.exists(), "nothing was written");
+        crate::ext_host::with_host(&shared, |h| h.startup_loading = false);
+    }
+
+    /// The startup load carries a failed read into the host, so the
+    /// refusal above reaches the list `current` builds for a save.
+    #[test]
+    fn load_all_with_carries_a_load_error_into_saves() {
+        let shared = Shared::in_memory();
+        let failed = InstalledList::failed("test: unreadable".into());
+        load_all_with(&shared, failed, &ExtSettings::default());
+        let list = current(&shared);
+        assert_eq!(list.load_error.as_deref(), Some("test: unreadable"));
+        assert!(
+            !list.loading,
+            "an empty known list starts nothing, so loading is done"
+        );
+    }
+
+    /// F-25 review note 4: the flag really clears when the background
+    /// load finishes, even with every start failing (a moved jar), so a
+    /// save stops being refused.
+    #[test]
+    fn startup_loading_clears_when_the_load_finishes() {
+        let shared = Shared::in_memory();
+        let item = item(Kind::Java, "/nonexistent/wp-ext-missing.jar", true);
+        load_all_with(
+            &shared,
+            InstalledList {
+                known: vec![item],
+                ..Default::default()
+            },
+            &ExtSettings::default(),
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let loading = crate::ext_host::with_host(&shared, |h| h.startup_loading);
+            if !loading {
+                break;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the startup load did not finish in 30 s"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        let failed = crate::ext_host::with_host(&shared, |h| h.not_loaded.len());
+        assert_eq!(failed, 1, "the missing jar is kept as not loaded");
+        assert!(!current(&shared).loading, "a save is allowed again");
     }
 
     #[test]
@@ -1265,7 +1635,7 @@ mod tests {
                 .source,
         );
         assert_eq!(words, ["python3", "-I", "/opt/Craft Anything/it's/a.py"]);
-        assert_eq!(runtime_of(&item), "python3");
+        assert_eq!(runtime_of(&item).as_deref(), Some("python3"));
         assert!(program_available("sh"));
         assert!(!program_available("definitely-not-a-program-xyz"));
     }
@@ -1293,6 +1663,11 @@ mod tests {
                 auto_reload: true,
             },
         ];
+        let list = InstalledList {
+            known: list,
+            unknown: Vec::new(),
+            ..Default::default()
+        };
         save_to(&file, &list).unwrap();
         assert_eq!(load_from(&file), list);
         let text = std::fs::read_to_string(&file).unwrap();
@@ -1563,5 +1938,174 @@ mod tests {
         );
         crate::ext_host::with_host(&shared, |h| h.extensions.clear());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// F-25 slice b: a Wasm extension directory (extension.toml + module)
+    /// with the manifest's SHA-256 matching the module.
+    #[cfg(feature = "wasm-ext")]
+    fn wasm_extension_dir(tag: &str, tamper: bool) -> std::path::PathBuf {
+        use sha2::Digest as _;
+        let dir = std::env::temp_dir().join(format!(
+            "webprobe-core-wasmext-test-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let module: &[u8] = if tamper { b"tampered" } else { b"\0asm demo" };
+        // The manifest always names the untampered hash, so `tamper`
+        // produces a module whose bytes no longer match.
+        let sha = sha2::Sha256::digest(b"\0asm demo")
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        std::fs::write(
+            dir.join(webprobe_wasmext::MANIFEST_FILE),
+            format!(
+                "version = 1\nname = \"demo\"\nmodule = \"demo.wasm\"\nsha256 = \"{sha}\"\ngrants = [\"log\"]\n"
+            ),
+        )
+        .unwrap();
+        std::fs::write(dir.join("demo.wasm"), module).unwrap();
+        dir
+    }
+
+    #[cfg(feature = "wasm-ext")]
+    #[test]
+    fn wasm_extension_with_an_unparseable_module_reports_the_error() {
+        let dir = wasm_extension_dir("verified", false);
+        let item = item(
+            Kind::Wasm,
+            dir.join(webprobe_wasmext::MANIFEST_FILE).to_str().unwrap(),
+            true,
+        );
+        let shared = Shared::in_memory();
+        let err = start_with(&item, &shared, true, true)
+            .err()
+            .expect("fails closed");
+        assert!(
+            matches!(&err, StartError::Wasm(reason) if reason.contains("does not parse")),
+            "a verified module that does not parse is a load error: {err}"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// F-25 slice c: a verified Wasm extension starts in the wasmtime host
+    /// and its registered checks show on the UI surface (design §7.1).
+    #[cfg(feature = "wasm-ext")]
+    #[test]
+    fn wasm_extension_starts_and_registers_its_checks() {
+        use sha2::Digest as _;
+
+        let dir = wasm_extension_dir("starts", false);
+        let module = wat::parse_str(
+            r#"
+(module
+  (import "webprobe.v1" "register_passive_check" (func $register (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "Wasm sample: start wiring")
+  (func (export "register")
+    (drop (call $register (i32.const 0) (i32.const 24) (i32.const 1) (i32.const 2))))
+  (func (export "check") (param i32)))
+"#,
+        )
+        .unwrap();
+        std::fs::write(dir.join("demo.wasm"), &module).unwrap();
+        let sha = sha2::Sha256::digest(&module)
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect::<String>();
+        let manifest = std::fs::read_to_string(dir.join(webprobe_wasmext::MANIFEST_FILE)).unwrap();
+        let manifest = manifest.replacen(
+            &sha2::Sha256::digest(b"\0asm demo")
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>(),
+            &sha,
+            1,
+        );
+        std::fs::write(dir.join(webprobe_wasmext::MANIFEST_FILE), manifest).unwrap();
+        let item = item(
+            Kind::Wasm,
+            dir.join(webprobe_wasmext::MANIFEST_FILE).to_str().unwrap(),
+            true,
+        );
+        let shared = Shared::in_memory();
+        let loaded = start_with(&item, &shared, true, true).expect("a verified guest starts");
+        let ui = loaded.hooks.ui().expect("a Wasm extension reports a UI");
+        assert_eq!(ui.passive_checks, 1);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(feature = "wasm-ext")]
+    #[test]
+    fn wasm_extension_with_a_tampered_module_reports_the_mismatch() {
+        let dir = wasm_extension_dir("tampered", true);
+        let item = item(
+            Kind::Wasm,
+            dir.join(webprobe_wasmext::MANIFEST_FILE).to_str().unwrap(),
+            true,
+        );
+        let shared = Shared::in_memory();
+        let err = start_with(&item, &shared, true, true)
+            .err()
+            .expect("fails closed");
+        assert!(
+            matches!(err, StartError::Wasm(_)),
+            "a tampered module is a verification error, not 'unavailable': {err}"
+        );
+        assert!(err.to_string().contains("sha256"), "{err}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(feature = "wasm-ext")]
+    #[test]
+    fn wasm_watched_files_cover_the_manifest_and_module() {
+        let dir = wasm_extension_dir("watched", false);
+        let item = item(
+            Kind::Wasm,
+            dir.join(webprobe_wasmext::MANIFEST_FILE).to_str().unwrap(),
+            true,
+        );
+        let files = watched_files(&item);
+        assert_eq!(files.len(), 2, "{files:?}");
+        assert!(files[0].ends_with(webprobe_wasmext::MANIFEST_FILE));
+        assert!(files[1].ends_with("demo.wasm"));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A build without the `wasm-ext` feature verifies nothing and fails
+    /// every Wasm extension closed.
+    #[cfg(not(feature = "wasm-ext"))]
+    #[test]
+    fn without_the_feature_a_wasm_extension_fails_closed() {
+        let item = item(Kind::Wasm, "/x/extension.toml", true);
+        let shared = Shared::in_memory();
+        let err = start_with(&item, &shared, true, true)
+            .err()
+            .expect("fails closed");
+        assert!(matches!(err, StartError::WasmUnavailable), "{err}");
+    }
+
+    #[test]
+    fn wasm_runtime_is_embedded_not_on_path() {
+        let item = item(Kind::Wasm, "/x/extension.toml", true);
+        assert_eq!(runtime_of(&item), None);
+    }
+
+    #[test]
+    fn catalogue_wasm_entry_uses_its_manifest_path_as_is() {
+        let entry = CatalogueEntry {
+            name: "demo".into(),
+            description: String::new(),
+            kind: Kind::Wasm,
+            command: "{dir}/demo/extension.toml".into(),
+            requires: vec![],
+        };
+        let installed = entry.installed(std::path::Path::new("/cat dir"));
+        assert_eq!(installed.kind, Kind::Wasm);
+        assert_eq!(installed.source, "/cat dir/demo/extension.toml");
     }
 }

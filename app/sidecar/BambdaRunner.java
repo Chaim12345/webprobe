@@ -23,6 +23,17 @@ public final class BambdaRunner {
         return out;
     }
     static ProxyHttpRequestResponse exchange(Map<String,Object> row) {
+        // The whole item, as an extension sees a history item (Burp's
+        // burp.Ziv6): annotations, edited flag, time, listener port, the
+        // response before the proxy changed it, MIME type and timing.
+        if (row.get("item") instanceof Map<?, ?> meta) {
+            @SuppressWarnings("unchecked") Map<String, Object> m = new java.util.HashMap<>((Map<String, Object>) meta);
+            java.util.Base64.Encoder b64 = java.util.Base64.getEncoder();
+            m.put("request", b64.encodeToString(bytes(row.get("request"))));
+            if (row.get("response") != null) m.put("response", b64.encodeToString(bytes(row.get("response"))));
+            else m.remove("response");
+            return (ProxyHttpRequestResponse) Engine.historyItem(m);
+        }
         Messages.Svc svc = new Messages.Svc(Wire.str(row, "host", ""), (int) Wire.num(row.get("port")), Boolean.TRUE.equals(row.get("secure")));
         HttpRequest req = (HttpRequest) Messages.request(bytes(row.get("request")), svc, null, HttpRequest.class);
         HttpResponse resp = row.get("response") == null ? null : (HttpResponse) Messages.response(bytes(row.get("response")), null, HttpResponse.class);

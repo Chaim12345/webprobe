@@ -12,10 +12,12 @@ fn runtime() -> (PathBuf, PathBuf) {
 fn rows() -> Vec<Exchange> {
     vec![Exchange {
         id: 7, host: "example.test".into(), port: 443, secure: true,
+        item: None,
         request: b"GET /private HTTP/1.1\r\nHost: example.test\r\n\r\n".to_vec(),
         response: Some(b"HTTP/1.1 302 Found\r\nServer: fixture\r\nSet-Cookie: session=test\r\nContent-Length: 0\r\n\r\n".to_vec()),
     }, Exchange {
         id: 8, host: "example.test".into(), port: 443, secure: true,
+        item: None,
         request: b"GET /pending HTTP/1.1\r\nHost: example.test\r\n\r\n".to_vec(), response: None,
     }]
 }
@@ -457,6 +459,7 @@ fn apply_gives_a_cell_per_row_and_an_error_cell_for_a_throwing_row() {
             host: "example.test".into(),
             port: 443,
             secure: true,
+            item: None,
             request: b"GET /a HTTP/1.1\r\nHost: example.test\r\n\r\n".to_vec(),
             response: Some(
                 b"HTTP/1.1 200 OK\r\nServer: fixture\r\nContent-Length: 0\r\n\r\n".to_vec(),
@@ -467,6 +470,7 @@ fn apply_gives_a_cell_per_row_and_an_error_cell_for_a_throwing_row() {
             host: "example.test".into(),
             port: 443,
             secure: true,
+            item: None,
             request: b"GET /b HTTP/1.1\r\nHost: example.test\r\n\r\n".to_vec(),
             response: Some(b"HTTP/1.1 500 Server Error\r\nContent-Length: 0\r\n\r\n".to_vec()),
         },
@@ -543,4 +547,55 @@ fn passive_check_raises_bambda_generated_issues_for_matching_exchanges() {
     );
     // A check that returns the wrong type does not compile.
     assert!(Program::compile(&java, &api, Kind::PassiveCheck, "return true;", LIMIT).is_err());
+}
+
+/// #635: a Bambda row is the whole Proxy history item, as in Burp
+/// (burp.Ziv6): its annotations, edited flag, listener port, the response
+/// before the proxy changed it, and its timing, not only the two messages.
+#[test]
+#[ignore = "requires JDK 17+ and a Montoya API jar; see docs/specs/R-16-bambda-backend.md"]
+fn history_rows_carry_annotations_timing_and_the_original_response() {
+    let (java, api) = runtime();
+    let mut timed = history_entry(
+        21,
+        "/timed",
+        Some(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<p>edited</p>"),
+    );
+    timed.note = Some("check me".into());
+    timed.highlight = Some(0);
+    timed.edited = true;
+    timed.listener_port = 8085;
+    timed.orig_resp = Some(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<p>sent</p>"
+            .to_vec()
+            .into(),
+    );
+    timed.timing = Some(webprobe_support::hist::Timing {
+        sent_ms: 1_796_000_000_123,
+        start_nanos: Some(61_400_000),
+        end_nanos: Some(212_900_000),
+    });
+    let rows = vec![
+        webprobe_core::bambda_rows::history_row(&timed).unwrap(),
+        webprobe_core::bambda_rows::history_row(&history_entry(22, "/untimed", None)).unwrap(),
+    ];
+    let script = r#"var t = requestResponse.timingData();
+        return requestResponse.annotations().notes() + "|" + requestResponse.annotations().highlightColor()
+            + "|" + requestResponse.edited() + "|" + requestResponse.listenerPort()
+            + "|" + (requestResponse.originalResponse() == null ? "-" : requestResponse.originalResponse().bodyToString())
+            + "|" + requestResponse.mimeType()
+            + "|" + (t == null ? "no timing" : t.timeBetweenRequestSentAndStartOfResponse().toMillis() + "," + t.timeBetweenRequestSentAndEndOfResponse().toMillis() + "," + t.timeRequestSent().toInstant().toEpochMilli());"#;
+    let p = Program::compile(&java, &api, Kind::Column, script, LIMIT).unwrap();
+    let out = p.evaluate(&rows, LIMIT).unwrap();
+    assert!(out.iter().all(|r| r.error.is_none()), "{out:?}");
+    assert_eq!(
+        out[0].value,
+        Some(serde_json::json!(
+            "check me|RED|true|8085|<p>sent</p>|HTML|61,212,1796000000123"
+        ))
+    );
+    assert_eq!(
+        out[1].value,
+        Some(serde_json::json!("|NONE|false|0|-|NONE|no timing"))
+    );
 }

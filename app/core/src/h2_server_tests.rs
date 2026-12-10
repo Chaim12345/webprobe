@@ -344,15 +344,18 @@ fn extension_drop_is_framed_as_h2_html_and_keeps_other_streams_usable() {
             continue;
         }
         let html = std::str::from_utf8(&response[0].1).unwrap();
-        assert!(html.starts_with("<!doctype html>"));
-        assert!(html.contains("An extension dropped the request."));
+        assert!(html.starts_with("<html><head><title>WebProbe</title>"));
+        assert!(html.contains("Request&#32;was&#32;dropped&#32;by&#32;Burp&#32;extension&#46;"));
         assert!(!html.contains("HTTP/1.1"));
     }
     assert_eq!(
         origin.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
-    assert!(shared.history.snapshot().is_empty());
+    // As in Burp, each dropped request stays in history without a response.
+    let entries = shared.history.snapshot();
+    assert_eq!(entries.len(), 3);
+    assert!(entries.iter().all(|e| e.resp_raw.is_none()));
 }
 
 #[test]

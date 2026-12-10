@@ -479,26 +479,10 @@ impl Lookup {
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&tmp);
-        let result = std::process::Command::new(java)
-            .args([
-                "-m",
-                "jdk.compiler/com.sun.tools.javac.Main",
-                "-nowarn",
-                "-proc:none",
-                "-encoding",
-                "UTF-8",
-                "-cp",
-            ])
-            .arg(api_jar)
-            .arg("-d")
-            .arg(&tmp)
-            .args(
-                MONTOYA_BRIDGE_SOURCES
-                    .iter()
-                    .map(|(name, _)| dir.join(name)),
-            )
-            .output()
-            .map_err(|e| format!("could not run the Java compiler: {e}"))?;
+        let result = compile_bridge(java, api_jar, &tmp).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&tmp);
+            format!("could not run the Java compiler: {e}")
+        })?;
         if !result.status.success() {
             let _ = std::fs::remove_dir_all(&tmp);
             return Err(format!(
@@ -664,6 +648,46 @@ fn mark_used(classes: &Path) {
     );
 }
 
+/// Compile the embedded bridge sources into `tmp`, from a private copy
+/// written under `tmp/src` and removed afterwards. Not from the shared
+/// sources beside the class directories: another WebProbe (another build,
+/// a test run in another checkout) rewrites those at every launch, and a
+/// compile that read them half-way could store another build's classes
+/// under this build's key.
+fn compile_bridge(
+    java: &Path,
+    api_jar: &Path,
+    tmp: &Path,
+) -> std::io::Result<std::process::Output> {
+    let src = tmp.join("src");
+    let written = MONTOYA_BRIDGE_SOURCES
+        .iter()
+        .try_for_each(|(name, text)| write_out(&src.join(name), text.as_bytes()));
+    let result = written.and_then(|()| {
+        std::process::Command::new(java)
+            .args([
+                "-m",
+                "jdk.compiler/com.sun.tools.javac.Main",
+                "-nowarn",
+                "-proc:none",
+                "-encoding",
+                "UTF-8",
+                "-cp",
+            ])
+            .arg(api_jar)
+            .arg("-d")
+            .arg(tmp)
+            .args(
+                MONTOYA_BRIDGE_SOURCES
+                    .iter()
+                    .map(|(name, _)| src.join(name)),
+            )
+            .output()
+    });
+    let _ = std::fs::remove_dir_all(&src);
+    result
+}
+
 /// Drop bridge builds no WebProbe has launched for a week (another
 /// WebProbe, older or newer, still running stamps its own build at every
 /// sidecar launch, so a build in use is never pruned), and temporary
@@ -733,7 +757,7 @@ fn first_dir_with(cands: &[PathBuf], ok: impl Fn(&Path) -> bool) -> Option<PathB
 /// The Montoya bridge's source (WebProbe's own), compiled into the binary.
 /// The Montoya bridge sources (one per API area; Java's multi-file source
 /// launcher compiles them together from `MontoyaBridge.java`).
-pub const MONTOYA_BRIDGE_SOURCES: [(&str, &str); 15] = [
+pub const MONTOYA_BRIDGE_SOURCES: [(&str, &str); 23] = [
     (
         "MontoyaBridge.java",
         include_str!("../../sidecar/MontoyaBridge.java"),
@@ -743,7 +767,18 @@ pub const MONTOYA_BRIDGE_SOURCES: [(&str, &str); 15] = [
     ("Logs.java", include_str!("../../sidecar/Logs.java")),
     ("Legacy.java", include_str!("../../sidecar/Legacy.java")),
     ("Messages.java", include_str!("../../sidecar/Messages.java")),
+    ("BurpHttp.java", include_str!("../../sidecar/BurpHttp.java")),
+    (
+        "MimeSniff.java",
+        include_str!("../../sidecar/MimeSniff.java"),
+    ),
     ("Factory.java", include_str!("../../sidecar/Factory.java")),
+    (
+        "JsonNodes.java",
+        include_str!("../../sidecar/JsonNodes.java"),
+    ),
+    ("Http2.java", include_str!("../../sidecar/Http2.java")),
+    ("Settings.java", include_str!("../../sidecar/Settings.java")),
     ("Bridge.java", include_str!("../../sidecar/Bridge.java")),
     ("Ui.java", include_str!("../../sidecar/Ui.java")),
     ("Persist.java", include_str!("../../sidecar/Persist.java")),
@@ -758,6 +793,9 @@ pub const MONTOYA_BRIDGE_SOURCES: [(&str, &str); 15] = [
         include_str!("../../sidecar/VariationAnalysis.java"),
     ),
     ("Ranking.java", include_str!("../../sidecar/Ranking.java")),
+    ("Shell.java", include_str!("../../sidecar/Shell.java")),
+    ("WsClient.java", include_str!("../../sidecar/WsClient.java")),
+    ("Bytes.java", include_str!("../../sidecar/Bytes.java")),
 ];
 const DEMO_EXT_JAR: &[u8] = include_bytes!("../../sidecar/demo-ext/demo-ext.jar");
 const CATALOGUE_JSON: &str = include_str!("../../extensions/catalogue.json");
@@ -981,6 +1019,24 @@ mod tests {
 
     /// The bridge is compiled once into `classes-<key>`; a partial
     /// directory is never used, and builds unused for a week are pruned.
+    #[test]
+    fn bridge_compiles_from_its_own_sources_not_the_shared_copy() {
+        let (Ok(java), Ok(api)) = (super::java(), super::montoya_jar()) else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let data = std::env::temp_dir().join(format!("wp-bridge-private-{}", std::process::id()));
+        // The shared copy as another build left it: not this build's code.
+        let shared = data.join("sidecar");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(shared.join("Engine.java"), "class Engine { broken").unwrap();
+        let tmp = data.join("classes-tmp-test");
+        assert!(compile_bridge(&java, &api, &tmp).unwrap().status.success());
+        assert!(tmp.join("Engine.class").is_file() && tmp.join("MontoyaBridge.class").is_file());
+        assert!(!tmp.join("src").exists(), "the private sources are removed");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
     #[test]
     fn bridge_classes_are_compiled_once_and_old_ones_pruned() {
         let (Ok(java), Ok(api)) = (super::java(), super::montoya_jar()) else {

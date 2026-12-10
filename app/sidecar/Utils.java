@@ -1,9 +1,8 @@
 // Utils.java: MontoyaApi.utilities() in plain Java: Base64, URL, HTML,
 // byte, number, random, compression (gzip, deflate), crypto (the digests
 // the JDK has), string and JSON (dotted / indexed paths). Brotli,
-// digests the JDK lacks and shellUtils are not supported. rankingUtils ranks
-// responses by how rare their attribute values are within the set (see
-// Ranking); it is WebProbe's own definition, not Burp's.
+// digests the JDK lacks are not supported. shellUtils runs commands as Burp's
+// does (Shell); rankingUtils ranks as Burp's ANOMALY ranking (Ranking).
 
 import burp.api.montoya.core.ByteArray;
 import burp.api.montoya.utilities.Base64DecodingOptions;
@@ -27,10 +26,8 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.regex.Pattern;
-import java.util.zip.DeflaterOutputStream;
 import java.util.zip.GZIPInputStream;
 import java.util.zip.GZIPOutputStream;
-import java.util.zip.InflaterInputStream;
 
 final class Utils {
     private Utils() {}
@@ -38,7 +35,7 @@ final class Utils {
     static final java.nio.charset.Charset L1 = StandardCharsets.ISO_8859_1;
 
     private static byte[] bytes(Object o) {
-        return o instanceof ByteArray b ? b.getBytes() : o instanceof byte[] b ? b : String.valueOf(o).getBytes(L1);
+        return o instanceof ByteArray b ? b.getBytes() : o instanceof byte[] b ? b : Messages.lowBytes(String.valueOf(o));
     }
 
     private static boolean has(Object[] a, Object option) {
@@ -59,6 +56,7 @@ final class Utils {
                 .on("stringUtils", a -> strings())
                 .on("jsonUtils", a -> Json.utils())
                 .on("rankingUtils", a -> Ranking.utils())
+                .on("shellUtils", a -> Shell.utils())
                 .as(Utilities.class);
     }
 
@@ -71,11 +69,8 @@ final class Utils {
         return Api.obj()
                 .on("encode", a -> Messages.bytes(((String) enc.call(a)).getBytes(L1)))
                 .on("encodeToString", enc)
-                .on("decode", a -> {
-                    String in = new String(bytes(a[0]), L1).trim();
-                    Base64.Decoder d = has(a, Base64DecodingOptions.URL) || in.contains("-") || in.contains("_") ? Base64.getUrlDecoder() : Base64.getDecoder();
-                    return Messages.bytes(d.decode(in));
-                })
+                // burp.Zb3m: the JDK's strict decoder, the URL one only when asked.
+                .on("decode", a -> Messages.bytes((has(a, Base64DecodingOptions.URL) ? Base64.getUrlDecoder() : Base64.getDecoder()).decode(bytes(a[0]))))
                 .as(burp.api.montoya.utilities.Base64Utils.class);
     }
 
@@ -88,34 +83,85 @@ final class Utils {
                 .as(burp.api.montoya.utilities.URLUtils.class);
     }
 
+    /** The five characters Burp names in every encoding (burp.Zgjf over
+     *  net.portswigger.Zam); every other character is its low byte. */
+    private static String htmlName(char c) {
+        return switch (c) {
+            case '"' -> "&quot;";
+            case '\'' -> "&apos;";
+            case '<' -> "&lt;";
+            case '>' -> "&gt;";
+            case '&' -> "&amp;";
+            default -> null;
+        };
+    }
+
+    /** The named entities Burp's decoder knows, looked up in lower case: the
+     *  HTML 4 Latin-1 set plus apos, with nbsp as a plain space. Extracted
+     *  from Burp 2026.7.1 by decoding every HTML 5 entity name in upper, lower
+     *  and mixed case (qa/burp-captures-2026-12-09/montoya-utils). */
+    private static final java.util.Map<String, Character> HTML_ENTITIES = new java.util.HashMap<>();
+    static {
+        String t = "aacute=e1 acirc=e2 acute=b4 aelig=e6 agrave=e0 amp=26 apos=27 aring=e5 atilde=e3 auml=e4 brvbar=a6 ccedil=e7 cedil=b8 cent=a2 copy=a9 curren=a4 deg=b0 divide=f7 eacute=e9 ecirc=ea egrave=e8 eth=f0 euml=eb frac12=bd frac14=bc frac34=be gt=3e iacute=ed icirc=ee iexcl=a1 igrave=ec iquest=bf iuml=ef laquo=ab lt=3c macr=af micro=b5 middot=b7 nbsp=20 not=ac ntilde=f1 oacute=f3 ocirc=f4 ograve=f2 ordf=aa ordm=ba oslash=f8 otilde=f5 ouml=f6 para=b6 plusmn=b1 pound=a3 quot=22 raquo=bb reg=ae sect=a7 shy=ad sup1=b9 sup2=b2 sup3=b3 szlig=df thorn=fe times=d7 uacute=fa ucirc=fb ugrave=f9 uml=a8 uuml=fc yacute=fd yen=a5 yuml=ff";
+        for (String e : t.split(" ")) {
+            int eq = e.indexOf('=');
+            HTML_ENTITIES.put(e.substring(0, eq), (char) Integer.parseInt(e.substring(eq + 1), 16));
+        }
+    }
+
+    /** One entity body (between '&' and ';') as Burp decodes it, or null. A
+     *  numeric one keeps the low byte of its value; "&#;" is NUL. */
+    private static Character htmlEntity(String body) {
+        if (body.startsWith("#")) {
+            boolean hex = body.length() > 1 && (body.charAt(1) == 'x' || body.charAt(1) == 'X');
+            String digits = body.substring(hex ? 2 : 1);
+            int radix = hex ? 16 : 10;
+            for (int i = 0; i < digits.length(); i++) if (Character.digit(digits.charAt(i), radix) < 0 || digits.charAt(i) > 0x7f) return null;
+            return digits.isEmpty() ? (char) 0 : (char) (new BigInteger(digits, radix).intValue() & 0xff);
+        }
+        return HTML_ENTITIES.get(body.toLowerCase(java.util.Locale.ROOT));
+    }
+
     static burp.api.montoya.utilities.HtmlUtils html() {
         return Api.obj()
                 .on("encode", a -> {
+                    String s = (String) a[0];
+                    if (s == null || s.isEmpty()) return s;
                     HtmlEncoding mode = a.length > 1 ? (HtmlEncoding) a[1] : HtmlEncoding.STANDARD;
                     StringBuilder b = new StringBuilder();
-                    for (char c : ((String) a[0]).toCharArray()) {
-                        boolean special = "<>\"'&".indexOf(c) >= 0;
-                        if (mode == HtmlEncoding.STANDARD && !special) b.append(c);
-                        else if (mode == HtmlEncoding.ALL_CHARACTERS_HEX) b.append("&#x").append(Integer.toHexString(c)).append(';');
-                        else if (mode == HtmlEncoding.STANDARD || mode == HtmlEncoding.ALL_CHARACTERS) {
-                            b.append(switch (c) { case '<' -> "&lt;"; case '>' -> "&gt;"; case '"' -> "&quot;"; case '\'' -> "&#39;"; case '&' -> "&amp;"; default -> "&#" + (int) c + ";"; });
-                        } else b.append("&#").append((int) c).append(';');
+                    for (char c : s.toCharArray()) {
+                        String named = htmlName(c);
+                        switch (mode) {
+                            case STANDARD -> b.append(named != null ? named : String.valueOf(c));
+                            case ALL_CHARACTERS -> b.append(named != null ? named : "&#" + (c & 0xff) + ";");
+                            case ALL_CHARACTERS_DECIMAL -> b.append("&#").append(c & 0xff).append(';');
+                            case ALL_CHARACTERS_HEX -> b.append(String.format("&#x%02x;", c & 0xff));
+                        }
                     }
                     return b.toString();
                 })
+                // net.portswigger.Zsh.Zy: entities are replaced in the UTF-8
+                // bytes of the input, which come back as ISO-8859-1 text (so a
+                // non-ASCII character returns as its UTF-8 bytes, as in Burp).
                 .on("decode", a -> {
-                    java.util.regex.Matcher m = Pattern.compile("&(#x[0-9a-fA-F]+|#[0-9]+|lt|gt|quot|apos|amp);").matcher((String) a[0]);
-                    StringBuilder b = new StringBuilder();
-                    while (m.find()) {
-                        String e = m.group(1);
-                        String r = switch (e) {
-                            case "lt" -> "<"; case "gt" -> ">"; case "quot" -> "\""; case "apos" -> "'"; case "amp" -> "&";
-                            default -> String.valueOf((char) (e.startsWith("#x") ? Integer.parseInt(e.substring(2), 16) : Integer.parseInt(e.substring(1))));
-                        };
-                        m.appendReplacement(b, java.util.regex.Matcher.quoteReplacement(r));
+                    String s = (String) a[0];
+                    if (s == null || s.isEmpty()) return s;
+                    byte[] in = s.getBytes(StandardCharsets.UTF_8);
+                    ByteArrayOutputStream out = new ByteArrayOutputStream(in.length);
+                    for (int i = 0; i < in.length; i++) {
+                        if (in[i] == '&') {
+                            int end = -1;
+                            for (int j = i + 1; j < in.length; j++) if (in[j] == ';') { end = j; break; }
+                            Character c = end < 0 ? null : htmlEntity(new String(in, i + 1, end - i - 1, L1));
+                            if (c != null) {
+                                out.write((byte) c.charValue());
+                                i = end;
+                                continue;
+                            }
+                        }
+                        out.write(in[i]);
                     }
-                    m.appendTail(b);
-                    return b.toString();
+                    return new String(out.toByteArray(), L1);
                 })
                 .as(burp.api.montoya.utilities.HtmlUtils.class);
     }
@@ -123,34 +169,23 @@ final class Utils {
     static burp.api.montoya.utilities.ByteUtils byteUtils() {
         return Api.obj()
                 .on("indexOf", a -> {
-                    ByteArray hay = Messages.bytes((byte[]) a[0]);
                     Object[] rest = java.util.Arrays.copyOfRange(a, 1, a.length);
                     if (rest[0] instanceof byte[] n) rest[0] = Messages.bytes(n);
-                    return switch (rest.length) {
-                        case 1 -> rest[0] instanceof Pattern p ? hay.indexOf(p) : hay.indexOf((ByteArray) rest[0]);
-                        case 2 -> hay.indexOf((ByteArray) rest[0], (Boolean) rest[1]);
-                        case 3 -> hay.indexOf((Pattern) rest[0], (Integer) rest[1], (Integer) rest[2]);
-                        default -> hay.indexOf((ByteArray) rest[0], (Boolean) rest[1], (Integer) rest[2], (Integer) rest[3]);
-                    };
+                    return Messages.indexOf((byte[]) a[0], rest);
                 })
                 .on("countMatches", a -> {
-                    byte[] hay = (byte[]) a[0];
-                    if (a[1] instanceof Pattern p) {
-                        java.util.regex.Matcher m = p.matcher(new String(hay, L1));
-                        int n = 0;
-                        while (m.find()) n++;
-                        return n;
-                    }
-                    byte[] n = (byte[]) a[1];
-                    boolean cs = a.length < 3 || (Boolean) a[2];
-                    int from = a.length >= 5 ? (Integer) a[3] : 0, to = a.length >= 5 ? (Integer) a[4] : hay.length;
-                    int count = 0, at;
-                    while (n.length > 0 && (at = Messages.find(hay, n, cs, from, to)) >= 0) { count++; from = at + n.length; }
-                    return count;
+                    Object[] rest = java.util.Arrays.copyOfRange(a, 1, a.length);
+                    if (rest[0] instanceof byte[] n) rest[0] = Messages.bytes(n);
+                    return Messages.countMatches((byte[]) a[0], rest);
                 })
                 .on("convertToString", a -> new String((byte[]) a[0], L1))
-                .on("convertFromString", a -> ((String) a[0]).getBytes(L1))
+                .on("convertFromString", a -> Messages.lowBytes((String) a[0]))
                 .as(burp.api.montoya.utilities.ByteUtils.class);
+    }
+
+    private static String number(String s) {
+        if (s == null || s.isEmpty()) throw new IllegalArgumentException("Input cannot be empty: " + s);
+        return s;
     }
 
     static burp.api.montoya.utilities.NumberUtils numbers() {
@@ -161,13 +196,18 @@ final class Utils {
             for (int j = 0; j < 4; j++) {
                 if (i == j) continue;
                 int from = radix[i], to = radix[j];
+                // burp.Zp9t: a ByteArray is read as a signed two's-complement
+                // number; a string is not trimmed, and null or "" is refused.
                 o.on("convert" + names[i] + "To" + names[j], a -> {
-                    String in = a[0] instanceof ByteArray b ? new BigInteger(1, b.getBytes()).toString(from) : ((String) a[0]).trim();
-                    return new BigInteger(in, from).toString(to);
+                    if (a[0] instanceof ByteArray b) {
+                        if (b.length() == 0) throw new IllegalArgumentException("Input cannot be empty");
+                        return new BigInteger(b.getBytes()).toString(to);
+                    }
+                    return new BigInteger(number((String) a[0]), from).toString(to);
                 });
             }
             int from = radix[i];
-            o.on("convert" + names[i], a -> new BigInteger(((String) a[0]).trim(), from).toString((Integer) a[1]));
+            o.on("convert" + names[i], a -> new BigInteger(number((String) a[0]), from).toString((Integer) a[1]));
         }
         return o.as(burp.api.montoya.utilities.NumberUtils.class);
     }
@@ -196,31 +236,116 @@ final class Utils {
                 .as(burp.api.montoya.utilities.RandomUtils.class);
     }
 
+    private static byte[] gunzip(byte[] in) {
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        try (GZIPInputStream z = new GZIPInputStream(new ByteArrayInputStream(in))) {
+            byte[] buf = new byte[4096];
+            for (int n; (n = z.read(buf)) != -1; ) out.write(buf, 0, n);
+        } catch (java.io.EOFException e) {
+            return out.toByteArray();
+        } catch (java.io.IOException e) {
+            return in;
+        }
+        return out.toByteArray();
+    }
+
+    /** net.portswigger.Zw8.Zv: zlib, then raw deflate, then raw data behind a
+     *  78 9C header; the input itself when none of them gives anything. */
+    private static byte[] inflateAny(byte[] in) {
+        if (in.length == 0) return in;
+        byte[] out = inflate(in, false);
+        if (out == in) out = inflate(in, true);
+        if (out == in) {
+            byte[] withHeader = new byte[in.length + 2];
+            withHeader[0] = 0x78;
+            withHeader[1] = (byte) 0x9c;
+            System.arraycopy(in, 0, withHeader, 2, in.length);
+            byte[] again = inflate(withHeader, false);
+            if (again == withHeader) again = inflate(withHeader, true);
+            if (again != withHeader) out = again;
+        }
+        return out;
+    }
+
+    /** net.portswigger.Zw8.ZV: what inflated before an error, or the input
+     *  itself when nothing did. */
+    private static byte[] inflate(byte[] in, boolean nowrap) {
+        if (in.length == 0) return in;
+        java.util.zip.Inflater inf = new java.util.zip.Inflater(nowrap);
+        inf.setInput(in);
+        ByteArrayOutputStream out = new ByteArrayOutputStream(in.length);
+        byte[] buf = new byte[1024];
+        try {
+            while (!inf.finished()) {
+                int n = inf.inflate(buf);
+                if (n == 0) break;
+                out.write(buf, 0, n);
+            }
+        } catch (java.util.zip.DataFormatException e) {
+            return out.size() > 0 ? out.toByteArray() : in;
+        } finally {
+            inf.end();
+        }
+        return out.toByteArray();
+    }
+
+    /** Brotli is decoded by WebProbe's engine (M5, #635): the JDK has none. */
+    @SuppressWarnings("unchecked")
+    private static byte[] brotli(byte[] in) {
+        Map<String, Object> r = (Map<String, Object>) Wire.call("compression.brotli", "{\"data\":\"" + Base64.getEncoder().encodeToString(in) + "\"}");
+        return Base64.getDecoder().decode((String) r.get("data"));
+    }
+
     static burp.api.montoya.utilities.CompressionUtils compression() {
         return Api.obj()
                 .on("compress", a -> {
-                    CompressionType t = (CompressionType) a[1];
-                    ByteArrayOutputStream out = new ByteArrayOutputStream();
-                    java.io.OutputStream z = switch (t) {
-                        case GZIP -> new GZIPOutputStream(out);
-                        case DEFLATE -> new DeflaterOutputStream(out);
-                        default -> throw Api.unsupported("CompressionUtils", "compress(" + t + ")");
-                    };
-                    z.write(bytes(a[0]));
-                    z.close();
-                    return Messages.bytes(out.toByteArray());
+                    byte[] in = bytes(a[0]);
+                    return Messages.bytes(switch ((CompressionType) a[1]) {
+                        case GZIP -> {
+                            ByteArrayOutputStream out = new ByteArrayOutputStream();
+                            GZIPOutputStream z = new GZIPOutputStream(out);
+                            z.write(in);
+                            z.finish();
+                            yield out.toByteArray();
+                        }
+                        // Raw deflate (no zlib header), and nothing in, nothing out.
+                        case DEFLATE -> {
+                            if (in.length == 0) yield in;
+                            java.util.zip.Deflater d = new java.util.zip.Deflater(java.util.zip.Deflater.DEFAULT_COMPRESSION, true);
+                            d.setInput(in);
+                            d.finish();
+                            ByteArrayOutputStream out = new ByteArrayOutputStream();
+                            byte[] buf = new byte[4096];
+                            while (!d.finished()) out.write(buf, 0, d.deflate(buf));
+                            d.end();
+                            yield out.toByteArray();
+                        }
+                        default -> throw new UnsupportedOperationException("Compression is only supported when using CompressionType GZIP or DEFLATE");
+                    });
                 })
+                // Burp never throws here: data it cannot decompress comes back
+                // unchanged, and a truncated gzip or brotli stream gives what
+                // was decoded before the end.
                 .on("decompress", a -> {
-                    CompressionType t = (CompressionType) a[1];
-                    ByteArrayInputStream in = new ByteArrayInputStream(bytes(a[0]));
-                    java.io.InputStream z = switch (t) {
-                        case GZIP -> new GZIPInputStream(in);
-                        case DEFLATE -> new InflaterInputStream(in);
-                        default -> throw Api.unsupported("CompressionUtils", "decompress(" + t + ")");
-                    };
-                    return Messages.bytes(z.readAllBytes());
+                    byte[] in = bytes(a[0]);
+                    return Messages.bytes(switch ((CompressionType) a[1]) {
+                        case GZIP -> gunzip(in);
+                        case DEFLATE -> inflateAny(in);
+                        default -> brotli(in);
+                    });
                 })
                 .as(burp.api.montoya.utilities.CompressionUtils.class);
+    }
+
+    /** The digests the JDK lacks (Burp takes them from BouncyCastle) come from
+     *  WebProbe's hash list, the one the Decoder uses (M5, #635). A Haraka
+     *  input that is not 32 or 64 bytes is an IllegalStateException, as in Burp. */
+    @SuppressWarnings("unchecked")
+    private static byte[] hostDigest(String alg, byte[] data) {
+        Map<String, Object> r = (Map<String, Object>) Wire.call("crypto.digest",
+                "{\"alg\":" + Wire.Json.esc(alg) + ",\"data\":\"" + Base64.getEncoder().encodeToString(data) + "\"}");
+        if (r.get("error") != null) throw new IllegalStateException(String.valueOf(r.get("error")));
+        return Base64.getDecoder().decode((String) r.get("digest"));
     }
 
     static burp.api.montoya.utilities.CryptoUtils crypto() {
@@ -233,7 +358,7 @@ final class Utils {
                     try {
                         return Messages.bytes(MessageDigest.getInstance(jdk).digest(bytes(a[0])));
                     } catch (java.security.NoSuchAlgorithmException e) {
-                        throw Api.unsupported("CryptoUtils", "generateDigest(" + alg + ")");
+                        return Messages.bytes(hostDigest(n, bytes(a[0])));
                     }
                 })
                 .as(burp.api.montoya.utilities.CryptoUtils.class);
@@ -242,15 +367,33 @@ final class Utils {
     static burp.api.montoya.utilities.StringUtils strings() {
         return Api.obj()
                 .on("convertAsciiToHexString", a -> {
+                    String s = (String) a[0];
+                    if (s == null || s.isEmpty()) return s;
                     StringBuilder b = new StringBuilder();
-                    for (byte x : ((String) a[0]).getBytes(L1)) b.append(String.format("%02x", x & 0xff));
+                    for (char c : s.toCharArray()) b.append(String.format("%02x", c & 0xff));
                     return b.toString();
                 })
+                // net.portswigger.Zam.ZX: two characters at a time through
+                // Integer.parseInt(.., 16); a pair that does not parse keeps its
+                // first character and moves on by one. When no pair parsed,
+                // the input comes back unchanged.
                 .on("convertHexStringToAscii", a -> {
-                    String h = ((String) a[0]).replaceAll("\\s", "");
-                    byte[] out = new byte[h.length() / 2];
-                    for (int i = 0; i < out.length; i++) out[i] = (byte) Integer.parseInt(h.substring(2 * i, 2 * i + 2), 16);
-                    return new String(out, L1);
+                    String s = (String) a[0];
+                    if (s == null || s.isEmpty()) return s;
+                    StringBuilder b = new StringBuilder();
+                    boolean any = false;
+                    for (int i = 0; i < s.length(); ) {
+                        char c = s.charAt(i);
+                        try {
+                            c = (char) Integer.parseInt(s.substring(i, i + 2), 16);
+                            any = true;
+                            i += 2;
+                        } catch (RuntimeException e) {
+                            i++;
+                        }
+                        b.append(c);
+                    }
+                    return any ? b.toString() : s;
                 })
                 .as(burp.api.montoya.utilities.StringUtils.class);
     }

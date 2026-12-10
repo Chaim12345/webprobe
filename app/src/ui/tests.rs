@@ -392,6 +392,7 @@ mod suite {
         HistEntry {
             id,
             ts: 0,
+            item_uuid: None,
             method: "GET".to_string(),
             host: host.to_string(),
             port: 80,
@@ -414,6 +415,7 @@ mod suite {
             listener_port: 0,
             ip: String::new(),
             diffs: 0,
+            timing: None,
         }
     }
 
@@ -1535,12 +1537,15 @@ fn send_group_items_carry_the_bytes_of_a_binary_body() {
     };
     webprobe_core::util::remember_binary_body(&raw);
     app.repeater.capture_body(tab, &text);
-    app.rep_groups.push(webprobe_core::send_group::RepGroup {
-        id: 7,
-        name: "g".into(),
-        colour: 0,
-        tabs: vec![tab],
-    });
+    app.repeater
+        .groups
+        .groups
+        .push(webprobe_core::send_group::RepGroup {
+            id: 7,
+            name: "g".into(),
+            colour: 0,
+            tabs: vec![tab],
+        });
     let items = crate::repeater_groups::group_items(&app, 7);
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].request, raw);
@@ -1933,19 +1938,22 @@ fn a_group_send_needs_every_tab_targeted() {
         reps[1].request = "GET / HTTP/1.1\r\nHost: b.test\r\n\r\n".into();
         (reps[0].id, reps[1].id)
     };
-    app.rep_groups.push(webprobe_core::send_group::RepGroup {
-        id: 9,
-        name: "g".into(),
-        colour: 0,
-        tabs: vec![a, b],
-    });
+    app.repeater
+        .groups
+        .groups
+        .push(webprobe_core::send_group::RepGroup {
+            id: 9,
+            name: "g".into(),
+            colour: 0,
+            tabs: vec![a, b],
+        });
     let err = crate::repeater_groups::group_sni(&app, 9).unwrap_err();
     assert!(err.contains("\"second\" has no target"), "{err}");
     // #972 review: the sender itself refuses, before editing anything.
     app.repeater.update_cl = true;
     let before = app.shared.repeaters.lock()[1].request.clone();
     crate::repeater_groups::send(&mut app, 9, webprobe_core::send_group::GroupMode::Separate);
-    assert!(app.rep_group_send.is_none(), "nothing started");
+    assert!(app.repeater.groups.send.is_none(), "nothing started");
     assert_eq!(app.shared.repeaters.lock()[1].request, before);
     app.shared.repeaters.lock()[1].host = "b.test".into();
     assert_eq!(crate::repeater_groups::group_sni(&app, 9), Ok(None));
@@ -2290,7 +2298,7 @@ fn organizer_scan_and_browser_entries() {
     );
     let ctx = egui::Context::default();
     super::views::organizer_item_action(&mut app, &ctx, id, "req_browser");
-    let (_, url) = app.browser_url.clone().expect("a browser URL");
+    let (_, url) = app.hist.browser_url.clone().expect("a browser URL");
     assert_eq!(url, format!("http://webprobe/repeat/organizer/{id}"));
     let path = url.trim_start_matches("http://webprobe");
     let page = net::browser_item_response(&app.shared, path).expect("the proxy answers it");
@@ -2301,9 +2309,627 @@ fn organizer_scan_and_browser_entries() {
     );
     super::views::organizer_item_action(&mut app, &ctx, id, "show_browser");
     assert_eq!(
-        app.browser_url.as_ref().map(|(_, u)| u.as_str()),
+        app.hist.browser_url.as_ref().map(|(_, u)| u.as_str()),
         Some(format!("http://webprobe/show/organizer/{id}").as_str())
     );
     // The passive scan runs on the stored item without sending anything.
     super::views::organizer_item_action(&mut app, &ctx, id, "passive");
+}
+
+/// #1329: the live crawl card's Summary renders Burp's panels: "Items added
+/// to site map" lists the responses the crawl processed, beside the Task
+/// cards; a row the crawl never processed is not a crawl item.
+#[test]
+fn the_crawl_summary_lists_the_crawls_own_items() {
+    let mut app = crate::App::new(webprobe_core::net::Shared::in_memory());
+    app.dash.task = crate::dash_view::DashCard::Crawl;
+    let crawled = net::HistEntry {
+        id: 5,
+        method: "GET".into(),
+        host: "127.0.0.1".into(),
+        port: 80,
+        path: "/rand".into(),
+        status: "200".into(),
+        req_raw: b"GET /rand HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n"
+            .to_vec()
+            .into(),
+        resp_raw: Some(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<a href=\"/f\">x</a>"
+                .to_vec()
+                .into(),
+        ),
+        ..Default::default()
+    };
+    app.shared.push_history(crawled);
+    let not_crawled = net::HistEntry {
+        id: 6,
+        method: "GET".into(),
+        host: "other.test".into(),
+        port: 80,
+        path: "/not-crawled".into(),
+        status: "200".into(),
+        resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec().into()),
+        ..Default::default()
+    };
+    app.shared.push_history(not_crawled);
+    // #1329 r3: the record is written through the engine's gated path,
+    // not poked directly.
+    app.shared.crawl.note_processed(5);
+    // #1324 C/D: two responses to one URL, as the engine counts them.
+    for _ in 0..2 {
+        app.shared
+            .crawl
+            .progress
+            .lock()
+            .note_response("http://127.0.0.1/rand");
+    }
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 900.0));
+    let mut texts: Vec<String> = Vec::new();
+    for _ in 0..3 {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| target::dashboard(&mut app, ui));
+        texts = out
+            .shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect();
+        out.drop_without_applying_deltas();
+    }
+    let joined = texts.join("\n");
+    for want in [
+        "Items added to site map",
+        "View site map",
+        "Task configuration",
+        "Task progress",
+        "Task log",
+        "127.0.0.1",
+        "/rand",
+        "HTML",
+        "Site map items added:",
+        "Responses processed:",
+        "Responses queued:",
+        "> Adding response http://127.0.0.1/rand to site map",
+    ] {
+        assert!(joined.contains(want), "missing {want:?}");
+    }
+    // #1324 C: the crawl's own counters, not the audit's.
+    let at = |label: &str| texts.iter().position(|t| t == label).expect(label);
+    assert_eq!(texts[at("Site map items added:") + 1], "1");
+    assert_eq!(texts[at("Responses processed:") + 1], "2");
+    assert!(!joined.contains("Audit items pending:"));
+    assert!(
+        !joined.contains("other.test"),
+        "a response the crawl never processed is not a crawl item"
+    );
+    // Burp's one sub-tab: the tab bar paints only "Summary". Match whole
+    // galleys: the interim Task progress card still shows audit counters
+    // ("Audit items pending:", disclosed in #1329 for the stacked
+    // follow-up), a line that contains the tab's words.
+    for tab in ["Audit items", "Issues", "Event log", "Logger", "Audit log"] {
+        assert!(
+            !texts.iter().any(|t| t == tab),
+            "the crawl card has Burp's one sub-tab: no {tab:?} tab"
+        );
+    }
+    assert!(
+        texts.iter().any(|t| t == "Summary"),
+        "the Summary tab shows"
+    );
+}
+
+/// #1324 item E: the Dashboard's Audit log tab lists the selected card's
+/// issue events, and not another card's.
+#[test]
+fn the_audit_log_tab_lists_the_cards_issue_events() {
+    let mut app = App::new(net::Shared::in_memory());
+    app.tab = Tab::Dashboard;
+    app.dash.task = crate::dash_view::DashCard::Audit;
+    app.dash.sub = 5;
+    let mk = |name: &str, path: &str| crate::scan::ScanIssue {
+        name: name.into(),
+        host: "x.test".into(),
+        path: path.into(),
+        sev: "high".into(),
+        confidence: "Certain".into(),
+        ..Default::default()
+    };
+    crate::scan::audit_log_note_found(&app.shared, &[mk("SQL injection", "/login")], None);
+    crate::scan::audit_log_note_found(&app.shared, &[mk("Another task issue", "/other")], Some(7));
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 900.0));
+    let mut texts: Vec<String> = Vec::new();
+    for _ in 0..3 {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| target::dashboard(&mut app, ui));
+        texts.clear();
+        for cs in &out.shapes {
+            if let egui::epaint::Shape::Text(t) = &cs.shape {
+                texts.push(t.galley.text().to_string());
+            }
+        }
+        out.drop_without_applying_deltas();
+    }
+    // Whole-galley matches only: substring checks collide with other labels.
+    let has = |s: &str| texts.iter().any(|t| t == s);
+    assert!(has("SQL injection"), "the found issue is listed: {texts:?}");
+    assert!(has("/login"));
+    assert!(has("Issue found"));
+    assert!(has("High"));
+    assert!(has("Certain"));
+    assert!(
+        !has("Another task issue"),
+        "another card's issue is not listed"
+    );
+    assert!(!has("Nothing logged yet."));
+    assert!(has("Comment"), "Burp's Comment column");
+}
+
+/// #1336 item 2: the Audit log tab filters by severity and by its search
+/// box, and a selected row shows its issue's advisory below the table.
+#[test]
+fn the_audit_log_filters_and_shows_the_selected_rows_issue() {
+    let mut app = App::new(net::Shared::in_memory());
+    app.tab = Tab::Dashboard;
+    app.dash.task = crate::dash_view::DashCard::Audit;
+    app.dash.sub = 5;
+    let mk = |id: u64, name: &str, sev: &str| crate::scan::ScanIssue {
+        id,
+        name: name.into(),
+        host: "x.test".into(),
+        path: "/p".into(),
+        sev: sev.into(),
+        confidence: "Certain".into(),
+        detail: "<p>Advisory words for the selected issue.</p>".into(),
+        ..Default::default()
+    };
+    let mut issues = vec![
+        mk(11, "SQL injection", "high"),
+        mk(12, "Email addresses disclosed", "info"),
+    ];
+    issues[0].insertion_point = "q parameter".into();
+    app.shared.issues.lock().extend(issues.clone());
+    crate::scan::audit_log_note_found(&app.shared, &issues, None);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 900.0));
+    let render = |app: &mut App| {
+        let mut texts: Vec<String> = Vec::new();
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| target::dashboard(app, ui));
+            texts = out
+                .shapes
+                .iter()
+                .filter_map(|cs| match &cs.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect();
+            out.drop_without_applying_deltas();
+        }
+        texts
+    };
+    let has = |t: &[String], s: &str| t.iter().any(|x| x == s);
+    let t = render(&mut app);
+    assert!(
+        has(&t, "SQL injection") && has(&t, "Email addresses disclosed"),
+        "{t:?}"
+    );
+    // #1411: the Insertion point column.
+    assert!(
+        has(&t, "Insertion point") && has(&t, "q parameter"),
+        "{t:?}"
+    );
+    // Information switched off: only the High row.
+    app.dash.audit_sev[3] = false;
+    let t = render(&mut app);
+    assert!(has(&t, "SQL injection"));
+    assert!(!has(&t, "Email addresses disclosed"));
+    app.dash.audit_sev[3] = true;
+    // The search box.
+    app.dash.audit_table.filter = "email".into();
+    let t = render(&mut app);
+    assert!(!has(&t, "SQL injection"));
+    assert!(has(&t, "Email addresses disclosed"));
+    app.dash.audit_table.filter.clear();
+    // A selected row shows its issue's advisory.
+    app.dash.audit_sel = Some(1);
+    let t = render(&mut app);
+    assert!(
+        t.iter()
+            .any(|x| x.contains("Advisory words for the selected issue.")),
+        "{t:?}"
+    );
+    // A row whose issue was deleted says so.
+    app.shared.issues.lock().retain(|i| i.id != 11);
+    let t = render(&mut app);
+    assert!(
+        has(&t, "This issue is no longer in the Issues list."),
+        "{t:?}"
+    );
+}
+
+/// #1336 items 1 and 2: a Dashboard card's Event log shows its own events
+/// with Type and Source, filters by type and search, and shows the selected
+/// event; the status bar's Event log window shows every event.
+#[test]
+fn the_event_log_is_scoped_typed_filtered_and_shows_the_selected_event() {
+    let mut app = App::new(net::Shared::in_memory());
+    app.tab = Tab::Dashboard;
+    app.dash.task = crate::dash_view::DashCard::Audit;
+    app.dash.sub = 3;
+    app.shared.log("Proxy listener started on 127.0.0.1:1");
+    app.shared.log("Host probe incomplete: no valid response");
+    app.shared.log_for_task(5, "Task 5 ended: 0 issue(s)");
+    app.shared
+        .log("Scan configuration: Scanner note for the live audit");
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 900.0));
+    let texts = |out: &egui::FullOutput| -> Vec<String> {
+        out.shapes
+            .iter()
+            .filter_map(|cs| match &cs.shape {
+                egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                _ => None,
+            })
+            .collect()
+    };
+    let render = |app: &mut App| {
+        let mut t: Vec<String> = Vec::new();
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| target::dashboard(app, ui));
+            t = texts(&out);
+            out.drop_without_applying_deltas();
+        }
+        t
+    };
+    let has = |t: &[String], s: &str| t.iter().any(|x| x.contains(s));
+    let t = render(&mut app);
+    assert!(has(&t, "Host probe incomplete"), "{t:?}");
+    assert!(has(&t, "Scanner note for the live audit"), "{t:?}");
+    assert!(has(&t, "Scanner") && has(&t, "Error"), "{t:?}");
+    // Not this card's: the proxy's and another task's.
+    assert!(!has(&t, "Proxy listener started"), "{t:?}");
+    assert!(!has(&t, "Task 5 ended"), "{t:?}");
+    // Error switched off.
+    app.dash.events.types[crate::net::EventType::Error.index()] = false;
+    let t = render(&mut app);
+    assert!(!has(&t, "Host probe incomplete"));
+    assert!(has(&t, "Scanner note for the live audit"));
+    app.dash.events.types = [true; 4];
+    // The search box.
+    app.dash.events.table.filter = "probe".into();
+    let t = render(&mut app);
+    assert!(has(&t, "Host probe incomplete"));
+    assert!(!has(&t, "Scanner note for the live audit"));
+    app.dash.events.table.filter.clear();
+    // The selected event's detail.
+    let n = crate::net::event_log_rows(&app.shared)
+        .iter()
+        .find(|e| e.message.contains("Host probe"))
+        .unwrap()
+        .n;
+    app.dash.events.sel = Some(n);
+    let t = render(&mut app);
+    assert!(has(&t, "·  Error  ·  Scanner"), "{t:?}");
+    // The window: every event.
+    app.shell.event_log_open = true;
+    let mut t = Vec::new();
+    for _ in 0..3 {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| super::event_log_window(&mut app, ui.ctx()));
+        t = texts(&out);
+        out.drop_without_applying_deltas();
+    }
+    for s in [
+        "Proxy listener started",
+        "Task 5 ended",
+        "Host probe incomplete",
+        "Scanner note for the live audit",
+    ] {
+        assert!(has(&t, s), "{s}: {t:?}");
+    }
+}
+
+/// #1336 item 4: a row's comment shows in its Comment cell, and the Add
+/// comment dialog stores what is typed.
+#[test]
+fn an_audit_log_comment_shows_and_the_dialog_stores_it() {
+    let mut app = App::new(net::Shared::in_memory());
+    app.tab = Tab::Dashboard;
+    app.dash.task = crate::dash_view::DashCard::Audit;
+    app.dash.sub = 5;
+    let issue = crate::scan::ScanIssue {
+        name: "SQL injection".into(),
+        host: "x.test".into(),
+        path: "/login".into(),
+        sev: "high".into(),
+        confidence: "Certain".into(),
+        ..Default::default()
+    };
+    crate::scan::audit_log_note_found(&app.shared, &[issue.clone(), issue], None);
+    assert!(crate::scan::audit_log_set_comment(
+        &app.shared,
+        1,
+        "confirmed by hand"
+    ));
+    // The dialog is open on row 2 with text typed; its OK button stores it.
+    app.dash.audit_comment = Some((2, "false positive?".into()));
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 900.0));
+    let render = |app: &mut App, events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| target::dashboard(app, ui));
+        let mut texts = Vec::new();
+        let mut ok = None;
+        for cs in &out.shapes {
+            if let egui::epaint::Shape::Text(t) = &cs.shape {
+                let s = t.galley.text().to_string();
+                if s == "OK" {
+                    ok = Some(t.pos + t.galley.rect.center().to_vec2());
+                }
+                texts.push(s);
+            }
+        }
+        out.drop_without_applying_deltas();
+        (texts, ok)
+    };
+    let mut ok = None;
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        (texts, ok) = render(&mut app, Vec::new());
+    }
+    assert!(texts.iter().any(|t| t == "confirmed by hand"), "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t == "Add comment"),
+        "the dialog is open"
+    );
+    let at = ok.expect("the dialog's OK button");
+    render(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+        ],
+    );
+    render(
+        &mut app,
+        vec![egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        }],
+    );
+    let rows = crate::scan::audit_log_rows(&app.shared);
+    assert_eq!(rows[1].comment, "false positive?");
+    assert!(app.dash.audit_comment.is_none(), "OK closes the dialog");
+}
+
+/// #1333 render smoke tests for the "Record an issue" dialogs.
+#[cfg(test)]
+mod manual_issue_ui_tests {
+    use crate::App;
+    use crate::net;
+    use crate::scan;
+    use eframe::egui;
+
+    fn render_dialog_texts(app: &mut App) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 768.0));
+        let mut texts: Vec<String> = Vec::new();
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| crate::manual_issue_ui::windows(app, ui.ctx()));
+            texts.clear();
+            for cs in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &cs.shape {
+                    texts.push(t.galley.text().to_string());
+                }
+            }
+            out.drop_without_applying_deltas();
+        }
+        texts
+    }
+
+    fn req(path: &str) -> Vec<u8> {
+        format!("GET {path} HTTP/1.1\r\nHost: x.test\r\n\r\n").into_bytes()
+    }
+
+    fn refs_of(owned: &[(Vec<u8>, Option<Vec<u8>>)]) -> Vec<(&[u8], Option<&[u8]>)> {
+        owned
+            .iter()
+            .map(|(q, s)| (q.as_slice(), s.as_deref()))
+            .collect()
+    }
+
+    /// A multi-row create tells how many messages it will attach.
+    #[test]
+    fn the_create_dialog_shows_the_attach_count_for_a_multi_row_selection() {
+        let mut app = App::new(net::Shared::in_memory());
+        let resp = b"HTTP/1.1 200 OK\r\n\r\na".to_vec();
+        let owned: Vec<(Vec<u8>, Option<Vec<u8>>)> = vec![
+            (req("/a"), Some(resp.clone())),
+            (req("/b"), Some(resp.clone())),
+            (req("/c"), None),
+        ];
+        assert!(app.eng.manual_issue.open_multi(
+            crate::manual_issue_ui::Pick::Create,
+            "x.test",
+            443,
+            true,
+            &refs_of(&owned),
+        ));
+        let texts = render_dialog_texts(&mut app);
+        assert!(
+            texts.iter().any(|t| t.contains("3 requests and responses")),
+            "the attach count is shown: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Create an issue"),
+            "the dialog is open: {texts:?}"
+        );
+    }
+
+    /// The Add dialog's search box filters the manual issues table.
+    #[test]
+    fn the_add_dialog_search_box_filters_the_manual_issues() {
+        let mut app = App::new(net::Shared::in_memory());
+        let resp = b"HTTP/1.1 200 OK\r\n\r\na".to_vec();
+        let mut f = scan::ManualIssueForm::for_message("x.test", 443, true, &req("/a"));
+        f.name = "Alpha login".into();
+        let a = scan::mk_manual_issue(&f, &req("/a"), Some(resp.as_slice())).unwrap();
+        f.name = "Beta logout".into();
+        let b = scan::mk_manual_issue(&f, &req("/b"), Some(resp.as_slice())).unwrap();
+        scan::add_issues(&app.shared, vec![a, b]);
+        let owned: Vec<(Vec<u8>, Option<Vec<u8>>)> = vec![(req("/c"), Some(resp))];
+        assert!(app.eng.manual_issue.open_multi(
+            crate::manual_issue_ui::Pick::AddTo,
+            "x.test",
+            443,
+            true,
+            &refs_of(&owned),
+        ));
+        let texts = render_dialog_texts(&mut app);
+        assert!(
+            texts.iter().any(|t| t.contains("Alpha login")),
+            "both issues are listed unfiltered: {texts:?}"
+        );
+        assert!(texts.iter().any(|t| t.contains("Beta logout")));
+        app.eng.manual_issue.set_add_filter("alpha");
+        let texts = render_dialog_texts(&mut app);
+        assert!(
+            texts.iter().any(|t| t.contains("Alpha login")),
+            "the match is still listed: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("Beta logout")),
+            "the non-match is filtered out: {texts:?}"
+        );
+        app.eng.manual_issue.set_add_filter("zzz");
+        let texts = render_dialog_texts(&mut app);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("No manual issue matches the search.")),
+            "the filtered empty state: {texts:?}"
+        );
+    }
+
+    /// A search that hides the selected issue drops the selection, so Add
+    /// cannot attach to an issue the user cannot see.
+    #[test]
+    fn the_add_dialog_search_drops_a_hidden_selection() {
+        let mut app = App::new(net::Shared::in_memory());
+        let resp = b"HTTP/1.1 200 OK\r\n\r\na".to_vec();
+        let mut f = scan::ManualIssueForm::for_message("x.test", 443, true, &req("/a"));
+        f.name = "Alpha login".into();
+        let a = scan::mk_manual_issue(&f, &req("/a"), Some(resp.as_slice())).unwrap();
+        scan::add_issues(&app.shared, vec![a]);
+        let alpha = app
+            .shared
+            .issues
+            .lock()
+            .iter()
+            .find(|i| i.name == "Alpha login")
+            .map(|i| i.id)
+            .expect("the issue was added");
+        let owned: Vec<(Vec<u8>, Option<Vec<u8>>)> = vec![(req("/c"), Some(resp))];
+        assert!(app.eng.manual_issue.open_multi(
+            crate::manual_issue_ui::Pick::AddTo,
+            "x.test",
+            443,
+            true,
+            &refs_of(&owned),
+        ));
+        // Select the issue, then filter it out of the table.
+        app.eng.manual_issue.set_add_selection(Some(alpha));
+        app.eng.manual_issue.set_add_filter("zzz");
+        let _ = render_dialog_texts(&mut app);
+        assert!(
+            app.eng.manual_issue.add_selection().is_none(),
+            "a hidden selection is dropped"
+        );
+    }
+
+    /// The history menu wiring maps every selected row to a dialog message,
+    /// response or not (#1338 review): 3 seeded rows, one without a
+    /// response, through the same entries step "issue_create" runs.
+    #[test]
+    fn the_multi_row_issue_create_maps_every_selected_row() {
+        let mut app = App::new(net::Shared::in_memory());
+        let resp = b"HTTP/1.1 200 OK\r\n\r\na".to_vec();
+        let mk = |id: u64, path: &str, resp: Option<&[u8]>| net::HistEntry {
+            id,
+            host: "x.test".into(),
+            port: 443,
+            https: true,
+            req_raw: req(path).into(),
+            resp_raw: resp.map(|r| r.to_vec().into()),
+            ..Default::default()
+        };
+        let rows = vec![
+            mk(1, "/a", Some(&resp)),
+            mk(2, "/b", None),
+            mk(3, "/c", Some(&resp)),
+        ];
+        let ids = vec![1, 2, 3];
+        let (entries, messages) = super::super::history::issue_dialog_entries(&rows, &ids);
+        assert_eq!(entries.len(), 3, "every selected row is picked up");
+        assert_eq!(messages.len(), 3);
+        assert!(messages[0].1.is_some() && messages[2].1.is_some());
+        assert!(
+            messages[1].1.is_none(),
+            "the row without a response maps to None"
+        );
+        // The dialog opens on those messages with the first row's prefill.
+        let refs = refs_of(&messages);
+        assert!(app.eng.manual_issue.open_multi(
+            crate::manual_issue_ui::Pick::Create,
+            "x.test",
+            443,
+            true,
+            &refs,
+        ));
+        let d = app
+            .eng
+            .manual_issue
+            .create
+            .as_ref()
+            .expect("the dialog opens");
+        assert_eq!(d.messages.len(), 3, "every row is attached as evidence");
+        assert!(d.messages[1].response.is_none());
+        assert!(d.messages[0].response.is_some() && d.messages[2].response.is_some());
+    }
 }

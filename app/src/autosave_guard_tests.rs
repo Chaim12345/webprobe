@@ -104,7 +104,7 @@ fn explicit_saves_still_write_during_a_failed_load() {
     // Project > Save copy.
     std::fs::write(&broken, "not a project").unwrap();
     app.proj.load_failed = true;
-    crate::menus::save_project_copy(&mut app);
+    crate::ui::menus::save_project_copy(&mut app);
     clear_notices();
     let copy = dir.join("broken-copy.json");
     let copied = std::fs::read_to_string(&copy).unwrap();
@@ -205,7 +205,7 @@ fn websocket_rules_change_the_autosave_signature() {
     assert_ne!(http_scoped, ws_rules, "HTTP rules' scope flag");
     let mut rule = webprobe_core::rules::MrRule::new(webprobe_core::rules::MrScope::RequestHeader);
     rule.match_ = "a".into();
-    *app.shared.mr_request.lock() =
+    *app.shared.mr.request.lock() =
         std::sync::Arc::new(webprobe_core::rules::CompiledMrRules::new(vec![rule]));
     assert_ne!(autosave_signature(&app), http_scoped, "HTTP rules");
 }
@@ -223,7 +223,7 @@ fn a_settings_change_alone_changes_the_autosave_signature() {
         "stable while nothing changes"
     );
 
-    app.shared.streaming.lock().store = false;
+    app.shared.streaming().lock().store = false;
     let streaming = autosave_signature(&app);
     assert_ne!(streaming, fresh, "streaming settings");
 

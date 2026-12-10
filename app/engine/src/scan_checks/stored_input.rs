@@ -157,9 +157,19 @@ impl StoredCheck for OpenRedirectionStored {
 /// (burp.Zppj.ZE): the quote series goes to the pair's injection request
 /// and the error test reads the response to the retrieval request replayed
 /// after each, against the retrieval response as it was before. Severity
-/// and confidence as in the reflected check. The boolean, time-based and
-/// Collaborator variants are not ported for stored input. Only a GET or
-/// HEAD retrieval is replayed.
+/// and confidence as in the reflected check.
+///
+/// Then the boolean half (burp.Zppj.Zi in the stored context): the same
+/// true and false condition pairs as the reflected check go to the
+/// injection request, and the differential engine compares the responses
+/// to the retrieval request replayed after each, with the retrieval
+/// response as it was before as the base. Burp builds the comparison on the
+/// retrieval side's base record (Zmaq over `Zo.ZB()`), so a retrieval page
+/// that changes with every stored payload is judged only on the attributes
+/// that stay apart between the true and the false side over every round;
+/// the OR/AND follow-up of the reflected check is skipped when stored
+/// (Zppj.ZO: `if ZC`). Time-based and Collaborator variants are not ported
+/// for stored input. Only a GET or HEAD retrieval is replayed.
 pub struct SqlInjectionSecondOrder;
 
 impl StoredCheck for SqlInjectionSecondOrder {
@@ -195,10 +205,10 @@ impl StoredCheck for SqlInjectionSecondOrder {
             }
             resp
         };
-        let Some(baseline) = retrieve(false) else {
+        let Some(baseline_raw) = retrieve(false) else {
             return;
         };
-        let baseline = String::from_utf8_lossy(&baseline).into_owned();
+        let baseline = String::from_utf8_lossy(&baseline_raw).into_owned();
         let send = |payload: &str| -> Option<String> {
             if cx.stopped() {
                 return None;
@@ -242,6 +252,65 @@ impl StoredCheck for SqlInjectionSecondOrder {
             cx.report(vec![
                 mk_point(self.issue(), "high", confidence, &pair.item.entry, ip, text)
                     .with_evidence(ev),
+            ]);
+            cx.progress();
+            return;
+        }
+        // The boolean half, through the retrieval page.
+        let accuracy =
+            webprobe_variations::Accuracy::from_u8(crate::scan_config::run_accuracy(&cx.shared));
+        let sent: std::cell::RefCell<Vec<(String, usize)>> = std::cell::RefCell::new(Vec::new());
+        let send_raw = |payload: &str| -> Option<Vec<u8>> {
+            if cx.stopped() {
+                return None;
+            }
+            let injected = inject_payload(&pair.item.req, ip, payload);
+            let (req, resp) = cx
+                .send_following(&pair.item, &injected)
+                .into_iter()
+                .last()?;
+            let at = log.borrow().len();
+            log.borrow_mut()
+                .push(cx.record_exchange(req.as_bytes(), resp.as_deref())?);
+            resp?;
+            let retrieved = retrieve(true)?;
+            sent.borrow_mut().push((payload.to_string(), at));
+            Some(retrieved)
+        };
+        if let Some(hit) =
+            run_sql_boolean_check(&ip.value, &baseline_raw, speed, accuracy, send_raw)
+        {
+            let text = format!(
+                "The {} appears to be vulnerable to second-order SQL injection attacks. The true condition {:?} and the false condition {:?} were submitted in the {} in previous requests, and the responses to the later request {:?} ({}) were consistently different over {} rounds (attributes: {:?}). You should review the application's handling of this input to confirm whether a vulnerability is present.",
+                ip.describe_short(true),
+                hit.positive,
+                hit.negative,
+                ip.describe_short(false),
+                pair.retrieval.req.lines().next().unwrap_or(""),
+                pair.retrieval.url(),
+                accuracy.rounds(),
+                hit.attributes
+            );
+            // The last injection and retrieval of each condition.
+            let ev: Vec<ScanEvidence> = {
+                let log = log.borrow();
+                let sent = sent.borrow();
+                [&hit.positive, &hit.negative]
+                    .iter()
+                    .filter_map(|p| sent.iter().rev().find(|(q, _)| q.starts_with(p.as_str())))
+                    .flat_map(|(_, at)| log.iter().skip(*at).take(2).cloned())
+                    .collect()
+            };
+            cx.report(vec![
+                mk_point(
+                    self.issue(),
+                    "high",
+                    "Tentative",
+                    &pair.item.entry,
+                    ip,
+                    text,
+                )
+                .with_evidence(ev),
             ]);
         }
         cx.progress();
@@ -399,7 +468,7 @@ impl StoredCheck for StaticJsStored {
         let found = webprobe_js_static::js_static::report::analyse_stored_page(
             &response,
             &payload,
-            &mut cx.shared.passive.scripts_of(&page_url),
+            &mut cx.shared.passive().scripts_of(&page_url),
             budget,
         );
         let issues: Vec<ScanIssue> = found

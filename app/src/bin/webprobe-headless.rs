@@ -56,12 +56,23 @@
 //!         fails exits 1 and names the step; nothing is printed to stdout.
 //!
 //!     webprobe-headless scan [URL...] [--request FILE]... [--https] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--scan-concurrency N]
-//!                           [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]
+//!                           [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]
 //!         Audit the given URLs (crawl first with --crawl) and print each
 //!         issue this run found as one JSON object per line. Issues already
 //!         stored in an opened project are not printed. `--https` sends
 //!         every `--request` file over TLS. --report also writes Burp's
 //!         HTML report or XML issue export, by the file's extension.
+//!         --junit FILE writes the run's issues as JUnit XML: an issue at
+//!         or above the --fail-on severity (High when --fail-on is absent)
+//!         fails its test case; a false positive is skipped. --fail-on
+//!         high|medium|low|info exits 4 when the run found an issue at or
+//!         above that severity (0 clean, 1 error, 2 usage); the check runs
+//!         last, after the project and report files are written.
+//!         --baseline PROJECT compares the run's issues with an earlier
+//!         project's by the engine's merge key: the summary prints new /
+//!         still open / resolved counts, --diff-report writes that
+//!         comparison as HTML, and --fail-on then counts only NEW issues,
+//!         so CI fails on newly introduced risk, not known findings.
 //!         `--collaborator-from-project` (also in proxy mode) uses the
 //!         Collaborator server saved in the --project file. Only use it
 //!         with a project file you trust: a project can name any server,
@@ -89,7 +100,7 @@ use webprobe_core::decoder_ops;
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--project FILE]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -900,6 +911,19 @@ fn proxy(mut args: Vec<String>) {
     // The project's settings first; options given on the command line win.
     let mut cert_load = None;
     let opened = open_project_with(&shared, project_file.as_deref(), &mut cert_load);
+    // Upstream and SOCKS proxies from --user-config-file, over the project's.
+    for f in &flags.user_config_files {
+        if let Some(json) = std::fs::read_to_string(f)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        {
+            let mut notes = Vec::new();
+            burp_config::apply_user_connections(&json, &shared, &mut notes);
+            for n in notes {
+                eprintln!("{f}: {n}");
+            }
+        }
+    }
     // --config-file's certificates sit between the project's and the
     // --client-cert ones: the later, explicit source wins, so splicing the
     // command line last leaves it first.
@@ -1212,6 +1236,20 @@ fn scan_urls(mut args: Vec<String>) {
         load_burp_configs(&flags);
     let crawl = take_flag(&mut args, "--crawl");
     let report_file = take_opt(&mut args, "--report");
+    // Roadmap F-20: JUnit XML beside --report's formats, and a severity
+    // threshold that decides the process exit code.
+    let junit_file = take_opt(&mut args, "--junit");
+    // Roadmap F-24: compare the run's issues with an earlier project's.
+    let baseline_file = take_opt(&mut args, "--baseline");
+    let diff_report_file = take_opt(&mut args, "--diff-report");
+    let fail_on = match take_opt(&mut args, "--fail-on").as_deref() {
+        None => None,
+        Some("high") => Some(0),
+        Some("medium") => Some(1),
+        Some("low") => Some(2),
+        Some("info") | Some("information") => Some(3),
+        Some(_) => usage(),
+    };
     // AR-02: out-of-band checks need Collaborator payloads, which only the
     // desktop app used to mint. Opt-in: the scan contacts this server.
     let collaborator = take_opt(&mut args, "--collaborator");
@@ -1260,6 +1298,19 @@ fn scan_urls(mut args: Vec<String>) {
     // The project's settings first; options given on the command line win.
     let mut cert_load = None;
     let opened = open_project_with(&shared, project_file.as_deref(), &mut cert_load);
+    // Upstream and SOCKS proxies from --user-config-file, over the project's.
+    for f in &flags.user_config_files {
+        if let Some(json) = std::fs::read_to_string(f)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        {
+            let mut notes = Vec::new();
+            burp_config::apply_user_connections(&json, &shared, &mut notes);
+            for n in notes {
+                eprintln!("{f}: {n}");
+            }
+        }
+    }
     // --config-file's certificates sit between the project's and the
     // --client-cert ones: the later, explicit source wins, so splicing the
     // command line last leaves it first.
@@ -1342,6 +1393,42 @@ fn scan_urls(mut args: Vec<String>) {
         found.len(),
         started.elapsed().as_secs_f32()
     );
+    // Roadmap F-24: with --baseline, compare against that project's stored
+    // issues by the engine's merge key (name, host, path, pervasive id).
+    let baseline_diff =
+        baseline_file
+            .as_deref()
+            .map(|path| match project::load(std::path::Path::new(path)) {
+                Ok(data) => {
+                    let d = webprobe_report::diff::diff(&data.issues, &issues);
+                    eprintln!(
+                        "baseline {path}: {} new, {} still open, {} resolved",
+                        d.new_issues.len(),
+                        d.open.len(),
+                        d.resolved.len()
+                    );
+                    d
+                }
+                Err(e) => {
+                    eprintln!("could not read baseline {path}: {e}");
+                    std::process::exit(1);
+                }
+            });
+    if let Some(path) = diff_report_file {
+        match &baseline_diff {
+            Some(d) => match std::fs::write(&path, webprobe_report::diff::render_html(d)) {
+                Ok(()) => eprintln!("scan diff written to {path}"),
+                Err(e) => {
+                    eprintln!("could not write {path}: {e}");
+                    std::process::exit(1);
+                }
+            },
+            None => {
+                eprintln!("--diff-report needs --baseline");
+                std::process::exit(1);
+            }
+        }
+    }
     if let Some(path) = &project_file {
         match save_project(&shared, path, opened) {
             Ok(()) => eprintln!("saved the scan to {path}"),
@@ -1365,13 +1452,56 @@ fn scan_urls(mut args: Vec<String>) {
             report::KnowledgeBase::default()
         });
         let items = report::build_report_issues(&chosen, &known, &kb);
-        let text = report::render(&items, &options, webprobe_core::util::now_secs());
+        let text = webprobe_report::render(&items, &options, webprobe_core::util::now_secs());
         match std::fs::write(&path, text) {
             Ok(()) => eprintln!("report of {} issue(s) written to {path}", items.len()),
             Err(e) => {
                 eprintln!("could not write {path}: {e}");
                 std::process::exit(1);
             }
+        }
+    }
+    if let Some(path) = junit_file {
+        // A fresh selection with default options: JUnit has no per-format
+        // choices, and --report's options stay its own.
+        let mut known: Vec<net::HistEntry> = shared.crawl.items.snapshot();
+        known.extend(shared.history.snapshot().iter().cloned());
+        let chosen = report::select_issues(&issues, &report::ReportOptions::default());
+        let kb = report::KnowledgeBase::discover_checked().unwrap_or_else(|missing| {
+            eprintln!("{missing}");
+            report::KnowledgeBase::default()
+        });
+        let items = report::build_report_issues(&chosen, &known, &kb);
+        let text = webprobe_report::junit::junit_report(&items, fail_on.unwrap_or(0));
+        match std::fs::write(&path, text) {
+            Ok(()) => eprintln!("JUnit report of {} issue(s) written to {path}", items.len()),
+            Err(e) => {
+                eprintln!("could not write {path}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    // The threshold gate runs last, after every artifact is written, so a
+    // CI run keeps its reports on a breach.
+    if let Some(threshold) = fail_on {
+        // With --baseline the gate counts only New issues: CI fails on
+        // newly introduced risk, not on findings it already knows.
+        let (breaches, scope) = match &baseline_diff {
+            Some(d) => (d.new_breaches(threshold), "new "),
+            None => (
+                found
+                    .iter()
+                    .filter(|i| !i.false_positive && report::severity_index(&i.sev) <= threshold)
+                    .count(),
+                "",
+            ),
+        };
+        if breaches > 0 {
+            eprintln!(
+                "--fail-on {}: {breaches} {scope}issue(s) at or above it",
+                report::SEVERITIES[threshold].to_ascii_lowercase()
+            );
+            std::process::exit(4);
         }
     }
 }
@@ -1545,6 +1675,8 @@ fn decode_cmd(mut args: Vec<String>) {
 }
 
 fn main() {
+    // #1191: Script-mode match and replace rules run through the sidecar.
+    webprobe_core::mr_script::install();
     webprobe_core::diagnostics::init_stderr();
     webprobe_core::register_runtime();
     // #1026 (1): built with the `keychain` feature, a headless run uses the
@@ -2127,6 +2259,7 @@ mod tests {
             type_id: 1,
             evidence: Vec::new(),
             ident: String::new(),
+            insertion_point: String::new(),
         }
     }
 

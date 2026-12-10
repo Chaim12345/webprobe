@@ -33,7 +33,7 @@ pub fn passive_check_filtered(
     let mut v = passive_check_budgeted(
         e,
         &|id| config.check_enabled(id),
-        Some(&shared.passive),
+        Some(&*shared.passive()),
         config.static_js_budget(),
     );
     // R-11: "Issues reported" (passive scan type, individual selection).
@@ -52,7 +52,13 @@ pub fn passive_check_filtered(
             service: crate::ext_host::HttpService::new(&e.host, e.port, e.https),
             points: Vec::new(),
         };
-        v.extend(x.scan_passive(&msg));
+        // The scan configuration's issue selection applies to extension
+        // checks like any other passive finding; a Wasm guest's check is
+        // skipped before it can observe the exchange (F-25, design §7.10).
+        let enabled = |name: &str| {
+            issues.is_none_or(|f| webprobe_support::scan_filter::filter_allows(f, name, false))
+        };
+        v.extend(x.scan_passive_filtered(&msg, &enabled));
     }
     // BCheck `given response` definitions (R-14). The configured issue
     // selection applies to them like any other passive finding, keyed by

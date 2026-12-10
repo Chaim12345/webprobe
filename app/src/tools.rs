@@ -726,7 +726,7 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
             // #1022: the rule's keychain entry goes with it.
             if let Err(e) = removed.release_key_reference(&certs) {
                 drop(certs);
-                crate::project_io::log_orphaned_key(
+                crate::tools::log_orphaned_key(
                     app,
                     &removed.host_pattern,
                     &removed.key_keychain,
@@ -782,7 +782,7 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
                     let mut rule = rule;
                     #[cfg(feature = "keychain")]
                     if keychain_pick {
-                        match crate::project_io::move_rule_key_to_key_store(&mut rule) {
+                        match crate::tools::move_rule_key_to_key_store(&mut rule) {
                             Ok(()) => crate::feedback::toast(
                                 crate::feedback::Level::Success,
                                 "Private key kept in the OS keychain; the project stores only its reference",
@@ -800,7 +800,7 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
                         rule,
                     );
                     if let Some((reference, e)) = &added.orphaned {
-                        crate::project_io::log_orphaned_key(app, host.trim(), reference, *e);
+                        crate::tools::log_orphaned_key(app, host.trim(), reference, *e);
                     }
                     let replaced = added.replaced;
                     crate::feedback::toast(
@@ -1179,7 +1179,7 @@ pub fn drain_tool_sends(app: &mut App) {
                 // Send to Intruder tab.
                 app.intr
                     .tab_for_send(Some(tab_name).filter(|n| !n.trim().is_empty()));
-                app.intr.req = crate::ui::request_for_tools(request.as_bytes());
+                app.intr.req = crate::reqfmt::request_for_tools(request.as_bytes());
                 app.intr.https = https;
                 if !target.is_empty() {
                     app.intr.target = target;
@@ -1245,20 +1245,54 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 &app.rops.options_snapshot(),
             );
             {
-                let request = app.shared.mr_request.lock().clone();
-                let response = app.shared.mr_response.lock().clone();
+                let request = app.shared.mr.request.lock().clone();
+                let response = app.shared.mr.response.lock().clone();
                 webprobe_core::burp_config::add_match_replace_options(
                     &mut json,
                     request.rules(),
                     response.rules(),
                 );
             }
+            if let Some(proxy) = json.get_mut("proxy").and_then(serde_json::Value::as_object_mut) {
+                proxy.insert(
+                    "http_history_display_filter".to_string(),
+                    app.hist.filter.to_burp_options(),
+                );
+                proxy.insert(
+                    "web_sockets_history_display_filter".to_string(),
+                    app.rops.ws_filter.to_burp_options(),
+                );
+            }
+            {
+                let macros = app.shared.session.macros.lock().clone();
+                let sessions = serde_json::json!({ "macros": webprobe_core::burp_config::export_macros(&macros) });
+                if let Some(po) = json
+                    .as_object_mut()
+                    .map(|root| root.entry("project_options").or_insert_with(|| serde_json::json!({})))
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    po.insert("sessions".to_string(), sessions);
+                }
+            }
+            if let Some(root) = json.as_object_mut() {
+                let l = &app.log.logger;
+                root.insert(
+                    "logger".to_string(),
+                    serde_json::json!({ "capture_filter": {
+                        "capture_memory_limit_mb": l.memory_limit / (1024 * 1024),
+                        "limit_request_response_size": {
+                            "capture_requests_up_to": crate::logger::size_label(l.request_cap),
+                            "capture_responses_up_to": crate::logger::size_label(l.response_cap)
+                        }
+                    }}),
+                );
+            }
+            // Burp's layout and printing (sections under project_options).
+            webprobe_core::burp_config::nest_project_options(&mut json);
             // The file holds the REST API keys: private from the first write.
             match webprobe_core::util::write_private(
                 std::path::Path::new(opts_path.trim()),
-                serde_json::to_string_pretty(&json)
-                    .unwrap_or_default()
-                    .as_bytes(),
+                webprobe_core::burp_config::burp_json(&json).as_bytes(),
             ) {
                 Ok(()) => {
                     // The notes describe the file; log them only once the
@@ -1313,13 +1347,54 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     {
                         webprobe_core::net::set_out_of_scope_requests(&app.shared, oos);
                     }
+                    if let Some(f) = json
+                        .pointer("/proxy/http_history_display_filter")
+                        .or_else(|| json.pointer("/project_options/proxy/http_history_display_filter"))
+                    {
+                        app.hist.filter.apply_burp_options(f, &mut notes);
+                        app.hist.cache_key.clear();
+                    }
+                    {
+                        let cf = json
+                            .pointer("/logger/capture_filter")
+                            .or_else(|| json.pointer("/project_options/logger/capture_filter"));
+                        let l = &mut app.log.logger;
+                        if let Some(mb) = cf.and_then(|c| c.get("capture_memory_limit_mb")).and_then(serde_json::Value::as_u64) {
+                            l.memory_limit = usize::try_from(mb).unwrap_or(usize::MAX / (1024 * 1024)).saturating_mul(1024 * 1024);
+                        }
+                        for (key, slot) in [
+                            ("capture_requests_up_to", &mut l.request_cap),
+                            ("capture_responses_up_to", &mut l.response_cap),
+                        ] {
+                            if let Some(s) = cf
+                                .and_then(|c| c.pointer(&format!("/limit_request_response_size/{key}")))
+                                .and_then(serde_json::Value::as_str)
+                            {
+                                match crate::logger::parse_size_label(s) {
+                                    Some(n) => *slot = n,
+                                    None => notes.push(format!("logger.capture_filter.limit_request_response_size.{key} {s:?} is not a size; ignored")),
+                                }
+                            }
+                        }
+                    }
+                    if let Some(f) = json
+                        .pointer("/proxy/web_sockets_history_display_filter")
+                        .or_else(|| json.pointer("/project_options/proxy/web_sockets_history_display_filter"))
+                    {
+                        app.rops.ws_filter.apply_burp_options(f, &mut notes);
+                    }
+                    if let Some(m) = json.pointer("/project_options/sessions/macros") {
+                        let mut macros = app.shared.session.macros.lock().clone();
+                        webprobe_core::burp_config::apply_macros(m, &mut macros, &mut notes);
+                        *app.shared.session.macros.lock() = macros;
+                    }
                     if let Some((request, response)) =
                         webprobe_core::burp_config::match_replace_from_options(&json, &mut notes)
                     {
-                        *app.shared.mr_request.lock() = std::sync::Arc::new(
+                        *app.shared.mr.request.lock() = std::sync::Arc::new(
                             webprobe_core::rules::CompiledMrRules::new(request),
                         );
-                        *app.shared.mr_response.lock() = std::sync::Arc::new(
+                        *app.shared.mr.response.lock() = std::sync::Arc::new(
                             webprobe_core::rules::CompiledMrRules::new(response),
                         );
                     }
@@ -1373,8 +1448,21 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
     ui.horizontal(|ui| {
         if ui.button("Save user options").clicked() {
             let api = webprobe_core::burp_config::api_state(&app.shared).config.lock().clone();
-            let json = webprobe_core::burp_config::export_user_options(&api);
-            // The file holds the REST API keys: private from the first write.
+            let mut json = webprobe_core::burp_config::export_user_options(&api);
+            let mut conn_notes = Vec::new();
+            let connections = webprobe_core::burp_config::export_connections(
+                &app.shared.egress.rules.lock(),
+                &app.shared.egress.upstream.lock(),
+                &mut conn_notes,
+            );
+            if let Some(user) = json.get_mut("user_options").and_then(serde_json::Value::as_object_mut) {
+                user.insert("connections".to_string(), connections);
+            }
+            for n in conn_notes {
+                app.shared.log(&format!("Save user options: {n}"));
+            }
+            // The file holds the REST API keys and upstream proxy passwords:
+            // private from the first write.
             match webprobe_core::util::write_private(
                 std::path::Path::new(opts_path.trim()),
                 serde_json::to_string_pretty(&json)
@@ -1407,6 +1495,7 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     let mut notes = Vec::new();
                     webprobe_core::burp_config::apply_user_options(&json, &mut api, &mut notes);
                     *webprobe_core::burp_config::api_state(&app.shared).config.lock() = api.clone();
+                    webprobe_core::burp_config::apply_user_connections(&json, &app.shared, &mut notes);
                     // Apply a freshly enabled API at once; the server has no
                     // shutdown, so disabling takes effect on the next start.
                     if api.enabled && !webprobe_core::burp_config::api_state(&app.shared).started.swap(true, Ordering::SeqCst) {
@@ -1681,7 +1770,10 @@ mod save_restore_tests {
             let mut app = crate::App::new(net::Shared::in_memory());
             app.proj.path = path;
             app.intr.sets = vec![String::new()];
-            app.intr.sources = vec![PayloadSource::NullPayloads { count: 7 }];
+            app.intr.sources = vec![PayloadSource::NullPayloads {
+                count: 7,
+                indefinite: false,
+            }];
             // #891: the set's processing rules, one of them off.
             app.intr.rules = vec![vec![
                 webprobe_core::intruder::ProcessingRule {
@@ -1701,7 +1793,7 @@ mod save_restore_tests {
                 replacement: "b".into(),
                 ..MrRule::new(MrScope::RequestBody)
             };
-            *app.shared.mr_request.lock() = std::sync::Arc::new(CompiledMrRules::new(vec![rule]));
+            *app.shared.mr.request.lock() = std::sync::Arc::new(CompiledMrRules::new(vec![rule]));
             save_project(&mut app, true).expect("project saves");
             let mut fresh = crate::App::new(net::Shared::in_memory());
             fresh.proj.path = app.proj.path.clone();
@@ -1709,7 +1801,8 @@ mod save_restore_tests {
             assert_eq!(fresh.intr.rules, rules, "processing rules saved");
             let scope = fresh
                 .shared
-                .mr_request
+                .mr
+                .request
                 .lock()
                 .rules()
                 .first()
@@ -1727,7 +1820,10 @@ mod save_restore_tests {
             .expect("save/restore finished");
         assert_eq!(
             sources,
-            [PayloadSource::NullPayloads { count: 7 }],
+            [PayloadSource::NullPayloads {
+                count: 7,
+                indefinite: false
+            }],
             "{status}"
         );
         assert_eq!(settings.pool.max_concurrent, 2);
@@ -2477,7 +2573,7 @@ mod save_restore_tests {
             named.key_pem.is_empty(),
             "a project-named key file was embedded"
         );
-        assert!(!project::has_private_key(&named.certificate_pem));
+        assert!(!crate::project::has_private_key(&named.certificate_pem));
         assert_eq!(named.key_path, key_path);
         let own = &saved.proxy.client_certificates[1];
         assert_eq!(
@@ -2571,7 +2667,7 @@ mod save_restore_tests {
         let entry = &data.proxy.client_certificates[0];
         assert_eq!(entry.key_keychain, reference);
         assert!(entry.key_pem.is_empty(), "keychain-backed key embedded");
-        assert!(!project::has_private_key(&entry.certificate_pem));
+        assert!(!crate::project::has_private_key(&entry.certificate_pem));
         let text = serde_json::to_string(&data).unwrap();
         assert!(!text.contains("PRIVATE KEY"), "secret in the project text");
         // Opening the saved text resolves the reference through the store
@@ -2604,13 +2700,13 @@ mod save_restore_tests {
         let mut app = crate::App::new(net::Shared::in_memory());
         let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
         let combined = format!("{cert_pem}\n{key_pem}");
-        assert!(project::has_private_key(&combined));
+        assert!(crate::project::has_private_key(&combined));
         let file = dir.join("both.pem");
         std::fs::write(&file, &combined).unwrap();
         let rule = net::ClientCertRule::from_files("mtls.test", file.to_str().unwrap(), "", "")
             .expect("a combined file loads");
         assert!(rule.key_pem.is_empty() && rule.key_path.is_empty());
-        assert!(project::has_private_key(&rule.cert_pem));
+        assert!(crate::project::has_private_key(&rule.cert_pem));
         *app.shared.egress.client_certs.lock() = vec![rule];
 
         // Default: the saved project has no private key block anywhere.
@@ -2641,7 +2737,7 @@ mod save_restore_tests {
             .embed_client_keys
             .store(true, Ordering::SeqCst);
         let embedded = project_snapshot(&mut app);
-        assert!(project::has_private_key(
+        assert!(crate::project::has_private_key(
             &embedded.proxy.client_certificates[0].certificate_pem
         ));
 
@@ -2671,7 +2767,7 @@ mod save_restore_tests {
             key_from_project_path: false,
             key_keychain: String::new(),
         };
-        crate::project_io::move_rule_key_to_key_store(&mut rule).unwrap();
+        crate::tools::move_rule_key_to_key_store(&mut rule).unwrap();
         assert!(rule.key_path.is_empty());
         assert!(webprobe_core::keystore::client_cert_key_reference_matches(
             &rule.key_keychain,
@@ -2701,9 +2797,9 @@ mod save_restore_tests {
             cert_path: "/c/combined.pem".into(),
             ..Default::default()
         };
-        crate::project_io::move_rule_key_to_key_store(&mut rule).unwrap();
-        assert!(!project::has_private_key(&rule.cert_pem));
-        assert!(project::has_private_key(&rule.key_pem));
+        crate::tools::move_rule_key_to_key_store(&mut rule).unwrap();
+        assert!(!crate::project::has_private_key(&rule.cert_pem));
+        assert!(crate::project::has_private_key(&rule.key_pem));
         let stored = webprobe_core::keystore::key_store()
             .get(&rule.key_keychain)
             .expect("key stored");
@@ -2724,7 +2820,7 @@ mod save_restore_tests {
             ..Default::default()
         };
         assert_eq!(
-            crate::project_io::move_rule_key_to_key_store(&mut keyless),
+            crate::tools::move_rule_key_to_key_store(&mut keyless),
             Err(webprobe_core::keystore::KeyStoreError::NoSecret)
         );
     }
@@ -2790,7 +2886,7 @@ mod save_restore_tests {
             "p12-archive-pass",
         )
         .unwrap();
-        crate::project_io::move_rule_key_to_key_store(&mut rule).unwrap();
+        crate::tools::move_rule_key_to_key_store(&mut rule).unwrap();
         app.shared.egress.client_certs.lock().push(rule);
         let text = serde_json::to_string(&project_snapshot(&mut app)).unwrap();
         assert!(!text.contains("PRIVATE KEY"), "key in the project text");
@@ -3285,6 +3381,7 @@ mod save_restore_tests {
 
         let mut app = crate::App::new(net::Shared::in_memory());
         app.comparer.window = Some((0, 1, false));
+        app.comparer.diff_cursor = [None; 2];
         app.comparer.result = Some(crate::compare::compare(
             b"one two",
             b"one three",
@@ -3314,14 +3411,20 @@ mod save_restore_tests {
                 provider: "gen".into(),
                 payloads: Vec::new(),
             },
-            PayloadSource::NullPayloads { count: 2 },
+            PayloadSource::NullPayloads {
+                count: 2,
+                indefinite: false,
+            },
         ];
         let fetched = vec![
             PayloadSource::Extension {
                 provider: "gen".into(),
                 payloads: vec!["alpha".into(), "beta".into()],
             },
-            PayloadSource::NullPayloads { count: 2 },
+            PayloadSource::NullPayloads {
+                count: 2,
+                indefinite: false,
+            },
         ];
         intruder::remember_extension_payloads(&mut app.intr.sources, &fetched);
         let data = project_snapshot(&mut app);
@@ -3334,7 +3437,10 @@ mod save_restore_tests {
                     provider: "gen".into(),
                     payloads: vec!["alpha".into(), "beta".into()],
                 },
-                PayloadSource::NullPayloads { count: 2 },
+                PayloadSource::NullPayloads {
+                    count: 2,
+                    indefinite: false
+                },
             ]
         );
     }
@@ -3558,4 +3664,79 @@ mod scope_table_tests {
         assert!(net::read_url_list(&path).is_err());
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
+}
+
+pub(crate) fn facts(ui: &mut Ui, rows: &[(&str, &str)]) {
+    egui::Grid::new("facts")
+        .num_columns(2)
+        .striped(true)
+        .show(ui, |ui| {
+            for (k, v) in rows {
+                ui.label(RichText::new(*k).size(12.5).color(theme::ink_faint()));
+                ui.label(
+                    RichText::new(*v)
+                        .monospace()
+                        .size(12.0)
+                        .color(theme::ink_dim()),
+                );
+                ui.end_row();
+            }
+        });
+}
+
+/// Logs a client-certificate keychain entry the store could not delete.
+/// The host and the reference can come from a project file, so control
+/// characters are escaped and cannot forge extra event-log lines (review of
+/// #1096).
+pub(crate) fn log_orphaned_key(
+    app: &App,
+    host: &str,
+    reference: &str,
+    e: webprobe_core::keystore::KeyStoreError,
+) {
+    app.shared.log(&format!(
+        "Client certificate for {}: {e}; remove keychain entry {} by hand",
+        host.escape_debug(),
+        reference.escape_debug()
+    ));
+}
+
+/// #690: the desktop add-certificate flow's keychain option. Moves the
+/// rule's private key into the active key store, marks the rule with the
+/// reference (saved projects carry the reference, not the key) and drops
+/// the key's file path. The in-memory copy stays for the run. Compiled
+/// for feature builds and tests: the checkbox that calls it is a
+/// `keychain`-feature UI element.
+///
+/// A combined PEM (certificate and key in one file) is split first: the key
+/// blocks move to the store and the rule keeps only the certificate (#1021).
+/// The reference is per rule, from the host and the certificate's SHA-256,
+/// so two rules for one host keep separate entries (#1023).
+#[cfg(any(feature = "keychain", test))]
+pub(crate) fn move_rule_key_to_key_store(
+    rule: &mut net::ClientCertRule,
+) -> Result<(), webprobe_core::keystore::KeyStoreError> {
+    let combined = rule.key_pem.is_empty() && crate::project::has_private_key(&rule.cert_pem);
+    let key_pem = if combined {
+        crate::project::private_key_blocks(&rule.cert_pem)
+    } else {
+        rule.key_pem.clone()
+    };
+    if key_pem.is_empty() {
+        return Err(webprobe_core::keystore::KeyStoreError::NoSecret);
+    }
+    let cert_pem = if combined {
+        crate::project::strip_private_keys(&rule.cert_pem)
+    } else {
+        rule.cert_pem.clone()
+    };
+    let reference =
+        webprobe_core::keystore::new_client_cert_key_reference(&rule.host_pattern, &cert_pem)
+            .ok_or(webprobe_core::keystore::KeyStoreError::NoCertificate)?;
+    webprobe_core::keystore::key_store().set(&reference, &key_pem)?;
+    rule.cert_pem = cert_pem;
+    rule.key_pem = key_pem;
+    rule.key_keychain = reference;
+    rule.key_path.clear();
+    Ok(())
 }

@@ -582,17 +582,13 @@ pub struct OsCmdEcho {
 
 const ECHO_PIPE: &[&str] = &["|", "&#124;", "&#x7c;", "&#X7c;"];
 const ECHO_SEMICOLON: &[&str] = &[";", "&#59;", "&#x3b;", "&#X3b;"];
-// `&#00;` is the character reference for NUL (HTML parsers read it as
-// U+FFFD); a line feed is `&#10;` or `&#x0a;` (HTML Standard). Whether the
-// original's own list has the same entry could not be confirmed from public
-// documents or observed behaviour, so it is kept as it is and recorded as
-// unconfirmed (#757).
-// No bare "\n" here: `echo` ends its output with a line feed (POSIX `echo`),
-// so a shell that ran the payload shows the tokens followed by "\n", and
-// rejecting that would drop every genuine hit. A reflected payload is already
-// rejected by the "echo" in the ten bytes before the tokens. Whether the
-// original's list has the bare line feed is unconfirmed (#757).
-const ECHO_NEWLINE: &[&str] = &["&#00;", "&#x0a;", "&#X0a;"];
+// Zx8l.Za as read from the loaded class by reflection (#757,
+// qa/burp-captures-2026-12-09/reflection/EchoProbe.java): the bare line feed
+// first, then `&#00;`, `&#x0a;` and `&#X0a;`. Zx8l.ZM rejects an occurrence
+// when any entry follows the tokens, compared case-sensitively, so output
+// that `echo` ends with "\n" is not reported for this payload; output ended
+// by CRLF, or by nothing, still is.
+const ECHO_NEWLINE: &[&str] = &["\n", "&#00;", "&#x0a;", "&#X0a;"];
 
 /// Zx8l.ZN, Ze and Zn in order.
 const OS_CMD_ECHO: [OsCmdEcho; 6] = [
@@ -699,8 +695,9 @@ pub fn run_os_cmd_echo_check(
 
 #[cfg(test)]
 mod tests {
-    /// The line-break payload (#757): a shell that ran `echo` prints the
-    /// tokens and a line feed, and that is a hit; the payload reflected is not.
+    /// The line-break payload (#757), with Burp's own separator list: output
+    /// followed by a bare line feed is rejected as Burp rejects it; output
+    /// ended by CRLF or by nothing is a hit; the payload reflected is not.
     #[test]
     fn os_cmd_echo_newline_payload_fires_on_real_output() {
         use super::*;
@@ -710,25 +707,31 @@ mod tests {
         };
         let newline = &OS_CMD_ECHO[5];
         assert_eq!(newline.template, "\necho %%\n");
-        // Output followed by a line feed (what `echo` prints), and by CRLF.
-        assert!(os_cmd_echo_at(newline, &page("PING x\naaa bbb\n"), "aaa bbb").is_some());
+        // Zx8l.Za lists the bare line feed, so this is not a hit in Burp.
+        assert!(os_cmd_echo_at(newline, &page("PING x\naaa bbb\n"), "aaa bbb").is_none());
+        // CRLF and no separator at all are.
         assert!(os_cmd_echo_at(newline, &page("aaa bbb\r\n"), "aaa bbb").is_some());
         assert!(os_cmd_echo_at(newline, &page("aaa bbb"), "aaa bbb").is_some());
         // The payload reflected, raw or with an encoded line feed, is not.
         assert!(os_cmd_echo_at(newline, &page("sent \necho aaa bbb\n"), "aaa bbb").is_none());
         assert!(os_cmd_echo_at(newline, &page("sent echo aaa bbb&#x0a;"), "aaa bbb").is_none());
         assert!(os_cmd_echo_at(newline, &page("aaa bbb&#x0a;"), "aaa bbb").is_none());
-        // End to end at thorough speed: a shell behind the parameter that
-        // runs the line-break payload is reported with that payload.
-        let shell = |v: &str| {
-            let out = v.split("\necho ").nth(1).and_then(|r| r.split('\n').next());
-            match out {
-                Some(tokens) => Some(page(&format!("ok\n{tokens}\n"))),
-                None => Some(page(&format!("unknown host {v}"))),
+        // End to end at thorough speed: a shell behind the parameter that runs
+        // only the line-break payload and ends lines with CRLF is reported with
+        // that payload; one ending lines with a bare "\n" is not, as in Burp.
+        let shell = |eol: &'static str| {
+            move |v: &str| {
+                let out = v.split("\necho ").nth(1).and_then(|r| r.split('\n').next());
+                match out {
+                    Some(tokens) => Some(page(&format!("ok{eol}{tokens}{eol}"))),
+                    None => Some(page(&format!("unknown host {v}"))),
+                }
             }
         };
-        let hit = run_os_cmd_echo_check(ScanSpeed::Thorough, "127.0.0.1", shell).expect("fires");
+        let hit =
+            run_os_cmd_echo_check(ScanSpeed::Thorough, "127.0.0.1", shell("\r\n")).expect("fires");
         assert!(hit.payload.starts_with('\n') && hit.payload.contains(&hit.tokens));
+        assert!(run_os_cmd_echo_check(ScanSpeed::Thorough, "127.0.0.1", shell("\n")).is_none());
     }
 
     /// burp.Zx8l.ZO: payloads per speed, and the verdict on a response.

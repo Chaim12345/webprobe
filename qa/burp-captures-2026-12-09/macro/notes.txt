@@ -1,0 +1,16 @@
+Burp Suite Professional v2026.7.3 session-handling macro capture (2026-12-09)
+
+Made in an isolated profile: /var/tmp/macro-cap (home=/var/tmp/macro-cap/home copied from /var/tmp/m940-home, project macro.burp, project.json = proxy listener 127.0.0.1:6570 only,
+user.json = no extensions). Xvfb :93 (:92 was already in use by another process). See run.sh. /var/tmp/r19/run.sh does not exist; burp-tabs.sh there was used as the model.
+Only the Burp java pid and Xvfb pid started for this capture were killed.
+
+Steps (all in the GUI, driven by xdotool):
+1. Two requests sent through the proxy: curl -x http://127.0.0.1:6570 http://127.0.0.1:18770/ and .../?csrf=abc&user=x (a third, /?csrf=zzz&user=y&k=1, for the second file).
+2. Settings > Tools > Sessions > Macros > Add. Macro Recorder: both items selected, OK. Macro Editor: item 2 > Configure item:
+   csrf = "Derive from prior response" (Response 1), user = "Use preset value" bob, and "Use cookies from the session handling cookie jar in requests" unticked.
+   OK, OK.
+3. Macros section gear icon > "Save settings" (saves only this section; file root is project_options.sessions.macros), saved as project-options-with-macro.json.
+4. project-options-macro2-priorindex.json: same file after adding Macro 2 (3 items) to show prior_response_index. Item 3: csrf derive from Response 2, k derive from Response 1,
+   user left on preset (the Response-2 dropdown default is still recorded as prior_response_index 1 even for preset).
+   Findings: prior_response_index is 0-based absolute and is omitted when 0 (Response 1). "Response 2" -> 1.
+Nothing committed.

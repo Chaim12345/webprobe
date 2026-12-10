@@ -562,7 +562,7 @@ pub fn issue_detail(
         app.detail.issue_tab = 0;
     }
     let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-    if let Some(i) = crate::ui::sub_tabs_pub(ui, &refs, app.detail.issue_tab) {
+    if let Some(i) = crate::msgpane::sub_tabs(ui, &refs, app.detail.issue_tab) {
         app.detail.issue_tab = i;
     }
     let h = ui.available_height().max(120.0);
@@ -690,6 +690,13 @@ pub fn issue_detail(
             } else {
                 ("issue_req", "Request")
             };
+            // #1398: the evidence's highlights (a manual issue's editor
+            // selection), painted where the pane shows the stored bytes.
+            app.detail.issue_pane.marks = match (ev, is_response) {
+                (Some(e), false) => e.request_marks.clone(),
+                (Some(e), true) => e.response_marks.clone(),
+                (None, _) => Vec::new(),
+            };
             crate::msgpane::message_pane(
                 ui,
                 id,
@@ -744,6 +751,7 @@ mod tests {
     #[test]
     fn issue_actions_edit_the_list() {
         let mk = |id, sev: &str| ScanIssue {
+            base_url: None,
             id,
             sev: sev.into(),
             name: "X".into(),
@@ -756,6 +764,7 @@ mod tests {
             type_id: 0,
             evidence: Vec::new(),
             ident: String::new(),
+            insertion_point: String::new(),
         };
         let mut v = vec![mk(1, "high"), mk(2, "low")];
         apply_issue_action(&mut v, 2, &IssueAction::SetSeverity("medium"));

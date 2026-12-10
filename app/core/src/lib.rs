@@ -12,17 +12,23 @@ pub mod bambda_rows;
 pub mod bambda_scan;
 pub use webprobe_bcheck::bcheck;
 pub mod bcheck_library;
+#[cfg(feature = "agent")]
+pub use webprobe_engine::agent;
 pub use webprobe_engine::burp_config;
 pub use webprobe_engine::ca_export;
 pub mod collab_pump;
 pub use webprobe_collab::collaborator;
 pub use webprobe_engine::crawl;
 pub use webprobe_engine::crawl_login;
+pub use webprobe_engine::ext_ai;
 pub use webprobe_engine::ext_calls;
 pub use webprobe_engine::ext_host;
+pub use webprobe_engine::mr_script;
 pub use webprobe_ext_process::ext_process;
 pub use webprobe_session::cookie_jar;
 pub mod ext_store;
+#[cfg(feature = "wasm-ext")]
+pub mod ext_wasm;
 pub use webprobe_h2::h2;
 pub use webprobe_h2::h2_server;
 #[cfg(test)]

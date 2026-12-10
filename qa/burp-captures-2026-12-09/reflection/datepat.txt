@@ -1,0 +1,38 @@
+M/d/yy	1/5/26	12/31/99	2/29/24	12/27/26	
+MMM d, y	Jan 5, 2026	Dec 31, 1999	Feb 29, 2024	Dec 27, 2026	
+MMMM d, y	January 5, 2026	December 31, 1999	February 29, 2024	December 27, 2026	
+E d/M/y	Mon 5/1/2026	Fri 31/12/1999	Thu 29/2/2024	Sun 27/12/2026	
+MM/yy	01/26	12/99	02/24	12/26	
+MM/yyyy	01/2026	12/1999	02/2024	12/2026	
+E dd.MM.yyyy	Mon 05.01.2026	Fri 31.12.1999	Thu 29.02.2024	Sun 27.12.2026	
+yyyy-MM-dd	2026-01-05	1999-12-31	2024-02-29	2026-12-27	
+EEEE, MMMM d, uuuu	Monday, January 5, 2026	Friday, December 31, 1999	Thursday, February 29, 2024	Sunday, December 27, 2026	
+D DD DDD	5 05 005	365 365 365	60 60 060	361 361 361	
+Q QQ QQQ QQQQ	1 01 Q1 1st quarter	4 04 Q4 4th quarter	1 01 Q1 1st quarter	4 04 Q4 4th quarter	
+h:mm a	12:00 AM	12:00 PM	12:00 AM	12:00 AM	
+HH:mm:ss	00:00:00	12:00:00	00:00:00	00:00:00	
+K k	0 24	0 12	0 24	0 24	
+''	'	'	'	'	
+'at' H 'o''clock'	at 0 o'clock	at 12 o'clock	at 0 o'clock	at 0 o'clock	
+G GGGG GGGGG	AD Anno Domini A	AD Anno Domini A	AD Anno Domini A	AD Anno Domini A	
+y yy yyy yyyy yyyyy	2026 26 2026 2026 02026	1999 99 1999 1999 01999	2024 24 2024 2024 02024	2026 26 2026 2026 02026	
+M MM MMM MMMM MMMMM	1 01 Jan January J	12 12 Dec December D	2 02 Feb February F	12 12 Dec December D	
+L LLL LLLL	1 Jan January	12 Dec December	2 Feb February	12 Dec December	
+E EE EEE EEEE EEEEE	Mon Mon Mon Monday M	Fri Fri Fri Friday F	Thu Thu Thu Thursday T	Sun Sun Sun Sunday S	
+e ee eee eeee	2 02 Mon Monday	6 06 Fri Friday	5 05 Thu Thursday	1 01 Sun Sunday	
+c ccc cccc	2 Mon Monday	6 Fri Friday	5 Thu Thursday	1 Sun Sunday	
+w ww	2 02	1 01	9 09	1 01	
+W	2	5	5	5	
+F	1	5	5	4	
+a	AM	PM	AM	AM	
+S SS SSS	0 00 000	0 00 000	0 00 000	0 00 000	
+n	0	0	0	0	
+A	0	43200000	0	0	
+[yyyy]	2026	1999	2024	2026	
+dd.MM.yy HH:mm	05.01.26 00:00	31.12.99 12:00	29.02.24 00:00	27.12.26 00:00	
+{	INVALID
+#	INVALID
+b	INVALID
+yyyy-MM-dd'T'HH:mm	2026-01-05T00:00	1999-12-31T12:00	2024-02-29T00:00	2026-12-27T00:00	
+Y YYYY	2026 2026	2000 2000	2024 2024	2027 2027	
+plusMonths 2024-02-29 2024-03-29 leap+1y 2025-02-28

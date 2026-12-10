@@ -2,19 +2,24 @@
 use crate::App;
 use crate::feedback;
 use crate::intruder;
+pub(crate) use crate::msgpane::sub_tabs;
+pub use crate::nav::Tab;
 use crate::net;
 /// Burp's Host column: scheme://host, with the port only when it is not the
 /// scheme default.
 pub(crate) use crate::net::history_host;
+pub(crate) use crate::reqfmt::{request_for_tools, update_content_length};
 use crate::scan;
 use crate::tab_order::{TabDrop, tab_drop_index};
 use crate::table;
 use crate::theme::{self, c};
+pub(crate) use crate::timefmt::{history_time, time_of_day};
 use crate::util;
 use eframe::egui::{self, RichText, Ui};
 use std::sync::atomic::Ordering;
 
 mod history;
+pub(crate) mod menus;
 pub(crate) use history::*;
 
 mod proxy;
@@ -47,29 +52,10 @@ pub(crate) use target::*;
 mod views;
 pub(crate) use views::*;
 
+pub(crate) mod title_bar;
+
 #[cfg(test)]
 mod tests;
-
-#[derive(PartialEq, Clone, Copy)]
-pub enum Tab {
-    Dashboard,
-    Target,
-    Proxy,
-    Scanner,
-    Intruder,
-    Repeater,
-    Sequencer,
-    Comparer,
-    Logger,
-    Organizer,
-    Sessions,
-    Decoder,
-    Search,
-    Collaborator,
-    Extensions,
-    BurpAi,
-    Discover,
-}
 
 /// Burp's 13 top-level tools, in Burp's order (live 52685 window).
 const TABS: [(&str, Tab); 13] = [
@@ -180,7 +166,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
         run_shortcut(app, idx);
     }
     settings_window(app, ctx);
-    crate::menus::project_window(app, ctx);
+    crate::ui::menus::project_window(app, ctx);
     crate::intruder_ui::attack_config::window(app, ctx);
     crate::project_start::window(app, ctx);
     // Toasts are drawn once, by App::ui after this function returns, so
@@ -270,28 +256,28 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     ui.separator();
                     off(ui, "Rename");
                     if ui.button("Save copy").clicked() {
-                        crate::menus::save_project_copy(app);
+                        crate::ui::menus::save_project_copy(app);
                         ui.close();
                     }
                     if ui.button("Import project file").clicked() {
-                        ui.data_mut(|d| d.insert_temp(crate::menus::project_window_id(), true));
+                        ui.data_mut(|d| d.insert_temp(crate::ui::menus::project_window_id(), true));
                         ui.close();
                     }
                     ui.separator();
                     if ui.button("Project file\u{2026}").clicked() {
-                        ui.data_mut(|d| d.insert_temp(crate::menus::project_window_id(), true));
+                        ui.data_mut(|d| d.insert_temp(crate::ui::menus::project_window_id(), true));
                         ui.close();
                     }
                 });
                 ui.menu_button("Intruder", |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.spacing_mut().button_padding.y = 4.0;
-                    crate::menus::intruder_menu(app, ui);
+                    crate::ui::menus::intruder_menu(app, ui);
                 });
                 ui.menu_button("Repeater", |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.spacing_mut().button_padding.y = 4.0;
-                    crate::menus::repeater_menu(app, ui);
+                    crate::ui::menus::repeater_menu(app, ui);
                 });
                 ui.menu_button("View", |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -314,21 +300,22 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         }
                     }
                 });
+                // F-19: Burp 2026.11's title bar shows the open project and
+                // switches it from there; the title names the project by its
+                // stem, "Temporary project" while the session has no file.
                 let title = format!(
                     "WebProbe - {}",
-                    std::path::Path::new(&app.proj.path)
-                        .file_name()
-                        .map(|f| f.to_string_lossy().into_owned())
-                        .unwrap_or_default()
+                    crate::ui::title_bar::project_display_name(&app.proj)
                 );
                 let full = ui.max_rect();
                 let help = ui.menu_button("Help", |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
                     ui.spacing_mut().button_padding.y = 4.0;
-                    crate::menus::help_menu(app, ui);
+                    crate::ui::menus::help_menu(app, ui);
                 });
                 // The project title sits in the middle of the bar, and is
                 // only painted when it clears the menus on its left (#379).
+                // Clicking it opens the project switcher (F-19).
                 let galley = ui.painter().layout_no_wrap(
                     title,
                     egui::FontId::proportional(12.5),
@@ -339,7 +326,25 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         full.center().x - galley.size().x / 2.0,
                         full.center().y - galley.size().y / 2.0,
                     );
-                    ui.painter().galley(at, galley, theme::ink_dim());
+                    let rect = egui::Rect::from_min_size(at, galley.size());
+                    let hit = ui.interact(
+                        rect,
+                        egui::Id::unique("title_project"),
+                        egui::Sense::click(),
+                    );
+                    let ink = if hit.hovered() {
+                        theme::ink()
+                    } else {
+                        theme::ink_dim()
+                    };
+                    ui.painter().galley(at, galley, ink);
+                    if hit.hovered() {
+                        ui.painter().line_segment(
+                            [rect.left_bottom(), rect.right_bottom()],
+                            egui::Stroke::new(1.0, ink),
+                        );
+                    }
+                    egui::Popup::menu(&hit).show(|ui| crate::ui::title_bar::switcher_menu(app, ui));
                 }
             });
         });
@@ -627,7 +632,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 };
                 ui.add_space(6.0);
                 if link(ui, "Event log") {
-                    app.event_log_open = !app.event_log_open;
+                    app.shell.event_log_open = !app.shell.event_log_open;
                 }
                 ui.add_space(14.0);
                 if link(ui, "All issues") {

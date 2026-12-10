@@ -52,7 +52,7 @@ pub fn tool_sink<'a>(
         shared,
         tool,
         url: request_url(host, port, https, request),
-        settings: shared.streaming.lock().clone(),
+        settings: shared.streaming().lock().clone(),
     })
 }
 
@@ -222,6 +222,9 @@ pub struct ToolExchange {
     /// The messages, each cut at [`TOOL_LOG_MESSAGE_MAX`] bytes.
     pub request: Arc<[u8]>,
     pub response: Option<Arc<[u8]>>,
+    /// When the request went out and how long the response took (Burp's
+    /// `timingData()` on a Logger item); `None` where not measured.
+    pub timing: Option<webprobe_support::hist::Timing>,
 }
 
 /// Bytes of each message kept for the Logger's detail pane.
@@ -264,6 +267,10 @@ pub struct SendContext {
     /// set on an explicit context only: it is not a thread-local and
     /// [`SendContext::capture`] never carries one. HTTP/2 sends ignore it.
     pub(crate) response_timeout_ms: Option<u64>,
+    /// An extension's own send (`Http.sendRequest`): no tool scope for
+    /// session handling, the cookie jar or the Logger, but the extensions'
+    /// HTTP handlers see it as the Extensions tool, as in Burp.
+    pub(crate) extension_send: bool,
 }
 
 impl SendContext {
@@ -276,6 +283,7 @@ impl SendContext {
             in_session: IN_SESSION.with(|s| s.get()),
             listener_port: LISTENER_PORT.with(|p| p.get()),
             response_timeout_ms: None,
+            extension_send: false,
         }
     }
 
@@ -336,8 +344,11 @@ pub fn log_tool_exchange(
     {
         observe_exchange(shared, ctx, tool, host, port, https, request, resp);
     }
-    if tool == "Scanner" && up.resp.is_none() && up.error.is_some() {
-        shared.scan.probe_errors.fetch_add(1, Ordering::SeqCst);
+    if tool == "Scanner" {
+        shared.scan.count_send();
+        if up.resp.is_none() && up.error.is_some() {
+            shared.scan.probe_errors.fetch_add(1, Ordering::SeqCst);
+        }
     }
     let first = request.split(|b| *b == b'\n').next().unwrap_or_default();
     let first = String::from_utf8_lossy(first);
@@ -388,5 +399,6 @@ pub fn log_tool_exchange(
             mime,
             request: keep(request),
             response: up.resp.as_deref().map(keep),
+            timing: up.timing,
         }));
 }

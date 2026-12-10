@@ -61,8 +61,9 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
             reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)))
                 .map(|r| r.id)
         };
-        let group = tab_id
-            .and_then(|t| webprobe_core::send_group::group_of(&app.rep_groups, t).map(|g| g.id));
+        let group = tab_id.and_then(|t| {
+            webprobe_core::send_group::group_of(&app.repeater.groups.groups, t).map(|g| g.id)
+        });
         let mode = app.rops.send_mode;
         let group_busy_now = crate::repeater_groups::is_sending(app);
         let send = egui::Button::new(
@@ -419,6 +420,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                                             secure: e.https,
                                             request: e.req_raw.to_vec(),
                                             response: e.resp_raw.as_ref().map(|b| b.to_vec()),
+                                            item: None,
                                         })
                                         .or_else(|| {
                                             // No target set: an action still runs
@@ -541,23 +543,6 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
             ui.label(RichText::new(right).size(12.0).color(theme::ink_dim()));
         });
     });
-}
-
-/// Burp's "Update Content-Length" (the engine's `util::update_content_length`).
-///
-/// The length is that of the bytes that will be sent: a binary body shows
-/// in the editor as lossy text, which is longer than the body (AR-09).
-pub(crate) fn update_content_length(req: &str) -> String {
-    let wire = util::update_content_length(&util::restore_binary_body(req.as_bytes()));
-    let (Some(head), Some(body)) = (
-        wire.windows(4).position(|w| w == b"\r\n\r\n"),
-        req.find("\r\n\r\n"),
-    ) else {
-        return String::from_utf8_lossy(&wire).into_owned();
-    };
-    // The new head with the editor's own body text, so the remembered
-    // bytes of that text are still found when the request is sent.
-    format!("{}{}", String::from_utf8_lossy(&wire[..head]), &req[body..])
 }
 
 /// The toolbar's "Target: ..." for a tab: its target, or "Not specified".
@@ -845,6 +830,8 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
             resp: fr.response,
             error: fr.error,
             protocol: fr.protocol,
+            timing: None,
+            handled: None,
         };
         let followed = fr.followed;
         let source = net::RepResponseSource {

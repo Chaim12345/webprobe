@@ -51,6 +51,14 @@ impl ResponseRead for UpstreamConn {
 }
 
 impl UpstreamConn {
+    /// The TCP connection under this one.
+    pub fn tcp(&self) -> &TcpStream {
+        match self {
+            UpstreamConn::Plain(s) => s,
+            UpstreamConn::Tls(s) => &s.sock,
+        }
+    }
+
     pub fn writable(&mut self) -> bool {
         // A pooled connection is reusable only if the peer has neither closed
         // it nor sent anything unasked: bytes waiting now (a late or extra
@@ -84,6 +92,12 @@ pub struct Upstream {
     /// written to a thread-local (AR-04, F6), so a sender on another thread
     /// still reports its own protocol.
     pub protocol: &'static str,
+    /// When the request went out and how long the response took, where the
+    /// exchange measured it (HTTP/1 on the wire; Burp's `TimingData`).
+    pub timing: Option<webprobe_support::hist::Timing>,
+    /// For a tool send the extension HTTP handlers saw: the request they
+    /// sent and the annotations they left.
+    pub handled: Option<webprobe_support::ext::HandledExchange>,
 }
 
 impl Default for Upstream {
@@ -92,6 +106,8 @@ impl Default for Upstream {
             resp: None,
             error: None,
             protocol: "HTTP/1.1",
+            timing: None,
+            handled: None,
         }
     }
 }
