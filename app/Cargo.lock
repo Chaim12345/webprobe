@@ -6572,6 +6572,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "webprobe-teamclient"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "webprobe-support",
+ "webprobe-teamserver",
+]
+
+[[package]]
 name = "webprobe-teamserver"
 version = "0.1.0"
 dependencies = [

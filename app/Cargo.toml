@@ -123,6 +123,7 @@ members = [
     "setup_page",
     "stored",
     "support",
+    "teamclient",
     "teamserver",
     "tls_cert",
     "upstream",
