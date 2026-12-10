@@ -2,8 +2,7 @@
 // (RFC 6455, client side). It keeps the handshake's response bytes, which
 // Burp hands the extension as upgradeResponse() whenever the server answered
 // (burp.Zeeo: a 101 and a refusal alike), and which the JDK client does not
-// expose. Through WebProbe's proxy listener it tunnels with CONNECT, as the
-// JDK client did, so the proxy sees the handshake and the messages.
+// expose. It connects straight to the server, as Burp does.
 
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
@@ -13,7 +12,6 @@ import java.net.InetSocketAddress;
 import java.net.Socket;
 import java.net.SocketTimeoutException;
 import java.nio.charset.StandardCharsets;
-import java.security.MessageDigest;
 import java.security.SecureRandom;
 import java.util.Base64;
 import java.util.List;
@@ -29,11 +27,11 @@ final class WsClient {
     }
 
     /** How a connection attempt ended. */
-    enum Outcome { OPEN, NOT_UPGRADED, UNKNOWN_HOST, FAILED, PROXY_REFUSED, TIMED_OUT }
+    enum Outcome { OPEN, NOT_UPGRADED, UNKNOWN_HOST, FAILED, TIMED_OUT }
 
     /** The attempt: its outcome, the server's response to the handshake
      *  (null when none came) and the open socket. */
-    record Result(Outcome outcome, byte[] response, WsClient socket, String proxyMarker) {}
+    record Result(Outcome outcome, byte[] response, WsClient socket) {}
 
     private static final SecureRandom RANDOM = new SecureRandom();
     private static final int MAX_HEAD = 64 * 1024;
@@ -55,45 +53,27 @@ final class WsClient {
 
     /** Connects and runs the opening handshake within timeoutMillis.
      *  request is the handshake to send (the extension's, or one built for
-     *  the path); headers the server needs and the request lacks are added. */
-    static Result connect(String host, int port, boolean secure, byte[] request, int proxyPort,
-                          javax.net.ssl.SSLContext proxyTls, long timeoutMillis) {
+     *  the path); headers the server needs and the request lacks are added.
+     *  Burp 2026.7.1 connects straight to the server and, as for its other
+     *  upstream connections, does not check the server's certificate (an
+     *  isolated Burp opened wss:// to a self-signed echo server). */
+    static Result connect(String host, int port, boolean secure, byte[] request, long timeoutMillis) {
         long deadline = System.currentTimeMillis() + timeoutMillis;
         Socket s = null;
         try {
             s = new Socket();
             try {
-                if (proxyPort > 0) s.connect(new InetSocketAddress("127.0.0.1", proxyPort), 10_000);
-                else s.connect(new InetSocketAddress(host, port), (int) Math.min(10_000, left(deadline)));
+                s.connect(new InetSocketAddress(host, port), (int) Math.min(10_000, left(deadline)));
             } catch (java.net.UnknownHostException e) {
                 close(s);
-                return new Result(Outcome.UNKNOWN_HOST, null, null, null);
+                return new Result(Outcome.UNKNOWN_HOST, null, null);
             } catch (java.net.ConnectException e) {
                 close(s);
-                return new Result(proxyPort > 0 ? Outcome.PROXY_REFUSED : Outcome.FAILED, null, null, null);
-            }
-            if (proxyPort > 0) {
-                s.setSoTimeout((int) left(deadline));
-                String authority = (host.contains(":") ? "[" + host + "]" : host) + ":" + port;
-                s.getOutputStream().write(("CONNECT " + authority + " HTTP/1.1\r\nHost: " + authority + "\r\n\r\n").getBytes(StandardCharsets.ISO_8859_1));
-                s.getOutputStream().flush();
-                byte[] head = readHead(s.getInputStream());
-                if (head == null) { close(s); return new Result(Outcome.FAILED, null, null, null); }
-                if (status(head) != 200) {
-                    String marker = header(head, "X-WebProbe-Error");
-                    byte[] whole = withBody(head, s.getInputStream(), deadline);
-                    close(s);
-                    if ("unknown-host".equals(marker)) return new Result(Outcome.UNKNOWN_HOST, null, null, marker);
-                    if (marker != null) return new Result(Outcome.FAILED, null, null, marker);
-                    return new Result(Outcome.NOT_UPGRADED, whole, null, null);
-                }
+                return new Result(Outcome.FAILED, null, null);
             }
             if (secure) {
-                javax.net.ssl.SSLSocketFactory f = proxyPort > 0 && proxyTls != null ? proxyTls.getSocketFactory()
-                        : (javax.net.ssl.SSLSocketFactory) javax.net.ssl.SSLSocketFactory.getDefault();
-                javax.net.ssl.SSLSocket tls = (javax.net.ssl.SSLSocket) f.createSocket(s, host, port, true);
+                javax.net.ssl.SSLSocket tls = (javax.net.ssl.SSLSocket) upstreamTls().getSocketFactory().createSocket(s, host, port, true);
                 javax.net.ssl.SSLParameters p = tls.getSSLParameters();
-                p.setEndpointIdentificationAlgorithm("HTTPS");
                 p.setApplicationProtocols(new String[] { "http/1.1" });
                 tls.setSSLParameters(p);
                 tls.setSoTimeout((int) left(deadline));
@@ -101,37 +81,45 @@ final class WsClient {
                 s = tls;
             }
             s.setSoTimeout((int) left(deadline));
-            String key = header(request, "Sec-WebSocket-Key");
             s.getOutputStream().write(request);
             s.getOutputStream().flush();
             InputStream in = s.getInputStream();
             byte[] head = readHead(in);
-            if (head == null) { close(s); return new Result(Outcome.FAILED, null, null, null); }
-            String marker = proxyPort > 0 ? header(head, "X-WebProbe-Error") : null;
-            if (marker != null) {
-                close(s);
-                return new Result("unknown-host".equals(marker) ? Outcome.UNKNOWN_HOST : Outcome.FAILED, null, null, marker);
-            }
+            if (head == null) { close(s); return new Result(Outcome.FAILED, null, null); }
+            // Burp 2026.7.1 does not check Sec-WebSocket-Accept: its code
+            // has no RFC 6455 GUID to compute one with, and it opened a socket
+            // on a 101 whose Accept was wrong (golden montoya-websocket).
             boolean upgraded = status(head) == 101
-                    && "websocket".equalsIgnoreCase(String.valueOf(header(head, "Upgrade")).trim())
-                    && (key == null || accept(key).equals(String.valueOf(header(head, "Sec-WebSocket-Accept")).trim()));
+                    && "websocket".equalsIgnoreCase(String.valueOf(header(head, "Upgrade")).trim());
             if (!upgraded) {
                 byte[] whole = withBody(head, in, deadline);
                 close(s);
-                return new Result(Outcome.NOT_UPGRADED, whole, null, null);
+                return new Result(Outcome.NOT_UPGRADED, whole, null);
             }
             s.setSoTimeout(0);
-            return new Result(Outcome.OPEN, head, new WsClient(s, in), null);
+            return new Result(Outcome.OPEN, head, new WsClient(s, in));
         } catch (SocketTimeoutException e) {
             close(s);
-            return new Result(Outcome.TIMED_OUT, null, null, null);
+            return new Result(Outcome.TIMED_OUT, null, null);
         } catch (java.net.UnknownHostException e) {
             close(s);
-            return new Result(Outcome.UNKNOWN_HOST, null, null, null);
-        } catch (IOException | RuntimeException e) {
+            return new Result(Outcome.UNKNOWN_HOST, null, null);
+        } catch (IOException | RuntimeException | java.security.GeneralSecurityException e) {
             close(s);
-            return new Result(Outcome.FAILED, null, null, null);
+            return new Result(Outcome.FAILED, null, null);
         }
+    }
+
+    /** A TLS context that accepts the server's certificate as it is. */
+    private static javax.net.ssl.SSLContext upstreamTls() throws java.security.GeneralSecurityException {
+        javax.net.ssl.X509TrustManager any = new javax.net.ssl.X509TrustManager() {
+            @Override public void checkClientTrusted(java.security.cert.X509Certificate[] chain, String auth) { }
+            @Override public void checkServerTrusted(java.security.cert.X509Certificate[] chain, String auth) { }
+            @Override public java.security.cert.X509Certificate[] getAcceptedIssuers() { return new java.security.cert.X509Certificate[0]; }
+        };
+        javax.net.ssl.SSLContext ctx = javax.net.ssl.SSLContext.getInstance("TLS");
+        ctx.init(null, new javax.net.ssl.TrustManager[] { any }, null);
+        return ctx;
     }
 
     /** The handshake for createWebSocket(service, path), as Burp 2026.7.1
@@ -290,16 +278,6 @@ final class WsClient {
         byte[] k = new byte[16];
         RANDOM.nextBytes(k);
         return Base64.getEncoder().encodeToString(k);
-    }
-
-    static String accept(String key) {
-        try {
-            MessageDigest sha1 = MessageDigest.getInstance("SHA-1");
-            byte[] d = sha1.digest((key.trim() + "258EAFA5-E914-47DA-95CA-C5AB0DC85B11").getBytes(StandardCharsets.ISO_8859_1));
-            return Base64.getEncoder().encodeToString(d);
-        } catch (java.security.NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
-        }
     }
 
     /** The response head through its blank line, or null if the stream

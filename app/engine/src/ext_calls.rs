@@ -1169,9 +1169,29 @@ pub fn dispatch(
 ) -> Result<Value, CallError> {
     match op {
         "proxy.history" => Ok(Value::Array(shared.history.with_rows(|rows| rows.iter().map(entry_json).collect()))),
-        "proxy.ws-history" => Ok(Value::Array(
-            shared.ws.history.with_rows(|rows| rows.iter().map(|w| json!({"id": w.id, "time": w.ts, "host": w.host, "direction": w.direction, "opcode": w.opcode, "payload": w.text(), "bytes": util::b64_encode(&w.payload)})).collect()),
-        )),
+        // Messages only, as Burp lists them: text and binary, each with the
+        // upgrade request of its socket and its annotations (golden
+        // montoya-websocket).
+        "proxy.ws-history" => {
+            let notes = shared.ws.annotations.lock().clone();
+            Ok(Value::Array(shared.ws.history.with_rows(|rows| {
+                let upgrade: std::collections::HashMap<u64, String> = rows
+                    .iter()
+                    .filter(|w| w.direction == "handshake" && w.opcode == "request")
+                    .map(|w| (w.socket, util::b64_encode(&w.payload)))
+                    .collect();
+                rows.iter()
+                    .filter(|w| w.id != 0 && (w.opcode == "text" || w.opcode == "binary"))
+                    .map(|w| {
+                        let ann = notes.get(&w.id).cloned().unwrap_or_default();
+                        json!({"id": w.id, "time": w.ts, "host": w.host, "direction": w.direction, "opcode": w.opcode,
+                            "payload": w.text(), "bytes": util::b64_encode(&w.payload), "socket": w.socket,
+                            "upgrade": upgrade.get(&w.socket),
+                            "notes": ann.notes, "highlight": ann.colour_name()})
+                    })
+                    .collect()
+            })))
+        }
         "proxy.intercept" => {
             crate::net::set_intercept(shared, args["on"].as_bool().unwrap_or(false));
             shared.wake();
@@ -1735,24 +1755,6 @@ pub fn dispatch(
             live.ext_inject.send((to_server, frame)).map_err(|_| CallError::WsClosed)?;
             Ok(Value::Null)
         }
-        // The primary proxy listener's port while the proxy runs, else null.
-        // websockets().createWebSocket connects through it, so the socket
-        // is listed in WebSockets history and its messages reach the
-        // handlers, match and replace and the intercept like any other.
-        // The port the listener is bound to, not the requested one: while
-        // a restart moves it, the new port is not accepting yet (#650 item 3).
-        "ws.proxy-port" => {
-            let bound = shared.listen.bound_port.load(Ordering::SeqCst);
-            if shared.listen.running.load(Ordering::SeqCst) && bound != 0 {
-                Ok(json!(bound))
-            } else {
-                Ok(Value::Null)
-            }
-        }
-        // #649: WebProbe's CA certificate, the public part only, so the
-        // sidecar can trust the proxy's interception certificate for a wss://
-        // createWebSocket through the proxy. The key never leaves.
-        "ws.proxy-ca" => Ok(json!(shared.mitm.ca_pem())),
         // Close both sides with a normal-closure frame each.
         "ws.close" => {
             let socket = args["socket"].as_u64().ok_or(CallError::NoSocket)?;
@@ -2682,73 +2684,6 @@ mod tests {
             names(json!({"tasks": [10]})).is_empty(),
             "merged into the listed one"
         );
-    }
-
-    /// #649: ws.proxy-ca hands the sidecar WebProbe's CA certificate and
-    /// nothing else: no private key crosses to the extension's JVM.
-    #[test]
-    fn ws_proxy_ca_is_the_ca_certificate_without_its_key() {
-        let shared = Shared::in_memory();
-        let pem = dispatch(&shared, "x", "ws.proxy-ca", &json!({})).unwrap();
-        let pem = pem.as_str().expect("a PEM string");
-        assert!(pem.contains("-----BEGIN CERTIFICATE-----"), "{pem}");
-        assert!(!pem.contains("PRIVATE KEY"), "the CA key must not be sent");
-        assert_eq!(pem, shared.mitm.ca_pem());
-    }
-
-    /// #650 item 3: ws.proxy-port names the port the listener is bound to,
-    /// not a requested one that a restart has not bound yet.
-    #[test]
-    fn ws_proxy_port_is_the_bound_port() {
-        let shared = crate::net::Shared::new();
-        let port = |shared: &Shared| dispatch(shared, "x", "ws.proxy-port", &json!({})).unwrap();
-        shared.listen.proxy_port.store(8089, Ordering::SeqCst);
-        shared.listen.running.store(true, Ordering::SeqCst);
-        assert_eq!(port(&shared), Value::Null, "nothing bound yet");
-        shared.listen.bound_port.store(8089, Ordering::SeqCst);
-        assert_eq!(port(&shared), json!(8089));
-        shared.listen.proxy_port.store(9090, Ordering::SeqCst);
-        assert_eq!(
-            port(&shared),
-            json!(8089),
-            "the requested port is not bound yet"
-        );
-        shared.listen.running.store(false, Ordering::SeqCst);
-        assert_eq!(port(&shared), Value::Null);
-    }
-
-    /// #650 review: a real listener publishes the port it bound (port 0
-    /// asks the system for one), and a failed rebind takes it away.
-    #[test]
-    fn ws_proxy_port_follows_a_real_listener() {
-        let shared = crate::net::Shared::in_memory();
-        let port = |shared: &Shared| dispatch(shared, "x", "ws.proxy-port", &json!({})).unwrap();
-        let wait = |what: &str, done: &dyn Fn() -> bool| {
-            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-            while !done() {
-                assert!(std::time::Instant::now() < deadline, "{what}");
-                std::thread::sleep(std::time::Duration::from_millis(10));
-            }
-        };
-        shared.listen.proxy_port.store(0, Ordering::SeqCst);
-        crate::net::start_proxy(shared.clone());
-        wait("the proxy starts", &|| {
-            shared.listen.running.load(Ordering::SeqCst)
-        });
-        let bound = port(&shared).as_u64().expect("a bound port") as u16;
-        assert_ne!(bound, 0);
-        std::net::TcpStream::connect(("127.0.0.1", bound)).expect("the proxy listens there");
-        // Rebind on a port that is taken: the bind fails, no port is given.
-        let taken = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let taken_port = taken.local_addr().unwrap().port();
-        shared.listen.proxy_port.store(taken_port, Ordering::SeqCst);
-        shared.listen.restart.store(true, Ordering::SeqCst);
-        wait("the rebind fails", &|| {
-            !shared.listen.running.load(Ordering::SeqCst)
-                && shared.listen.bound_port.load(Ordering::SeqCst) == 0
-        });
-        assert_eq!(port(&shared), Value::Null);
-        drop(taken);
     }
 
     /// #633 row 2: `connections.out_of_scope_requests` and

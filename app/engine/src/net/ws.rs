@@ -323,11 +323,12 @@ impl WsWatch {
         to_server: bool,
         binary: bool,
         payload: &mut Vec<u8>,
+        ann: &mut webprobe_support::ext::Annotations,
     ) -> webprobe_support::ext::WsVerdict {
         use webprobe_support::ext::WsVerdict;
         let mut verdict = WsVerdict::Continue;
         for h in &self.hooks {
-            match h.ws_message(self.socket, stage, to_server, binary, payload) {
+            match h.ws_message(self.socket, stage, to_server, binary, payload, ann) {
                 WsVerdict::Drop => return WsVerdict::Drop,
                 WsVerdict::Continue => {}
                 v => verdict = v,
@@ -561,6 +562,7 @@ pub fn ws_message(
     let mut hold = ws_should_hold(shared, client_to_server)
         && (!shared.ws.intercept_in_scope.load(Ordering::SeqCst) || ws_in_scope(shared, host));
     let watch = st.watch.clone();
+    let mut ann = webprobe_support::ext::Annotations::default();
     if let Some(w) = &watch {
         let before = payload.clone();
         match w.message(
@@ -568,6 +570,7 @@ pub fn ws_message(
             client_to_server,
             binary,
             &mut payload,
+            &mut ann,
         ) {
             webprobe_support::ext::WsVerdict::Drop => {
                 shared.log(&format!(
@@ -622,6 +625,22 @@ pub fn ws_message(
             }
         }
     }
+    // History keeps the message as the received stage, match and replace
+    // and interception left it, with its annotations; the to-be-sent stage
+    // comes after (Burp 2026.7.1, golden montoya-websocket: a message an
+    // extension's MessageHandler drops on its way to the server is still in
+    // history, unedited).
+    let hid = ws_record(
+        shared,
+        host,
+        st.socket,
+        direction,
+        ws_opcode_name(opcode),
+        &payload,
+    );
+    if !ann.notes.is_empty() || ann.highlight.is_some() {
+        shared.ws.annotations.lock().insert(hid, ann.clone());
+    }
     if let Some(w) = &watch {
         let before = payload.clone();
         if w.message(
@@ -629,6 +648,7 @@ pub fn ws_message(
             client_to_server,
             binary,
             &mut payload,
+            &mut ann,
         ) == webprobe_support::ext::WsVerdict::Drop
         {
             shared.log(&format!(
@@ -638,14 +658,6 @@ pub fn ws_message(
         }
         changed |= payload != before;
     }
-    let hid = ws_record(
-        shared,
-        host,
-        st.socket,
-        direction,
-        ws_opcode_name(opcode),
-        &payload,
-    );
     if !changed {
         return Ok(msg.raw);
     }

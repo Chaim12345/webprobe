@@ -1678,18 +1678,23 @@ impl ProxyHooks for JavaSidecar {
         to_server: bool,
         binary: bool,
         payload: &mut Vec<u8>,
+        ann: &mut Annotations,
     ) -> WsVerdict {
         let stage = if stage == WsStage::Received {
             "received"
         } else {
             "send"
         };
-        let line = serde_json::json!({"type": "ws-message", "socket": socket, "stage": stage, "toServer": to_server, "binary": binary, "payload": webprobe_support::util::b64_encode(payload)});
+        let line = serde_json::json!({"type": "ws-message", "socket": socket, "stage": stage, "toServer": to_server, "binary": binary, "payload": webprobe_support::util::b64_encode(payload), "notes": ann.notes, "highlight": ann.colour_name()});
         let Some(reply) = self.ask(line) else {
             return WsVerdict::Continue;
         };
         if let Some(p) = b64_field(&reply, "payload") {
             *payload = p;
+        }
+        if let Some(n) = reply.get("notes").and_then(|n| n.as_str()) {
+            ann.notes = n.to_string();
+            ann.set_colour(reply.get("highlight").and_then(|h| h.as_str()));
         }
         match reply["verdict"].as_str().unwrap_or("") {
             "DROP" => WsVerdict::Drop,
@@ -3736,12 +3741,12 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// M3 (#626): with the proxy running, createWebSocket goes through the
-    /// proxy listener: the echoed messages are in WebSockets history in both
-    /// directions, as the proxy relayed them.
-    #[test]
-    fn montoya_create_websocket_goes_through_the_proxy() {
-        let Some(dir) = stage_extension("CreateWebSocketExtension") else {
+    /// An extension's WebSocket is its own connection: with the proxy
+    /// running, Burp 2026.7.1 still connects it straight to the server, so
+    /// WebSockets history stays empty (golden montoya-websocket). The ws://
+    /// and wss:// extensions check their echoes themselves.
+    fn extension_websocket_stays_off_the_proxy(extension: &str, passed: &str) {
+        let Some(dir) = stage_extension(extension) else {
             assert!(
                 std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
                 "required Montoya regression cannot run: no JDK or Montoya API jar"
@@ -3775,93 +3780,31 @@ mod tests {
         sc.unload();
         let log = sc.errors();
         assert!(
-            log.iter()
-                .any(|line| line.contains("createWebSocket regression passed")),
+            log.iter().any(|line| line.contains(passed)),
             "createWebSocket checks did not finish: {log:#?}"
         );
-        let rows: Vec<(String, String, Vec<u8>)> = shared.ws.history.with_rows(|rows| {
-            rows.iter()
-                .filter(|r| r.direction != "handshake")
-                .map(|r| (r.direction.clone(), r.opcode.clone(), r.payload.to_vec()))
-                .collect()
-        });
-        for want in [
-            ("client -> server", "text", b"ping".to_vec()),
-            ("server -> client", "text", b"ping".to_vec()),
-            ("client -> server", "binary", vec![0, 0xff, 7]),
-            ("server -> client", "binary", vec![0, 0xff, 7]),
-        ] {
-            assert!(
-                rows.iter()
-                    .any(|r| (r.0.as_str(), r.1.as_str(), r.2.clone()) == want),
-                "WebSockets history lacks {want:?}: {rows:#?}"
-            );
-        }
+        let rows = shared.ws.history.with_rows(|rows| rows.len());
+        assert_eq!(rows, 0, "an extension's WebSocket is not proxied");
         let _ = std::fs::remove_dir_all(dir);
     }
 
-    /// #649: a wss:// createWebSocket goes through the proxy too. The sidecar
-    /// trusts WebProbe's CA for that socket, the proxy intercepts the TLS, and
-    /// the echoed messages are in WebSockets history in both directions.
     #[test]
-    fn montoya_create_websocket_wss_goes_through_the_proxy() {
-        let Some(dir) = stage_extension("CreateWssWebSocketExtension") else {
-            assert!(
-                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
-                "required Montoya regression cannot run: no JDK or Montoya API jar"
-            );
-            eprintln!("skipping: no JDK or Montoya API jar (set WEBPROBE_REQUIRE_JAVA=1 to fail)");
-            return;
-        };
-        let shared = crate::net::Shared::new();
-        shared
-            .listen
-            .proxy_port
-            .store(0, std::sync::atomic::Ordering::SeqCst);
-        crate::net::start_proxy(shared.clone());
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
-        while !shared
-            .listen
-            .running
-            .load(std::sync::atomic::Ordering::SeqCst)
-        {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "proxy did not start within 20 s"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-        let sc = JavaSidecar::spawn_with(
-            dir.to_str().unwrap(),
-            Some(crate::ext_calls::host_link(&shared)),
-        )
-        .expect("websocket extension loads");
-        sc.unload();
-        let log = sc.errors();
-        assert!(
-            log.iter()
-                .any(|line| line.contains("createWebSocket wss regression passed")),
-            "createWebSocket checks did not finish: {log:#?}"
+    fn montoya_create_websocket_stays_off_the_proxy() {
+        extension_websocket_stays_off_the_proxy(
+            "CreateWebSocketExtension",
+            "createWebSocket regression passed",
         );
-        let rows: Vec<(String, String, Vec<u8>)> = shared.ws.history.with_rows(|rows| {
-            rows.iter()
-                .filter(|r| r.direction != "handshake")
-                .map(|r| (r.direction.clone(), r.opcode.clone(), r.payload.to_vec()))
-                .collect()
-        });
-        for want in [
-            ("client -> server", "text", b"wss-ping".to_vec()),
-            ("server -> client", "text", b"wss-ping".to_vec()),
-            ("client -> server", "binary", vec![1, 2, 3, 4]),
-            ("server -> client", "binary", vec![1, 2, 3, 4]),
-        ] {
-            assert!(
-                rows.iter()
-                    .any(|r| (r.0.as_str(), r.1.as_str(), r.2.clone()) == want),
-                "WebSockets history lacks {want:?}: {rows:#?}"
-            );
-        }
-        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A wss:// extension WebSocket also connects directly, and like Burp
+    /// does not check the server's certificate (the echo server's is a
+    /// throwaway self-signed one).
+    #[test]
+    fn montoya_create_websocket_wss_stays_off_the_proxy() {
+        extension_websocket_stays_off_the_proxy(
+            "CreateWssWebSocketExtension",
+            "createWebSocket wss regression passed",
+        );
     }
 
     /// #667: an HttpHandler that calls createWebSocket synchronously gets its
@@ -6212,6 +6155,152 @@ mod tests {
         let golden = include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../qa/burp-captures-2026-12-09/montoya-http-handlers/burp-2026.7.1-http-handlers.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ ({} lines from WebProbe):\n{}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
+    /// A WebSocket echo server on 127.0.0.1:18778, as wssrv.py beside the
+    /// golden: text comes back as "echo:" + text, binary reversed, a close
+    /// is answered with a close. Started once per test process.
+    fn websocket_corpus_server() {
+        use std::io::{Read, Write};
+        static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        STARTED.get_or_init(|| {
+            let l = std::net::TcpListener::bind("127.0.0.1:18778").expect("port 18778 free");
+            std::thread::spawn(move || {
+                for conn in l.incoming() {
+                    let Ok(mut s) = conn else { return };
+                    std::thread::spawn(move || {
+                        let mut head = Vec::new();
+                        let mut b = [0u8; 1];
+                        while !head.ends_with(b"\r\n\r\n") {
+                            if s.read(&mut b).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            head.push(b[0]);
+                        }
+                        if s.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\n\r\n").is_err() {
+                            return;
+                        }
+                        loop {
+                            let mut h = [0u8; 2];
+                            if s.read_exact(&mut h).is_err() {
+                                return;
+                            }
+                            let op = h[0] & 15;
+                            let mut len = usize::from(h[1] & 127);
+                            if len == 126 {
+                                let mut e = [0u8; 2];
+                                if s.read_exact(&mut e).is_err() {
+                                    return;
+                                }
+                                len = usize::from(u16::from_be_bytes(e));
+                            }
+                            let mut mask = [0u8; 4];
+                            if h[1] & 128 != 0 && s.read_exact(&mut mask).is_err() {
+                                return;
+                            }
+                            let mut data = vec![0u8; len];
+                            if s.read_exact(&mut data).is_err() {
+                                return;
+                            }
+                            for (i, d) in data.iter_mut().enumerate() {
+                                *d ^= mask[i % 4];
+                            }
+                            let (op, reply) = match op {
+                                8 => (8, data.iter().take(2).copied().collect::<Vec<u8>>()),
+                                9 => (10, data),
+                                1 => (1, [b"echo:".as_slice(), &data].concat()),
+                                2 => (2, data.iter().rev().copied().collect()),
+                                _ => continue,
+                            };
+                            let mut frame = vec![0x80 | op, reply.len() as u8];
+                            frame.extend_from_slice(&reply);
+                            if s.write_all(&frame).is_err() || op == 8 {
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    /// #635: WebSocket created, proxy WebSocket and extension WebSocket
+    /// handlers (stage order, drop, edit, annotations, close, the history
+    /// left), run inside Burp 2026.7.1
+    /// (qa/burp-captures-2026-12-09/montoya-websocket/) and through WebProbe
+    /// here, must agree line for line.
+    #[test]
+    fn montoya_websockets_match_burp() {
+        use std::sync::atomic::Ordering;
+        let Some(dir) = stage_extension("WsCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        websocket_corpus_server();
+        let shared = crate::net::Shared::in_memory();
+        shared.listen.proxy_port.store(0, Ordering::SeqCst);
+        crate::net::start_proxy(shared.clone());
+        eventually(|| shared.listen.running.load(Ordering::SeqCst).then_some(()));
+        let sc = Arc::new(
+            JavaSidecar::spawn_with(
+                dir.to_str().unwrap(),
+                Some(crate::ext_calls::host_link(&shared)),
+            )
+            .expect("loads"),
+        );
+        with_host(&shared, |h| {
+            h.extensions.push(LoadedExtension {
+                enabled: true,
+                hooks: sc.clone(),
+                source: None,
+                launch: Default::default(),
+            })
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(180);
+        while !sc.errors().iter().any(|l| l.contains("wscorpus end")) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the WebSocket corpus did not finish: {:#?}",
+                sc.errors()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("wscorpus ").map(|i| l[i + 9..].to_string()))
+            .filter(|l| l != "end")
+            .flat_map(|l| l.split('\u{1e}').map(str::to_string).collect::<Vec<_>>())
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-websocket/burp-2026.7.1-websocket.txt"
         ));
         let want: Vec<&str> = golden.lines().collect();
         let diffs: Vec<String> = want
