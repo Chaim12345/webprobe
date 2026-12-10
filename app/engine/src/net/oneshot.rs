@@ -165,21 +165,24 @@ pub enum IntentError {
 /// implements this over its durable store, and the port ships a memory
 /// store for tests and the fixture.
 pub trait IntentLog: Send + Sync {
-    /// Atomically claim the call id. `Ok(None)`: claimed, proceed.
-    /// `Ok(Some(outcome))`: this id already ran; the recorded outcome
-    /// stands in and no second send happens. A replay is only honest for
-    /// the same send: an implementation must compare the recorded
+    /// Atomically claim the call id, before any validation runs.
+    /// `Ok(None)`: claimed, proceed. `Ok(Some(outcome))`: this id
+    /// already ran; the recorded outcome stands in - send or refusal -
+    /// and nothing happens again under it. A replay is only honest for
+    /// the same call: an implementation must compare the recorded
     /// outcome's target and request bytes against the call and refuse
     /// with [`IntentError::Conflict`] when they differ. `Err`: refused;
     /// nothing may be sent.
-    fn reserve(&self, call: &OneShotCall) -> Result<Option<OneShotOutcome>, IntentError>;
-    /// Persist the outcome of a claimed call.
     ///
-    /// The port journals a call once it is reserved: every refusal
-    /// before the reservation (unsupported mode, framing, name scope,
-    /// cancel, deadline) is returned to the caller but not recorded
-    /// here, so an id refused that way stays reusable. The task's own
-    /// journal records those refusals if it wants them.
+    /// The contract is one id, one recorded outcome, forever (the CEO's
+    /// #1347 item-3 ruling): a refused call reserves its id exactly like
+    /// a sent one, so a corrected request mints a new id rather than
+    /// rewriting the audit record.
+    fn reserve(&self, call: &OneShotCall) -> Result<Option<OneShotOutcome>, IntentError>;
+    /// Persist the outcome of a claimed call. The port journals every
+    /// outcome of a reserved call - sent or refused - through this one
+    /// path; the only unjournaled outcome is a refusal forced by the
+    /// journal failing at reserve time, which has nothing to record into.
     fn record(&self, outcome: &OneShotOutcome);
 }
 
@@ -252,8 +255,33 @@ pub fn execute(
             detail,
         }
     };
+    // The intent reservation comes FIRST: one id, one recorded outcome -
+    // send or refusal - forever (the CEO's #1347 item-3 ruling; refusals
+    // are security-relevant and the audit record must be complete). Every
+    // outcome below is journaled; a repeated id replays its recorded
+    // outcome, refusal included, and a corrected request mints a new id.
+    match log.reserve(call) {
+        Ok(Some(recorded)) => return recorded,
+        Ok(None) => {}
+        Err(e) => {
+            // The journal itself failed, so there is nothing to journal
+            // into: an unrecorded call must never proceed (CTO-D04), and
+            // this outcome is the one kind that cannot be recorded.
+            return finish(
+                Certainty::NotStarted,
+                OneShotReason::Io,
+                0,
+                0,
+                false,
+                None,
+                Some(format!(
+                    "dispatch refused, the intent was not recorded: {e}"
+                )),
+            );
+        }
+    }
     let refuse = |reason: OneShotReason, detail: String| {
-        finish(
+        let outcome = finish(
             Certainty::NotStarted,
             reason,
             0,
@@ -261,7 +289,9 @@ pub fn execute(
             false,
             None,
             Some(detail),
-        )
+        );
+        log.record(&outcome);
+        outcome
     };
 
     // --- Refusals before any network activity, in D04's order.
@@ -328,20 +358,6 @@ pub fn execute(
             OneShotReason::Deadline,
             "the deadline passed before resolve".into(),
         );
-    }
-
-    // The intent reservation is the dispatch gate: no reservation, no
-    // send. A repeated id returns its recorded outcome without a second
-    // send.
-    match log.reserve(call) {
-        Ok(Some(recorded)) => return recorded,
-        Ok(None) => {}
-        Err(e) => {
-            return refuse(
-                OneShotReason::Io,
-                format!("dispatch refused, the intent was not recorded: {e}"),
-            );
-        }
     }
 
     let outcome = run(call, host, &live, &path, &finish);
@@ -825,18 +841,15 @@ fn split_crlf(mut buf: &[u8]) -> Vec<&[u8]> {
 /// reserved ranges. A scoped name is not a grant to whatever the
 /// resolver answers. Comparing against the scope is the caller's job.
 fn is_local_address(ip: IpAddr) -> bool {
-    if let IpAddr::V6(v6) = ip
-        && let Some(v4) = v6.to_ipv4_mapped()
-    {
-        return is_local_address(IpAddr::V4(v4));
-    }
     match ip {
         IpAddr::V4(v4) => {
             let o = v4.octets();
-            v4.is_loopback()
+            // 0.0.0.0/8, "this host on this network" (the unspecified
+            // address among it).
+            o[0] == 0
+                || v4.is_loopback()
                 || v4.is_private()
                 || v4.is_link_local()
-                || v4.is_unspecified()
                 || v4.is_multicast()
                 || v4.is_broadcast()
                 // CGNAT 100.64/10.
@@ -850,15 +863,40 @@ fn is_local_address(ip: IpAddr) -> bool {
         }
         IpAddr::V6(v6) => {
             let s = v6.segments();
-            v6.is_loopback()
+            if v6.is_loopback()
                 || v6.is_unspecified()
                 || v6.is_multicast()
                 // Unique local fc00::/7.
                 || (s[0] & 0xfe00) == 0xfc00
                 // Link-local fe80::/10.
                 || (s[0] & 0xffc0) == 0xfe80
+            {
+                return true;
+            }
+            // Translation forms that carry an IPv4 address: the embedded
+            // address decides (#1347 item 2).
+            let embedded = if let Some(v4) = v6.to_ipv4_mapped() {
+                Some(v4)
+            } else if s[..6] == [0u16; 6] {
+                // IPv4-compatible ::/96 (deprecated).
+                Some(v4_from_segments(s[6], s[7]))
+            } else if s[0] == 0x0064 && s[1] == 0xff9b && s[2..6] == [0u16; 4] {
+                // NAT64 64:ff9b::/96.
+                Some(v4_from_segments(s[6], s[7]))
+            } else if s[0] == 0x2002 {
+                // 6to4 2002::/16.
+                Some(v4_from_segments(s[1], s[2]))
+            } else {
+                None
+            };
+            embedded.is_some_and(|v4| is_local_address(IpAddr::V4(v4)))
         }
     }
+}
+
+/// The IPv4 address two v6 segments hold, high segment first.
+fn v4_from_segments(hi: u16, lo: u16) -> std::net::Ipv4Addr {
+    std::net::Ipv4Addr::new((hi >> 8) as u8, hi as u8, (lo >> 8) as u8, lo as u8)
 }
 
 fn validate_framing(call: &OneShotCall) -> Result<String, FramingError> {
@@ -952,6 +990,25 @@ fn validate_framing(call: &OneShotCall) -> Result<String, FramingError> {
     }
 }
 
+/// The response's final head: the first head that is not an interim 1xx
+/// (RFC 9110 15.2: every 1xx but 101 is interim and a further head
+/// follows; 101 Switching Protocols is final). Returns the head's end
+/// offset in `buf` and its parsed parts, or None while the final head
+/// has not fully arrived.
+fn final_head(buf: &[u8]) -> Option<(usize, util::HttpParts)> {
+    let mut offset = 0;
+    loop {
+        let head_end = util::find_sub(&buf[offset..], b"\r\n\r\n").map(|i| offset + i + 4)?;
+        let parts = util::parse_http(&buf[offset..head_end]);
+        let status: u16 = parts.status.parse().unwrap_or(0);
+        if (100..200).contains(&status) && status != 101 {
+            offset = head_end;
+            continue;
+        }
+        return Some((head_end, parts));
+    }
+}
+
 /// The response in `buf` is complete per its own framing. A response
 /// that carries no body by definition - the answer to HEAD, a 1xx, a 204
 /// or a 304 - is complete at the end of its head, so a keep-alive server
@@ -964,10 +1021,9 @@ fn validate_framing(call: &OneShotCall) -> Result<String, FramingError> {
 /// `Connection: close` - the port sends the prepared bytes exactly and
 /// adds no header of its own.
 fn framing_complete(buf: &[u8], head_method: bool) -> bool {
-    let Some(head_end) = util::find_sub(buf, b"\r\n\r\n").map(|i| i + 4) else {
+    let Some((head_end, parts)) = final_head(buf) else {
         return false;
     };
-    let parts = util::parse_http(&buf[..head_end]);
     let status: u16 = parts.status.parse().unwrap_or(0);
     if head_method || (100..200).contains(&status) || status == 204 || status == 304 {
         return true;
@@ -995,10 +1051,9 @@ fn framing_complete(buf: &[u8], head_method: bool) -> bool {
 
 /// The response in `buf` carries no length at all: it ends at EOF.
 fn lengthless(buf: &[u8]) -> bool {
-    let Some(head_end) = util::find_sub(buf, b"\r\n\r\n").map(|i| i + 4) else {
+    let Some((_, parts)) = final_head(buf) else {
         return false;
     };
-    let parts = util::parse_http(&buf[..head_end]);
     !parts.headers.iter().any(|(n, _)| {
         n.eq_ignore_ascii_case("content-length") || n.eq_ignore_ascii_case("transfer-encoding")
     })
@@ -1545,7 +1600,7 @@ mod tests {
             s.write_all(b"HTTP/1.1 204 No Content\r\n\r\n").unwrap();
             // Keep-alive: the socket stays open; the port must not wait
             // for an EOF that cannot come.
-            std::thread::sleep(Duration::from_secs(3));
+            std::thread::sleep(Duration::from_secs(6));
         });
         let shared = Shared::new();
         let log = MemoryIntentLog::default();
@@ -1556,7 +1611,7 @@ mod tests {
             &call("b1", port, &get_request(port)),
             &ctx(scoped(port), 65536, 10),
         );
-        // Measured before the join: the fixture sleeps 3s, so an elapsed
+        // Measured before the join: the fixture sleeps 6s, so an elapsed
         // read after it could never pass.
         let elapsed = t0.elapsed();
         t.join().unwrap();
@@ -1566,7 +1621,7 @@ mod tests {
             &*outcome.response.unwrap(),
             b"HTTP/1.1 204 No Content\r\n\r\n"
         );
-        assert!(elapsed < Duration::from_secs(2), "no waiting for EOF");
+        assert!(elapsed < Duration::from_secs(4), "no waiting for EOF");
     }
 
     #[test]
@@ -1574,7 +1629,7 @@ mod tests {
         let (port, _got, t) = fixture(|s| {
             s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n")
                 .unwrap();
-            std::thread::sleep(Duration::from_secs(3));
+            std::thread::sleep(Duration::from_secs(6));
         });
         let shared = Shared::new();
         let log = MemoryIntentLog::default();
@@ -1586,7 +1641,7 @@ mod tests {
             &call("b2", port, &req),
             &ctx(scoped(port), 65536, 10),
         );
-        // Measured before the join: the fixture sleeps 3s, so an elapsed
+        // Measured before the join: the fixture sleeps 6s, so an elapsed
         // read after it could never pass.
         let elapsed = t0.elapsed();
         t.join().unwrap();
@@ -1596,7 +1651,7 @@ mod tests {
             &*outcome.response.unwrap(),
             b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\n"
         );
-        assert!(elapsed < Duration::from_secs(2), "no waiting for EOF");
+        assert!(elapsed < Duration::from_secs(4), "no waiting for EOF");
     }
 
     #[test]
@@ -1666,6 +1721,156 @@ mod tests {
         assert_eq!(outcome.certainty, Certainty::NotStarted);
         assert!(got.lock().is_empty(), "nothing reached the origin");
         // The listener thread keeps waiting; do not join it.
+    }
+
+    #[test]
+    fn an_interim_1xx_head_is_not_the_final_answer() {
+        let interim = b"HTTP/1.1 100 Continue\r\n\r\n";
+        // The interim head alone is not a complete response.
+        assert!(!framing_complete(interim, false));
+        // The final head and body after it are.
+        let mut full = interim.to_vec();
+        full.extend_from_slice(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello");
+        assert!(framing_complete(&full, false));
+        // 101 is final: complete at its head.
+        assert!(framing_complete(
+            b"HTTP/1.1 101 Switching Protocols\r\n\r\n",
+            false
+        ));
+        // A lengthless final response behind an interim head still ends
+        // at EOF, not at the interim head.
+        let mut len = interim.to_vec();
+        len.extend_from_slice(b"HTTP/1.1 200 OK\r\n\r\nbody until close");
+        assert!(lengthless(&len));
+        assert!(!framing_complete(&len, false));
+    }
+
+    #[test]
+    fn an_interim_continue_is_read_through_to_the_final_response() {
+        let (port, _got, t) = fixture(|s| {
+            s.write_all(b"HTTP/1.1 100 Continue\r\n\r\n").unwrap();
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello")
+                .unwrap();
+        });
+        let shared = Shared::new();
+        let log = MemoryIntentLog::default();
+        let outcome = execute(
+            &shared,
+            &log,
+            &call("i1", port, &get_request(port)),
+            &ctx(scoped(port), 65536, 10),
+        );
+        t.join().unwrap();
+        assert_eq!(outcome.reason, OneShotReason::Success);
+        assert!(outcome.complete);
+        assert_eq!(
+            &*outcome.response.unwrap(),
+            b"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello"
+        );
+    }
+
+    #[test]
+    fn the_local_address_policy_covers_translation_forms() {
+        use std::net::{IpAddr, Ipv4Addr};
+        // 0.0.0.0/8.
+        assert!(is_local_address(IpAddr::V4(Ipv4Addr::new(0, 1, 2, 3))));
+        // v4-mapped.
+        assert!(is_local_address(
+            "::ffff:127.0.0.1".parse::<IpAddr>().unwrap()
+        ));
+        // IPv4-compatible ::/96.
+        assert!(is_local_address("::10.0.0.1".parse::<IpAddr>().unwrap()));
+        assert!(!is_local_address("::8.8.8.8".parse::<IpAddr>().unwrap()));
+        // NAT64 64:ff9b::/96.
+        assert!(is_local_address(
+            "64:ff9b::127.0.0.1".parse::<IpAddr>().unwrap()
+        ));
+        assert!(!is_local_address(
+            "64:ff9b::8.8.8.8".parse::<IpAddr>().unwrap()
+        ));
+        // 6to4 2002::/16: 2002:7f00:0001:: embeds 127.0.0.1.
+        assert!(is_local_address(
+            "2002:7f00:0001::".parse::<IpAddr>().unwrap()
+        ));
+        assert!(!is_local_address(
+            "2002:0808:0808::".parse::<IpAddr>().unwrap()
+        ));
+        // Plain global v6 stays reachable.
+        assert!(!is_local_address(
+            "2606:4700:4700::1111".parse::<IpAddr>().unwrap()
+        ));
+    }
+
+    #[test]
+    fn every_refusal_is_journaled_and_replays_under_its_id() {
+        use std::sync::atomic::AtomicUsize;
+        struct Counting {
+            inner: MemoryIntentLog,
+            reserves: AtomicUsize,
+            records: AtomicUsize,
+        }
+        impl IntentLog for Counting {
+            fn reserve(&self, call: &OneShotCall) -> Result<Option<OneShotOutcome>, IntentError> {
+                self.reserves.fetch_add(1, Ordering::SeqCst);
+                self.inner.reserve(call)
+            }
+            fn record(&self, outcome: &OneShotOutcome) {
+                self.records.fetch_add(1, Ordering::SeqCst);
+                self.inner.record(outcome);
+            }
+        }
+        let shared = Shared::new();
+        let log = Counting {
+            inner: MemoryIntentLog::default(),
+            reserves: AtomicUsize::new(0),
+            records: AtomicUsize::new(0),
+        };
+        // No Host header: refused, and the refusal is journaled (one id,
+        // one recorded outcome - send or refusal - forever).
+        let bad = "GET /x HTTP/1.1\r\n\r\n";
+        let first = execute(
+            &shared,
+            &log,
+            &call("j1", 1, bad),
+            &ctx(ScopeRules::default(), 65536, 10),
+        );
+        assert_eq!(first.reason, OneShotReason::FramingRejected);
+        assert_eq!(
+            log.records.load(Ordering::SeqCst),
+            1,
+            "the refusal is journaled"
+        );
+        // The same id and bytes replay the recorded refusal.
+        let second = execute(
+            &shared,
+            &log,
+            &call("j1", 1, bad),
+            &ctx(ScopeRules::default(), 65536, 10),
+        );
+        assert_eq!(second.reason, OneShotReason::FramingRejected);
+        assert_eq!(
+            log.records.load(Ordering::SeqCst),
+            1,
+            "replayed, not re-journaled"
+        );
+        // Different bytes under the same id conflict, and the conflict
+        // overwrites nothing.
+        let third = execute(
+            &shared,
+            &log,
+            &call("j1", 1, "GET /y HTTP/1.1\r\n\r\n"),
+            &ctx(ScopeRules::default(), 65536, 10),
+        );
+        assert!(
+            third
+                .detail
+                .as_deref()
+                .unwrap()
+                .contains("different request or target"),
+            "{:?}",
+            third.detail
+        );
+        assert_eq!(log.records.load(Ordering::SeqCst), 1);
     }
 
     #[test]
