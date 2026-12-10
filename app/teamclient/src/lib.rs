@@ -65,13 +65,10 @@ impl TeamClient {
     }
 
     fn socket(&self) -> Result<TcpStream, ClientError> {
-        let addr: SocketAddr =
-            self.address
-                .parse()
-                .map_err(|_| ClientError::Connect {
-                    address: self.address.clone(),
-                    reason: "expected an IP:port address such as 127.0.0.1:8722".to_string(),
-                })?;
+        let addr: SocketAddr = self.address.parse().map_err(|_| ClientError::Connect {
+            address: self.address.clone(),
+            reason: "expected an IP:port address such as 127.0.0.1:8722".to_string(),
+        })?;
         let stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|e| {
             ClientError::Connect {
                 address: self.address.clone(),
@@ -94,7 +91,9 @@ impl TeamClient {
             self.token,
             body.len()
         );
-        stream.write_all(head.as_bytes()).map_err(io_error("write"))?;
+        stream
+            .write_all(head.as_bytes())
+            .map_err(io_error("write"))?;
         stream.write_all(body).map_err(io_error("write"))?;
         let mut raw = Vec::new();
         let mut chunk = [0u8; 8192];
@@ -112,7 +111,9 @@ impl TeamClient {
             };
             raw.extend_from_slice(&chunk[..n]);
             if raw.len() > MAX_RESPONSE_BYTES {
-                return Err(ClientError::Io("the answer exceeds the 96 MiB cap".to_string()));
+                return Err(ClientError::Io(
+                    "the answer exceeds the 96 MiB cap".to_string(),
+                ));
             }
         }
         let head_end = raw
@@ -120,7 +121,9 @@ impl TeamClient {
             .position(|w| w == b"\r\n\r\n")
             .ok_or_else(|| ClientError::Parse("no header terminator in the answer".to_string()))?;
         if head_end > MAX_HEAD_BYTES {
-            return Err(ClientError::Parse("the answer head is oversized".to_string()));
+            return Err(ClientError::Parse(
+                "the answer head is oversized".to_string(),
+            ));
         }
         let head = String::from_utf8_lossy(&raw[..head_end]);
         let status = head
@@ -144,7 +147,10 @@ impl TeamClient {
         let value: serde_json::Value = serde_json::from_slice(&response.body)
             .map_err(|e| ClientError::Parse(e.to_string()))?;
         if !(200..300).contains(&response.status) {
-            let message = value["error"].as_str().unwrap_or("unknown error").to_string();
+            let message = value["error"]
+                .as_str()
+                .unwrap_or("unknown error")
+                .to_string();
             return Err(ClientError::Http {
                 status: response.status,
                 message,
@@ -185,7 +191,10 @@ impl TeamClient {
         if snapshot.status != 200 {
             let value: serde_json::Value = serde_json::from_slice(&snapshot.body)
                 .map_err(|e| ClientError::Parse(e.to_string()))?;
-            let message = value["error"].as_str().unwrap_or("unknown error").to_string();
+            let message = value["error"]
+                .as_str()
+                .unwrap_or("unknown error")
+                .to_string();
             return Err(ClientError::Http {
                 status: snapshot.status,
                 message,
@@ -360,9 +369,12 @@ impl Attached {
                     Err(_) => break,
                 }
             }
-            let value: serde_json::Value = serde_json::from_str(&rest)
-                .map_err(|e| ClientError::Parse(e.to_string()))?;
-            let message = value["error"].as_str().unwrap_or("unknown error").to_string();
+            let value: serde_json::Value =
+                serde_json::from_str(&rest).map_err(|e| ClientError::Parse(e.to_string()))?;
+            let message = value["error"]
+                .as_str()
+                .unwrap_or("unknown error")
+                .to_string();
             return Err(ClientError::Http { status, message });
         }
 
@@ -461,9 +473,6 @@ mod tests {
             let _ = rx.recv();
         });
         let client = TeamClient::new(addr.to_string(), "tok");
-        assert!(matches!(
-            client.list_projects(),
-            Err(ClientError::Io(_))
-        ));
+        assert!(matches!(client.list_projects(), Err(ClientError::Io(_))));
     }
 }
