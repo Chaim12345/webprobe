@@ -211,6 +211,7 @@ fn record_exchange(
             .map(|r| webprobe_support::body::Body::from(r.to_vec())),
         note: Some(format!("agent task {}", ctx.task)),
         highlight: None,
+        timing: None,
         // F-26 (#1317, #1346): stable item identity at capture when the
         // team-server feature is built in, as live capture assigns it.
         #[cfg(feature = "f26")]

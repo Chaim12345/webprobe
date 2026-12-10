@@ -33,11 +33,6 @@ public class ScopeCorpusExtension implements BurpExtension {
  *  messages and issues under prefix filters. Needs a live MontoyaApi with an
  *  empty project. Run inside Burp and through WebProbe's bridge; the outputs
  *  must match line for line. */
-/** Montoya scope and site map corpus (#635): include and exclude rules and
- *  what isInScope then answers, and what the site map returns for added
- *  messages and issues under prefix filters. Needs a live MontoyaApi with an
- *  empty project. Run inside Burp and through WebProbe's bridge; the outputs
- *  must match line for line. */
 final class ScopeCorpus {
     static List<String> out;
 

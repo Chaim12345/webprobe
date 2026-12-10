@@ -81,6 +81,7 @@ pub fn findings_write(
         confidence: "Tentative".into(),
         ts: webprobe_support::util::now_secs(),
         type_id: crate::scan::issue_type_id(name),
+        base_url: None,
         evidence: evidence
             .iter()
             .filter_map(|id| {
