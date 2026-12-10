@@ -1010,6 +1010,12 @@ fn audit_add(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, Aud
         crate::net::history_host(&entry),
         entry.path
     );
+    // Counted when the request is added, as Burp does: the extension can
+    // read it before the task runs.
+    let count = {
+        let config = crate::scan_config::run_config(shared).lock().clone();
+        crate::scan::burp_point_count(&String::from_utf8_lossy(&entry.req_raw), &config)
+    };
     let id = crate::tasks::enqueue_audit(
         shared,
         name,
@@ -1019,6 +1025,8 @@ fn audit_add(shared: &std::sync::Arc<Shared>, args: &Value) -> Result<Value, Aud
             ranges,
             points: 0,
             note: String::new(),
+            sent: 0,
+            count,
         },
     );
     Ok(json!(id))
@@ -1296,10 +1304,17 @@ pub fn dispatch(
             // Issues first, then owners: writers record an issue's owner
             // before the issue is visible, so every issue read here has its
             // owner in the later snapshot (#1105 review).
+            // "builtin": only the scanner's own findings. Burp's
+            // Audit.issues() leaves out what extension checks reported
+            // (golden montoya-scanner).
+            let builtin = args["builtin"].as_bool().unwrap_or(false);
+            let extension_type = webprobe_support::issues::issue_type_id("Extension generated issue");
+            let bambda_type = webprobe_support::issues::issue_type_id(webprobe_support::issues::BAMBDA_ISSUE_NAME);
             let listed: Vec<(u64, Value)> = shared
                 .issues
                 .lock()
                 .iter()
+                .filter(|i| !builtin || (i.type_id != extension_type && i.type_id != bambda_type))
                 .map(|i| (i.id, json!({"name": i.name, "detail": i.detail, "severity": i.sev, "confidence": i.confidence, "baseUrl": i.base_url.clone().unwrap_or_else(|| format!("https://{}{}", i.host, i.path))})))
                 .collect();
             let owners = tasks.as_ref().map(|_| crate::scan::issue_owners(shared));
@@ -1410,9 +1425,22 @@ pub fn dispatch(
             let mine: Vec<_> = tasks.iter().filter(|t| ids.contains(&t.id)).collect();
             let open = mine.iter().any(|t| t.state.is_open());
             let (points, note) = crate::audit_plan::totals(shared, &ids);
+            // Each item's state in Burp's words (golden montoya-scanner):
+            // Audit.statusMessage() is these, joined.
+            let states: Vec<&str> = mine
+                .iter()
+                .map(|t| match t.state {
+                    crate::tasks::TaskState::Running => "scanning",
+                    s if s.is_open() => "waiting",
+                    _ => "finished",
+                })
+                .collect();
             Ok(json!({
                 "points": points,
                 "note": note,
+                "sent": crate::audit_plan::sent(shared, &ids),
+                "count": crate::audit_plan::count(shared, &ids),
+                "states": states,
                 "requests": mine.iter().map(|t| t.done).sum::<usize>(),
                 "issues": mine.iter().map(|t| t.issues_found).sum::<usize>(),
                 "errors": mine.iter().map(|t| crate::tasks::errors_of(shared, t)).sum::<usize>(),

@@ -586,6 +586,8 @@ mod tests {
             ranges,
             points: 0,
             note: String::new(),
+            sent: 0,
+            count: 0,
         };
         crate::tasks::enqueue_audit(shared, name, entry, plan)
     }
@@ -715,6 +717,8 @@ mod tests {
                     ranges: Some(vec![span]),
                     points: 0,
                     note: String::new(),
+                    sent: 0,
+                    count: 0,
                 },
             );
         }
