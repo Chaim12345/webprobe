@@ -489,7 +489,7 @@ impl eframe::App for App {
         // so the events at the tail of a burst rely on the periodic repaint;
         // the busy cadence (200 ms) shows them promptly instead of the idle
         // one (1 s).
-        let messages = self.shared.messages.load(Ordering::SeqCst);
+        let messages = self.shared.conn.messages.load(Ordering::SeqCst);
         let fresh_traffic = messages != self.diag.last_messages;
         self.diag.last_messages = messages;
         let busy = self.shared.scan.is_busy()

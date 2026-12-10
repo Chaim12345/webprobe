@@ -2460,7 +2460,8 @@ pub fn apply_action(app: &mut crate::App, ctx: &egui::Context, action: RepAction
         }
         RepAction::ToOrganizer => {
             let first = req.lines().next().unwrap_or("").to_string();
-            let mut org = app.shared.organizer.lock();
+            let organizer_slot = app.shared.organizer();
+            let mut org = organizer_slot.lock();
             let id = org.add(&first, "", &req, &resp_text, util::now_secs());
             org.set_tool(id, "Repeater");
             drop(org);

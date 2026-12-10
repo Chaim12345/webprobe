@@ -18,6 +18,9 @@ pub struct ConnState {
     /// Burp's `http.http1.enable_keep_alive` (default off): a send with no
     /// reuse choice of its own keeps its HTTP/1 connection open.
     pub keep_alive: AtomicBool,
+    /// Monotonic counter of proxied messages, for the status bar's activity
+    /// read (was `Shared::messages`; #1309).
+    pub messages: AtomicUsize,
 }
 
 impl Default for ConnState {
@@ -32,6 +35,7 @@ impl Default for ConnState {
             opened: AtomicUsize::new(0),
             pool_hits: AtomicUsize::new(0),
             keep_alive: AtomicBool::new(false),
+            messages: AtomicUsize::new(0),
         }
     }
 }
