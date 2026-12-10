@@ -114,8 +114,9 @@ final class Factory {
                 }
                 return new Ui.MarkerV(Ui.range(((Number) a[0]).intValue(), ((Number) a[1]).intValue()));
             case "selection":
-                if (a.length == 1) return Ui.selection((ByteArray) a[0], 0, ((ByteArray) a[0]).length());
-                if (a.length == 2) return Ui.selection(Messages.bytes(new byte[0]), ((Number) a[0]).intValue(), ((Number) a[1]).intValue());
+                // burp.Zp2x: contents alone keep offsets -1..-1; offsets alone keep no contents.
+                if (a.length == 1) return Ui.selection((ByteArray) a[0], -1, -1);
+                if (a.length == 2) return Ui.selection(null, ((Number) a[0]).intValue(), ((Number) a[1]).intValue());
                 return Ui.selection((ByteArray) a[0], ((Number) a[1]).intValue(), ((Number) a[2]).intValue());
             case "urlParameter": return Messages.parameter((String) a[0], (String) a[1], burp.api.montoya.http.message.params.HttpParameterType.URL);
             case "bodyParameter": return Messages.parameter((String) a[0], (String) a[1], burp.api.montoya.http.message.params.HttpParameterType.BODY);
@@ -173,7 +174,9 @@ final class Factory {
                         .text("HotKey " + (k.length > 0 ? k[0] : "")).as(burp.api.montoya.ui.hotkey.HotKey.class);
             }
             case "auditResult": {
-                List<Object> issues = new ArrayList<>(Messages.many(a.length == 0 ? new Object[0] : new Object[] { a[0] }));
+                // burp.Zbk0: the list as given (null stays null), varargs as List.of.
+                List<?> issues = a.length == 1 && a[0] instanceof List<?> l ? l : a.length == 1 && a[0] == null ? null
+                        : List.of(a.length == 1 && a[0] instanceof Object[] arr ? arr : a);
                 return Api.obj().on("auditIssues", x -> issues).as(burp.api.montoya.scanner.AuditResult.class);
             }
             case "auditInsertionPoint": return Engine.rangePoint((String) a[0], (HttpRequest) a[1], ((Number) a[2]).intValue(), ((Number) a[3]).intValue());
@@ -184,13 +187,24 @@ final class Factory {
             case "menu": return Ui.menu(String.valueOf(a[0]), List.of());
             case "basicMenuItem": return Ui.basicMenuItem(String.valueOf(a[0]), null);
             case "actionResult": {
+                // burp.Zezb: annotations stay null when none were given.
                 Object req = a[0];
-                Object ann = a.length > 1 ? a[1] : Messages.annotations("", HighlightColor.NONE);
-                return Api.obj().on("request", x -> req).on("annotations", x -> ann).as(burp.api.montoya.http.sessions.ActionResult.class);
+                Object ann = a.length > 1 ? a[1] : null;
+                return value(Api.obj().on("request", x -> req).on("annotations", x -> ann), burp.api.montoya.http.sessions.ActionResult.class,
+                        "RequestResult{request=" + req + ", annotations=" + ann + "}", req, ann);
             }
             case "usePayload": return Engine.processed((ByteArray) a[0], burp.api.montoya.intruder.PayloadProcessingAction.USE_PAYLOAD);
             case "skipPayload": return Engine.processed(null, burp.api.montoya.intruder.PayloadProcessingAction.SKIP_PAYLOAD);
             case "payloadProcessingResult": return Engine.processed((ByteArray) a[0], (burp.api.montoya.intruder.PayloadProcessingAction) a[1]);
+            case "http2Request":
+                return Http2.request((HttpService) a[0], (List<burp.api.montoya.http.message.HttpHeader>) a[1],
+                        a[2] == null ? null : a[2] instanceof String s ? s.getBytes(StandardCharsets.ISO_8859_1) : ((ByteArray) a[2]).getBytes());
+            case "prefixFilter": {
+                String pf = (String) a[0];
+                return (burp.api.montoya.sitemap.SiteMapFilter) node -> pf == null || node.url().startsWith(pf);
+            }
+            case "settingsPanel": return new Settings.Builder();
+            case "stringSetting": case "integerSetting": case "booleanSetting": case "listSetting": return Settings.create(n, a);
             case "jsonNode": return JsonNodes.parse((String) a[0]);
             case "jsonStringNode": return JsonNodes.string((String) a[0]);
             case "jsonNumberNode": return JsonNodes.numberNode((Number) a[0]);
@@ -211,7 +225,7 @@ final class Factory {
                 break;
         }
         if (n.startsWith("persisted") && n.endsWith("List")) return Persist.list();
-        if (n.contains("TextMessage") || n.contains("BinaryMessage")) return wsAction(n, ret, a);
+        if (n.contains("TextMessage") || n.contains("BinaryMessage") || n.equals("textMessageAction") || n.equals("binaryMessageAction")) return wsAction(n, ret, a);
         if (ret.getSimpleName().endsWith("Action")) return action(n, ret, a);
         throw Api.unsupported("MontoyaObjectFactory", n);
     }
@@ -238,31 +252,86 @@ final class Factory {
     static Object wsAction(String method, Class<?> iface, Object[] a) {
         String kind = method.startsWith("drop") ? "DROP" : method.startsWith("doNotIntercept") ? "DO_NOT_INTERCEPT"
                 : method.startsWith("intercept") ? "INTERCEPT" : "CONTINUE";
-        for (Object o : a) if (o instanceof Enum<?> e) kind = e.name();
+        boolean explicit = false;
+        for (Object o : a) if (o instanceof Enum<?> e) { kind = e.name(); explicit = true; }
+        // textMessageAction(payload, null) / binaryMessageAction(payload, null): no verdict, as in Burp.
+        if (!explicit && a.length == 2) kind = null;
         Object payload = a.length == 0 || a[0] instanceof Enum<?> ? null : a[0];
-        String k = kind;
-        return Api.obj().on("action", x -> verdict(iface, k)).on("payload", x -> payload).text(kind + "(" + iface.getSimpleName() + ")").as(iface);
+        Object verdict = kind == null ? null : verdict(iface, kind);
+        boolean text = iface.getSimpleName().startsWith("Text");
+        String shown = text ? "WebSocketTextMessage{action=" + verdict + ", payload='" + payload + "'}"
+                : "WebSocketBinaryMessage{action=" + verdict + ", payload=" + payload + "}";
+        return value(Api.obj().on("action", x -> verdict).on("payload", x -> payload), iface, shown, verdict, payload);
     }
 
+    /** A handler or session-rule result as Burp makes them (burp.Ziv7, Zife,
+     *  Zr0s, Zezb): its verdict, message and annotations, which stay null
+     *  when the extension gave none (the exchange then keeps its own), with
+     *  value equality. */
     static Object action(String method, Class<?> iface, Object[] a) {
+        String m = method.toLowerCase(Locale.ROOT);
+        boolean generic = m.equals("proxyrequestreceivedaction") || m.equals("proxyresponsereceivedaction")
+                || m.equals("proxyrequesttobesentaction") || m.equals("proxyresponsetobesentaction");
         String kind = kind(method, a);
+        boolean hasEnum = false;
+        for (Object o : a) if (o instanceof Enum<?>) hasEnum = true;
         Object msg = null;
         Annotations ann = null;
         for (Object o : a) {
             if (o instanceof HttpRequest || o instanceof HttpResponse) { if (msg == null) msg = o; }
             else if (o instanceof Annotations an) ann = an;
         }
+        String simple = iface.getSimpleName();
+        boolean spoof = m.equals("spoof") || m.contains("spoof");
+        if (simple.equals("RequestToBeSentAction") && !kind.equals("DROP") && !spoof && msg == null && !m.equals("requestresult"))
+            throw new IllegalArgumentException("Request cannot be null.");
+        if (simple.equals("RequestToBeSentAction") && m.equals("requestresult") && a.length < 4 && msg == null)
+            throw new IllegalArgumentException("Request cannot be null.");
+        if (spoof && msg == null) throw new IllegalArgumentException("Response cannot be null.");
         Object message = msg;
-        // An action made without annotations carries the exchange's own.
-        Annotations annotations = ann != null ? ann : Bridge.currentAnnotations();
-        return Api.obj()
-                .on("action", x -> verdict(iface, kind))
-                .on("request", x -> message instanceof HttpRequest ? message : null)
+        Annotations annotations = ann;
+        Object verdict = generic && !hasEnum ? null : verdict(iface, spoof ? "SPOOF" : kind);
+        boolean isRequest = message instanceof HttpRequest;
+        String shown;
+        Object[] fields;
+        switch (simple) {
+            case "ResponseReceivedAction":
+                shown = "ResponseResult{response=" + message + ", annotations=" + annotations + "}";
+                fields = new Object[] { message, annotations };
+                break;
+            case "RequestToBeSentAction":
+            case "ActionResult":
+                shown = "RequestResult{request=" + (isRequest ? message : null) + ", annotations=" + annotations + "}";
+                fields = new Object[] { verdict, message, annotations };
+                break;
+            case "ProxyRequestReceivedAction":
+                shown = "RequestInitialInterceptResult{action=" + verdict + ", request=" + message + ", annotations=" + annotations + "}";
+                fields = new Object[] { verdict, message, annotations };
+                break;
+            default:
+                shown = simple + "{action=" + verdict + ", message=" + message + ", annotations=" + annotations + "}";
+                fields = new Object[] { verdict, message, annotations };
+                break;
+        }
+        return value(Api.obj()
+                .on("action", x -> verdict)
+                .on("request", x -> isRequest ? message : null)
                 .on("response", x -> message instanceof HttpResponse ? message : null)
-                .on("annotations", x -> annotations)
-                .text(kind + "(" + iface.getSimpleName() + ")")
+                .on("annotations", x -> annotations), iface, shown, fields);
+    }
+
+    /** A proxy with Burp's value semantics: equal to another of the same
+     *  interface made here with equal fields; toString as given. */
+    static Object value(Api.Obj o, Class<?> iface, String shown, Object... fields) {
+        java.util.List<Object> f = java.util.Arrays.asList(fields);
+        return o.state(new Value(iface, f))
+                .on("equals", x -> x[0] != null && java.lang.reflect.Proxy.isProxyClass(x[0].getClass()) && new Value(iface, f).equals(Api.stateOf(x[0])))
+                .on("hashCode", x -> java.util.Objects.hash(fields))
+                .text(shown)
                 .as(iface);
     }
+
+    record Value(Class<?> iface, java.util.List<Object> fields) {}
 
     /** PromptOptions.promptOptions(): the builder, with its temperature (or
      *  none) as state for Bridge.aiExecute (F-21). */
