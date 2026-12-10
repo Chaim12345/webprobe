@@ -150,14 +150,16 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
     // engine threads (issues -> tasks here, tasks -> issues in the runner).
     let locked_match_request = app
         .shared
-        .mr_request
+        .mr
+        .request
         .lock()
         .iter()
         .map(|r| project::ProjectRule::from_rule("request", r))
         .collect();
     let locked_match_response = app
         .shared
-        .mr_response
+        .mr
+        .response
         .lock()
         .iter()
         .map(|r| project::ProjectRule::from_rule("response", r))
@@ -376,7 +378,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             })
             .collect(),
         embed_client_keys,
-        streaming_responses: app.shared.streaming.lock().clone(),
+        streaming_responses: app.shared.streaming().lock().clone(),
         listener_http2: app.shared.listen.http2.load(Ordering::SeqCst),
         http2_enabled: settings.scan.http2_enabled,
         http1_keep_alive: settings.keep_alive,
@@ -778,7 +780,7 @@ fn clear_session_tools(app: &mut App) {
     // project: the forms seen (password tracking), the scripts analysed,
     // and the unique locations counted against the audit's cap. Left in
     // place, a busy project used up the next one's cap.
-    app.shared.passive.clear();
+    app.shared.passive().clear();
     app.shared.scan_cfg.locations.lock().clear();
     // Applied Bambda filters and columns are verdicts on the old rows.
     app.bambdas.tables.reset_all();
@@ -803,7 +805,7 @@ const SCAN_STOP_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 /// project does.
 pub fn install_preset_rules(app: &App) {
     // Rules that came from elsewhere (a config file, a test hook) win.
-    if !app.shared.mr_request.lock().is_empty() || !app.shared.mr_response.lock().is_empty() {
+    if !app.shared.mr.request.lock().is_empty() || !app.shared.mr.response.lock().is_empty() {
         return;
     }
     let (request, response) = project::preset_match_rules();
@@ -812,8 +814,8 @@ pub fn install_preset_rules(app: &App) {
             list.iter().map(project::ProjectRule::to_rule).collect(),
         ))
     };
-    *app.shared.mr_request.lock() = compile(&request);
-    *app.shared.mr_response.lock() = compile(&response);
+    *app.shared.mr.request.lock() = compile(&request);
+    *app.shared.mr.response.lock() = compile(&response);
 }
 
 pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) {
@@ -971,7 +973,7 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
             .map(project::ProjectIssue::to_issue)
             .collect();
         // Cross-response passive state belongs to the project it was built in.
-        app.shared.passive.clear();
+        app.shared.passive().clear();
         // Montoya extensions get this project's extensionData().
         webprobe_core::ext_host::with_host(&app.shared, |h| {
             h.restore_data(data.extension_data.clone());

@@ -892,7 +892,7 @@ impl<'a, W: Write> ProxySink<'a, W> {
         ProxySink {
             client,
             url: url.to_string(),
-            settings: shared.streaming.lock().clone(),
+            settings: shared.streaming().lock().clone(),
             head: None,
             tee: None,
             wired: 0,
@@ -1010,7 +1010,7 @@ pub fn report_stream_skips(shared: &Shared, host: &str, url: &str, head: &[u8], 
             reasons.push("response interception");
         }
     }
-    if shared.mr_response.lock().iter().any(|r| r.enabled) {
+    if shared.mr.response.lock().iter().any(|r| r.enabled) {
         reasons.push("response match and replace rules");
     }
     if !shared.ext_hooks.lock().active_hooks().is_empty() {
@@ -1230,7 +1230,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     // #939: with "Only apply to in-scope items", out-of-scope traffic
     // passes both rule lists untouched.
     let mr_on = mr_applies(shared, &host, port, use_tls, &req_session);
-    let req_rules = shared.mr_request.lock().clone();
+    let req_rules = shared.mr.request.lock().clone();
     let mut req_out = if mr_on {
         req_rules.apply_in(
             &req_session,
@@ -1463,7 +1463,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             // Rules, hooks and interception may edit what the client gets;
             // the incomplete record keeps the bytes as received.
             let received = incomplete_note.is_some().then(|| resp.clone());
-            let resp_rules = shared.mr_response.lock().clone();
+            let resp_rules = shared.mr.response.lock().clone();
             // The extension HTTP handlers see the response first; what they
             // make of it is the server's response for the proxy stage and
             // for history's original (golden montoya-http-handlers).

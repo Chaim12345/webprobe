@@ -5,9 +5,9 @@ use super::*;
 
 pub(crate) fn mr_table(ui: &mut Ui, app: &mut App, request_side: bool) {
     let saved = if request_side {
-        app.shared.mr_request.lock().rules().to_vec()
+        app.shared.mr.request.lock().rules().to_vec()
     } else {
-        app.shared.mr_response.lock().rules().to_vec()
+        app.shared.mr.response.lock().rules().to_vec()
     };
     let mut rules = saved.clone();
     crate::rules_ui::rules_editor(ui, &mut rules, request_side);
@@ -15,9 +15,9 @@ pub(crate) fn mr_table(ui: &mut Ui, app: &mut App, request_side: bool) {
     if rules != saved {
         let compiled = std::sync::Arc::new(webprobe_core::rules::CompiledMrRules::new(rules));
         if request_side {
-            *app.shared.mr_request.lock() = compiled;
+            *app.shared.mr.request.lock() = compiled;
         } else {
-            *app.shared.mr_response.lock() = compiled;
+            *app.shared.mr.response.lock() = compiled;
         }
     }
 }

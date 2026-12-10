@@ -112,12 +112,14 @@ mod wake_state;
 mod ws_state;
 pub use scan_settings::{DEFAULT_SCAN_CONCURRENCY, MAX_SCAN_CONCURRENCY, ScanSettings};
 mod crawl_state;
+mod match_replace_state;
 pub use crawl_state::CrawlState;
 mod event_log;
 pub use event_log::{
     EVENT_LOG_MAX, EventRecord, EventType, classify_source, classify_type, event_log_rows,
 };
 pub use id_counters::IdCounters;
+pub use match_replace_state::MatchReplaceState;
 pub use wake_state::WakeState;
 mod session_state;
 pub use egress_state::EgressState;

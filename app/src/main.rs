@@ -385,7 +385,7 @@ fn settings_signature(app: &App) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     app.shared.scope.lock().cache_key().hash(&mut h);
-    format!("{:?}", *app.shared.streaming.lock()).hash(&mut h);
+    format!("{:?}", *app.shared.streaming().lock()).hash(&mut h);
     format!(
         "{:?}",
         webprobe_core::scan_config::http_options(&app.shared)
@@ -396,8 +396,8 @@ fn settings_signature(app: &App) -> u64 {
     // nothing else checkpoints them.
     format!("{:?}", app.shared.ws.rules.lock().rules()).hash(&mut h);
     // The HTTP rules and their scope flag sit on the same tab (#939).
-    format!("{:?}", app.shared.mr_request.lock().rules()).hash(&mut h);
-    format!("{:?}", app.shared.mr_response.lock().rules()).hash(&mut h);
+    format!("{:?}", app.shared.mr.request.lock().rules()).hash(&mut h);
+    format!("{:?}", app.shared.mr.response.lock().rules()).hash(&mut h);
     webprobe_core::net::mr_in_scope_only(&app.shared).hash(&mut h);
     {
         let oos = webprobe_core::net::out_of_scope_requests(&app.shared);
@@ -537,7 +537,7 @@ impl eframe::App for App {
                             out.len()
                         ));
                         // verify a request rule was applied if one was preloaded
-                        if !sh.mr_request.lock().is_empty() {
+                        if !sh.mr.request.lock().is_empty() {
                             std::thread::sleep(std::time::Duration::from_millis(500));
                             let hit = sh
                                 .history
@@ -1158,7 +1158,7 @@ fn main() {
         let m = parts.next().unwrap_or_default().to_string();
         let r = parts.next().unwrap_or_default().to_string();
         if !m.is_empty() {
-            let mut list = shared.mr_request.lock().rules().to_vec();
+            let mut list = shared.mr.request.lock().rules().to_vec();
             list.push(rules::MrRule {
                 enabled: true,
                 match_: m,
@@ -1168,7 +1168,7 @@ fn main() {
                 scope: rules::MrScope::RequestHeader,
                 script: None,
             });
-            *shared.mr_request.lock() =
+            *shared.mr.request.lock() =
                 std::sync::Arc::new(webprobe_core::rules::CompiledMrRules::new(list));
         }
     }
