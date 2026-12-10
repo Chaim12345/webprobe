@@ -2355,6 +2355,14 @@ fn the_crawl_summary_lists_the_crawls_own_items() {
     // #1329 r3: the record is written through the engine's gated path,
     // not poked directly.
     app.shared.crawl.note_processed(5);
+    // #1324 C/D: two responses to one URL, as the engine counts them.
+    for _ in 0..2 {
+        app.shared
+            .crawl
+            .progress
+            .lock()
+            .note_response("http://127.0.0.1/rand");
+    }
     let ctx = egui::Context::default();
     let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 900.0));
     let mut texts: Vec<String> = Vec::new();
@@ -2384,9 +2392,18 @@ fn the_crawl_summary_lists_the_crawls_own_items() {
         "127.0.0.1",
         "/rand",
         "HTML",
+        "Site map items added:",
+        "Responses processed:",
+        "Responses queued:",
+        "> Adding response http://127.0.0.1/rand to site map",
     ] {
         assert!(joined.contains(want), "missing {want:?}");
     }
+    // #1324 C: the crawl's own counters, not the audit's.
+    let at = |label: &str| texts.iter().position(|t| t == label).expect(label);
+    assert_eq!(texts[at("Site map items added:") + 1], "1");
+    assert_eq!(texts[at("Responses processed:") + 1], "2");
+    assert!(!joined.contains("Audit items pending:"));
     assert!(
         !joined.contains("other.test"),
         "a response the crawl never processed is not a crawl item"
