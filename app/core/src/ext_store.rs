@@ -332,11 +332,13 @@ pub fn start_with(
             )?)
         }
         Kind::Wasm => {
-            // F-25 build slice b: the manifest parses and the module's
-            // SHA-256 verifies here, so a malformed or tampered extension
-            // reports its real error. The wasmtime host itself lands
-            // behind the `wasm-ext` feature with slice c; until then a
-            // verified extension still cannot start.
+            // F-25: with the default `wasm-ext` feature the manifest
+            // parses and the module's SHA-256 verifies here, so a
+            // malformed or tampered extension reports its real error.
+            // The wasmtime host itself lands with slice c; until then a
+            // verified extension still cannot start, and a build without
+            // the feature fails closed the same way.
+            #[cfg(feature = "wasm-ext")]
             let _verified =
                 webprobe_wasmext::load_verified(std::path::Path::new(item.source.trim()))
                     .map_err(|e| StartError::Wasm(e.to_string()))?;
@@ -513,11 +515,18 @@ pub fn watched_files(item: &Installed) -> Vec<PathBuf> {
             .collect(),
         Kind::Wasm => {
             let manifest = PathBuf::from(item.source.trim());
-            let mut files = vec![manifest.clone()];
-            if let Ok(module) = webprobe_wasmext::module_path_for(&manifest) {
-                files.push(module);
+            #[cfg(feature = "wasm-ext")]
+            {
+                let mut files = vec![manifest.clone()];
+                if let Ok(module) = webprobe_wasmext::module_path_for(&manifest) {
+                    files.push(module);
+                }
+                files
             }
-            files
+            #[cfg(not(feature = "wasm-ext"))]
+            {
+                vec![manifest]
+            }
         }
     }
 }
@@ -1927,6 +1936,7 @@ mod tests {
 
     /// F-25 slice b: a Wasm extension directory (extension.toml + module)
     /// with the manifest's SHA-256 matching the module.
+    #[cfg(feature = "wasm-ext")]
     fn wasm_extension_dir(tag: &str, tamper: bool) -> std::path::PathBuf {
         use sha2::Digest as _;
         let dir = std::env::temp_dir().join(format!(
@@ -1948,7 +1958,7 @@ mod tests {
         std::fs::write(
             dir.join(webprobe_wasmext::MANIFEST_FILE),
             format!(
-                "name = \"demo\"\nmodule = \"demo.wasm\"\nsha256 = \"{sha}\"\ngrants = [\"log\"]\n"
+                "version = 1\nname = \"demo\"\nmodule = \"demo.wasm\"\nsha256 = \"{sha}\"\ngrants = [\"log\"]\n"
             ),
         )
         .unwrap();
@@ -1956,6 +1966,7 @@ mod tests {
         dir
     }
 
+    #[cfg(feature = "wasm-ext")]
     #[test]
     fn wasm_extension_verifies_then_reports_the_missing_runtime() {
         let dir = wasm_extension_dir("verified", false);
@@ -1975,6 +1986,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(feature = "wasm-ext")]
     #[test]
     fn wasm_extension_with_a_tampered_module_reports_the_mismatch() {
         let dir = wasm_extension_dir("tampered", true);
@@ -1995,6 +2007,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    #[cfg(feature = "wasm-ext")]
     #[test]
     fn wasm_watched_files_cover_the_manifest_and_module() {
         let dir = wasm_extension_dir("watched", false);
@@ -2008,6 +2021,19 @@ mod tests {
         assert!(files[0].ends_with(webprobe_wasmext::MANIFEST_FILE));
         assert!(files[1].ends_with("demo.wasm"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A build without the `wasm-ext` feature verifies nothing and fails
+    /// every Wasm extension closed.
+    #[cfg(not(feature = "wasm-ext"))]
+    #[test]
+    fn without_the_feature_a_wasm_extension_fails_closed() {
+        let item = item(Kind::Wasm, "/x/extension.toml", true);
+        let shared = Shared::in_memory();
+        let err = start_with(&item, &shared, true, true)
+            .err()
+            .expect("fails closed");
+        assert!(matches!(err, StartError::WasmUnavailable), "{err}");
     }
 
     #[test]

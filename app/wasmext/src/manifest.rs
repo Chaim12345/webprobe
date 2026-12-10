@@ -16,6 +16,9 @@ pub const MAX_MANIFEST_BYTES: u64 = 64 * 1024;
 /// Largest Wasm module read. The cap exists so a load has a bound; a
 /// passive-check extension is a few hundred kilobytes of Rust.
 pub const MAX_MODULE_BYTES: u64 = 32 * 1024 * 1024;
+/// The only manifest format version this build reads. A manifest naming
+/// any other version fails closed, like an unknown key or grant.
+pub const MANIFEST_VERSION: u32 = 1;
 
 /// A capability grant this build knows how to honour. The list is closed:
 /// deserializing an unknown variant fails the whole load. Phase 1 grants
@@ -34,7 +37,12 @@ pub enum Grant {
 #[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Manifest {
-    /// Display name, matched against the installed list's entry name.
+    /// Manifest format version: [`MANIFEST_VERSION`] is the only one this
+    /// build reads; a missing or unknown version fails the load.
+    pub version: u32,
+    /// Display name shown on the Extensions tab. The installed list's
+    /// entry carries no name (its source path is the identity), so there
+    /// is nothing to match this against.
     pub name: String,
     /// Module file name relative to the manifest, never a path: no
     /// separators, no `..`, so the manifest cannot point the loader at a
@@ -78,10 +86,25 @@ pub enum WasmExtError {
 }
 
 fn read_capped(path: &Path, max: u64) -> Result<Vec<u8>, WasmExtError> {
+    // Stat first: a file already over the cap is never read into memory.
+    let size = std::fs::metadata(path)
+        .map_err(|source| WasmExtError::Read {
+            path: path.to_path_buf(),
+            source,
+        })?
+        .len();
+    if size > max {
+        return Err(WasmExtError::TooLarge {
+            path: path.to_path_buf(),
+            size,
+            max,
+        });
+    }
     let bytes = std::fs::read(path).map_err(|source| WasmExtError::Read {
         path: path.to_path_buf(),
         source,
     })?;
+    // The file could have grown between the stat and the read.
     if bytes.len() as u64 > max {
         return Err(WasmExtError::TooLarge {
             path: path.to_path_buf(),
@@ -112,6 +135,15 @@ fn parse_manifest(manifest_path: &Path) -> Result<Manifest, WasmExtError> {
         path: manifest_path.to_path_buf(),
         reason: error.to_string(),
     })?;
+    if manifest.version != MANIFEST_VERSION {
+        return Err(WasmExtError::Manifest {
+            path: manifest_path.to_path_buf(),
+            reason: format!(
+                "manifest version {} is not supported (this build reads version {MANIFEST_VERSION})",
+                manifest.version
+            ),
+        });
+    }
     if manifest.name.is_empty() {
         return Err(WasmExtError::Manifest {
             path: manifest_path.to_path_buf(),
@@ -181,7 +213,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let sha = sha256_hex(module);
         let manifest = format!(
-            "name = \"demo\"\nmodule = \"demo.wasm\"\nsha256 = \"{sha}\"\ngrants = [\"log\"]\n"
+            "version = 1\nname = \"demo\"\nmodule = \"demo.wasm\"\nsha256 = \"{sha}\"\ngrants = [\"log\"]\n"
         );
         write(dir.path(), MANIFEST_FILE, manifest.as_bytes());
         write(dir.path(), "demo.wasm", module);
@@ -278,6 +310,26 @@ mod tests {
     fn rejects_an_empty_name() {
         let (_dir, manifest_path) = extension_dir(b"module");
         edit_manifest(&manifest_path, "\"demo\"", "\"\"");
+        assert!(matches!(
+            load_verified(&manifest_path),
+            Err(WasmExtError::Manifest { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_an_unknown_version() {
+        let (_dir, manifest_path) = extension_dir(b"module");
+        edit_manifest(&manifest_path, "version = 1", "version = 2");
+        assert!(matches!(
+            load_verified(&manifest_path),
+            Err(WasmExtError::Manifest { .. })
+        ));
+    }
+
+    #[test]
+    fn rejects_a_missing_version() {
+        let (_dir, manifest_path) = extension_dir(b"module");
+        edit_manifest(&manifest_path, "version = 1\n", "");
         assert!(matches!(
             load_verified(&manifest_path),
             Err(WasmExtError::Manifest { .. })

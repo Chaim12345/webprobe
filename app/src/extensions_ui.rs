@@ -1115,6 +1115,16 @@ fn add_dialog(app: &mut App, ctx: &egui::Context) {
                     );
                 });
             });
+            if app.ext.add_kind == webprobe_core::ext_store::Kind::Wasm {
+                ui.label(
+                    RichText::new(
+                        "Wasm extensions are verified (manifest + SHA-256) but cannot start yet: the sandboxed runtime lands with F-25 slice c.",
+                    )
+                    .size(12.0)
+                    .color(theme::ink_dim()),
+                );
+                ui.add_space(4.0);
+            }
             ui.add_enabled(
                 !loading,
                 egui::Checkbox::new(
