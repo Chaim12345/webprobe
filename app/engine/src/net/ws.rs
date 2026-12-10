@@ -808,10 +808,18 @@ fn both_upgraded(upstream: &[u8], delivered: &[u8]) -> bool {
     util::parse_http(upstream).status == "101" && util::parse_http(delivered).status == "101"
 }
 
-pub fn handle_websocket<C: ProxyIo>(shared: Arc<Shared>, mut client: C, req: Vec<u8>) {
+/// `default_port` is the port a portless Host means: 80 on a direct proxy
+/// connection, the CONNECT port inside a cleartext tunnel, as for every
+/// other request the tunnel carries (`serve_plain`).
+pub fn handle_websocket<C: ProxyIo>(
+    shared: Arc<Shared>,
+    mut client: C,
+    req: Vec<u8>,
+    default_port: u16,
+) {
     let parts = util::parse_http(&req);
-    let (host, port) = host_of(&parts, 80);
-    let req_session = match apply_session_rules(&shared, &req, 80) {
+    let (host, port) = host_of(&parts, default_port);
+    let req_session = match apply_session_rules(&shared, &req, default_port) {
         Ok(request) => request,
         Err(error) => {
             shared.log(&error);
@@ -907,7 +915,7 @@ pub fn handle_websocket<C: ProxyIo>(shared: Arc<Shared>, mut client: C, req: Vec
         &req_out,
         Some(delivered.clone()),
         None,
-        80,
+        default_port,
         false,
         listener_port(&shared),
         false,
