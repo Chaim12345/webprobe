@@ -13,13 +13,19 @@ public class BambdaImportExtension implements BurpExtension {
 
     @Override
     public void initialize(MontoyaApi api) {
-        BambdaImportResult good = api.bambda().importBambda("id: 1\nname: Server header\n");
+        String fields = "function: VIEW_FILTER\nlocation: PROXY_HTTP_HISTORY\nsource: return true;\n";
+        BambdaImportResult good = api.bambda().importBambda("id: 1\nname: Server header\n" + fields);
         check(good.status() == BambdaImportResult.Status.LOADED_WITHOUT_ERRORS, "good status: " + good.status());
         check(good.importErrors().isEmpty(), "good errors: " + good.importErrors());
-        BambdaImportResult bad = api.bambda().importBambda("junk line\nsecond");
+        // A file with every field reaches the library, which may refuse it.
+        BambdaImportResult bad = api.bambda().importBambda("name: Server header\nid: 1\n" + fields);
         check(bad.status() == BambdaImportResult.Status.LOADED_WITH_ERRORS, "bad status: " + bad.status());
-        check(bad.importErrors().size() == 1 && bad.importErrors().get(0).equals("not a bambda: junk line"),
+        check(bad.importErrors().equals(java.util.List.of("not a bambda: name: Server header")),
                 "bad errors: " + bad.importErrors());
+        // Text that is not a Bambda file is refused with Burp's field check.
+        BambdaImportResult junk = api.bambda().importBambda("junk line\nsecond");
+        check(junk.importErrors().equals(java.util.List.of("id is required", "name is required", "function is required", "location is required")),
+                "junk errors: " + junk.importErrors());
         api.logging().logToError("bambda import regression passed");
     }
 }

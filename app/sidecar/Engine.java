@@ -589,13 +589,23 @@ final class Engine {
 
     static burp.api.montoya.organizer.Organizer organizer() {
         return Api.obj()
-                .on("sendToOrganizer", a -> {
-                    if (a[0] instanceof HttpRequestResponse rr) Wire.call("organizer.send", msg(rr.request(), rr.response()));
-                    else Wire.call("organizer.send", msg((HttpRequest) a[0], null));
+                // Burp 2026.7.1's argument checks (golden montoya-runtime).
+                .on("sendToOrganizer", HttpRequestResponse.class, a -> {
+                    if (a[0] == null) throw new IllegalArgumentException("RequestResponse cannot be null");
+                    HttpRequestResponse rr = (HttpRequestResponse) a[0];
+                    Wire.call("organizer.send", msg(rr.request(), rr.response()));
+                    return null;
+                })
+                .on("sendToOrganizer", HttpRequest.class, a -> {
+                    if (a[0] == null) throw new IllegalArgumentException("Request cannot be null");
+                    Wire.call("organizer.send", msg((HttpRequest) a[0], null));
                     return null;
                 })
                 .on("items", 0, a -> organizerItems())
-                .on("items", 1, a -> filtered(organizerItems(), a[0], "matches"))
+                .on("items", 1, a -> {
+                    if (a[0] == null) throw new NullPointerException();
+                    return filtered(organizerItems(), a[0], "matches");
+                })
                 .as(burp.api.montoya.organizer.Organizer.class);
     }
 
@@ -642,10 +652,13 @@ final class Engine {
                     }
                     return out;
                 })
+                // setCookie(name, value, path, domain, expiration), as Burp
+                // reads its arguments (golden montoya-runtime).
                 .on("setCookie", a -> {
+                    if (a[0] == null) throw new IllegalArgumentException("Name must not be null.");
                     Long exp = a[4] instanceof java.time.ZonedDateTime z ? z.toEpochSecond() : null;
                     Wire.call("cookiejar.set", "{\"name\":" + Wire.Json.esc((String) a[0]) + ",\"value\":" + Wire.Json.esc((String) a[1]) + ",\"domain\":"
-                            + Wire.Json.esc((String) a[2]) + ",\"path\":" + Wire.Json.esc(a[3] == null ? "/" : (String) a[3]) + ",\"expires\":" + exp + "}");
+                            + Wire.Json.esc((String) a[3]) + ",\"path\":" + Wire.Json.esc(a[2] == null ? "/" : (String) a[2]) + ",\"expires\":" + exp + "}");
                     return null;
                 })
                 .as(burp.api.montoya.http.sessions.CookieJar.class);
@@ -876,7 +889,8 @@ final class Engine {
 
     @SuppressWarnings("unchecked")
     static Object importBCheck(Object[] a) {
-        String script = String.valueOf(a[0]);
+        if (a[0] == null) throw new NullPointerException("Cannot invoke \"java.lang.CharSequence.length()\" because \"this.text\" is null");
+        String script = (String) a[0];
         boolean loadAnyway = a.length > 1 && Boolean.TRUE.equals(a[1]);
         Map<String, Object> r = (Map<String, Object>) Wire.call("scanner.import-bcheck",
                 "{\"script\":" + Wire.Json.esc(script) + ",\"loadAnyway\":" + loadAnyway + "}");

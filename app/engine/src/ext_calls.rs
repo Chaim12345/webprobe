@@ -632,7 +632,8 @@ pub fn new_project_id() -> String {
 }
 
 /// The name and id Montoya's `project()` reports for a project file: the
-/// file name without its extension, and a UUID derived from the path. The
+/// file name with its extension, as Burp 2026.7.1 reports it (golden
+/// montoya-runtime: `s.burp`), and a UUID derived from the path. The
 /// id is only what a file from before ids were saved migrates to
 /// ([`open_project_identity`]).
 /// No path, or the temporary recovery project, reads as "WebProbe project".
@@ -645,7 +646,8 @@ fn project_identity(path: &str) -> (String, String) {
     let name = if path.is_empty() || stem.is_empty() || stem.starts_with("webprobe-temporary-") {
         "WebProbe project".to_string()
     } else {
-        stem
+        file.file_name()
+            .map_or(stem, |n| n.to_string_lossy().into_owned())
     };
     // FNV-1a, 128 bits: no new dependency, and the same value on every run.
     let mut h: u128 = 0x6c62272e07bb014262b821756295c58d;
@@ -1429,10 +1431,19 @@ pub fn dispatch(
         }
         // Montoya bambda().importBambda(text): add the script to the
         // library (M4 row 4, #612).
-        "bambda.import" => match BAMBDA_IMPORTER.get() {
-            Some(import) => Ok(json!({"errors": import(args["text"].as_str().unwrap_or_default())})),
-            None => Err(CallError::Unsupported(op.to_string())),
-        },
+        // Burp's own field check runs first, so a file Burp refuses is
+        // refused with Burp's words before the library sees it.
+        "bambda.import" => {
+            let text = args["text"].as_str().unwrap_or_default();
+            let missing = webprobe_bambda::bambda_library::import_field_errors(text);
+            if !missing.is_empty() {
+                return Ok(json!({ "errors": missing }));
+            }
+            match BAMBDA_IMPORTER.get() {
+                Some(import) => Ok(json!({"errors": import(text)})),
+                None => Err(CallError::Unsupported(op.to_string())),
+            }
+        }
         // Montoya ai() (F-21): isEnabled is configuration; the prompt
         // execute overloads are one blocking completion behind the
         // per-extension, per-session consent and the 64 KB content cap.
@@ -1518,11 +1529,12 @@ pub fn dispatch(
                 let macros = shared.session.macros.lock().clone();
                 s.insert("macros".into(), crate::burp_config::export_macros(&macros));
             }
+            crate::burp_config::nest_project_options(&mut all);
             let paths: Vec<String> = args["paths"]
                 .as_array()
                 .map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
                 .unwrap_or_default();
-            let chosen = crate::burp_config::select_paths(&all, &paths);
+            let chosen = crate::burp_config::select_paths_or_all(&all, &paths);
             // The notes describe target.scope; log them only when the
             // caller's paths keep that section in the export.
             if crate::burp_config::scope_notes_apply(&all, &chosen, &paths) {
@@ -1530,7 +1542,7 @@ pub fn dispatch(
                     shared.log(&note);
                 }
             }
-            Ok(Value::String(serde_json::to_string_pretty(&chosen).map_err(|e| CallError::Failed(e.to_string()))?))
+            Ok(Value::String(crate::burp_config::burp_json(&chosen)))
         }
         // The extension imports project options JSON. The HTTP/2 switch,
         // HTTP/1 keep-alive, the streaming-response settings, the match and
@@ -1679,8 +1691,8 @@ pub fn dispatch(
                 .as_array()
                 .map(|a| a.iter().filter_map(|p| p.as_str().map(str::to_string)).collect())
                 .unwrap_or_default();
-            let chosen = crate::burp_config::select_paths(&all, &paths);
-            Ok(Value::String(serde_json::to_string_pretty(&chosen).map_err(|e| CallError::Failed(e.to_string()))?))
+            let chosen = crate::burp_config::select_paths_or_all(&all, &paths);
+            Ok(Value::String(crate::burp_config::burp_json(&chosen)))
         }
         // The extension imports user options JSON. The modelled REST API
         // settings are stored in the API state; the running API server is
@@ -1787,6 +1799,10 @@ pub fn dispatch(
         // cannot run either way.
         "scanner.import-bcheck" => {
             let script = args["script"].as_str().unwrap_or_default().to_string();
+            // Burp's message for an empty script (burp.Zbsh).
+            if script.trim().is_empty() {
+                return Ok(json!({"status": "LOADED_WITH_ERRORS", "errors": ["Content was blank."]}));
+            }
             match webprobe_bcheck::bcheck::parse(&script) {
                 Ok(_) => {
                     let slot = crate::scan_config::shared_config(shared);
@@ -1868,10 +1884,35 @@ mod tests {
     fn bambda_import_reports_the_importers_errors() {
         register_bambda_import(fake_bambda_import);
         let shared = Shared::in_memory();
-        let ok = dispatch(&shared, "x", "bambda.import", &json!({"text": "id: 1"})).unwrap();
+        let fields = "function: VIEW_FILTER\nlocation: PROXY_HTTP_HISTORY\nsource: return true;\n";
+        let ok = dispatch(
+            &shared,
+            "x",
+            "bambda.import",
+            &json!({"text": format!("id: 1\nname: n\n{fields}")}),
+        )
+        .unwrap();
         assert_eq!(ok["errors"], json!([]));
+        // A file Burp's check accepts goes to the importer, which may still refuse it.
+        let refused = dispatch(
+            &shared,
+            "x",
+            "bambda.import",
+            &json!({"text": format!("name: n\nid: 1\n{fields}")}),
+        )
+        .unwrap();
+        assert_eq!(refused["errors"], json!(["not a bambda: name: n"]));
+        // Burp's field check runs first (golden montoya-runtime).
         let bad = dispatch(&shared, "x", "bambda.import", &json!({"text": "junk"})).unwrap();
-        assert_eq!(bad["errors"], json!(["not a bambda: junk"]));
+        assert_eq!(
+            bad["errors"],
+            json!([
+                "id is required",
+                "name is required",
+                "function is required",
+                "location is required"
+            ])
+        );
     }
 
     /// F-21: `ai.enabled` is configuration; consent is per extension per
@@ -2025,7 +2066,10 @@ mod tests {
     #[test]
     fn project_identity_names_the_file_and_keeps_its_id() {
         let (name, id) = project_identity("/home/u/work/acme-audit.json");
-        assert_eq!(name, "acme-audit");
+        assert_eq!(
+            name, "acme-audit.json",
+            "Burp names a project by its file name"
+        );
         assert_eq!(id.len(), 36);
         assert_eq!(id.matches('-').count(), 4);
         assert_eq!(id.as_bytes()[14], b'5', "version nibble: {id}");
@@ -2058,7 +2102,7 @@ mod tests {
         // A file from before ids were saved: its path's id, as before.
         open_project_identity(&shared, "/p/site.json", Some(""));
         let open = dispatch(&shared, "x", "project.info", &json!({})).unwrap();
-        assert_eq!(open["name"], "site");
+        assert_eq!(open["name"], "site.json");
         assert_eq!(open["id"], project_identity("/p/site.json").1);
     }
 
@@ -2720,7 +2764,7 @@ mod tests {
                 "server_to_client_messages": true,
             })
         );
-        let oos = &all["connections"]["out_of_scope_requests"];
+        let oos = &all["project_options"]["connections"]["out_of_scope_requests"];
         assert_eq!(oos["drop_all_out_of_scope"], false);
         assert_eq!(oos["scope_option"], "suite");
         let import = |text: &str| {
@@ -2748,7 +2792,7 @@ mod tests {
             false
         );
         assert_eq!(
-            again["connections"]["out_of_scope_requests"]["drop_all_out_of_scope"],
+            again["project_options"]["connections"]["out_of_scope_requests"]["drop_all_out_of_scope"],
             true
         );
         // A wrong type and an unknown key are reported and left alone.
@@ -2825,7 +2869,7 @@ mod tests {
             serde_json::from_str(text.as_str().unwrap()).unwrap()
         };
         let all = export(&shared);
-        let jar = &all["sessions"]["cookie_jar"];
+        let jar = &all["project_options"]["sessions"]["cookie_jar"];
         assert_eq!(jar["monitor_proxy"], true);
         for key in [
             "monitor_scanner",
@@ -2863,7 +2907,7 @@ mod tests {
             "only keys present change"
         );
         assert_eq!(
-            export(&shared)["sessions"]["cookie_jar"]["monitor_repeater"],
+            export(&shared)["project_options"]["sessions"]["cookie_jar"]["monitor_repeater"],
             true
         );
         let log = shared.events.lock().join("\n");
@@ -2889,7 +2933,10 @@ mod tests {
             let text = dispatch(s, "x", "suite.project-options", &json!({})).unwrap();
             serde_json::from_str(text.as_str().unwrap()).unwrap()
         };
-        assert_eq!(export(&shared)["sessions"]["macros"]["macros"], json!([]));
+        assert_eq!(
+            export(&shared)["project_options"]["sessions"]["macros"]["macros"],
+            json!([])
+        );
         let burp = include_str!(
             "../../../qa/burp-captures-2026-12-09/macro/project-options-with-macro.json"
         );
@@ -2910,7 +2957,7 @@ mod tests {
             .cloned()
             .unwrap();
         assert_eq!(
-            again["sessions"]["macros"]["macros"][0]["description"],
+            again["project_options"]["sessions"]["macros"]["macros"][0]["description"],
             want
         );
         // Importing the export again replaces the same-named macro.
@@ -2985,7 +3032,7 @@ mod tests {
         let all = dispatch(&shared, "x", "suite.project-options", &json!({})).unwrap();
         let all: Value = serde_json::from_str(all.as_str().unwrap()).unwrap();
         assert_eq!(all["proxy"]["request_listeners"][0]["listener_port"], 8089);
-        assert!(all["http"]["http2"]["enable_http2"].is_boolean());
+        assert!(all["project_options"]["http"]["http2"]["enable_http2"].is_boolean());
         let part = dispatch(
             &shared,
             "x",
@@ -2994,7 +3041,7 @@ mod tests {
         )
         .unwrap();
         let part: Value = serde_json::from_str(part.as_str().unwrap()).unwrap();
-        assert!(part.get("http").is_none());
+        assert!(part.pointer("/project_options/http").is_none());
         assert_eq!(part["proxy"]["request_listeners"][0]["listener_port"], 8089);
     }
 
@@ -3007,13 +3054,13 @@ mod tests {
             &shared,
             "x",
             "suite.project-options",
-            &json!({"paths": ["http.streaming_responses"]}),
+            &json!({"paths": ["project_options.http.streaming_responses"]}),
         )
         .unwrap();
         let part: Value = serde_json::from_str(part.as_str().unwrap()).unwrap();
-        assert!(part["http"].get("http2").is_none());
+        assert!(part["project_options"]["http"].get("http2").is_none());
         assert_eq!(
-            part["http"]["streaming_responses"],
+            part["project_options"]["http"]["streaming_responses"],
             json!({"urls": [], "use_text_event_stream_header": true, "store": true, "strip_chunked_encoding_metadata": true})
         );
         let import = |json: &str| {
@@ -3060,11 +3107,11 @@ mod tests {
         let again = dispatch(&shared, "x", "suite.project-options", &json!({})).unwrap();
         let again: Value = serde_json::from_str(again.as_str().unwrap()).unwrap();
         assert_eq!(
-            again["http"]["streaming_responses"]["urls"],
+            again["project_options"]["http"]["streaming_responses"]["urls"],
             json!(["https://a.test/live"])
         );
         assert_eq!(
-            again["http"]["streaming_responses"]["use_text_event_stream_header"],
+            again["project_options"]["http"]["streaming_responses"]["use_text_event_stream_header"],
             json!(false)
         );
     }
