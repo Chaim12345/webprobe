@@ -376,6 +376,12 @@ final class Messages {
              if (target.contains("://")) { int h = target.indexOf('#'); return h < 0 ? target : target.substring(0, h); }
              return (noService ? "" : svc.origin()) + path;
          })
+         // HttpRequest.isInScope / InterceptedRequest.isInScope: the
+         // engine's Target scope for the request's URL (golden montoya-proxy).
+         .on("isInScope", a -> {
+             String url = target.contains("://") ? target : noService ? "" : svc.origin() + path;
+             return !url.isEmpty() && Boolean.TRUE.equals(Wire.call("scope.in", "{\"url\":" + Wire.Json.esc(url) + "}"));
+         })
          .on("method", a -> method)
          .on("path", a -> path)
          .on("query", a -> q < 0 ? "" : path.substring(q + 1))

@@ -1294,17 +1294,30 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             ));
             return true;
         }
-        let body = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>WebProbe: request dropped</title></head><body><h1>Request dropped</h1><p>An extension dropped the request. It was not sent to the destination server.</p></body></html>";
-        let response = format!(
-            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
-            body.len()
+        // Burp's error page (HEAD gets the headers only), and the request
+        // stays in Proxy history without a response (golden montoya-proxy).
+        let page = super::error_page::error_response(
+            super::error_page::REQUEST_DROPPED,
+            !parts.method.eq_ignore_ascii_case("HEAD"),
         );
-        let _ = stream.write_all(response.as_bytes());
-        // HEAD carries the same representation metadata as GET, but no body.
-        if !parts.method.eq_ignore_ascii_case("HEAD") {
-            let _ = stream.write_all(body.as_bytes());
-        }
+        let _ = stream.write_all(&page);
         let _ = stream.flush();
+        record(
+            shared,
+            &req_out,
+            None,
+            None,
+            default_port,
+            use_tls,
+            listener_port(shared),
+            was_edited,
+            &ann,
+            Originals {
+                req: original_request(&req, &req_out),
+                resp: None,
+                timing: None,
+            },
+        );
         shared.log("Request dropped by an extension hook");
         return true;
     }
@@ -1427,6 +1440,30 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                 &mut resp,
                 &mut ann,
             ) {
+                // Burp's error page goes to the client; history keeps the
+                // response as the server sent it (golden montoya-proxy).
+                let page = super::error_page::error_response(
+                    super::error_page::RESPONSE_DROPPED,
+                    !parts.method.eq_ignore_ascii_case("HEAD"),
+                );
+                let _ = stream.write_all(&page);
+                let _ = stream.flush();
+                record(
+                    shared,
+                    &req_out,
+                    Some(upstream),
+                    None,
+                    default_port,
+                    use_tls,
+                    listener_port(shared),
+                    was_edited,
+                    &ann,
+                    Originals {
+                        req: original_request(&req, &req_out),
+                        resp: None,
+                        timing: up_timing,
+                    },
+                );
                 shared.log("Response dropped by an extension hook");
                 return true;
             }
