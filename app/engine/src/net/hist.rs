@@ -478,9 +478,12 @@ pub fn burp_mime_of(entry: &HistEntry) -> &'static str {
         return "";
     };
     let parts = webprobe_support::util::parse_http(resp);
-    let value =
-        webprobe_support::util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
-    webprobe_support::mime::burp_mime(&value, &resp[parts.head_len.min(resp.len())..])
+    let types = parts
+        .headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("Content-Type"))
+        .map(|(_, v)| v.as_str());
+    webprobe_support::mime::burp_mime_all(types, &resp[parts.head_len.min(resp.len())..])
 }
 
 #[cfg(test)]

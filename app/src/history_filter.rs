@@ -209,10 +209,12 @@ impl HistoryFilter {
             "script" => self.show_script,
             "XML" => self.show_xml,
             "CSS" => self.show_css,
-            "JSON" | "text" => self.show_other_text,
-            "PNG" | "JPEG" | "GIF" | "ICO" | "image" => self.show_images,
+            // Burp files JSON under script (burp.Zsvz), and RTF with other text.
+            "JSON" => self.show_script,
+            "text" | "RTF" => self.show_other_text,
+            "PNG" | "JPEG" | "GIF" | "BMP" | "TIFF" | "image" => self.show_images,
             "flash" => self.show_flash,
-            "app" => self.show_other_binary,
+            "app" | "sound" | "video" | "woff" => self.show_other_binary,
             _ => true,
         };
         if !shown {
