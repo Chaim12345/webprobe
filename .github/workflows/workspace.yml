@@ -96,6 +96,41 @@ jobs:
       # the workspace run above.
       - name: Extension store with the wasm-ext feature off
         run: cargo test -p webprobe-core --no-default-features --lib ext_store --locked
+      # F-25 (#1316): webprobe-wasmext's own default feature set leaves its
+      # `runtime` feature (the wasmtime host) off, and the host tests are
+      # cfg'd out without it. Name the feature so CI is their executed
+      # runner whatever the workspace run unifies, then assert every host
+      # and engine test is in the binary so the job goes red instead of
+      # silently skipping them (CTO ruling on the slice c PR).
+      - name: Wasmtime host tests (F-25, wasmext runtime feature)
+        run: cargo test -p webprobe-wasmext --features runtime --locked
+      - name: Wasmtime host tests are present, not silently skipped
+        run: |
+          listing="$(cargo test -p webprobe-wasmext --features runtime --locked -- --list)"
+          missing=0
+          for t in \
+            host::tests::registers_and_reports \
+            host::tests::undeclared_wasi_import_fails_closed \
+            host::tests::undeclared_grant_import_fails_closed \
+            host::tests::wrong_signature_import_fails_at_link \
+            host::tests::duplicate_check_names_are_rejected \
+            host::tests::infinite_loop_is_cut \
+            host::tests::out_of_bounds_write_traps \
+            host::tests::issue_flood_is_capped \
+            host::tests::malformed_and_component_bytes_fail_closed \
+            host::tests::oversized_exchange_skips \
+            host::tests::unknown_check_id_skips \
+            host::tests::guests_are_stateless_across_calls \
+            host::tests::log_lines_are_capped \
+            engine::tests::memory64_is_rejected \
+            engine::tests::relaxed_simd_is_rejected \
+            engine::tests::tail_call_is_rejected \
+            engine::tests::fuel_is_metered \
+            engine::tests::plain_core_modules_still_compile \
+          ; do
+            echo "$listing" | grep -q "^${t}: test$" || { echo "MISSING wasmtime test: $t"; missing=1; }
+          done
+          [ "$missing" -eq 0 ] && echo "all 18 wasmtime host/engine tests present in the test binary"
 
   jvm-bridge:
     needs: changes
