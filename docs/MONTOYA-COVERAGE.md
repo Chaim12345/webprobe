@@ -46,6 +46,8 @@ Intruder value types behave as Burp 2026.7.1's on a 53-call corpus (`qa/burp-cap
 
 JSON nodes (`JsonNode.jsonNode`, the `json*Node` factories, object and array editing, typed getters, conversions, `toJsonString`) behave as Burp 2026.7.1's on a 180-call corpus (`qa/burp-captures-2026-12-09/montoya-json/`), including its lenient parsing (unquoted names, trailing commas and single quotes are accepted; a number beyond a long is not), numbers held in the smallest Java type that fits (`5` is a Byte, `12.75` a Float), hash order for a new object node and source order for a parsed one, and null values: `putString`/`addString` refuse null at once ("Value is null"), while a null node or key is accepted and fails only when printed.
 
+Handler action results (proxy HTTP and WebSocket actions, HTTP handler actions including spoof, WebSocket handler actions) match Burp 2026.7.1's on a 55-call corpus (`qa/burp-captures-2026-12-09/montoya-actions/`), including annotations left null when none are given, a null message kept as null, and `RequestToBeSentAction.continueWith(null)` refused with "Request cannot be null.".
+
 Session handling: extension actions are available as the rule action "invoke extension"; they receive
 an empty macro list.
 
