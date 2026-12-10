@@ -1265,6 +1265,13 @@ pub fn upstream_and_deliver<S: ProxyIo>(
         &mut req_out,
         &mut ann,
     ) {
+        // #1383: "Drop all out-of-scope requests" (#831) comes before a
+        // handler's early answer: out of scope, the connection closes as
+        // #831 closes it and the handler's answer never reaches the wire.
+        if let Some(why) = super::out_of_scope_drop(shared, use_tls, &host, port, &req_out) {
+            shared.log(&why);
+            return true;
+        }
         // An HTTP handler's spoof: the browser gets the handler's response
         // byte for byte, nothing goes upstream, and no response rule, hook
         // or interception runs on it (Burp 2026.7,
@@ -1329,6 +1336,11 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     let req_hist = req_out.clone();
     let http_svc = webprobe_support::ext::HttpService::new(&host, port, use_tls);
     if !shared.ext_handle_http_request("Proxy", &http_svc, &mut req_out, &mut ann) {
+        // #1383: as for the proxy handlers above.
+        if let Some(why) = super::out_of_scope_drop(shared, use_tls, &host, port, &req_out) {
+            shared.log(&why);
+            return true;
+        }
         let page = match ann.spoofed_response.take() {
             Some(spoofed) => spoofed,
             None => super::error_page::error_response(
