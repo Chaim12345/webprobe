@@ -49,11 +49,9 @@ final class Factory {
                 }
                 return Messages.headerLine((String) a[0]);
             case "byteArray":
-                if (a[0] instanceof int[] ints) {
-                    byte[] b = new byte[ints.length];
-                    for (int i = 0; i < b.length; i++) b[i] = (byte) ints[i];
-                    return Messages.bytes(b);
-                }
+                // Burp's factory gives null for null (burp.Zg_d.Zh, Zn, Zg).
+                if (a[0] == null) return null;
+                if (a[0] instanceof int[] ints) return Messages.bytes(Bytes.lowBytes(ints));
                 return Messages.bytes(a[0] instanceof String s ? Messages.lowBytes(s) : raw(a[0]));
             case "byteArrayOfLength": return Messages.bytes(new byte[((Number) a[0]).intValue()]);
             case "httpService":
