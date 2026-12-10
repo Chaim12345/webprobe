@@ -12,8 +12,7 @@ use sha2::Digest as _;
 use webprobe_wasmext::{Host, MANIFEST_FILE, Outcome, load_verified};
 
 /// sha256 of the committed `server-header.wasm` (build-guest.sh prints it).
-const ARTIFACT_SHA256: &str =
-    "102d41b7c581c466872d6ceeafff9daa6a5ce553c61b2a0ffc4ae449e659e5aa";
+const ARTIFACT_SHA256: &str = "102d41b7c581c466872d6ceeafff9daa6a5ce553c61b2a0ffc4ae449e659e5aa";
 const CHECK_NAME: &str = "Wasm sample: Server header disclosure";
 const DETAIL: &str = "the response discloses its Server header";
 
