@@ -420,6 +420,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                                             secure: e.https,
                                             request: e.req_raw.to_vec(),
                                             response: e.resp_raw.as_ref().map(|b| b.to_vec()),
+                                            item: None,
                                         })
                                         .or_else(|| {
                                             // No target set: an action still runs

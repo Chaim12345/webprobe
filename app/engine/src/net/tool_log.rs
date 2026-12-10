@@ -222,6 +222,9 @@ pub struct ToolExchange {
     /// The messages, each cut at [`TOOL_LOG_MESSAGE_MAX`] bytes.
     pub request: Arc<[u8]>,
     pub response: Option<Arc<[u8]>>,
+    /// When the request went out and how long the response took (Burp's
+    /// `timingData()` on a Logger item); `None` where not measured.
+    pub timing: Option<webprobe_support::hist::Timing>,
 }
 
 /// Bytes of each message kept for the Logger's detail pane.
@@ -393,5 +396,6 @@ pub fn log_tool_exchange(
             mime,
             request: keep(request),
             response: up.resp.as_deref().map(keep),
+            timing: up.timing,
         }));
 }

@@ -565,11 +565,12 @@ pub fn send_tls_inner(
         match conn.exchange(&h2req, sink.as_deref_mut()) {
             Ok(resp) => {
                 shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
+                let timing = conn.last_timing();
                 if keep_h2 && conn.idle() {
                     restore_after_stream(&mut conn);
                     shared.egress.h2_pool.lock().insert(h2key, conn);
                 }
-                return Ok((resp, "HTTP/2", None));
+                return Ok((resp, "HTTP/2", timing));
             }
             Err(e) if e.retryable() || !conn.committed() => {
                 // Proven not processed (typed GOAWAY/REFUSED_STREAM) or the
@@ -648,12 +649,13 @@ pub fn send_tls_inner(
         scanner_send_admission(shared)?;
         match conn.exchange(&h2req, sink.as_deref_mut()) {
             Ok(resp) => {
+                let timing = conn.last_timing();
                 // Pool the connection for the next request to this origin.
                 if keep_h2 && !custom_sni && !force_h2 && conn.idle() {
                     restore_after_stream(&mut conn);
                     shared.egress.h2_pool.lock().insert(h2key, conn);
                 }
-                return Ok((resp, protocol, None));
+                return Ok((resp, protocol, timing));
             }
             Err(e) if e.retryable() => {
                 // The server never processed the stream (GOAWAY/
@@ -670,7 +672,9 @@ pub fn send_tls_inner(
                                 .on_stream_idle(stream_idle);
                             #[cfg(test)]
                             scanner_send_admission(shared)?;
-                            let r = retry_conn.exchange(&h2req, sink.as_deref_mut());
+                            let r = retry_conn
+                                .exchange(&h2req, sink.as_deref_mut())
+                                .map(|resp| (resp, retry_conn.last_timing()));
                             if r.is_ok() && keep_h2 && !custom_sni && !force_h2 && retry_conn.idle()
                             {
                                 restore_after_stream(&mut retry_conn);
@@ -683,7 +687,7 @@ pub fn send_tls_inner(
                     }
                     _ => Err(e.message()),
                 };
-                return retried.map(|r| (r, protocol, None));
+                return retried.map(|(r, timing)| (r, protocol, timing));
             }
             Err(e) => return Err(e.message()),
         }

@@ -121,6 +121,7 @@ mod tests {
 
     fn exchange(path: &str) -> ToolExchange {
         ToolExchange {
+            timing: None,
             ts: 0,
             tool: "Repeater",
             host: "a.test".into(),

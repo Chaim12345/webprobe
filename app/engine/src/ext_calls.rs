@@ -402,14 +402,25 @@ fn origin(v: &Value) -> (String, bool) {
 }
 
 fn entry_json(e: &HistEntry) -> Value {
-    let mut v = json!({
-        "id": e.id, "request": util::b64_encode(&e.req_raw), "host": e.host, "port": e.port, "secure": e.https,
-        "notes": e.note.clone().unwrap_or_default(), "edited": e.edited, "time": e.ts, "listenerPort": e.listener_port,
-        "highlight": e.highlight.and_then(|i| crate::ext_host::HIGHLIGHT_COLOURS.get(i as usize).copied()),
-    });
+    let mut v = history_item_meta(e);
+    v["request"] = util::b64_encode(&e.req_raw).into();
     if let Some(r) = &e.resp_raw {
         v["response"] = util::b64_encode(r).into();
     }
+    v
+}
+
+/// A Proxy history item as the Montoya bridge builds a
+/// `ProxyHttpRequestResponse` from it (`Engine.historyItem`), without the
+/// request and response, which the caller adds: the notes, highlight, edited
+/// flag, time, listener port, the response before the proxy changed it, and
+/// the timing. Bambda rows carry it beside their own message bytes.
+pub fn history_item_meta(e: &HistEntry) -> Value {
+    let mut v = json!({
+        "id": e.id, "host": e.host, "port": e.port, "secure": e.https,
+        "notes": e.note.clone().unwrap_or_default(), "edited": e.edited, "time": e.ts, "listenerPort": e.listener_port,
+        "highlight": e.highlight.and_then(|i| crate::ext_host::HIGHLIGHT_COLOURS.get(i as usize).copied()),
+    });
     // #942: an auto-modified item's messages before the proxy's rules,
     // hooks or interception changed them.
     if let Some(r) = &e.orig_req {
@@ -418,12 +429,16 @@ fn entry_json(e: &HistEntry) -> Value {
     if let Some(r) = &e.orig_resp {
         v["originalResponse"] = util::b64_encode(r).into();
     }
-    // Burp's timingData(): when the request went out, and the nanoseconds to
-    // the response's first and last byte (null where not measured).
     if let Some(t) = e.timing {
-        v["timing"] = json!({ "sent": t.sent_ms, "start": t.start_nanos, "end": t.end_nanos });
+        v["timing"] = timing_json(t);
     }
     v
+}
+
+/// Burp's timingData(): when the request went out, and the nanoseconds to
+/// the response's first and last byte (null where not measured).
+pub fn timing_json(t: webprobe_support::hist::Timing) -> Value {
+    json!({ "sent": t.sent_ms, "start": t.start_nanos, "end": t.end_nanos })
 }
 
 /// A message an extension handed over, as a history entry.
@@ -648,12 +663,24 @@ fn timeout_notice(opts: &SendOpts, up: &crate::net::Upstream) -> Option<&'static
 /// (`ext_host::SendOpts`): HTTP mode and SNI as scopes, the response timeout
 /// on an explicit send context (HTTP/1 only), redirects followed per mode
 /// (max 10 hops).
+#[cfg(test)]
 fn send_with_opts(
     shared: &Shared,
     svc: &webprobe_support::ext::HttpService,
     req: &[u8],
     opts: Option<&SendOpts>,
 ) -> Result<Vec<u8>, SendError> {
+    send_with_opts_timed(shared, svc, req, opts).map(|(resp, _)| resp)
+}
+
+/// [`send_with_opts`], with the timing of the exchange whose response it
+/// returns (the last hop's, after redirects).
+fn send_with_opts_timed(
+    shared: &Shared,
+    svc: &webprobe_support::ext::HttpService,
+    req: &[u8],
+    opts: Option<&SendOpts>,
+) -> Result<(Vec<u8>, Option<webprobe_support::hist::Timing>), SendError> {
     let opts = opts.cloned().unwrap_or_default();
     let _h2 = opts.mode.map(crate::net::http2_scope);
     let _sni = crate::net::sni_scope_opt(opts.sni.clone());
@@ -675,16 +702,17 @@ fn send_with_opts(
         if let Some(line) = timeout_notice(&opts, &up) {
             shared.log(line);
         }
+        let timing = up.timing;
         let resp = up.resp.ok_or_else(|| {
             SendError::NoResponse(up.error.unwrap_or_else(|| "no response".to_string()))
         })?;
         let Some((next_svc, next_req)) =
             redirect_next(shared, svc, &svc_cur, &body, &resp, opts.redirect)
         else {
-            return Ok(resp);
+            return Ok((resp, timing));
         };
         if hops >= 10 {
-            return Ok(resp);
+            return Ok((resp, timing));
         }
         hops += 1;
         svc_cur = next_svc;
@@ -1009,7 +1037,9 @@ pub fn host_link(shared: &std::sync::Arc<Shared>) -> std::sync::Arc<crate::ext_h
     std::sync::Arc::new(crate::ext_host::HostLink {
         send: Box::new(move |svc, req, opts| {
             let shared = a.upgrade().ok_or("WebProbe is shutting down")?;
-            send_with_opts(&shared, svc, req, opts).map_err(|e| e.to_string())
+            send_with_opts_timed(&shared, svc, req, opts)
+                .map(|(response, timing)| crate::ext_host::Sent { response, timing })
+                .map_err(|e| e.to_string())
         }),
         event: Box::new(move |level, msg| {
             if let Some(shared) = b.upgrade() {

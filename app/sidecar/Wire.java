@@ -70,6 +70,14 @@ final class Wire {
 
     static byte[] sendRequest(byte[] raw, String host, int port, boolean secure, String[] error,
                               String httpMode, String sni, Long timeoutMs, String redirectMode) {
+        return sendRequest(raw, host, port, secure, error, httpMode, sni, timeoutMs, redirectMode, null);
+    }
+
+    /** As above; `timing`, when given, receives the host's timing of the
+     *  exchange (when the request went out, nanoseconds to the response's
+     *  first and last byte), or null where it was not measured. */
+    static byte[] sendRequest(byte[] raw, String host, int port, boolean secure, String[] error,
+                              String httpMode, String sni, Long timeoutMs, String redirectMode, Object[] timing) {
         int sid = NEXT_SID.getAndIncrement();
         CompletableFuture<Map<String, Object>> f = new CompletableFuture<>();
         PENDING.put(sid, f);
@@ -83,6 +91,7 @@ final class Wire {
         try {
             Map<String, Object> r = f.get(120, TimeUnit.SECONDS);
             Object resp = r.get("raw");
+            if (timing != null) timing[0] = r.get("timing");
             if (resp instanceof String s) return unb64(s);
             error[0] = String.valueOf(r.getOrDefault("error", "no response"));
             return null;
