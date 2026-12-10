@@ -2452,6 +2452,91 @@ fn the_audit_log_tab_lists_the_cards_issue_events() {
         "another card's issue is not listed"
     );
     assert!(!has("Nothing logged yet."));
+    assert!(has("Comment"), "Burp's Comment column");
+}
+
+/// #1336 item 4: a row's comment shows in its Comment cell, and the Add
+/// comment dialog stores what is typed.
+#[test]
+fn an_audit_log_comment_shows_and_the_dialog_stores_it() {
+    let mut app = App::new(net::Shared::in_memory());
+    app.tab = Tab::Dashboard;
+    app.dash.task = crate::dash_view::DashCard::Audit;
+    app.dash.sub = 5;
+    let issue = crate::scan::ScanIssue {
+        name: "SQL injection".into(),
+        host: "x.test".into(),
+        path: "/login".into(),
+        sev: "high".into(),
+        confidence: "Certain".into(),
+        ..Default::default()
+    };
+    crate::scan::audit_log_note_found(&app.shared, &[issue.clone(), issue], None);
+    assert!(crate::scan::audit_log_set_comment(
+        &app.shared,
+        1,
+        "confirmed by hand"
+    ));
+    // The dialog is open on row 2 with text typed; its OK button stores it.
+    app.dash.audit_comment = Some((2, "false positive?".into()));
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 900.0));
+    let render = |app: &mut App, events: Vec<egui::Event>| {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| target::dashboard(app, ui));
+        let mut texts = Vec::new();
+        let mut ok = None;
+        for cs in &out.shapes {
+            if let egui::epaint::Shape::Text(t) = &cs.shape {
+                let s = t.galley.text().to_string();
+                if s == "OK" {
+                    ok = Some(t.pos + t.galley.rect.center().to_vec2());
+                }
+                texts.push(s);
+            }
+        }
+        out.drop_without_applying_deltas();
+        (texts, ok)
+    };
+    let mut ok = None;
+    let mut texts = Vec::new();
+    for _ in 0..3 {
+        (texts, ok) = render(&mut app, Vec::new());
+    }
+    assert!(texts.iter().any(|t| t == "confirmed by hand"), "{texts:?}");
+    assert!(
+        texts.iter().any(|t| t == "Add comment"),
+        "the dialog is open"
+    );
+    let at = ok.expect("the dialog's OK button");
+    render(
+        &mut app,
+        vec![
+            egui::Event::PointerMoved(at),
+            egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Primary,
+                pressed: true,
+                modifiers: Default::default(),
+            },
+        ],
+    );
+    render(
+        &mut app,
+        vec![egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed: false,
+            modifiers: Default::default(),
+        }],
+    );
+    let rows = crate::scan::audit_log_rows(&app.shared);
+    assert_eq!(rows[1].comment, "false positive?");
+    assert!(app.dash.audit_comment.is_none(), "OK closes the dialog");
 }
 
 /// #1333 render smoke tests for the "Record an issue" dialogs.

@@ -86,6 +86,9 @@ pub struct AuditLogEntry {
     pub sev: String,
     /// "Confidence".
     pub confidence: String,
+    /// "Comment": the user's note on the row (right-click > Add comment);
+    /// empty until one is added (#1336 item 4).
+    pub comment: String,
 }
 
 /// Record the issues an audit phase reported (Burp's "found a new issue"
@@ -148,6 +151,7 @@ fn audit_log_note(
             path: i.path.clone(),
             sev: i.sev.clone(),
             confidence: i.confidence.clone(),
+            comment: String::new(),
         });
     }
 }
@@ -171,6 +175,20 @@ pub fn audit_log_restore(shared: &Shared, rows: Vec<AuditLogEntry>) {
     let next = rows.iter().map(|r| r.n).max().unwrap_or(0);
     log.extend(rows.into_iter().skip(skip));
     seq.store(next, std::sync::atomic::Ordering::SeqCst);
+}
+
+/// Set the "Comment" of row `n` (Burp's Add comment on an Audit log
+/// item). False when no row has that number (it was evicted).
+pub fn audit_log_set_comment(shared: &Shared, n: u64, comment: &str) -> bool {
+    let log: AuditLog = shared.tool_state.get_or_insert();
+    let mut log = log.lock();
+    match log.iter_mut().find(|e| e.n == n) {
+        Some(e) => {
+            e.comment = comment.trim().to_string();
+            true
+        }
+        None => false,
+    }
 }
 
 /// Forget the record (the issue list was replaced by another project's).
@@ -231,6 +249,17 @@ mod tests {
             audit_log_rows(&shared)[0].n,
             2 + AUDIT_LOG_MAX as u64 + 5 + 1
         );
+    }
+
+    #[test]
+    fn a_comment_is_kept_on_its_row() {
+        let shared = Shared::in_memory();
+        audit_log_note_found(&shared, &[issue("XSS", false)], None);
+        assert!(audit_log_set_comment(&shared, 1, "  checked by hand \n"));
+        assert_eq!(audit_log_rows(&shared)[0].comment, "checked by hand");
+        assert!(!audit_log_set_comment(&shared, 99, "no such row"));
+        assert!(audit_log_set_comment(&shared, 1, ""));
+        assert_eq!(audit_log_rows(&shared)[0].comment, "");
     }
 
     #[test]

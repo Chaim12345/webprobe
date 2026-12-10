@@ -12,6 +12,7 @@ pub mod audit_record;
 pub use audit_log::{
     AuditLogAction, AuditLogEntry, audit_log_clear, audit_log_note_deleted,
     audit_log_note_evidence, audit_log_note_found, audit_log_restore, audit_log_rows,
+    audit_log_set_comment,
 };
 pub use insertion::{NameSite, SYNTH_REFERER, insertion_points};
 use std::sync::Arc;
