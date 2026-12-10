@@ -210,6 +210,28 @@ pub fn enqueue_with(
     kind: TaskKind,
     settings: TaskScanSettings,
 ) -> u64 {
+    enqueue_as(shared, name, kind, settings, TaskState::Queued)
+}
+
+/// [`enqueue_with`] for a task that must not start yet: it enters the queue
+/// as paused, so the runner can never claim it between the enqueue and a
+/// separate pause (#1313). A project restore uses it for tasks saved paused.
+pub fn enqueue_paused(
+    shared: &Arc<Shared>,
+    name: impl Into<String>,
+    kind: TaskKind,
+    settings: TaskScanSettings,
+) -> u64 {
+    enqueue_as(shared, name, kind, settings, TaskState::Paused)
+}
+
+fn enqueue_as(
+    shared: &Arc<Shared>,
+    name: impl Into<String>,
+    kind: TaskKind,
+    settings: TaskScanSettings,
+    state: TaskState,
+) -> u64 {
     let id = shared.ids.next_task.fetch_add(1, Ordering::SeqCst);
     // Before the task is listed: the runner may claim it at once.
     {
@@ -226,7 +248,7 @@ pub fn enqueue_with(
         id,
         name: name.into(),
         kind,
-        state: TaskState::Queued,
+        state,
         done: 0,
         total,
         issues_found: 0,
@@ -570,6 +592,41 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+
+    /// #1313: a task enqueued paused is listed paused from the start, so
+    /// the runner can never claim it between the enqueue and a separate
+    /// pause; the scanner-wide pause flag is not engaged by it.
+    #[test]
+    fn enqueue_paused_lists_the_task_paused_from_the_start() {
+        let shared = Shared::in_memory();
+        let id = enqueue_paused(
+            &shared,
+            "paused",
+            TaskKind::Crawl {
+                urls: vec!["http://127.0.0.1:9/".into()],
+            },
+            TaskScanSettings::current(&shared),
+        );
+        let state_and_done = |shared: &Shared| {
+            let tasks = shared.tasks.lock();
+            let task = tasks.iter().find(|t| t.id == id).unwrap();
+            (task.state, task.done)
+        };
+        assert_eq!(
+            state_and_done(&shared),
+            (TaskState::Paused, 0),
+            "paused at return, deterministically"
+        );
+        // The runner is going but can never claim a paused task: once it
+        // idles, nothing ran and the scanner-wide pause flag stayed clear.
+        assert!(
+            shared
+                .scan
+                .wait_idle(Some(std::time::Duration::from_secs(10)))
+        );
+        assert!(!shared.scan.paused.load(Ordering::SeqCst));
+        assert_eq!(state_and_done(&shared), (TaskState::Paused, 0));
+    }
 
     /// #1027: a queued task keeps its excluded prefixes through a project
     /// file; the project's own scanner settings never carry them.

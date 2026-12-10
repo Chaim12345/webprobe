@@ -769,4 +769,96 @@ mod tests {
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    /// #1313: a restart (a fresh App restoring the project file the last one
+    /// saved) brings back the selected tool tab and each open task's run
+    /// state: a paused scan reopens paused, and a scan that was waiting does
+    /// not come back paused.
+    #[test]
+    fn a_restart_restores_the_selected_tab_and_paused_tasks() {
+        let dir = std::env::temp_dir().join(format!("wp-restart-restore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("p.json");
+
+        // The tasks are listed directly, not enqueued: the runner must not
+        // claim one mid-test.
+        let mut first = App::new(net::Shared::in_memory());
+        first.proj.path = file.display().to_string();
+        let task = |id: u64, name: &str, state| crate::tasks::ScanTask {
+            config_name: None,
+            id,
+            name: name.into(),
+            kind: crate::tasks::TaskKind::Crawl {
+                urls: vec!["http://127.0.0.1:9/".into()],
+            },
+            state,
+            done: 0,
+            total: Some(0),
+            issues_found: 0,
+            errors: 0,
+            created: 0,
+            finished: None,
+        };
+        first
+            .shared
+            .tasks
+            .lock()
+            .push(task(80, "paused scan", crate::tasks::TaskState::Paused));
+        first
+            .shared
+            .tasks
+            .lock()
+            .push(task(81, "waiting scan", crate::tasks::TaskState::Queued));
+        first.tab = crate::nav::Tab::Repeater;
+        crate::project_io::save_project(&mut first, false).unwrap();
+
+        let mut second = App::new(net::Shared::in_memory());
+        second.tab = crate::nav::Tab::Dashboard;
+        second.proj.path = file.display().to_string();
+        crate::project_io::restore_project(&mut second, true);
+        assert!(!second.proj.load_failed, "{}", second.proj.status);
+        assert!(
+            second.tab == crate::nav::Tab::Repeater,
+            "the selected tab comes back"
+        );
+        let state_of = |name: &str| {
+            second
+                .shared
+                .tasks
+                .lock()
+                .iter()
+                .find(|t| t.name == name)
+                .map(|t| t.state)
+        };
+        assert_eq!(
+            state_of("paused scan"),
+            Some(crate::tasks::TaskState::Paused),
+            "a paused scan reopens paused"
+        );
+        // The restore enqueues a waiting scan, so the runner may already
+        // have claimed or finished it: every state but Paused proves the
+        // pause landed only on the scan that was paused.
+        let waiting = state_of("waiting scan");
+        assert!(
+            waiting.is_some() && waiting != Some(crate::tasks::TaskState::Paused),
+            "a waiting scan must not come back paused, got {waiting:?}"
+        );
+        // Leave no crawl aimed at the dead port running past the test.
+        let waiting_id = second
+            .shared
+            .tasks
+            .lock()
+            .iter()
+            .find(|t| t.name == "waiting scan")
+            .map(|t| t.id);
+        if let Some(id) = waiting_id {
+            crate::tasks::cancel(&second.shared, id);
+        }
+        let _ = second
+            .shared
+            .scan
+            .wait_idle(Some(std::time::Duration::from_secs(10)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
