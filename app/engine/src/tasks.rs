@@ -619,9 +619,11 @@ mod tests {
         );
         // The runner is going but can never claim a paused task: once it
         // idles, nothing ran and the scanner-wide pause flag stayed clear.
-        assert!(shared
-            .scan
-            .wait_idle(Some(std::time::Duration::from_secs(10))));
+        assert!(
+            shared
+                .scan
+                .wait_idle(Some(std::time::Duration::from_secs(10)))
+        );
         assert!(!shared.scan.paused.load(Ordering::SeqCst));
         assert_eq!(state_and_done(&shared), (TaskState::Paused, 0));
     }
