@@ -95,6 +95,8 @@ pub enum StoreError {
     Capacity(usize),
     #[error("the op log reached its {0} byte cap; compaction lands with slice 4")]
     LogFull(u64),
+    #[error("the op payload is {0} bytes, past the 64 KiB per-op cap")]
+    OpTooLarge(usize),
     #[error("no such project: {0}")]
     NotFound(String),
 }

@@ -231,6 +231,15 @@ fn post_op(request: &IncomingRequest, state: &ServerState, id: &str, account: &s
     let mut registry = state.projects.lock();
     let runtime = registry.get_mut(id).expect("loaded above");
 
+    // R2: the idempotency check runs before the role gate and validation,
+    // so a retried op returns its sequenced copy even if the author was
+    // demoted to viewer since, or the op would now be rejected (r2
+    // finding 5). It applies nothing new, and a member can read the feed
+    // anyway, so answering it discloses nothing.
+    if let Some(record) = runtime.op_ids.get(op.op_id()) {
+        return Response::json(200, json!({"op": record, "idempotent_replay": true}));
+    }
+
     if role == Role::Viewer {
         let mut event = store::AuditEvent::rejected(
             account,
@@ -241,12 +250,6 @@ fn post_op(request: &IncomingRequest, state: &ServerState, id: &str, account: &s
         event.item_uuid = Some(op.item_uuid().to_string());
         audit(state, id, event);
         return Response::json_error(403, "the viewer role is read-only");
-    }
-
-    // R2: the idempotency check runs before validation, so a retried op
-    // returns its sequenced copy even if it would now be rejected.
-    if let Some(record) = runtime.op_ids.get(op.op_id()) {
-        return Response::json(200, json!({"op": record, "idempotent_replay": true}));
     }
 
     let (log_op, fields) = match ops::validate(runtime, role, account, &op) {
@@ -270,6 +273,10 @@ fn post_op(request: &IncomingRequest, state: &ServerState, id: &str, account: &s
             StoreError::LogFull(cap) => Response::json_error(
                 429,
                 &format!("the op log reached its {cap} byte cap; compaction lands with slice 4"),
+            ),
+            StoreError::OpTooLarge(size) => Response::json_error(
+                429,
+                &format!("the op payload is {size} bytes, past the 64 KiB per-op cap"),
             ),
             _ => Response::json_error(500, &format!("the op could not be recorded: {e}")),
         };
@@ -785,6 +792,43 @@ mod tests {
             &state,
         );
         assert_eq!(denied.status, 403);
+    }
+
+    /// r2 finding 5: a member demoted to viewer after their op sequenced
+    /// still gets the idempotent replay on retry (R2); a fresh op_id meets
+    /// the read-only gate as before.
+    #[test]
+    fn a_demoted_members_retry_replays_instead_of_rejecting() {
+        let (dir, state, _token) = state_with_account("routes-demoted");
+        let id = upload_project_with_item(&state, &_token);
+        let bob = crate::accounts::add(&dir.join(crate::accounts::ACCOUNTS_FILE_NAME), "bob")
+            .expect("add");
+        store::set_role(&dir, &id, "bob", Role::Annotator).expect("role");
+        let ops = format!("/v1/team/projects/{id}/ops");
+        let body = br#"{"op":"add_comment","item_uuid":"item-a","op_id":"bob-1","body":"hi"}"#;
+        let posted = dispatch(&request("POST", &ops, Some(&bob), body), &state);
+        assert_eq!(posted.status, 201, "{}", String::from_utf8_lossy(&posted.body));
+
+        store::set_role(&dir, &id, "bob", Role::Viewer).expect("role");
+        let replayed = dispatch(&request("POST", &ops, Some(&bob), body), &state);
+        assert_eq!(
+            replayed.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&replayed.body)
+        );
+        assert!(String::from_utf8_lossy(&replayed.body).contains("idempotent_replay"));
+
+        let fresh = dispatch(
+            &request(
+                "POST",
+                &ops,
+                Some(&bob),
+                br#"{"op":"add_comment","item_uuid":"item-a","op_id":"bob-2","body":"new"}"#,
+            ),
+            &state,
+        );
+        assert_eq!(fresh.status, 403);
     }
 
     /// Read from `stream` until `needle` appears or the deadline passes.

@@ -299,6 +299,12 @@ pub fn append_op(pdir: &Path, record: &OpRecord) -> Result<(), StoreError> {
         path: pdir.join(OPS_LOG_FILE),
         source,
     })?;
+    // The framer enforces its own cap: validate caps the fields, but the
+    // record also carries user and op_id, and replay rejects an oversize
+    // frame - so an oversize write here would poison every future replay.
+    if payload.len() > MAX_OP_PAYLOAD_BYTES {
+        return Err(StoreError::OpTooLarge(payload.len()));
+    }
     let path = pdir.join(OPS_LOG_FILE);
     let current = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
     if current + (FRAME_HEAD + payload.len()) as u64 > MAX_OPS_LOG_BYTES {
@@ -318,15 +324,11 @@ pub fn append_op(pdir: &Path, record: &OpRecord) -> Result<(), StoreError> {
     file.sync_data().map_err(crate::store::io("sync", &path))
 }
 
-/// Replay the log: every complete record in order. A torn or corrupt tail
-/// (a crash mid-append) is truncated away, so recovery never aborts (R3).
-pub fn replay_ops(pdir: &Path) -> Result<Vec<OpRecord>, StoreError> {
-    let path = pdir.join(OPS_LOG_FILE);
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(crate::store::io("read", &path)(e)),
-    };
+/// Parse every complete record in order, stopping before a torn or
+/// corrupt tail. Pure: the live-feed path reads the log while appends
+/// are in flight, and an in-flight append simply is not in the snapshot
+/// it parses - the subscriber's queue covers it instead (§9).
+fn parse_ops(bytes: &[u8]) -> (Vec<OpRecord>, usize) {
     let mut records = Vec::new();
     let mut offset = 0;
     while offset + FRAME_HEAD <= bytes.len() {
@@ -345,13 +347,28 @@ pub fn replay_ops(pdir: &Path) -> Result<Vec<OpRecord>, StoreError> {
         }
         offset = end;
     }
-    if offset < bytes.len() {
+    (records, offset)
+}
+
+/// Replay the log: every complete record in order. A torn or corrupt tail
+/// (a crash mid-append) is truncated away, so recovery never aborts (R3).
+/// Only called with the registry lock held (load_runtime), where a torn
+/// tail is a crash remnant, never an in-flight append.
+pub fn replay_ops(pdir: &Path) -> Result<Vec<OpRecord>, StoreError> {
+    let path = pdir.join(OPS_LOG_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(crate::store::io("read", &path)(e)),
+    };
+    let (records, consumed) = parse_ops(&bytes);
+    if consumed < bytes.len() {
         // Discard the torn tail so the next append starts clean.
         let file = std::fs::OpenOptions::new()
             .write(true)
             .open(&path)
             .map_err(crate::store::io("open", &path))?;
-        file.set_len(offset as u64)
+        file.set_len(consumed as u64)
             .map_err(crate::store::io("truncate", &path))?;
         file.sync_data().map_err(crate::store::io("sync", &path))?;
     }
@@ -526,8 +543,17 @@ pub fn commit(runtime: &mut ProjectRuntime, record: &OpRecord) {
 /// `None` when the log no longer holds the gap (compaction, slice 4): the
 /// client must resync (re-pull snapshot and current seq) rather than
 /// apply a blind delta (R2).
+/// Read-only since= replay for the live feed: never truncates, so it is
+/// safe against concurrent appends (r2 finding 1); an append in flight is
+/// covered by the subscriber queue, not by this snapshot.
 pub fn ops_since(pdir: &Path, since: u64) -> Result<Option<Vec<OpRecord>>, StoreError> {
-    let records = replay_ops(pdir)?;
+    let path = pdir.join(OPS_LOG_FILE);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Some(Vec::new())),
+        Err(e) => return Err(crate::store::io("read", &path)(e)),
+    };
+    let (records, _) = parse_ops(&bytes);
     let oldest = records.first().map(|r| r.seq).unwrap_or(1);
     if since > 0 && since < oldest.saturating_sub(1) {
         return Ok(None);
@@ -738,6 +764,25 @@ mod tests {
                 highlight: None,
             },
         }
+    }
+
+    #[test]
+    fn an_oversize_op_is_rejected_before_it_can_poison_the_log() {
+        let dir = crate::test_dir("ops-oversize");
+        // Past the per-op payload cap: validate caps the body/highlight/
+        // op_id fields, but the record also carries user and item names,
+        // and replay rejects an oversize frame - so the framer must.
+        let mut record = highlight_record(1);
+        record.op = LogOp::SetHighlight {
+            item_uuid: "x".repeat(MAX_OP_PAYLOAD_BYTES),
+            highlight: None,
+        };
+        assert!(matches!(
+            append_op(&dir, &record),
+            Err(StoreError::OpTooLarge(_))
+        ));
+        // Nothing was written, so replay stays clean.
+        assert!(replay_ops(&dir).expect("replay").is_empty());
     }
 
     #[test]
