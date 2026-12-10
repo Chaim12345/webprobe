@@ -433,13 +433,30 @@ fn mitm_connect_gets_the_coalesced_client_hello_and_the_handshake_completes() {
 
 // ------------------------------------------- lifecycle, typed outcomes
 
-/// An upstream that serves every request it gets and records the paths. It
-/// stops listening after `wait` and returns what it saw.
-fn spawn_upstream(
-    make: fn(&str) -> Vec<u8>,
-    wait: Duration,
-) -> (u16, std::thread::JoinHandle<Vec<String>>) {
-    spawn_upstream_until(make, wait, Arc::new(AtomicBool::new(false)))
+/// An upstream that serves every request it gets and records the paths.
+/// It listens until the test joins it (at most 30 s), so a loaded machine
+/// that is slow to start the proxy cannot find it gone: a fixed window
+/// here made the proxy's connect fail with "connection refused" under load
+/// (#1378). Join it after the proxy, so everything the proxy would send has
+/// been sent.
+fn spawn_upstream(make: fn(&str) -> Vec<u8>) -> (u16, Upstream) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (port, t) = spawn_upstream_until(make, Duration::from_secs(30), Arc::clone(&stop));
+    (port, Upstream { stop, t })
+}
+
+/// The handle `spawn_upstream` returns: `join` stops it and returns the
+/// paths it saw.
+struct Upstream {
+    stop: Arc<AtomicBool>,
+    t: std::thread::JoinHandle<Vec<String>>,
+}
+
+impl Upstream {
+    fn join(self) -> std::thread::Result<Vec<String>> {
+        self.stop.store(true, Ordering::Relaxed);
+        self.t.join()
+    }
 }
 
 /// `spawn_upstream` with a stop flag. The fake upstream leaves as soon as the
@@ -543,7 +560,7 @@ fn get(up_port: u16, p: &str) -> Vec<u8> {
 
 #[test]
 fn keep_alive_pipeline_is_served_in_order_with_response_boundaries_intact() {
-    let (up_port, up) = spawn_upstream(keep_alive_reply, Duration::from_millis(1500));
+    let (up_port, up) = spawn_upstream(keep_alive_reply);
     let (port, pt) = spawn_proxy(Shared::new());
     let mut c = client(port);
     let mut wire = Vec::new();
@@ -564,7 +581,7 @@ fn keep_alive_pipeline_is_served_in_order_with_response_boundaries_intact() {
 }
 
 fn assert_stops_after_first(make: fn(&str) -> Vec<u8>) {
-    let (up_port, up) = spawn_upstream(make, Duration::from_millis(1200));
+    let (up_port, up) = spawn_upstream(make);
     let (port, pt) = spawn_proxy(Shared::new());
     let mut c = client(port);
     let mut wire = get(up_port, "/one");
@@ -648,7 +665,7 @@ fn serving_does_not_depend_on_how_the_requests_were_segmented() {
 
 #[test]
 fn a_trailing_crlf_after_a_body_is_not_a_request() {
-    let (up_port, up) = spawn_upstream(keep_alive_reply, Duration::from_millis(1000));
+    let (up_port, up) = spawn_upstream(keep_alive_reply);
     let (port, pt) = spawn_proxy(Shared::new());
     let mut c = client(port);
     let mut wire = format!(
@@ -688,7 +705,7 @@ fn incomplete_and_malformed_requests_are_typed_and_keep_their_bytes() {
 }
 
 fn assert_nothing_goes_upstream(first: Vec<u8>, then_pipeline: bool) {
-    let (up_port, up) = spawn_upstream(keep_alive_reply, Duration::from_millis(800));
+    let (up_port, up) = spawn_upstream(keep_alive_reply);
     let (port, pt) = spawn_proxy(Shared::new());
     let mut c = client(port);
     let mut wire = first;
@@ -959,7 +976,7 @@ fn ambiguous_request_gets_400_and_close_with_nothing_upstream_and_exact_bytes_in
         "Content-Length:\r\n 5",
         "Content-Length: 5\r\nTransfer-Encoding: chunked",
     ] {
-        let (up_port, up) = spawn_upstream(keep_alive_reply, Duration::from_millis(500));
+        let (up_port, up) = spawn_upstream(keep_alive_reply);
         let shared = Shared::new();
         let (port, pt) = spawn_proxy(Arc::clone(&shared));
         let mut c = client(port);
@@ -995,7 +1012,7 @@ fn ambiguous_request_gets_400_and_close_with_nothing_upstream_and_exact_bytes_in
 
 #[test]
 fn well_formed_requests_still_pass_the_guard() {
-    let (up_port, up) = spawn_upstream(keep_alive_reply, Duration::from_millis(800));
+    let (up_port, up) = spawn_upstream(keep_alive_reply);
     let (port, pt) = spawn_proxy(Shared::new());
     let mut c = client(port);
     let wire = format!(
@@ -1067,7 +1084,7 @@ fn mixed_line_endings_get_400_and_close_in_one_read_and_split_reads() {
     ];
     for wire in wires {
         for step in [1, 3, 7, 16_384] {
-            let (up_port, up) = spawn_upstream(keep_alive_reply, Duration::from_millis(400));
+            let (up_port, up) = spawn_upstream(keep_alive_reply);
             let shared = Shared::new();
             let (port, pt) = spawn_proxy(Arc::clone(&shared));
             let mut c = client(port);
@@ -1281,7 +1298,7 @@ fn decrypted_h1_refuses_bare_lf_heads_like_cleartext() {
 
 #[test]
 fn crlf_requests_with_lf_bytes_in_the_body_are_unaffected() {
-    let (up_port, up) = spawn_upstream(keep_alive_reply, Duration::from_millis(800));
+    let (up_port, up) = spawn_upstream(keep_alive_reply);
     let (port, pt) = spawn_proxy(Shared::new());
     let mut c = client(port);
     let body = "a\n\nb\nc\r\n\r\nd";
