@@ -2457,6 +2457,87 @@ fn the_audit_log_tab_lists_the_cards_issue_events() {
     assert!(has("Comment"), "Burp's Comment column");
 }
 
+/// #1336 item 2: the Audit log tab filters by severity and by its search
+/// box, and a selected row shows its issue's advisory below the table.
+#[test]
+fn the_audit_log_filters_and_shows_the_selected_rows_issue() {
+    let mut app = App::new(net::Shared::in_memory());
+    app.tab = Tab::Dashboard;
+    app.dash.task = crate::dash_view::DashCard::Audit;
+    app.dash.sub = 5;
+    let mk = |id: u64, name: &str, sev: &str| crate::scan::ScanIssue {
+        id,
+        name: name.into(),
+        host: "x.test".into(),
+        path: "/p".into(),
+        sev: sev.into(),
+        confidence: "Certain".into(),
+        detail: "<p>Advisory words for the selected issue.</p>".into(),
+        ..Default::default()
+    };
+    let issues = vec![
+        mk(11, "SQL injection", "high"),
+        mk(12, "Email addresses disclosed", "info"),
+    ];
+    app.shared.issues.lock().extend(issues.clone());
+    crate::scan::audit_log_note_found(&app.shared, &issues, None);
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 900.0));
+    let render = |app: &mut App| {
+        let mut texts: Vec<String> = Vec::new();
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| target::dashboard(app, ui));
+            texts = out
+                .shapes
+                .iter()
+                .filter_map(|cs| match &cs.shape {
+                    egui::epaint::Shape::Text(t) => Some(t.galley.text().to_string()),
+                    _ => None,
+                })
+                .collect();
+            out.drop_without_applying_deltas();
+        }
+        texts
+    };
+    let has = |t: &[String], s: &str| t.iter().any(|x| x == s);
+    let t = render(&mut app);
+    assert!(
+        has(&t, "SQL injection") && has(&t, "Email addresses disclosed"),
+        "{t:?}"
+    );
+    // Information switched off: only the High row.
+    app.dash.audit_sev[3] = false;
+    let t = render(&mut app);
+    assert!(has(&t, "SQL injection"));
+    assert!(!has(&t, "Email addresses disclosed"));
+    app.dash.audit_sev[3] = true;
+    // The search box.
+    app.dash.audit_table.filter = "email".into();
+    let t = render(&mut app);
+    assert!(!has(&t, "SQL injection"));
+    assert!(has(&t, "Email addresses disclosed"));
+    app.dash.audit_table.filter.clear();
+    // A selected row shows its issue's advisory.
+    app.dash.audit_sel = Some(1);
+    let t = render(&mut app);
+    assert!(
+        t.iter()
+            .any(|x| x.contains("Advisory words for the selected issue.")),
+        "{t:?}"
+    );
+    // A row whose issue was deleted says so.
+    app.shared.issues.lock().retain(|i| i.id != 11);
+    let t = render(&mut app);
+    assert!(
+        has(&t, "This issue is no longer in the Issues list."),
+        "{t:?}"
+    );
+}
+
 /// #1336 item 4: a row's comment shows in its Comment cell, and the Add
 /// comment dialog stores what is typed.
 #[test]
