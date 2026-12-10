@@ -442,6 +442,7 @@ fn registry_order_is_pinned() {
             ("active.aspnet-tracing", Scope::Host, None),
             ("active.aspnet-debugging", Scope::Host, None),
             ("active.hidden-http2", Scope::Host, None),
+            ("active.request-smuggling-timeout", Scope::Host, None),
             ("active.jwk-set-disclosed", Scope::Host, None),
             ("active.graphql-introspection", Scope::Request, None),
             ("active.graphql-suggestions", Scope::Request, None),

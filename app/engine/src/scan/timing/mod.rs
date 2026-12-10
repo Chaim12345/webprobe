@@ -255,6 +255,7 @@ pub fn scan_list<'a, S: TimedSend>(
 
 pub mod code;
 pub mod os;
+pub mod smuggling;
 pub mod sql;
 
 #[cfg(test)]

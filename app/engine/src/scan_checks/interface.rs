@@ -145,6 +145,7 @@ pub static REQUEST_CHECKS: &[&dyn RequestCheck] = &[
     &AspNetTracing,
     &AspNetDebugging,
     &HiddenHttp2,
+    &RequestSmugglingTimeout,
     &JwkSetDisclosed,
     &GraphqlIntrospection,
     &GraphqlSuggestions,
