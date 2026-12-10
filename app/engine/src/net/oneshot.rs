@@ -15,6 +15,24 @@
 //! [`OneShotReason::Unsupported`] before any network activity. TLS support
 //! is a later, separately tested mode (D04: pinned HTTP/1.1 ALPN for this
 //! byte-preserving mode).
+//!
+//! Scope is a safety boundary and fails closed. A call reaches the wire
+//! only when the task's scope snapshot includes its origin, port included,
+//! and so does the live project scope whenever that has include rules. A simple-mode rule carries no port,
+//! so it authorizes 80 for http and 443 for https and nothing else: an
+//! agent task against a dev server on another port needs an advanced-mode
+//! rule that names the port. The agent builds its task snapshot that way
+//! (`agent::loop`, one exact advanced rule per origin with its port), so
+//! only a hand-made simple scope runs into this (#1347 item 4). Local
+//! addresses (loopback, private, link-local, the reserved ranges and the
+//! IPv6 forms that carry one) are refused unless the scope names the
+//! address itself.
+//!
+//! Every refusal is journaled, whatever its class (framing, name scope,
+//! port, address or an unsupported mode; CEO ruling on #1347 item 3: the
+//! audit record of a safety boundary must be complete). The one
+//! outcome that cannot be journaled is a refusal caused by the journal
+//! itself failing at reserve time, which has nowhere to be written.
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpStream, ToSocketAddrs};
