@@ -502,6 +502,7 @@ mod tests {
             error: None,
             protocol: Default::default(),
             timing: None,
+            handled: None,
         };
         let send = |shared: &Shared| {
             let _tool = tool_scope("Repeater");

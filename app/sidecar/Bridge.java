@@ -1504,7 +1504,7 @@ final class Bridge {
         if (o.connectionId != null) Logs.error("sendRequest: connectionId is not pinned by this sender; the pooled connection is used");
         if (o.upstreamTls) Logs.error("sendRequest: withUpstreamTLSVerification is always on in this sender");
         String[] err = { null };
-        Object[] timing = { null };
+        Object[] timing = { null, null };
         byte[] resp = Wire.sendRequest(req.toByteArray().getBytes(), svc.host(), svc.port(), svc.secure(), err,
                 o.mode == null ? null : o.mode.name(), o.sni, o.timeoutMs < 0 ? null : o.timeoutMs,
                 o.redirect == null ? null : o.redirect.name(), timing);
@@ -1512,7 +1512,19 @@ final class Bridge {
         HttpResponse response = resp == null ? null : (HttpResponse) Messages.response(resp, null, HttpResponse.class);
         // Burp's timingData() on a sent message: the exchange's own timer,
         // in nanoseconds; empty when no response came back.
-        return Messages.requestResponse(req, response, Messages.annotations("", HighlightColor.NONE),
+        // Burp answers with the request the HTTP handlers sent and the
+        // annotations they left (golden montoya-http-handlers).
+        HttpRequest sent = req;
+        Annotations ann = Messages.annotations("", HighlightColor.NONE);
+        if (timing[1] instanceof java.util.Map<?, ?> reply && reply.get("request") instanceof String raw) {
+            sent = (HttpRequest) Messages.request(Wire.unb64(raw),
+                    new Messages.Svc(svc.host(), svc.port(), svc.secure()), null, HttpRequest.class);
+            Object notes = reply.get("notes");
+            Object colour = reply.get("highlight");
+            ann = Messages.annotations(notes instanceof String n ? n : "",
+                    MontoyaBridge.color(colour instanceof String c ? c : ""));
+        }
+        return Messages.requestResponse(sent, response, ann,
                 response == null ? null : Messages.timing(timing[0], false));
     }
 }

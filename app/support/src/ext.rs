@@ -555,6 +555,29 @@ pub struct Annotations {
     /// Burp 2026.7: later handlers never see the request, nothing is sent,
     /// no response handler runs, and the caller answers with these bytes.
     pub spoofed_response: Option<Vec<u8>>,
+    /// Input and output: the id of this message, the same for its request
+    /// and its response (Montoya `messageId()`: a response handler gets the
+    /// request handler's id). 0 until a handler first sees the message.
+    pub message_id: u32,
+    /// Input: the caller runs the HTTP handlers as a stage of their own (the
+    /// proxy listener, as Burp does), so the proxy hooks must not run them.
+    pub split_stages: bool,
+}
+
+/// The next message id for [`Annotations::message_id`]: one counter for
+/// every extension, so all of them see the same id for one message.
+pub fn next_message_id() -> u32 {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1);
+    NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+}
+
+/// What the extension HTTP handlers made of one tool send: the request that
+/// went out and the annotations they left. Montoya's `sendRequest` returns
+/// both in its `HttpRequestResponse` (golden montoya-http-handlers).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct HandledExchange {
+    pub request: Vec<u8>,
+    pub annotations: Annotations,
 }
 
 /// Montoya `HighlightColor` names, in the order of [`Annotations::highlight`].

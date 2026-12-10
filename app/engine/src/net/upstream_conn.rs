@@ -95,6 +95,9 @@ pub struct Upstream {
     /// When the request went out and how long the response took, where the
     /// exchange measured it (HTTP/1 on the wire; Burp's `TimingData`).
     pub timing: Option<webprobe_support::hist::Timing>,
+    /// For a tool send the extension HTTP handlers saw: the request they
+    /// sent and the annotations they left.
+    pub handled: Option<webprobe_support::ext::HandledExchange>,
 }
 
 impl Default for Upstream {
@@ -104,6 +107,7 @@ impl Default for Upstream {
             error: None,
             protocol: "HTTP/1.1",
             timing: None,
+            handled: None,
         }
     }
 }
