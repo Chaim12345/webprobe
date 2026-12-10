@@ -48,6 +48,8 @@ JSON nodes (`JsonNode.jsonNode`, the `json*Node` factories, object and array edi
 
 Handler action results (proxy HTTP and WebSocket actions, HTTP handler actions including spoof, WebSocket handler actions) match Burp 2026.7.1's on a 55-call corpus (`qa/burp-captures-2026-12-09/montoya-actions/`), including annotations left null when none are given, a null message kept as null, and `RequestToBeSentAction.continueWith(null)` refused with "Request cannot be null.".
 
+Settings panels match Burp 2026.7.1 on a 236-call corpus run inside Burp (`qa/burp-captures-2026-12-09/montoya-settings/`; Burp's panels build Swing fields, so this one cannot run headless). A panel answers 0, false and "" until its UI is built, even after registration: building the fields stores each default, keeps a stored value, and puts a list back to its default when the stored value is not one of its options. After that a getter of the wrong type throws "Value for <name> is not a boolean" (or "an integer", "a string") on a panel without persistence, while project and user panels keep strings and parse them. The tab now builds the panel the first time it is shown, as Burp's settings window does. The list factories' messages, `build()` with a null persistence, and "Can only register a single settings panel." are Burp's.
+
 Session handling: extension actions are available as the rule action "invoke extension"; they receive
 an empty macro list.
 
