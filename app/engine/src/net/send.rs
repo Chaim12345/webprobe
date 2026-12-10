@@ -66,12 +66,31 @@ pub fn send_raw_with(
             };
         }
     };
+    // Extension HTTP handlers on tool traffic, after session handling
+    // (see `tool_hooks`).
+    let mut hook_ann = webprobe_support::ext::Annotations::default();
+    let hook_tool = super::tool_hooks::tool_for(ctx, sink.is_some());
+    let hook_svc = webprobe_support::ext::HttpService::new(host, port, false);
+    let mut request = request;
+    if let Some(tool) = hook_tool {
+        let mut owned = request.into_owned();
+        if let Some(up) =
+            super::tool_hooks::before_send(shared, tool, &hook_svc, &mut owned, &mut hook_ann)
+        {
+            log_tool_exchange(shared, ctx, host, port, false, &owned, &up);
+            return up;
+        }
+        request = std::borrow::Cow::Owned(owned);
+    }
     let mut tool_sink = tool_sink(shared, ctx, host, port, false, &request);
-    let up = match (sink, tool_sink.as_mut()) {
+    let mut up = match (sink, tool_sink.as_mut()) {
         (Some(s), _) => send_from(shared, ctx, host, port, &request, Some(s)),
         (None, Some(t)) => send_from(shared, ctx, host, port, &request, Some(t)),
         (None, None) => send_from(shared, ctx, host, port, &request, None),
     };
+    if let Some(tool) = hook_tool {
+        super::tool_hooks::after_receive(shared, tool, &hook_svc, &request, &mut up, &mut hook_ann);
+    }
     jar_response(shared, ctx, host, &request, &up);
     session_after(shared, ctx, host);
     log_tool_exchange(shared, ctx, host, port, false, &request, &up);

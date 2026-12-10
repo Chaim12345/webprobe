@@ -1264,6 +1264,35 @@ pub fn upstream_and_deliver<S: ProxyIo>(
         &mut req_out,
         &mut ann,
     ) {
+        // An HTTP handler's spoof: the browser gets the handler's response
+        // byte for byte, nothing goes upstream, and no response rule, hook
+        // or interception runs on it (Burp 2026.7,
+        // qa/burp-captures-2026-12-09/spoof/).
+        if let Some(spoofed) = ann.spoofed_response.take() {
+            let _ = stream.write_all(&spoofed);
+            let _ = stream.flush();
+            record(
+                shared,
+                &req_out,
+                Some(spoofed),
+                None,
+                default_port,
+                use_tls,
+                listener_port(shared),
+                was_edited,
+                &ann,
+                Originals {
+                    req: original_request(&req, &req_out),
+                    resp: None,
+                },
+            );
+            shared.log(&format!(
+                "Answered {} {host}:{port}{} with a response an extension supplied",
+                parts.method,
+                path_of(&parts)
+            ));
+            return true;
+        }
         let body = "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>WebProbe: request dropped</title></head><body><h1>Request dropped</h1><p>An extension dropped the request. It was not sent to the destination server.</p></body></html>";
         let response = format!(
             "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",

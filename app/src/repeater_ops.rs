@@ -502,6 +502,15 @@ fn send_once(
     let mut ann = Annotations::default();
     let mut bytes = webprobe_core::util::restore_binary_body(req.as_bytes());
     if !ext_host::run_http_request_hooks(&exts, "Repeater", &svc, &mut bytes, &mut ann) {
+        // A handler's spoof answers the send: nothing goes out and no
+        // response handler runs (Burp 2026.7).
+        if let Some(resp) = ann.spoofed_response.take() {
+            return net::Upstream {
+                resp: Some(resp),
+                error: None,
+                ..net::Upstream::default()
+            };
+        }
         return net::Upstream {
             resp: None,
             error: Some("request dropped by extension".into()),

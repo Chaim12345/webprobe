@@ -655,6 +655,7 @@ fn send_with_opts(
     // The timeout travels on an explicit context, not a thread scope.
     let ctx = crate::net::SendContext {
         response_timeout_ms: opts.timeout_ms,
+        extension_send: true,
         ..crate::net::SendContext::capture()
     };
     let mut svc_cur = svc.clone();

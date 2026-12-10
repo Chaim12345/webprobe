@@ -78,6 +78,9 @@ pub use webprobe_support::io_traits::*;
 mod conn_reuse;
 pub use conn_reuse::*;
 
+mod tool_hooks;
+#[cfg(test)]
+mod tool_hooks_tests;
 mod tool_log;
 pub use tool_log::*;
 mod ui_events;
