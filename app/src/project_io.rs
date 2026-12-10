@@ -1275,6 +1275,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     }
     // The issue list is replaced: which scan found what goes with it.
     crate::scan::clear_issue_owners(&app.shared);
+    crate::scan::audit_log_clear(&app.shared);
     // The old session's tasks were cancelled in `stop_session_work`.
     app.shared.tasks.lock().clear();
     project::ProjectScanTask::restore_all(&data.tasks.scans, &app.shared);

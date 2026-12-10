@@ -4,9 +4,13 @@ use crate::net::{self, HistEntry, Shared};
 pub use insertion::{
     InsertionPoint, IpKind, audit_points, inject, inject_payload, inject_payload_bytes,
 };
+pub mod audit_log;
 pub mod audit_ranges;
 /// #1031: per-item audit phases and insertion points for the Dashboard.
 pub mod audit_record;
+pub use audit_log::{
+    AuditLogAction, AuditLogEntry, audit_log_clear, audit_log_note_found, audit_log_rows,
+};
 pub use insertion::{NameSite, SYNTH_REFERER, insertion_points};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
