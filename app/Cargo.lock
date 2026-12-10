@@ -7247,6 +7247,7 @@ dependencies = [
 name = "webprobe-wasmext"
 version = "0.1.0"
 dependencies = [
+ "bolero",
  "serde",
  "sha2 0.10.9",
  "tempfile",
