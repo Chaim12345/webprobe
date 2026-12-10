@@ -281,10 +281,13 @@ pub fn set_role(
     let pdir = projects_dir(data_dir).join(project_id);
     let mut members = load_members(&pdir)?;
     members.insert(account.to_string(), role);
-    write_json_atomic(&pdir.join(MEMBERS_FILE), &Members {
-        version: META_VERSION,
-        members,
-    })
+    write_json_atomic(
+        &pdir.join(MEMBERS_FILE),
+        &Members {
+            version: META_VERSION,
+            members,
+        },
+    )
     .map_err(io("write", &pdir.join(MEMBERS_FILE)))
 }
 

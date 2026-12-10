@@ -218,11 +218,11 @@ fn fold(runtime: &mut ProjectRuntime, record: &OpRecord) {
             comment_uuid,
             body,
         } => {
-            if let Some(comment) = runtime
-                .annotations
-                .get_mut(item_uuid)
-                .and_then(|a| a.comments.iter_mut().find(|c| c.comment_uuid == *comment_uuid))
-                && !comment.deleted
+            if let Some(comment) = runtime.annotations.get_mut(item_uuid).and_then(|a| {
+                a.comments
+                    .iter_mut()
+                    .find(|c| c.comment_uuid == *comment_uuid)
+            }) && !comment.deleted
             {
                 comment.body = body.clone();
                 comment.edited_at = Some(record.ts);
@@ -232,11 +232,11 @@ fn fold(runtime: &mut ProjectRuntime, record: &OpRecord) {
             item_uuid,
             comment_uuid,
         } => {
-            if let Some(comment) = runtime
-                .annotations
-                .get_mut(item_uuid)
-                .and_then(|a| a.comments.iter_mut().find(|c| c.comment_uuid == *comment_uuid))
-            {
+            if let Some(comment) = runtime.annotations.get_mut(item_uuid).and_then(|a| {
+                a.comments
+                    .iter_mut()
+                    .find(|c| c.comment_uuid == *comment_uuid)
+            }) {
                 comment.deleted = true;
             }
         }
@@ -251,9 +251,7 @@ fn fold(runtime: &mut ProjectRuntime, record: &OpRecord) {
                 .highlight = highlight.clone();
         }
     }
-    runtime
-        .op_ids
-        .insert(record.op_id.clone(), record.clone());
+    runtime.op_ids.insert(record.op_id.clone(), record.clone());
 }
 
 /// Load a project's runtime: the item identities from the stored snapshot
@@ -395,7 +393,11 @@ pub fn validate(
                 return Err(reject(409, "the comment is deleted; tombstone wins", audit));
             }
             if !may_touch(comment) {
-                return Err(reject(403, "only the author or an admin may edit a comment", audit));
+                return Err(reject(
+                    403,
+                    "only the author or an admin may edit a comment",
+                    audit,
+                ));
             }
             if body.len() > MAX_COMMENT_BYTES {
                 return Err(reject(400, "comment exceeds the 16 KiB cap", audit));
@@ -440,7 +442,10 @@ pub fn validate(
             ))
         }
         OpRequest::SetHighlight { highlight, .. } => {
-            if highlight.as_ref().is_some_and(|h| h.len() > MAX_HIGHLIGHT_BYTES) {
+            if highlight
+                .as_ref()
+                .is_some_and(|h| h.len() > MAX_HIGHLIGHT_BYTES)
+            {
                 return Err(reject(400, "highlight exceeds the 32 byte cap", base));
             }
             let old = runtime
@@ -504,7 +509,9 @@ pub fn ops_since(pdir: &Path, since: u64) -> Result<Option<Vec<OpRecord>>, Store
     if since > 0 && since < oldest.saturating_sub(1) {
         return Ok(None);
     }
-    Ok(Some(records.into_iter().filter(|r| r.seq > since).collect()))
+    Ok(Some(
+        records.into_iter().filter(|r| r.seq > since).collect(),
+    ))
 }
 
 pub fn ops_log_path(pdir: &Path) -> PathBuf {
@@ -604,8 +611,8 @@ mod tests {
             comment_uuid: comment_uuid.clone(),
             body: "hijack".to_string(),
         };
-        let rejection = validate(&runtime, Role::Annotator, "bo", &stranger_edit)
-            .expect_err("not the author");
+        let rejection =
+            validate(&runtime, Role::Annotator, "bo", &stranger_edit).expect_err("not the author");
         assert_eq!(rejection.status, 403);
 
         let delete = OpRequest::DeleteComment {
@@ -629,8 +636,8 @@ mod tests {
             comment_uuid: comment_uuid.clone(),
             body: "resurrect".to_string(),
         };
-        let rejection = validate(&runtime, Role::Admin, "root", &after_delete)
-            .expect_err("tombstone wins");
+        let rejection =
+            validate(&runtime, Role::Admin, "root", &after_delete).expect_err("tombstone wins");
         assert_eq!(rejection.status, 409);
         let again = OpRequest::DeleteComment {
             item_uuid: "item-1".to_string(),

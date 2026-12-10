@@ -172,7 +172,7 @@ fn export(state: &ServerState, id: &str, account: &str) -> Response {
 /// (user, seq, op, old/new are derivable by replay), so the request is not
 /// failed over the audit copy (phase-1 threat model, §7).
 fn audit(state: &ServerState, project_id: &str, event: store::AuditEvent) {
-    if let Err(e) = store::record_audit(&state.data_dir, project_id, &event) {
+    if let Err(e) = store::record_audit(&state.data_dir, project_id, event) {
         tracing::error!(error = %e, project = project_id, "audit write failed");
     }
 }
@@ -422,7 +422,12 @@ mod tests {
 
         let add = br#"{"op":"add_comment","item_uuid":"item-a","op_id":"op-1","body":"hello"}"#;
         let first = dispatch(&request("POST", &ops, Some(&token), add), &state);
-        assert_eq!(first.status, 201, "{}", String::from_utf8_lossy(&first.body));
+        assert_eq!(
+            first.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&first.body)
+        );
         let sequenced: serde_json::Value = serde_json::from_slice(&first.body).expect("json");
         assert_eq!(sequenced["op"]["seq"], 1);
         let comment_uuid = sequenced["op"]["comment_uuid"]
@@ -460,7 +465,10 @@ mod tests {
             "comment_uuid": comment_uuid,
         })
         .to_string();
-        let deleted = dispatch(&request("POST", &ops, Some(&token), delete.as_bytes()), &state);
+        let deleted = dispatch(
+            &request("POST", &ops, Some(&token), delete.as_bytes()),
+            &state,
+        );
         assert_eq!(
             deleted.status,
             201,
@@ -475,7 +483,10 @@ mod tests {
             "body": "back",
         })
         .to_string();
-        let rejected = dispatch(&request("POST", &ops, Some(&token), edit.as_bytes()), &state);
+        let rejected = dispatch(
+            &request("POST", &ops, Some(&token), edit.as_bytes()),
+            &state,
+        );
         assert_eq!(rejected.status, 409);
 
         // Unknown items and unknown projects are 404s.
@@ -491,10 +502,9 @@ mod tests {
         assert_eq!(ghost.status, 404);
 
         // The audit trail carries sequenced ops AND rejected attempts.
-        let audit = std::fs::read_to_string(
-            store::projects_dir(&dir).join(&id).join(store::AUDIT_FILE),
-        )
-        .expect("audit");
+        let audit =
+            std::fs::read_to_string(store::projects_dir(&dir).join(&id).join(store::AUDIT_FILE))
+                .expect("audit");
         assert!(audit.contains("\"op\":\"import\""), "{audit}");
         assert!(audit.contains("\"op\":\"add_comment\""), "{audit}");
         assert!(audit.contains("\"op_seq\":1"), "{audit}");
