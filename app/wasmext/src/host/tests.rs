@@ -303,3 +303,36 @@ fn log_lines_are_capped() {
     };
     assert_eq!(log.len(), MAX_LOG_LINES);
 }
+
+#[test]
+fn log_read_is_capped_before_allocation() {
+    // Review on #1380: an uncapped `len` made read_mem zero-allocate
+    // ~2 GiB per call before the bounds check. The read is capped at
+    // MAX_LOG_LINE + 1, so i32::MAX logs a truncated line, not an
+    // allocation.
+    let wat = r#"
+(module
+  (import "webprobe.v1" "log" (func $log (param i32 i32 i32)))
+  (import "webprobe.v1" "register_passive_check" (func $register (param i32 i32 i32 i32) (result i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 0) "cap")
+  (func (export "register")
+    (drop (call $register (i32.const 0) (i32.const 3) (i32.const 1) (i32.const 2))))
+  (func (export "check") (param i32)
+    (local $i i32)
+    (loop $fill
+      (i32.store8 (local.get $i) (i32.const 65))
+      (local.set $i (i32.add (local.get $i) (i32.const 1)))
+      (br_if $fill (i32.lt_u (local.get $i) (i32.const 2048))))
+    (call $log (i32.const 1) (i32.const 0) (i32.const 0x7fffffff))))
+"#;
+    let host = host(wat);
+    let outcome = host.invoke(0, b"req", b"resp");
+    let Outcome::Ran { log, .. } = outcome else {
+        panic!("expected Ran, got {outcome:?}");
+    };
+    assert_eq!(log.len(), 1, "one truncated line: {log:?}");
+    let line = &log[0];
+    assert_eq!(line.len(), "l1: ".len() + MAX_LOG_LINE, "capped: {line:?}");
+    assert!(line[4..].bytes().all(|b| b == b'A'));
+}

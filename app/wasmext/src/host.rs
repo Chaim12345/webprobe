@@ -220,6 +220,12 @@ fn link_imports(linker: &mut Linker<State>, grants: &[Grant]) -> Result<(), wasm
              ptr: i32,
              len: i32|
              -> Result<(), wasmtime::Error> {
+                // Cap before the read: read_mem allocates `len` bytes
+                // before the bounds check, so an uncapped guest length is
+                // a host-side allocation DoS (review on #1380). push_log
+                // truncates to MAX_LOG_LINE anyway, so the guest-visible
+                // line is unchanged; a negative `len` still fails closed.
+                let len = len.min(MAX_LOG_LINE as i32 + 1);
                 let bytes = read_mem(&mut caller, ptr, len)?;
                 let line = String::from_utf8_lossy(&bytes).into_owned();
                 push_log(caller.data_mut(), level, line);
@@ -400,6 +406,10 @@ impl Host {
         let instance = linker
             .instantiate(&mut store, &module)
             .map_err(|error| LoadError::Link(error.to_string()))?;
+        // Register at load is bounded by fuel only: the epoch thread
+        // starts after registration returns (below), so the hook cannot be
+        // epoch-cut here. Accepted on review (#1380): the fuel budget
+        // still bounds the work.
         let register = instance
             .get_typed_func::<(), ()>(&mut store, "register")
             .map_err(|_| LoadError::MissingRegister)?;
