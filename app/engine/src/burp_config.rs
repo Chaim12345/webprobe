@@ -1112,6 +1112,14 @@ pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate
         }
         None => return None,
     };
+    // The scope keys WebProbe applies are exempt from the generic
+    // not-applied list (#855); an unknown key still needs its own note
+    // (#877).
+    for key in scope.keys() {
+        if !matches!(key.as_str(), "advanced_mode" | "include" | "exclude") {
+            notes.push(format!("target.scope.{key} (not applied by WebProbe)"));
+        }
+    }
     // A mode that cannot be read would pick the wrong list: take nothing.
     let advanced_mode = match scope.get("advanced_mode") {
         None => false,
@@ -2948,6 +2956,40 @@ mod tests {
                 "{section}"
             );
         }
+    }
+
+    /// #877 follow-up: unknown keys in the scope that is read get their
+    /// own note; they must not disappear behind #855's exemption for the
+    /// applied scope keys.
+    #[test]
+    fn unknown_scope_keys_are_noted() {
+        for doc in [
+            json!({"target": {"scope": {
+                "include": [{"prefix": "https://a.test/"}],
+                "excludes": []
+            }}}),
+            json!({"project_options": {"target": {"scope": {
+                "include": [{"prefix": "https://a.test/"}],
+                "excludes": []
+            }}}}),
+        ] {
+            let mut notes = Vec::new();
+            let scope = scope_from_options(&doc, &mut notes).unwrap();
+            assert!(scope.in_scope("https://a.test/x"), "{doc}");
+            assert!(
+                notes
+                    .iter()
+                    .any(|n| n.contains("target.scope.excludes") && n.contains("not applied")),
+                "{doc}: {notes:?}"
+            );
+        }
+        let valid = json!({"target": {"scope": {"include": [{"prefix": "https://a.test/"}]}}});
+        let mut notes = Vec::new();
+        scope_from_options(&valid, &mut notes).unwrap();
+        assert!(
+            !notes.iter().any(|n| n.contains("not applied")),
+            "a valid scope has no redundant note: {notes:?}"
+        );
     }
 
     /// Issue #506: Burp's `project_options.ssl.client_certificates` is
