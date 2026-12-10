@@ -488,10 +488,8 @@ mod tests {
     }
 
     fn test_dir(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "webprobe-teamclient-{tag}-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("webprobe-teamclient-{tag}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("dir");
         dir
@@ -532,7 +530,12 @@ mod tests {
             },
             &state,
         );
-        assert_eq!(created.status, 201, "{}", String::from_utf8_lossy(&created.body));
+        assert_eq!(
+            created.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&created.body)
+        );
         let body: serde_json::Value = serde_json::from_slice(&created.body).expect("json");
         let id = body["project_id"].as_str().expect("id").to_string();
         store::set_role(&dir, &id, "boaz", store::Role::Annotator).expect("role");
@@ -598,7 +601,9 @@ mod tests {
         assert_eq!(ana_state.seq(), TOTAL_OPS);
         assert_eq!(boaz_state.seq(), TOTAL_OPS);
         assert_eq!(ana_state.annotations(), boaz_state.annotations());
-        let server = TeamClient::new(address, ana.as_str()).attach(&id).expect("server read");
+        let server = TeamClient::new(address, ana.as_str())
+            .attach(&id)
+            .expect("server read");
         assert_eq!(server.annotations(), ana_state.annotations());
         let annotation = &ana_state.annotations()["item-a"];
         assert_eq!(annotation.comments.len(), 2);
@@ -619,10 +624,8 @@ mod tests {
         // monotonic, gap-free sequence (section 10.1.2). The read
         // endpoint lands in slice 4; the file name mirrors the server's
         // pub(crate) AUDIT_FILE.
-        let audit = std::fs::read_to_string(
-            store::projects_dir(&dir).join(&id).join("audit.log"),
-        )
-        .expect("audit");
+        let audit = std::fs::read_to_string(store::projects_dir(&dir).join(&id).join("audit.log"))
+            .expect("audit");
         let records: Vec<serde_json::Value> = audit
             .lines()
             .map(|line| serde_json::from_str(line).expect("json"))
