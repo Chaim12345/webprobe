@@ -9,8 +9,8 @@
 use std::sync::mpsc;
 
 use webprobe_core::util;
-use webprobe_teamclient::ops::{self, OpRecord, OpRequest, ProjectRuntime};
-use webprobe_teamclient::{ClientError, TeamClient};
+use webprobe_teamclient::ops::{OpRecord, OpRequest, ProjectRuntime};
+use webprobe_teamclient::{ClientError, Feed, Sequencer, TeamClient};
 
 use crate::App;
 use crate::feedback::{self, Level};
@@ -32,7 +32,7 @@ pub const DEFAULT_TEAM_ADDR: &str = "127.0.0.1:8722";
 /// twice - once for the state and once for the feed - would drop every op
 /// sequenced between the two attaches.
 pub struct TeamState {
-    runtime: ProjectRuntime,
+    sequencer: Sequencer,
     client: TeamClient,
     project_id: String,
     address: String,
@@ -45,6 +45,9 @@ pub struct TeamState {
 enum FeedEvent {
     /// An op the server sequenced for our project.
     Op(OpRecord),
+    /// The feed's since= range was compacted away: the server told the
+    /// follower to reload, and this is the fresh state (R2).
+    Resync(ProjectRuntime),
     /// The feed ended; the string says why.
     Offline(String),
 }
@@ -141,7 +144,7 @@ pub fn row_map(app: &App) -> RowMap {
         return map;
     };
     map.active = true;
-    for (item_uuid, a) in &team.runtime.annotations {
+    for (item_uuid, a) in &team.sequencer.runtime().annotations {
         if let Some(name) = &a.highlight
             && let Some(index) = HIGHLIGHT_NAMES.iter().position(|n| n == name)
         {
@@ -173,7 +176,7 @@ pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> R
     }
     let client = TeamClient::new(address, token);
     let attached = client.attach(project_id).map_err(|e| e.to_string())?;
-    let runtime = attached.runtime().state_clone();
+    let sequencer = Sequencer::new(attached.runtime().state_clone());
     // The snapshot is the on-disk document form; parse it through the same
     // loader the Open path uses.
     static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -192,7 +195,13 @@ pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> R
     let (tx, rx) = mpsc::channel();
     util::spawn_named("team-feed", move || {
         let mut attached = attached;
-        let ended = attached.follow(|record| tx.send(FeedEvent::Op(record.clone())).is_ok());
+        let ended = attached.follow_events(|event| {
+            let event = match event {
+                Feed::Op(record) => FeedEvent::Op(record.clone()),
+                Feed::Resync(runtime) => FeedEvent::Resync(runtime.state_clone()),
+            };
+            tx.send(event).is_ok()
+        });
         let reason = match ended {
             Ok(()) => "the team feed stopped".to_string(),
             Err(e) => e.to_string(),
@@ -200,7 +209,7 @@ pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> R
         let _ = tx.send(FeedEvent::Offline(reason));
     });
     app.proj.team = Some(TeamState {
-        runtime,
+        sequencer,
         client,
         project_id: project_id.to_string(),
         address: address.to_string(),
@@ -234,7 +243,12 @@ pub fn poll(app: &mut App) -> bool {
     while let Ok(event) = team.rx.try_recv() {
         changed = true;
         match event {
-            FeedEvent::Op(record) => ops::commit(&mut team.runtime, &record),
+            FeedEvent::Op(record) => team.sequencer.push(record),
+            FeedEvent::Resync(runtime) => {
+                team.sequencer.replace(runtime);
+                team.online = true;
+                team.offline_reason.clear();
+            }
             FeedEvent::Offline(reason) => {
                 team.online = false;
                 team.offline_reason = reason;
@@ -272,7 +286,8 @@ pub fn add_note(app: &mut App, item_uuid: &str, body: &str) -> bool {
     }
     let team = app.proj.team.as_mut().expect("checked is_some above");
     let existing = team
-        .runtime
+        .sequencer
+        .runtime()
         .annotations
         .get(item_uuid)
         .and_then(|a| a.comments.iter().rev().find(|c| !c.deleted))
@@ -297,7 +312,7 @@ pub fn add_note(app: &mut App, item_uuid: &str, body: &str) -> bool {
         },
     };
     let result = team.client.post_op(&team.project_id, &op);
-    let applied = result.map(|record| ops::commit(&mut team.runtime, &record));
+    let applied = result.map(|record| team.sequencer.push(record));
     posted(app, applied);
     true
 }
@@ -316,7 +331,7 @@ pub fn set_highlight(app: &mut App, item_uuid: &str, index: Option<u8>) -> bool 
     };
     let team = app.proj.team.as_mut().expect("checked is_some above");
     let result = team.client.post_op(&team.project_id, &op);
-    let applied = result.map(|record| ops::commit(&mut team.runtime, &record));
+    let applied = result.map(|record| team.sequencer.push(record));
     posted(app, applied);
     true
 }

@@ -58,6 +58,14 @@ struct RawResponse {
     body: Vec<u8>,
 }
 
+/// What follow_events reports: one server-sequenced op, or a wholesale
+/// state replacement after the server said the requested range was
+/// compacted away (R2).
+pub enum Feed {
+    Op(OpRecord),
+    Resync(ProjectRuntime),
+}
+
 /// A bearer-token client of one team server. Cheap to clone: the
 /// address and token are the whole state.
 #[derive(Clone)]
@@ -351,19 +359,32 @@ impl Attached {
     /// `ClientError::Connect` - the online-only rule (section 9) leaves
     /// retry policy to the caller.
     pub fn follow(&mut self, mut on_op: impl FnMut(&OpRecord) -> bool) -> Result<(), ClientError> {
+        self.follow_events(|event| match event {
+            Feed::Op(record) => on_op(record),
+            Feed::Resync(_) => true,
+        })
+    }
+
+    /// follow, plus the resync moments: a UI holding its own seeded state
+    /// (Sequencer) must replace it wholesale when the server compacts the
+    /// requested range away, not just keep following (R2).
+    pub fn follow_events(
+        &mut self,
+        mut on_event: impl FnMut(&Feed) -> bool,
+    ) -> Result<(), ClientError> {
         loop {
-            if !self.follow_once(&mut on_op)? {
+            if !self.follow_once(&mut on_event)? {
                 return Ok(());
             }
         }
     }
 
     /// One feed connection. Returns Ok(true) to reconnect (a drop, a
-    /// stall, or a handled resync) and Ok(false) when `on_op` stopped
+    /// stall, or a handled resync) and Ok(false) when `on_event` stopped
     /// the follow.
     fn follow_once(
         &mut self,
-        on_op: &mut impl FnMut(&OpRecord) -> bool,
+        on_event: &mut impl FnMut(&Feed) -> bool,
     ) -> Result<bool, ClientError> {
         let mut stream = self.client.socket()?;
         let request = format!(
@@ -435,14 +456,18 @@ impl Attached {
                         let record: OpRecord = serde_json::from_str(&data)
                             .map_err(|e| ClientError::Parse(e.to_string()))?;
                         self.apply(&record);
-                        if !on_op(&record) {
+                        if !on_event(&Feed::Op(record)) {
                             return Ok(false);
                         }
                     }
                     // The requested range was compacted: reload wholesale
-                    // and reconnect from the fresh sequence (R2).
+                    // and reconnect from the fresh sequence (R2). A UI
+                    // holding seeded state must be told.
                     "resync" => {
                         self.resync()?;
+                        if !on_event(&Feed::Resync(self.runtime.state_clone())) {
+                            return Ok(false);
+                        }
                         return Ok(true);
                     }
                     // Keepalive comments and unknown events carry no data.
@@ -453,6 +478,60 @@ impl Attached {
             }
         }
         Ok(true)
+    }
+}
+
+/// The one path every server-sequenced record takes into a UI-side
+/// runtime (R2): records apply contiguously from seq+1, so a POST
+/// response that lands before older feed records buffers instead of
+/// applying early and letting the late records roll the state back.
+/// Duplicates (seq at or below the current one) are already folded and
+/// drop.
+#[derive(Default)]
+pub struct Sequencer {
+    runtime: ProjectRuntime,
+    pending: std::collections::BTreeMap<u64, OpRecord>,
+}
+
+impl Sequencer {
+    /// Wrap a runtime seeded from the one attach
+    /// (Attached::runtime().state_clone()).
+    pub fn new(runtime: ProjectRuntime) -> Self {
+        Sequencer {
+            runtime,
+            pending: std::collections::BTreeMap::new(),
+        }
+    }
+
+    /// The state a UI renders.
+    pub fn runtime(&self) -> &ProjectRuntime {
+        &self.runtime
+    }
+
+    /// Offer one record, from the feed or from a POST response.
+    pub fn push(&mut self, record: OpRecord) {
+        if record.seq <= self.runtime.seq {
+            return;
+        }
+        self.pending.insert(record.seq, record);
+        self.drain();
+    }
+
+    /// Replace the state wholesale after a resync (R2). Buffered records
+    /// at or below the new sequence drop; later ones apply as the feed's
+    /// redelivery closes the gap.
+    pub fn replace(&mut self, runtime: ProjectRuntime) {
+        self.runtime = runtime;
+        let floor = self.runtime.seq;
+        self.pending.retain(|seq, _| *seq > floor);
+        self.drain();
+    }
+
+    /// Apply every buffered record that continues the sequence.
+    fn drain(&mut self) {
+        while let Some(next) = self.pending.remove(&(self.runtime.seq + 1)) {
+            ops::commit(&mut self.runtime, &next);
+        }
     }
 }
 
@@ -773,6 +852,149 @@ mod tests {
             Some("posted in the gap")
         );
         assert_eq!(ui.seq, record.seq);
+        feed.join().expect("feed");
+    }
+
+    /// Regression for the POST/feed ordering review: the desktop applies
+    /// its own POST answer (seq N) at once; when the feed then delivers
+    /// the queued seq N-1 over it, an EditComment or SetHighlight applied
+    /// in arrival order rolls the newer value back. The Sequencer must
+    /// converge on server order, not arrival order.
+    #[test]
+    fn an_out_of_order_delivery_converges_on_server_order() {
+        let record = |seq: u64, user: &str, highlight: &str| OpRecord {
+            seq,
+            ts: seq,
+            user: user.to_string(),
+            op_id: format!("op-{seq}"),
+            op: ops::LogOp::SetHighlight {
+                item_uuid: "item-a".to_string(),
+                highlight: Some(highlight.to_string()),
+            },
+        };
+        let mut ui = Sequencer::new(ProjectRuntime::default());
+        // Our POST answer (seq 2, red) lands before the feed's queued
+        // seq 1 (the other client's blue).
+        ui.push(record(2, "ana", "red"));
+        assert_eq!(ui.runtime().seq, 0, "seq 2 buffers until seq 1 arrives");
+        assert!(ui.runtime().annotations.get("item-a").is_none());
+        ui.push(record(1, "boaz", "blue"));
+        assert_eq!(ui.runtime().seq, 2);
+        assert_eq!(
+            ui.runtime().annotations["item-a"].highlight.as_deref(),
+            Some("red"),
+            "server order, not arrival order"
+        );
+        // The feed's redelivery of our own POST folds away.
+        ui.push(record(2, "ana", "red"));
+        assert_eq!(ui.runtime().seq, 2);
+    }
+
+    /// Regression for the compaction review: the feed reconnects with a
+    /// since= range the server has compacted away, the server answers
+    /// resync, and the seeded UI state is replaced wholesale - an
+    /// annotation deleted while the desktop was away is gone, not just
+    /// continued.
+    #[test]
+    fn a_compacted_range_resyncs_the_seeded_state_wholesale() {
+        use std::sync::{Arc, mpsc};
+
+        use webprobe_teamserver::{accounts, http, routes, store};
+
+        let dir = test_dir("resync");
+        let ana = accounts::add(&dir.join(accounts::ACCOUNTS_FILE_NAME), "ana").expect("add ana");
+        let state = Arc::new(webprobe_teamserver::ServerState::new(dir.clone()));
+        let mut data = webprobe_engine::project::ProjectData::new_project();
+        let mut entry = webprobe_support::hist::HistEntry::default();
+        entry.item_uuid = Some("item-a".to_string());
+        data.history
+            .push(webprobe_engine::project::ProjectHistory::from_entry(&entry));
+        let created = routes::dispatch(
+            &routes::IncomingRequest {
+                method: "POST".to_string(),
+                path: "/v1/team/projects".to_string(),
+                headers: vec![
+                    ("Host".to_string(), "127.0.0.1".to_string()),
+                    ("Authorization".to_string(), format!("Bearer {ana}")),
+                ],
+                body: serde_json::to_vec(&data).expect("doc"),
+            },
+            &state,
+        );
+        assert_eq!(created.status, 201, "{}", String::from_utf8_lossy(&created.body));
+        let body: serde_json::Value = serde_json::from_slice(&created.body).expect("json");
+        let id = body["project_id"].as_str().expect("id").to_string();
+
+        let listener = http::bind("127.0.0.1:0".parse().expect("addr"), &dir).expect("bind");
+        let address = listener.local_addr().expect("addr").to_string();
+        webprobe_support::util::spawn_named("teamclient-resync-serve", move || {
+            http::accept_loop(listener, state);
+        });
+
+        // A comment exists at seq 1; the desktop attaches after it, so
+        // its seeded state shows the note and its feed asks since=1.
+        let client = TeamClient::new(address.clone(), ana.as_str());
+        let added = client
+            .post_op(
+                &id,
+                &OpRequest::AddComment {
+                    item_uuid: "item-a".to_string(),
+                    op_id: new_op_id(),
+                    body: "stale note".to_string(),
+                },
+            )
+            .expect("post");
+        let comment_uuid = match &added.op {
+            ops::LogOp::AddComment { comment_uuid, .. } => comment_uuid.clone(),
+            other => panic!("unexpected op {other:?}"),
+        };
+        let mut desktop = client.attach(&id).expect("attach");
+        let mut ui = Sequencer::new(desktop.runtime().state_clone());
+        assert_eq!(
+            ui.runtime().annotations["item-a"].comments.len(),
+            1,
+            "the note shows before the outage"
+        );
+
+        // While the desktop's feed is down: the note is deleted (seq 2),
+        // then the op log is compacted - simulated by removing the file,
+        // which the next commit restarts at seq 3.
+        let mut other = TeamClient::new(address.clone(), ana.as_str())
+            .attach(&id)
+            .expect("other attach");
+        other
+            .delete_comment("item-a", &comment_uuid)
+            .expect("delete");
+        let pdir = store::projects_dir(&dir).join(&id);
+        std::fs::remove_file(ops::ops_log_path(&pdir)).expect("compact");
+        other
+            .set_highlight("item-a", Some("blue"))
+            .expect("seq 3 restarts the log");
+
+        // The desktop's feed reconnects with since=1: the range is
+        // compacted, the server answers resync, the UI state is
+        // replaced wholesale.
+        let (tx, rx) = mpsc::channel::<ProjectRuntime>();
+        let feed = webprobe_support::util::spawn_named("teamclient-resync-feed", move || {
+            let _ = desktop.follow_events(|event| match event {
+                Feed::Resync(runtime) => {
+                    let _ = tx.send(runtime.state_clone());
+                    false
+                }
+                Feed::Op(_) => panic!("a compacted range must resync, not replay"),
+            });
+        });
+        let fresh = rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the resync event");
+        ui.replace(fresh);
+        let annotation = &ui.runtime().annotations["item-a"];
+        assert!(
+            annotation.comments.iter().all(|c| c.deleted),
+            "the note deleted while away is gone: {annotation:?}"
+        );
+        assert_eq!(annotation.highlight.as_deref(), Some("blue"));
+        assert_eq!(ui.runtime().seq, 3);
         feed.join().expect("feed");
     }
 }
