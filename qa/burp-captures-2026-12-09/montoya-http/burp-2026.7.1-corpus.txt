@@ -535,6 +535,21 @@ rr.eqAnn => true
 rr.eqAnnDiff => false
 rr.eqCopy => true
 rr.annShared => "changed"
+issue.name => "Name <b>"
+issue.detail => "detail <i>"
+issue.remediation => "remediation"
+issue.baseUrl => "https://h.test:8443/a/b?c=d"
+issue.svc => "h.test:8443 tls \u0022https://h.test:8443\u0022"
+issue.sev => "HIGH/FIRM"
+issue.rrs => 1
+issue.collab => 0
+issue.def => "\u0022Name <b>\u0022|\u0022background\u0022|\u0022remBackground\u0022|MEDIUM|134217728"
+issue.eqSame => true
+issue.str => "\u0022AuditIssue{definition=AuditIssueDefinition{name='Name <b>', background='background', remediation='remBackground', severity=MEDIUM, typeIndex=134217728}, name='Name <b>', detail='detail <i>', remediation='remediation', httpService=https://h.test:8443, baseUrl='https://h.test:8443/a/b?c=d', severity=HIGH, confidence=FIRM, requestResponses=[HttpRequestResponse{httpRequest=GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u005cu000d\u005cu000aHost: h.test\u005cu000d\u005cu000a\u005cu000d\u005cu000a, httpResponse=HTTP/1.1 200 OK\u005cu000d\u005cu000aContent-Type: text/html; charset=utf-8\u005cu000d\u005cu000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u005cu000d\u005cu000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u005cu000d\u005cu000aSet-Cookie: u=; Max-Age=0\u005cu000d\u005cu000aSet-Cookie: bad\u005cu000d\u005cu000aContent-Length: 27\u005cu000d\u005cu000a\u005cu000d\u005cu000a<html><b>hi</b></html>\u005cu000d\u005cu000axx, messageAnnotations=Annotations{comment='', highlightColor=NONE}}], collaboratorInteractions=[]}\u0022"
+issue.nulls => "null|null|0|null|null|h.test:80 \u0022http://h.test\u0022"
+issue.badUrl => throws IllegalArgumentException
+issue.listRrs => 2
+issue.defFactory => "\u0022N\u0022|134217728|\u0022AuditIssueDefinition{name='N', background='B', remediation='R', severity=LOW, typeIndex=134217728}\u0022"
 ann => "n"/true BLUE/true "Annotations{comment='n', highlightColor=BLUE}"
 ann.empty => ""/false NONE/false "Annotations{comment='', highlightColor=NONE}"
 ann.color => ""/false ORANGE/true "Annotations{comment='', highlightColor=ORANGE}"

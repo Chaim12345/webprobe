@@ -724,6 +724,31 @@ final class HttpCorpus {
         one(out, "rr.eqAnnDiff", () -> HttpRequestResponse.httpRequestResponse(get, r0, Annotations.annotations("a")).equals(HttpRequestResponse.httpRequestResponse(get, r0, Annotations.annotations("b"))));
         one(out, "rr.eqCopy", () -> HttpRequestResponse.httpRequestResponse(get, r0).equals(HttpRequestResponse.httpRequestResponse(HttpRequest.httpRequest(svc, REQUESTS[0]), HttpResponse.httpResponse(RESPONSES[0]))));
         one(out, "rr.annShared", () -> { HttpRequestResponse x = HttpRequestResponse.httpRequestResponse(get, r0, an); x.annotations().setNotes("changed"); return an.notes(); });
+
+        // AuditIssue factory and accessors (Montoya scanner.audit.issues).
+        burp.api.montoya.scanner.audit.issues.AuditIssue iss = burp.api.montoya.scanner.audit.issues.AuditIssue.auditIssue(
+                "Name <b>", "detail <i>", "remediation", "https://h.test:8443/a/b?c=d",
+                burp.api.montoya.scanner.audit.issues.AuditIssueSeverity.HIGH, burp.api.montoya.scanner.audit.issues.AuditIssueConfidence.FIRM,
+                "background", "remBackground", burp.api.montoya.scanner.audit.issues.AuditIssueSeverity.MEDIUM,
+                HttpRequestResponse.httpRequestResponse(get, r0));
+        one(out, "issue.name", () -> iss.name());
+        one(out, "issue.detail", () -> iss.detail());
+        one(out, "issue.remediation", () -> iss.remediation());
+        one(out, "issue.baseUrl", () -> iss.baseUrl());
+        one(out, "issue.svc", () -> svc(iss.httpService()));
+        one(out, "issue.sev", () -> iss.severity() + "/" + iss.confidence());
+        one(out, "issue.rrs", () -> iss.requestResponses().size());
+        one(out, "issue.collab", () -> iss.collaboratorInteractions().size());
+        one(out, "issue.def", () -> { var d = iss.definition(); return esc(d.name()) + "|" + esc(d.background()) + "|" + esc(d.remediation()) + "|" + d.typicalSeverity() + "|" + d.typeIndex(); });
+        one(out, "issue.eqSame", () -> iss.equals(iss));
+        one(out, "issue.str", () -> iss.toString().startsWith("burp.") ? "default" : esc(iss.toString()));
+        one(out, "issue.nulls", () -> { var x = burp.api.montoya.scanner.audit.issues.AuditIssue.auditIssue("n", null, null, "http://h.test/", burp.api.montoya.scanner.audit.issues.AuditIssueSeverity.INFORMATION,
+                burp.api.montoya.scanner.audit.issues.AuditIssueConfidence.TENTATIVE, null, null, null); return esc(x.detail()) + "|" + esc(x.remediation()) + "|" + x.requestResponses().size() + "|" + esc(x.definition().background()) + "|" + x.definition().typicalSeverity() + "|" + svc(x.httpService()); });
+        one(out, "issue.badUrl", () -> burp.api.montoya.scanner.audit.issues.AuditIssue.auditIssue("n", "d", "r", "not a url", burp.api.montoya.scanner.audit.issues.AuditIssueSeverity.LOW,
+                burp.api.montoya.scanner.audit.issues.AuditIssueConfidence.CERTAIN, "b", "rb", burp.api.montoya.scanner.audit.issues.AuditIssueSeverity.LOW).baseUrl());
+        one(out, "issue.listRrs", () -> burp.api.montoya.scanner.audit.issues.AuditIssue.auditIssue("n", "d", "r", "http://h.test/", burp.api.montoya.scanner.audit.issues.AuditIssueSeverity.LOW,
+                burp.api.montoya.scanner.audit.issues.AuditIssueConfidence.CERTAIN, "b", "rb", burp.api.montoya.scanner.audit.issues.AuditIssueSeverity.LOW, List.of(HttpRequestResponse.httpRequestResponse(get, r0), HttpRequestResponse.httpRequestResponse(post, null))).requestResponses().size());
+        one(out, "issue.defFactory", () -> { var d = burp.api.montoya.scanner.audit.issues.AuditIssueDefinition.auditIssueDefinition("N", "B", "R", burp.api.montoya.scanner.audit.issues.AuditIssueSeverity.LOW); return esc(d.name()) + "|" + d.typeIndex() + "|" + esc(d.toString().startsWith("burp.") ? "default" : d.toString()); });
         one(out, "ann", () -> Annotations.annotations("n", HighlightColor.BLUE));
         one(out, "ann.empty", () -> Annotations.annotations());
         one(out, "ann.color", () -> Annotations.annotations(HighlightColor.ORANGE));

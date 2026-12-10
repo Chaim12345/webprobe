@@ -122,6 +122,8 @@ final class Factory {
             case "parameter":
                 return Messages.parameter((String) a[0], (String) a[1], (burp.api.montoya.http.message.params.HttpParameterType) a[2]);
             case "auditIssue": return Engine.issueFromFactory(a);
+            case "auditIssueDefinition":
+                return Engine.issueDefinition((String) a[0], (String) a[1], (String) a[2], (burp.api.montoya.scanner.audit.issues.AuditIssueSeverity) a[3], Engine.EXTENSION_GENERATED_TYPE);
             case "secretKey": return Api.obj().text(String.valueOf(a[0])).as(burp.api.montoya.collaborator.SecretKey.class);
             case "interactionIdFilter": case "interactionPayloadFilter": {
                 String want = String.valueOf(a[0]);

@@ -1130,10 +1130,54 @@ final class Engine {
     }
 
     @SuppressWarnings("unchecked")
+    /** Burp's type index for issues an extension makes (Zcot.EXTENSION_GENERATED). */
+    static final int EXTENSION_GENERATED_TYPE = 0x08000000;
+
+    /** AuditIssue.auditIssue(...) as burp.Zpwe: fields kept as given, the
+     *  service parsed from the base URL (a bad URL throws), and a definition
+     *  of the extension-generated type. */
+    @SuppressWarnings("unchecked")
     static AuditIssue issueFromFactory(Object[] a) {
-        List<HttpRequestResponse> rrs = new ArrayList<>();
-        if (a.length > 9) for (Object o : Messages.many(new Object[] { a[9] })) if (o instanceof HttpRequestResponse rr) rrs.add(rr);
-        return issue((String) a[0], (String) a[1], (String) a[2], (String) a[3], (AuditIssueSeverity) a[4], (AuditIssueConfidence) a[5], rrs);
+        String name = (String) a[0], detail = (String) a[1], remediation = (String) a[2], baseUrl = (String) a[3];
+        AuditIssueSeverity sev = (AuditIssueSeverity) a[4];
+        AuditIssueConfidence conf = (AuditIssueConfidence) a[5];
+        List<HttpRequestResponse> rrs = a.length < 10 || a[9] == null ? List.of()
+                : a[9] instanceof HttpRequestResponse[] arr ? java.util.Arrays.asList(arr) : (List<HttpRequestResponse>) a[9];
+        burp.api.montoya.scanner.audit.issues.AuditIssueDefinition def = issueDefinition(name, (String) a[6], (String) a[7], (AuditIssueSeverity) a[8], EXTENSION_GENERATED_TYPE);
+        if (baseUrl == null) throw new NullPointerException("baseUrl");
+        if (!baseUrl.contains("://")) throw new IllegalArgumentException("Invalid URL: " + baseUrl);
+        HttpService svc = Messages.service(Messages.svcFromUrl(baseUrl));
+        List<burp.api.montoya.collaborator.Interaction> none = java.util.Collections.emptyList();
+        Object[] key = { def, name, detail, remediation, svc, baseUrl, sev, conf, rrs, none };
+        return Api.obj()
+                .on("name", x -> name).on("detail", x -> detail).on("remediation", x -> remediation)
+                .on("httpService", x -> svc).on("baseUrl", x -> baseUrl)
+                .on("severity", x -> sev).on("confidence", x -> conf)
+                .on("requestResponses", x -> rrs).on("collaboratorInteractions", x -> none)
+                .on("definition", x -> def)
+                .state(key)
+                .on("equals", x -> x[0] != null && Api.stateOf(x[0]) instanceof Object[] k && k.length == 10 && x[0] instanceof AuditIssue
+                        && java.util.Arrays.equals(k, key))
+                .on("hashCode", x -> java.util.Arrays.hashCode(key))
+                .on("toString", 0, x -> "AuditIssue{definition=" + def + ", name='" + name + "', detail='" + detail + "', remediation='" + remediation
+                        + "', httpService=" + svc + ", baseUrl='" + baseUrl + "', severity=" + sev + ", confidence=" + conf
+                        + ", requestResponses=" + rrs + ", collaboratorInteractions=" + none + "}")
+                .as(AuditIssue.class);
+    }
+
+    /** burp.Zeko. */
+    static burp.api.montoya.scanner.audit.issues.AuditIssueDefinition issueDefinition(String name, String background, String remediation, AuditIssueSeverity sev, int type) {
+        Object[] key = { name, background, remediation, sev, type };
+        return Api.obj()
+                .on("name", x -> name).on("background", x -> background).on("remediation", x -> remediation)
+                .on("typicalSeverity", x -> sev).on("typeIndex", x -> type)
+                .state(key)
+                .on("equals", x -> x[0] != null && Api.stateOf(x[0]) instanceof Object[] k && k.length == 5
+                        && x[0] instanceof burp.api.montoya.scanner.audit.issues.AuditIssueDefinition && java.util.Arrays.equals(k, key))
+                .on("hashCode", x -> java.util.Objects.hash(name, background, remediation, sev, type))
+                .on("toString", 0, x -> "AuditIssueDefinition{name='" + name + "', background='" + background + "', remediation='" + remediation
+                        + "', severity=" + sev + ", typeIndex=" + type + "}")
+                .as(burp.api.montoya.scanner.audit.issues.AuditIssueDefinition.class);
     }
 
     static String issueJson(AuditIssue i) {
@@ -1145,7 +1189,14 @@ final class Engine {
                 .append(",\"confidence\":").append(Wire.Json.esc(String.valueOf(i.confidence())))
                 .append(",\"evidence\":[");
         List<HttpRequestResponse> rrs = i.requestResponses() == null ? List.of() : i.requestResponses();
-        for (int k = 0; k < rrs.size(); k++) b.append(k > 0 ? "," : "").append(msg(rrs.get(k).request(), rrs.get(k).response()));
+        // Burp keeps the extension's list as given, so it may hold nulls or
+        // pairs without a request; those carry no evidence to send.
+        boolean firstRr = true;
+        for (HttpRequestResponse rr : rrs) {
+            if (rr == null || rr.request() == null) continue;
+            b.append(firstRr ? "" : ",").append(msg(rr.request(), rr.response()));
+            firstRr = false;
+        }
         return b.append("]}").toString();
     }
 
