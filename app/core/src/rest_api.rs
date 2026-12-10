@@ -1338,12 +1338,7 @@ mod tests {
             Some(b"short response"),
         )];
         shared.issues.lock().push(issue);
-        let (code, body) = request(
-            port,
-            "GET",
-            &format!("/{key}/v0.1/dashboard/issue/7"),
-            None,
-        );
+        let (code, body) = request(port, "GET", &format!("/{key}/v0.1/dashboard/issue/7"), None);
         assert_eq!(code, 200);
         assert_eq!(body["evidence"][0]["request_truncated"], true);
         let request = body["evidence"][0]["request"].as_str().unwrap();
