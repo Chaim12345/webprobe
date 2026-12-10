@@ -204,6 +204,7 @@ final class Factory {
                 return (burp.api.montoya.sitemap.SiteMapFilter) node -> pf == null || node.url().startsWith(pf);
             }
             case "settingsPanel": return new Settings.Builder();
+            case "executeOptions": return Shell.Opts.DEFAULT;
             case "stringSetting": case "integerSetting": case "booleanSetting": case "listSetting": return Settings.create(n, a);
             case "jsonNode": return JsonNodes.parse((String) a[0]);
             case "jsonStringNode": return JsonNodes.string((String) a[0]);
