@@ -208,7 +208,9 @@ pub fn start(
     // bind fails closed into GET-only, whatever `dashboard_only` says.
     let mutations_allowed = bound.ip().is_loopback();
     if !mutations_allowed {
-        eprintln!(
+        tracing::warn!(
+            target: "webprobe",
+            event_code = "rest_api.get_only_no_tls",
             "REST API on {bound} is not loopback and has no TLS: refusing mutation endpoints; the listener is GET-only until TLS lands"
         );
     }
