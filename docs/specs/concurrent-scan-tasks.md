@@ -1,0 +1,52 @@
+# Concurrent scan tasks (#1428): design
+
+Status: proposal, 2026-12-11. Nothing here is built yet.
+
+## Why
+
+Burp runs scan tasks side by side. In Burp 2026.7.1 (51467) the scanner corpus showed the next Montoya audit sending requests 32.8 s after the first one started, while the first audit's client-side desync pause pass (62 s) was still waiting (#1428, wire log in `qa/burp-captures-2026-12-11/client-desync/`).
+
+WebProbe runs one scan at a time on purpose (N-07). #1419's client-side desync check needs a 62 s pause, so it cannot be registered while a pause blocks every other task.
+
+## What is one-at-a-time today
+
+All of this lives in one `ScanRun` (`scan_state/src/scan_run.rs`, `Shared::scan`) or in one tool-state slot:
+
+| State | Where | Readers (non-test, approx.) |
+|---|---|---|
+| `busy` claim and `wait_idle` | `ScanRun`, `try_claim` | 6 claim sites, about 57 `is_busy` reads, 6 `wait_idle` |
+| `stop` cancel token | `ScanRun` | about 51 reads: checks, sends, crawl, DOM, BChecks |
+| `paused` | `ScanRun` | 13: `scan_send`, `net/scanner_io`, `tasks` |
+| progress `total` / `done` | `ScanRun` | 20: Dashboard and Target cards, engine |
+| `running_task` id | `ScanRun` | 20: send counts, audit ranges, event log, extension calls |
+| `probe_errors` and `task_errors_base` | `ScanRun` | 11 |
+| `dom_outcomes` | `ScanRun` | 3 |
+| task settings copy (#1120) | `RunningSettings` slot | `run_config` 35, `run_speed` 8, `run_accuracy` 6, `run_extra_checks` 13 |
+| stored-input batch | `Shared::stored` (`stored/src/stored.rs`) | one open batch at a time |
+| host-probe attempt scope | `HostAdmission` slot | one batch scope, shared by nested batches |
+| REST API issue collection | `ScanRun::collected` | one generation at a time |
+
+## Proposal
+
+**1. A per-task run handle.** Add `TaskRun` holding what belongs to one task: id, its own `stop` token, `paused`, `total`/`done`, error count, DOM outcomes, the frozen `RunSettings`, its stored-input store and its attempt scope. `ScanRun` keeps a registry of live `TaskRun`s and the global "pause task execution" flag.
+
+**2. How code finds its run.** Scan code runs on threads the audit starts. The audit sets a thread-local current run on each thread it spawns, through one spawn helper. `run_config`, `run_speed`, the stop and pause checks and `count_send` read the current run. With no current run (the live proxy audit, a direct scan) they fall back to a default run, which is today's behaviour. A clippy-style grep gate stops new scan code from reading `shared.scan.stop` or `paused` directly.
+
+**3. The runner.** `ensure_runner` claims every queued task and runs each on its own thread. Requests stay bounded by the resource pool and the per-host limits, not by the number of tasks. This matches Burp, where tasks share a resource pool.
+
+**4. Things that must stay process-wide.** The issue list (deduplicated across tasks, as in Burp), the Collaborator pool, the scan dedup of passive issues, and the live proxy audit.
+
+## Slices
+
+1. **Run handle, behaviour unchanged.** Add `TaskRun` and the thread-local; move stop, pause, progress, errors and settings behind it. The runner still runs one task. Every existing test must pass unchanged.
+2. **Stored input and host probes per task.** Each task gets its own stored-input store and attempt scope; nested batches inside one task still share.
+3. **Concurrent runner.** Claim and run tasks side by side. Dashboard cards read each task's own progress. Register `ClientSideDesync` (#1419) and check that `montoya_scanner_matches_burp` still matches Burp.
+
+## Open questions
+
+- Does Burp cap how many tasks run at once beyond the resource pool? To be measured with Burp 2026.11.3 by queuing several slow audits.
+- Does Burp's "pause task execution" pause tasks or only stop new ones from starting? #1313's capture says tasks start paused; the running-task case is not captured yet.
+
+## Risk
+
+This is an engine change across about 200 call sites. Each slice needs the exact-head CTO pin and green CI before it merges.
