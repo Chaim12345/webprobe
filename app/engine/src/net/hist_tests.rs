@@ -19,7 +19,7 @@ fn entry(req: &str, resp: Option<&str>) -> HistEntry {
 #[cfg(feature = "f26")]
 #[test]
 fn f26_capture_assigns_a_fresh_item_uuid() {
-    let shared = Shared::new();
+    let shared = Shared::in_memory();
     let req = b"GET / HTTP/1.1
 Host: a.test
 
