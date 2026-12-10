@@ -500,6 +500,23 @@ pub fn mk_manual_issue(
     })
 }
 
+/// A multi-row selection's issue (Burp's docs: "One or more rows in Proxy
+/// \> HTTP history or Target > Site map" - "Burp adds the selected requests
+/// and responses to the issue as evidence"). The first message is the
+/// dialog's message; each further selected row is appended as evidence.
+/// None when `messages` is empty or the service is not valid.
+pub fn mk_manual_issue_multi(
+    form: &ManualIssueForm,
+    messages: &[(&[u8], Option<&[u8]>)],
+) -> Option<ScanIssue> {
+    let (first, rest) = messages.split_first()?;
+    let mut issue = mk_manual_issue(form, first.0, first.1)?;
+    for (request, response) in rest {
+        add_manual_evidence(&mut issue, request, *response);
+    }
+    Some(issue)
+}
+
 /// True for an issue the user raised by hand: what the "Add to an issue"
 /// table lists (burp.Zm81.getIssues keeps the issues whose type is
 /// MANUALLY_GENERATED).

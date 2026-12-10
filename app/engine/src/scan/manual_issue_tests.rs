@@ -240,3 +240,35 @@ fn a_manual_issue_survives_a_project_reload_and_takes_more_evidence() {
     assert_eq!(reloaded.evidence.len(), 2);
     assert_eq!(&reloaded.evidence[1].request[..], req2);
 }
+
+/// #1333: a multi-row history selection creates one manual issue whose
+/// evidence is every selected row's messages (Burp's docs: "Burp adds the
+/// selected requests and responses to the issue as evidence"); the service
+/// and path stay the first selected request's.
+#[test]
+fn a_multi_row_selection_creates_one_issue_with_every_row_as_evidence() {
+    let req1 = b"GET /a HTTP/1.1\r\nHost: x.test\r\n\r\n";
+    let resp1 = b"HTTP/1.1 200 OK\r\n\r\na";
+    let req2 = b"POST /b HTTP/1.1\r\nHost: x.test\r\n\r\nu=1";
+    let req3 = b"GET /c HTTP/1.1\r\nHost: x.test\r\n\r\n";
+    let mut f = ManualIssueForm::for_message("x.test", 443, true, req1);
+    f.name = "Weak lockout".into();
+    let messages: [(&[u8], Option<&[u8]>); 3] =
+        [(req1, Some(resp1.as_slice())), (req2, None), (req3, None)];
+    let i = mk_manual_issue_multi(&f, &messages).expect("valid form");
+    assert!(is_manual_issue(&i));
+    assert_eq!(i.evidence.len(), 3);
+    assert_eq!(i.evidence[0], ScanEvidence::new(req1, Some(resp1)));
+    assert_eq!(i.evidence[1], ScanEvidence::new(req2, None));
+    assert_eq!(
+        i.evidence[2],
+        ScanEvidence::new(req3, None),
+        "a row without a response still attaches its request"
+    );
+    assert_eq!((i.host.as_str(), i.path.as_str()), ("x.test", "/a"));
+    // No selection, no issue.
+    assert!(mk_manual_issue_multi(&f, &[]).is_none());
+    // A bad service is refused as for one message.
+    f.service = "other.test".into();
+    assert!(mk_manual_issue_multi(&f, &messages).is_none());
+}

@@ -2451,3 +2451,203 @@ fn the_audit_log_tab_lists_the_cards_issue_events() {
     );
     assert!(!has("Nothing logged yet."));
 }
+
+/// #1333 render smoke tests for the "Record an issue" dialogs.
+#[cfg(test)]
+mod manual_issue_ui_tests {
+    use crate::App;
+    use crate::net;
+    use crate::scan;
+    use eframe::egui;
+
+    fn render_dialog_texts(app: &mut App) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1024.0, 768.0));
+        let mut texts: Vec<String> = Vec::new();
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| crate::manual_issue_ui::windows(app, ui.ctx()));
+            texts.clear();
+            for cs in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &cs.shape {
+                    texts.push(t.galley.text().to_string());
+                }
+            }
+            out.drop_without_applying_deltas();
+        }
+        texts
+    }
+
+    fn req(path: &str) -> Vec<u8> {
+        format!("GET {path} HTTP/1.1\r\nHost: x.test\r\n\r\n").into_bytes()
+    }
+
+    fn refs_of(owned: &[(Vec<u8>, Option<Vec<u8>>)]) -> Vec<(&[u8], Option<&[u8]>)> {
+        owned
+            .iter()
+            .map(|(q, s)| (q.as_slice(), s.as_deref()))
+            .collect()
+    }
+
+    /// A multi-row create tells how many messages it will attach.
+    #[test]
+    fn the_create_dialog_shows_the_attach_count_for_a_multi_row_selection() {
+        let mut app = App::new(net::Shared::in_memory());
+        let resp = b"HTTP/1.1 200 OK\r\n\r\na".to_vec();
+        let owned: Vec<(Vec<u8>, Option<Vec<u8>>)> = vec![
+            (req("/a"), Some(resp.clone())),
+            (req("/b"), Some(resp.clone())),
+            (req("/c"), None),
+        ];
+        assert!(app.eng.manual_issue.open_multi(
+            crate::manual_issue_ui::Pick::Create,
+            "x.test",
+            443,
+            true,
+            &refs_of(&owned),
+        ));
+        let texts = render_dialog_texts(&mut app);
+        assert!(
+            texts.iter().any(|t| t.contains("3 requests and responses")),
+            "the attach count is shown: {texts:?}"
+        );
+        assert!(
+            texts.iter().any(|t| t == "Create an issue"),
+            "the dialog is open: {texts:?}"
+        );
+    }
+
+    /// The Add dialog's search box filters the manual issues table.
+    #[test]
+    fn the_add_dialog_search_box_filters_the_manual_issues() {
+        let mut app = App::new(net::Shared::in_memory());
+        let resp = b"HTTP/1.1 200 OK\r\n\r\na".to_vec();
+        let mut f = scan::ManualIssueForm::for_message("x.test", 443, true, &req("/a"));
+        f.name = "Alpha login".into();
+        let a = scan::mk_manual_issue(&f, &req("/a"), Some(resp.as_slice())).unwrap();
+        f.name = "Beta logout".into();
+        let b = scan::mk_manual_issue(&f, &req("/b"), Some(resp.as_slice())).unwrap();
+        scan::add_issues(&app.shared, vec![a, b]);
+        let owned: Vec<(Vec<u8>, Option<Vec<u8>>)> = vec![(req("/c"), Some(resp))];
+        assert!(app.eng.manual_issue.open_multi(
+            crate::manual_issue_ui::Pick::AddTo,
+            "x.test",
+            443,
+            true,
+            &refs_of(&owned),
+        ));
+        let texts = render_dialog_texts(&mut app);
+        assert!(
+            texts.iter().any(|t| t.contains("Alpha login")),
+            "both issues are listed unfiltered: {texts:?}"
+        );
+        assert!(texts.iter().any(|t| t.contains("Beta logout")));
+        app.eng.manual_issue.set_add_filter("alpha");
+        let texts = render_dialog_texts(&mut app);
+        assert!(
+            texts.iter().any(|t| t.contains("Alpha login")),
+            "the match is still listed: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|t| t.contains("Beta logout")),
+            "the non-match is filtered out: {texts:?}"
+        );
+        app.eng.manual_issue.set_add_filter("zzz");
+        let texts = render_dialog_texts(&mut app);
+        assert!(
+            texts
+                .iter()
+                .any(|t| t.contains("No manual issue matches the search.")),
+            "the filtered empty state: {texts:?}"
+        );
+    }
+
+    /// A search that hides the selected issue drops the selection, so Add
+    /// cannot attach to an issue the user cannot see.
+    #[test]
+    fn the_add_dialog_search_drops_a_hidden_selection() {
+        let mut app = App::new(net::Shared::in_memory());
+        let resp = b"HTTP/1.1 200 OK\r\n\r\na".to_vec();
+        let mut f = scan::ManualIssueForm::for_message("x.test", 443, true, &req("/a"));
+        f.name = "Alpha login".into();
+        let a = scan::mk_manual_issue(&f, &req("/a"), Some(resp.as_slice())).unwrap();
+        scan::add_issues(&app.shared, vec![a]);
+        let alpha = app
+            .shared
+            .issues
+            .lock()
+            .iter()
+            .find(|i| i.name == "Alpha login")
+            .map(|i| i.id)
+            .expect("the issue was added");
+        let owned: Vec<(Vec<u8>, Option<Vec<u8>>)> = vec![(req("/c"), Some(resp))];
+        assert!(app.eng.manual_issue.open_multi(
+            crate::manual_issue_ui::Pick::AddTo,
+            "x.test",
+            443,
+            true,
+            &refs_of(&owned),
+        ));
+        // Select the issue, then filter it out of the table.
+        app.eng.manual_issue.set_add_selection(Some(alpha));
+        app.eng.manual_issue.set_add_filter("zzz");
+        let _ = render_dialog_texts(&mut app);
+        assert!(
+            app.eng.manual_issue.add_selection().is_none(),
+            "a hidden selection is dropped"
+        );
+    }
+
+    /// The history menu wiring maps every selected row to a dialog message,
+    /// response or not (#1338 review): 3 seeded rows, one without a
+    /// response, through the same entries step "issue_create" runs.
+    #[test]
+    fn the_multi_row_issue_create_maps_every_selected_row() {
+        let mut app = App::new(net::Shared::in_memory());
+        let resp = b"HTTP/1.1 200 OK\r\n\r\na".to_vec();
+        let mk = |id: u64, path: &str, resp: Option<&[u8]>| net::HistEntry {
+            id,
+            host: "x.test".into(),
+            port: 443,
+            https: true,
+            req_raw: req(path).into(),
+            resp_raw: resp.map(|r| r.to_vec().into()),
+            ..Default::default()
+        };
+        let rows = vec![
+            mk(1, "/a", Some(&resp)),
+            mk(2, "/b", None),
+            mk(3, "/c", Some(&resp)),
+        ];
+        let ids = vec![1, 2, 3];
+        let (entries, messages) = super::super::history::issue_dialog_entries(&rows, &ids);
+        assert_eq!(entries.len(), 3, "every selected row is picked up");
+        assert_eq!(messages.len(), 3);
+        assert!(messages[0].1.is_some() && messages[2].1.is_some());
+        assert!(
+            messages[1].1.is_none(),
+            "the row without a response maps to None"
+        );
+        // The dialog opens on those messages with the first row's prefill.
+        let refs = refs_of(&messages);
+        assert!(app.eng.manual_issue.open_multi(
+            crate::manual_issue_ui::Pick::Create,
+            "x.test",
+            443,
+            true,
+            &refs,
+        ));
+        let d = app
+            .eng
+            .manual_issue
+            .create
+            .as_ref()
+            .expect("the dialog opens");
+        assert_eq!(d.messages.len(), 3, "every row is attached as evidence");
+        assert!(d.messages[1].response.is_none());
+        assert!(d.messages[0].response.is_some() && d.messages[2].response.is_some());
+    }
+}
