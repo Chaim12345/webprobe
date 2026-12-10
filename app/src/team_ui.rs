@@ -9,8 +9,8 @@
 use std::sync::mpsc;
 
 use webprobe_core::util;
-use webprobe_teamclient::ops::OpRecord;
-use webprobe_teamclient::{Attached, ClientError, TeamClient};
+use webprobe_teamclient::ops::{self, OpRecord, OpRequest, ProjectRuntime};
+use webprobe_teamclient::{ClientError, TeamClient};
 
 use crate::App;
 use crate::feedback::{self, Level};
@@ -26,9 +26,15 @@ pub(crate) const HIGHLIGHT_NAMES: [&str; 9] = [
 /// default (TLS and real LAN binding are the F-26 hardening slice).
 pub const DEFAULT_TEAM_ADDR: &str = "127.0.0.1:8722";
 
-/// A live team session plus the channel its background feed reports on.
+/// A live team attachment: the UI-side copy of the server-sequenced
+/// state, the client for posts, and the channel the feed thread reports
+/// on. The ONE Attached session lives on the feed thread (R2): attaching
+/// twice - once for the state and once for the feed - would drop every op
+/// sequenced between the two attaches.
 pub struct TeamState {
-    session: Attached,
+    runtime: ProjectRuntime,
+    client: TeamClient,
+    project_id: String,
     address: String,
     online: bool,
     offline_reason: String,
@@ -51,7 +57,7 @@ impl TeamState {
 
     /// The attached project id.
     pub fn project_id(&self) -> &str {
-        self.session.project_id()
+        &self.project_id
     }
 
     /// False once the feed has dropped (phase 1: online-only).
@@ -135,7 +141,7 @@ pub fn row_map(app: &App) -> RowMap {
         return map;
     };
     map.active = true;
-    for (item_uuid, a) in team.session.annotations() {
+    for (item_uuid, a) in &team.runtime.annotations {
         if let Some(name) = &a.highlight
             && let Some(index) = HIGHLIGHT_NAMES.iter().position(|n| n == name)
         {
@@ -156,8 +162,9 @@ pub fn session_is_clean(app: &App) -> bool {
     app.proj.path.is_empty() && app.shared.history.is_empty() && app.log.logger.is_empty()
 }
 
-/// Attach to a team project: fetch the snapshot, replace the local session
-/// with it wholesale (no merge, R8), then start the live feed.
+/// Attach to a team project: fetch the snapshot, replace the local
+/// session with it wholesale (no merge, R8), seed the UI state from the
+/// one attach, and hand that session to the feed thread.
 pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> Result<(), String> {
     if !session_is_clean(app) {
         return Err(
@@ -166,6 +173,7 @@ pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> R
     }
     let client = TeamClient::new(address, token);
     let attached = client.attach(project_id).map_err(|e| e.to_string())?;
+    let runtime = attached.runtime().state_clone();
     // The snapshot is the on-disk document form; parse it through the same
     // loader the Open path uses.
     static TMP_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -182,9 +190,9 @@ pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> R
     crate::project_io::apply_project(app, &data, true);
 
     let (tx, rx) = mpsc::channel();
-    let mut follower = client.attach(project_id).map_err(|e| e.to_string())?;
     util::spawn_named("team-feed", move || {
-        let ended = follower.follow(|record| tx.send(FeedEvent::Op(record.clone())).is_ok());
+        let mut attached = attached;
+        let ended = attached.follow(|record| tx.send(FeedEvent::Op(record.clone())).is_ok());
         let reason = match ended {
             Ok(()) => "the team feed stopped".to_string(),
             Err(e) => e.to_string(),
@@ -192,7 +200,9 @@ pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> R
         let _ = tx.send(FeedEvent::Offline(reason));
     });
     app.proj.team = Some(TeamState {
-        session: attached,
+        runtime,
+        client,
+        project_id: project_id.to_string(),
         address: address.to_string(),
         online: true,
         offline_reason: String::new(),
@@ -224,7 +234,7 @@ pub fn poll(app: &mut App) -> bool {
     while let Ok(event) = team.rx.try_recv() {
         changed = true;
         match event {
-            FeedEvent::Op(record) => team.session.apply(&record),
+            FeedEvent::Op(record) => ops::commit(&mut team.runtime, &record),
             FeedEvent::Offline(reason) => {
                 team.online = false;
                 team.offline_reason = reason;
@@ -236,7 +246,7 @@ pub fn poll(app: &mut App) -> bool {
 
 /// Report a posted op's outcome: a reachability failure flips the session
 /// offline (phase 1 shows the reason); a server rejection is just a toast.
-fn posted(app: &mut App, result: Result<OpRecord, ClientError>) {
+fn posted(app: &mut App, result: Result<(), ClientError>) {
     match result {
         Ok(_) => {}
         Err(e @ (ClientError::Connect { .. } | ClientError::Io(_))) => {
@@ -253,26 +263,42 @@ fn posted(app: &mut App, result: Result<OpRecord, ClientError>) {
 
 /// Route a note edit through the team session when attached. Returns true
 /// when the team session handled it and the caller skips its local write.
-/// An empty body clears the note (the comment tombstones, R5).
+/// An empty body clears the note (the comment tombstones, R5). The
+/// returned record is applied to the UI runtime at once; the feed's
+/// redelivery of it folds idempotently (R2).
 pub fn add_note(app: &mut App, item_uuid: &str, body: &str) -> bool {
     if app.proj.team.is_none() {
         return false;
     }
-    let existing = app
-        .proj
-        .team
-        .as_ref()
-        .and_then(|team| team.session.annotations().get(item_uuid))
+    let team = app.proj.team.as_mut().expect("checked is_some above");
+    let existing = team
+        .runtime
+        .annotations
+        .get(item_uuid)
         .and_then(|a| a.comments.iter().rev().find(|c| !c.deleted))
         .map(|c| c.comment_uuid.clone());
-    let team = app.proj.team.as_mut().expect("checked is_some above");
-    let result = match (existing, body.trim().is_empty()) {
-        (Some(comment_uuid), true) => team.session.delete_comment(item_uuid, &comment_uuid),
-        (Some(comment_uuid), false) => team.session.edit_comment(item_uuid, &comment_uuid, body),
+    let op = match (existing, body.trim().is_empty()) {
+        (Some(comment_uuid), true) => OpRequest::DeleteComment {
+            item_uuid: item_uuid.to_string(),
+            op_id: webprobe_teamclient::new_op_id(),
+            comment_uuid,
+        },
+        (Some(comment_uuid), false) => OpRequest::EditComment {
+            item_uuid: item_uuid.to_string(),
+            op_id: webprobe_teamclient::new_op_id(),
+            comment_uuid,
+            body: body.to_string(),
+        },
         (None, true) => return true,
-        (None, false) => team.session.add_comment(item_uuid, body),
+        (None, false) => OpRequest::AddComment {
+            item_uuid: item_uuid.to_string(),
+            op_id: webprobe_teamclient::new_op_id(),
+            body: body.to_string(),
+        },
     };
-    posted(app, result);
+    let result = team.client.post_op(&team.project_id, &op);
+    let applied = result.map(|record| ops::commit(&mut team.runtime, &record));
+    posted(app, applied);
     true
 }
 
@@ -283,8 +309,14 @@ pub fn set_highlight(app: &mut App, item_uuid: &str, index: Option<u8>) -> bool 
         return false;
     }
     let name = index.and_then(|i| HIGHLIGHT_NAMES.get(i as usize).copied());
+    let op = OpRequest::SetHighlight {
+        item_uuid: item_uuid.to_string(),
+        op_id: webprobe_teamclient::new_op_id(),
+        highlight: name.map(str::to_string),
+    };
     let team = app.proj.team.as_mut().expect("checked is_some above");
-    let result = team.session.set_highlight(item_uuid, name);
-    posted(app, result);
+    let result = team.client.post_op(&team.project_id, &op);
+    let applied = result.map(|record| ops::commit(&mut team.runtime, &record));
+    posted(app, applied);
     true
 }

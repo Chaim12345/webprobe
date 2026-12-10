@@ -205,6 +205,21 @@ impl ProjectRuntime {
         self.subscribers.push(tx);
         rx
     }
+
+    /// A subscriber-free copy of the sequenced state: the seed for a
+    /// client that renders it while its feed thread owns the one live
+    /// session (R2). Attaching twice - once for the state and once for
+    /// the feed - loses every op sequenced between the two attaches, so
+    /// the desktop attaches once and splits this way.
+    pub fn state_clone(&self) -> Self {
+        ProjectRuntime {
+            seq: self.seq,
+            items: self.items.clone(),
+            annotations: self.annotations.clone(),
+            op_ids: self.op_ids.clone(),
+            subscribers: Vec::new(),
+        }
+    }
 }
 
 /// Fold one sequenced record into the state (replay and live commit share

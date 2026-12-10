@@ -28,6 +28,13 @@ const MAX_HEAD_BYTES: usize = 64 * 1024;
 /// cap, plus headroom for the document envelope.
 const MAX_RESPONSE_BYTES: usize = 96 * 1024 * 1024;
 
+/// A fresh op id for an OpRequest (the R2 idempotency key). Identity of
+/// everything else - comment uuids, sequence numbers - is the server's
+/// (section 4, D1).
+pub fn new_op_id() -> String {
+    webprobe_support::ids::new_item_uuid()
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ClientError {
     #[error("cannot reach the team server at {address}: {reason}")]
@@ -172,7 +179,11 @@ impl TeamClient {
     /// One annotation op, sequenced by the server (R2). The returned
     /// record is the state to render; a retried op_id returns the
     /// sequenced op instead of applying twice.
-    fn post_op(&self, project_id: &str, op: &OpRequest) -> Result<OpRecord, ClientError> {
+    /// Post one op and return the server's sequenced record (R2). This is
+    /// the thin API for a UI that keeps its own seeded runtime: apply the
+    /// returned record to that runtime; the feed's redelivery of the same
+    /// record folds idempotently.
+    pub fn post_op(&self, project_id: &str, op: &OpRequest) -> Result<OpRecord, ClientError> {
         let body = serde_json::to_vec(op).map_err(|e| ClientError::Parse(e.to_string()))?;
         let value = self.call_json(
             "POST",
@@ -238,6 +249,13 @@ pub struct Attached {
 impl Attached {
     pub fn project_id(&self) -> &str {
         &self.project_id
+    }
+
+    /// The sequenced state this session reflects (seq, items,
+    /// annotations). A UI seeds its own copy with state_clone() and keeps
+    /// it current from the feed and its own posts.
+    pub fn runtime(&self) -> &ProjectRuntime {
+        &self.runtime
     }
 
     /// The sequence the local state reflects; the feed reconnects with
@@ -671,5 +689,83 @@ mod tests {
         let before = highlights[1]["old"].as_str().expect("the before value");
         assert!(matches!(before, "red" | "blue"));
         assert_ne!(before, highlights[1]["new"].as_str().expect("new"));
+    }
+
+    /// Regression for the desktop-attach review: the desktop first wired
+    /// its UI state and its feed from two separate attaches, and an op
+    /// sequenced between them (seq in (S1, S2]) never reached the UI. The
+    /// fixed seam attaches ONCE, seeds the UI state from that attach, and
+    /// follows the same session; the op posted in what used to be the gap
+    /// must still arrive.
+    #[test]
+    fn an_op_posted_after_attach_reaches_the_seeded_ui_state() {
+        use std::sync::{Arc, mpsc};
+
+        use webprobe_teamserver::{accounts, http, routes};
+
+        let dir = test_dir("gap");
+        let ana = accounts::add(&dir.join(accounts::ACCOUNTS_FILE_NAME), "ana").expect("add ana");
+        let state = Arc::new(webprobe_teamserver::ServerState::new(dir.clone()));
+        let mut data = webprobe_engine::project::ProjectData::new_project();
+        let mut entry = webprobe_support::hist::HistEntry::default();
+        entry.item_uuid = Some("item-a".to_string());
+        data.history
+            .push(webprobe_engine::project::ProjectHistory::from_entry(&entry));
+        let created = routes::dispatch(
+            &routes::IncomingRequest {
+                method: "POST".to_string(),
+                path: "/v1/team/projects".to_string(),
+                headers: vec![
+                    ("Host".to_string(), "127.0.0.1".to_string()),
+                    ("Authorization".to_string(), format!("Bearer {ana}")),
+                ],
+                body: serde_json::to_vec(&data).expect("doc"),
+            },
+            &state,
+        );
+        assert_eq!(created.status, 201, "{}", String::from_utf8_lossy(&created.body));
+        let body: serde_json::Value = serde_json::from_slice(&created.body).expect("json");
+        let id = body["project_id"].as_str().expect("id").to_string();
+
+        let listener = http::bind("127.0.0.1:0".parse().expect("addr"), &dir).expect("bind");
+        let address = listener.local_addr().expect("addr").to_string();
+        webprobe_support::util::spawn_named("teamclient-gap-serve", move || {
+            http::accept_loop(listener, state);
+        });
+
+        // The desktop wiring: ONE attach. The UI state seeds from it and
+        // the same session follows the feed; a second attach here is the
+        // bug this test guards.
+        let mut attached = TeamClient::new(address.clone(), ana.as_str())
+            .attach(&id)
+            .expect("attach");
+        let mut ui = attached.runtime().state_clone();
+        let (tx, rx) = mpsc::channel::<OpRecord>();
+        let feed = webprobe_support::util::spawn_named("teamclient-gap-feed", move || {
+            // Stop after the first op: the assertion below reads it.
+            let _ = attached.follow(|record| {
+                let _ = tx.send(record.clone());
+                false
+            });
+        });
+
+        // Another session posts right after our attach - the op the
+        // double-attach wiring used to drop.
+        TeamClient::new(address.clone(), ana.as_str())
+            .attach(&id)
+            .expect("other attach")
+            .add_comment("item-a", "posted in the gap")
+            .expect("post");
+        let record = rx
+            .recv_timeout(std::time::Duration::from_secs(30))
+            .expect("the gap op reaches the feed");
+        ops::commit(&mut ui, &record);
+        let annotation = ui.annotations.get("item-a").expect("annotation");
+        assert_eq!(
+            annotation.comments.last().map(|c| c.body.as_str()),
+            Some("posted in the gap")
+        );
+        assert_eq!(ui.seq, record.seq);
+        feed.join().expect("feed");
     }
 }
