@@ -723,7 +723,12 @@ mod tests {
             },
             &state,
         );
-        assert_eq!(created.status, 201, "{}", String::from_utf8_lossy(&created.body));
+        assert_eq!(
+            created.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&created.body)
+        );
         let body: serde_json::Value = serde_json::from_slice(&created.body).expect("json");
         let id = body["project_id"].as_str().expect("id").to_string();
 
