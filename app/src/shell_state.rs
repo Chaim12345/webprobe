@@ -27,6 +27,9 @@ pub struct ShellState {
     pub event_log: crate::event_log_view::EventLogView,
     /// The proxy listener port as typed in Settings.
     pub port_txt: String,
+    /// The session macro editor's name and request text (Settings >
+    /// Sessions).
+    pub macro_ed: sessions_ui::MacroEditor,
 }
 
 impl Default for ShellState {
@@ -48,6 +51,7 @@ impl Default for ShellState {
             event_log_open: false,
             event_log: crate::event_log_view::EventLogView::default(),
             port_txt: String::new(),
+            macro_ed: Default::default(),
         }
     }
 }

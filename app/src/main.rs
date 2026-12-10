@@ -130,15 +130,9 @@ pub struct App {
     pub bambdas: bambda_ui::State,
     pub shared: Arc<net::Shared>,
     pub tab: ui::Tab,
-    pub proxy_sub: usize,
-    /// UI automation hook. Live only in a build with the opt-in `mcp` feature
-    /// (QA/CI); a no-op in the default build, and idle during `cargo test`.
-    pub mcp: mcp_hook::Mcp,
     /// WebProbe AI (Burp AI slot).
     pub ai: ai::AiChat,
     pub collab_state: collab_runtime::SharedCollaborator,
-    /// The session macro editor's name and request text.
-    pub macro_ed: sessions_ui::MacroEditor,
     /// Repeater/intercept/WebSockets state (E-02..E-06, P-06, B-09).
     pub rops: repeater_ops::State,
     /// Reporting, engagement tools, content discovery, crash recovery.
@@ -413,7 +407,7 @@ fn settings_signature(app: &App) -> u64 {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        self.mcp.inject(ctx, raw_input);
+        self.diag.mcp.inject(ctx, raw_input);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -440,7 +434,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
-        self.mcp.begin_frame();
+        self.diag.mcp.begin_frame();
         // SIGTERM / SIGINT: close through the normal path, so on_exit saves
         // the project and the next start shows no crash-recovery prompt.
         if TERMINATE.load(Ordering::SeqCst) {
@@ -474,7 +468,7 @@ impl eframe::App for App {
         self.shell.toasts.show(ctx);
         // After the UI: frame-time stats cover the whole build, highlights
         // draw on top.
-        self.mcp.frame(ctx);
+        self.diag.mcp.frame(ctx);
 
         // Poll background state (proxy traffic, scans, Repeater) five times a
         // second instead of redrawing flat out: continuous repaint under the
@@ -701,23 +695,12 @@ impl App {
             bambdas: bambda_ui::State::default(),
             shared,
             tab: ui::Tab::Dashboard,
-            proxy_sub: std::env::var("WEBPROBE_PROXY_SUB")
-                .ok()
-                .and_then(|v| v.trim().parse::<usize>().ok())
-                .map(|v| v.min(4))
-                // Burp opens Proxy on Intercept (#1204); a project that saved
-                // another sub-tab restores it in project_io.
-                .unwrap_or(0),
-            // QA hook: WEBPROBE_SELECT_ID=<id> preselects a row so the selected-row
-            // highlight can be inspected without a pointer.
-            mcp: mcp_hook::Mcp::for_app(),
             // Proxy history opens newest-first, like Burp's HTTP history.
             ai: ai::AiChat::default(),
             // WEBPROBE_EXT_PAGE=<index> opens that Extensions sub-page at
             // start (scripted runs and screenshots, like WEBPROBE_TAB).
             // Burp starts with no Intruder request (its "To get started" state).
             collab_state,
-            macro_ed: Default::default(),
             rops: repeater_ops::State::default(),
             eng: engagement::State::default(),
             repeater: tool_state::RepeaterState::default(),
@@ -1413,7 +1396,7 @@ mod tests {
     fn mcp_app_new_skips_hook_during_tests() {
         let app = App::new(net::Shared::in_memory());
         assert!(
-            !app.mcp.is_running(),
+            !app.diag.mcp.is_running(),
             "App::new under cfg(test) must not bind the egui-mcp socket"
         );
     }
