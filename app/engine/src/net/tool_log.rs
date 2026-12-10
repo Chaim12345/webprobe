@@ -264,6 +264,10 @@ pub struct SendContext {
     /// set on an explicit context only: it is not a thread-local and
     /// [`SendContext::capture`] never carries one. HTTP/2 sends ignore it.
     pub(crate) response_timeout_ms: Option<u64>,
+    /// An extension's own send (`Http.sendRequest`): no tool scope for
+    /// session handling, the cookie jar or the Logger, but the extensions'
+    /// HTTP handlers see it as the Extensions tool, as in Burp.
+    pub(crate) extension_send: bool,
 }
 
 impl SendContext {
@@ -276,6 +280,7 @@ impl SendContext {
             in_session: IN_SESSION.with(|s| s.get()),
             listener_port: LISTENER_PORT.with(|p| p.get()),
             response_timeout_ms: None,
+            extension_send: false,
         }
     }
 

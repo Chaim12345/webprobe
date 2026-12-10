@@ -401,13 +401,29 @@ pub fn send_tls_raw_with(
             };
         }
     };
+    // Extension HTTP handlers on tool traffic, after session handling
+    // (see `tool_hooks`).
+    let mut hook_ann = webprobe_support::ext::Annotations::default();
+    let hook_tool = super::tool_hooks::tool_for(ctx, sink.is_some());
+    let hook_svc = webprobe_support::ext::HttpService::new(host, port, true);
+    let mut request = request;
+    if let Some(tool) = hook_tool {
+        let mut owned = request.into_owned();
+        if let Some(up) =
+            super::tool_hooks::before_send(shared, tool, &hook_svc, &mut owned, &mut hook_ann)
+        {
+            log_tool_exchange(shared, ctx, host, port, true, &owned, &up);
+            return up;
+        }
+        request = std::borrow::Cow::Owned(owned);
+    }
     let mut tool_sink = tool_sink(shared, ctx, host, port, true, &request);
     let sent = match (sink, tool_sink.as_mut()) {
         (Some(s), _) => send_tls_inner(shared, ctx, host, port, &request, Some(s)),
         (None, Some(t)) => send_tls_inner(shared, ctx, host, port, &request, Some(t)),
         (None, None) => send_tls_inner(shared, ctx, host, port, &request, None),
     };
-    let up = match sent {
+    let mut up = match sent {
         Ok((resp, protocol)) => Upstream {
             resp: Some(resp),
             error: None,
@@ -419,6 +435,9 @@ pub fn send_tls_raw_with(
             ..Upstream::default()
         },
     };
+    if let Some(tool) = hook_tool {
+        super::tool_hooks::after_receive(shared, tool, &hook_svc, &request, &mut up, &mut hook_ann);
+    }
     jar_response(shared, ctx, host, &request, &up);
     session_after(shared, ctx, host);
     log_tool_exchange(shared, ctx, host, port, true, &request, &up);

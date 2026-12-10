@@ -1020,6 +1020,16 @@ impl JavaSidecar {
                     ann.notes = n.to_string();
                 }
                 ann.set_colour(reply.get("highlight").and_then(|h| h.as_str()));
+                // An HTTP handler's spoof: the response it supplied stands in
+                // for the exchange and ends the chain (see
+                // `Annotations::spoofed_response`).
+                if reply.get("action").and_then(|a| a.as_str()) == Some("spoof") {
+                    ann.spoofed_response = reply
+                        .get("response")
+                        .and_then(|r| r.as_str())
+                        .and_then(|r| webprobe_support::util::b64_decode(r).ok());
+                    return ProxyAction::Drop;
+                }
                 if reply.get("action").and_then(|a| a.as_str()) == Some("drop") {
                     return ProxyAction::Drop;
                 }
@@ -4869,6 +4879,193 @@ mod tests {
             (Some("upstream note; seen by stage2; response 200"), Some(4))
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// `RequestToBeSentAction.spoof` through the real bridge: the handler's
+    /// response answers an Intruder send, nothing goes out, the second
+    /// handler never sees the request and no response handler runs, as in
+    /// Burp 2026.7 (qa/burp-captures-2026-12-09/spoof/).
+    #[test]
+    fn spoofed_response_answers_a_tool_send_without_sending() {
+        let Some(dir) = stage_extension("SpoofExtension") else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("the spoof extension loads");
+        let hooks: Arc<dyn ProxyHooks> = Arc::new(sc);
+        with_host(&shared, |host| {
+            host.extensions.push(LoadedExtension {
+                enabled: true,
+                hooks: hooks.clone(),
+                source: None,
+                launch: Launch::default(),
+            });
+        });
+        // A loopback origin that counts what reaches it.
+        let origin = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = origin.local_addr().unwrap().port();
+        origin.set_nonblocking(true).unwrap();
+        let spoofed = {
+            let _t = crate::net::tool_scope("Intruder");
+            crate::net::send_raw(
+                &shared,
+                "127.0.0.1",
+                port,
+                format!("GET /spoof HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").as_bytes(),
+            )
+        };
+        assert_eq!(
+            String::from_utf8_lossy(spoofed.resp.as_deref().unwrap_or_default()),
+            "HTTP/1.1 299 Spoofed\r\nX-Spoof: 1\r\nContent-Length: 4\r\n\r\nfake",
+            "{:?}",
+            spoofed.error
+        );
+        assert!(
+            matches!(origin.accept(), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock),
+            "the spoofed request reached the origin"
+        );
+        // The hook chain itself: the verdict, the response and the annotations.
+        let mut ann = Annotations::default();
+        let mut req = b"GET /spoof HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec();
+        assert!(!run_http_request_hooks(
+            std::slice::from_ref(&hooks),
+            "Scanner",
+            &HttpService::new("qa.test", 80, false),
+            &mut req,
+            &mut ann
+        ));
+        assert_eq!(
+            ann.spoofed_response.as_deref(),
+            Some(&b"HTTP/1.1 299 Spoofed\r\nX-Spoof: 1\r\nContent-Length: 4\r\n\r\nfake"[..])
+        );
+        assert_eq!(
+            (ann.notes.as_str(), ann.colour_name()),
+            ("spoofed for Scanner", Some("GREEN"))
+        );
+        assert!(
+            !String::from_utf8_lossy(&req).contains("X-Second"),
+            "a later handler ran"
+        );
+        // A request it does not spoof goes through both handlers.
+        let mut ann = Annotations::default();
+        let mut req = b"GET /real HTTP/1.1\r\nHost: qa.test\r\n\r\n".to_vec();
+        assert!(run_http_request_hooks(
+            std::slice::from_ref(&hooks),
+            "Scanner",
+            &HttpService::new("qa.test", 80, false),
+            &mut req,
+            &mut ann
+        ));
+        assert!(ann.spoofed_response.is_none());
+        assert!(String::from_utf8_lossy(&req).contains("\r\nX-Second: saw\r\n"));
+        with_host(&shared, |host| host.extensions.clear());
+        drop(hooks);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// proxy().history() items as Burp 2026.7.3 builds them (burp.Ziv6,
+    /// qa/burp-captures-2026-12-09/proxy-history/): request() and
+    /// finalRequest() are the edited request; response() and
+    /// originalResponse() are the response as the server sent it; contains()
+    /// searches the notes first; mimeType() follows the history row; time()
+    /// is in the system zone.
+    #[test]
+    fn montoya_proxy_history_items_match_burp() {
+        let Some(dir) = stage_extension("HistoryItemExtension") else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let html = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 28\r\n\r\n<html><body>ok</body></html>";
+        let entry = |id: u64, path: &str| crate::net::HistEntry {
+            id,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port: 18951,
+            path: path.into(),
+            status: "200".into(),
+            req_raw: format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:18951\r\n\r\n")
+                .into_bytes()
+                .into(),
+            resp_raw: Some(html.to_vec().into()),
+            ..Default::default()
+        };
+        shared.history.push(entry(1, "/"));
+        shared.history.push(crate::net::HistEntry {
+            edited: true,
+            orig_req: Some(
+                b"GET /search HTTP/1.1\r\nHost: 127.0.0.1:18951\r\n\r\n"
+                    .to_vec()
+                    .into(),
+            ),
+            req_raw: b"GET /search HTTP/1.1\r\nHost: 127.0.0.1:18951\r\nX-Edited-Req: 1\r\n\r\n"
+                .to_vec()
+                .into(),
+            ..entry(2, "/search")
+        });
+        shared.history.push(crate::net::HistEntry {
+            edited: true,
+            orig_resp: Some(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 7\r\n\r\n{\"a\":1}".to_vec().into()),
+            resp_raw: Some(
+                b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 7\r\nX-Edited-Resp: 1\r\n\r\n{\"a\":1}"
+                    .to_vec()
+                    .into(),
+            ),
+            ..entry(3, "/json")
+        });
+        shared.history.push(crate::net::HistEntry {
+            note: Some("needle in notes".into()),
+            ..entry(4, "/notes")
+        });
+        shared.history.push(crate::net::HistEntry {
+            resp_raw: None,
+            status: String::new(),
+            ..entry(5, "/pending")
+        });
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("hist done"))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("hist /").map(|i| l[i + 5..].to_string()))
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let svc = "svc=http://127.0.0.1:18951";
+        assert_eq!(
+            got,
+            [
+                format!(
+                    "/ edited=false hasResponse=true mime=HTML reqEdit=false finalEdit=false respEdit=false origEdit=false notes=false,false,false body=true zone=true {svc}"
+                ),
+                format!(
+                    "/search edited=true hasResponse=true mime=HTML reqEdit=true finalEdit=true respEdit=false origEdit=false notes=false,false,false body=true zone=true {svc}"
+                ),
+                format!(
+                    "/json edited=true hasResponse=true mime=JSON reqEdit=false finalEdit=false respEdit=false origEdit=false notes=false,false,false body=false zone=true {svc}"
+                ),
+                format!(
+                    "/notes edited=false hasResponse=true mime=HTML reqEdit=false finalEdit=false respEdit=false origEdit=false notes=true,false,true body=true zone=true {svc}"
+                ),
+                format!(
+                    "/pending edited=false hasResponse=false mime=NONE reqEdit=false finalEdit=false respEdit=false origEdit=false notes=false,false,false body=false zone=true {svc}"
+                ),
+            ]
+        );
     }
 
     #[test]
