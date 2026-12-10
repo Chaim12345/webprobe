@@ -91,6 +91,44 @@ impl Default for ExtAi {
 
 static EXT_AI: OnceLock<ExtAi> = OnceLock::new();
 
+/// #1351: the bridge's AI config is one per process, and the engine's
+/// tests run in one process. A test that changes it holds this for writing
+/// (and puts the default back when it ends); a test that needs the default,
+/// unconfigured state (Montoya `ai().isEnabled()` false) holds it for
+/// reading, so the two never overlap.
+#[cfg(test)]
+static TEST_CONFIG: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// Hold while a test relies on the AI config being the default.
+#[cfg(test)]
+pub(crate) fn test_default_config() -> std::sync::RwLockReadGuard<'static, ()> {
+    TEST_CONFIG
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Hold while a test changes the AI config; the default is put back when
+/// the returned guard drops, so a failing test does not leave it changed.
+#[cfg(test)]
+pub(crate) fn test_config_change() -> TestConfigChange {
+    TestConfigChange(Some(
+        TEST_CONFIG
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner),
+    ))
+}
+
+#[cfg(test)]
+pub(crate) struct TestConfigChange(Option<std::sync::RwLockWriteGuard<'static, ()>>);
+
+#[cfg(test)]
+impl Drop for TestConfigChange {
+    fn drop(&mut self) {
+        ext_ai().set_config(ExtAiConfig::default());
+        self.0.take();
+    }
+}
+
 /// The bridge's session state, env-configured on first use (the AI tab
 /// reads the same WEBPROBE_AI_* variables).
 pub fn ext_ai() -> &'static ExtAi {
