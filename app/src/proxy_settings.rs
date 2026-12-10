@@ -672,7 +672,7 @@ pub fn streaming_responses(app: &mut App, ui: &mut Ui) {
             .size(12.0)
             .color(theme::ink_dim()),
     );
-    let mut s = app.shared.streaming.lock().clone();
+    let mut s = app.shared.streaming().lock().clone();
     let before = s.clone();
     let mut text = s.urls.join("\n");
     ui.label(
@@ -717,7 +717,7 @@ pub fn streaming_responses(app: &mut App, ui: &mut Ui) {
     if s != before {
         // Only what was edited here: the page works on a copy, and the
         // settings may have changed since it was taken.
-        app.shared.streaming.lock().apply_edit(&before, &s);
+        app.shared.streaming().lock().apply_edit(&before, &s);
     }
 }
 

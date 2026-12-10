@@ -1538,10 +1538,10 @@ pub fn dispatch(
             };
             let http = crate::scan_config::http_options(shared);
             let mut all = crate::burp_config::export_project_options(&listener, &http);
-            crate::burp_config::add_streaming_options(&mut all, &shared.streaming.lock());
+            crate::burp_config::add_streaming_options(&mut all, &shared.streaming().lock());
             {
-                let request = shared.mr_request.lock().clone();
-                let response = shared.mr_response.lock().clone();
+                let request = shared.mr.request.lock().clone();
+                let response = shared.mr.response.lock().clone();
                 crate::burp_config::add_match_replace_options(&mut all, request.rules(), response.rules());
             }
             let scope_notes = {
@@ -1622,7 +1622,8 @@ pub fn dispatch(
             }
             crate::scan_config::apply_http_options(shared, &http);
             let streaming_line = {
-                let mut streaming = shared.streaming.lock();
+                let streaming_slot = shared.streaming();
+                let mut streaming = streaming_slot.lock();
                 if crate::burp_config::apply_streaming_options(&tree, &mut streaming, &mut notes) {
                     format!(
                         ", streaming responses: {} URL prefix(es), event-stream header {}, store {}, strip chunked metadata {}",
@@ -1639,8 +1640,8 @@ pub fn dispatch(
             let mr_line = match crate::burp_config::match_replace_from_options(&tree, &mut notes) {
                 Some((request, response)) => {
                     let line = format!(", match and replace: {} request and {} response rule(s)", request.len(), response.len());
-                    *shared.mr_request.lock() = std::sync::Arc::new(webprobe_analysis::rules::CompiledMrRules::new(request));
-                    *shared.mr_response.lock() = std::sync::Arc::new(webprobe_analysis::rules::CompiledMrRules::new(response));
+                    *shared.mr.request.lock() = std::sync::Arc::new(webprobe_analysis::rules::CompiledMrRules::new(request));
+                    *shared.mr.response.lock() = std::sync::Arc::new(webprobe_analysis::rules::CompiledMrRules::new(response));
                     line
                 }
                 None => String::new(),
@@ -3048,7 +3049,8 @@ mod tests {
         )
         .unwrap();
         {
-            let s = shared.streaming.lock();
+            let streaming_slot = shared.streaming();
+            let s = streaming_slot.lock();
             assert_eq!(s.urls, vec!["https://a.test/live".to_string()]);
             assert!(!s.store);
             assert!(
@@ -3059,13 +3061,13 @@ mod tests {
         // Under project_options, as the settings' own names put it.
         import(r#"{"project_options":{"http":{"streaming_responses":{"use_text_event_stream_header":false}}}}"#)
             .unwrap();
-        assert!(!shared.streaming.lock().event_stream);
+        assert!(!shared.streaming().lock().event_stream);
         // A wrong type is left alone and reported.
         import(r#"{"http":{"streaming_responses":{"store":"yes","urls":[1],"made_up":1}}}"#)
             .unwrap();
         import(r#"{"http":{"streaming_responses":[]}}"#).unwrap();
-        assert!(!shared.streaming.lock().store);
-        assert_eq!(shared.streaming.lock().urls.len(), 1);
+        assert!(!shared.streaming().lock().store);
+        assert_eq!(shared.streaming().lock().urls.len(), 1);
         let log = shared.events.lock().join("\n");
         assert!(
             log.contains("streaming_responses.store is not true or false")

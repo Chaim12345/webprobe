@@ -52,7 +52,7 @@ pub fn tool_sink<'a>(
         shared,
         tool,
         url: request_url(host, port, https, request),
-        settings: shared.streaming.lock().clone(),
+        settings: shared.streaming().lock().clone(),
     })
 }
 

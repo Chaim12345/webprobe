@@ -3395,8 +3395,8 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
             .map(ProjectOutOfScope::to_setting)
             .unwrap_or_default(),
     );
-    *shared.mr_request.lock() = rules_of(&data.match_request, "request");
-    *shared.mr_response.lock() = rules_of(&data.match_response, "response");
+    *shared.mr.request.lock() = rules_of(&data.match_request, "request");
+    *shared.mr.response.lock() = rules_of(&data.match_response, "response");
     *shared.scope.lock() = crate::net::ScopeRules::with_advanced(
         data.scope
             .iter()
@@ -3463,7 +3463,7 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
             .clamp(1, crate::net::MAX_SCAN_CONCURRENCY),
         Ordering::SeqCst,
     );
-    *shared.streaming.lock() = data.proxy.streaming_responses.clone();
+    *shared.streaming().lock() = data.proxy.streaming_responses.clone();
     crate::scan_config::apply_http_options(
         shared,
         &crate::burp_config::HttpOptions {
@@ -6339,7 +6339,7 @@ mod engine_restore_tests {
         assert!(!crate::net::in_scope(&shared, "http://out.test/a"));
         assert_eq!(shared.scan_cfg.concurrency.load(Ordering::SeqCst), 3);
         assert!(!crate::scan_config::keep_alive(&shared));
-        let rules = shared.mr_request.lock().clone();
+        let rules = shared.mr.request.lock().clone();
         assert_eq!(rules.len(), 1);
         // The rule edits the body, as saved, not the headers.
         let sent =
