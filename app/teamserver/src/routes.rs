@@ -7,6 +7,7 @@ use serde_json::json;
 
 use crate::ServerState;
 use crate::accounts::AccountStore;
+use crate::ops::{self, OpRequest};
 use crate::store::{self, Role, StoreError};
 
 /// One parsed HTTP/1.1 request (the reader lives in `http`).
@@ -41,7 +42,8 @@ pub fn dispatch(request: &IncomingRequest, state: &ServerState) -> Response {
     let Some(account) = authenticate(request, &state.accounts) else {
         return Response::json_error(401, "every /v1/team request needs a valid bearer token");
     };
-    let segments: Vec<&str> = request.path.split('/').filter(|s| !s.is_empty()).collect();
+    let path = request.path.split('?').next().unwrap_or("");
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
     match segments.as_slice() {
         ["v1", "team", "projects"] => match request.method.as_str() {
             "POST" => upload(request, state, &account),
@@ -54,6 +56,18 @@ pub fn dispatch(request: &IncomingRequest, state: &ServerState) -> Response {
         },
         ["v1", "team", "projects", id, "export"] => match request.method.as_str() {
             "GET" => export(state, id, &account),
+            _ => Response::json_error(405, "method not allowed"),
+        },
+        ["v1", "team", "projects", id, "ops"] => match request.method.as_str() {
+            "POST" => post_op(request, state, id, &account),
+            _ => Response::json_error(405, "method not allowed"),
+        },
+        ["v1", "team", "projects", id, "snapshot"] => match request.method.as_str() {
+            "GET" => snapshot(state, id, &account),
+            _ => Response::json_error(405, "method not allowed"),
+        },
+        ["v1", "team", "projects", id, "annotations"] => match request.method.as_str() {
+            "GET" => annotations(state, id, &account),
             _ => Response::json_error(405, "method not allowed"),
         },
         _ => Response::json_error(404, "not found"),
@@ -161,6 +175,225 @@ fn export(state: &ServerState, id: &str, account: &str) -> Response {
         Err(StoreError::NotFound(_)) => Response::json_error(404, "no such project"),
         Err(e) => Response::json_error(500, &format!("export failed: {e}")),
     }
+}
+
+/// Write an audit event; on failure the op log still carries the mutation
+/// (user, seq, op, old/new are derivable by replay), so the request is not
+/// failed over the audit copy (phase-1 threat model, §7).
+fn audit(state: &ServerState, project_id: &str, event: store::AuditEvent) {
+    if let Err(e) = store::record_audit(&state.data_dir, project_id, event) {
+        tracing::error!(error = %e, project = project_id, "audit write failed");
+    }
+}
+
+/// Load the project's runtime into the registry on first use (§5: state
+/// is derived from the snapshot plus the op log).
+pub(crate) fn ensure_runtime(state: &ServerState, id: &str) -> Result<(), Response> {
+    let pdir = store::projects_dir(&state.data_dir).join(id);
+    let mut registry = state.projects.lock();
+    if registry.contains_key(id) {
+        return Ok(());
+    }
+    match ops::load_runtime(&pdir) {
+        Ok(runtime) => {
+            registry.insert(id.to_string(), runtime);
+            Ok(())
+        }
+        Err(e) => Err(Response::json_error(
+            500,
+            &format!("project state failed to load: {e}"),
+        )),
+    }
+}
+
+/// `POST /v1/team/projects/{id}/ops`: one annotation op (§5.2). Validate,
+/// append to the op log (fsynced), apply, audit, answer with the sequenced
+/// record. A retry with a seen op_id returns the sequenced op instead of
+/// applying twice (R2).
+fn post_op(request: &IncomingRequest, state: &ServerState, id: &str, account: &str) -> Response {
+    let role = match store::role_of(&state.data_dir, id, account) {
+        Ok(Some(role)) => role,
+        Ok(None) => return Response::json_error(403, "not a member of this project"),
+        Err(StoreError::NotFound(_)) => return Response::json_error(404, "no such project"),
+        Err(e) => return Response::json_error(500, &format!("read failed: {e}")),
+    };
+    let op: OpRequest = match serde_json::from_slice(&request.body) {
+        Ok(op) => op,
+        Err(e) => return Response::json_error(400, &format!("body is not an operation: {e}")),
+    };
+    if op.op_id().len() > ops::MAX_OP_ID_BYTES {
+        return Response::json_error(400, "op_id exceeds the 128 byte cap");
+    }
+    let pdir = store::projects_dir(&state.data_dir).join(id);
+    if let Err(response) = ensure_runtime(state, id) {
+        return response;
+    }
+    let mut registry = state.projects.lock();
+    let runtime = registry.get_mut(id).expect("loaded above");
+
+    // R2: the idempotency check runs before the role gate and validation,
+    // so a retried op returns its sequenced copy even if the author was
+    // demoted to viewer since, or the op would now be rejected (r2
+    // finding 5). It applies nothing new, and a member can read the feed
+    // anyway, so answering it discloses nothing.
+    if let Some(record) = runtime.op_ids.get(op.op_id()) {
+        return Response::json(200, json!({"op": record, "idempotent_replay": true}));
+    }
+
+    if role == Role::Viewer {
+        let mut event = store::AuditEvent::rejected(
+            account,
+            op.name(),
+            "the viewer role is read-only".to_string(),
+        );
+        event.op_id = Some(op.op_id().to_string());
+        event.item_uuid = Some(op.item_uuid().to_string());
+        audit(state, id, event);
+        return Response::json_error(403, "the viewer role is read-only");
+    }
+
+    let (log_op, fields) = match ops::validate(runtime, role, account, &op) {
+        Ok(validated) => validated,
+        Err(rejection) => {
+            let mut event =
+                store::AuditEvent::rejected(account, op.name(), rejection.reason.clone());
+            event.op_id = Some(op.op_id().to_string());
+            event.item_uuid = rejection.audit.item_uuid.clone();
+            event.comment_uuid = rejection.audit.comment_uuid.clone();
+            event.field = rejection.audit.field;
+            event.old = rejection.audit.old.clone();
+            audit(state, id, event);
+            return Response::json_error(rejection.status, &rejection.reason);
+        }
+    };
+
+    let record = ops::sequence(runtime, account, op.op_id(), log_op);
+    if let Err(e) = ops::append_op(&pdir, &record) {
+        return match e {
+            StoreError::LogFull(cap) => Response::json_error(
+                429,
+                &format!("the op log reached its {cap} byte cap; compaction lands with slice 4"),
+            ),
+            StoreError::OpTooLarge(size) => Response::json_error(
+                429,
+                &format!("the op payload is {size} bytes, past the 64 KiB per-op cap"),
+            ),
+            _ => Response::json_error(500, &format!("the op could not be recorded: {e}")),
+        };
+    }
+    ops::commit(runtime, &record);
+
+    let mut event = store::AuditEvent::ok(account, op.name(), Some(op.op_id().to_string()));
+    event.item_uuid = fields.item_uuid;
+    event.comment_uuid = fields.comment_uuid;
+    event.field = fields.field;
+    event.old = fields.old;
+    event.new = fields.new;
+    event.op_seq = Some(record.seq);
+    audit(state, id, event);
+
+    Response::json(201, json!({"op": record}))
+}
+
+/// `GET /v1/team/projects/{id}/snapshot`: the stored project bytes for
+/// attach and resync (§9). Any member may read; unlike export this is the
+/// feed's routine companion, so it is not audit-recorded (§7 records
+/// mutations and the export that leaves the server).
+fn snapshot(state: &ServerState, id: &str, account: &str) -> Response {
+    match store::role_of(&state.data_dir, id, account) {
+        Ok(Some(_)) => {}
+        Ok(None) => return Response::json_error(403, "not a member of this project"),
+        Err(StoreError::NotFound(_)) => return Response::json_error(404, "no such project"),
+        Err(e) => return Response::json_error(500, &format!("read failed: {e}")),
+    }
+    let path = store::projects_dir(&state.data_dir)
+        .join(id)
+        .join(store::SNAPSHOT_FILE);
+    match std::fs::read(path) {
+        Ok(bytes) => Response {
+            status: 200,
+            content_type: "application/octet-stream",
+            body: bytes,
+        },
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            Response::json_error(404, "no such project")
+        }
+        Err(e) => Response::json_error(500, &format!("snapshot read failed: {e}")),
+    }
+}
+
+/// `GET /v1/team/projects/{id}/annotations`: current annotation state and
+/// the sequence it reflects (§5), so a client resyncing from a snapshot
+/// knows which ops it still lacks. Any member may read.
+fn annotations(state: &ServerState, id: &str, account: &str) -> Response {
+    match store::role_of(&state.data_dir, id, account) {
+        Ok(Some(_)) => {}
+        Ok(None) => return Response::json_error(403, "not a member of this project"),
+        Err(StoreError::NotFound(_)) => return Response::json_error(404, "no such project"),
+        Err(e) => return Response::json_error(500, &format!("read failed: {e}")),
+    }
+    if let Err(response) = ensure_runtime(state, id) {
+        return response;
+    }
+    let registry = state.projects.lock();
+    let runtime = registry.get(id).expect("loaded above");
+    Response::json(
+        200,
+        json!({"seq": runtime.seq, "annotations": runtime.annotations}),
+    )
+}
+
+/// `GET /v1/team/projects/{id}/ops` is the live feed (§9): a long-lived
+/// text/event-stream response the one-shot dispatcher cannot return, so
+/// the HTTP layer asks here first. `Some(Ok)` serves the stream,
+/// `Some(Err)` answers with an ordinary error response, `None` is not a
+/// feed request.
+pub fn event_stream_target(
+    request: &IncomingRequest,
+    state: &ServerState,
+) -> Option<Result<(String, u64), Response>> {
+    if request.method != "GET" {
+        return None;
+    }
+    let (path, query) = match request.path.split_once('?') {
+        Some((path, query)) => (path, query),
+        None => (request.path.as_str(), ""),
+    };
+    let segments: Vec<&str> = path.split('/').filter(|s| !s.is_empty()).collect();
+    let ["v1", "team", "projects", id, "ops"] = segments.as_slice() else {
+        return None;
+    };
+    Some(feed_checks(request, state, id, query))
+}
+
+fn feed_checks(
+    request: &IncomingRequest,
+    state: &ServerState,
+    id: &str,
+    query: &str,
+) -> Result<(String, u64), Response> {
+    let account = authenticate(request, &state.accounts).ok_or_else(|| {
+        Response::json_error(401, "every /v1/team request needs a valid bearer token")
+    })?;
+    match store::role_of(&state.data_dir, id, &account) {
+        // Every member may read the feed; the viewer role is read-only
+        // about writes, not about watching them.
+        Ok(Some(_)) => {}
+        Ok(None) => return Err(Response::json_error(403, "not a member of this project")),
+        Err(StoreError::NotFound(_)) => return Err(Response::json_error(404, "no such project")),
+        Err(e) => return Err(Response::json_error(500, &format!("read failed: {e}"))),
+    }
+    let mut since = 0u64;
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        if name != "since" {
+            continue;
+        }
+        since = value.parse::<u64>().map_err(|_| {
+            Response::json_error(400, "the since parameter must be a sequence number")
+        })?;
+    }
+    Ok((id.to_string(), since))
 }
 
 #[cfg(test)]
@@ -291,6 +524,126 @@ mod tests {
         assert_eq!(missing.status, 404);
     }
 
+    fn project_doc_with_item(uuid: &str) -> Vec<u8> {
+        let mut data = webprobe_engine::project::ProjectData::new_project();
+        let entry = webprobe_support::hist::HistEntry {
+            item_uuid: Some(uuid.to_string()),
+            ..Default::default()
+        };
+        data.history
+            .push(webprobe_engine::project::ProjectHistory::from_entry(&entry));
+        serde_json::to_vec(&data).expect("doc")
+    }
+
+    #[test]
+    fn annotation_ops_sequence_audit_and_stay_idempotent() {
+        let (dir, state, token) = state_with_account("routes-ops");
+        let created = dispatch(
+            &request(
+                "POST",
+                "/v1/team/projects",
+                Some(&token),
+                &project_doc_with_item("item-a"),
+            ),
+            &state,
+        );
+        assert_eq!(created.status, 201);
+        let body: serde_json::Value = serde_json::from_slice(&created.body).expect("json");
+        let id = body["project_id"].as_str().expect("id").to_string();
+        let ops = format!("/v1/team/projects/{id}/ops");
+
+        let add = br#"{"op":"add_comment","item_uuid":"item-a","op_id":"op-1","body":"hello"}"#;
+        let first = dispatch(&request("POST", &ops, Some(&token), add), &state);
+        assert_eq!(
+            first.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&first.body)
+        );
+        let sequenced: serde_json::Value = serde_json::from_slice(&first.body).expect("json");
+        assert_eq!(sequenced["op"]["seq"], 1);
+        let comment_uuid = sequenced["op"]["comment_uuid"]
+            .as_str()
+            .expect("comment_uuid")
+            .to_string();
+
+        // A retry with the same op_id returns the sequenced op (R2).
+        let retry = dispatch(&request("POST", &ops, Some(&token), add), &state);
+        assert_eq!(retry.status, 200);
+        let replayed: serde_json::Value = serde_json::from_slice(&retry.body).expect("json");
+        assert_eq!(replayed["op"]["seq"], 1);
+        assert_eq!(replayed["idempotent_replay"], true);
+
+        // A viewer's attempt is rejected and audit-logged.
+        let bo = crate::accounts::add(&dir.join(crate::accounts::ACCOUNTS_FILE_NAME), "bo")
+            .expect("add bo");
+        store::set_role(&dir, &id, "bo", Role::Viewer).expect("role");
+        let denied = dispatch(
+            &request(
+                "POST",
+                &ops,
+                Some(&bo),
+                br#"{"op":"add_comment","item_uuid":"item-a","op_id":"op-bo","body":"nope"}"#,
+            ),
+            &state,
+        );
+        assert_eq!(denied.status, 403);
+
+        // Delete then edit: tombstone wins (R5), the rejection is audited.
+        let delete = serde_json::json!({
+            "op": "delete_comment",
+            "item_uuid": "item-a",
+            "op_id": "op-2",
+            "comment_uuid": comment_uuid,
+        })
+        .to_string();
+        let deleted = dispatch(
+            &request("POST", &ops, Some(&token), delete.as_bytes()),
+            &state,
+        );
+        assert_eq!(
+            deleted.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&deleted.body)
+        );
+        let edit = serde_json::json!({
+            "op": "edit_comment",
+            "item_uuid": "item-a",
+            "op_id": "op-3",
+            "comment_uuid": comment_uuid,
+            "body": "back",
+        })
+        .to_string();
+        let rejected = dispatch(
+            &request("POST", &ops, Some(&token), edit.as_bytes()),
+            &state,
+        );
+        assert_eq!(rejected.status, 409);
+
+        // Unknown items and unknown projects are 404s.
+        let ghost = dispatch(
+            &request(
+                "POST",
+                &ops,
+                Some(&token),
+                br#"{"op":"set_highlight","item_uuid":"no-such","op_id":"op-4","highlight":"red"}"#,
+            ),
+            &state,
+        );
+        assert_eq!(ghost.status, 404);
+
+        // The audit trail carries sequenced ops AND rejected attempts.
+        let audit =
+            std::fs::read_to_string(store::projects_dir(&dir).join(&id).join(store::AUDIT_FILE))
+                .expect("audit");
+        assert!(audit.contains("\"op\":\"import\""), "{audit}");
+        assert!(audit.contains("\"op\":\"add_comment\""), "{audit}");
+        assert!(audit.contains("\"op_seq\":1"), "{audit}");
+        assert!(audit.contains("\"result\":\"rejected\""), "{audit}");
+        assert!(audit.contains("tombstone"), "{audit}");
+    }
+
     #[test]
     fn over_the_wire_from_a_loopback_socket() {
         let (dir, state, token) = state_with_account("routes-wire");
@@ -329,5 +682,283 @@ mod tests {
         let mut response = Vec::new();
         stream.read_to_end(&mut response).expect("read");
         assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 401"));
+    }
+
+    fn upload_project_with_item(state: &ServerState, token: &str) -> String {
+        let created = dispatch(
+            &request(
+                "POST",
+                "/v1/team/projects",
+                Some(token),
+                &project_doc_with_item("item-a"),
+            ),
+            state,
+        );
+        assert_eq!(
+            created.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&created.body)
+        );
+        let body: serde_json::Value = serde_json::from_slice(&created.body).expect("json");
+        body["project_id"].as_str().expect("id").to_string()
+    }
+
+    #[test]
+    fn snapshot_and_annotations_are_member_reads() {
+        let (dir, state, token) = state_with_account("routes-reads");
+        let id = upload_project_with_item(&state, &token);
+        let posted = dispatch(
+            &request(
+                "POST",
+                &format!("/v1/team/projects/{id}/ops"),
+                Some(&token),
+                br#"{"op":"add_comment","item_uuid":"item-a","op_id":"op-1","body":"looks odd"}"#,
+            ),
+            &state,
+        );
+        assert_eq!(
+            posted.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&posted.body)
+        );
+
+        // A viewer member may read both; a non-member may read neither.
+        let viewer = crate::accounts::add(&dir.join(crate::accounts::ACCOUNTS_FILE_NAME), "vic")
+            .expect("add");
+        store::set_role(&dir, &id, "vic", Role::Viewer).expect("role");
+        let outsider = crate::accounts::add(&dir.join(crate::accounts::ACCOUNTS_FILE_NAME), "eve")
+            .expect("add");
+
+        let snapshot = dispatch(
+            &request(
+                "GET",
+                &format!("/v1/team/projects/{id}/snapshot"),
+                Some(&viewer),
+                &[],
+            ),
+            &state,
+        );
+        assert_eq!(
+            snapshot.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&snapshot.body)
+        );
+        assert!(
+            snapshot
+                .body
+                .starts_with(webprobe_engine::project::PROJECT_MAGIC.as_bytes()),
+            "the snapshot serves the stored document form"
+        );
+        let denied = dispatch(
+            &request(
+                "GET",
+                &format!("/v1/team/projects/{id}/snapshot"),
+                Some(&outsider),
+                &[],
+            ),
+            &state,
+        );
+        assert_eq!(denied.status, 403);
+
+        let annotations = dispatch(
+            &request(
+                "GET",
+                &format!("/v1/team/projects/{id}/annotations"),
+                Some(&viewer),
+                &[],
+            ),
+            &state,
+        );
+        assert_eq!(
+            annotations.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&annotations.body)
+        );
+        let body: serde_json::Value = serde_json::from_slice(&annotations.body).expect("json");
+        assert_eq!(body["seq"], 1);
+        let text = body.to_string();
+        assert!(text.contains("looks odd"), "{text}");
+        let denied = dispatch(
+            &request(
+                "GET",
+                &format!("/v1/team/projects/{id}/annotations"),
+                Some(&outsider),
+                &[],
+            ),
+            &state,
+        );
+        assert_eq!(denied.status, 403);
+    }
+
+    /// r2 finding 5: a member demoted to viewer after their op sequenced
+    /// still gets the idempotent replay on retry (R2); a fresh op_id meets
+    /// the read-only gate as before.
+    #[test]
+    fn a_demoted_members_retry_replays_instead_of_rejecting() {
+        let (dir, state, _token) = state_with_account("routes-demoted");
+        let id = upload_project_with_item(&state, &_token);
+        let bob = crate::accounts::add(&dir.join(crate::accounts::ACCOUNTS_FILE_NAME), "bob")
+            .expect("add");
+        store::set_role(&dir, &id, "bob", Role::Annotator).expect("role");
+        let ops = format!("/v1/team/projects/{id}/ops");
+        let body = br#"{"op":"add_comment","item_uuid":"item-a","op_id":"bob-1","body":"hi"}"#;
+        let posted = dispatch(&request("POST", &ops, Some(&bob), body), &state);
+        assert_eq!(
+            posted.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&posted.body)
+        );
+
+        store::set_role(&dir, &id, "bob", Role::Viewer).expect("role");
+        let replayed = dispatch(&request("POST", &ops, Some(&bob), body), &state);
+        assert_eq!(
+            replayed.status,
+            200,
+            "{}",
+            String::from_utf8_lossy(&replayed.body)
+        );
+        assert!(String::from_utf8_lossy(&replayed.body).contains("idempotent_replay"));
+
+        let fresh = dispatch(
+            &request(
+                "POST",
+                &ops,
+                Some(&bob),
+                br#"{"op":"add_comment","item_uuid":"item-a","op_id":"bob-2","body":"new"}"#,
+            ),
+            &state,
+        );
+        assert_eq!(fresh.status, 403);
+    }
+
+    /// Read from `stream` until `needle` appears or the deadline passes.
+    fn read_until(stream: &mut std::net::TcpStream, needle: &str) -> String {
+        stream
+            .set_read_timeout(Some(std::time::Duration::from_millis(200)))
+            .expect("timeout");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 8192];
+        while std::time::Instant::now() < deadline {
+            match stream.read(&mut chunk) {
+                Ok(0) => break,
+                Ok(n) => {
+                    buf.extend_from_slice(&chunk[..n]);
+                    if String::from_utf8_lossy(&buf).contains(needle) {
+                        break;
+                    }
+                }
+                Err(e)
+                    if e.kind() == std::io::ErrorKind::WouldBlock
+                        || e.kind() == std::io::ErrorKind::TimedOut => {}
+                Err(e) => panic!("read failed: {e}"),
+            }
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    }
+
+    #[test]
+    fn event_stream_replays_then_streams_live_ops() {
+        let (dir, state, token) = state_with_account("routes-sse");
+        let id = upload_project_with_item(&state, &token);
+        let ops_path = format!("/v1/team/projects/{id}/ops");
+        let first = dispatch(
+            &request(
+                "POST",
+                &ops_path,
+                Some(&token),
+                br#"{"op":"add_comment","item_uuid":"item-a","op_id":"op-1","body":"one"}"#,
+            ),
+            &state,
+        );
+        assert_eq!(
+            first.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&first.body)
+        );
+
+        let listener = crate::http::bind("127.0.0.1:0".parse().expect("addr"), &dir).expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let serving = Arc::clone(&state);
+        webprobe_support::util::spawn_named("teamserver-test-accept", move || {
+            crate::http::accept_loop(listener, serving);
+        });
+        let port = addr.port();
+
+        let feed_request = |since: &str, token: &str| {
+            format!(
+                concat!(
+                    "GET {ops_path}?since={since} HTTP/1.1\r\n",
+                    "Host: 127.0.0.1:{port}\r\n",
+                    "Authorization: Bearer {token}\r\n\r\n"
+                ),
+                ops_path = ops_path,
+                since = since,
+                port = port,
+                token = token
+            )
+        };
+
+        // Replay from the start, then a live op committed after the
+        // subscription is registered.
+        let mut stream = std::net::TcpStream::connect(addr).expect("connect");
+        stream
+            .write_all(feed_request("0", &token).as_bytes())
+            .expect("write");
+        let replayed = read_until(&mut stream, "\"seq\":1");
+        assert!(replayed.starts_with("HTTP/1.1 200"), "{replayed}");
+        assert!(
+            replayed.contains("Content-Type: text/event-stream"),
+            "{replayed}"
+        );
+        assert!(replayed.contains("id: 1\nevent: op\ndata: "), "{replayed}");
+        assert!(replayed.contains("\"add_comment\""), "{replayed}");
+
+        // The replayed frame proves the subscription is registered (both
+        // happen under the registry lock), so this commit must stream.
+        let second = dispatch(
+            &request(
+                "POST",
+                &ops_path,
+                Some(&token),
+                br#"{"op":"set_highlight","item_uuid":"item-a","op_id":"op-2","highlight":"red"}"#,
+            ),
+            &state,
+        );
+        assert_eq!(
+            second.status,
+            201,
+            "{}",
+            String::from_utf8_lossy(&second.body)
+        );
+        let live = read_until(&mut stream, "\"seq\":2");
+        assert!(live.contains("\"set_highlight\""), "{live}");
+
+        // since=1 skips the first op; a viewer may watch the feed.
+        let viewer = crate::accounts::add(&dir.join(crate::accounts::ACCOUNTS_FILE_NAME), "vic")
+            .expect("add");
+        store::set_role(&dir, &id, "vic", Role::Viewer).expect("role");
+        let mut stream = std::net::TcpStream::connect(addr).expect("connect");
+        stream
+            .write_all(feed_request("1", &viewer).as_bytes())
+            .expect("write");
+        let replayed = read_until(&mut stream, "\"seq\":2");
+        assert!(!replayed.contains("\"seq\":1"), "{replayed}");
+        assert!(replayed.contains("\"seq\":2"), "{replayed}");
+
+        // A malformed since is an ordinary 400, not a stream.
+        let mut stream = std::net::TcpStream::connect(addr).expect("connect");
+        stream
+            .write_all(feed_request("abc", &token).as_bytes())
+            .expect("write");
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).expect("read");
+        assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 400"));
     }
 }

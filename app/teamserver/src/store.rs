@@ -23,10 +23,10 @@ pub const MAX_PROJECTS: usize = 64;
 pub const MAX_UPLOAD_BYTES: usize = 64 * 1024 * 1024;
 
 const META_VERSION: u32 = 1;
-const SNAPSHOT_FILE: &str = "snapshot.json";
+pub(crate) const SNAPSHOT_FILE: &str = "snapshot.json";
 const META_FILE: &str = "meta.json";
 const MEMBERS_FILE: &str = "members.json";
-const AUDIT_FILE: &str = "audit.log";
+pub(crate) const AUDIT_FILE: &str = "audit.log";
 
 /// Per-project role (design §8): viewer reads, annotator annotates
 /// (slice 3), admin also exports and manages membership.
@@ -63,6 +63,9 @@ pub struct ImportSummary {
     pub client_certificates: usize,
     pub history_items: usize,
     pub logger_rows: usize,
+    /// Rows the server minted an identity for (D1: the server owns
+    /// identity at the boundary).
+    pub uuids_assigned: usize,
 }
 
 #[derive(Debug, Serialize)]
@@ -90,11 +93,18 @@ pub enum StoreError {
     Project(#[from] ProjectError),
     #[error("project limit reached ({0}); export or retire a project first")]
     Capacity(usize),
+    #[error("the op log reached its {0} byte cap; compaction lands with slice 4")]
+    LogFull(u64),
+    #[error("the op payload is {0} bytes, past the 64 KiB per-op cap")]
+    OpTooLarge(usize),
     #[error("no such project: {0}")]
     NotFound(String),
 }
 
-fn io<'a>(action: &'static str, path: &'a Path) -> impl Fn(std::io::Error) -> StoreError + 'a {
+pub(crate) fn io<'a>(
+    action: &'static str,
+    path: &'a Path,
+) -> impl Fn(std::io::Error) -> StoreError + 'a {
     move |source| StoreError::Io {
         action,
         path: path.to_path_buf(),
@@ -183,6 +193,8 @@ pub fn redact_import(data: &mut ProjectData) -> ImportSummary {
         client_certificates: data.proxy.client_certificates.len(),
         history_items: data.history.len(),
         logger_rows: data.logger.len(),
+        // create_project overwrites this after stamp_item_identity runs.
+        uuids_assigned: 0,
     }
 }
 
@@ -198,6 +210,87 @@ fn load_members(pdir: &Path) -> Result<BTreeMap<String, Role>, StoreError> {
     let members: Members =
         serde_json::from_slice(&bytes).map_err(|source| StoreError::Parse { path, source })?;
     Ok(members.members)
+}
+
+/// One mutation or rejected mutation attempt for the audit trail (§7).
+/// The record shape is the generic one so every later op logs through the
+/// same path; None fields are omitted from the JSON line.
+#[derive(Debug, Default)]
+pub struct AuditEvent {
+    pub user: String,
+    pub op: &'static str,
+    pub op_id: Option<String>,
+    pub item_uuid: Option<String>,
+    pub comment_uuid: Option<String>,
+    pub field: Option<&'static str>,
+    pub old: Option<String>,
+    pub new: Option<String>,
+    /// The op-log sequence this record mirrors (None for import/export and
+    /// for rejected attempts, which are never sequenced).
+    pub op_seq: Option<u64>,
+    /// "ok" or "rejected" (R5: rejected attempts are logged like any
+    /// mutation attempt, with the reason).
+    pub result: &'static str,
+    pub reason: Option<String>,
+}
+
+impl AuditEvent {
+    pub fn ok(user: &str, op: &'static str, op_id: Option<String>) -> Self {
+        AuditEvent {
+            user: user.to_string(),
+            op,
+            op_id,
+            result: "ok",
+            ..Default::default()
+        }
+    }
+
+    pub fn rejected(user: &str, op: &'static str, reason: String) -> Self {
+        AuditEvent {
+            user: user.to_string(),
+            op,
+            result: "rejected",
+            reason: Some(reason),
+            ..Default::default()
+        }
+    }
+}
+
+/// Append one audit event for a project: the counter reconciles against
+/// the log (see append_event), so import/export and op events share one
+/// gap-free per-project audit sequence.
+pub fn record_audit(
+    data_dir: &Path,
+    project_id: &str,
+    event: AuditEvent,
+) -> Result<(), StoreError> {
+    let pdir = projects_dir(data_dir).join(project_id);
+    let mut meta = load_meta(&pdir)?;
+    append_event(&pdir, &mut meta, &event)
+}
+
+/// Grant or change a project role (the membership endpoint of a later
+/// slice drives this; tests use it directly).
+pub fn set_role(
+    data_dir: &Path,
+    project_id: &str,
+    account: &str,
+    role: Role,
+) -> Result<(), StoreError> {
+    if !valid_project_id(project_id) {
+        return Err(StoreError::NotFound(project_id.to_string()));
+    }
+    let pdir = projects_dir(data_dir).join(project_id);
+    let mut members = load_members(&pdir)?;
+    members.insert(account.to_string(), role);
+    write_json_atomic(
+        &pdir.join(MEMBERS_FILE),
+        &Members {
+            version: META_VERSION,
+            members,
+        },
+    )
+    .map_err(io("write", &pdir.join(MEMBERS_FILE)))
 }
 
 /// The last complete record's sequence, 0 for an empty or missing log.
@@ -243,22 +336,32 @@ fn last_audit_seq(pdir: &Path) -> u64 {
 /// mutation. The counter then reconciles against the log (the larger of
 /// the two), so that crash cannot mint a duplicate seq either. The server
 /// holds the project lock across this, so writers stay single-file.
-fn append_audit(
-    pdir: &Path,
-    meta: &mut ProjectMeta,
-    user: &str,
-    op: &str,
-    op_id: &str,
-) -> Result<(), StoreError> {
+fn append_event(pdir: &Path, meta: &mut ProjectMeta, event: &AuditEvent) -> Result<(), StoreError> {
     let seq = meta.next_audit_seq.max(last_audit_seq(pdir) + 1);
-    let record = serde_json::json!({
+    let mut record = serde_json::json!({
         "seq": seq,
         "ts": now_secs(),
-        "user": user,
-        "op": op,
-        "item_uuid": serde_json::Value::Null,
-        "op_id": op_id,
+        "user": event.user,
+        "op": event.op,
+        "result": event.result,
     });
+    let optional = [
+        ("op_id", event.op_id.as_deref()),
+        ("item_uuid", event.item_uuid.as_deref()),
+        ("comment_uuid", event.comment_uuid.as_deref()),
+        ("field", event.field),
+        ("old", event.old.as_deref()),
+        ("new", event.new.as_deref()),
+        ("reason", event.reason.as_deref()),
+    ];
+    for (key, value) in optional {
+        if let Some(value) = value {
+            record[key] = serde_json::Value::String(value.to_string());
+        }
+    }
+    if let Some(op_seq) = event.op_seq {
+        record["op_seq"] = serde_json::Value::from(op_seq);
+    }
     let path = pdir.join(AUDIT_FILE);
     let mut line = serde_json::to_vec(&record).map_err(|source| StoreError::Parse {
         path: path.clone(),
@@ -274,6 +377,27 @@ fn append_audit(
     file.sync_data().map_err(io("sync", &path))?;
     meta.next_audit_seq = seq + 1;
     write_json_atomic(&pdir.join(META_FILE), meta).map_err(io("write", &pdir.join(META_FILE)))
+}
+
+/// Design D1: the server owns identity at the import boundary. Every
+/// history or logger row that lacks an `item_uuid` gets a fresh one; rows
+/// that carry one keep it as an opaque value (it was minted by the
+/// client's slice-1 build). All annotation ops address items by this id.
+fn stamp_item_identity(data: &mut ProjectData) -> usize {
+    let mut assigned = 0;
+    for row in &mut data.history {
+        if row.item_uuid.is_none() {
+            row.item_uuid = Some(webprobe_support::ids::new_item_uuid());
+            assigned += 1;
+        }
+    }
+    for row in &mut data.logger {
+        if row.item_uuid.is_none() {
+            row.item_uuid = Some(webprobe_support::ids::new_item_uuid());
+            assigned += 1;
+        }
+    }
+    assigned
 }
 
 /// Import an uploaded project: redact (D4), store the snapshot, make the
@@ -292,7 +416,8 @@ pub fn create_project(
     if count >= MAX_PROJECTS {
         return Err(StoreError::Capacity(MAX_PROJECTS));
     }
-    let summary = redact_import(&mut data);
+    let mut summary = redact_import(&mut data);
+    summary.uuids_assigned = stamp_item_identity(&mut data);
     let id = new_project_id();
     let pdir = dir.join(&id);
     std::fs::create_dir(&pdir).map_err(io("create", &pdir))?;
@@ -314,7 +439,11 @@ pub fn create_project(
         created_at: now_secs(),
         next_audit_seq: 1,
     };
-    append_audit(&pdir, &mut meta, account, "import", &new_op_id())?;
+    append_event(
+        &pdir,
+        &mut meta,
+        &AuditEvent::ok(account, "import", Some(new_op_id())),
+    )?;
     Ok((id, summary))
 }
 
@@ -356,7 +485,11 @@ pub fn export_project(
         }
     })?;
     let mut meta = load_meta(&pdir)?;
-    append_audit(&pdir, &mut meta, account, "export", &new_op_id())?;
+    append_event(
+        &pdir,
+        &mut meta,
+        &AuditEvent::ok(account, "export", Some(new_op_id())),
+    )?;
     Ok(bytes)
 }
 
@@ -395,7 +528,7 @@ pub fn list_projects(data_dir: &Path, account: &str) -> Result<Vec<ListedProject
 #[cfg(test)]
 mod tests {
     use super::*;
-    use webprobe_engine::project::ProjectClientCertificate;
+    use webprobe_engine::project::{ProjectClientCertificate, ProjectHistory};
 
     #[test]
     fn import_redacts_embedded_keys_and_names_them() {
@@ -439,6 +572,35 @@ mod tests {
             data.proxy.client_certificates[1].key_keychain,
             "keychain-ref-1"
         );
+    }
+
+    #[test]
+    fn import_stamps_missing_item_uuids_and_keeps_existing_ones() {
+        let dir = crate::test_dir("store-identity");
+        let mut data = ProjectData::new_project();
+        let minted = webprobe_support::hist::HistEntry {
+            item_uuid: Some("client-minted-id".to_string()),
+            ..Default::default()
+        };
+        data.history.push(ProjectHistory::from_entry(&minted));
+        data.history.push(ProjectHistory::from_entry(
+            &webprobe_support::hist::HistEntry::default(),
+        ));
+
+        let (id, summary) = create_project(&dir, "ana", data).expect("create");
+        assert_eq!(summary.history_items, 2);
+        assert_eq!(summary.uuids_assigned, 1, "only the bare row is stamped");
+
+        let stored = project::load(&projects_dir(&dir).join(&id).join(SNAPSHOT_FILE))
+            .expect("stored snapshot loads");
+        assert_eq!(
+            stored.history[0].item_uuid.as_deref(),
+            Some("client-minted-id"),
+            "existing identities are kept as opaque values"
+        );
+        let stamped = stored.history[1].item_uuid.as_deref().expect("stamped");
+        assert_eq!(stamped.len(), 36, "a server-minted uuid v7");
+        assert_ne!(stamped, "client-minted-id");
     }
 
     #[test]
