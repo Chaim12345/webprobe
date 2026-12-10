@@ -195,7 +195,7 @@ pub fn open_batch(shared: &Arc<Shared>, fresh_crawl: bool) -> BatchOwner {
         active
     } else {
         if fresh_crawl {
-            *shared.scan_state.lock() = Arc::new(ScanDedup::default());
+            shared.reset_scan_dedup();
             // Completed session claims survive new crawls. Only run attempts reset.
         }
         AttemptScope::new(shared.scan_dedup(), admission.session.clone())

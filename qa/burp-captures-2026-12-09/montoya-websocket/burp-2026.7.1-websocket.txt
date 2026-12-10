@@ -25,6 +25,18 @@ ws.ext.events drop-me = [ws.text CLIENT_TO_SERVER drop-me]
 ws.ext.events.closed = [ext.onClose, ws.close]
 ws.after.send = 1:echo:after
 ws.after.events = []
+ws.wss.status = SUCCESS
+ws.wss.upgrade = 101 websocket
+ws.wss.events = [ext.recv SERVER_TO_CLIENT echo:hello-wss]
+ws.wss.events.closed = [ext.onClose]
+ws.badaccept.status = SUCCESS
+ws.badaccept.upgrade = 101 websocket
+ws.badaccept.events = [ext.recv SERVER_TO_CLIENT echo:hello-badaccept]
+ws.badaccept.events.closed = [ext.onClose]
+ws.wss.badaccept.status = SUCCESS
+ws.wss.badaccept.upgrade = 101 websocket
+ws.wss.badaccept.events = [ext.recv SERVER_TO_CLIENT echo:hello-wss.badaccept]
+ws.wss.badaccept.events.closed = [ext.onClose]
 ws.history.n = 13
 ws.history./px CLIENT_TO_SERVER = hello edited=null notes= hl=NONE
 ws.history./px SERVER_TO_CLIENT = echo:hello edited=null notes= hl=NONE

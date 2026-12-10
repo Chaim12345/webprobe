@@ -32,7 +32,8 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
             let item = current_repeater_exchange(app);
             if let Some((req, resp)) = item {
                 let first = req.lines().next().unwrap_or("").to_string();
-                let mut org = app.shared.organizer.lock();
+                let organizer_slot = app.shared.organizer();
+                let mut org = organizer_slot.lock();
                 let id = org.add(&first, "", &req, &resp, util::now_secs());
                 org.set_tool(id, "Repeater");
                 drop(org);
@@ -391,7 +392,8 @@ pub(crate) fn send_entry_to_organizer(app: &mut App, e: &net::HistEntry, tool: &
         .map(|r| String::from_utf8_lossy(r).into_owned())
         .unwrap_or_default();
     {
-        let mut org = app.shared.organizer.lock();
+        let organizer_slot = app.shared.organizer();
+        let mut org = organizer_slot.lock();
         let id = org.add_with_service(
             &format!("{} {}", e.method, e.path),
             "",

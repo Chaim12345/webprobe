@@ -28,6 +28,8 @@ pub struct HistView {
     pub sel: Option<u64>,
     /// Rows selected with Ctrl/Shift in Proxy > HTTP history.
     pub multi: table::MultiSelect,
+    /// The Proxy tab's selected sub-tab.
+    pub proxy_sub: usize,
 }
 
 impl Default for HistView {
@@ -54,6 +56,13 @@ impl Default for HistView {
                 .ok()
                 .and_then(|v| v.trim().parse().ok()),
             multi: table::MultiSelect::default(),
+            proxy_sub: std::env::var("WEBPROBE_PROXY_SUB")
+                .ok()
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .map(|v| v.min(4))
+                // Burp opens Proxy on Intercept (#1204); a project that saved
+                // another sub-tab restores it in project_io.
+                .unwrap_or(0),
         }
     }
 }

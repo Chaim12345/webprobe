@@ -859,6 +859,10 @@ impl Shortcuts {
     }
 
     pub fn load() -> Self {
+        // --use-defaults (F-11): Burp's "Start with default settings".
+        if std::env::var_os("WEBPROBE_USE_DEFAULTS").is_some() {
+            return Self::with_defaults();
+        }
         match std::fs::read_to_string(Self::config_path()) {
             Ok(text) => Self::from_json(&text),
             Err(_) => Self::with_defaults(),

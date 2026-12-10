@@ -455,8 +455,8 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
                     ));
                 }
                 if ui.button("load into editor").clicked() {
-                    app.macro_ed.name = m.name.clone();
-                    app.macro_ed.request = m.request.clone();
+                    app.shell.macro_ed.name = m.name.clone();
+                    app.shell.macro_ed.request = m.request.clone();
                 }
                 if ui
                     .button("Duplicate")
@@ -477,18 +477,21 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
         });
     ui.horizontal(|ui| {
         ui.add(
-            egui::TextEdit::singleline(&mut app.macro_ed.name)
+            egui::TextEdit::singleline(&mut app.shell.macro_ed.name)
                 .desired_width(130.0)
                 .font(egui::TextStyle::Monospace),
         );
-        if ui.button("Save macro").clicked() && !app.macro_ed.name.trim().is_empty() {
+        if ui.button("Save macro").clicked() && !app.shell.macro_ed.name.trim().is_empty() {
             let mut macros = app.shared.session.macros.lock();
-            if let Some(existing) = macros.iter_mut().find(|m| m.name == app.macro_ed.name) {
-                existing.request = app.macro_ed.request.clone();
+            if let Some(existing) = macros
+                .iter_mut()
+                .find(|m| m.name == app.shell.macro_ed.name)
+            {
+                existing.request = app.shell.macro_ed.request.clone();
             } else {
                 macros.push(net::Macro {
-                    name: app.macro_ed.name.clone(),
-                    request: app.macro_ed.request.clone(),
+                    name: app.shell.macro_ed.name.clone(),
+                    request: app.shell.macro_ed.request.clone(),
                 });
             }
         }
@@ -513,18 +516,23 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
             && let Some(e) = selected
         {
             // An editor still holding a single plain request becomes step one.
-            if !app.macro_ed.request.trim().is_empty() && !app.macro_ed.request.contains("###") {
-                app.macro_ed.request =
-                    crate::macros::step_text(app.macro_ed.request.as_bytes(), false, &[]);
+            if !app.shell.macro_ed.request.trim().is_empty()
+                && !app.shell.macro_ed.request.contains("###")
+            {
+                app.shell.macro_ed.request =
+                    crate::macros::step_text(app.shell.macro_ed.request.as_bytes(), false, &[]);
             }
-            app.macro_ed.request.push_str(&crate::macros::step_text(
-                &crate::util::origin_form(&e.req_raw),
-                e.https,
-                &[],
-            ));
+            app.shell
+                .macro_ed
+                .request
+                .push_str(&crate::macros::step_text(
+                    &crate::util::origin_form(&e.req_raw),
+                    e.https,
+                    &[],
+                ));
         }
         if ui.button("Test macro").clicked() {
-            let lines: Vec<String> = net::run_macro_text(&app.shared, &app.macro_ed.request)
+            let lines: Vec<String> = net::run_macro_text(&app.shared, &app.shell.macro_ed.request)
                 .iter()
                 .enumerate()
                 .map(|(i, r)| {
@@ -585,7 +593,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
         .id_salt("macro_scroll")
         .max_height(180.0)
         .show(ui, |ui| {
-            egui::TextEdit::multiline(&mut app.macro_ed.request)
+            egui::TextEdit::multiline(&mut app.shell.macro_ed.request)
                 .font(egui::TextStyle::Monospace)
                 .code_editor()
                 .desired_rows(7)

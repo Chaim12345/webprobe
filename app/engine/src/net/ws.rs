@@ -795,7 +795,7 @@ fn handshake_response(
     ann: &mut webprobe_support::ext::Annotations,
 ) -> Option<Vec<u8>> {
     let mut resp = if mr_on {
-        shared.mr_response.lock().clone().apply(upstream)
+        shared.mr.response.lock().clone().apply(upstream)
     } else {
         upstream.to_vec()
     };
@@ -838,7 +838,7 @@ pub fn handle_websocket<C: ProxyIo>(
             return;
         }
     };
-    let req_rules = shared.mr_request.lock().clone();
+    let req_rules = shared.mr.request.lock().clone();
     // #939: the HTTP rules' "Only apply to in-scope items" covers upgrades.
     let mr_on = mr_applies(&shared, &host, port, false, &req_session);
     let mut req_out = if mr_on {
@@ -1172,7 +1172,7 @@ pub fn handle_tls_websocket<C: ProxyIo>(
             return;
         }
     };
-    let req_rules = shared.mr_request.lock().clone();
+    let req_rules = shared.mr.request.lock().clone();
     // #939: the HTTP rules' "Only apply to in-scope items" covers upgrades.
     let mr_on = mr_applies(shared, &host, port, true, &req_session);
     let mut req_out = if mr_on {

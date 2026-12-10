@@ -190,11 +190,11 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                         .clicked()
                     {
                         let (a, b) = (app.comparer.sel1.unwrap(), app.comparer.sel2.unwrap());
-                        app.comparer_state.left =
+                        app.comparer.analysis.left =
                             app.comparer.items.get(a).cloned().unwrap_or_default();
-                        app.comparer_state.right =
+                        app.comparer.analysis.right =
                             app.comparer.items.get(b).cloned().unwrap_or_default();
-                        app.comparer_state.recompute();
+                        app.comparer.analysis.recompute();
                         let unit = match label {
                             "Bytes" => crate::compare::Unit::Bytes,
                             "Characters" => crate::compare::Unit::Chars,
@@ -708,7 +708,7 @@ pub(crate) fn org_notes_focus_id() -> egui::Id {
 
 /// One Organizer item menu command: copy, export, notes, or a send-to.
 pub(crate) fn organizer_item_action(app: &mut App, ctx: &egui::Context, id: u64, cmd: &str) {
-    let Some(item) = app.shared.organizer.lock().get(id).cloned() else {
+    let Some(item) = app.shared.organizer().lock().get(id).cloned() else {
         return;
     };
     match cmd {
@@ -718,7 +718,7 @@ pub(crate) fn organizer_item_action(app: &mut App, ctx: &egui::Context, id: u64,
             }
         }
         "delete" => {
-            app.shared.organizer.lock().remove(id);
+            app.shared.organizer().lock().remove(id);
             if app.org.sel == Some(id) {
                 app.org.sel = None;
             }
@@ -746,7 +746,7 @@ pub(crate) fn organizer_item_action(app: &mut App, ctx: &egui::Context, id: u64,
 
 /// Run one Organizer send-to command on item `id`.
 pub(crate) fn organizer_command(app: &mut App, id: u64, cmd: &str) {
-    let Some(item) = app.shared.organizer.lock().get(id).cloned() else {
+    let Some(item) = app.shared.organizer().lock().get(id).cloned() else {
         return;
     };
     let e = organizer_entry(&item);
@@ -1296,7 +1296,8 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                             .clicked()
                         {
                             let (id, name) = {
-                                let mut org = app.shared.organizer.lock();
+                                let organizer_slot = app.shared.organizer();
+                                let mut org = organizer_slot.lock();
                                 let id = org.add_collection("");
                                 let name = org
                                     .collections
@@ -1327,7 +1328,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                 // (newest first), matching Burp's rail. The Inbox shows an
                 // orange dot when items arrived while it was not selected.
                 let sel = app.org.coll == 0;
-                let inbox_new = app.shared.organizer.lock().inbox_new;
+                let inbox_new = app.shared.organizer().lock().inbox_new;
                 if rail_row(ui, theme::icon::TRAY, "Inbox", sel, inbox_new > 0 && !sel).clicked() {
                     app.org.coll = 0;
                     app.org.sel = None;
@@ -1341,7 +1342,8 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                 );
                 ui.add_space(4.0);
                 let rail: Vec<(u64, String)> = {
-                    let org = app.shared.organizer.lock();
+                    let organizer_slot = app.shared.organizer();
+                    let org = organizer_slot.lock();
                     org.collections
                         .iter()
                         .rev()
@@ -1362,7 +1364,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                         } else if resp.lost_focus() {
                             let buf = app.org.rename_buf.clone();
                             app.shared
-                                .organizer
+                                .organizer()
                                 .lock()
                                 .rename_collection(id, &buf);
                             app.org.renaming = None;
@@ -1381,7 +1383,8 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     resp.context_menu(|ui| {
                         if ui.button("Create collection").clicked() {
                             let (nid, nname) = {
-                                let mut org = app.shared.organizer.lock();
+                                let organizer_slot = app.shared.organizer();
+                                let mut org = organizer_slot.lock();
                                 let nid = org.add_collection("");
                                 let nname = org
                                     .collections
@@ -1405,7 +1408,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                         if ui.button("Duplicate collection").clicked() {
                             let nid = app
                                 .shared
-                                .organizer
+                                .organizer()
                                 .lock()
                                 .duplicate_collection(id);
                             if let Some(nid) = nid {
@@ -1434,7 +1437,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
             strip.cell(|ui| {
                 let cur = app
                     .shared
-                    .organizer
+                    .organizer()
                     .lock()
                     .collections
                     .iter()
@@ -1444,7 +1447,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     app.org.coll = 0;
                 }
                 if app.org.coll == 0 {
-                    app.shared.organizer.lock().mark_inbox_seen();
+                    app.shared.organizer().lock().mark_inbox_seen();
                 }
                 // Send to Organizer files into the selected collection.
                 if app.org.tab_coll != app.org.coll {
@@ -1489,7 +1492,8 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                             ui.data_mut(|d| d.insert_temp(path_id, path.clone()));
                             if ui.button("Export as CSV").clicked() {
                                 let q = app.org.search.to_ascii_lowercase();
-                                let org = app.shared.organizer.lock();
+                                let organizer_slot = app.shared.organizer();
+                                let org = organizer_slot.lock();
                                 let shown: Vec<&crate::organizer::OrganizerItem> = org
                                     .list()
                                     .into_iter()
@@ -1531,7 +1535,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                             .add_enabled(app.org.sel.is_some(), egui::Button::new("Delete"))
                             .clicked()
                             && let Some(id) = app.org.sel.take() {
-                                app.shared.organizer.lock().remove(id);
+                                app.shared.organizer().lock().remove(id);
                             }
                     });
                 });
@@ -1570,7 +1574,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     );
                     if resp.changed() {
                         app.shared
-                            .organizer
+                            .organizer()
                             .lock()
                             .set_collection_description(app.org.coll, &desc);
                     }
@@ -1579,7 +1583,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                 let q = app.org.search.to_ascii_lowercase();
                 let items: Vec<crate::organizer::OrganizerItem> = app
                     .shared
-                    .organizer
+                    .organizer()
                     .lock()
                     .list()
                     .into_iter()
@@ -1634,7 +1638,8 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                 // Right-click move/copy targets: Inbox plus every other
                 // custom collection.
                 let targets: Vec<(u64, String)> = {
-                    let org = app.shared.organizer.lock();
+                    let organizer_slot = app.shared.organizer();
+                    let org = organizer_slot.lock();
                     std::iter::once((0, "Inbox".to_string()))
                         .chain(org.collections.iter().map(|c| (c.id, c.name.clone())))
                         .filter(|(cid, _)| *cid != app.org.coll)
@@ -1800,7 +1805,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                 && !ui.ctx().egui_wants_keyboard_input()
                                 && let Some(item) = app
                                     .shared
-                                    .organizer
+                                    .organizer()
                                     .lock()
                                     .items
                                     .iter()
@@ -1828,14 +1833,15 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                 organizer_item_action(app, ui.ctx(), id, cmd);
                             }
                             if let Some((id, status)) = status_set {
-                                app.shared.organizer.lock().set_status(id, status);
+                                app.shared.organizer().lock().set_status(id, status);
                             }
                             if let Some((id, k)) = highlight_set {
-                                app.shared.organizer.lock().set_highlight(id, k);
+                                app.shared.organizer().lock().set_highlight(id, k);
                             }
                             if let Some((item_id, kind, cid)) = act {
                                 {
-                                    let mut org = app.shared.organizer.lock();
+                                    let organizer_slot = app.shared.organizer();
+                                    let mut org = organizer_slot.lock();
                                     if kind == 0 {
                                         org.move_item(item_id, cid);
                                     } else {
@@ -1850,7 +1856,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                         col.cell(|ui| {
                             let Some(id) = app.org.sel else { return };
                             let Some(mut item) =
-                                app.shared.organizer.lock().get(id).cloned()
+                                app.shared.organizer().lock().get(id).cloned()
                             else {
                                 return;
                             };
@@ -1866,7 +1872,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                 }
                                 if notes.changed() {
                                     app.shared
-                                        .organizer
+                                        .organizer()
                                         .lock()
                                         .set_note(id, &item.note);
                                 }
@@ -1987,7 +1993,7 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
                 });
                 if commit {
                     let buf = app.org.rename_buf.clone();
-                    app.shared.organizer.lock().rename_collection(id, &buf);
+                    app.shared.organizer().lock().rename_collection(id, &buf);
                     done = true;
                 }
             });
@@ -2030,7 +2036,7 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
         if done {
             // The collection goes; its items move to the Inbox (D-CEO-02),
             // they are not deleted.
-            app.shared.organizer.lock().remove_collection(id);
+            app.shared.organizer().lock().remove_collection(id);
             if app.org.coll == id {
                 app.org.coll = 0;
                 app.org.sel = None;
@@ -2043,7 +2049,8 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
     if let Some(id) = app.org.share_modal {
         let mut cancel = false;
         let export = {
-            let org = app.shared.organizer.lock();
+            let organizer_slot = app.shared.organizer();
+            let org = organizer_slot.lock();
             let c = org.collections.iter().find(|c| c.id == id);
             let items: Vec<serde_json::Value> = org
                 .items
@@ -2315,7 +2322,7 @@ mod organizer_column_tests {
         assert_eq!(
             most.cells(most_cols, |t| format!("t{t}")),
             [
-                "1",
+                "2",
                 "t2",
                 "New",
                 "",

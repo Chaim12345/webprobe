@@ -67,9 +67,49 @@ pub fn audit_points(req: &str, config: &ScanConfig) -> Vec<InsertionPoint> {
         config,
         out: Vec::new(),
         base: Vec::new(),
+        considered: 0,
+        url_or_cookie: 0,
+        body_params: 0,
     };
     build_points(req, &mut sink);
     sink.out
+}
+
+/// Burp's `Audit.insertionPointCount()` for one request: every candidate
+/// its builder (burp.Zuq.Zs) offers to the insertion point filter, the
+/// ones the filter vetoes included (burp.Zril.Z_ reports each to the
+/// item's record map, burp.Zsuv.ZrH counts that map). Besides the points
+/// [`audit_points`] builds, Zuq.ZG offers the moved-parameter points that
+/// the default configuration vetoes:
+/// * a URL parameter moved to a cookie, and to the body when the body is
+///   URL-encoded, multipart or empty (Zuq.Zv);
+/// * a body parameter moved to the URL and to a cookie, plus the other
+///   body encoding on a POST (Zuq.Zq);
+/// * a cookie moved to the URL, and to the body as above (Zuq.ZO).
+///
+/// Points an extension provides are not counted (golden montoya-scanner:
+/// 12 for `GET /scan?a=1&b=two` with one cookie).
+pub fn burp_point_count(req: &str, config: &ScanConfig) -> usize {
+    let mut sink = Sink {
+        config,
+        out: Vec::new(),
+        base: Vec::new(),
+        considered: 0,
+        url_or_cookie: 0,
+        body_params: 0,
+    };
+    build_points(req, &mut sink);
+    let parts = util::parse_http(req.as_bytes());
+    let body = req.find("\r\n\r\n").map(|i| &req[i + 4..]).unwrap_or("");
+    let ct = util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
+    let body_takes_params = matches!(
+        body_kind(&ct, body),
+        BodyKind::None | BodyKind::Form | BodyKind::Multipart(_)
+    );
+    let post = parts.method.eq_ignore_ascii_case("POST");
+    let moved = sink.url_or_cookie * (1 + usize::from(body_takes_params))
+        + sink.body_params * (2 + usize::from(post));
+    sink.considered + moved
 }
 
 /// The vetoes and the cap applied while the builder runs.
@@ -79,6 +119,12 @@ struct Sink<'a> {
     out: Vec<InsertionPoint>,
     /// Every point added with Zuq.Zc (the nested pass walks these), vetoed or not.
     base: Vec<InsertionPoint>,
+    /// Every point offered, vetoed or not (Burp counts them all).
+    considered: usize,
+    /// Base points by where they sit (URL or cookie, body), for Burp's
+    /// moved-parameter candidates.
+    url_or_cookie: usize,
+    body_params: usize,
 }
 
 impl Sink<'_> {
@@ -91,6 +137,7 @@ impl Sink<'_> {
         if self.full() {
             return false;
         }
+        self.considered += 1;
         if allowed(&p, self.config) {
             self.out.push(p);
         }
@@ -99,6 +146,11 @@ impl Sink<'_> {
 
     /// Zuq.Zc: offer, and keep for the nested pass.
     fn offer_base(&mut self, p: InsertionPoint) -> bool {
+        match p.kind {
+            IpKind::Query | IpKind::Cookie => self.url_or_cookie += 1,
+            IpKind::Body | IpKind::Multipart { .. } => self.body_params += 1,
+            _ => {}
+        }
         self.base.push(p.clone());
         self.offer(p)
     }
@@ -201,7 +253,14 @@ fn body_kind(ct_raw: &str, body: &str) -> BodyKind {
     } else if ct.contains("xml") || (sniffed == Sniff::Xml && !ct.contains("x-www-form-urlencoded"))
     {
         BodyKind::Xml
-    } else if ct.contains("x-www-form-urlencoded") || body.contains('=') {
+    } else if ct.contains("x-www-form-urlencoded")
+        || body.contains('=')
+        || ct.trim().is_empty()
+        || ct.starts_with("text/plain")
+    {
+        // Burp reads a text/plain body (or one with no Content-Type) as
+        // URL-encoded parameters: "hello" is the parameter "hello" with no
+        // value (golden montoya-scanner: count.plain = 8, as for "x=1").
         BodyKind::Form
     } else {
         BodyKind::None
@@ -2269,5 +2328,87 @@ mod tests {
             "{}",
             show(&out)
         );
+    }
+
+    /// Burp 2026.7.1's insertionPointCount for each request shape of the
+    /// montoya-scanner golden (count.* lines), Host header only otherwise.
+    #[test]
+    fn burp_point_count_matches_the_golden() {
+        let cases: &[(&str, &str, usize)] = &[
+            ("root", "GET / HTTP/1.1\r\nHost: h\r\n\r\n", 2),
+            ("file", "GET /page HTTP/1.1\r\nHost: h\r\n\r\n", 3),
+            ("dirs", "GET /d1/d2/page HTTP/1.1\r\nHost: h\r\n\r\n", 5),
+            ("dirslash", "GET /d1/d2/ HTTP/1.1\r\nHost: h\r\n\r\n", 4),
+            ("q1", "GET /page?p=1 HTTP/1.1\r\nHost: h\r\n\r\n", 6),
+            ("q2", "GET /page?p=1&q=2 HTTP/1.1\r\nHost: h\r\n\r\n", 9),
+            (
+                "cookie",
+                "GET /page HTTP/1.1\r\nHost: h\r\nCookie: c=3\r\n\r\n",
+                6,
+            ),
+            (
+                "cookie2",
+                "GET /page HTTP/1.1\r\nHost: h\r\nCookie: c=3; d=4\r\n\r\n",
+                9,
+            ),
+            (
+                "ua",
+                "GET /page HTTP/1.1\r\nHost: h\r\nUser-Agent: corpus\r\n\r\n",
+                4,
+            ),
+            (
+                "referer",
+                "GET /page HTTP/1.1\r\nHost: h\r\nReferer: http://h/\r\n\r\n",
+                3,
+            ),
+            (
+                "origin",
+                "GET /page HTTP/1.1\r\nHost: h\r\nOrigin: http://h\r\n\r\n",
+                3,
+            ),
+            (
+                "form",
+                "POST /page HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 3\r\n\r\nx=1",
+                8,
+            ),
+            (
+                "form2",
+                "POST /page HTTP/1.1\r\nHost: h\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: 7\r\n\r\nx=1&y=2",
+                12,
+            ),
+            (
+                "json",
+                "POST /page HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\nContent-Length: 9\r\n\r\n{\"k\":\"v\"}",
+                5,
+            ),
+            (
+                "xml",
+                "POST /page HTTP/1.1\r\nHost: h\r\nContent-Type: application/xml\r\nContent-Length: 12\r\n\r\n<a>text</a>\n",
+                5,
+            ),
+            (
+                "plain",
+                "POST /page HTTP/1.1\r\nHost: h\r\nContent-Type: text/plain\r\nContent-Length: 5\r\n\r\nhello",
+                8,
+            ),
+            ("ext", "GET /d1/page.php?p=1 HTTP/1.1\r\nHost: h\r\n\r\n", 8),
+            (
+                "active",
+                "GET /scan?a=1&b=two HTTP/1.1\r\nHost: h\r\nCookie: c=3\r\n\r\n",
+                12,
+            ),
+            (
+                "nested",
+                "GET /d1/d2/file?z=1 HTTP/1.1\r\nHost: h\r\n\r\n",
+                8,
+            ),
+        ];
+        let config = ScanConfig::default();
+        let got: Vec<(&str, usize)> = cases
+            .iter()
+            .map(|(n, r, _)| (*n, burp_point_count(r, &config)))
+            .collect();
+        let want: Vec<(&str, usize)> = cases.iter().map(|(n, _, c)| (*n, *c)).collect();
+        assert_eq!(got, want);
     }
 }

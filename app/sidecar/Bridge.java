@@ -1119,6 +1119,8 @@ final class Bridge {
     static Object engineObj(EngineState st) {
         Api.Obj o = Api.obj().state(st);
         o.onP("queue", (self, px, a) -> {
+            // Burp 2026.7.1's message for a null request.
+            if (a[0] == null) throw new IllegalArgumentException("Request cannot be null");
             EngineState s = (EngineState) self.state;
             synchronized (s.queued) {
                 s.queued.add((HttpRequest) a[0]);
@@ -1462,7 +1464,11 @@ final class Bridge {
                     for (Object r : Messages.many(new Object[] { a[0] })) out.add(sendWith((HttpRequest) r, o));
                     return out;
                 })
-                .on("createRequestEngine", a -> createRequestEngine(a.length > 0 ? a[0] : null))
+                .on("createRequestEngine", a -> {
+                    // Burp 2026.7.1: a null options object is refused.
+                    if (a.length > 0 && a[0] == null) throw new IllegalArgumentException("Invalid RequestEngineOptions");
+                    return createRequestEngine(a.length > 0 ? a[0] : null);
+                })
                 .as(Http.class);
     }
 
