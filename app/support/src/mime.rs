@@ -425,9 +425,9 @@ impl Sniffer<'_> {
             return Some(261);
         }
         if self.prefix(*pos, b"<?xml", false)
-            && !self
+            && self
                 .find(b"<!doctype html", true, *pos, self.n)
-                .is_some_and(|i| i > 0)
+                .is_none_or(|i| i == 0)
         {
             return Some(262);
         }
