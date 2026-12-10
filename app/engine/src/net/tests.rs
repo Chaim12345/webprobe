@@ -6044,3 +6044,40 @@ fn grpc_client_interop_through_the_proxy() {
     assert_eq!(history.len(), 1);
     assert_eq!(history[0].path, "/demo.Echo/Say");
 }
+
+/// F-27 slice 1, replay (#1318): a gRPC request sent the way Repeater sends
+/// (an HTTP/1.1 message to an h2 origin) gets the response with its
+/// trailers, as a chunked body's trailer section the Pretty view reads.
+#[test]
+fn a_replayed_grpc_request_keeps_the_trailers() {
+    let mut shared = Shared::in_memory();
+    let ca = shared.mitm.ca_der();
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca);
+    let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = upstream.local_addr().unwrap().port();
+    let config = shared
+        .mitm
+        .server_config_with_alpn("localhost", vec![b"h2".to_vec()])
+        .unwrap();
+    let origin = std::thread::spawn(move || grpc_origin(upstream, config));
+    let mut request = format!(
+        "POST /demo.Echo/Say HTTP/2\r\nHost: localhost:{port}\r\nContent-Type: application/grpc\r\nTe: trailers\r\nContent-Length: 8\r\n\r\n"
+    )
+    .into_bytes();
+    request.extend([0, 0, 0, 0, 3, 0x08, 0x96, 0x01]);
+    let r = send_tls_raw(&shared, "localhost", port, &request);
+    origin.join().unwrap();
+    let resp = r.resp.unwrap_or_else(|| panic!("{:?}", r.error));
+    let text = String::from_utf8_lossy(&resp);
+    assert!(text.starts_with("HTTP/1.1 200"), "{text}");
+    assert!(text.contains("Transfer-Encoding: chunked\r\n"), "{text}");
+    assert!(
+        !text.to_ascii_lowercase().contains("content-length"),
+        "{text}"
+    );
+    let mut expected = b"7\r\n".to_vec();
+    expected.extend([0, 0, 0, 0, 2, 0x08, 0x07]);
+    expected.extend(b"\r\n0\r\ngrpc-status: 0\r\ngrpc-message: ok\r\n\r\n");
+    assert!(resp.ends_with(&expected), "{text}");
+    assert_eq!(r.protocol, "HTTP/2", "the exchange used h2");
+}
