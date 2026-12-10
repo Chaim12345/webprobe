@@ -435,12 +435,16 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                         app.proj.chooser.team_sel = Some(i);
                     }
                 }
-                let attach = app.proj.chooser.team_sel.and_then(|i| {
-                    app.proj.chooser.team_projects.get(i).map(|p| p.0.clone())
-                });
+                let attach = app
+                    .proj
+                    .chooser
+                    .team_sel
+                    .and_then(|i| app.proj.chooser.team_projects.get(i).map(|p| p.0.clone()));
                 if let Some(e) = &app.proj.chooser.team_error {
                     ui.label(
-                        RichText::new(e).size(12.0).color(crate::theme::c(theme::BAD)),
+                        RichText::new(e)
+                            .size(12.0)
+                            .color(crate::theme::c(theme::BAD)),
                     );
                 }
                 if ui

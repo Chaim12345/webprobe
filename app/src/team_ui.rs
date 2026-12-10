@@ -12,8 +12,8 @@ use webprobe_core::util;
 use webprobe_teamclient::ops::OpRecord;
 use webprobe_teamclient::{Attached, ClientError, TeamClient};
 
-use crate::feedback::{self, Level};
 use crate::App;
+use crate::feedback::{self, Level};
 
 /// Burp's row highlight colours, index to name (ui.highlight.N.background
 /// in LightTheme.json). Lives here, not in the history view, so this
@@ -200,7 +200,10 @@ pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> R
     });
     // The server holds the document; there is no local file to autosave.
     app.proj.path = String::new();
-    feedback::toast(Level::Success, format!("Attached to team project {project_id}"));
+    feedback::toast(
+        Level::Success,
+        format!("Attached to team project {project_id}"),
+    );
     Ok(())
 }
 
