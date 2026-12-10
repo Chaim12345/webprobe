@@ -1997,6 +1997,8 @@ mod tests {
     #[cfg(feature = "wasm-ext")]
     #[test]
     fn wasm_extension_starts_and_registers_its_checks() {
+        use sha2::Digest as _;
+
         let dir = wasm_extension_dir("starts", false);
         let module = wat::parse_str(
             r#"
