@@ -727,6 +727,31 @@ final class Messages {
 
     /** burp.Zxoe: every accessor tolerates a missing request or response;
      *  contains() also searches the notes; the annotations object is shared. */
+    /** Burp's TimingData (burp.Zgcw) from the host's {"sent": epoch ms,
+     *  "start": ns, "end": ns}: a duration nobody measured is null, and no
+     *  timing at all is null (burp.Zgcw.Zh). As on a Proxy history item,
+     *  the durations are whole milliseconds. */
+    static burp.api.montoya.http.handler.TimingData timing(Object t) {
+        if (!(t instanceof java.util.Map<?, ?> m)) return null;
+        long sent = (long) Wire.num(m.get("sent"));
+        Long start = m.get("start") == null ? null : (long) Wire.num(m.get("start")) / 1_000_000L * 1_000_000L;
+        Long end = m.get("end") == null ? null : (long) Wire.num(m.get("end")) / 1_000_000L * 1_000_000L;
+        if (start == null && end == null && sent == 0L) return null;
+        long sNs = start == null ? -2147483648L : start, eNs = end == null ? -2147483648L : end;
+        return Api.obj()
+                .on("timeBetweenRequestSentAndStartOfResponse", a -> start == null ? null : java.time.Duration.ofNanos(start))
+                .on("timeBetweenRequestSentAndEndOfResponse", a -> end == null ? null : java.time.Duration.ofNanos(end))
+                .on("timeRequestSent", a -> java.time.ZonedDateTime.ofInstant(java.time.Instant.ofEpochMilli(sent), java.time.ZoneId.systemDefault()))
+                .on("equals", a -> a[0] instanceof burp.api.montoya.http.handler.TimingData o
+                        && java.util.Objects.equals(o.timeBetweenRequestSentAndStartOfResponse(), start == null ? null : java.time.Duration.ofNanos(start))
+                        && java.util.Objects.equals(o.timeBetweenRequestSentAndEndOfResponse(), end == null ? null : java.time.Duration.ofNanos(end))
+                        && o.timeRequestSent().toInstant().toEpochMilli() == sent)
+                .on("hashCode", a -> java.util.Objects.hash(java.util.Objects.hash(sNs, eNs, sent), false))
+                .text("TimingData{nanoSecondsBetweenRequestSentAndStartOfResponse=" + sNs + ", nanoSecondsBetweenRequestSentAndEndOfResponse=" + eNs
+                        + ", timeRequestSentMillis=" + sent + ", isLoadedFromProjectFile=false}")
+                .as(burp.api.montoya.http.handler.TimingData.class);
+    }
+
     static HttpRequestResponse requestResponse(HttpRequest req, HttpResponse resp, Annotations ann, burp.api.montoya.http.handler.TimingData timing) {
         Object[] key = { req, resp, ann, timing };
         return Api.obj()

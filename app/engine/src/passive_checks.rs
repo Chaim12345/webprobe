@@ -1424,6 +1424,7 @@ mod tests {
             edited: false,
             orig_req: None,
             orig_resp: None,
+            timing: None,
             extension: String::new(),
             title: String::new(),
             cookies: String::new(),

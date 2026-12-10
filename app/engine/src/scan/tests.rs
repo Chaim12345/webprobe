@@ -223,6 +223,7 @@ fn live_lab_scan() {
             listener_port: 0,
             ip: String::new(),
             diffs: 0,
+            timing: None,
         };
         start_active_scan(shared.clone(), entry, &[], &[]);
         let t0 = std::time::Instant::now();
@@ -363,6 +364,7 @@ fn live_juice_scan() {
             listener_port: 0,
             ip: String::new(),
             diffs: 0,
+            timing: None,
         };
         entry.host = format!("{th}:{port}");
         let passive = passive_check(&entry);
@@ -550,6 +552,7 @@ fn active_scan_reports_traversal_against_a_vulnerable_server() {
         listener_port: 0,
         ip: String::new(),
         diffs: 0,
+        timing: None,
     };
     start_active_scan(shared.clone(), entry, &[], &[]);
     let t0 = std::time::Instant::now();
@@ -1384,6 +1387,7 @@ fn live_smtp_injection_end_to_end() {
         listener_port: 0,
         ip: String::new(),
         diffs: 0,
+        timing: None,
     };
     let a = collab.generate_payload();
     let b = collab.generate_payload();
@@ -1733,6 +1737,7 @@ fn entry_origin(path: &str, https: bool, origin: Option<&str>, resp: &str) -> Hi
         listener_port: 0,
         ip: String::new(),
         diffs: 0,
+        timing: None,
     }
 }
 
@@ -5561,6 +5566,7 @@ fn an_audit_records_its_phases_and_insertion_points() {
         listener_port: 0,
         ip: String::new(),
         diffs: 0,
+        timing: None,
     };
     audit_requests(&shared, vec![entry]);
     let record = audit_record::AuditRecords::of(&shared)

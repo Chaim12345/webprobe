@@ -2,6 +2,19 @@
 //! webprobe-support since L8 (#38) so history-adjacent modules do not
 //! depend on net; `webprobe_core::net::HistEntry` re-exports it.
 
+/// When a request went out and how long its response took, as Burp keeps
+/// them for an exchange (Montoya `TimingData`, burp.Zgcw over the record
+/// burp.Zs_j): the send time in epoch milliseconds, and the nanoseconds
+/// from the request being sent to the first and to the last byte of the
+/// response. A duration nobody measured is `None` (Burp's -2^31 marker,
+/// which Montoya reports as a null `Duration`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Timing {
+    pub sent_ms: u64,
+    pub start_nanos: Option<u64>,
+    pub end_nanos: Option<u64>,
+}
+
 /// One request/response pair in Proxy history.
 #[derive(Clone, Default)]
 pub struct HistEntry {
@@ -56,6 +69,10 @@ pub struct HistEntry {
     /// mirrored from history carries this same value. Never an ordering
     /// signal.
     pub item_uuid: Option<String>,
+    /// When the request was sent and how long the response took (Burp's
+    /// `timingData()` on a history item); `None` for items from before
+    /// it was recorded and for responses that never came from a server.
+    pub timing: Option<Timing>,
 }
 
 impl HistEntry {

@@ -501,6 +501,7 @@ mod tests {
             resp: Some(resp.to_vec()),
             error: None,
             protocol: Default::default(),
+            timing: None,
         };
         let send = |shared: &Shared| {
             let _tool = tool_scope("Repeater");

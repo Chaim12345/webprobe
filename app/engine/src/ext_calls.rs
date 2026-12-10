@@ -418,6 +418,11 @@ fn entry_json(e: &HistEntry) -> Value {
     if let Some(r) = &e.orig_resp {
         v["originalResponse"] = util::b64_encode(r).into();
     }
+    // Burp's timingData(): when the request went out, and the nanoseconds to
+    // the response's first and last byte (null where not measured).
+    if let Some(t) = e.timing {
+        v["timing"] = json!({ "sent": t.sent_ms, "start": t.start_nanos, "end": t.end_nanos });
+    }
     v
 }
 

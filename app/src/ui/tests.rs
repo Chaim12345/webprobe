@@ -415,6 +415,7 @@ mod suite {
             listener_port: 0,
             ip: String::new(),
             diffs: 0,
+            timing: None,
         }
     }
 

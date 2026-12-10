@@ -388,7 +388,7 @@ fn exchange_single(
         )
     });
     let c = c.as_mut().map_err(|e| e.to_string())?;
-    let (resp, reusable) = match net::exchange(c, wire, None) {
+    let (resp, reusable, _timing) = match net::exchange(c, wire, None) {
         Ok(response) => response,
         Err(error) => {
             // A partial write or response has an unknown outcome.
@@ -443,7 +443,7 @@ pub fn run_sequence(
                     false,
                     item.sni.as_deref(),
                 )?;
-                net::exchange(&mut c, &wire, None).map(|(r, _)| r)
+                net::exchange(&mut c, &wire, None).map(|(r, _, _)| r)
             }
         });
         let unknown = outcome.as_ref().err().is_some_and(|e| unknown_host(e));

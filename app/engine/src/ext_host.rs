@@ -4968,6 +4968,73 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A Proxy history item's timingData() (burp.Ziv6.timingData): whole
+    /// milliseconds from the item's timings, a null duration where it was not
+    /// measured, and null for an item with no timing (burp.Zgcw.Zh).
+    #[test]
+    fn montoya_proxy_history_item_timing_data() {
+        let Some(dir) = stage_extension("HistoryTimingExtension") else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let shared = crate::net::Shared::in_memory();
+        let entry = |id: u64, path: &str| crate::net::HistEntry {
+            id,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port: 18951,
+            path: path.into(),
+            req_raw: format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:18951\r\n\r\n")
+                .into_bytes()
+                .into(),
+            ..Default::default()
+        };
+        shared.history.push(crate::net::HistEntry {
+            timing: Some(webprobe_support::hist::Timing {
+                sent_ms: 1_796_000_000_123,
+                start_nanos: Some(61_400_000),
+                end_nanos: Some(212_900_000),
+            }),
+            ..entry(1, "/timed")
+        });
+        shared.history.push(crate::net::HistEntry {
+            timing: Some(webprobe_support::hist::Timing {
+                sent_ms: 1_796_000_000_500,
+                start_nanos: None,
+                end_nanos: Some(5_000_000),
+            }),
+            ..entry(2, "/half")
+        });
+        shared.history.push(entry(3, "/untimed"));
+        let sc = JavaSidecar::spawn_with(
+            dir.to_str().unwrap(),
+            Some(crate::ext_calls::host_link(&shared)),
+        )
+        .expect("loads");
+        eventually(|| {
+            sc.errors()
+                .iter()
+                .any(|l| l.contains("htiming done"))
+                .then_some(())
+        });
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("htiming ").map(|i| l[i + 8..].to_string()))
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        assert_eq!(
+            got,
+            [
+                "/timed start=61000000 end=212000000 sent=1796000000123 str=TimingData{nanoSecondsBetweenRequestSentAndStartOfResponse=61000000, nanoSecondsBetweenRequestSentAndEndOfResponse=212000000, timeRequestSentMillis=1796000000123, isLoadedFromProjectFile=false}",
+                "/half start=null end=5000000 sent=1796000000500 str=TimingData{nanoSecondsBetweenRequestSentAndStartOfResponse=-2147483648, nanoSecondsBetweenRequestSentAndEndOfResponse=5000000, timeRequestSentMillis=1796000000500, isLoadedFromProjectFile=false}",
+                "/untimed null",
+                "done",
+            ]
+        );
+    }
+
     /// proxy().history() items as Burp 2026.7.3 builds them (burp.Ziv6,
     /// qa/burp-captures-2026-12-09/proxy-history/): request() and
     /// finalRequest() are the edited request; response() and
