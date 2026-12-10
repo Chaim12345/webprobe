@@ -75,37 +75,9 @@ final class Messages {
 
     // ------------------------------------------------------------ byte arrays and headers
 
+    /** A ByteArray over `init` (wrapped, as Burp's), see Bytes. */
     static ByteArray bytes(byte[] init) {
-        byte[][] d = { init };
-        Api.Obj o = Api.obj();
-        o.on("getByte", a -> d[0][((Number) a[0]).intValue()])
-         .on("setByte", a -> { d[0][((Number) a[0]).intValue()] = ((Number) a[1]).byteValue(); return null; })
-         .on("length", a -> d[0].length)
-         .on("getBytes", a -> d[0].clone())
-         .on("copy", a -> bytes(d[0].clone()))
-         .on("copyToTempFile", a -> bytes(d[0].clone()))
-         .on("subArray", 2, a -> bytes(Arrays.copyOfRange(d[0], ((Number) a[0]).intValue(), ((Number) a[1]).intValue())))
-         .on("subArray", 1, a -> {
-             burp.api.montoya.core.Range r = (burp.api.montoya.core.Range) a[0];
-             return bytes(Arrays.copyOfRange(d[0], r.startIndexInclusive(), r.endIndexExclusive()));
-         })
-         .on("indexOf", a -> indexOf(d[0], a))
-         .on("countMatches", a -> countMatches(d[0], a))
-         .on("withAppended", a -> {
-             byte[] more = a[0] instanceof ByteArray b ? b.getBytes() : a[0] instanceof String s ? s.getBytes(L1) : (byte[]) a[0];
-             byte[] out = Arrays.copyOf(d[0], d[0].length + more.length);
-             System.arraycopy(more, 0, out, d[0].length, more.length);
-             return bytes(out);
-         })
-         .on("iterator", a -> {
-             List<Byte> l = new ArrayList<>();
-             for (byte b : d[0]) l.add(b);
-             return l.iterator();
-         })
-         .on("equals", a -> a[0] instanceof ByteArray b && Arrays.equals(d[0], b.getBytes()))
-         .on("hashCode", a -> Arrays.hashCode(d[0]))
-         .on("toString", 0, a -> new String(d[0], L1));
-        return o.as(ByteArray.class);
+        return new Bytes(init);
     }
 
     /** A string as Burp turns it into bytes (ByteArray.byteArray(String),
