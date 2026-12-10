@@ -129,7 +129,7 @@ jobs:
             engine::tests::fuel_is_metered \
             engine::tests::plain_core_modules_still_compile \
           ; do
-            echo "$listing" | grep -q "^${t}: test$" || { echo "MISSING wasmtime test: $t"; missing=1; }
+            grep -qxF -- "${t}: test" <<<"$listing" || { echo "MISSING wasmtime test: $t"; missing=1; }
           done
           [ "$missing" -eq 0 ] && echo "all 19 wasmtime host/engine tests present in the test binary"
 
@@ -191,7 +191,7 @@ jobs:
             agent_card::tests::denied_sends_do_not_count \
             agent_card::tests::the_journal_cache_follows_the_file \
           ; do
-            echo "$listing" | grep -q "^${t}: test$" || { echo "MISSING agent-feature test: $t"; missing=1; }
+            grep -qxF -- "${t}: test" <<<"$listing" || { echo "MISSING agent-feature test: $t"; missing=1; }
           done
           [ "$missing" -eq 0 ] && echo "all 13 agent/one-shot tests present in the test binaries"
 
