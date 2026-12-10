@@ -1352,12 +1352,7 @@ mod tests {
         let (code, body) = request(port, "GET", &format!("/{key}/v0.1/dashboard/data"), None);
         assert_eq!(code, 200);
         assert_eq!(body["issues"][0]["path"], "/a?x=1&y=2");
-        let (code, body) = request(
-            port,
-            "GET",
-            &format!("/{key}/v0.1/dashboard/issue/9"),
-            None,
-        );
+        let (code, body) = request(port, "GET", &format!("/{key}/v0.1/dashboard/issue/9"), None);
         assert_eq!(code, 200);
         assert_eq!(body["path"], "/a?x=1&y=2");
         assert_eq!(body["host"], "example.test");
