@@ -110,6 +110,10 @@ pub struct ScanIssue {
     /// kept as given so its scheme and port survive; None for WebProbe's own
     /// findings, which are located by host and path.
     pub base_url: Option<String>,
+    /// The insertion point an active check found the issue at, as Burp's
+    /// short wording names it ("q parameter", "sid cookie"); empty for
+    /// passive, request-level and extension issues (#1411).
+    pub insertion_point: String,
 }
 
 /// Detail text for an issue whose words come from outside (an extension, a

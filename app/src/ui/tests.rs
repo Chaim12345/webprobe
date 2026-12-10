@@ -2475,10 +2475,11 @@ fn the_audit_log_filters_and_shows_the_selected_rows_issue() {
         detail: "<p>Advisory words for the selected issue.</p>".into(),
         ..Default::default()
     };
-    let issues = vec![
+    let mut issues = vec![
         mk(11, "SQL injection", "high"),
         mk(12, "Email addresses disclosed", "info"),
     ];
+    issues[0].insertion_point = "q parameter".into();
     app.shared.issues.lock().extend(issues.clone());
     crate::scan::audit_log_note_found(&app.shared, &issues, None);
     let ctx = egui::Context::default();
@@ -2509,6 +2510,8 @@ fn the_audit_log_filters_and_shows_the_selected_rows_issue() {
         has(&t, "SQL injection") && has(&t, "Email addresses disclosed"),
         "{t:?}"
     );
+    // #1411: the Insertion point column.
+    assert!(has(&t, "Insertion point") && has(&t, "q parameter"), "{t:?}");
     // Information switched off: only the High row.
     app.dash.audit_sev[3] = false;
     let t = render(&mut app);

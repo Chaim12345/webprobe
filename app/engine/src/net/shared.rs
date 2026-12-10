@@ -437,6 +437,7 @@ fn ext_scan_issues(
             .flat_map(|e| e.take_issues())
             .map(|i| webprobe_support::issues::ScanIssue {
                 base_url: None,
+                insertion_point: String::new(),
                 id: 0,
                 sev: match i.severity.to_ascii_lowercase().as_str() {
                     s @ ("high" | "medium" | "low") => s.to_string(),

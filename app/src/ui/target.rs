@@ -1501,12 +1501,13 @@ fn audit_log_tab(app: &mut App, ui: &mut Ui) {
         .collect();
     let mut rows = table::filter_rows(&shown, &app.dash.audit_table, |(e, src, sev)| {
         format!(
-            "{} {src} {} {} {} {} {sev} {} {}",
+            "{} {src} {} {} {} {} {} {sev} {} {}",
             e.n,
             e.action.label(),
             e.issue,
             e.host,
             e.path,
+            e.insertion_point,
             e.confidence,
             e.comment
         )
@@ -1521,8 +1522,9 @@ fn audit_log_tab(app: &mut App, ui: &mut Ui) {
             4 => e.issue.clone(),
             5 => e.host.clone(),
             6 => e.path.clone(),
-            7 => sev.clone(),
-            8 => e.confidence.clone(),
+            7 => e.insertion_point.clone(),
+            8 => sev.clone(),
+            9 => e.confidence.clone(),
             _ => e.comment.clone(),
         },
     );
@@ -1537,15 +1539,16 @@ fn audit_log_tab(app: &mut App, ui: &mut Ui) {
         }
     });
     let columns = [
-        // Narrow enough that all ten fit beside the task list; the
+        // Narrow enough that all eleven fit beside the task list; the
         // dividers widen any of them.
         table::Column::new("#", 40.0),
-        table::Column::new("Time", 110.0),
+        table::Column::new("Time", 100.0),
         table::Column::new("Source", 100.0),
         table::Column::new("Action", 100.0),
-        table::Column::new("Issue type", 180.0),
-        table::Column::new("Host", 110.0),
-        table::Column::new("Path", 110.0),
+        table::Column::new("Issue type", 150.0),
+        table::Column::new("Host", 90.0),
+        table::Column::new("Path", 90.0),
+        table::Column::new("Insertion point", 80.0),
         table::Column::new("Severity", 80.0),
         table::Column::new("Confidence", 80.0),
         table::Column::new("Comment", 120.0),
@@ -1595,6 +1598,7 @@ fn audit_log_tab(app: &mut App, ui: &mut Ui) {
                                 e.issue.clone(),
                                 e.host.clone(),
                                 e.path.clone(),
+                                e.insertion_point.clone(),
                                 sev.clone(),
                                 e.confidence.clone(),
                                 e.comment.clone(),

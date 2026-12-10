@@ -764,6 +764,7 @@ mod tests {
             type_id: 0,
             evidence: Vec::new(),
             ident: String::new(),
+            insertion_point: String::new(),
         };
         let mut v = vec![mk(1, "high"), mk(2, "low")];
         apply_issue_action(&mut v, 2, &IssueAction::SetSeverity("medium"));
