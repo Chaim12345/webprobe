@@ -38,6 +38,8 @@ The nightly store load test (the four verified BApps plus ten more, pinned and s
 
 Core types: `ByteArray` (created by `ByteArray.byteArray(..)`, `byteArrayOfLength` and every message's bytes) behaves as Burp 2026.7.1's (burp.Zg_d) on a 102-call corpus (`qa/burp-captures-2026-12-09/montoya-bytes/`): `byteArray(byte...)` wraps the caller's array, a null argument gives null, a string becomes bytes by each char's low byte, `setBytes` and `subArray` check their bounds as Burp does (with its messages), a pattern search over a range reads the range as offset and length (so a range that does not start at 0 can throw, as in Burp), and `toString` is ISO-8859-1. One difference on purpose: `countMatches` with an empty search term or pattern counts nothing, where Burp's loop never returns.
 
+`AuditIssue.auditIssue(..)` and `AuditIssueDefinition.auditIssueDefinition(..)` behave as Burp 2026.7.1's (burp.Zpwe, burp.Zeko) on a 44-call corpus (`qa/burp-captures-2026-12-09/montoya-issues/`): a base URL without a scheme, or null, throws `IllegalArgumentException` "<url> is invalid"; the array overload wraps the array (a null array throws, null items stay, the list cannot grow); the list overload keeps the caller's list as given, null included; the definition has the extension type index 134217728.
+
 Session handling: extension actions are available as the rule action "invoke extension"; they receive
 an empty macro list.
 
