@@ -44,6 +44,12 @@ pub struct DashView {
     /// #1253: the Intruder attack history the Dashboard lists, with the
     /// close-window settings and dialog.
     pub attacks: crate::intruder_history::AttackHistory,
+    /// F-22: the New agent task dialog (open, goal, scope origins one per
+    /// line) and the card's steering input draft.
+    pub new_agent_open: bool,
+    pub new_agent_goal: String,
+    pub new_agent_scope: String,
+    pub agent_draft: String,
 }
 
 impl Default for DashView {
@@ -71,6 +77,10 @@ impl Default for DashView {
             new_live_scope: 0,
             new_live_custom: String::new(),
             attacks: Default::default(),
+            new_agent_open: false,
+            new_agent_goal: String::new(),
+            new_agent_scope: String::new(),
+            agent_draft: String::new(),
         }
     }
 }
@@ -148,13 +158,10 @@ pub fn task_configuration(
                 configuration: "Audit checks - active".into(),
                 show_capturing: false,
             },
-            // F-22 D1 stub: the full agent card lands with D2. Until then
-            // the card says plainly that this is a placeholder.
             Some(crate::tasks::TaskKind::Agent(spec)) => TaskConfiguration {
-                task_type: "Agent task (stub)",
+                task_type: "Agent task",
                 scope: spec.scope_origins.join(", "),
-                configuration: "Agent task card placeholder - the full card lands with F-22 D2"
-                    .into(),
+                configuration: format!("Agent (model: {})", spec.model_name),
                 show_capturing: false,
             },
             None => live_audit(),

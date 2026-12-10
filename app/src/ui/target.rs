@@ -199,6 +199,16 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         app.dash.new_live_custom.clear();
                         app.dash.new_live_open = true;
                     }
+                    #[cfg(feature = "agent")]
+                    if ui
+                        .add(orange("New agent task"))
+                        .on_hover_text("Start an agent task (goal + scope; default budgets)")
+                        .clicked()
+                    {
+                        app.dash.new_agent_goal.clear();
+                        app.dash.new_agent_scope.clear();
+                        app.dash.new_agent_open = true;
+                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(8.0);
                         let _ = ui
@@ -622,6 +632,12 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         // sub-tab, its Summary with the crawl's panels.
                         if app.dash.task == 0 {
                             crawl_summary(app, ui);
+                        } else if let Some(t) = agent_task_selected(app) {
+                            // F-22 D2: the agent card body.
+                            #[cfg(feature = "agent")]
+                            crate::agent_card::agent_panel(app, ui, &t);
+                            #[cfg(not(feature = "agent"))]
+                            let _ = t;
                         } else {
                             let own: Vec<_> = all_issues
                                 .iter()
@@ -962,6 +978,132 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
             app.dash.new_scan_open = false;
         }
     }
+    #[cfg(feature = "agent")]
+    new_agent_dialog(app, ui);
+}
+
+/// F-22 D2: the New agent task dialog. Goal and scope origins (one URL
+/// per line; the task scope is advanced-mode with the port named, so a
+/// non-default port must appear in its origin). Budgets are the v1
+/// defaults; the model is the session's AI connection (the AI tab).
+#[cfg(feature = "agent")]
+fn new_agent_dialog(app: &mut App, ui: &mut Ui) {
+    if !app.dash.new_agent_open {
+        return;
+    }
+    let mut open = true;
+    let mut started = false;
+    egui::Window::new("New agent task")
+        .default_pos(crate::theme::window_pos(ui.ctx()))
+        .open(&mut open)
+        .collapsible(false)
+        .default_width(560.0)
+        .show(ui.ctx(), |ui| {
+            ui.label(RichText::new("Goal").size(12.5).color(theme::ink()));
+            ui.add(
+                egui::TextEdit::multiline(&mut app.dash.new_agent_goal)
+                    .desired_rows(3)
+                    .desired_width(520.0),
+            );
+            ui.add_space(4.0);
+            ui.label(
+                RichText::new("Scope origins, one URL per line (the port is named)")
+                    .size(12.5)
+                    .color(theme::ink()),
+            );
+            ui.add(
+                egui::TextEdit::multiline(&mut app.dash.new_agent_scope)
+                    .desired_rows(3)
+                    .desired_width(520.0),
+            );
+            ui.add_space(4.0);
+            let cfg = webprobe_core::ext_ai::ext_ai().config();
+            let endpoint = if cfg.endpoint.is_empty() {
+                "no AI endpoint configured - the task will fail its first model call".to_string()
+            } else {
+                cfg.endpoint.clone()
+            };
+            ui.label(
+                RichText::new(format!(
+                    "Model: {} at {} - default budgets",
+                    cfg.model, endpoint
+                ))
+                .size(12.0)
+                .color(theme::ink_dim()),
+            );
+            ui.add_space(8.0);
+            let goal = app.dash.new_agent_goal.trim().to_string();
+            let origins: Vec<String> = app
+                .dash
+                .new_agent_scope
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.is_empty())
+                .map(str::to_string)
+                .collect();
+            if ui
+                .add_enabled(
+                    !goal.is_empty() && !origins.is_empty(),
+                    egui::Button::new("Start task"),
+                )
+                .clicked()
+            {
+                let (journal, project) = if app.proj.path.is_empty() {
+                    (
+                        std::env::temp_dir().join("webprobe.agent.json"),
+                        "unsaved".to_string(),
+                    )
+                } else {
+                    let p = std::path::Path::new(&app.proj.path);
+                    (
+                        p.with_extension("agent.json"),
+                        p.file_stem()
+                            .map(|s| s.to_string_lossy().into_owned())
+                            .unwrap_or_else(|| "project".to_string()),
+                    )
+                };
+                let spec =
+                    webprobe_core::agent::default_spec(goal, origins, cfg.endpoint, cfg.model);
+                let id = webprobe_core::agent::enqueue(
+                    &app.shared,
+                    "Agent task",
+                    spec,
+                    journal,
+                    project,
+                );
+                app.dash.task = 1000 + id as usize;
+                started = true;
+            }
+            if ui.button("Cancel").clicked() {
+                app.dash.new_agent_open = false;
+            }
+        });
+    if !open || started {
+        app.dash.new_agent_open = false;
+    }
+}
+
+/// The selected card's agent task, if it is one (F-22 D2).
+#[cfg(feature = "agent")]
+fn agent_task_selected(app: &App) -> Option<crate::tasks::ScanTask> {
+    if app.dash.task < 1000 {
+        return None;
+    }
+    app.shared
+        .tasks
+        .lock()
+        .iter()
+        .find(|t| {
+            t.id as usize + 1000 == app.dash.task
+                && matches!(t.kind, crate::tasks::TaskKind::Agent(_))
+        })
+        .cloned()
+}
+
+/// Feature-off builds never select an agent task.
+#[cfg(not(feature = "agent"))]
+fn agent_task_selected(_app: &App) -> Option<crate::tasks::ScanTask> {
+    None
 }
 
 /// New scan > Protocol settings (#1027). With "Scan using HTTP & HTTPS" a
