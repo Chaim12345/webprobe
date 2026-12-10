@@ -33,6 +33,8 @@ pub struct ServerState {
     /// exports only read.
     pub projects:
         webprobe_support::sync::Mutex<std::collections::BTreeMap<String, ops::ProjectRuntime>>,
+    /// Live feeds open now, capped at `http::MAX_FEEDS` (#1376 item 3).
+    pub feeds: std::sync::atomic::AtomicUsize,
 }
 
 impl ServerState {
@@ -41,6 +43,7 @@ impl ServerState {
             accounts: accounts::AccountStore::new(data_dir.join(accounts::ACCOUNTS_FILE_NAME)),
             data_dir,
             projects: webprobe_support::sync::Mutex::new(std::collections::BTreeMap::new()),
+            feeds: std::sync::atomic::AtomicUsize::new(0),
         }
     }
 }
