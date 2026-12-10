@@ -653,12 +653,13 @@ fn severity_rank(sev: &str) -> u8 {
 
 /// GET /v0.1/dashboard: the shell. One self-contained document with a
 /// fresh CSP nonce per response, so an escaping slip in attacker-controlled
-/// issue text cannot smuggle an executable script.
+/// issue text cannot smuggle an executable script. `connect-src 'self'`
+/// lets the page's own fetch of the data and issue routes through its CSP.
 fn dashboard_shell(stream: &mut std::net::TcpStream) {
     let nonce = dashboard_nonce();
     let body = DASHBOARD_HTML.replace("{{NONCE}}", &nonce);
     let head = format!(
-        "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-security-policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'\r\nx-content-type-options: nosniff\r\ncache-control: no-store\r\nreferrer-policy: no-referrer\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        "HTTP/1.1 200 OK\r\ncontent-type: text/html; charset=utf-8\r\ncontent-security-policy: default-src 'none'; style-src 'unsafe-inline'; script-src 'nonce-{nonce}'; connect-src 'self'\r\nx-content-type-options: nosniff\r\ncache-control: no-store\r\nreferrer-policy: no-referrer\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
         body.len()
     );
     let _ = stream.write_all(head.as_bytes());
@@ -1285,6 +1286,9 @@ mod tests {
             .lines()
             .find(|line| line.starts_with("content-security-policy:"))
             .unwrap();
+        // Without this the page's own fetch of the data route is blocked
+        // by its CSP and the dashboard renders empty forever.
+        assert!(csp.contains("connect-src 'self'"), "{csp}");
         let nonce = csp
             .split("script-src 'nonce-")
             .nth(1)
