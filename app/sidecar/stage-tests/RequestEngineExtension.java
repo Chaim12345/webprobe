@@ -169,7 +169,11 @@ public class RequestEngineExtension implements BurpExtension {
         for (int i = 0; i < 10; i++) engine.queue(reqGate(svc, "a" + i), "L" + i);
         long t0 = System.nanoTime();
         RequestExecution exec = engine.sendAll();
-        check(System.nanoTime() - t0 < 200_000_000L, "sendAll must not wait for the sends");
+        // The sends stay held on their gates until the test releases them, so
+        // a sendAll that waited for them would never return. The bound only
+        // has to separate "returned" from "blocked": 5 s leaves room for a
+        // loaded machine (200 ms failed under a full parallel test run).
+        check(System.nanoTime() - t0 < 5_000_000_000L, "sendAll must not wait for the sends");
         check(!exec.lifetime().finished(), "not finished right after sendAll");
         check(exec.stats().requested() == 10, "requested");
         // The server counts a hit before it records the number of sends on the
