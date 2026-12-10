@@ -339,10 +339,9 @@ pub fn start_with(
             // A build without the feature fails closed the same way.
             #[cfg(feature = "wasm-ext")]
             {
-                let verified = webprobe_wasmext::load_verified(std::path::Path::new(
-                    item.source.trim(),
-                ))
-                .map_err(|e| StartError::Wasm(e.to_string()))?;
+                let verified =
+                    webprobe_wasmext::load_verified(std::path::Path::new(item.source.trim()))
+                        .map_err(|e| StartError::Wasm(e.to_string()))?;
                 LoadedExtension::new(
                     crate::ext_wasm::WasmExtension::load(&verified)
                         .map_err(|e| StartError::Wasm(e.to_string()))?,
@@ -2016,8 +2015,7 @@ mod tests {
             .iter()
             .map(|b| format!("{b:02x}"))
             .collect::<String>();
-        let manifest = std::fs::read_to_string(dir.join(webprobe_wasmext::MANIFEST_FILE))
-            .unwrap();
+        let manifest = std::fs::read_to_string(dir.join(webprobe_wasmext::MANIFEST_FILE)).unwrap();
         let manifest = manifest.replacen(
             &sha2::Sha256::digest(b"\0asm demo")
                 .iter()

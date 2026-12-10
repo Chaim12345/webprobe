@@ -71,7 +71,10 @@ pub struct Issue {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
     /// The check ran; whatever it filed and logged is attached.
-    Ran { issues: Vec<Issue>, log: Vec<String> },
+    Ran {
+        issues: Vec<Issue>,
+        log: Vec<String>,
+    },
     /// The guest trapped (fuel, epoch, bounds, a host-side rejection).
     /// Log lines up to the trap are kept for the Extensions tab.
     Trapped { reason: String, log: Vec<String> },
@@ -158,7 +161,11 @@ fn confidence_name(value: i32) -> Option<&'static str> {
 
 /// Read `len` guest-memory bytes at `ptr`; out-of-range reads trap the
 /// guest call (design §6.5).
-fn read_mem(caller: &mut Caller<'_, State>, ptr: i32, len: i32) -> Result<Vec<u8>, wasmtime::Error> {
+fn read_mem(
+    caller: &mut Caller<'_, State>,
+    ptr: i32,
+    len: i32,
+) -> Result<Vec<u8>, wasmtime::Error> {
     if ptr < 0 || len < 0 {
         return Err(wasmtime::Error::msg("negative pointer or length"));
     }
@@ -208,7 +215,10 @@ fn link_imports(linker: &mut Linker<State>, grants: &[Grant]) -> Result<(), wasm
         linker.func_wrap(
             IMPORT_MODULE,
             "log",
-            |mut caller: Caller<'_, State>, level: i32, ptr: i32, len: i32|
+            |mut caller: Caller<'_, State>,
+             level: i32,
+             ptr: i32,
+             len: i32|
              -> Result<(), wasmtime::Error> {
                 let bytes = read_mem(&mut caller, ptr, len)?;
                 let line = String::from_utf8_lossy(&bytes).into_owned();
@@ -326,7 +336,11 @@ fn link_imports(linker: &mut Linker<State>, grants: &[Grant]) -> Result<(), wasm
     linker.func_wrap(
         IMPORT_MODULE,
         "exchange_read",
-        |mut caller: Caller<'_, State>, which: i32, offset: i32, ptr: i32, len: i32|
+        |mut caller: Caller<'_, State>,
+         which: i32,
+         offset: i32,
+         ptr: i32,
+         len: i32|
          -> Result<i32, wasmtime::Error> {
             let exchange = match which {
                 0 => caller.data().request.clone(),
@@ -374,7 +388,9 @@ impl Host {
             }
         })?;
         let mut store = Store::new(&engine, State::new());
-        store.set_fuel(FUEL_BUDGET).map_err(|e| LoadError::Link(e.to_string()))?;
+        store
+            .set_fuel(FUEL_BUDGET)
+            .map_err(|e| LoadError::Link(e.to_string()))?;
         store.epoch_deadline_trap();
         store.set_epoch_deadline(hook_deadline_ticks());
         store.limiter(|state| &mut state.limits);

@@ -273,10 +273,7 @@ mod tests {
         assert!(issue.ts > 0);
         // The guest logged its invocation.
         assert!(
-            extension
-                .errors()
-                .iter()
-                .any(|line| line.contains("ran")),
+            extension.errors().iter().any(|line| line.contains("ran")),
             "log lines reach the Extensions tab: {:?}",
             extension.errors()
         );
@@ -289,10 +286,7 @@ mod tests {
         assert!(issues.is_empty());
         // No log line: the guest's `check` export never ran (design §7.10).
         assert!(
-            !extension
-                .errors()
-                .iter()
-                .any(|line| line.contains("ran")),
+            !extension.errors().iter().any(|line| line.contains("ran")),
             "a switched-off check leaves no side effects: {:?}",
             extension.errors()
         );

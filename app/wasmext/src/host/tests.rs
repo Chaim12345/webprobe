@@ -35,9 +35,8 @@ const SAMPLE: &str = r#"
 fn write_extension(module: &[u8], grants: &str) -> (tempfile::TempDir, Verified) {
     let dir = tempfile::tempdir().unwrap();
     let sha = crate::manifest::sha256_hex(module);
-    let manifest = format!(
-        "version = 1\nname = \"t\"\nmodule = \"m.wasm\"\nsha256 = \"{sha}\"\n{grants}"
-    );
+    let manifest =
+        format!("version = 1\nname = \"t\"\nmodule = \"m.wasm\"\nsha256 = \"{sha}\"\n{grants}");
     std::fs::write(dir.path().join(crate::MANIFEST_FILE), manifest).unwrap();
     std::fs::write(dir.path().join("m.wasm"), module).unwrap();
     let verified = crate::load_verified(&dir.path().join(crate::MANIFEST_FILE)).unwrap();
@@ -92,7 +91,10 @@ fn undeclared_wasi_import_fails_closed() {
     let Err(LoadError::Link(reason)) = Host::load(&verified) else {
         panic!("expected a link failure");
     };
-    assert!(reason.contains("fd_write"), "error names the import: {reason}");
+    assert!(
+        reason.contains("fd_write"),
+        "error names the import: {reason}"
+    );
 }
 
 #[test]
@@ -211,7 +213,10 @@ fn issue_flood_is_capped() {
 #[test]
 fn malformed_and_component_bytes_fail_closed() {
     let (_dir, verified) = write_extension(b"this is not a wasm module", "");
-    assert!(matches!(Host::load(&verified), Err(LoadError::Malformed(_))));
+    assert!(matches!(
+        Host::load(&verified),
+        Err(LoadError::Malformed(_))
+    ));
     // A component-model binary (magic, version 0x0d, layer 0x01).
     let (_dir, verified) = write_extension(b"\0asm\x0d\0\x01\0", "");
     assert!(matches!(

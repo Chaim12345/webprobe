@@ -82,9 +82,7 @@ mod tests {
         let instance = wasmtime::Linker::<()>::new(&engine)
             .instantiate(&mut store, &module)
             .unwrap();
-        let f = instance
-            .get_typed_func::<(), ()>(&mut store, "f")
-            .unwrap();
+        let f = instance.get_typed_func::<(), ()>(&mut store, "f").unwrap();
         f.call(&mut store, ()).unwrap();
         assert!(store.get_fuel().unwrap() < 1_000);
     }

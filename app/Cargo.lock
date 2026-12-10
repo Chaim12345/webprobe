@@ -6910,6 +6910,7 @@ dependencies = [
  "tracing",
  "tungstenite",
  "url",
+ "wat",
  "webpki-roots 0.26.11",
  "webprobe-analysis",
  "webprobe-bambda",
