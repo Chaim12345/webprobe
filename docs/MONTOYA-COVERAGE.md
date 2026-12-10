@@ -42,6 +42,8 @@ Core types: `ByteArray` (created by `ByteArray.byteArray(..)`, `byteArrayOfLengt
 
 The core value types (`HttpService`, `Range`, `Marker`, `Annotations`, `HighlightColor`, `HttpHeader`, `HttpParameter`) behave as Burp 2026.7.1's on a 71-call corpus (`qa/burp-captures-2026-12-09/montoya-core/`): `HttpService.toString` brackets an IPv6 literal and leaves out only the scheme's own port (`http://e.test:0` keeps `:0`), a null host is accepted and fails only in `toString`, `httpService(url)` refuses a URL without `://` with "<url> is invalid" and treats any scheme other than https as http, `ipAddress()` gives "" for a host that does not resolve, and `annotations((HighlightColor) null)` keeps the null colour (and counts it as a highlight). Not compared: `ipAddress()` of a host that resolves, which in a headless Burp has no resolver.
 
+Intruder value types behave as Burp 2026.7.1's on a 53-call corpus (`qa/burp-captures-2026-12-09/montoya-intruder/`): `httpRequestTemplate(request, options)` finds the same insertion points as Burp for query, cookie, urlencoded and multipart bodies, JSON (every scalar value) and XML (element text and attribute values), none in the path or other headers, with an empty range at a value's end for APPEND; the offsets list given to `httpRequestTemplate(.., List)` is kept as given (null becomes empty); null arguments throw Burp's messages for the overload called; `GeneratedPayload.payload(null)` keeps null and a string payload becomes bytes by each char's low byte.
+
 Session handling: extension actions are available as the rule action "invoke extension"; they receive
 an empty macro list.
 
