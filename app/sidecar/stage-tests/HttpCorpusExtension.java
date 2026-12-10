@@ -1,7 +1,11 @@
 import burp.api.montoya.BurpExtension;
 import burp.api.montoya.MontoyaApi;
+import burp.api.montoya.core.Annotations;
 import burp.api.montoya.core.ByteArray;
+import burp.api.montoya.core.HighlightColor;
+import burp.api.montoya.core.Marker;
 import burp.api.montoya.core.Range;
+import burp.api.montoya.http.message.HttpRequestResponse;
 import burp.api.montoya.http.HttpService;
 import burp.api.montoya.http.message.Cookie;
 import burp.api.montoya.http.message.HttpHeader;
@@ -93,13 +97,31 @@ final class HttpCorpus {
         return b.toString();
     }
 
+    static String marks(List<Marker> ms) {
+        if (ms == null) return "null";
+        StringBuilder b = new StringBuilder("[");
+        for (Marker m : ms) b.append(b.length() > 1 ? "," : "").append(m == null ? "null" : range(m.range()));
+        return b.append("]").toString();
+    }
+
+    static String ann(Annotations a) {
+        return a == null ? "null" : esc(a.notes()) + "/" + a.hasNotes() + " " + a.highlightColor() + "/" + a.hasHighlightColor() + " " + esc(a.toString());
+    }
+
+    static String rr(HttpRequestResponse x) {
+        return "hasResp=" + x.hasResponse() + " status=" + x.statusCode() + " url=" + esc(x.url()) + " svc=" + svc(x.httpService())
+                + " ct=" + x.contentType() + " reqM=" + marks(x.requestMarkers()) + " respM=" + marks(x.responseMarkers())
+                + " ann=" + ann(x.annotations()) + " timing=" + x.timingData().isPresent() + " str=" + esc(x.toString());
+    }
+
     static void one(Consumer<String> out, String name, Call c) {
         String r;
         try {
             Object v = c.get();
             r = v instanceof HttpRequest q ? req(q) : v instanceof HttpResponse s ? resp(s) : v instanceof String s ? esc(s)
                     : v instanceof ParsedHttpParameter p ? param(p) : v instanceof HttpHeader h ? esc(h.name()) + ": " + esc(h.value())
-                    : v instanceof Cookie k ? cookie(k) : v instanceof ByteArray a ? esc(a.toString()) : String.valueOf(v);
+                    : v instanceof Cookie k ? cookie(k) : v instanceof ByteArray a ? esc(a.toString())
+                    : v instanceof HttpRequestResponse x ? rr(x) : v instanceof Annotations n ? ann(n) : String.valueOf(v);
         } catch (Throwable t) {
             while (t instanceof java.lang.reflect.InvocationTargetException && t.getCause() != null) t = t.getCause();
             r = "throws " + t.getClass().getSimpleName();
@@ -588,6 +610,156 @@ final class HttpCorpus {
         one(out, "svc(url)", () -> svc(HttpService.httpService("https://h.test:9/x")));
         one(out, "svc(h,tls)", () -> svc(HttpService.httpService("h.test", true)));
         one(out, "param.type", () -> HttpParameter.parameter("a", "b", HttpParameterType.MULTIPART_ATTRIBUTE).type());
+
+
+
+        // Value types: HttpHeader, HttpParameter, HttpService, ByteArray.
+        String[] hdrs = { "A: b", "A:b", "A:  b  ", "A", ": b", "A: ", "A:b:c", "", " A : b", "A:\tb" };
+        for (int i = 0; i < hdrs.length; i++) {
+            String h = hdrs[i];
+            one(out, "hdr[" + i + "]", () -> { HttpHeader x = HttpHeader.httpHeader(h); return esc(x.name()) + "|" + esc(x.value()) + "|" + esc(x.toString()); });
+        }
+        one(out, "hdr.two", () -> { HttpHeader x = HttpHeader.httpHeader("N", "v"); return esc(x.name()) + "|" + esc(x.value()) + "|" + esc(x.toString()); });
+        one(out, "hdr.nulls", () -> HttpHeader.httpHeader((String) null, "v"));
+        one(out, "hdr.eq", () -> HttpHeader.httpHeader("A", "b").equals(HttpHeader.httpHeader("A: b")) + "," + HttpHeader.httpHeader("A", "b").equals(HttpHeader.httpHeader("a", "b")));
+        one(out, "hdr.hash", () -> HttpHeader.httpHeader("A", "b").hashCode() == HttpHeader.httpHeader("A: b").hashCode());
+        one(out, "hdr.fromReq", () -> get.headers().get(0).equals(HttpHeader.httpHeader("Host", "h.test")));
+        one(out, "param.eq", () -> HttpParameter.urlParameter("a", "b").equals(HttpParameter.urlParameter("a", "b")) + "," + HttpParameter.urlParameter("a", "b").equals(HttpParameter.bodyParameter("a", "b")));
+        one(out, "param.hash", () -> HttpParameter.urlParameter("a", "b").hashCode() == HttpParameter.urlParameter("a", "b").hashCode());
+        one(out, "param.parsedEq", () -> get.parameters().get(0).equals(HttpParameter.urlParameter("x", "1")));
+        one(out, "param.parsedStr", () -> esc(get.parameters().get(0).toString()));
+        one(out, "param.nullName", () -> HttpParameter.urlParameter(null, "b").name());
+        one(out, "param.nullValue", () -> HttpParameter.urlParameter("a", null).value());
+        one(out, "svc.eq", () -> HttpService.httpService("h.test", 443, true).equals(HttpService.httpService("h.test", 443, true)) + "," + HttpService.httpService("h.test", 443, true).equals(HttpService.httpService("H.TEST", 443, true)));
+        one(out, "svc.hash", () -> HttpService.httpService("h.test", 443, true).hashCode() == HttpService.httpService("h.test", 443, true).hashCode());
+        one(out, "svc.str", () -> esc(HttpService.httpService("h.test", 443, true).toString()) + " " + esc(HttpService.httpService("h.test", 80, false).toString()) + " " + esc(HttpService.httpService("h.test", 8080, true).toString()));
+        one(out, "svc.badPort", () -> svc(HttpService.httpService("h.test", 70000, false)));
+        one(out, "svc.negPort", () -> svc(HttpService.httpService("h.test", -1, false)));
+        one(out, "svc.nullHost", () -> svc(HttpService.httpService(null, 80, false)));
+        one(out, "svc.emptyHost", () -> svc(HttpService.httpService("", 80, false)));
+        one(out, "svc.urlPathless", () -> svc(HttpService.httpService("http://h.test")));
+        one(out, "svc.urlUpper", () -> svc(HttpService.httpService("HTTPS://H.TEST")));
+        one(out, "svc.reqSvcEq", () -> get.httpService().equals(svc));
+        one(out, "ba.eq", () -> ByteArray.byteArray("ab").equals(ByteArray.byteArray("ab")) + "," + (ByteArray.byteArray("ab").hashCode() == ByteArray.byteArray("ab").hashCode()));
+        one(out, "ba.eqBody", () -> post.body().equals(ByteArray.byteArray("b=3&c=%20&d=&e&f=+x")));
+        one(out, "ba.str", () -> esc(ByteArray.byteArray(new byte[] { 0x41, 0, (byte) 0xe9 }).toString()));
+
+        // HttpRequestResponse, Marker, Range and Annotations (burp.Zxoe, Zg9_, Zx4t, Zmwp).
+        Marker m1 = Marker.marker(0, 3), m2 = Marker.marker(Range.range(5, 9));
+        one(out, "marker.str", () -> m1.toString());
+        one(out, "range.str", () -> Range.range(5, 9).toString());
+        one(out, "range.contains", () -> Range.range(5, 9).contains(9) + "," + Range.range(5, 9).contains(5));
+        one(out, "range.eq", () -> Range.range(1, 2).equals(Range.range(1, 2)) + "," + (Range.range(1, 2).hashCode() == Range.range(1, 2).hashCode()));
+        one(out, "range.neg", () -> range(Range.range(-1, -5)));
+        one(out, "marker.eq", () -> Marker.marker(1, 2).equals(Marker.marker(1, 2)));
+        one(out, "marker.null", () -> Marker.marker((Range) null));
+        one(out, "req.markers", () -> marks(get.markers()));
+        one(out, "req.withMarkers", () -> marks(get.withMarkers(m1, m2).markers()));
+        one(out, "req.withMarkersEmpty", () -> marks(get.withMarkers(List.of()).markers()));
+        one(out, "req.withMarkersNull", () -> marks(get.withMarkers((List<Marker>) null).markers()));
+        HttpRequest gm = get.withMarkers(m1, m2);
+        one(out, "req.m.body", () -> marks(gm.withBody("x").markers()));
+        one(out, "req.m.hdr", () -> marks(gm.withAddedHeader("A", "b").markers()));
+        one(out, "req.m.method", () -> marks(gm.withMethod("POST").markers()));
+        one(out, "req.m.path", () -> marks(gm.withPath("/z").markers()));
+        one(out, "req.m.param", () -> marks(gm.withAddedParameters(HttpParameter.urlParameter("q", "1")).markers()));
+        one(out, "req.m.service", () -> marks(gm.withService(HttpService.httpService("o.test", 80, false)).markers()));
+        one(out, "req.m.toggle", () -> marks(gm.withTransformationApplied(HttpTransformation.TOGGLE_METHOD).markers()));
+        one(out, "req.m.temp", () -> marks(gm.copyToTempFile().markers()));
+        one(out, "req.m.str", () -> gm.toString().equals(get.toString()));
+        HttpResponse r0 = HttpResponse.httpResponse(RESPONSES[0]);
+        HttpResponse rm = r0.withMarkers(m2);
+        one(out, "resp.markers", () -> marks(r0.markers()));
+        one(out, "resp.withMarkers", () -> marks(rm.markers()));
+        one(out, "resp.m.body", () -> marks(rm.withBody("x").markers()));
+        one(out, "resp.m.status", () -> marks(rm.withStatusCode((short) 201).markers()));
+        one(out, "resp.m.hdr", () -> marks(rm.withAddedHeader("A", "b").markers()));
+        one(out, "resp.m.temp", () -> marks(rm.copyToTempFile().markers()));
+        one(out, "resp.m.upd", () -> marks(rm.withUpdatedHeader("Content-Type", "x/y").markers()));
+        one(out, "resp.m.rm", () -> marks(rm.withRemovedHeader("Content-Type").markers()));
+        one(out, "resp.m.reason", () -> marks(rm.withReasonPhrase("Fine").markers()));
+        one(out, "resp.m.version", () -> marks(rm.withHttpVersion("HTTP/1.0").markers()));
+        one(out, "resp.m.bodyBytes", () -> marks(rm.withBody(ByteArray.byteArray("y")).markers()));
+        one(out, "req.eq", () -> get.equals(HttpRequest.httpRequest(svc, REQUESTS[0])) + "," + (get.hashCode() == HttpRequest.httpRequest(svc, REQUESTS[0]).hashCode()));
+        one(out, "req.eqMarkers", () -> get.equals(gm) + "," + gm.equals(get.withMarkers(Marker.marker(0, 3), Marker.marker(5, 9))));
+        one(out, "req.eqNoSvc", () -> HttpRequest.httpRequest(REQUESTS[0]).equals(get) + "," + HttpRequest.httpRequest(REQUESTS[0]).equals(HttpRequest.httpRequest(REQUESTS[0])));
+        one(out, "req.eqOtherSvc", () -> get.equals(get.withService(HttpService.httpService("h.test", 8443, false))));
+        one(out, "req.eqString", () -> get.equals(get.toString()));
+        one(out, "resp.eq", () -> r0.equals(HttpResponse.httpResponse(RESPONSES[0])) + "," + (r0.hashCode() == HttpResponse.httpResponse(RESPONSES[0]).hashCode()));
+        one(out, "resp.eqMarkers", () -> r0.equals(rm) + "," + rm.equals(r0.withMarkers(Marker.marker(5, 9))));
+        one(out, "marker.hash", () -> Marker.marker(1, 2).hashCode() == Marker.marker(Range.range(1, 2)).hashCode());
+        Annotations an = Annotations.annotations("Note HOST here", HighlightColor.RED);
+        HttpRequestResponse[] xs = {
+            HttpRequestResponse.httpRequestResponse(get, r0),
+            HttpRequestResponse.httpRequestResponse(get, null),
+            HttpRequestResponse.httpRequestResponse(get, r0, an),
+            HttpRequestResponse.httpRequestResponse(null, null),
+            HttpRequestResponse.httpRequestResponse(bare, r0),
+            HttpRequestResponse.httpRequestResponse(json, null, Annotations.annotations(HighlightColor.GREEN)),
+        };
+        String[] xn = { "rr", "rrNoResp", "rrAnn", "rrNull", "rrBare", "rrJson" };
+        for (int i = 0; i < xs.length; i++) {
+            HttpRequestResponse x = xs[i];
+            String n = xn[i];
+            one(out, n, () -> x);
+            one(out, n + ".contains(HOST,cs)", () -> x.contains("HOST", true));
+            one(out, n + ".contains(host,ci)", () -> x.contains("host", false));
+            one(out, n + ".contains(note,ci)", () -> x.contains("note", false));
+            one(out, n + ".contains(note,cs)", () -> x.contains("note", true));
+            one(out, n + ".contains(OK,cs)", () -> x.contains("OK", true));
+            one(out, n + ".contains(re)", () -> x.contains(java.util.regex.Pattern.compile("N.te|h\\.test")));
+            one(out, n + ".contains(reMiss)", () -> x.contains(java.util.regex.Pattern.compile("zzz")));
+            one(out, n + ".contains(empty)", () -> x.contains("", true));
+            one(out, n + ".withAnn", () -> x.withAnnotations(Annotations.annotations("w", HighlightColor.BLUE)));
+            one(out, n + ".withAnnNull", () -> x.withAnnotations(null));
+            one(out, n + ".withReqM", () -> x.withRequestMarkers(m1));
+            one(out, n + ".withRespM", () -> x.withResponseMarkers(List.of(m2)));
+            one(out, n + ".temp", () -> x.copyToTempFile());
+            one(out, n + ".tempEq", () -> x.copyToTempFile().equals(x));
+            one(out, n + ".selfEq", () -> x.equals(x));
+        }
+        one(out, "rr.eqSame", () -> HttpRequestResponse.httpRequestResponse(get, r0).equals(HttpRequestResponse.httpRequestResponse(get, r0)));
+        one(out, "rr.hash", () -> HttpRequestResponse.httpRequestResponse(get, r0).hashCode() == HttpRequestResponse.httpRequestResponse(get, r0).hashCode());
+        one(out, "rr.eqAnn", () -> HttpRequestResponse.httpRequestResponse(get, r0, Annotations.annotations("a")).equals(HttpRequestResponse.httpRequestResponse(get, r0, Annotations.annotations("a"))));
+        one(out, "rr.eqAnnDiff", () -> HttpRequestResponse.httpRequestResponse(get, r0, Annotations.annotations("a")).equals(HttpRequestResponse.httpRequestResponse(get, r0, Annotations.annotations("b"))));
+        one(out, "rr.eqCopy", () -> HttpRequestResponse.httpRequestResponse(get, r0).equals(HttpRequestResponse.httpRequestResponse(HttpRequest.httpRequest(svc, REQUESTS[0]), HttpResponse.httpResponse(RESPONSES[0]))));
+        one(out, "rr.annShared", () -> { HttpRequestResponse x = HttpRequestResponse.httpRequestResponse(get, r0, an); x.annotations().setNotes("changed"); return an.notes(); });
+
+        // AuditIssue factory and accessors (Montoya scanner.audit.issues).
+        burp.api.montoya.scanner.audit.issues.AuditIssue iss = burp.api.montoya.scanner.audit.issues.AuditIssue.auditIssue(
+                "Name <b>", "detail <i>", "remediation", "https://h.test:8443/a/b?c=d",
+                burp.api.montoya.scanner.audit.issues.AuditIssueSeverity.HIGH, burp.api.montoya.scanner.audit.issues.AuditIssueConfidence.FIRM,
+                "background", "remBackground", burp.api.montoya.scanner.audit.issues.AuditIssueSeverity.MEDIUM,
+                HttpRequestResponse.httpRequestResponse(get, r0));
+        one(out, "issue.name", () -> iss.name());
+        one(out, "issue.detail", () -> iss.detail());
+        one(out, "issue.remediation", () -> iss.remediation());
+        one(out, "issue.baseUrl", () -> iss.baseUrl());
+        one(out, "issue.svc", () -> svc(iss.httpService()));
+        one(out, "issue.sev", () -> iss.severity() + "/" + iss.confidence());
+        one(out, "issue.rrs", () -> iss.requestResponses().size());
+        one(out, "issue.collab", () -> iss.collaboratorInteractions().size());
+        one(out, "issue.def", () -> { var d = iss.definition(); return esc(d.name()) + "|" + esc(d.background()) + "|" + esc(d.remediation()) + "|" + d.typicalSeverity() + "|" + d.typeIndex(); });
+        one(out, "issue.eqSame", () -> iss.equals(iss));
+        one(out, "issue.str", () -> iss.toString().startsWith("burp.") ? "default" : esc(iss.toString()));
+        one(out, "issue.nulls", () -> { var x = burp.api.montoya.scanner.audit.issues.AuditIssue.auditIssue("n", null, null, "http://h.test/", burp.api.montoya.scanner.audit.issues.AuditIssueSeverity.INFORMATION,
+                burp.api.montoya.scanner.audit.issues.AuditIssueConfidence.TENTATIVE, null, null, null); return esc(x.detail()) + "|" + esc(x.remediation()) + "|" + x.requestResponses().size() + "|" + esc(x.definition().background()) + "|" + x.definition().typicalSeverity() + "|" + svc(x.httpService()); });
+        one(out, "issue.badUrl", () -> burp.api.montoya.scanner.audit.issues.AuditIssue.auditIssue("n", "d", "r", "not a url", burp.api.montoya.scanner.audit.issues.AuditIssueSeverity.LOW,
+                burp.api.montoya.scanner.audit.issues.AuditIssueConfidence.CERTAIN, "b", "rb", burp.api.montoya.scanner.audit.issues.AuditIssueSeverity.LOW).baseUrl());
+        one(out, "issue.listRrs", () -> burp.api.montoya.scanner.audit.issues.AuditIssue.auditIssue("n", "d", "r", "http://h.test/", burp.api.montoya.scanner.audit.issues.AuditIssueSeverity.LOW,
+                burp.api.montoya.scanner.audit.issues.AuditIssueConfidence.CERTAIN, "b", "rb", burp.api.montoya.scanner.audit.issues.AuditIssueSeverity.LOW, List.of(HttpRequestResponse.httpRequestResponse(get, r0), HttpRequestResponse.httpRequestResponse(post, null))).requestResponses().size());
+        one(out, "issue.defFactory", () -> { var d = burp.api.montoya.scanner.audit.issues.AuditIssueDefinition.auditIssueDefinition("N", "B", "R", burp.api.montoya.scanner.audit.issues.AuditIssueSeverity.LOW); return esc(d.name()) + "|" + d.typeIndex() + "|" + esc(d.toString().startsWith("burp.") ? "default" : d.toString()); });
+        one(out, "ann", () -> Annotations.annotations("n", HighlightColor.BLUE));
+        one(out, "ann.empty", () -> Annotations.annotations());
+        one(out, "ann.color", () -> Annotations.annotations(HighlightColor.ORANGE));
+        one(out, "ann.nullNotes", () -> Annotations.annotations((String) null));
+        one(out, "ann.eq", () -> Annotations.annotations("n", HighlightColor.BLUE).equals(Annotations.annotations("n", HighlightColor.BLUE)));
+        one(out, "ann.hash", () -> Annotations.annotations("n", HighlightColor.BLUE).hashCode() == Annotations.annotations("n", HighlightColor.BLUE).hashCode());
+        one(out, "ann.withNotesNull", () -> Annotations.annotations("n", HighlightColor.BLUE).withNotes(null));
+        one(out, "ann.withColorNull", () -> Annotations.annotations("n", HighlightColor.BLUE).withHighlightColor(null));
+        one(out, "ann.setNull", () -> { Annotations a = Annotations.annotations("n", HighlightColor.BLUE); a.setNotes(null); a.setHighlightColor(null); return a; });
+        one(out, "ann.setEmpty", () -> { Annotations a = Annotations.annotations("n", HighlightColor.BLUE); a.setNotes(""); a.setHighlightColor(HighlightColor.NONE); return a; });
+        one(out, "ann.withKeeps", () -> { Annotations a = Annotations.annotations("n", HighlightColor.BLUE); Annotations b = a.withNotes("m"); return ann(a) + " | " + ann(b); });
 
         for (int i = 0; i < RESPONSES.length; i++) {
             String raw = RESPONSES[i];
