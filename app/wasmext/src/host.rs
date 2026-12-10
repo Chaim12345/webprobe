@@ -535,6 +535,10 @@ fn hook_deadline_ticks() -> u64 {
     (HOOK_DEADLINE.as_millis() / EPOCH_TICK.as_millis()) as u64
 }
 
+// ADR 0002 blessing (CTO ruling, Dec 10): this epoch thread is the
+// wasmtime deadline pattern - it ticks the engine epoch so a guest that
+// never yields still meets the wall-time bound beside fuel. The arch-gate
+// ratchet bump (thread_spawns, thread_sleeps) is recorded in the slice-c PR.
 fn start_epoch_thread(engine: &Engine, stop: Arc<AtomicBool>) -> JoinHandle<()> {
     let engine = engine.clone();
     std::thread::spawn(move || {
