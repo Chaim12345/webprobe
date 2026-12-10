@@ -3,6 +3,16 @@
 
 use super::*;
 
+crate::net::tool_slot!(
+    /// Streaming responses settings (Settings > Network > HTTP; R-06).
+    pub StreamingSlot(Mutex<webprobe_support::streaming::StreamSettings>)
+);
+
+crate::net::tool_slot!(
+    /// Passive-scan state across responses.
+    pub PassiveSlot(webprobe_scan_state::passive_state::PassiveState)
+);
+
 pub struct Shared {
     pub mitm: webprobe_support::tls::MitmAuthority,
     pub history: webprobe_session::history::ProxyHistory,
@@ -10,8 +20,6 @@ pub struct Shared {
     pub repeaters: Mutex<Vec<RepTab>>,
     /// The private listener of the embedded browser (0 until first opened).
     pub issues: Mutex<Vec<webprobe_support::issues::ScanIssue>>,
-    /// Streaming responses (Settings > Network > HTTP; R-06).
-    pub streaming: Mutex<webprobe_support::streaming::StreamSettings>,
     /// The Organizer's items (shared, so extensions can add and read them).
     pub organizer: Mutex<webprobe_support::organizer::Organizer>,
     /// The active scanner's run state (claim, stop, pause, progress).
@@ -20,16 +28,12 @@ pub struct Shared {
     pub oob: webprobe_collab::oob::OobState,
     /// Stored input pairing of the current scan run (D-10).
     pub stored: webprobe_stored::stored::StoredInputs,
-    /// Passive-scan state across responses (password fields and values
-    /// per host); project-scoped, cleared on project load.
-    pub passive: webprobe_scan_state::passive_state::PassiveState,
     /// Repeater: send in flight, its generation, status line, tab ids.
     pub rep: webprobe_repeater_run::repeater_run::RepeaterRun,
     /// The scan task queue (`tasks.rs`).
     pub tasks: Mutex<Vec<webprobe_support::tasks::ScanTask>>,
     /// Match and replace rule lists (Proxy options; separate request/response sets)
-    pub mr_request: Mutex<Arc<webprobe_analysis::rules::CompiledMrRules>>,
-    pub mr_response: Mutex<Arc<webprobe_analysis::rules::CompiledMrRules>>,
+    pub mr: super::match_replace_state::MatchReplaceState,
     /// Target scope entries; include/exclude patterns can be literal or regex.
     pub scope: Mutex<ScopeRules>,
     /// WebSocket Repeater connections.
@@ -142,22 +146,15 @@ impl Shared {
             }]),
             messages: std::sync::atomic::AtomicUsize::new(0),
             issues: Mutex::new(Vec::new()),
-            streaming: Mutex::new(webprobe_support::streaming::StreamSettings::default()),
             organizer: Mutex::new(webprobe_support::organizer::Organizer::new()),
             scan: Default::default(),
             oob: Default::default(),
             stored: Default::default(),
-            passive: Default::default(),
             rep: Default::default(),
             tasks: Mutex::new(Vec::new()),
 
             // AuditDefaults.json: scan_speed / scan_accuracy "normal"
-            mr_request: Mutex::new(Arc::new(
-                webprobe_analysis::rules::CompiledMrRules::default(),
-            )),
-            mr_response: Mutex::new(Arc::new(
-                webprobe_analysis::rules::CompiledMrRules::default(),
-            )),
+            mr: Default::default(),
             scope: Mutex::new(ScopeRules::default()),
             ws: WsState::default(),
             listen: ListenState::default(),
@@ -214,6 +211,17 @@ impl Shared {
     pub fn reset_scan_dedup(&self) {
         let slot: ScanDedupSlot = self.tool_state.get_or_insert();
         *slot.lock() = Arc::new(webprobe_support::dedup::ScanDedup::default());
+    }
+
+    /// Streaming responses (Settings > Network > HTTP; R-06).
+    pub fn streaming(&self) -> StreamingSlot {
+        self.tool_state.get_or_insert()
+    }
+
+    /// Passive-scan state across responses (password fields and values per
+    /// host); project-scoped, cleared on project load.
+    pub fn passive(&self) -> PassiveSlot {
+        self.tool_state.get_or_insert()
     }
 
     pub fn log(&self, msg: &str) {

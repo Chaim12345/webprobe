@@ -1413,7 +1413,7 @@ impl PointCheck for StaticJsReflected {
         let found = webprobe_js_static::js_static::report::analyse_reflected_page(
             &response,
             &payload,
-            &mut cx.shared.passive.scripts_of(&page_url),
+            &mut cx.shared.passive().scripts_of(&page_url),
             budget,
         );
         let issues: Vec<ScanIssue> = found

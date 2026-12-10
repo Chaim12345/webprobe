@@ -33,7 +33,7 @@ pub fn passive_check_filtered(
     let mut v = passive_check_budgeted(
         e,
         &|id| config.check_enabled(id),
-        Some(&shared.passive),
+        Some(&*shared.passive()),
         config.static_js_budget(),
     );
     // R-11: "Issues reported" (passive scan type, individual selection).

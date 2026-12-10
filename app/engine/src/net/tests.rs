@@ -5446,8 +5446,8 @@ fn match_and_replace_keeps_the_original_messages_in_history() {
     let plain = run(&shared, "before");
     assert!(plain.orig_req.is_none() && plain.orig_resp.is_none() && !plain.edited);
 
-    *shared.mr_request.lock() = Arc::new(CompiledMrRules::new(vec![req_rule]));
-    *shared.mr_response.lock() = Arc::new(CompiledMrRules::new(vec![resp_rule]));
+    *shared.mr.request.lock() = Arc::new(CompiledMrRules::new(vec![req_rule]));
+    *shared.mr.response.lock() = Arc::new(CompiledMrRules::new(vec![resp_rule]));
     let edits_before_second = shared.history.edits();
     let e = run(&shared, "before");
     let text = |b: &webprobe_support::body::Body| String::from_utf8_lossy(b).into_owned();
@@ -5483,7 +5483,7 @@ fn an_incomplete_changed_response_keeps_the_received_bytes_as_the_evidence() {
     let mut rule = MrRule::new(MrScope::ResponseBody);
     rule.match_ = "server".into();
     rule.replacement = "rule".into();
-    *shared.mr_response.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
+    *shared.mr.response.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
     let upstream = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let uport = upstream.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -5641,7 +5641,7 @@ fn ws_handshake_response_passes_response_rules_and_hooks() {
     let mut rule = MrRule::new(MrScope::ResponseHeader);
     rule.match_ = "X-Origin: before".into();
     rule.replacement = "X-Origin: after".into();
-    *shared.mr_response.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
+    *shared.mr.response.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
     let (origin_port, origin) = ws_handshake_origin();
     let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
     let proxy_port = proxy.local_addr().unwrap().port();

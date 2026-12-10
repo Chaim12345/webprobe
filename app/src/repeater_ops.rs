@@ -525,7 +525,7 @@ fn send_once(
         service.origin(),
         req.split_whitespace().nth(1).unwrap_or("/")
     );
-    let settings = shared.streaming.lock().clone();
+    let settings = shared.streaming().lock().clone();
     let mut sink = webprobe_core::streaming::LiveSink::new(&url, settings, cancelled, progress);
     let mut up = if service.https {
         net::send_tls_raw_with(
