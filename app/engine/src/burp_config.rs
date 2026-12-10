@@ -151,6 +151,11 @@ pub struct ApiConfig {
     pub insecure_mode: bool,
     /// API keys (Burp's newer API authenticates with a key in the path).
     pub keys: Vec<String>,
+    /// WebProbe's own switch, not a Burp field (F-28, #1319): serve GET
+    /// routes only, so the listener is a pure read surface. A Burp options
+    /// file never carries it, so imports leave it at the default and
+    /// Burp-shaped exports omit it.
+    pub dashboard_only: bool,
 }
 
 /// Keys must be a nonempty, printable single URL path segment. In particular,
@@ -172,6 +177,7 @@ impl Default for ApiConfig {
             port: 1337,
             insecure_mode: false,
             keys: Vec::new(),
+            dashboard_only: false,
         }
     }
 }
@@ -2056,6 +2062,13 @@ pub fn apply_user_options(json: &Value, api: &mut ApiConfig, notes: &mut Vec<Str
     }
     if let Some(b) = get_bool(api_obj, "insecure_mode") {
         api.insecure_mode = b;
+    }
+    // WebProbe's own key (F-28): Burp never writes it, so a Burp options
+    // file leaves the default. Setting it narrows the surface to GET
+    // routes; an options file can also clear it back to the full API,
+    // which is the operator's own choice for their own file.
+    if let Some(b) = get_bool(api_obj, "dashboard_only") {
+        api.dashboard_only = b;
     }
     if let Some(keys) = api_obj.get("keys").and_then(Value::as_array) {
         api.keys = keys
