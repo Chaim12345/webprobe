@@ -1,8 +1,10 @@
 # License position: ARTEX and WebProbe, 2026-12-10
 
-Status: DRAFT for owner ratification. Until ratified, the interim call (PR #133)
-stays in force: artex stays private, separate process, no linking or shipping
-together, no remote exposure.
+Status: RATIFIED by the owner 2026-12-10 07:51 ("Yes it's for private use no
+real license need"): he is artex-rs's sole author, and he declines a WebProbe
+root license. Until the dual-license grant is executed in writing in
+artex-rs, the interim call (PR #133) stays in force: artex stays private,
+separate process, no linking or shipping together, no remote exposure.
 
 ## 1. Facts on record
 
@@ -35,24 +37,30 @@ linked, never shipped together, never exposed over a network (AGPL section
 subprocess lifecycle to own, ACP's permission requests are advisory only
 (enforcement must live on the WebProbe side), and no in-process performance.
 
-### Option C: dual-license ARTEX (recommended end-state)
+### Option C: dual-license ARTEX (ratified end-state)
 
-If the owner is the sole copyright holder of artex-rs, he may grant the
-WebProbe project a separate non-copyleft license (Apache-2.0-style) while
-ARTEX remains AGPL-3.0-only to everyone else. In-process linking then
-becomes license-clean for WebProbe without copylefting WebProbe. Contingent
-on: sole authorship confirmed (no outside contributors to artex-rs, or
-their relicensing consent), and the grant executed in writing in the
-artex-rs repo (a LICENSE-GRANT file naming the WebProbe project).
+The owner confirmed 2026-12-10 that he is the sole copyright holder of
+artex-rs, so he may grant the WebProbe project a separate non-copyleft
+license (Apache-2.0-style grant text) while ARTEX remains AGPL-3.0-only to
+everyone else. In-process linking then becomes license-clean for WebProbe
+without copylefting WebProbe. Remaining step: the grant executed in writing
+in the artex-rs repo (a LICENSE-GRANT file naming the WebProbe project).
 
-## 3. Recommendation
+## 3. Ratified position
 
-- End-state: Option C, contingent on the sole-authorship check.
+- End-state: Option C. The sole-authorship contingency is satisfied (owner,
+  2026-12-10). The position takes effect when the LICENSE-GRANT file lands
+  in artex-rs.
 - Operating posture until the grant is executed: Option B exactly as the
   interim call states. Nothing links, ships, or exposes ARTEX before then.
-- WebProbe root license, independent decision needed regardless: propose
-  Apache-2.0 (permissive, patent grant, compatible with every integration
-  path above). MIT is the fallback if the owner prefers minimal text.
+- WebProbe root license: the owner DECLINES one (2026-12-10: "it's for
+  private use no real license need"). Documented tradeoff, not an oversight:
+  WebProbe is a PUBLIC repository, and public-with-no-license means
+  all-rights-reserved for everyone else - no one may lawfully copy, modify,
+  or redistribute it, and outside contributions carry ambiguous terms. The
+  owner accepts this for private use. Revisit the moment distribution,
+  outside contributors, or commercial use starts; the Section 2 analysis
+  still applies then.
 
 ## 4. What each integration architecture permits
 
