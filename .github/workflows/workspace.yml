@@ -122,6 +122,7 @@ jobs:
             host::tests::unknown_check_id_skips \
             host::tests::guests_are_stateless_across_calls \
             host::tests::log_lines_are_capped \
+            host::tests::log_read_is_capped_before_allocation \
             engine::tests::memory64_is_rejected \
             engine::tests::relaxed_simd_is_rejected \
             engine::tests::tail_call_is_rejected \
@@ -130,7 +131,7 @@ jobs:
           ; do
             echo "$listing" | grep -q "^${t}: test$" || { echo "MISSING wasmtime test: $t"; missing=1; }
           done
-          [ "$missing" -eq 0 ] && echo "all 18 wasmtime host/engine tests present in the test binary"
+          [ "$missing" -eq 0 ] && echo "all 19 wasmtime host/engine tests present in the test binary"
 
   jvm-bridge:
     needs: changes
