@@ -2064,8 +2064,9 @@ pub fn apply_user_options(json: &Value, api: &mut ApiConfig, notes: &mut Vec<Str
         api.insecure_mode = b;
     }
     // WebProbe's own key (F-28): Burp never writes it, so a Burp options
-    // file leaves the default. Setting it only narrows the surface to
-    // GET routes, never widens it.
+    // file leaves the default. Setting it narrows the surface to GET
+    // routes; an options file can also clear it back to the full API,
+    // which is the operator's own choice for their own file.
     if let Some(b) = get_bool(api_obj, "dashboard_only") {
         api.dashboard_only = b;
     }

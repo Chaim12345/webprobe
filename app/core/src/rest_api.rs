@@ -213,6 +213,11 @@ pub fn start(
             event_code = "rest_api.get_only_no_tls",
             "REST API on {bound} is not loopback and has no TLS: refusing mutation endpoints; the listener is GET-only until TLS lands"
         );
+        // The events log is what an operator watching the app sees; the
+        // tracing event alone does not reach them.
+        shared.log(
+            "REST API: not loopback and no TLS; mutation endpoints are refused, the listener is GET-only until TLS lands",
+        );
     }
     let state = Arc::new(Mutex::new(ApiState { tasks: Vec::new() }));
     let shared = shared.clone();
@@ -698,12 +703,19 @@ fn dashboard_data(stream: &mut std::net::TcpStream, shared: &Arc<net::Shared>) {
         .collect();
     let issues = shared.issues.lock();
     let mut sorted: Vec<&scan::ScanIssue> = issues.iter().collect();
-    sorted.sort_by(|a, b| {
+    let by_rank = |a: &&scan::ScanIssue, b: &&scan::ScanIssue| {
         severity_rank(&a.sev)
             .cmp(&severity_rank(&b.sev))
             .then(b.ts.cmp(&a.ts))
-    });
-    let issues_total = sorted.len();
+    };
+    // A poll must not sort the whole issue list under the lock: pick the
+    // snapshot's worth by rank first, then order just those.
+    if sorted.len() > DASHBOARD_MAX_ISSUES {
+        sorted.select_nth_unstable_by(DASHBOARD_MAX_ISSUES - 1, by_rank);
+        sorted.truncate(DASHBOARD_MAX_ISSUES);
+    }
+    sorted.sort_by(by_rank);
+    let issues_total = issues.len();
     let snapshot: Vec<Value> = sorted
         .into_iter()
         .take(DASHBOARD_MAX_ISSUES)
@@ -717,15 +729,16 @@ fn dashboard_data(stream: &mut std::net::TcpStream, shared: &Arc<net::Shared>) {
     );
 }
 
-/// The issue fields the list view needs. Text fields pass through the #980
-/// choke point; the shell renders the sanitizer's output as HTML.
+/// The issue fields the list view needs. The name passes through the #980
+/// choke point and the shell renders the sanitizer's output as HTML; host
+/// and path travel raw and the shell renders them as text.
 fn dashboard_issue_summary(issue: &scan::ScanIssue) -> Value {
     json!({
         "id": issue.id,
         "severity": issue.sev,
         "name": webprobe_support::util::sanitize_issue_html(&issue.name),
-        "host": webprobe_support::util::sanitize_issue_html(&issue.host),
-        "path": webprobe_support::util::sanitize_issue_html(&issue.path),
+        "host": issue.host,
+        "path": issue.path,
         "confidence": issue.confidence,
         "ts": issue.ts,
         "type_id": issue.type_id,
@@ -770,8 +783,8 @@ fn dashboard_issue(stream: &mut std::net::TcpStream, shared: &Arc<net::Shared>, 
             "id": issue.id,
             "severity": issue.sev,
             "name": webprobe_support::util::sanitize_issue_html(&issue.name),
-            "host": webprobe_support::util::sanitize_issue_html(&issue.host),
-            "path": webprobe_support::util::sanitize_issue_html(&issue.path),
+            "host": issue.host,
+            "path": issue.path,
             "detail": webprobe_support::util::sanitize_issue_html(&issue.detail),
             "false_positive": issue.false_positive,
             "confidence": issue.confidence,
@@ -1324,6 +1337,30 @@ mod tests {
         assert!(!name.contains("<script>"));
         assert!(name.contains("&lt;script&gt;"));
         assert!(name.contains("<b>Real issue</b>"));
+    }
+
+    /// Host and path travel raw: the shell shows them via textContent, so
+    /// an `&` in the path must not arrive entity-encoded.
+    #[test]
+    fn dashboard_host_and_path_are_sent_raw() {
+        let api = keyed_api();
+        let (shared, port) = start_test_server(&api);
+        let key = api.keys[0].clone();
+        let mut issue = seeded_issue(9, "low", 20);
+        issue.path = "/a?x=1&y=2".to_string();
+        shared.issues.lock().push(issue);
+        let (code, body) = request(port, "GET", &format!("/{key}/v0.1/dashboard/data"), None);
+        assert_eq!(code, 200);
+        assert_eq!(body["issues"][0]["path"], "/a?x=1&y=2");
+        let (code, body) = request(
+            port,
+            "GET",
+            &format!("/{key}/v0.1/dashboard/issue/9"),
+            None,
+        );
+        assert_eq!(code, 200);
+        assert_eq!(body["path"], "/a?x=1&y=2");
+        assert_eq!(body["host"], "example.test");
     }
 
     /// F-28: the detail view carries evidence, each message cut at 64 KiB
