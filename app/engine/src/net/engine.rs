@@ -547,7 +547,7 @@ fn serve_plain(shared: Arc<Shared>, mut stream: TcpStream, mut pending: Vec<u8>,
             .unwrap_or(false);
         if is_ws {
             // Early frames read past the upgrade head replay before the relay.
-            handle_websocket(shared, Preloaded::new(pending, stream), req);
+            handle_websocket(shared, Preloaded::new(pending, stream), req, port);
             return;
         }
         // An extension drop page ends the exchange with Connection: close;
