@@ -186,6 +186,9 @@ pub fn redact_import(data: &mut ProjectData) -> ImportSummary {
         client_certificates: data.proxy.client_certificates.len(),
         history_items: data.history.len(),
         logger_rows: data.logger.len(),
+        // Stamped by create_project after redaction (D1 owns identity at
+        // the boundary); redact_import itself never mints ids.
+        uuids_assigned: 0,
     }
 }
 
