@@ -1113,6 +1113,34 @@ fn ext_b64(v: &serde_json::Value, k: &str) -> Option<Vec<u8>> {
 }
 
 /// The issue an extension reported (Montoya AuditIssue), as WebProbe's.
+/// The name Burp gives a point: a URL path folder or filename by its
+/// segment's position, from 1 (golden montoya-scanner: /d1/d2/file has
+/// folders "1", "2" and filename "3"); other points keep theirs.
+fn burp_point_name<'a>(
+    points: &'a [webprobe_support::ext::ScanPoint],
+    p: &'a webprobe_support::ext::ScanPoint,
+) -> std::borrow::Cow<'a, str> {
+    match p.kind {
+        "URL_PATH_FOLDER" => p
+            .name
+            .rsplit(' ')
+            .next()
+            .filter(|n| n.chars().all(|c| c.is_ascii_digit()))
+            .map_or(
+                std::borrow::Cow::Borrowed(p.name.as_str()),
+                std::borrow::Cow::Borrowed,
+            ),
+        "URL_PATH_FILENAME" => {
+            let folders = points
+                .iter()
+                .filter(|q| q.kind == "URL_PATH_FOLDER")
+                .count();
+            std::borrow::Cow::Owned((folders + 1).to_string())
+        }
+        _ => std::borrow::Cow::Borrowed(p.name.as_str()),
+    }
+}
+
 pub fn issue_of(v: &serde_json::Value, extension: &str) -> webprobe_support::issues::ScanIssue {
     let url = v["baseUrl"].as_str().unwrap_or_default();
     let rest = url.split_once("://").map(|x| x.1).unwrap_or(url);
@@ -1208,7 +1236,11 @@ pub fn issue_of(v: &serde_json::Value, extension: &str) -> webprobe_support::iss
         // the extension calls it.
         type_id: webprobe_support::issues::issue_type_id(type_name),
         evidence,
-        base_url: (!url.is_empty()).then(|| url.to_string()),
+        // Burp keeps an issue's URL without its query (golden
+        // montoya-scanner: an issue reported for /page?p=1 reads back as
+        // /page).
+        base_url: (!url.is_empty())
+            .then(|| url.split(['?', '#']).next().unwrap_or(url).to_string()),
         ..Default::default()
     }
 }
@@ -1550,7 +1582,7 @@ impl ProxyHooks for JavaSidecar {
                 } else {
                     p.kind
                 };
-                serde_json::json!({"name": p.name, "base": p.base, "type": kind})
+                serde_json::json!({"name": burp_point_name(&msg.points, p), "base": p.base, "type": kind})
             })
             .collect::<Vec<_>>()
             .into();
@@ -2681,7 +2713,8 @@ mod tests {
             "a point's offsets do not bound exactly the payload: {actives:#?}"
         );
         // The header point (Referer, added when absent) is among them, typed
-        // INS_HEADER (32), and so is the URL path filename (37).
+        // INS_HEADER (32), and so is the URL path filename (37), named by
+        // its segment's position as Burp names it ("1" for /s).
         assert!(
             actives
                 .iter()
@@ -2691,8 +2724,7 @@ mod tests {
         assert!(
             actives
                 .iter()
-                .any(|d| d.starts_with("Legacy active URL path filename:")
-                    && d.contains(" type=37 ")),
+                .any(|d| d.starts_with("Legacy active 1:") && d.contains(" type=37 ")),
             "{actives:#?}"
         );
         // #968: WebProbe's own points carry their type, here a URL
@@ -7081,6 +7113,155 @@ mod tests {
 
     /// R-20: Scanner.startAudit queues an active audit of the exact request
     /// an extension adds, as a task, and reports when it has finished.
+    /// The scanner corpus's web server (qa/.../montoya-scanner/srv.py) on
+    /// 127.0.0.1:18779: every method answers 200 with a small HTML page that
+    /// shows the `a` query parameter (escaped) and a form.
+    fn scanner_corpus_server() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        static STARTED: std::sync::OnceLock<()> = std::sync::OnceLock::new();
+        STARTED.get_or_init(|| {
+            let l = std::net::TcpListener::bind("127.0.0.1:18779").expect("port 18779 free");
+            std::thread::spawn(move || {
+                for conn in l.incoming() {
+                    let Ok(conn) = conn else { return };
+                    std::thread::spawn(move || {
+                        let Ok(mut w) = conn.try_clone() else { return };
+                        let mut r = BufReader::new(conn);
+                        loop {
+                            let mut line = String::new();
+                            if r.read_line(&mut line).unwrap_or(0) == 0 {
+                                return;
+                            }
+                            let target = line.split_whitespace().nth(1).unwrap_or_default().to_string();
+                            let mut len = 0usize;
+                            loop {
+                                let mut h = String::new();
+                                if r.read_line(&mut h).unwrap_or(0) == 0 {
+                                    return;
+                                }
+                                let h = h.trim_end();
+                                if h.is_empty() {
+                                    break;
+                                }
+                                if let Some((k, v)) = h.split_once(':')
+                                    && k.eq_ignore_ascii_case("content-length")
+                                {
+                                    len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                            let mut body = vec![0; len];
+                            if r.read_exact(&mut body).is_err() {
+                                return;
+                            }
+                            let query = target.split_once('?').map(|(_, q)| q).unwrap_or("");
+                            let a = query
+                                .split('&')
+                                .find_map(|kv| kv.strip_prefix("a="))
+                                .map(webprobe_support::util::url_decode)
+                                .unwrap_or_default();
+                            let page = format!(
+                                "<html><body><p>value {}</p><form method=POST action=/scan><input name=x></form></body></html>",
+                                a.replace('<', "&lt;")
+                            );
+                            let head = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n",
+                                page.len()
+                            );
+                            if w.write_all(head.as_bytes()).is_err() || w.write_all(page.as_bytes()).is_err() {
+                                return;
+                            }
+                        }
+                    });
+                }
+            });
+        });
+    }
+
+    /// #635: the Montoya scanner against Burp 2026.7.1 (golden
+    /// qa/burp-captures-2026-12-09/montoya-scanner/): registration checks,
+    /// which extension checks an extension's audits call and with what,
+    /// the insertion points of an active audit, payloads, highlights,
+    /// consolidation, issue handlers and site map issues.
+    #[test]
+    fn montoya_scanner_matches_burp() {
+        let Some(dir) = stage_extension("ScanCorpusExtension") else {
+            assert!(
+                std::env::var_os("WEBPROBE_REQUIRE_JAVA").is_none(),
+                "required Montoya regression cannot run: no JDK or Montoya API jar"
+            );
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        crate::scan::register_scan_hooks();
+        crate::scan::register_task_ops();
+        crate::scan::register_type_checks();
+        scanner_corpus_server();
+        let shared = crate::net::Shared::new();
+        let sc = Arc::new(
+            JavaSidecar::spawn_with(
+                dir.to_str().unwrap(),
+                Some(crate::ext_calls::host_link(&shared)),
+            )
+            .expect("loads"),
+        );
+        with_host(&shared, |h| {
+            h.extensions.push(LoadedExtension {
+                enabled: true,
+                hooks: sc.clone(),
+                source: None,
+                launch: Default::default(),
+            })
+        });
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(420);
+        while !sc.errors().iter().any(|l| l.contains("scancorpus end")) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the scanner corpus did not finish: {:#?}",
+                sc.errors()
+            );
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        }
+        let got: Vec<String> = sc
+            .errors()
+            .iter()
+            .filter_map(|l| l.find("scancorpus ").map(|i| l[i + 11..].to_string()))
+            .filter(|l| l != "end")
+            .flat_map(|l| l.split('\u{1e}').map(str::to_string).collect::<Vec<_>>())
+            .collect();
+        let errors: Vec<String> = sc
+            .errors()
+            .into_iter()
+            .filter(|l| !l.contains("scancorpus"))
+            .collect();
+        sc.unload();
+        let _ = std::fs::remove_dir_all(dir);
+        let golden = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-captures-2026-12-09/montoya-scanner/burp-2026.7.1-scanner.txt"
+        ));
+        let want: Vec<&str> = golden.lines().collect();
+        let diffs: Vec<String> = want
+            .iter()
+            .zip(
+                got.iter()
+                    .map(String::as_str)
+                    .chain(std::iter::repeat("<missing>")),
+            )
+            .filter(|&(w, g)| *w != g)
+            .map(|(w, g)| format!("burp: {w}\n  wp: {g}"))
+            .collect();
+        assert!(
+            diffs.is_empty() && got.len() == want.len(),
+            "{} of {} lines differ ({} lines from WebProbe):\n{}\nextension log: {errors:#?}",
+            diffs.len(),
+            want.len(),
+            got.len(),
+            diffs.join("\n")
+        );
+    }
+
+    /// R-20: Scanner.startAudit queues an active audit of the exact request
+    /// an extension adds, as a task, and reports when it has finished.
     /// #635: Montoya message editors against Burp 2026.7.1 (golden
     /// qa/burp-captures-2026-12-09/montoya-editors/): option checks, contents
     /// round trips, the modified flag, caret and selection, null messages,
@@ -7189,16 +7370,18 @@ mod tests {
         let seen = |needle: &str| sc.errors().iter().any(|l| l.contains(needle));
         eventually_for(60, || seen("audit after delete:").then_some(()));
         let log = sc.errors();
-        assert!(
-            seen("audit before: Waiting for requests requests=0"),
-            "{log:#?}"
-        );
+        // Burp 2026.7.1 (burp.Zbp8): statusMessage() joins the items'
+        // states, empty with none; requestCount() is the requests sent.
+        assert!(seen("audit before:  requests=0"), "{log:#?}");
         assert!(
             log.iter()
-                .any(|l| l.contains("audit status: Audit finished requests=1")),
+                .any(|l| l.contains("audit status: finished sent=true issues=")),
             "{log:#?}"
         );
-        assert!(seen("audit after delete: Waiting for requests"), "{log:#?}");
+        assert!(
+            log.iter().any(|l| l.ends_with("audit after delete: ")),
+            "{log:#?}"
+        );
         assert!(shared.tasks.lock().is_empty(), "delete removes the task");
         sc.unload();
         let _ = std::fs::remove_dir_all(dir);
@@ -7244,17 +7427,19 @@ mod tests {
             (seen("audit config regression done") || seen("regression failed")).then_some(())
         });
         let log = sc.errors();
-        assert!(
-            seen("passive: Passive audit: no request was sent points=0 requests=1"),
-            "{log:#?}"
-        );
-        assert!(
-            seen(
-                "unmatched: No insertion point overlaps the ranges given: nothing was attacked points=0"
-            ),
-            "{log:#?}"
-        );
-        assert!(seen("ranged: Audit finished points=1"), "{log:#?}");
+        assert!(seen("passive: finished requests=0"), "{log:#?}");
+        assert!(seen("unmatched: finished requests=0"), "{log:#?}");
+        assert!(seen("ranged: finished sent=true"), "{log:#?}");
+        // Points attacked per audit: none for the passive one and the
+        // unmatched ranges, only q's value for the ranged one.
+        let mut points: Vec<usize> = shared
+            .tasks
+            .lock()
+            .iter()
+            .map(|t| crate::audit_plan::totals(&shared, &[t.id]).0)
+            .collect();
+        points.sort_unstable();
+        assert_eq!(points, [0, 0, 1], "{log:#?}");
         sc.unload();
         let _ = std::fs::remove_dir_all(dir);
     }
