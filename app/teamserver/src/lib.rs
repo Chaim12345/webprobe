@@ -1,0 +1,72 @@
+//! F-26 (#1317), slice 2: the team-server skeleton (design D2, `webprobe-server`).
+//!
+//! A shared project is a server-side store, not a shared file (design §3).
+//! This crate is that store's first slice: accounts with generated-token
+//! authentication (§8), project upload/export over `/v1/team`, loopback
+//! only. No sync yet: the op log, annotation ops and the SSE feed land in
+//! slice 3, the audit read path in slice 4, TLS and hardening in slice 5.
+//!
+//! The crate follows the workspace threading model (ADR 0002): a listener
+//! thread per connection (named spawns from `webprobe_support::util`) and
+//! the poison-tolerant `webprobe_support::sync::Mutex` around shared state.
+//! The single-user project file is untouched: upload parses the existing
+//! format with `webprobe_engine::project`, and export streams back what the
+//! import stored.
+//!
+//! Naming follows the design (§2.5): "team server" / `teamserver`, never
+//! bare `collab` (that name is the Burp Collaborator plumbing).
+
+pub mod accounts;
+pub mod http;
+pub mod routes;
+pub mod store;
+
+/// Everything one connection needs, shared behind an `Arc`.
+pub struct ServerState {
+    pub data_dir: std::path::PathBuf,
+    pub accounts: accounts::AccountStore,
+    /// Serializes each project's meta read-modify-write (the audit record
+    /// sequence). Project snapshots themselves need no lock: imports create
+    /// unique directories and exports only read.
+    pub projects: webprobe_support::sync::Mutex<()>,
+}
+
+impl ServerState {
+    pub fn new(data_dir: std::path::PathBuf) -> Self {
+        ServerState {
+            accounts: accounts::AccountStore::new(data_dir.join(accounts::ACCOUNTS_FILE_NAME)),
+            data_dir,
+            projects: webprobe_support::sync::Mutex::new(()),
+        }
+    }
+}
+
+/// Lowercase hex, shared by tokens, project ids and op ids.
+pub(crate) fn hex_lower(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
+}
+
+/// Random bytes from the operating system (tokens, ids).
+pub(crate) fn random_bytes<const N: usize>() -> [u8; N] {
+    use rand::RngCore;
+    let mut bytes = [0u8; N];
+    rand::rngs::OsRng.fill_bytes(&mut bytes);
+    bytes
+}
+
+#[cfg(test)]
+pub(crate) fn test_dir(tag: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!(
+        "webprobe-teamserver-{tag}-{}-{:x}",
+        std::process::id(),
+        random_bytes::<8>().iter().fold(0u64, |a, b| (a << 8) | u64::from(*b))
+    ));
+    std::fs::create_dir_all(&dir).expect("test dir");
+    dir
+}

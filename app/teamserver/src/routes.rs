@@ -1,0 +1,281 @@
+//! `/v1/team` routing (design §8: its own versioned namespace, so Burp API
+//! compatibility under `/v0.1` is never bent by collaboration needs).
+//! Slice 2: project upload, list, meta and export. The ops endpoints and
+//! the SSE feed land in slice 3.
+
+use serde_json::json;
+
+use crate::accounts::AccountStore;
+use crate::store::{self, Role, StoreError};
+use crate::ServerState;
+
+/// One parsed HTTP/1.1 request (the reader lives in `http`).
+pub struct IncomingRequest {
+    pub method: String,
+    pub path: String,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+}
+
+pub struct Response {
+    pub status: u16,
+    pub content_type: &'static str,
+    pub body: Vec<u8>,
+}
+
+impl Response {
+    pub fn json(status: u16, value: serde_json::Value) -> Self {
+        Response {
+            status,
+            content_type: "application/json",
+            body: serde_json::to_vec(&value).unwrap_or_else(|_| b"{}".to_vec()),
+        }
+    }
+
+    pub fn json_error(status: u16, message: &str) -> Self {
+        Response::json(status, json!({"error": message}))
+    }
+}
+
+pub fn dispatch(request: &IncomingRequest, state: &ServerState) -> Response {
+    let Some(account) = authenticate(request, &state.accounts) else {
+        return Response::json_error(401, "every /v1/team request needs a valid bearer token");
+    };
+    let segments: Vec<&str> = request.path.split('/').filter(|s| !s.is_empty()).collect();
+    match segments.as_slice() {
+        ["v1", "team", "projects"] => match request.method.as_str() {
+            "POST" => upload(request, state, &account),
+            "GET" => list(state, &account),
+            _ => Response::json_error(405, "method not allowed"),
+        },
+        ["v1", "team", "projects", id] => match request.method.as_str() {
+            "GET" => meta(state, id, &account),
+            _ => Response::json_error(405, "method not allowed"),
+        },
+        ["v1", "team", "projects", id, "export"] => match request.method.as_str() {
+            "GET" => export(state, id, &account),
+            _ => Response::json_error(405, "method not allowed"),
+        },
+        _ => Response::json_error(404, "not found"),
+    }
+}
+
+/// The bearer token names the account (design §7: "the authenticated
+/// account, never a self-claimed name").
+fn authenticate(request: &IncomingRequest, accounts: &AccountStore) -> Option<String> {
+    let (_, value) = request
+        .headers
+        .iter()
+        .find(|(name, _)| name.eq_ignore_ascii_case("authorization"))?;
+    let (scheme, token) = value.split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("bearer") {
+        return None;
+    }
+    accounts.authenticate(token.trim())
+}
+
+/// `POST /v1/team/projects`: upload a project file once (design §3 import
+/// bridge, D4 redaction inside `store::create_project`).
+fn upload(request: &IncomingRequest, state: &ServerState, account: &str) -> Response {
+    let data: webprobe_engine::project::ProjectData = match serde_json::from_slice(&request.body) {
+        Ok(data) => data,
+        Err(e) => {
+            return Response::json_error(400, &format!("body is not a project document: {e}"))
+        }
+    };
+    // Serializes the meta/audit write against concurrent imports.
+    let _guard = state.projects.lock();
+    match store::create_project(&state.data_dir, account, data) {
+        Ok((project_id, summary)) => Response::json(
+            201,
+            json!({
+                "project_id": project_id,
+                "import_summary": summary,
+            }),
+        ),
+        Err(StoreError::Capacity(limit)) => Response::json_error(
+            429,
+            &format!("the server holds its project limit of {limit}; export or retire one first"),
+        ),
+        Err(e) => Response::json_error(500, &format!("import failed: {e}")),
+    }
+}
+
+/// `GET /v1/team/projects`: the projects the account belongs to.
+fn list(state: &ServerState, account: &str) -> Response {
+    match store::list_projects(&state.data_dir, account) {
+        Ok(projects) => Response::json(200, json!({"projects": projects})),
+        Err(e) => Response::json_error(500, &format!("list failed: {e}")),
+    }
+}
+
+/// `GET /v1/team/projects/{id}`: the project's meta, any member.
+fn meta(state: &ServerState, id: &str, account: &str) -> Response {
+    match store::role_of(&state.data_dir, id, account) {
+        Ok(Some(role)) => Response::json(
+            200,
+            json!({"project_id": id, "role": role}),
+        ),
+        Ok(None) => Response::json_error(403, "not a member of this project"),
+        Err(StoreError::NotFound(_)) => Response::json_error(404, "no such project"),
+        Err(e) => Response::json_error(500, &format!("read failed: {e}")),
+    }
+}
+
+/// `GET /v1/team/projects/{id}/export`: admins only (design §8 roles);
+/// byte-faithful to the stored snapshot.
+fn export(state: &ServerState, id: &str, account: &str) -> Response {
+    match store::role_of(&state.data_dir, id, account) {
+        Ok(Some(Role::Admin)) => {}
+        Ok(Some(_)) => return Response::json_error(403, "export requires the admin role"),
+        Ok(None) => return Response::json_error(403, "not a member of this project"),
+        Err(StoreError::NotFound(_)) => return Response::json_error(404, "no such project"),
+        Err(e) => return Response::json_error(500, &format!("read failed: {e}")),
+    }
+    let _guard = state.projects.lock();
+    match store::export_project(&state.data_dir, id, account) {
+        Ok(bytes) => Response {
+            status: 200,
+            content_type: "application/json",
+            body: bytes,
+        },
+        Err(StoreError::NotFound(_)) => Response::json_error(404, "no such project"),
+        Err(e) => Response::json_error(500, &format!("export failed: {e}")),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::sync::Arc;
+
+    fn request(method: &str, path: &str, token: Option<&str>, body: &[u8]) -> IncomingRequest {
+        let mut headers = vec![("Host".to_string(), "127.0.0.1".to_string())];
+        if let Some(token) = token {
+            headers.push((
+                "Authorization".to_string(),
+                format!("Bearer {token}"),
+            ));
+        }
+        IncomingRequest {
+            method: method.to_string(),
+            path: path.to_string(),
+            headers,
+            body: body.to_vec(),
+        }
+    }
+
+    fn state_with_account(tag: &str) -> (std::path::PathBuf, Arc<ServerState>, String) {
+        let dir = crate::test_dir(tag);
+        let token =
+            crate::accounts::add(&dir.join(crate::accounts::ACCOUNTS_FILE_NAME), "ana")
+                .expect("add");
+        let state = Arc::new(ServerState::new(dir.clone()));
+        (dir, state, token)
+    }
+
+    fn project_doc() -> Vec<u8> {
+        serde_json::to_vec(&webprobe_engine::project::ProjectData::new_project()).expect("doc")
+    }
+
+    #[test]
+    fn auth_is_required_for_everything() {
+        let (_dir, state, token) = state_with_account("routes-auth");
+        for (method, path) in [
+            ("GET", "/v1/team/projects"),
+            ("POST", "/v1/team/projects"),
+            ("GET", "/v1/team/projects/00000000000000000000000000000000"),
+        ] {
+            let denied = dispatch(&request(method, path, None, &[]), &state);
+            assert_eq!(denied.status, 401, "{method} {path}");
+            let denied = dispatch(&request(method, path, Some("wrong"), &[]), &state);
+            assert_eq!(denied.status, 401, "{method} {path} bad token");
+        }
+        let ok = dispatch(&request("GET", "/v1/team/projects", Some(&token), &[]), &state);
+        assert_eq!(ok.status, 200);
+    }
+
+    #[test]
+    fn upload_then_export_is_a_round_trip() {
+        let (_dir, state, token) = state_with_account("routes-roundtrip");
+        let created = dispatch(
+            &request("POST", "/v1/team/projects", Some(&token), &project_doc()),
+            &state,
+        );
+        assert_eq!(created.status, 201, "{}", String::from_utf8_lossy(&created.body));
+        let body: serde_json::Value = serde_json::from_slice(&created.body).expect("json");
+        let id = body["project_id"].as_str().expect("id").to_string();
+
+        let listed = dispatch(&request("GET", "/v1/team/projects", Some(&token), &[]), &state);
+        assert_eq!(listed.status, 200);
+        assert!(String::from_utf8_lossy(&listed.body).contains(&id));
+
+        let meta = dispatch(
+            &request("GET", &format!("/v1/team/projects/{id}"), Some(&token), &[]),
+            &state,
+        );
+        assert_eq!(meta.status, 200);
+        assert!(String::from_utf8_lossy(&meta.body).contains("\"admin\""));
+
+        let exported = dispatch(
+            &request("GET", &format!("/v1/team/projects/{id}/export"), Some(&token), &[]),
+            &state,
+        );
+        assert_eq!(exported.status, 200);
+        let parsed: webprobe_engine::project::ProjectData =
+            serde_json::from_slice(&exported.body).expect("export parses as a project");
+        let uploaded: webprobe_engine::project::ProjectData =
+            serde_json::from_slice(&project_doc()).expect("upload parses as a project");
+        assert_eq!(parsed.version, uploaded.version);
+
+        // A malformed body is a 400, and unknown paths stay 404.
+        let bad = dispatch(
+            &request("POST", "/v1/team/projects", Some(&token), b"not json"),
+            &state,
+        );
+        assert_eq!(bad.status, 400);
+        let missing = dispatch(&request("GET", "/v1/team/nope", Some(&token), &[]), &state);
+        assert_eq!(missing.status, 404);
+    }
+
+    #[test]
+    fn over_the_wire_from_a_loopback_socket() {
+        let (dir, state, token) = state_with_account("routes-wire");
+        let listener = crate::http::bind("127.0.0.1:0".parse().expect("addr"), &dir).expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        webprobe_support::util::spawn_named("teamserver-test-accept", move || {
+            crate::http::accept_loop(listener, state);
+        });
+
+        let doc = project_doc();
+        let port = addr.port();
+        let request_text = format!(
+            concat!(
+                "POST /v1/team/projects HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n",
+                "Authorization: Bearer {token}\r\nContent-Length: {}\r\n",
+                "Connection: close\r\n\r\n"
+            ),
+            doc.len(),
+        );
+        let mut stream = std::net::TcpStream::connect(addr).expect("connect");
+        stream.write_all(request_text.as_bytes()).expect("write");
+        stream.write_all(&doc).expect("write body");
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).expect("read");
+        let text = String::from_utf8_lossy(&response);
+        assert!(text.starts_with("HTTP/1.1 201"), "{text}");
+
+        // No token: 401 over the same wire.
+        let mut stream = std::net::TcpStream::connect(addr).expect("connect");
+        let unauthenticated = format!(
+            "GET /v1/team/projects HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        );
+        stream
+            .write_all(unauthenticated.as_bytes())
+            .expect("write");
+        let mut response = Vec::new();
+        stream.read_to_end(&mut response).expect("read");
+        assert!(String::from_utf8_lossy(&response).starts_with("HTTP/1.1 401"));
+    }
+}
