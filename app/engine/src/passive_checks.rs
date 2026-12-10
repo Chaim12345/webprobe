@@ -1403,6 +1403,7 @@ mod tests {
             body.len()
         );
         HistEntry {
+            item_uuid: None,
             id: 1,
             ts: 0,
             method: "GET".into(),

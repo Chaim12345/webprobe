@@ -47,15 +47,14 @@ mod tests {
         );
         assert!(
             u.bytes()
-                .all(|c| c == b'-' || c.is_ascii_hexdigit() && c.is_ascii_lowercase()),
+                .all(|c| c == b'-' || c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
             "lowercase hex with hyphens: {u}"
         );
     }
 
     #[test]
     fn distinct_across_calls() {
-        let seen: std::collections::BTreeSet<String> =
-            (0..1000).map(|_| new_item_uuid()).collect();
+        let seen: std::collections::BTreeSet<String> = (0..1000).map(|_| new_item_uuid()).collect();
         assert_eq!(seen.len(), 1000);
     }
 }

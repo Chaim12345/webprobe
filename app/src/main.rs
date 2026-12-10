@@ -1071,6 +1071,7 @@ fn main() {
             hist.push(net::HistEntry {
                 id,
                 ts: i as u64,
+                item_uuid: None,
                 method: method.into(),
                 host,
                 port: if i % 3 == 0 { 443 } else { 80 },
@@ -1571,6 +1572,7 @@ mod tests {
         let mut entry = net::HistEntry {
             id: 1,
             ts: 0,
+            item_uuid: None,
             method: "GET".into(),
             host: "example.com".into(),
             port: 80,

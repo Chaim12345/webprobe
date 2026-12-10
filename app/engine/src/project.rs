@@ -3611,7 +3611,12 @@ mod tests {
         assert_eq!(loaded.item_uuid, None);
         // And a `None` identity is not written back out.
         let none = ProjectHistory::from_entry(&crate::net::HistEntry::default());
-        assert!(serde_json::to_value(&none).unwrap().get("item_uuid").is_none());
+        assert!(
+            serde_json::to_value(&none)
+                .unwrap()
+                .get("item_uuid")
+                .is_none()
+        );
     }
 
     /// #940: a new project lists every preset, all disabled; an older file
@@ -4198,6 +4203,7 @@ mod tests {
                 font_scale: 1.1,
             },
             history: vec![ProjectHistory {
+                item_uuid: Default::default(),
                 id: 7,
                 timestamp: 1_760_000_000,
                 method: "GET".into(),
@@ -4459,6 +4465,7 @@ mod tests {
             upstream_rules: Vec::new(),
             listener_port: 8080,
             crawl_items: vec![ProjectHistory {
+                item_uuid: Default::default(),
                 id: 29,
                 timestamp: 1_760_000_007,
                 method: "GET".into(),
@@ -5900,6 +5907,7 @@ mod tests {
         let mut data = sample();
         data.history = (0..1000)
             .map(|i| ProjectHistory {
+                item_uuid: Default::default(),
                 id: i,
                 timestamp: 1_760_000_000 + i,
                 method: "GET".into(),
