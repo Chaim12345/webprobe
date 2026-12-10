@@ -31,8 +31,8 @@ mod host_response;
 mod interface;
 mod point_checks;
 mod request_checks;
-mod sql_time;
 mod stored_input;
+mod time_checks;
 
 pub use collaborator_everywhere::*;
 pub use context::*;
@@ -42,8 +42,8 @@ pub use graphql::*;
 pub use interface::*;
 pub use point_checks::*;
 pub use request_checks::*;
-pub use sql_time::*;
 pub use stored_input::*;
+pub use time_checks::*;
 
 #[cfg(test)]
 mod graphql_tests;

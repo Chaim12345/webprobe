@@ -273,6 +273,7 @@ fn registry_order_is_pinned() {
             "active.light-probes",
             "active.external-interaction",
             "active.os-command-injection",
+            "active.os-command-injection-time",
             "active.file-path-traversal",
             "active.link-manipulation",
             "active.css-injection",

@@ -71,6 +71,7 @@ pub static POINT_CHECKS: &[&dyn PointCheck] = &[
     &LightProbes,
     &ExternalInteraction,
     &OsCommandInjection,
+    &OsCommandTimeInjection,
     &PathTraversal,
     &LinkManipulation,
     &CssInjectionReflected,

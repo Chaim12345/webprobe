@@ -145,6 +145,21 @@ pub fn encode(text: &str, flags: u8) -> String {
     }
 }
 
+/// `Zevt.Zu`: a payload as issue detail shows it: angle brackets escaped
+/// and control characters written as `[0x0a]`.
+pub fn payload_html(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("[0x{:02x}]", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
 /// The payload text sent for one side of the schedule.
 pub fn render(template: &str, delay_s: u32, flags: u8) -> String {
     encode(&template.replace(PLACEHOLDER, &delay_s.to_string()), flags)
@@ -223,6 +238,7 @@ pub fn scan_list<'a, S: TimedSend>(
     Outcome::Miss
 }
 
+pub mod os;
 pub mod sql;
 
 #[cfg(test)]

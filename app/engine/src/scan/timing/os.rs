@@ -1,0 +1,133 @@
+//! Time-based OS command injection (51467 `Zx8l` over `Zwj_` with the
+//! `Zse1.Ze` ping schedule, payload list `Zxom.ZQ`, issue text `Zwu8` and
+//! `Zh1`).
+
+use super::{Outcome, Schedule, Sent, TimedSend, TimingConfig, test_payload};
+use crate::scan::ScanSpeed;
+use ScanSpeed::{Fast as F, Normal as N, Thorough as T};
+
+/// One ping payload. All are quoted-style (`Zuwg`), so they are never tried
+/// on an integer value, and all are appended to the value. `meta` is the
+/// shell metacharacter the issue text names (`Zwu8`): 1 pipe, 2 ampersand,
+/// 8 newline, 32 dollar; any other value reads "various shell
+/// metacharacters".
+#[derive(Clone, Copy, Debug)]
+pub struct OsTimePayload {
+    pub template: &'static str,
+    pub speed: ScanSpeed,
+    pub meta: u8,
+}
+
+const fn p(speed: ScanSpeed, meta: u8, template: &'static str) -> OsTimePayload {
+    OsTimePayload {
+        template,
+        speed,
+        meta,
+    }
+}
+
+pub static OS_PING: &[OsTimePayload] = &[
+    p(
+        F,
+        17,
+        "|ping -n %% 127.0.0.1||`ping -c %% 127.0.0.1` #' |ping -n %% 127.0.0.1||`ping -c %% 127.0.0.1` #\\\" |ping -n %% 127.0.0.1",
+    ),
+    p(N, 1, "|ping -c %% 127.0.0.1||x"),
+    p(N, 2, "&ping -n %% 127.0.0.1&"),
+    p(N, 1, "'|ping -c %% 127.0.0.1 #"),
+    p(N, 1, "\"|ping -n %% 127.0.0.1 ||"),
+    p(T, 2, "&ping -c %% 127.0.0.1&"),
+    p(T, 8, "\nping -c %% 127.0.0.1\n"),
+    p(T, 32, "$(ping -c %% 127.0.0.1)"),
+];
+
+/// `Zwu8`: the metacharacter phrase for one payload.
+pub fn meta_phrase(meta: u8) -> &'static str {
+    match meta {
+        1 => "the pipe character (|)",
+        2 => "the ampersand character (&)",
+        4 => "the semi-colon character",
+        8 => "newline characters",
+        16 => "backtick characters (`)",
+        32 => "the dollar character",
+        _ => "various shell metacharacters",
+    }
+}
+
+/// A confirmed time-based command injection.
+pub struct OsTimeHit<E> {
+    pub payload: &'static OsTimePayload,
+    /// The attack payload as submitted (delay filled in).
+    pub text: String,
+    pub sent: Sent<E>,
+}
+
+struct Appended<'a, S> {
+    inner: &'a mut S,
+    value: &'a str,
+}
+
+impl<S: TimedSend> TimedSend for Appended<'_, S> {
+    type Evidence = S::Evidence;
+    fn send(&mut self, payload: &str, timeout: std::time::Duration) -> Option<Sent<S::Evidence>> {
+        self.inner
+            .send(&format!("{}{payload}", self.value), timeout)
+    }
+}
+
+/// The ping list in order, skipped on an integer value; the first confirmed
+/// payload wins. Encoding flags are always 0 here (`Zx8l` passes 0).
+pub fn run_os_time_check<S: TimedSend>(
+    s: &mut S,
+    value: &str,
+    speed: ScanSpeed,
+    sched: &Schedule,
+    cfg: &TimingConfig,
+) -> Outcome<OsTimeHit<S::Evidence>> {
+    if super::sql::value_is_integer(value) {
+        return Outcome::Miss;
+    }
+    let cfg = TimingConfig {
+        encode_flags: 0,
+        ..*cfg
+    };
+    for pl in OS_PING.iter().filter(|p| p.speed <= speed) {
+        let mut ap = Appended {
+            inner: &mut *s,
+            value,
+        };
+        match test_payload(&mut ap, pl.template, sched, &cfg) {
+            Outcome::Stopped => return Outcome::Stopped,
+            Outcome::Miss => {}
+            Outcome::Hit(sent) => {
+                return Outcome::Hit(OsTimeHit {
+                    payload: pl,
+                    text: super::render(pl.template, sched.attack.delay_s, 0),
+                    sent,
+                });
+            }
+        }
+    }
+    Outcome::Miss
+}
+
+/// `Zwu8` + `Zh1` for a time-based finding alone: the point, the
+/// metacharacter, the "output not returned" sentence, then the payload and
+/// timing paragraph.
+pub fn os_time_detail(
+    point_bold: &str,
+    point: &str,
+    meta: u8,
+    payload: &str,
+    timing: &str,
+) -> String {
+    format!(
+        "The {point_bold} appears to be vulnerable to OS command injection attacks. It is possible to use {} to inject arbitrary OS commands. The command output does not appear to be returned in the application's responses, however it is possible to inject time delay commands to verify the existence of the vulnerability.<br><br>The payload <b>{}</b> was submitted in the {point}. {timing}",
+        meta_phrase(meta),
+        super::payload_html(payload),
+    )
+}
+
+#[cfg(test)]
+#[path = "os_tests.rs"]
+mod tests;
