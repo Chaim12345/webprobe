@@ -722,11 +722,37 @@ final class Engine {
     }
 
     /** HttpRequestTemplate.httpRequestTemplate(content | request, offsets). */
+    @SuppressWarnings("unchecked")
     static burp.api.montoya.intruder.HttpRequestTemplate template(Object content, List<?> offsets) {
+        // burp.Zcry: the offsets are kept as given (null becomes empty).
+        if (content == null) throw new IllegalArgumentException(content instanceof HttpRequest ? "HttpRequest cannot be null." : "ByteArray cannot be null.");
         ByteArray c = content instanceof HttpRequest q ? Messages.bytes(Messages.rawOf(q)) : (ByteArray) content;
-        List<Object> ranges = new ArrayList<>(offsets);
+        List<burp.api.montoya.core.Range> ranges = offsets == null ? java.util.Collections.emptyList() : (List<burp.api.montoya.core.Range>) offsets;
+        Object[] key = { c, ranges };
         return Api.obj().on("content", a -> c).on("insertionPointOffsets", a -> ranges)
+                .state(key)
+                .on("equals", a -> a[0] != null && Api.stateOf(a[0]) instanceof Object[] k && k.length == 2
+                        && a[0] instanceof burp.api.montoya.intruder.HttpRequestTemplate && java.util.Arrays.equals(k, key))
+                .on("hashCode", a -> java.util.Objects.hash(c, ranges))
+                .on("toString", 0, a -> "HttpRequestTemplate{content=" + c + ", insertionPointOffsets=" + ranges + "}")
                 .as(burp.api.montoya.intruder.HttpRequestTemplate.class);
+    }
+
+    /** httpRequestTemplate(content | request, options): Burp's positions are the
+     *  value ranges of the request's parameters, sorted by start; APPEND puts an
+     *  empty range at each value's end (burp.Zcry over Zhjs). */
+    static burp.api.montoya.intruder.HttpRequestTemplate template(Object content, burp.api.montoya.intruder.HttpRequestTemplateGenerationOptions opt) {
+        if (content == null) throw new IllegalArgumentException(content instanceof HttpRequest ? "HttpRequest cannot be null." : "Content cannot be null.");
+        if (opt == null) throw new IllegalArgumentException("HttpRequestTemplateGenerationOptions cannot be null.");
+        byte[] raw = content instanceof HttpRequest q ? Messages.rawOf(q) : ((ByteArray) content).getBytes();
+        List<BurpHttp.P> ps = new ArrayList<>(BurpHttp.params(raw));
+        ps.sort((x, y) -> Integer.compare(x.vs, y.vs));
+        List<burp.api.montoya.core.Range> out = new ArrayList<>();
+        for (BurpHttp.P p : ps) {
+            out.add(opt == burp.api.montoya.intruder.HttpRequestTemplateGenerationOptions.REPLACE_BASE_PARAMETER_VALUE_WITH_OFFSETS
+                    ? Ui.range(p.vs, p.ve) : Ui.range(p.ve, p.ve));
+        }
+        return template(content, List.copyOf(out));
     }
 
     static List<String> names(List<?> l) {
