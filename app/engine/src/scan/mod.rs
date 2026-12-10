@@ -44,6 +44,7 @@ pub mod passive_checks;
 pub use passive_checks::check_library;
 #[path = "../retirejs.rs"]
 pub mod retirejs;
+pub mod timing;
 
 mod passive_library;
 pub use passive_library::*;
