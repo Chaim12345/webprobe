@@ -30,6 +30,9 @@ pub struct DashView {
     /// #1031: the Audit items row whose base request, base response and
     /// insertion points show below the table.
     pub items_sel: Option<u64>,
+    /// #1336 item 4: the Audit log row whose comment is being edited ("#"
+    /// and the text so far), the Add comment dialog's state.
+    pub audit_comment: Option<(u64, String)>,
     pub new_scan_open: bool,
     pub new_scan_urls: String,
     /// New scan > Scan scope: excluded URL prefixes, one per line (#1027).
@@ -82,6 +85,7 @@ impl Default for DashView {
             search: String::new(),
             items_table: table::TableState::sorted(),
             items_sel: None,
+            audit_comment: None,
             new_scan_open: false,
             new_scan_urls: String::new(),
             new_scan_exclude: String::new(),

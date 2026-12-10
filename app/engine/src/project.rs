@@ -1374,6 +1374,9 @@ pub struct ProjectAuditLogEntry {
     pub path: String,
     pub severity: String,
     pub confidence: String,
+    /// The row's "Comment" (#1336 item 4); absent when there is none.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub comment: String,
 }
 
 impl ProjectAuditLogEntry {
@@ -1388,6 +1391,7 @@ impl ProjectAuditLogEntry {
             path: e.path.clone(),
             severity: e.sev.clone(),
             confidence: e.confidence.clone(),
+            comment: e.comment.clone(),
         }
     }
 
@@ -1403,6 +1407,7 @@ impl ProjectAuditLogEntry {
             path: self.path.clone(),
             sev: self.severity.clone(),
             confidence: self.confidence.clone(),
+            comment: self.comment.clone(),
         })
     }
 
@@ -6024,6 +6029,12 @@ mod tests {
             &[issue("SQL injection"), issue("XSS")],
             Some(4),
         );
+        // #1336 item 4: a row's Comment is saved with it.
+        assert!(crate::scan::audit_log_set_comment(
+            &shared,
+            2,
+            "seen in the browser"
+        ));
         let data = capture_engine(&shared);
         assert_eq!(data.audit_log.len(), 2);
         let json = serde_json::to_string(&data).unwrap();
@@ -6038,6 +6049,13 @@ mod tests {
                 .map(|r| (r.n, r.issue.as_str(), r.task))
                 .collect::<Vec<_>>(),
             [(1, "SQL injection", Some(4)), (2, "XSS", Some(4))]
+        );
+        assert_eq!(rows[0].comment, "");
+        assert_eq!(rows[1].comment, "seen in the browser");
+        assert_eq!(
+            json.matches("\"comment\"").count(),
+            1,
+            "a row without a comment writes no comment key"
         );
         crate::scan::audit_log_note_found(&other, &[issue("Third")], None);
         assert_eq!(crate::scan::audit_log_rows(&other)[2].n, 3);
