@@ -1323,6 +1323,13 @@ pub struct ProjectEvidence {
     pub request_b64: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub response_b64: Option<String>,
+    /// Highlight ranges, byte offsets into the decoded messages (#1334).
+    /// Additive and optional: a file written before them loads with none,
+    /// and evidence without highlights does not write the keys.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub request_marks: Vec<(usize, usize)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub response_marks: Vec<(usize, usize)>,
 }
 
 impl ProjectEvidence {
@@ -1331,6 +1338,8 @@ impl ProjectEvidence {
         ProjectEvidence {
             request_b64: b64(request),
             response_b64: response.map(b64),
+            request_marks: Vec::new(),
+            response_marks: Vec::new(),
         }
     }
 
@@ -2787,7 +2796,11 @@ impl ProjectIssue {
             evidence: i
                 .evidence
                 .iter()
-                .map(|e| ProjectEvidence::encode(&e.request, e.response.as_deref()))
+                .map(|e| ProjectEvidence {
+                    request_marks: e.request_marks.clone(),
+                    response_marks: e.response_marks.clone(),
+                    ..ProjectEvidence::encode(&e.request, e.response.as_deref())
+                })
                 .collect(),
             ident: i.ident.clone(),
         }
@@ -2809,9 +2822,10 @@ impl ProjectIssue {
             evidence: self
                 .evidence
                 .iter()
-                .filter_map(|e| e.decode())
-                .map(|(req, resp)| {
+                .filter_map(|e| e.decode().map(|m| (m, e)))
+                .map(|((req, resp), e)| {
                     webprobe_support::issues::ScanEvidence::new(&req, resp.as_deref())
+                        .marked(&e.request_marks, &e.response_marks)
                 })
                 .collect(),
             ident: self.ident.clone(),
@@ -6039,6 +6053,37 @@ mod tests {
     }
 
     #[test]
+    fn issue_evidence_highlights_round_trip_and_old_evidence_loads_without_them() {
+        let mut issue = webprobe_support::issues::ScanIssue {
+            sev: "info".into(),
+            name: "Manual".into(),
+            host: "a".into(),
+            path: "/".into(),
+            confidence: "Certain".into(),
+            ..Default::default()
+        };
+        issue.evidence = vec![
+            webprobe_support::issues::ScanEvidence::new(
+                b"GET /x HTTP/1.1",
+                Some(b"HTTP/1.1 200 OK"),
+            )
+            .marked(&[(4, 6)], &[(9, 12)]),
+            webprobe_support::issues::ScanEvidence::new(b"GET /y HTTP/1.1", None),
+        ];
+        let json = serde_json::to_string(&ProjectIssue::from_issue(&issue)).unwrap();
+        let back: ProjectIssue = serde_json::from_str(&json).unwrap();
+        let restored = back.to_issue();
+        assert_eq!(restored.evidence[0].request_marks, [(4, 6)]);
+        assert_eq!(restored.evidence[0].response_marks, [(9, 12)]);
+        // Evidence without highlights writes no keys, so older readers and
+        // older files are unaffected; a file without the keys loads with none.
+        assert_eq!(json.matches("request_marks").count(), 1);
+        let old = r#"{"request_b64":"R0VUIC8=","response_b64":null}"#;
+        let ev: ProjectEvidence = serde_json::from_str(old).unwrap();
+        assert!(ev.request_marks.is_empty() && ev.response_marks.is_empty());
+    }
+
+    #[test]
     fn issue_evidence_round_trips_and_old_issues_load_without_it() {
         let request = b"POST /upload HTTP/1.1\r\n\r\n\x00\xff\xfe binary".to_vec();
         let response = vec![b'H', b'T', 0x80, 0x00, b'\n'];
@@ -6079,7 +6124,9 @@ mod tests {
         assert_eq!(
             ProjectEvidence {
                 request_b64: "***".into(),
-                response_b64: None
+                response_b64: None,
+                request_marks: Vec::new(),
+                response_marks: Vec::new(),
             }
             .decode(),
             None

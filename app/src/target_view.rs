@@ -31,6 +31,9 @@ pub struct TargetView {
     pub node: Option<(String, String)>,
     /// Selected site map row as (is_crawl, id).
     pub entry: Option<(bool, u64)>,
+    /// #1335: the Contents table's multi-row selection (Ctrl and Shift
+    /// click), keyed by `ui::site_key`; the row menu's commands act on it.
+    pub site_multi: table::MultiSelect,
     pub host_sel: Option<String>,
     pub hosts: Vec<String>,
     pub items: Vec<(String, String, String, u64)>, // host, method, path, hist id
@@ -61,6 +64,7 @@ impl Default for TargetView {
             view: 0,
             node: None,
             entry: None,
+            site_multi: table::MultiSelect::default(),
             host_sel: None,
             hosts: Vec::new(),
             items: Vec::new(),
