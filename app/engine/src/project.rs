@@ -6167,7 +6167,11 @@ mod tests {
         assert_eq!((old.type_id, old.evidence.len()), (0, 0));
         assert!(!serde_json::to_string(&old).unwrap().contains("evidence"));
         assert!(old.insertion_point.is_empty());
-        assert!(!serde_json::to_string(&old).unwrap().contains("insertion_point"));
+        assert!(
+            !serde_json::to_string(&old)
+                .unwrap()
+                .contains("insertion_point")
+        );
         // Damaged base64 is skipped, not a panic.
         assert_eq!(
             ProjectEvidence {

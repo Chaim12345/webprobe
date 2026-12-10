@@ -152,7 +152,13 @@ pub fn classify_source(msg: &str) -> &'static str {
     if has(&["extension", "montoya", "bapp"]) {
         "Extensions"
     } else if has(&[
-        "scan", "bcheck", "audit", "host probe", "task ", "crawl", "dom analysis",
+        "scan",
+        "bcheck",
+        "audit",
+        "host probe",
+        "task ",
+        "crawl",
+        "dom analysis",
     ]) {
         "Scanner"
     } else if has(&["intruder"]) {
@@ -198,9 +204,8 @@ pub fn source_of_code(code: &str) -> &'static str {
 pub fn type_of_level(level: webprobe_support::diagnostics::Level) -> EventType {
     match level {
         webprobe_support::diagnostics::Level::Info => EventType::Info,
-        webprobe_support::diagnostics::Level::Warn | webprobe_support::diagnostics::Level::Error => {
-            EventType::Error
-        }
+        webprobe_support::diagnostics::Level::Warn
+        | webprobe_support::diagnostics::Level::Error => EventType::Error,
     }
 }
 
@@ -210,12 +215,21 @@ mod tests {
 
     #[test]
     fn plain_lines_get_a_type_and_a_source() {
-        assert_eq!(classify_type("Proxy listener started on 127.0.0.1:9"), EventType::Info);
-        assert_eq!(classify_type("Proxy listener bind failed on x"), EventType::Error);
+        assert_eq!(
+            classify_type("Proxy listener started on 127.0.0.1:9"),
+            EventType::Info
+        );
+        assert_eq!(
+            classify_type("Proxy listener bind failed on x"),
+            EventType::Error
+        );
         assert_eq!(classify_source("Proxy listener started on x"), "Proxy");
         assert_eq!(classify_source("Removed extension Foo"), "Extensions");
         assert_eq!(classify_source("Task 3 ended: 2 issue(s)"), "Scanner");
-        assert_eq!(classify_source("Saved Intruder results not restored"), "Intruder");
+        assert_eq!(
+            classify_source("Saved Intruder results not restored"),
+            "Intruder"
+        );
         assert_eq!(classify_source("Save user options: 3"), "Suite");
         assert_eq!(source_of_code("scan.audit_ranges_unmatched"), "Scanner");
         assert_eq!(source_of_code("project.saved"), "Suite");
@@ -234,10 +248,16 @@ mod tests {
         );
         let rows = event_log_rows(&shared);
         assert_eq!(rows.len(), 3);
-        assert_eq!((rows[0].kind, rows[0].source, rows[0].task), (EventType::Info, "Proxy", None));
+        assert_eq!(
+            (rows[0].kind, rows[0].source, rows[0].task),
+            (EventType::Info, "Proxy", None)
+        );
         assert_eq!(rows[1].task, Some(7));
         assert_eq!(rows[1].source, "Scanner");
-        assert_eq!((rows[2].kind, rows[2].source), (EventType::Error, "Scanner"));
+        assert_eq!(
+            (rows[2].kind, rows[2].source),
+            (EventType::Error, "Scanner")
+        );
         // The text lines still get every event, once.
         assert_eq!(shared.events.lock().len(), 3);
         for k in 0..EVENT_LOG_MAX + 5 {
@@ -245,6 +265,9 @@ mod tests {
         }
         let rows = event_log_rows(&shared);
         assert_eq!(rows.len(), EVENT_LOG_MAX);
-        assert_eq!(rows.last().unwrap().message, format!("line {}", EVENT_LOG_MAX + 4));
+        assert_eq!(
+            rows.last().unwrap().message,
+            format!("line {}", EVENT_LOG_MAX + 4)
+        );
     }
 }

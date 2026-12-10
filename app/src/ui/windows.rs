@@ -85,45 +85,57 @@ pub(crate) fn event_log_table(
         .id_salt(salt)
         .max_height(table_h.max(120.0))
         .show(ui, |ui| {
-            table::data_table(ui, salt, &columns, &rows, &mut view.table, row_h, |e, ui| {
-                if selected == Some(e.n) {
-                    let rr = egui::Rect::from_min_size(
-                        ui.cursor().min,
-                        egui::vec2(ui.available_width(), row_h),
-                    );
-                    ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
-                }
-                let colour = match e.kind {
-                    EventType::Critical | EventType::Error => Some(theme::c(theme::BAD)),
-                    _ => Some(theme::ink_dim()),
-                };
-                let row = ui
-                    .horizontal(|ui| {
-                        for (k, cell) in [
-                            crate::timefmt::history_time(e.ts),
-                            e.kind.label().to_string(),
-                            e.source.to_string(),
-                            e.message.clone(),
-                        ]
-                        .into_iter()
-                        .enumerate()
-                        {
-                            let c = if k == 1 { colour } else { Some(theme::ink_dim()) };
-                            table::cell(ui, &columns[k], cell, c, row_h);
-                        }
-                    })
-                    .response
-                    .interact(egui::Sense::click());
-                if row.clicked() {
-                    selected = Some(e.n);
-                }
-                row.context_menu(|ui| {
-                    if ui.button("Copy message").clicked() {
-                        ui.ctx().copy_text(e.message.clone());
-                        ui.close();
+            table::data_table(
+                ui,
+                salt,
+                &columns,
+                &rows,
+                &mut view.table,
+                row_h,
+                |e, ui| {
+                    if selected == Some(e.n) {
+                        let rr = egui::Rect::from_min_size(
+                            ui.cursor().min,
+                            egui::vec2(ui.available_width(), row_h),
+                        );
+                        ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
                     }
-                });
-            });
+                    let colour = match e.kind {
+                        EventType::Critical | EventType::Error => Some(theme::c(theme::BAD)),
+                        _ => Some(theme::ink_dim()),
+                    };
+                    let row = ui
+                        .horizontal(|ui| {
+                            for (k, cell) in [
+                                crate::timefmt::history_time(e.ts),
+                                e.kind.label().to_string(),
+                                e.source.to_string(),
+                                e.message.clone(),
+                            ]
+                            .into_iter()
+                            .enumerate()
+                            {
+                                let c = if k == 1 {
+                                    colour
+                                } else {
+                                    Some(theme::ink_dim())
+                                };
+                                table::cell(ui, &columns[k], cell, c, row_h);
+                            }
+                        })
+                        .response
+                        .interact(egui::Sense::click());
+                    if row.clicked() {
+                        selected = Some(e.n);
+                    }
+                    row.context_menu(|ui| {
+                        if ui.button("Copy message").clicked() {
+                            ui.ctx().copy_text(e.message.clone());
+                            ui.close();
+                        }
+                    });
+                },
+            );
             if rows.is_empty() {
                 hint(
                     ui,

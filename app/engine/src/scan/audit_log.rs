@@ -247,7 +247,10 @@ mod tests {
         assert_eq!(i.insertion_point, ip.describe_short(false));
         assert!(i.insertion_point.contains('q'), "{}", i.insertion_point);
         audit_log_note_found(&shared, std::slice::from_ref(&i), None);
-        assert_eq!(audit_log_rows(&shared)[0].insertion_point, i.insertion_point);
+        assert_eq!(
+            audit_log_rows(&shared)[0].insertion_point,
+            i.insertion_point
+        );
         // A passive issue has none.
         assert!(issue("XSS", false).insertion_point.is_empty());
     }

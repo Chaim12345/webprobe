@@ -2511,7 +2511,10 @@ fn the_audit_log_filters_and_shows_the_selected_rows_issue() {
         "{t:?}"
     );
     // #1411: the Insertion point column.
-    assert!(has(&t, "Insertion point") && has(&t, "q parameter"), "{t:?}");
+    assert!(
+        has(&t, "Insertion point") && has(&t, "q parameter"),
+        "{t:?}"
+    );
     // Information switched off: only the High row.
     app.dash.audit_sev[3] = false;
     let t = render(&mut app);
@@ -2553,7 +2556,8 @@ fn the_event_log_is_scoped_typed_filtered_and_shows_the_selected_event() {
     app.shared.log("Proxy listener started on 127.0.0.1:1");
     app.shared.log("Host probe incomplete: no valid response");
     app.shared.log_for_task(5, "Task 5 ended: 0 issue(s)");
-    app.shared.log("Scan configuration: Scanner note for the live audit");
+    app.shared
+        .log("Scan configuration: Scanner note for the live audit");
     let ctx = egui::Context::default();
     let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 900.0));
     let texts = |out: &egui::FullOutput| -> Vec<String> {
