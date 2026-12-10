@@ -183,11 +183,13 @@ pub struct App {
 }
 
 /// One proxy history row flattened for mirroring: `(id, ts, method, host,
-/// port, path, status, req_len, resp_len, mime)`.
+/// port, path, status, req_len, resp_len, mime, item_uuid)`.
 ///
 /// `ts` and `mime` are carried alongside the fields the Logger stores so the
 /// mirroring step stays pure: it never touches `Shared` and can be tested
-/// without a window or a `net::Shared`.
+/// without a window or a `net::Shared`. `item_uuid` is the history item's
+/// F-26 identity: the mirrored Logger row carries the same value, so one
+/// exchange has one identity (design D1, #1317).
 type HistRow = (
     u64,
     u64,
@@ -199,6 +201,7 @@ type HistRow = (
     usize,
     usize,
     String,
+    Option<String>,
 );
 
 impl App {
@@ -247,6 +250,7 @@ impl App {
                 e.req_raw.len(),
                 e.resp_raw.as_ref().map(|r| r.len()).unwrap_or(e.resp_len),
                 response_mime(e),
+                e.item_uuid.clone(),
             ));
         }
         mirror_history(&mut self.log.logger, &mut self.log.seen, &rows);
@@ -281,7 +285,7 @@ fn mirror_tool_log(logger: &mut logger::Logger, sent: Vec<net::ToolExchange>) {
 /// Append `rows` to `logger` in order, skipping any id at or below `*seen`,
 /// and advance `*seen` to the highest id mirrored. Pure: no locks, no I/O.
 fn mirror_history(logger: &mut logger::Logger, seen: &mut u64, rows: &[HistRow]) {
-    for (id, ts, method, host, port, path, status, req_len, resp_len, mime) in rows {
+    for (id, ts, method, host, port, path, status, req_len, resp_len, mime, item_uuid) in rows {
         if *id <= *seen {
             continue;
         }
@@ -298,6 +302,10 @@ fn mirror_history(logger: &mut logger::Logger, seen: &mut u64, rows: &[HistRow])
             mime: mime.clone(),
             source: "proxy".to_string(),
             hist_id: Some(*id),
+            // F-26 (#1317): one exchange, one identity - the mirrored row
+            // carries the history item's uuid; `push` assigns a fresh one
+            // only when this is `None` (tool rows).
+            item_uuid: item_uuid.clone(),
             ..Default::default() // `push` assigns the logger id
         });
         *seen = (*seen).max(*id);
@@ -1477,7 +1485,24 @@ mod tests {
             42,
             128,
             "text/html".to_string(),
+            None,
         )
+    }
+
+    /// F-26 (#1317, design D1): one exchange, one identity - a mirrored
+    /// Logger row carries the history item's uuid, not a fresh one.
+    #[test]
+    fn mirrored_row_carries_the_history_items_identity() {
+        let mut log = logger::Logger::new(10);
+        let mut seen = 0;
+        let mut r = row(1, "/a");
+        r.10 = Some("0190a5d2-3f4e-7c1b-8f2a-1d2c3b4a5968".to_string());
+        mirror_history(&mut log, &mut seen, &[r]);
+        assert_eq!(log.entries[0].hist_id, Some(1));
+        assert_eq!(
+            log.entries[0].item_uuid.as_deref(),
+            Some("0190a5d2-3f4e-7c1b-8f2a-1d2c3b4a5968")
+        );
     }
 
     #[test]

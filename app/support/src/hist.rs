@@ -49,8 +49,12 @@ pub struct HistEntry {
     /// same request location ("Diff count" column, burp.Zxwu.java:56).
     pub diffs: usize,
     /// F-26 (#1317): stable identity for the team-server design (decision
-    /// D1). `None` until one is assigned at capture or first annotation;
-    /// persisted in the project file. Never an ordering signal.
+    /// D1). Assigned once at capture when the `f26` feature is built in;
+    /// items from before the feature or made outside the capture path
+    /// carry `None` until the team server assigns one at import. Persisted
+    /// in the project file. One exchange has one identity: a Logger row
+    /// mirrored from history carries this same value. Never an ordering
+    /// signal.
     pub item_uuid: Option<String>,
 }
 

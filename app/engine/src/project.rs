@@ -1457,6 +1457,11 @@ pub struct ProjectLoggerEntry {
     /// older files.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub hist_id: Option<u64>,
+    /// F-26 (#1317): the row's stable identity. A row mirrored from
+    /// history carries the history item's uuid (one exchange, one
+    /// identity, design D1); older files load with `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub item_uuid: Option<String>,
 }
 
 /// One Organizer item: a request the user pinned for later.
@@ -4379,6 +4384,7 @@ mod tests {
                 mime: "JSON".into(),
                 source: "proxy".into(),
                 hist_id: Some(7),
+                item_uuid: None,
             }],
             organizer: vec![ProjectOrganizerItem {
                 id: 19,

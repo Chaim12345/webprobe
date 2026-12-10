@@ -57,4 +57,21 @@ mod tests {
         let seen: std::collections::BTreeSet<String> = (0..1000).map(|_| new_item_uuid()).collect();
         assert_eq!(seen.len(), 1000);
     }
+
+    /// F-26 (#1317) review: per-capture cost before the feature can go
+    /// default-on. Run on demand:
+    /// `cargo test -p webprobe-support --features f26 uuid_generation -- --ignored --nocapture`
+    #[test]
+    #[ignore = "throughput probe, not a gate test"]
+    fn uuid_generation_throughput() {
+        const N: u32 = 100_000;
+        let start = std::time::Instant::now();
+        let mut seen = std::collections::BTreeSet::new();
+        for _ in 0..N {
+            seen.insert(new_item_uuid());
+        }
+        let elapsed = start.elapsed();
+        eprintln!("{N} uuids in {elapsed:?}: {:?} per call", elapsed / N);
+        assert_eq!(seen.len(), N as usize, "uniqueness under load");
+    }
 }

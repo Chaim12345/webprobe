@@ -78,8 +78,11 @@ pub struct LogEntry {
     /// The stored request or response was cut at the capture cap.
     pub truncated: bool,
     /// F-26 (#1317): stable identity for the team-server design (decision
-    /// D1). `None` until one is assigned at push or first annotation.
-    /// Never an ordering signal.
+    /// D1). One exchange has one identity: a row mirrored from proxy
+    /// history (`hist_id = Some`) arrives carrying the history item's uuid
+    /// and keeps it; a tool row (`hist_id = None`) gets its own at push
+    /// under the `f26` feature, and a row with none gains one on first
+    /// annotation. Never an ordering signal.
     pub item_uuid: Option<String>,
 }
 
@@ -213,8 +216,11 @@ impl Logger {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         entry.id = id;
-        // F-26 (#1317): stable identity at capture (design D1). Without the
-        // `f26` feature the field stays `None` and nothing changes.
+        // F-26 (#1317): stable identity at capture (design D1). A row
+        // mirrored from proxy history arrives with the history item's uuid
+        // and keeps it (one exchange, one identity); only a row with none
+        // gets a fresh one. Without the `f26` feature the field stays
+        // `None` and nothing changes.
         #[cfg(feature = "f26")]
         if entry.item_uuid.is_none() {
             entry.item_uuid = Some(crate::ids::new_item_uuid());
