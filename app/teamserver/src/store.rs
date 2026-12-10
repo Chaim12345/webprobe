@@ -576,8 +576,10 @@ mod tests {
     fn import_stamps_missing_item_uuids_and_keeps_existing_ones() {
         let dir = crate::test_dir("store-identity");
         let mut data = ProjectData::new_project();
-        let mut minted = webprobe_support::hist::HistEntry::default();
-        minted.item_uuid = Some("client-minted-id".to_string());
+        let minted = webprobe_support::hist::HistEntry {
+            item_uuid: Some("client-minted-id".to_string()),
+            ..Default::default()
+        };
         data.history.push(ProjectHistory::from_entry(&minted));
         data.history.push(ProjectHistory::from_entry(
             &webprobe_support::hist::HistEntry::default(),

@@ -519,8 +519,10 @@ mod tests {
 
     fn project_doc_with_item(uuid: &str) -> Vec<u8> {
         let mut data = webprobe_engine::project::ProjectData::new_project();
-        let mut entry = webprobe_support::hist::HistEntry::default();
-        entry.item_uuid = Some(uuid.to_string());
+        let entry = webprobe_support::hist::HistEntry {
+            item_uuid: Some(uuid.to_string()),
+            ..Default::default()
+        };
         data.history
             .push(webprobe_engine::project::ProjectHistory::from_entry(&entry));
         serde_json::to_vec(&data).expect("doc")

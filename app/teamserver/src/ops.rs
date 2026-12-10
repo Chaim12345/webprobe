@@ -171,14 +171,16 @@ pub struct AuditFields {
 pub struct Rejection {
     pub status: u16,
     pub reason: String,
-    pub audit: AuditFields,
+    // Boxed to keep the Err variant small (clippy::result_large_err);
+    // field access auto-derefs at every use site.
+    pub audit: Box<AuditFields>,
 }
 
 fn reject(status: u16, reason: &str, audit: AuditFields) -> Rejection {
     Rejection {
         status,
         reason: reason.to_string(),
-        audit,
+        audit: Box::new(audit),
     }
 }
 
