@@ -690,12 +690,20 @@ final class Ui {
     }
 
     static Range range(int start, int end) {
-        return Api.obj()
-                .on("startIndexInclusive", a -> start)
-                .on("endIndexExclusive", a -> end)
-                .on("contains", a -> { int i = ((Number) a[0]).intValue(); return i >= start && i < end; })
-                .text(start + ".." + end)
-                .as(Range.class);
+        return new RangeV(start, end);
+    }
+
+    /** burp.Zx4t: a value, printed as "[start, end]". */
+    record RangeV(int start, int end) implements Range {
+        @Override public int startIndexInclusive() { return start; }
+        @Override public int endIndexExclusive() { return end; }
+        @Override public boolean contains(int i) { return start <= i && i < end; }
+        @Override public String toString() { return "[" + start + ", " + end + "]"; }
+    }
+
+    /** burp.Zg9_: a record over its range. */
+    record MarkerV(Range range) implements burp.api.montoya.core.Marker {
+        @Override public String toString() { return "Marker{range=" + range + "}"; }
     }
 
     // ------------------------------------------------------------ extension-provided editors

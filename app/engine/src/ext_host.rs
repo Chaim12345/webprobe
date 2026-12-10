@@ -5317,9 +5317,10 @@ mod tests {
         );
     }
 
-    /// HttpRequest, HttpResponse, HttpParameter and HttpService give what
-    /// Burp's own message classes give on the same corpus (464 calls:
-    /// parsing, parameter offsets, every with* edit, cookies, MIME types),
+    /// HttpRequest, HttpResponse, HttpParameter, HttpService,
+    /// HttpRequestResponse, Marker, Range and Annotations give what Burp's own
+    /// classes give on the same corpus (parsing, parameter offsets, every
+    /// with* edit, markers, equality, cookies, MIME types),
     /// exceptions included. The golden file comes from Burp 2026.7.1's
     /// factory (burp.Zsdk) run headless
     /// (qa/burp-captures-2026-12-09/montoya-http, BurpHttpProbe.java); lines

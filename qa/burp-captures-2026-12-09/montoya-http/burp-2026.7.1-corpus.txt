@@ -360,6 +360,158 @@ svc(h) => throws IllegalArgumentException
 svc(url) => "h.test:9 tls \u0022https://h.test:9\u0022"
 svc(h,tls) => "h.test:443 tls \u0022https://h.test\u0022"
 param.type => MULTIPART_ATTRIBUTE
+marker.str => "Marker{range=[0, 3]}"
+range.str => "[5, 9]"
+range.contains => "false,true"
+range.eq => "true,true"
+range.neg => "-1..-5"
+marker.eq => true
+marker.null => throws IllegalArgumentException
+req.markers => "[]"
+req.withMarkers => "[0..3,5..9]"
+req.withMarkersEmpty => "[]"
+req.withMarkersNull => "null"
+req.m.body => "[0..3,5..9]"
+req.m.hdr => "[0..3,5..9]"
+req.m.method => "[0..3,5..9]"
+req.m.path => "[0..3,5..9]"
+req.m.param => "[0..3,5..9]"
+req.m.service => "[0..3,5..9]"
+req.m.toggle => "[0..3,5..9]"
+req.m.temp => "[0..3,5..9]"
+req.m.str => true
+resp.markers => "[]"
+resp.withMarkers => "[5..9]"
+resp.m.body => "[5..9]"
+resp.m.status => "[5..9]"
+resp.m.hdr => "[]"
+resp.m.temp => "[5..9]"
+resp.m.upd => "[]"
+resp.m.rm => "[]"
+resp.m.reason => "[5..9]"
+resp.m.version => "[5..9]"
+resp.m.bodyBytes => "[5..9]"
+req.eq => "true,true"
+req.eqMarkers => "false,true"
+req.eqNoSvc => "false,true"
+req.eqOtherSvc => false
+req.eqString => false
+resp.eq => "true,true"
+resp.eqMarkers => "false,true"
+marker.hash => true
+rr => hasResp=true status=200 url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" svc=h.test:8443 tls "https://h.test:8443" ct=NONE reqM=[] respM=[] ann=""/false NONE/false "Annotations{comment='', highlightColor=NONE}" timing=false str="HttpRequestResponse{httpRequest=GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a, httpResponse=HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx, messageAnnotations=Annotations{comment='', highlightColor=NONE}}"
+rr.contains(HOST,cs) => false
+rr.contains(host,ci) => true
+rr.contains(note,ci) => false
+rr.contains(note,cs) => false
+rr.contains(OK,cs) => true
+rr.contains(re) => true
+rr.contains(reMiss) => false
+rr.contains(empty) => true
+rr.withAnn => hasResp=true status=200 url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" svc=h.test:8443 tls "https://h.test:8443" ct=NONE reqM=[] respM=[] ann="w"/true BLUE/true "Annotations{comment='w', highlightColor=BLUE}" timing=false str="HttpRequestResponse{httpRequest=GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a, httpResponse=HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx, messageAnnotations=Annotations{comment='w', highlightColor=BLUE}}"
+rr.withAnnNull => hasResp=true status=200 url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" svc=h.test:8443 tls "https://h.test:8443" ct=NONE reqM=[] respM=[] ann=null timing=false str="HttpRequestResponse{httpRequest=GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a, httpResponse=HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx, messageAnnotations=null}"
+rr.withReqM => hasResp=true status=200 url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" svc=h.test:8443 tls "https://h.test:8443" ct=NONE reqM=[0..3] respM=[] ann=""/false NONE/false "Annotations{comment='', highlightColor=NONE}" timing=false str="HttpRequestResponse{httpRequest=GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a, httpResponse=HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx, messageAnnotations=Annotations{comment='', highlightColor=NONE}}"
+rr.withRespM => hasResp=true status=200 url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" svc=h.test:8443 tls "https://h.test:8443" ct=NONE reqM=[] respM=[5..9] ann=""/false NONE/false "Annotations{comment='', highlightColor=NONE}" timing=false str="HttpRequestResponse{httpRequest=GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a, httpResponse=HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx, messageAnnotations=Annotations{comment='', highlightColor=NONE}}"
+rr.temp => hasResp=true status=200 url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" svc=h.test:8443 tls "https://h.test:8443" ct=NONE reqM=[] respM=[] ann=""/false NONE/false "Annotations{comment='', highlightColor=NONE}" timing=false str="HttpRequestResponse{httpRequest=GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a, httpResponse=HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx, messageAnnotations=Annotations{comment='', highlightColor=NONE}}"
+rr.tempEq => true
+rr.selfEq => true
+rrNoResp => hasResp=false status=-1 url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" svc=h.test:8443 tls "https://h.test:8443" ct=NONE reqM=[] respM=[] ann=""/false NONE/false "Annotations{comment='', highlightColor=NONE}" timing=false str="HttpRequestResponse{httpRequest=GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a, httpResponse=null, messageAnnotations=Annotations{comment='', highlightColor=NONE}}"
+rrNoResp.contains(HOST,cs) => false
+rrNoResp.contains(host,ci) => true
+rrNoResp.contains(note,ci) => false
+rrNoResp.contains(note,cs) => false
+rrNoResp.contains(OK,cs) => false
+rrNoResp.contains(re) => true
+rrNoResp.contains(reMiss) => false
+rrNoResp.contains(empty) => true
+rrNoResp.withAnn => hasResp=false status=-1 url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" svc=h.test:8443 tls "https://h.test:8443" ct=NONE reqM=[] respM=[] ann="w"/true BLUE/true "Annotations{comment='w', highlightColor=BLUE}" timing=false str="HttpRequestResponse{httpRequest=GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a, httpResponse=null, messageAnnotations=Annotations{comment='w', highlightColor=BLUE}}"
+rrNoResp.withAnnNull => hasResp=false status=-1 url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" svc=h.test:8443 tls "https://h.test:8443" ct=NONE reqM=[] respM=[] ann=null timing=false str="HttpRequestResponse{httpRequest=GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a, httpResponse=null, messageAnnotations=null}"
+rrNoResp.withReqM => hasResp=false status=-1 url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" svc=h.test:8443 tls "https://h.test:8443" ct=NONE reqM=[0..3] respM=[] ann=""/false NONE/false "Annotations{comment='', highlightColor=NONE}" timing=false str="HttpRequestResponse{httpRequest=GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a, httpResponse=null, messageAnnotations=Annotations{comment='', highlightColor=NONE}}"
+rrNoResp.withRespM => hasResp=false status=-1 url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" svc=h.test:8443 tls "https://h.test:8443" ct=NONE reqM=[] respM=[] ann=""/false NONE/false "Annotations{comment='', highlightColor=NONE}" timing=false str="HttpRequestResponse{httpRequest=GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a, httpResponse=null, messageAnnotations=Annotations{comment='', highlightColor=NONE}}"
+rrNoResp.temp => hasResp=false status=-1 url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" svc=h.test:8443 tls "https://h.test:8443" ct=NONE reqM=[] respM=[] ann=""/false NONE/false "Annotations{comment='', highlightColor=NONE}" timing=false str="HttpRequestResponse{httpRequest=GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a, httpResponse=null, messageAnnotations=Annotations{comment='', highlightColor=NONE}}"
+rrNoResp.tempEq => true
+rrNoResp.selfEq => true
+rrAnn => hasResp=true status=200 url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" svc=h.test:8443 tls "https://h.test:8443" ct=NONE reqM=[] respM=[] ann="Note HOST here"/true RED/true "Annotations{comment='Note HOST here', highlightColor=RED}" timing=false str="HttpRequestResponse{httpRequest=GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a, httpResponse=HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx, messageAnnotations=Annotations{comment='Note HOST here', highlightColor=RED}}"
+rrAnn.contains(HOST,cs) => true
+rrAnn.contains(host,ci) => true
+rrAnn.contains(note,ci) => true
+rrAnn.contains(note,cs) => false
+rrAnn.contains(OK,cs) => true
+rrAnn.contains(re) => true
+rrAnn.contains(reMiss) => false
+rrAnn.contains(empty) => true
+rrAnn.withAnn => hasResp=true status=200 url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" svc=h.test:8443 tls "https://h.test:8443" ct=NONE reqM=[] respM=[] ann="w"/true BLUE/true "Annotations{comment='w', highlightColor=BLUE}" timing=false str="HttpRequestResponse{httpRequest=GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a, httpResponse=HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx, messageAnnotations=Annotations{comment='w', highlightColor=BLUE}}"
+rrAnn.withAnnNull => hasResp=true status=200 url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" svc=h.test:8443 tls "https://h.test:8443" ct=NONE reqM=[] respM=[] ann=null timing=false str="HttpRequestResponse{httpRequest=GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a, httpResponse=HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx, messageAnnotations=null}"
+rrAnn.withReqM => hasResp=true status=200 url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" svc=h.test:8443 tls "https://h.test:8443" ct=NONE reqM=[0..3] respM=[] ann="Note HOST here"/true RED/true "Annotations{comment='Note HOST here', highlightColor=RED}" timing=false str="HttpRequestResponse{httpRequest=GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a, httpResponse=HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx, messageAnnotations=Annotations{comment='Note HOST here', highlightColor=RED}}"
+rrAnn.withRespM => hasResp=true status=200 url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" svc=h.test:8443 tls "https://h.test:8443" ct=NONE reqM=[] respM=[5..9] ann="Note HOST here"/true RED/true "Annotations{comment='Note HOST here', highlightColor=RED}" timing=false str="HttpRequestResponse{httpRequest=GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a, httpResponse=HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx, messageAnnotations=Annotations{comment='Note HOST here', highlightColor=RED}}"
+rrAnn.temp => hasResp=true status=200 url="https://h.test:8443/a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20" svc=h.test:8443 tls "https://h.test:8443" ct=NONE reqM=[] respM=[] ann="Note HOST here"/true RED/true "Annotations{comment='Note HOST here', highlightColor=RED}" timing=false str="HttpRequestResponse{httpRequest=GET /a/b.php?x=1&y=%41&x=2&flag&=v&a%5B%5D=3&e=%E9+%20 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000a\u000d\u000a, httpResponse=HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx, messageAnnotations=Annotations{comment='Note HOST here', highlightColor=RED}}"
+rrAnn.tempEq => true
+rrAnn.selfEq => true
+rrNull => hasResp=false status=-1 url=null svc=null ct=UNKNOWN reqM=[] respM=[] ann=""/false NONE/false "Annotations{comment='', highlightColor=NONE}" timing=false str="HttpRequestResponse{httpRequest=null, httpResponse=null, messageAnnotations=Annotations{comment='', highlightColor=NONE}}"
+rrNull.contains(HOST,cs) => false
+rrNull.contains(host,ci) => false
+rrNull.contains(note,ci) => false
+rrNull.contains(note,cs) => false
+rrNull.contains(OK,cs) => false
+rrNull.contains(re) => false
+rrNull.contains(reMiss) => false
+rrNull.contains(empty) => true
+rrNull.withAnn => hasResp=false status=-1 url=null svc=null ct=UNKNOWN reqM=[] respM=[] ann="w"/true BLUE/true "Annotations{comment='w', highlightColor=BLUE}" timing=false str="HttpRequestResponse{httpRequest=null, httpResponse=null, messageAnnotations=Annotations{comment='w', highlightColor=BLUE}}"
+rrNull.withAnnNull => hasResp=false status=-1 url=null svc=null ct=UNKNOWN reqM=[] respM=[] ann=null timing=false str="HttpRequestResponse{httpRequest=null, httpResponse=null, messageAnnotations=null}"
+rrNull.withReqM => hasResp=false status=-1 url=null svc=null ct=UNKNOWN reqM=[] respM=[] ann=""/false NONE/false "Annotations{comment='', highlightColor=NONE}" timing=false str="HttpRequestResponse{httpRequest=null, httpResponse=null, messageAnnotations=Annotations{comment='', highlightColor=NONE}}"
+rrNull.withRespM => hasResp=false status=-1 url=null svc=null ct=UNKNOWN reqM=[] respM=[] ann=""/false NONE/false "Annotations{comment='', highlightColor=NONE}" timing=false str="HttpRequestResponse{httpRequest=null, httpResponse=null, messageAnnotations=Annotations{comment='', highlightColor=NONE}}"
+rrNull.temp => hasResp=false status=-1 url=null svc=null ct=UNKNOWN reqM=[] respM=[] ann=""/false NONE/false "Annotations{comment='', highlightColor=NONE}" timing=false str="HttpRequestResponse{httpRequest=null, httpResponse=null, messageAnnotations=Annotations{comment='', highlightColor=NONE}}"
+rrNull.tempEq => true
+rrNull.selfEq => true
+rrBare => hasResp=true status=200 url="/" svc=null ct=NONE reqM=[] respM=[] ann=""/false NONE/false "Annotations{comment='', highlightColor=NONE}" timing=false str="HttpRequestResponse{httpRequest=GET / HTTP/1.1\u000d\u000a\u000d\u000a, httpResponse=HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx, messageAnnotations=Annotations{comment='', highlightColor=NONE}}"
+rrBare.contains(HOST,cs) => false
+rrBare.contains(host,ci) => false
+rrBare.contains(note,ci) => false
+rrBare.contains(note,cs) => false
+rrBare.contains(OK,cs) => true
+rrBare.contains(re) => true
+rrBare.contains(reMiss) => false
+rrBare.contains(empty) => true
+rrBare.withAnn => hasResp=true status=200 url="/" svc=null ct=NONE reqM=[] respM=[] ann="w"/true BLUE/true "Annotations{comment='w', highlightColor=BLUE}" timing=false str="HttpRequestResponse{httpRequest=GET / HTTP/1.1\u000d\u000a\u000d\u000a, httpResponse=HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx, messageAnnotations=Annotations{comment='w', highlightColor=BLUE}}"
+rrBare.withAnnNull => hasResp=true status=200 url="/" svc=null ct=NONE reqM=[] respM=[] ann=null timing=false str="HttpRequestResponse{httpRequest=GET / HTTP/1.1\u000d\u000a\u000d\u000a, httpResponse=HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx, messageAnnotations=null}"
+rrBare.withReqM => hasResp=true status=200 url="/" svc=null ct=NONE reqM=[0..3] respM=[] ann=""/false NONE/false "Annotations{comment='', highlightColor=NONE}" timing=false str="HttpRequestResponse{httpRequest=GET / HTTP/1.1\u000d\u000a\u000d\u000a, httpResponse=HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx, messageAnnotations=Annotations{comment='', highlightColor=NONE}}"
+rrBare.withRespM => hasResp=true status=200 url="/" svc=null ct=NONE reqM=[] respM=[5..9] ann=""/false NONE/false "Annotations{comment='', highlightColor=NONE}" timing=false str="HttpRequestResponse{httpRequest=GET / HTTP/1.1\u000d\u000a\u000d\u000a, httpResponse=HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx, messageAnnotations=Annotations{comment='', highlightColor=NONE}}"
+rrBare.temp => hasResp=true status=200 url="/" svc=null ct=NONE reqM=[] respM=[] ann=""/false NONE/false "Annotations{comment='', highlightColor=NONE}" timing=false str="HttpRequestResponse{httpRequest=GET / HTTP/1.1\u000d\u000a\u000d\u000a, httpResponse=HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx, messageAnnotations=Annotations{comment='', highlightColor=NONE}}"
+rrBare.tempEq => true
+rrBare.selfEq => true
+rrJson => hasResp=false status=-1 url="https://h.test:8443/api?q=1" svc=h.test:8443 tls "https://h.test:8443" ct=JSON reqM=[] respM=[] ann=""/false GREEN/true "Annotations{comment='', highlightColor=GREEN}" timing=false str="HttpRequestResponse{httpRequest=POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 62\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}, httpResponse=null, messageAnnotations=Annotations{comment='', highlightColor=GREEN}}"
+rrJson.contains(HOST,cs) => false
+rrJson.contains(host,ci) => true
+rrJson.contains(note,ci) => false
+rrJson.contains(note,cs) => false
+rrJson.contains(OK,cs) => false
+rrJson.contains(re) => true
+rrJson.contains(reMiss) => false
+rrJson.contains(empty) => true
+rrJson.withAnn => hasResp=false status=-1 url="https://h.test:8443/api?q=1" svc=h.test:8443 tls "https://h.test:8443" ct=JSON reqM=[] respM=[] ann="w"/true BLUE/true "Annotations{comment='w', highlightColor=BLUE}" timing=false str="HttpRequestResponse{httpRequest=POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 62\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}, httpResponse=null, messageAnnotations=Annotations{comment='w', highlightColor=BLUE}}"
+rrJson.withAnnNull => hasResp=false status=-1 url="https://h.test:8443/api?q=1" svc=h.test:8443 tls "https://h.test:8443" ct=JSON reqM=[] respM=[] ann=null timing=false str="HttpRequestResponse{httpRequest=POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 62\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}, httpResponse=null, messageAnnotations=null}"
+rrJson.withReqM => hasResp=false status=-1 url="https://h.test:8443/api?q=1" svc=h.test:8443 tls "https://h.test:8443" ct=JSON reqM=[0..3] respM=[] ann=""/false GREEN/true "Annotations{comment='', highlightColor=GREEN}" timing=false str="HttpRequestResponse{httpRequest=POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 62\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}, httpResponse=null, messageAnnotations=Annotations{comment='', highlightColor=GREEN}}"
+rrJson.withRespM => hasResp=false status=-1 url="https://h.test:8443/api?q=1" svc=h.test:8443 tls "https://h.test:8443" ct=JSON reqM=[] respM=[] ann=""/false GREEN/true "Annotations{comment='', highlightColor=GREEN}" timing=false str="HttpRequestResponse{httpRequest=POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 62\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}, httpResponse=null, messageAnnotations=Annotations{comment='', highlightColor=GREEN}}"
+rrJson.temp => hasResp=false status=-1 url="https://h.test:8443/api?q=1" svc=h.test:8443 tls "https://h.test:8443" ct=JSON reqM=[] respM=[] ann=""/false GREEN/true "Annotations{comment='', highlightColor=GREEN}" timing=false str="HttpRequestResponse{httpRequest=POST /api?q=1 HTTP/1.1\u000d\u000aHost: h.test\u000d\u000aContent-Type: application/json\u000d\u000aContent-Length: 62\u000d\u000a\u000d\u000a{\u0022a\u0022:1,\u0022b\u0022:\u0022x\u0022,\u0022c\u0022:{\u0022d\u0022:[1,2,{\u0022e\u0022:\u0022f\u0022}]},\u0022g\u0022:true,\u0022h\u0022:null}, httpResponse=null, messageAnnotations=Annotations{comment='', highlightColor=GREEN}}"
+rrJson.tempEq => true
+rrJson.selfEq => true
+rr.eqSame => true
+rr.hash => true
+rr.eqAnn => true
+rr.eqAnnDiff => false
+rr.eqCopy => true
+rr.annShared => "changed"
+ann => "n"/true BLUE/true "Annotations{comment='n', highlightColor=BLUE}"
+ann.empty => ""/false NONE/false "Annotations{comment='', highlightColor=NONE}"
+ann.color => ""/false ORANGE/true "Annotations{comment='', highlightColor=ORANGE}"
+ann.nullNotes => ""/false NONE/false "Annotations{comment='', highlightColor=NONE}"
+ann.eq => true
+ann.hash => true
+ann.withNotesNull => ""/false BLUE/true "Annotations{comment='', highlightColor=BLUE}"
+ann.withColorNull => "n"/true null/true "Annotations{comment='n', highlightColor=null}"
+ann.setNull => null/false null/true "Annotations{comment='null', highlightColor=null}"
+ann.setEmpty => ""/false NONE/false "Annotations{comment='', highlightColor=NONE}"
+ann.withKeeps => "\u0022n\u0022/true BLUE/true \u0022Annotations{comment='n', highlightColor=BLUE}\u0022 | \u0022m\u0022/true BLUE/true \u0022Annotations{comment='m', highlightColor=BLUE}\u0022"
 resp[0] => status=200 reason="OK" ver="HTTP/1.1" bodyOffset=234 mime=HTML stated=HTML inferred=HTML | "s"="1" domain=null path="/app" exp=none | "t"="a b" domain=null path=null exp=2037-10-21T07:28:00Z | "u"="" domain=null path=null exp=none | "bad"="" domain=null path=null exp=none || raw="HTTP/1.1 200 OK\u000d\u000aContent-Type: text/html; charset=utf-8\u000d\u000aSet-Cookie: s=1; Path=/app; Domain=h.test; HttpOnly\u000d\u000aSet-Cookie: t=a b; Expires=Wed, 21 Oct 2037 07:28:00 GMT\u000d\u000aSet-Cookie: u=; Max-Age=0\u000d\u000aSet-Cookie: bad\u000d\u000aContent-Length: 27\u000d\u000a\u000d\u000a<html><b>hi</b></html>\u000d\u000axx"
 resp[0].2xx => true
 resp[0].cookie(t) => "t"="a b" domain=null path=null exp=2037-10-21T07:28:00Z

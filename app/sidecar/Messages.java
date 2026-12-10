@@ -6,6 +6,7 @@
 import burp.api.montoya.core.Annotations;
 import burp.api.montoya.core.ByteArray;
 import burp.api.montoya.core.HighlightColor;
+import burp.api.montoya.core.Marker;
 import burp.api.montoya.core.ToolSource;
 import burp.api.montoya.core.ToolType;
 import burp.api.montoya.http.HttpService;
@@ -341,6 +342,11 @@ final class Messages {
     };
 
     static Object request(byte[] raw, Svc svc, Api.Obj extra, Class<?> iface) {
+        return request(raw, svc, extra, iface, List.of());
+    }
+
+    /** As above with Burp's marker list, which every edit keeps (burp.Zbvg). */
+    static Object request(byte[] raw, Svc svc, Api.Obj extra, Class<?> iface, List<Marker> ms) {
         Raw r = Raw.parse(raw);
         Api.Obj o = Api.obj();
         common(o, raw, r);
@@ -395,55 +401,59 @@ final class Messages {
              }
              return false;
          })
-         .on("copyToTempFile", a -> request(raw, svc, null, HttpRequest.class))
+         .on("copyToTempFile", a -> request(raw, svc, null, HttpRequest.class, ms))
          .on("withService", a -> {
              if (a[0] == null) throw new IllegalArgumentException("service cannot be null");
-             return request(raw, svcOf((HttpService) a[0]), null, HttpRequest.class);
+             return request(raw, svcOf((HttpService) a[0]), null, HttpRequest.class, ms);
          })
          .on("withPath", a -> {
              if (a[0] == null) throw new IllegalArgumentException("Path cannot be null");
-             return request(BurpHttp.splice(raw, l.targetStart, l.targetEnd, String.valueOf(a[0])), svc, null, HttpRequest.class);
+             return request(BurpHttp.splice(raw, l.targetStart, l.targetEnd, String.valueOf(a[0])), svc, null, HttpRequest.class, ms);
          })
          .on("withMethod", a -> {
              if (a[0] == null) throw new IllegalArgumentException("Method cannot be null");
-             return request(BurpHttp.splice(raw, 0, l.methodEnd, String.valueOf(a[0])), svc, null, HttpRequest.class);
+             return request(BurpHttp.splice(raw, 0, l.methodEnd, String.valueOf(a[0])), svc, null, HttpRequest.class, ms);
          })
          .on("withHeader", a -> {
              String[] h = headerArgs(a);
              boolean exact = false;
              for (BurpHttp.H x : BurpHttp.headers(raw)) if (x.name.equals(h[0])) exact = true;
-             return request(exact ? BurpHttp.setHeader(raw, h[0], h[1], false) : BurpHttp.addHeader(raw, h[0], h[1]), svc, null, HttpRequest.class);
+             return request(exact ? BurpHttp.setHeader(raw, h[0], h[1], false) : BurpHttp.addHeader(raw, h[0], h[1]), svc, null, HttpRequest.class, ms);
          })
-         .on("withAddedHeader", a -> { String[] h = headerArgs(a); return request(BurpHttp.addHeader(raw, h[0], h[1]), svc, null, HttpRequest.class); })
+         .on("withAddedHeader", a -> { String[] h = headerArgs(a); return request(BurpHttp.addHeader(raw, h[0], h[1]), svc, null, HttpRequest.class, ms); })
          .on("withAddedHeaders", a -> {
              byte[] out = raw;
              for (Object h : many(a)) { String[] p = headerArgs(new Object[] { h }); out = BurpHttp.addHeader(out, p[0], p[1]); }
-             return request(out, svc, null, HttpRequest.class);
+             return request(out, svc, null, HttpRequest.class, ms);
          })
          .on("withDefaultHeaders", a -> {
              byte[] out = raw;
              for (String[] h : DEFAULT_HEADERS) out = BurpHttp.addHeader(out, h[0], h[1]);
-             return request(out, svc, null, HttpRequest.class);
+             return request(out, svc, null, HttpRequest.class, ms);
          })
-         .on("withUpdatedHeader", a -> { String[] h = headerArgs(a); return request(BurpHttp.setHeader(raw, h[0], h[1], false), svc, null, HttpRequest.class); })
+         .on("withUpdatedHeader", a -> { String[] h = headerArgs(a); return request(BurpHttp.setHeader(raw, h[0], h[1], false), svc, null, HttpRequest.class, ms); })
          .on("withUpdatedHeaders", a -> {
              byte[] out = raw;
              for (Object h : many(a)) { String[] p = headerArgs(new Object[] { h }); out = BurpHttp.setHeader(out, p[0], p[1], false); }
-             return request(out, svc, null, HttpRequest.class);
+             return request(out, svc, null, HttpRequest.class, ms);
          })
-         .on("withRemovedHeader", a -> request(BurpHttp.removeHeader(raw, a[0] instanceof HttpHeader h ? h.name() : String.valueOf(a[0])), svc, null, HttpRequest.class))
+         .on("withRemovedHeader", a -> request(BurpHttp.removeHeader(raw, a[0] instanceof HttpHeader h ? h.name() : String.valueOf(a[0])), svc, null, HttpRequest.class, ms))
          .on("withRemovedHeaders", a -> {
              byte[] out = raw;
              for (Object h : many(a)) out = BurpHttp.removeHeader(out, h instanceof HttpHeader hh ? hh.name() : String.valueOf(h));
-             return request(out, svc, null, HttpRequest.class);
+             return request(out, svc, null, HttpRequest.class, ms);
          })
-         .on("withBody", a -> request(BurpHttp.setBody(raw, bodyArg(a[0])), svc, null, HttpRequest.class))
-         .on("withParameter", a -> request(editParams(raw, many(a), 's'), svc, null, HttpRequest.class))
-         .on("withAddedParameters", a -> request(editParams(raw, many(a), 'a'), svc, null, HttpRequest.class))
-         .on("withUpdatedParameters", a -> request(editParams(raw, many(a), 'u'), svc, null, HttpRequest.class))
-         .on("withRemovedParameters", a -> request(editParams(raw, many(a), 'r'), svc, null, HttpRequest.class))
-         .on("withTransformationApplied", a -> request(BurpHttp.toggle(raw), svc, null, HttpRequest.class))
-         .on("withMarkers", a -> request(raw, svc, null, HttpRequest.class))
+         .on("withBody", a -> request(BurpHttp.setBody(raw, bodyArg(a[0])), svc, null, HttpRequest.class, ms))
+         .on("withParameter", a -> request(editParams(raw, many(a), 's'), svc, null, HttpRequest.class, ms))
+         .on("withAddedParameters", a -> request(editParams(raw, many(a), 'a'), svc, null, HttpRequest.class, ms))
+         .on("withUpdatedParameters", a -> request(editParams(raw, many(a), 'u'), svc, null, HttpRequest.class, ms))
+         .on("withRemovedParameters", a -> request(editParams(raw, many(a), 'r'), svc, null, HttpRequest.class, ms))
+         .on("withTransformationApplied", a -> request(BurpHttp.toggle(raw), svc, null, HttpRequest.class, ms))
+         .on("withMarkers", a -> request(raw, svc, null, HttpRequest.class, markersArg(a)))
+         .on("markers", a -> ms)
+         .state(new Msg(raw, noService ? null : svc, ms))
+         .on("equals", a -> a[0] != null && Api.stateOf(a[0]) instanceof Msg m && m.request && m.equals(new Msg(raw, noService ? null : svc, ms)))
+         .on("hashCode", a -> new Msg(raw, noService ? null : svc, ms).hashCode())
          .text(new String(raw, L1));
         if (extra != null) o.impl.putAll(extra.impl);
         return Api.make(new Class<?>[] { iface }, o);
@@ -531,6 +541,12 @@ final class Messages {
     // ------------------------------------------------------------ responses
 
     static Object response(byte[] raw, Api.Obj extra, Class<?> iface) {
+        return response(raw, extra, iface, List.of());
+    }
+
+    /** As above with Burp's marker list: status-line, body and temp-file
+     *  edits keep it; header edits start a new empty list (burp.Ziwz). */
+    static Object response(byte[] raw, Api.Obj extra, Class<?> iface, List<Marker> ms) {
         Raw r = Raw.parse(raw);
         Api.Obj o = Api.obj();
         common(o, raw, r);
@@ -579,10 +595,10 @@ final class Messages {
          .on("inferredMimeType", a -> mime(inf.get()))
          .on("mimeType", a -> mime(stated != 0 ? stated : inf.get()))
          .on("isStatusCodeClass", a -> ((burp.api.montoya.http.message.StatusCodeClass) a[0]).contains(st.code()))
-         .on("copyToTempFile", a -> response(raw, null, HttpResponse.class))
-         .on("withStatusCode", a -> response(BurpHttp.statusLine(raw, st.version, String.valueOf(((Number) a[0]).intValue()), st.reason), null, HttpResponse.class))
-         .on("withReasonPhrase", a -> response(BurpHttp.statusLine(raw, st.version, st.status, String.valueOf(a[0])), null, HttpResponse.class))
-         .on("withHttpVersion", a -> response(BurpHttp.statusLine(raw, String.valueOf(a[0]), st.status, st.reason), null, HttpResponse.class))
+         .on("copyToTempFile", a -> response(raw, null, HttpResponse.class, ms))
+         .on("withStatusCode", a -> response(BurpHttp.statusLine(raw, st.version, String.valueOf(((Number) a[0]).intValue()), st.reason), null, HttpResponse.class, ms))
+         .on("withReasonPhrase", a -> response(BurpHttp.statusLine(raw, st.version, st.status, String.valueOf(a[0])), null, HttpResponse.class, ms))
+         .on("withHttpVersion", a -> response(BurpHttp.statusLine(raw, String.valueOf(a[0]), st.status, st.reason), null, HttpResponse.class, ms))
          .on("withAddedHeader", a -> { String[] h = headerArgs(a); return response(BurpHttp.addHeader(raw, h[0], h[1]), null, HttpResponse.class); })
          .on("withAddedHeaders", a -> {
              byte[] out = raw;
@@ -601,8 +617,12 @@ final class Messages {
              for (Object h : many(a)) out = BurpHttp.removeHeaderExact(out, h instanceof HttpHeader hh ? hh.name() : String.valueOf(h));
              return response(out, null, HttpResponse.class);
          })
-         .on("withBody", a -> response(raw.length == 0 ? bodyArg(a[0]) : BurpHttp.setBody(raw, bodyArg(a[0])), null, HttpResponse.class))
-         .on("withMarkers", a -> response(raw, null, HttpResponse.class))
+         .on("withBody", a -> response(raw.length == 0 ? bodyArg(a[0]) : BurpHttp.setBody(raw, bodyArg(a[0])), null, HttpResponse.class, ms))
+         .on("withMarkers", a -> response(raw, null, HttpResponse.class, markersArg(a)))
+         .on("markers", a -> ms)
+         .state(new Msg(raw, ms))
+         .on("equals", a -> a[0] != null && Api.stateOf(a[0]) instanceof Msg m && !m.request && m.equals(new Msg(raw, ms)))
+         .on("hashCode", a -> new Msg(raw, ms).hashCode())
          .onP("attributes", (self, proxy, a) -> VariationAnalysis.attributes((HttpResponse) proxy, a))
          .onP("keywordCounts", (self, proxy, a) -> KeywordAnalysis.keywordCounts((HttpResponse) proxy, a))
          .text(new String(raw, L1));
@@ -643,38 +663,105 @@ final class Messages {
         return null;
     }
 
+    /** The value a request or response compares by: bytes, service and
+     *  markers (burp.Zbvg / Ziwz equals). */
+    static final class Msg {
+        final boolean request;
+        final byte[] raw;
+        final Svc svc;
+        final List<Marker> ms;
+
+        Msg(byte[] raw, Svc svc, List<Marker> ms) { this.request = true; this.raw = raw; this.svc = svc; this.ms = ms; }
+        Msg(byte[] raw, List<Marker> ms) { this.request = false; this.raw = raw; this.svc = null; this.ms = ms; }
+
+        @Override public boolean equals(Object x) {
+            return x instanceof Msg m && m.request == request && Arrays.equals(m.raw, raw) && java.util.Objects.equals(m.svc, svc) && java.util.Objects.equals(m.ms, ms);
+        }
+
+        @Override public int hashCode() { return java.util.Objects.hash(request, Arrays.hashCode(raw), svc, ms); }
+    }
+
+    /** withMarkers(List) or withMarkers(Marker...): Burp keeps a null list and
+     *  copies an array with List.of (which refuses null entries). */
+    @SuppressWarnings("unchecked")
+    static List<Marker> markersArg(Object[] a) {
+        if (a.length == 1 && a[0] instanceof Marker[] arr) return List.of(arr);
+        if (a.length == 1 && (a[0] == null || a[0] instanceof List)) return (List<Marker>) a[0];
+        List<Marker> out = new ArrayList<>();
+        for (Object x : a) out.add((Marker) x);
+        return List.copyOf(out);
+    }
+
     static HttpRequestResponse requestResponse(HttpRequest req, HttpResponse resp, Annotations ann) {
+        return requestResponse(req, resp, ann, null);
+    }
+
+    /** burp.Zxoe: every accessor tolerates a missing request or response;
+     *  contains() also searches the notes; the annotations object is shared. */
+    static HttpRequestResponse requestResponse(HttpRequest req, HttpResponse resp, Annotations ann, burp.api.montoya.http.handler.TimingData timing) {
+        Object[] key = { req, resp, ann, timing };
         return Api.obj()
                 .on("request", a -> req)
                 .on("response", a -> resp)
                 .on("hasResponse", a -> resp != null)
-                .on("httpService", a -> req.httpService())
+                .on("httpService", a -> req == null ? null : req.httpService())
                 .on("annotations", a -> ann)
-                .on("url", a -> req.url())
-                .on("statusCode", a -> resp == null ? (short) 0 : resp.statusCode())
-                .on("timingData", a -> java.util.Optional.empty())
-                .on("requestMarkers", a -> List.of())
-                .on("responseMarkers", a -> List.of())
-                .on("withAnnotations", a -> requestResponse(req, resp, (Annotations) a[0]))
+                .on("url", a -> req == null ? null : req.url())
+                .on("contentType", a -> req == null ? burp.api.montoya.http.message.ContentType.UNKNOWN : req.contentType())
+                .on("statusCode", a -> resp == null ? (short) -1 : resp.statusCode())
+                .on("timingData", a -> java.util.Optional.ofNullable(timing))
+                .on("requestMarkers", a -> req == null ? java.util.Collections.emptyList() : req.markers())
+                .on("responseMarkers", a -> resp == null ? java.util.Collections.emptyList() : resp.markers())
+                .on("contains", a -> {
+                    if (a.length == 1) {
+                        Pattern p = (Pattern) a[0];
+                        return ann != null && ann.notes() != null && p != null && p.matcher(ann.notes()).find()
+                                || req != null && req.contains(p) || resp != null && resp.contains(p);
+                    }
+                    String s = (String) a[0];
+                    boolean cs = (Boolean) a[1];
+                    String n = ann == null ? null : ann.notes();
+                    boolean inNotes = n != null && s != null && (cs ? n.contains(s) : n.toLowerCase(Locale.UK).contains(s.toLowerCase(Locale.UK)));
+                    return inNotes || req != null && req.contains(s, cs) || resp != null && resp.contains(s, cs);
+                })
+                .on("copyToTempFile", a -> requestResponse(req == null ? null : req.copyToTempFile(), resp == null ? null : resp.copyToTempFile(),
+                        ann == null ? null : annotations(ann.notes(), ann.highlightColor()), timing))
+                .on("withAnnotations", a -> requestResponse(req, resp, (Annotations) a[0], timing))
+                .on("withRequestMarkers", a -> requestResponse(req == null ? null : req.withMarkers(markersArg(a)), resp, ann, timing))
+                .on("withResponseMarkers", a -> requestResponse(req, resp == null ? null : resp.withMarkers(markersArg(a)), ann, timing))
+                .state(key)
+                .on("equals", a -> a[0] != null && Api.stateOf(a[0]) instanceof Object[] k && k.length == 4 && a[0] instanceof HttpRequestResponse
+                        && java.util.Objects.equals(k[0], req) && java.util.Objects.equals(k[1], resp) && java.util.Objects.equals(k[2], ann) && java.util.Objects.equals(k[3], timing))
+                .on("hashCode", a -> java.util.Objects.hash(req, resp, ann, timing))
+                .on("toString", 0, a -> "HttpRequestResponse{httpRequest=" + req + ", httpResponse=" + resp + ", messageAnnotations=" + ann + "}")
                 .as(HttpRequestResponse.class);
     }
 
     // ------------------------------------------------------------ annotations and tools
 
-    /** Mutable notes and highlight (Montoya Annotations). */
+    /** burp.Zmwp: a null note becomes "" when made, but setNotes(null) keeps
+     *  null; a null colour is kept and counts as a highlight. Compared by value. */
     static Annotations annotations(String notes, HighlightColor color) {
-        String[] n = { notes == null ? "" : notes };
-        HighlightColor[] c = { color == null ? HighlightColor.NONE : color };
-        return Api.obj()
-                .on("notes", a -> n[0])
-                .on("hasNotes", a -> !n[0].isEmpty())
-                .on("setNotes", a -> { n[0] = a[0] == null ? "" : String.valueOf(a[0]); return null; })
-                .on("highlightColor", a -> c[0])
-                .on("hasHighlightColor", a -> c[0] != HighlightColor.NONE)
-                .on("setHighlightColor", a -> { c[0] = a[0] == null ? HighlightColor.NONE : (HighlightColor) a[0]; return null; })
-                .on("withNotes", a -> annotations(String.valueOf(a[0]), c[0]))
-                .on("withHighlightColor", a -> annotations(n[0], (HighlightColor) a[0]))
-                .as(Annotations.class);
+        return new Ann(notes == null ? "" : notes, color);
+    }
+
+    static final class Ann implements Annotations {
+        private String notes;
+        private HighlightColor color;
+
+        Ann(String notes, HighlightColor color) { this.notes = notes; this.color = color; }
+
+        @Override public String notes() { return notes; }
+        @Override public boolean hasNotes() { return notes != null && !notes.isEmpty(); }
+        @Override public boolean hasHighlightColor() { return color != HighlightColor.NONE; }
+        @Override public void setNotes(String n) { notes = n; }
+        @Override public HighlightColor highlightColor() { return color; }
+        @Override public void setHighlightColor(HighlightColor c) { color = c; }
+        @Override public Annotations withNotes(String n) { return annotations(n, color); }
+        @Override public Annotations withHighlightColor(HighlightColor c) { return annotations(notes, c); }
+        @Override public boolean equals(Object x) { return x instanceof Ann a && java.util.Objects.equals(a.notes, notes) && a.color == color; }
+        @Override public int hashCode() { return java.util.Objects.hash(notes, color); }
+        @Override public String toString() { return "Annotations{comment='" + notes + "', highlightColor=" + color + "}"; }
     }
 
     static ToolSource tool(String name) {
