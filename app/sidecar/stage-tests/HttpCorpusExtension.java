@@ -114,6 +114,468 @@ final class HttpCorpus {
                 + " ann=" + ann(x.annotations()) + " timing=" + x.timingData().isPresent() + " str=" + esc(x.toString());
     }
 
+
+    // Montoya JSON nodes (JsonNode.jsonNode, JsonObjectNode, JsonArrayNode, ...).
+    static String jd(burp.api.montoya.utilities.json.JsonNode n) {
+        if (n == null) return "null";
+        String flags = (n.isArray() ? "A" : "") + (n.isObject() ? "O" : "") + (n.isString() ? "S" : "") + (n.isNumber() ? "N" : "") + (n.isBoolean() ? "B" : "") + (n.isNull() ? "Z" : "");
+        Object v = n.getValue();
+        String vc = v == null ? "null" : v.getClass().getSimpleName().replaceAll("^Unmodifiable.*|^ImmutableCollections.*", "Unmodifiable");
+        String js;
+        try { js = esc(n.toJsonString()); } catch (Throwable t) { js = "throws " + t.getClass().getSimpleName(); }
+        return flags + " " + vc + " " + js;
+    }
+
+    static String tryAs(burp.api.montoya.utilities.json.JsonNode n) {
+        StringBuilder b = new StringBuilder();
+        Call[] cs = { n::asBoolean, n::asString, n::asNumber, n::asLong, n::asDouble, () -> jd(n.asArray()), () -> jd(n.asObject()) };
+        for (Call c : cs) {
+            String r;
+            try { Object v = c.get(); r = v == null ? "null" : v.getClass().getSimpleName() + ":" + v; } catch (Throwable t) { r = "!" + t.getClass().getSimpleName() + "(" + t.getMessage() + ")"; }
+            b.append(b.length() == 0 ? "" : " | ").append(r);
+        }
+        return b.toString();
+    }
+
+    static void json(Consumer<String> out) {
+        String[] docs = { "{\"a\":1,\"b\":[true,null,\"x\",1.5,-2,1e3,12345678901234567890,0.1,-0.0],\"c\":{\"d\":\"\\u00e9\\n\\\"/\"}}",
+            "[]", "{}", "\"s\"", "1", "1.0", "-7", "2147483648", "9223372036854775808", "1E400", "true", "null", " { \"dup\" : 1 , \"dup\" : 2 } ",
+            "{\"a\":1,}", "'single'", "{a:1}", "", "NaN", "[1,2", "01", "{\"a\":1} x", "\"\\ud83d\\ude00<>&'\"", "[1,[2,[3]]]", "\"tab\\there\"" };
+        for (int i = 0; i < docs.length; i++) {
+            String d = docs[i];
+            one(out, "jn.parse[" + i + "]", () -> jd(burp.api.montoya.utilities.json.JsonNode.jsonNode(d)));
+            one(out, "jn.as[" + i + "]", () -> tryAs(burp.api.montoya.utilities.json.JsonNode.jsonNode(d)));
+        }
+        one(out, "jn.parse.null", () -> jd(burp.api.montoya.utilities.json.JsonNode.jsonNode(null)));
+        one(out, "jn.num.long", () -> jd(burp.api.montoya.utilities.json.JsonNumberNode.jsonNumberNode(5L)));
+        one(out, "jn.num.double", () -> jd(burp.api.montoya.utilities.json.JsonNumberNode.jsonNumberNode(1.5d)));
+        one(out, "jn.num.big", () -> jd(burp.api.montoya.utilities.json.JsonNumberNode.jsonNumberNode(new java.math.BigDecimal("1.10"))));
+        one(out, "jn.num.int", () -> jd(burp.api.montoya.utilities.json.JsonNumberNode.jsonNumberNode(Integer.valueOf(3))));
+        one(out, "jn.num.nan", () -> jd(burp.api.montoya.utilities.json.JsonNumberNode.jsonNumberNode(Double.NaN)));
+        one(out, "jn.num.e20", () -> jd(burp.api.montoya.utilities.json.JsonNumberNode.jsonNumberNode(1e20d)));
+        one(out, "jn.num.null", () -> jd(burp.api.montoya.utilities.json.JsonNumberNode.jsonNumberNode((Number) null)));
+        one(out, "jn.num.as", () -> tryAs(burp.api.montoya.utilities.json.JsonNumberNode.jsonNumberNode(1.5d)));
+        one(out, "jn.num.asBig", () -> tryAs(burp.api.montoya.utilities.json.JsonNumberNode.jsonNumberNode(new java.math.BigInteger("12345678901234567890"))));
+        one(out, "jn.str", () -> jd(burp.api.montoya.utilities.json.JsonStringNode.jsonStringNode("q\"\u0001\u00e9")));
+        one(out, "jn.str.null", () -> jd(burp.api.montoya.utilities.json.JsonStringNode.jsonStringNode(null)));
+        one(out, "jn.bool", () -> jd(burp.api.montoya.utilities.json.JsonBooleanNode.jsonBooleanNode(false)));
+        one(out, "jn.null", () -> jd(burp.api.montoya.utilities.json.JsonNullNode.jsonNullNode()));
+        one(out, "jn.null.as", () -> tryAs(burp.api.montoya.utilities.json.JsonNullNode.jsonNullNode()));
+        one(out, "jn.eq", () -> {
+            var a = burp.api.montoya.utilities.json.JsonNode.jsonNode("{\"x\":[1,\"y\"]}");
+            var o = burp.api.montoya.utilities.json.JsonObjectNode.jsonObjectNode();
+            var arr = burp.api.montoya.utilities.json.JsonArrayNode.jsonArrayNode();
+            arr.addNumber(1L); arr.addString("y"); o.put("x", arr);
+            var s1 = burp.api.montoya.utilities.json.JsonStringNode.jsonStringNode("a");
+            var s2 = burp.api.montoya.utilities.json.JsonNode.jsonNode("\"a\"");
+            var n1 = burp.api.montoya.utilities.json.JsonNumberNode.jsonNumberNode(1L);
+            var n2 = burp.api.montoya.utilities.json.JsonNumberNode.jsonNumberNode(1.0d);
+            var n3 = burp.api.montoya.utilities.json.JsonNode.jsonNode("1");
+            return a.equals(o) + "|" + (a.hashCode() == o.hashCode()) + "|" + s1.equals(s2) + "|" + (s1.hashCode() == s2.hashCode()) + "|" + n1.equals(n2) + "|" + n1.equals(n3)
+                    + "|" + burp.api.montoya.utilities.json.JsonNullNode.jsonNullNode().equals(burp.api.montoya.utilities.json.JsonNode.jsonNode("null"))
+                    + "|" + burp.api.montoya.utilities.json.JsonBooleanNode.jsonBooleanNode(true).equals(burp.api.montoya.utilities.json.JsonNode.jsonNode("true"))
+                    + "|" + s1.equals("a");
+        });
+        one(out, "jn.str.toString", () -> { String t = burp.api.montoya.utilities.json.JsonStringNode.jsonStringNode("a").toString(); return t.contains("@") ? "<identity>" : t; });
+        one(out, "jn.obj.toString", () -> { String t = burp.api.montoya.utilities.json.JsonNode.jsonNode("{\"a\":1}").toString(); return t.contains("@") ? "<identity>" : t; });
+        one(out, "jn.obj.ops", () -> {
+            var o = burp.api.montoya.utilities.json.JsonObjectNode.jsonObjectNode();
+            StringBuilder b = new StringBuilder();
+            o.putString("s", "v"); o.putBoolean("b", true); o.putNumber("l", 3L); o.putNumber("d", 2.5d); o.putNumber("n", new java.math.BigDecimal("7.00"));
+            o.put("z", burp.api.montoya.utilities.json.JsonNullNode.jsonNullNode());
+            o.put("a", burp.api.montoya.utilities.json.JsonArrayNode.jsonArrayNode());
+            o.put("o", burp.api.montoya.utilities.json.JsonObjectNode.jsonObjectNode());
+            o.putString("s", "w");
+            b.append(esc(o.toJsonString()));
+            for (String k : new String[] { "s", "b", "l", "d", "n", "z", "a", "o", "missing" }) {
+                b.append(" ;").append(k).append(':').append(o.has(k) ? "h" : "-").append(o.hasString(k) ? "S" : "").append(o.hasBoolean(k) ? "B" : "")
+                        .append(o.hasNumber(k) ? "N" : "").append(o.hasArray(k) ? "A" : "").append(o.hasObject(k) ? "O" : "");
+                Call[] cs = { () -> jd(o.get(k)), () -> o.getString(k), () -> o.getBoolean(k), () -> o.getLong(k), () -> o.getDouble(k), () -> o.getNumber(k) };
+                for (Call c : cs) {
+                    String r;
+                    try { Object v = c.get(); r = v == null ? "null" : v.getClass().getSimpleName() + ":" + v; } catch (Throwable t) { r = "!" + t.getClass().getSimpleName(); }
+                    b.append(',').append(r);
+                }
+            }
+            return b.toString();
+        });
+        one(out, "jn.obj.remove", () -> {
+            var o = (burp.api.montoya.utilities.json.JsonObjectNode) burp.api.montoya.utilities.json.JsonNode.jsonNode("{\"a\":1,\"b\":2,\"c\":3}");
+            o.remove("b"); o.remove("missing"); o.putNumber("b", 4L);
+            return esc(o.toJsonString());
+        });
+        one(out, "jn.obj.view", () -> {
+            var o = burp.api.montoya.utilities.json.JsonObjectNode.jsonObjectNode();
+            String r;
+            try { o.getValue().put("x", burp.api.montoya.utilities.json.JsonBooleanNode.jsonBooleanNode(true)); r = "mutable"; } catch (Throwable t) { r = "!" + t.getClass().getSimpleName(); }
+            String r2;
+            try { o.asMap().put("y", burp.api.montoya.utilities.json.JsonBooleanNode.jsonBooleanNode(true)); r2 = "mutable"; } catch (Throwable t) { r2 = "!" + t.getClass().getSimpleName(); }
+            return r + "|" + r2 + "|" + esc(o.toJsonString()) + "|" + (o.getValue() == o.asMap());
+        });
+        one(out, "jn.obj.fromMap", () -> {
+            java.util.Map<String, burp.api.montoya.utilities.json.JsonNode> m = new java.util.LinkedHashMap<>();
+            m.put("b", burp.api.montoya.utilities.json.JsonStringNode.jsonStringNode("1"));
+            m.put("a", burp.api.montoya.utilities.json.JsonNumberNode.jsonNumberNode(2L));
+            var o = burp.api.montoya.utilities.json.JsonObjectNode.jsonObjectNode(m);
+            m.put("c", burp.api.montoya.utilities.json.JsonNullNode.jsonNullNode());
+            o.putBoolean("d", false);
+            return esc(o.toJsonString()) + "|" + m.size();
+        });
+        one(out, "jn.obj.fromNull", () -> jd(burp.api.montoya.utilities.json.JsonObjectNode.jsonObjectNode(null)));
+        one(out, "jn.obj.putNull", () -> {
+            var o = burp.api.montoya.utilities.json.JsonObjectNode.jsonObjectNode();
+            String r1, r2;
+            try { o.put("k", null); r1 = esc(o.toJsonString()); } catch (Throwable t) { r1 = "!" + t.getClass().getSimpleName(); }
+            try { o.putString("k2", null); r2 = esc(o.toJsonString()); } catch (Throwable t) { r2 = "!" + t.getClass().getSimpleName(); }
+            return r1 + "|" + r2;
+        });
+        one(out, "jn.arr.ops", () -> {
+            var a = burp.api.montoya.utilities.json.JsonArrayNode.jsonArrayNode();
+            a.addString("s"); a.addBoolean(true); a.addNumber(3L); a.addNumber(2.5d); a.addNumber(new java.math.BigInteger("9"));
+            a.add(burp.api.montoya.utilities.json.JsonNullNode.jsonNullNode());
+            StringBuilder b = new StringBuilder(esc(a.toJsonString()));
+            for (int i = 0; i < 8; i++) {
+                int k = i == 7 ? -1 : i;
+                Call[] cs = { () -> jd(a.get(k)), () -> a.getString(k), () -> a.getBoolean(k), () -> a.getLong(k), () -> a.getDouble(k), () -> a.getNumber(k) };
+                b.append(" ;").append(k);
+                for (Call c : cs) {
+                    String r;
+                    try { Object v = c.get(); r = v == null ? "null" : v.getClass().getSimpleName() + ":" + v; } catch (Throwable t) { r = "!" + t.getClass().getSimpleName(); }
+                    b.append(',').append(r);
+                }
+            }
+            a.remove(0);
+            String rm;
+            try { a.remove(99); rm = "ok"; } catch (Throwable t) { rm = "!" + t.getClass().getSimpleName(); }
+            return b + " ;rm " + rm + " " + esc(a.toJsonString()) + "|" + (a.getValue() == a.asList());
+        });
+        one(out, "jn.arr.fromList", () -> {
+            List<burp.api.montoya.utilities.json.JsonNode> l = new ArrayList<>();
+            l.add(burp.api.montoya.utilities.json.JsonStringNode.jsonStringNode("x"));
+            var a = burp.api.montoya.utilities.json.JsonArrayNode.jsonArrayNode(l);
+            l.add(burp.api.montoya.utilities.json.JsonNullNode.jsonNullNode());
+            a.addBoolean(false);
+            return esc(a.toJsonString()) + "|" + l.size();
+        });
+        one(out, "jn.arr.varargs", () -> jd(burp.api.montoya.utilities.json.JsonArrayNode.jsonArrayNode(burp.api.montoya.utilities.json.JsonBooleanNode.jsonBooleanNode(true), burp.api.montoya.utilities.json.JsonNullNode.jsonNullNode())));
+        one(out, "jn.arr.fromNull", () -> jd(burp.api.montoya.utilities.json.JsonArrayNode.jsonArrayNode((List<burp.api.montoya.utilities.json.JsonNode>) null)));
+        one(out, "jn.arr.view", () -> {
+            var a = burp.api.montoya.utilities.json.JsonArrayNode.jsonArrayNode();
+            String r;
+            try { a.getValue().add(burp.api.montoya.utilities.json.JsonBooleanNode.jsonBooleanNode(true)); r = "mutable"; } catch (Throwable t) { r = "!" + t.getClass().getSimpleName(); }
+            return r + "|" + esc(a.toJsonString());
+        });
+        one(out, "jn.parsed.mutate", () -> {
+            var o = burp.api.montoya.utilities.json.JsonNode.jsonNode("{\"a\":[1]}").asObject();
+            o.get("a").asArray().addNumber(2L);
+            return esc(o.toJsonString());
+        });
+
+        // Burp's number typing, lax syntax, escapes and number printing.
+        String[] probes = {
+            "S a</b",
+            "S a/b",
+            "P {\"x\":\"</y\"}",
+            "P {\"a\\u0001b\\\\c\\/d\\u007fe\\u0080f\\tg\\u2028h<i\":1}",
+            "P 0",
+            "P 127",
+            "P 128",
+            "P -128",
+            "P -129",
+            "P 32767",
+            "P 32768",
+            "P -32769",
+            "P 2147483647",
+            "P 2147483648",
+            "P -2147483649",
+            "P 9223372036854775807",
+            "P -9223372036854775808",
+            "P 9223372036854775808",
+            "P 1.5",
+            "P 0.1",
+            "P 1e3",
+            "P 1E3",
+            "P 1e-3",
+            "P 1.0E3",
+            "P 3.4028235E38",
+            "P 3.5E38",
+            "P 1.0000001",
+            "P 0.30000001192092896",
+            "P 1.23456789",
+            "P -0.0",
+            "P 1.0",
+            "P 100.0",
+            "P 100.5",
+            "P 1e400",
+            "P -1e400",
+            "P Infinity",
+            "P -Infinity",
+            "P NaN",
+            "P -NaN",
+            "P +1",
+            "P .5",
+            "P 5.",
+            "P 0x10",
+            "P 1_000",
+            "P 00",
+            "P -01",
+            "P 007",
+            "P 1e",
+            "P 1e+5",
+            "P 2e-400",
+            "P 4.9E-324",
+            "P 1.7976931348623157E308",
+            "P 16777217",
+            "P 16777216.0",
+            "P 0.5",
+            "P 1.1",
+            "P 123456.789",
+            "P 1234567.0",
+            "P 12345678.9",
+            "P 3.14159",
+            "P 2.718281828459045",
+            "P {a:1}",
+            "P {'a':'b'}",
+            "P [1,]",
+            "P [,1]",
+            "P [1,,2]",
+            "P {\"a\":1,}",
+            "P {\"a\" 1}",
+            "P {\"a\"=1}",
+            "P {\"a\"=>1}",
+            "P [1;2]",
+            "P {\"a\":1;\"b\":2}",
+            "P // c%u000a1",
+            "P /* c */1",
+            "P # c%u000a1",
+            "P abc",
+            "P tRue",
+            "P True",
+            "P nul",
+            "P   ",
+            "P \"\\x\"",
+            "P \"\\u00\"",
+            "P \"a%u000ab\"",
+            "P \"\\'\"",
+            "P )]}'%u000a[1]",
+            "P [1] [2]",
+            "P 1 2",
+            "P \"a\"b",
+            "P {\"a\":{\"b\":{\"c\":[]}}}",
+            "P [{\"a\":[1,{}]},[],{}]",
+            "P {\"\":1}",
+            "P {\"a\":null}",
+            "P [null]",
+            "P {\"a\":1,\"a\":2,\"b\":3}",
+            "P {,}",
+            "P [}",
+            "P {]",
+            "P \"\\/\"",
+            "P \"\\b\\f\\n\\r\\t\"",
+            "P 'it''s'",
+            "P {a b:1}",
+            "P {a-b:1}",
+            "P {1:2}",
+            "P {true:1}",
+            "P [abc def]",
+            "P [abc]",
+            "P {\"a\":abc}",
+            "P [\"a\" \"b\"]",
+            "P [1 2]",
+            "P {\"a\":1 \"b\":2}",
+            "P %ufeff1",
+            "P 1 ",
+            "P 1%u0000",
+            "P \t1",
+            "S a%u0000b",
+            "S a%u0001b",
+            "S a%u0002b",
+            "S a%u0003b",
+            "S a%u0004b",
+            "S a%u0005b",
+            "S a%u0006b",
+            "S a%u0007b",
+            "S a%u0008b",
+            "S a%u0009b",
+            "S a%u000ab",
+            "S a%u000bb",
+            "S a%u000cb",
+            "S a%u000db",
+            "S a%u000eb",
+            "S a%u000fb",
+            "S a%u0010b",
+            "S a%u0011b",
+            "S a%u0012b",
+            "S a%u0013b",
+            "S a%u0014b",
+            "S a%u0015b",
+            "S a%u0016b",
+            "S a%u0017b",
+            "S a%u0018b",
+            "S a%u0019b",
+            "S a%u001ab",
+            "S a%u001bb",
+            "S a%u001cb",
+            "S a%u001db",
+            "S a%u001eb",
+            "S a%u001fb",
+            "S a%u0020b",
+            "S a%u0021b",
+            "S \\",
+            "S /",
+            "S <",
+            "S >",
+            "S &",
+            "S '",
+            "S =",
+            "S %u007f",
+            "S %u0080",
+            "S %u00a0",
+            "S %u00e9",
+            "S %u2028",
+            "S %u2029",
+            "S %ud800",
+            "S %udc00",
+            "S %ud83d%ude00",
+            "S %ufeff",
+            "S %uffff",
+            "S \"",
+            "D 1.0",
+            "F 1.0",
+            "D 1.5",
+            "F 1.5",
+            "D 0.1",
+            "F 0.1",
+            "D 100.0",
+            "F 100.0",
+            "D 1e20",
+            "F 1e20",
+            "D 1e21",
+            "F 1e21",
+            "D 1e-7",
+            "F 1e-7",
+            "D 0.001",
+            "F 0.001",
+            "D 123456789.0",
+            "F 123456789.0",
+            "D -0.0",
+            "F -0.0",
+            "D 1e300",
+            "F 1e300",
+            "D 2.5",
+            "F 2.5",
+            "P {_a:1}",
+            "P {$a:1}",
+            "P {a1:1}",
+            "P {a.b:1}",
+            "P {%u00e9:1}",
+            "P {-a:1}",
+            "P {a:b}",
+            "P {A:1}",
+            "P {a_b$c-d:1}",
+            "P {a+b:1}",
+            "P {a/b:1}",
+            "P {a:1,b:2}",
+            "P {'a\"b':1}",
+            "P ['a\\'b']",
+            "P ['a\"b']",
+            "P [\"\\u00E9\\u00e9\"]",
+            "P [\"\\ud83d\\ude00\"]",
+            "P [\"\\ud800\"]",
+            "P [\"\\U0041\"]",
+            "P {\"a\":1}%u0000x",
+            "P 1%u0000x",
+            "P [1]%u0000",
+            "P %u00001",
+            "P [1,2,]",
+            "P [,]",
+            "P [,,]",
+            "P []]",
+            "P {\"a\":[1,]}",
+            "P {\"a\":1,,\"b\":2}",
+            "P {null:1}",
+            "P {\"a\":1}  ",
+            "P [-]",
+            "P [--1]",
+            "P [1.]",
+            "P [.e1]",
+            "P [1e1.5]",
+            "P [1.5e]",
+            "P [01.5]",
+            "P [-0]",
+            "P [0e0]",
+            "P [-.5]",
+            "P [1E-0]",
+            "P [ 1 , 2 ]",
+            "P [\"a\",\"\"]",
+            "P {\"a\":{}}",
+            "P {\"x\":true,\"y\":false,\"z\":null}",
+            "P \"\"",
+            "P ''",
+            "P \"a\\u0000b\"",
+            "P [1,{\"a\":[]},\"\"]",
+            "P [9e18]",
+            "P [1e19]",
+            "P [9.2e18]",
+            "P [-9.3e18]",
+            "D 9e18",
+            "D 1e19",
+            "D 9.2233720368547758E18",
+            "D -9.2233720368547758E18",
+            "D 9.3e18",
+            "D 1e18",
+            "D 123456789012345.0",
+            "D 4503599627370496.5",
+            "D 0.5",
+            "D 1e15",
+            "D 1e16",
+            "D 1e17",
+            "D 9007199254740992",
+            "D 9007199254740994",
+            "D 9.5e15",
+            "D 9999999999999998",
+            "D -9007199254740992",
+            "D -9007199254740994",
+            "D 9007199254740990",
+            "F 1e15",
+            "F 9.0071993e15",
+            "F 16777216",
+            "F 1.6777218E7",
+            "F 1e16",
+            "P [9007199254740992.0]",
+            "P [9007199254740994.0]",
+            "P [1e15]",
+            "P [123456789012.0]",
+            "F 9.007200328482816E15",
+            "F -9.007199254740992E15",
+            "F 9.9e15",
+            "F 1.2e16",
+            "D 9007199254740991",
+            "D -9007199254740991",
+            "F 9.007198717870080E15"
+        };
+        for (String pc : probes) {
+            String mode = pc.substring(0, 1), raw = HttpCorpus.unpct(pc.substring(2));
+            one(out, "jn.probe " + pc, () -> {
+                burp.api.montoya.utilities.json.JsonNode n = mode.equals("P") ? burp.api.montoya.utilities.json.JsonNode.jsonNode(raw)
+                        : mode.equals("S") ? burp.api.montoya.utilities.json.JsonStringNode.jsonStringNode(raw)
+                        : mode.equals("D") ? burp.api.montoya.utilities.json.JsonNumberNode.jsonNumberNode(Double.parseDouble(raw))
+                        : burp.api.montoya.utilities.json.JsonNumberNode.jsonNumberNode(Float.valueOf(raw));
+                return jd(n);
+            });
+        }
+    }
+
+    static String unpct(String s) {
+        StringBuilder b = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) {
+            char c = s.charAt(i);
+            if (c == '%' && i + 5 < s.length() + 0 + 1 && s.charAt(i + 1) == 'u') { b.append((char) Integer.parseInt(s.substring(i + 2, i + 6), 16)); i += 5; }
+            else b.append(c);
+        }
+        return b.toString();
+    }
+
     static void one(Consumer<String> out, String name, Call c) {
         String r;
         try {
@@ -537,6 +999,7 @@ final class HttpCorpus {
     };
 
     static void run(Consumer<String> out) {
+        json(out);
         HttpService svc = HttpService.httpService("h.test", 8443, true);
         for (int i = 0; i < REQUESTS.length; i++) {
             String raw = REQUESTS[i];
@@ -643,6 +1106,31 @@ final class HttpCorpus {
         one(out, "ba.eq", () -> ByteArray.byteArray("ab").equals(ByteArray.byteArray("ab")) + "," + (ByteArray.byteArray("ab").hashCode() == ByteArray.byteArray("ab").hashCode()));
         one(out, "ba.eqBody", () -> post.body().equals(ByteArray.byteArray("b=3&c=%20&d=&e&f=+x")));
         one(out, "ba.str", () -> esc(ByteArray.byteArray(new byte[] { 0x41, 0, (byte) 0xe9 }).toString()));
+
+
+        // Intruder HttpRequestTemplate (insertion points from a request).
+        for (int i = 0; i < 6; i++) {
+            HttpRequest t = all[i];
+            String n = names[i];
+            for (burp.api.montoya.intruder.HttpRequestTemplateGenerationOptions opt : burp.api.montoya.intruder.HttpRequestTemplateGenerationOptions.values()) {
+                one(out, "tpl." + n + "." + opt, () -> {
+                    var x = burp.api.montoya.intruder.HttpRequestTemplate.httpRequestTemplate(t, opt);
+                    StringBuilder b = new StringBuilder(esc(x.content().toString())).append(" @");
+                    for (Range r : x.insertionPointOffsets()) b.append(' ').append(range(r));
+                    return b.toString();
+                });
+            }
+        }
+        one(out, "tpl.ranges", () -> {
+            var x = burp.api.montoya.intruder.HttpRequestTemplate.httpRequestTemplate(get, List.of(Range.range(4, 6), Range.range(0, 3)));
+            StringBuilder b = new StringBuilder(esc(x.content().toString())).append(" @");
+            for (Range r : x.insertionPointOffsets()) b.append(' ').append(range(r));
+            return b.toString();
+        });
+        one(out, "tpl.bytes", () -> {
+            var x = burp.api.montoya.intruder.HttpRequestTemplate.httpRequestTemplate(ByteArray.byteArray("GET /\u00a7a\u00a7 HTTP/1.1"), List.of(Range.range(1, 2)));
+            return esc(x.content().toString()) + " @" + x.insertionPointOffsets().size();
+        });
 
         // HttpRequestResponse, Marker, Range and Annotations (burp.Zxoe, Zg9_, Zx4t, Zmwp).
         Marker m1 = Marker.marker(0, 3), m2 = Marker.marker(Range.range(5, 9));

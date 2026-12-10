@@ -34,6 +34,7 @@ final class Factory {
         return String.valueOf(o).getBytes(Messages.L1);
     }
 
+    @SuppressWarnings("unchecked")
     private static Object call(Method m, Object[] a) {
         String n = m.getName();
         Class<?> ret = m.getReturnType();
@@ -190,9 +191,22 @@ final class Factory {
             case "usePayload": return Engine.processed((ByteArray) a[0], burp.api.montoya.intruder.PayloadProcessingAction.USE_PAYLOAD);
             case "skipPayload": return Engine.processed(null, burp.api.montoya.intruder.PayloadProcessingAction.SKIP_PAYLOAD);
             case "payloadProcessingResult": return Engine.processed((ByteArray) a[0], (burp.api.montoya.intruder.PayloadProcessingAction) a[1]);
+            case "jsonNode": return JsonNodes.parse((String) a[0]);
+            case "jsonStringNode": return JsonNodes.string((String) a[0]);
+            case "jsonNumberNode": return JsonNodes.numberNode((Number) a[0]);
+            case "jsonBooleanNode": return JsonNodes.bool((Boolean) a[0]);
+            case "jsonNullNode": return JsonNodes.nul();
+            case "jsonArrayNode":
+                if (a.length == 0) return JsonNodes.array();
+                if (a[0] instanceof burp.api.montoya.utilities.json.JsonNode[] arr) return JsonNodes.array(arr);
+                return JsonNodes.array((List<? extends burp.api.montoya.utilities.json.JsonNode>) a[0]);
+            case "jsonObjectNode":
+                if (a.length == 0) return JsonNodes.object();
+                return JsonNodes.object((java.util.Map<String, ? extends burp.api.montoya.utilities.json.JsonNode>) a[0]);
             case "httpRequestTemplate":
-                if (a[1] instanceof List<?> offsets) return Engine.template(a[0], offsets);
-                break;
+                if (a[1] instanceof burp.api.montoya.intruder.HttpRequestTemplateGenerationOptions opt) return Engine.template(a[0], opt);
+                if (a[1] == null && a.length == 2) throw new IllegalArgumentException("HttpRequestTemplateGenerationOptions cannot be null.");
+                return Engine.template(a[0], (List<?>) a[1]);
             default:
                 break;
         }
