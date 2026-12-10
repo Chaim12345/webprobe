@@ -335,7 +335,12 @@ final class Ui {
                 .on("menuBar", a -> menuBar())
                 // Burp's Settings dialog: the panel is a tab of the extension's window.
                 .on("registerSettingsPanel", a -> {
-                    Tab tab = addTab("Settings", ((burp.api.montoya.ui.settings.SettingsPanel) a[0]).uiComponent());
+                    String label = "Settings";
+                    if (a[0] instanceof Settings.Panel sp) {
+                        sp.attach(Bridge.name.isEmpty() ? "extension" : Bridge.name);
+                        if (sp.title != null && !sp.title.isEmpty()) label = sp.title;
+                    }
+                    Tab tab = addTab(label, ((burp.api.montoya.ui.settings.SettingsPanel) a[0]).uiComponent());
                     pushState();
                     return Api.registration(() -> removeTab(tab));
                 })
@@ -828,6 +833,7 @@ final class Ui {
 
     static Selection selection(burp.api.montoya.core.ByteArray contents, int start, int end) {
         Range r = range(start, end);
-        return Api.obj().on("contents", a -> contents).on("offsets", a -> r).as(Selection.class);
+        return (Selection) Factory.value(Api.obj().on("contents", a -> contents).on("offsets", a -> r), Selection.class,
+                "Selection{selectionContents=" + contents + ", startIndexInclusive=" + start + ", endIndexExclusive=" + end + "}", contents, start, end);
     }
 }

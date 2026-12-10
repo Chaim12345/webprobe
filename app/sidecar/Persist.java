@@ -173,7 +173,11 @@ final class Persist {
                     return null;
                 }
                 case "delete": s.delete(kind, (String) a[0]); return null;
-                default: return s.keys(kind);
+                default: {
+                    Set<String> ks = s.keys(kind);
+                    if (s == ROOT && kind.equals("ChildObject")) ks.remove(PANELS_KEY);
+                    return ks;
+                }
             }
         };
         Object o = Proxy.newProxyInstance(Persist.class.getClassLoader(), new Class<?>[] { iface }, h);
@@ -305,6 +309,49 @@ final class Persist {
             }
             default: return v;
         }
+    }
+
+    // ------------------------------------------------------------ settings panels
+
+    /** The project's settings-panel values sit under this child-object key
+     *  of the extension's data, which extensionData() does not list. */
+    static final String PANELS_KEY = "\u0000settingsPanels";
+
+    static Store projectSettings(String panel) {
+        synchronized (LOCK) {
+            Store all = ROOT.get("ChildObject", PANELS_KEY) instanceof Store s ? s : null;
+            if (all == null) { all = new Store(); ROOT.put("ChildObject", PANELS_KEY, all); }
+            Store mine = all.get("ChildObject", panel) instanceof Store s ? s : null;
+            if (mine == null) { mine = new Store(); all.put("ChildObject", panel, mine); }
+            return mine;
+        }
+    }
+
+    private static final Map<String, Store> USER_PANELS = new java.util.concurrent.ConcurrentHashMap<>();
+
+    /** A user-settings panel's values: a file of their own beside the
+     *  extension's preferences, written by WebProbe from delta frames. */
+    static Store userSettings(String panel) {
+        return USER_PANELS.computeIfAbsent(panel, k -> {
+            Store s = new Store();
+            Path file = prefsFile();
+            if (file == null) return s;
+            String base = file.getFileName().toString();
+            Path own = file.resolveSibling(base.substring(0, base.length() - 5) + ".settings-" + k.replaceAll("[^A-Za-z0-9._ -]", "_") + ".json");
+            if (Files.isRegularFile(own)) {
+                try {
+                    @SuppressWarnings("unchecked")
+                    Map<String, Object> json = (Map<String, Object>) Wire.Json.parse(Files.readString(own, StandardCharsets.UTF_8));
+                    fromJson(s, json);
+                } catch (Exception e) {
+                    Logs.error("[bridge] could not read settings " + own + ": " + e);
+                }
+            }
+            s.frame = "prefs";
+            s.fileKey = own.getFileName().toString();
+            s.deltaSink = Wire::send;
+            return s;
+        });
     }
 
     // ------------------------------------------------------------ preferences

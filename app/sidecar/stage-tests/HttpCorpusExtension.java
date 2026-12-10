@@ -566,6 +566,11 @@ final class HttpCorpus {
         }
     }
 
+    static burp.api.montoya.sitemap.SiteMapNode smNode(String u) {
+        return (burp.api.montoya.sitemap.SiteMapNode) java.lang.reflect.Proxy.newProxyInstance(HttpCorpus.class.getClassLoader(),
+                new Class<?>[] { burp.api.montoya.sitemap.SiteMapNode.class }, (p, m, a) -> m.getName().equals("url") ? u : null);
+    }
+
     static String unpct(String s) {
         StringBuilder b = new StringBuilder();
         for (int i = 0; i < s.length(); i++) {
@@ -1000,6 +1005,221 @@ final class HttpCorpus {
 
     static void run(Consumer<String> out) {
         json(out);
+
+        // Action results, payloads, WebSocket and intercept verdicts, small value types.
+        {
+            burp.api.montoya.http.message.requests.HttpRequest rq = burp.api.montoya.http.message.requests.HttpRequest.httpRequest(burp.api.montoya.http.HttpService.httpService("a.test", 443, true), "GET /x?y=1 HTTP/1.1\r\nHost: a.test\r\n\r\n");
+            burp.api.montoya.http.message.responses.HttpResponse rs = burp.api.montoya.http.message.responses.HttpResponse.httpResponse("HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+            burp.api.montoya.core.Annotations an = burp.api.montoya.core.Annotations.annotations("note", burp.api.montoya.core.HighlightColor.RED);
+            java.util.function.Function<Object, String> rqs = o -> o == null ? "null" : esc(o.toString());
+            java.util.function.Function<burp.api.montoya.core.Annotations, String> ans = a -> a == null ? "null" : esc(a.notes()) + "/" + a.highlightColor();
+            one(out, "act.req", () -> { var x = burp.api.montoya.http.handler.RequestToBeSentAction.continueWith(rq); return x.action() + "|" + rqs.apply(x.request()) + "|" + ans.apply(x.annotations()); });
+            one(out, "act.reqAn", () -> { var x = burp.api.montoya.http.handler.RequestToBeSentAction.continueWith(rq, an); return x.action() + "|" + ans.apply(x.annotations()); });
+            one(out, "act.reqNull", () -> { var x = burp.api.montoya.http.handler.RequestToBeSentAction.continueWith(null); return x.action() + "|" + rqs.apply(x.request()); });
+            one(out, "act.reqDrop", () -> { var x = burp.api.montoya.http.handler.RequestToBeSentAction.drop(); return x.action() + "|" + rqs.apply(x.request()) + "|" + ans.apply(x.annotations()); });
+            one(out, "act.reqDropAn", () -> { var x = burp.api.montoya.http.handler.RequestToBeSentAction.drop(an); return x.action() + "|" + ans.apply(x.annotations()); });
+            one(out, "act.reqSpoof", () -> { var x = burp.api.montoya.http.handler.RequestToBeSentAction.spoof(rs); return x.action() + "|" + rqs.apply(x.request()) + "|" + ans.apply(x.annotations()); });
+            one(out, "act.reqSpoofAn", () -> { var x = burp.api.montoya.http.handler.RequestToBeSentAction.spoof(rs, an); return x.action() + "|" + ans.apply(x.annotations()); });
+            one(out, "act.reqEq", () -> burp.api.montoya.http.handler.RequestToBeSentAction.continueWith(rq).equals(burp.api.montoya.http.handler.RequestToBeSentAction.continueWith(rq)));
+            one(out, "act.resp", () -> { var x = burp.api.montoya.http.handler.ResponseReceivedAction.continueWith(rs); return x.action() + "|" + rqs.apply(x.response()) + "|" + ans.apply(x.annotations()); });
+            one(out, "act.respAn", () -> { var x = burp.api.montoya.http.handler.ResponseReceivedAction.continueWith(rs, an); return ans.apply(x.annotations()); });
+            one(out, "act.prq", () -> { var x = burp.api.montoya.proxy.http.ProxyRequestReceivedAction.continueWith(rq); return x.action() + "|" + ans.apply(x.annotations()); });
+            one(out, "act.prqI", () -> burp.api.montoya.proxy.http.ProxyRequestReceivedAction.intercept(rq, an).action());
+            one(out, "act.prqN", () -> burp.api.montoya.proxy.http.ProxyRequestReceivedAction.doNotIntercept(rq).action());
+            one(out, "act.prqD", () -> { var x = burp.api.montoya.proxy.http.ProxyRequestReceivedAction.drop(); return x.action() + "|" + rqs.apply(x.request()) + "|" + ans.apply(x.annotations()); });
+            one(out, "act.prqF", () -> { var x = burp.api.montoya.proxy.http.ProxyRequestReceivedAction.proxyRequestReceivedAction(rq, an, burp.api.montoya.proxy.MessageReceivedAction.DROP); return x.action() + "|" + ans.apply(x.annotations()); });
+            one(out, "act.prqFnull", () -> burp.api.montoya.proxy.http.ProxyRequestReceivedAction.proxyRequestReceivedAction(rq, null, null).action());
+            one(out, "act.prs", () -> { var x = burp.api.montoya.proxy.http.ProxyResponseReceivedAction.continueWith(rs); return x.action() + "|" + ans.apply(x.annotations()); });
+            one(out, "act.prsD", () -> burp.api.montoya.proxy.http.ProxyResponseReceivedAction.drop().action());
+            one(out, "act.prts", () -> { var x = burp.api.montoya.proxy.http.ProxyRequestToBeSentAction.continueWith(rq); return x.action() + "|" + ans.apply(x.annotations()); });
+            one(out, "act.prtsD", () -> burp.api.montoya.proxy.http.ProxyRequestToBeSentAction.drop().action());
+            one(out, "act.prtr", () -> { var x = burp.api.montoya.proxy.http.ProxyResponseToBeSentAction.continueWith(rs, an); return x.action() + "|" + ans.apply(x.annotations()); });
+            one(out, "act.prtrD", () -> burp.api.montoya.proxy.http.ProxyResponseToBeSentAction.drop().action());
+            one(out, "act.sess", () -> { var x = burp.api.montoya.http.sessions.ActionResult.actionResult(rq); return rqs.apply(x.request()) + "|" + ans.apply(x.annotations()); });
+            one(out, "act.sessAn", () -> ans.apply(burp.api.montoya.http.sessions.ActionResult.actionResult(rq, an).annotations()));
+            one(out, "act.sessNull", () -> rqs.apply(burp.api.montoya.http.sessions.ActionResult.actionResult(null).request()));
+            one(out, "ws.txt", () -> { var x = burp.api.montoya.websocket.TextMessageAction.continueWith("hi"); return x.action() + "|" + esc(x.payload()); });
+            one(out, "ws.txtD", () -> { var x = burp.api.montoya.websocket.TextMessageAction.drop(); return x.action() + "|" + esc(x.payload()); });
+            one(out, "ws.txtA", () -> { var x = burp.api.montoya.websocket.TextMessageAction.textMessageAction("p", burp.api.montoya.websocket.MessageAction.DROP); return x.action() + "|" + esc(x.payload()); });
+            one(out, "ws.txtNull", () -> esc(burp.api.montoya.websocket.TextMessageAction.continueWith((String) null).payload()));
+            one(out, "ws.bin", () -> { var x = burp.api.montoya.websocket.BinaryMessageAction.continueWith(burp.api.montoya.core.ByteArray.byteArray("ab")); return x.action() + "|" + x.payload(); });
+            one(out, "ws.binD", () -> { var x = burp.api.montoya.websocket.BinaryMessageAction.drop(); return x.action() + "|" + x.payload(); });
+            one(out, "ws.binA", () -> burp.api.montoya.websocket.BinaryMessageAction.binaryMessageAction(burp.api.montoya.core.ByteArray.byteArray("q"), burp.api.montoya.websocket.MessageAction.CONTINUE).action());
+            one(out, "ws.ptr", () -> { var x = burp.api.montoya.proxy.websocket.TextMessageReceivedAction.continueWith("t"); return x.action() + "|" + esc(x.payload()); });
+            one(out, "ws.ptrI", () -> burp.api.montoya.proxy.websocket.TextMessageReceivedAction.intercept("t").action());
+            one(out, "ws.ptrN", () -> burp.api.montoya.proxy.websocket.TextMessageReceivedAction.doNotIntercept("t").action());
+            one(out, "ws.ptrD", () -> { var x = burp.api.montoya.proxy.websocket.TextMessageReceivedAction.drop(); return x.action() + "|" + esc(x.payload()); });
+            one(out, "ws.pbr", () -> burp.api.montoya.proxy.websocket.BinaryMessageReceivedAction.intercept(burp.api.montoya.core.ByteArray.byteArray("z")).action());
+            one(out, "ws.pbrD", () -> { var x = burp.api.montoya.proxy.websocket.BinaryMessageReceivedAction.drop(); return x.action() + "|" + x.payload(); });
+            one(out, "ws.pts", () -> { var x = burp.api.montoya.proxy.websocket.TextMessageToBeSentAction.continueWith("s"); return x.action() + "|" + esc(x.payload()); });
+            one(out, "ws.ptsD", () -> burp.api.montoya.proxy.websocket.TextMessageToBeSentAction.drop().action());
+            one(out, "ws.pbs", () -> { var x = burp.api.montoya.proxy.websocket.BinaryMessageToBeSentAction.continueWith(burp.api.montoya.core.ByteArray.byteArray("b")); return x.action() + "|" + x.payload(); });
+            one(out, "ws.pbsD", () -> { var x = burp.api.montoya.proxy.websocket.BinaryMessageToBeSentAction.drop(); return x.action() + "|" + x.payload(); });
+            one(out, "pl.str", () -> burp.api.montoya.intruder.GeneratedPayload.payload("abc").value().toString());
+            one(out, "pl.bytes", () -> burp.api.montoya.intruder.GeneratedPayload.payload(burp.api.montoya.core.ByteArray.byteArray("xy")).value().toString());
+            one(out, "pl.end", () -> String.valueOf(burp.api.montoya.intruder.GeneratedPayload.end().value()));
+            one(out, "pl.null", () -> String.valueOf(burp.api.montoya.intruder.GeneratedPayload.payload((String) null).value()));
+            one(out, "pl.use", () -> { var x = burp.api.montoya.intruder.PayloadProcessingResult.usePayload(burp.api.montoya.core.ByteArray.byteArray("u")); return x.action() + "|" + x.processedPayload(); });
+            one(out, "pl.skip", () -> { var x = burp.api.montoya.intruder.PayloadProcessingResult.skipPayload(); return x.action() + "|" + x.processedPayload(); });
+            one(out, "pl.ppr", () -> { var x = burp.api.montoya.intruder.PayloadProcessingResult.payloadProcessingResult(burp.api.montoya.core.ByteArray.byteArray("v"), burp.api.montoya.intruder.PayloadProcessingAction.SKIP_PAYLOAD); return x.action() + "|" + x.processedPayload(); });
+            one(out, "sel.bytes", () -> { var x = burp.api.montoya.ui.Selection.selection(burp.api.montoya.core.ByteArray.byteArray("sel")); return x.contents() + "|" + x.offsets(); });
+            one(out, "sel.range", () -> { var x = burp.api.montoya.ui.Selection.selection(2, 5); return x.contents() + "|" + (x.offsets() == null ? "null" : x.offsets().startIndexInclusive() + "-" + x.offsets().endIndexExclusive()); });
+            one(out, "sel.both", () -> { var x = burp.api.montoya.ui.Selection.selection(burp.api.montoya.core.ByteArray.byteArray("s"), 1, 3); return x.contents() + "|" + x.offsets().startIndexInclusive() + "-" + x.offsets().endIndexExclusive(); });
+            one(out, "sel.bad", () -> burp.api.montoya.ui.Selection.selection(5, 2).offsets().startIndexInclusive());
+            one(out, "key.str", () -> esc(burp.api.montoya.collaborator.SecretKey.secretKey("k123").toString()));
+            one(out, "key.null", () -> String.valueOf(burp.api.montoya.collaborator.SecretKey.secretKey(null)));
+            one(out, "ar.list", () -> burp.api.montoya.scanner.AuditResult.auditResult(List.of()).auditIssues().size());
+            one(out, "ar.var", () -> burp.api.montoya.scanner.AuditResult.auditResult().auditIssues().size());
+            one(out, "ar.null", () -> String.valueOf(burp.api.montoya.scanner.AuditResult.auditResult((List<burp.api.montoya.scanner.audit.issues.AuditIssue>) null).auditIssues()));
+            one(out, "cc.seed", () -> burp.api.montoya.scanner.CrawlConfiguration.crawlConfiguration("https://a.test/", "https://b.test/").seedUrls());
+            one(out, "cc.none", () -> burp.api.montoya.scanner.CrawlConfiguration.crawlConfiguration().seedUrls());
+            one(out, "ac.cfg", () -> burp.api.montoya.scanner.AuditConfiguration.auditConfiguration(burp.api.montoya.scanner.BuiltInAuditConfiguration.LEGACY_PASSIVE_AUDIT_CHECKS) != null);
+            one(out, "src.req", () -> { var x = burp.api.montoya.http.execution.SourcedRequest.sourcedRequest(rq); return rqs.apply(x.request()) + "|" + esc(x.label()); });
+            one(out, "src.lbl", () -> esc(burp.api.montoya.http.execution.SourcedRequest.sourcedRequest(rq, "L1").label()));
+            one(out, "src.null", () -> esc(burp.api.montoya.http.execution.SourcedRequest.sourcedRequest(rq, null).label()));
+            one(out, "hk.ok", () -> { var x = burp.api.montoya.ui.hotkey.HotKey.hotKey("Do it", "Ctrl+Shift+D"); return esc(x.name()) + "|" + esc(x.hotkey()); });
+            one(out, "hk.null", () -> esc(burp.api.montoya.ui.hotkey.HotKey.hotKey(null, null).name()));
+            one(out, "menu.cap", () -> { var x = burp.api.montoya.ui.menu.Menu.menu("M"); return esc(x.caption()) + "|" + x.menuItems().size(); });
+            one(out, "menu.items", () -> { var x = burp.api.montoya.ui.menu.Menu.menu("M").withMenuItems(burp.api.montoya.ui.menu.BasicMenuItem.basicMenuItem("a"), burp.api.montoya.ui.menu.BasicMenuItem.basicMenuItem("b")); return x.menuItems().size() + "|" + esc(x.menuItems().get(1).caption()); });
+            one(out, "menu.recap", () -> esc(burp.api.montoya.ui.menu.Menu.menu("M").withCaption("N").caption()));
+            one(out, "menu.immut", () -> { var x = burp.api.montoya.ui.menu.Menu.menu("M"); x.withCaption("Z"); return esc(x.caption()); });
+            one(out, "mi.cap", () -> esc(burp.api.montoya.ui.menu.BasicMenuItem.basicMenuItem("x").caption()));
+            one(out, "mi.run", () -> { int[] n = {0}; burp.api.montoya.ui.menu.BasicMenuItem.basicMenuItem("x").withAction(() -> n[0]++).action(); return n[0]; });
+            one(out, "mi.noact", () -> { burp.api.montoya.ui.menu.BasicMenuItem.basicMenuItem("x").action(); return "ran"; });
+            one(out, "mi.recap", () -> esc(burp.api.montoya.ui.menu.BasicMenuItem.basicMenuItem("x").withCaption("y").caption()));
+            one(out, "ro.make", () -> burp.api.montoya.http.RequestOptions.requestOptions().withHttpMode(burp.api.montoya.http.HttpMode.HTTP_1).withResponseTimeout(5).withConnectionId("c").withServerNameIndicator("s").withUpstreamTLSVerification().withRedirectionMode(burp.api.montoya.http.RedirectionMode.ALWAYS) != null);
+            one(out, "rp.make", () -> burp.api.montoya.http.execution.ResourcePool.resourcePool().withConcurrentRequestLimit(3).withMaxRetries(1).withThrottle(java.time.Duration.ofMillis(5)) != null);
+            one(out, "rp.dflt", () -> burp.api.montoya.http.execution.ResourcePool.defaultResourcePool() != null);
+            one(out, "rp.exist", () -> burp.api.montoya.http.execution.ResourcePool.existingResourcePool("Default resource pool") != null);
+            one(out, "reo.make", () -> burp.api.montoya.http.execution.RequestEngineOptions.requestEngineOptions().withName("n").withResourcePool(burp.api.montoya.http.execution.ResourcePool.resourcePool()) != null);
+            one(out, "ai.po", () -> burp.api.montoya.ai.chat.PromptOptions.promptOptions().withTemperature(0.5) != null);
+            one(out, "ai.msgs", () -> (burp.api.montoya.ai.chat.Message.systemMessage("s") != null) + "|" + (burp.api.montoya.ai.chat.Message.userMessage("u") != null) + "|" + (burp.api.montoya.ai.chat.Message.assistantMessage("a") != null));
+            one(out, "pl.lists", () -> {
+                StringBuilder b = new StringBuilder();
+                b.append(burp.api.montoya.persistence.PersistedList.persistedStringList().getClass().getInterfaces().length > 0);
+                var l = burp.api.montoya.persistence.PersistedList.persistedIntegerList(); l.add(3); l.add(1); b.append("|").append(new java.util.ArrayList<>(l));
+                var s = burp.api.montoya.persistence.PersistedList.persistedStringList(); s.add("a"); s.add(null); b.append("|").append(new java.util.ArrayList<>(s)).append("|").append(s.size());
+                return b.toString();
+            });
+            one(out, "po.make", () -> { var p = burp.api.montoya.persistence.PersistedObject.persistedObject(); p.setString("k", "v"); p.setInteger("n", 4); return esc(p.getString("k")) + "|" + p.getInteger("n") + "|" + p.stringKeys() + "|" + p.getString("missing") + "|" + p.getInteger("missing"); });
+            one(out, "ip.make", () -> {
+                var ip = burp.api.montoya.scanner.audit.insertionpoint.AuditInsertionPoint.auditInsertionPoint("y", rq, 9, 10);
+                return esc(ip.name()) + "|" + esc(ip.baseValue()) + "|" + ip.type() + "|" + esc(ip.buildHttpRequestWithPayload(burp.api.montoya.core.ByteArray.byteArray("PAY")).toString()) + "|" + ip.issueHighlights(burp.api.montoya.core.ByteArray.byteArray("PAY")).stream().map(r -> r.startIndexInclusive() + "-" + r.endIndexExclusive()).toList();
+            });
+            one(out, "ip.bad", () -> burp.api.montoya.scanner.audit.insertionpoint.AuditInsertionPoint.auditInsertionPoint("y", rq, 10, 9).baseValue());
+            one(out, "ip.past", () -> burp.api.montoya.scanner.audit.insertionpoint.AuditInsertionPoint.auditInsertionPoint("y", rq, 0, 999).baseValue());
+            one(out, "ba.len", () -> { var b = burp.api.montoya.core.ByteArray.byteArrayOfLength(3); return b.length() + "|" + b.getByte(0); });
+            one(out, "ba.neg", () -> burp.api.montoya.core.ByteArray.byteArrayOfLength(-1).length());
+        }
+
+
+        // Settings panel builder and settings (validation and data before registration).
+        {
+            Call[] mk = {
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.stringSetting("s"),
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.stringSetting("s", "d"),
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.stringSetting("Head", "s", "d"),
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.integerSetting("i"),
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.integerSetting("i", 5),
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.integerSetting("Head", "i", 5),
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.booleanSetting("b"),
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.booleanSetting("b", true),
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.booleanSetting("Head", "b", true),
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.listSetting("l", "x", "y"),
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.listSetting("l", List.of("x", "y"), "y"),
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.listSetting("Head", "l", List.of("x", "y"), "y"),
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.listSetting("l", List.of("x", "y"), "z"),
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.listSetting("l"),
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.listSetting("l", List.of(), null),
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.listSetting("l", (List<String>) null, "x"),
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.stringSetting(null),
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.stringSetting(""),
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.stringSetting("s", (String) null),
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.stringSetting("", "s", "d"),
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.stringSetting(null, "s", "d"),
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.integerSetting("i", "Head"),
+                () -> burp.api.montoya.ui.settings.SettingsPanelSetting.booleanSetting("b", "Head"),
+            };
+            for (int i = 0; i < mk.length; i++) {
+                Call c = mk[i];
+                one(out, "set.mk[" + i + "]", () -> { Object s = c.get(); return s == null ? "null" : "ok"; });
+            }
+            one(out, "set.build", () -> {
+                var p = burp.api.montoya.ui.settings.SettingsPanelBuilder.settingsPanel()
+                        .withTitle("T").withDescription("D").withPersistence(burp.api.montoya.ui.settings.SettingsPanelPersistence.PROJECT_SETTINGS)
+                        .withSettings(burp.api.montoya.ui.settings.SettingsPanelSetting.stringSetting("s", "dflt"), burp.api.montoya.ui.settings.SettingsPanelSetting.booleanSetting("b", true),
+                                burp.api.montoya.ui.settings.SettingsPanelSetting.integerSetting("i", 7), burp.api.montoya.ui.settings.SettingsPanelSetting.listSetting("l", List.of("x", "y"), "y"))
+                        .withKeywords("k1", "k2").withKeywords(List.of("k2", "k3")).build();
+                java.util.TreeSet<String> kw = new java.util.TreeSet<>(p.keywords());
+                return esc(p.getString("s")) + "|" + p.getBoolean("b") + "|" + p.getInteger("i") + "|" + esc(p.getString("l")) + "|" + esc(p.getString("missing")) + "|" + p.getInteger("s") + "|" + kw;
+            });
+            one(out, "set.dup", () -> burp.api.montoya.ui.settings.SettingsPanelBuilder.settingsPanel().withSetting(burp.api.montoya.ui.settings.SettingsPanelSetting.stringSetting("s"))
+                    .withSetting(burp.api.montoya.ui.settings.SettingsPanelSetting.integerSetting("s")).build() == null);
+            one(out, "set.foreign", () -> burp.api.montoya.ui.settings.SettingsPanelBuilder.settingsPanel().withSetting(new burp.api.montoya.ui.settings.SettingsPanelSetting() {}).build() == null);
+            one(out, "set.null", () -> burp.api.montoya.ui.settings.SettingsPanelBuilder.settingsPanel().withSetting(null).build() == null);
+            one(out, "set.empty", () -> { var p = burp.api.montoya.ui.settings.SettingsPanelBuilder.settingsPanel().build(); return p.keywords().size() + "|" + esc(p.getString("x")); });
+            one(out, "set.nokw", () -> burp.api.montoya.ui.settings.SettingsPanelBuilder.settingsPanel().withKeywords((String[]) null).build() == null);
+        }
+
+
+        // HTTP/2 requests built from a header list (HttpRequest.http2Request).
+        {
+            HttpService hs = HttpService.httpService("h.test", 443, true);
+            List<HttpHeader> base = List.of(HttpHeader.httpHeader(":method", "POST"), HttpHeader.httpHeader(":path", "/a/b?x=1&y=2"),
+                    HttpHeader.httpHeader(":authority", "h.test"), HttpHeader.httpHeader(":scheme", "https"),
+                    HttpHeader.httpHeader("content-type", "application/x-www-form-urlencoded"), HttpHeader.httpHeader("cookie", "a=1"),
+                    HttpHeader.httpHeader("cookie", "b=2"), HttpHeader.httpHeader("X-Mixed", "V"));
+            List<List<HttpHeader>> variants = List.of(base,
+                    List.of(HttpHeader.httpHeader(":method", "GET"), HttpHeader.httpHeader(":path", "/")),
+                    List.of(HttpHeader.httpHeader(":path", "/p"), HttpHeader.httpHeader(":method", "PUT"), HttpHeader.httpHeader("a", "1")),
+                    List.of(HttpHeader.httpHeader("a", "1")),
+                    List.of(),
+                    List.of(HttpHeader.httpHeader(":method", "GET"), HttpHeader.httpHeader(":path", "/"), HttpHeader.httpHeader("content-length", "99")),
+                    List.of(HttpHeader.httpHeader(":method", "GET"), HttpHeader.httpHeader(":path", "/q?x=%41"), HttpHeader.httpHeader(":authority", "other.test:8443")),
+                    List.of(HttpHeader.httpHeader(":method", "GET"), HttpHeader.httpHeader(":path", "/"), HttpHeader.httpHeader("Host", "hh.test")));
+            String[] bodies = { "x=1&z=3", "", null };
+            for (int v = 0; v < variants.size(); v++) {
+                for (int bi = 0; bi < bodies.length; bi++) {
+                    List<HttpHeader> hl = variants.get(v);
+                    String body = bodies[bi];
+                    String tag = "h2[" + v + "," + bi + "]";
+                    one(out, tag, () -> HttpRequest.http2Request(hs, hl, body));
+                    one(out, tag + ".hdrs", () -> {
+                        StringBuilder b = new StringBuilder();
+                        for (HttpHeader h : HttpRequest.http2Request(hs, hl, body).headers()) b.append(esc(h.name())).append('=').append(esc(h.value())).append(' ');
+                        return b.toString();
+                    });
+                    one(out, tag + ".meta", () -> {
+                        HttpRequest q = HttpRequest.http2Request(hs, hl, body);
+                        return esc(q.httpVersion()) + "|" + esc(q.method()) + "|" + esc(q.path()) + "|" + esc(q.url()) + "|" + q.body().length() + "|" + esc(q.toString());
+                    });
+                }
+            }
+            one(out, "h2.bytes", () -> HttpRequest.http2Request(hs, base, ByteArray.byteArray("b\u00e9")));
+            one(out, "h2.nullHeaders", () -> HttpRequest.http2Request(hs, null, "x"));
+            one(out, "h2.nullService", () -> HttpRequest.http2Request(null, base, "x"));
+            one(out, "h2.edit.hdr", () -> HttpRequest.http2Request(hs, base, "x").withAddedHeader("new", "1"));
+            one(out, "h2.edit.hdrs", () -> {
+                StringBuilder b = new StringBuilder();
+                for (HttpHeader h : HttpRequest.http2Request(hs, base, "x").withAddedHeader("new", "1").withRemovedHeader("cookie").headers()) b.append(esc(h.name())).append('=').append(esc(h.value())).append(' ');
+                return b.toString();
+            });
+            one(out, "h2.edit.body", () -> HttpRequest.http2Request(hs, base, "x").withBody("longer body"));
+            one(out, "h2.edit.method", () -> HttpRequest.http2Request(hs, base, "x").withMethod("PATCH"));
+            one(out, "h2.edit.path", () -> HttpRequest.http2Request(hs, base, "x").withPath("/new?q"));
+            one(out, "h2.edit.param", () -> HttpRequest.http2Request(hs, base, "x=1").withAddedParameters(HttpParameter.urlParameter("u", "v")));
+            one(out, "h2.eq", () -> HttpRequest.http2Request(hs, base, "x").equals(HttpRequest.http2Request(hs, base, "x")) + "|" + HttpRequest.http2Request(hs, base, "x").equals(HttpRequest.httpRequest(hs, HttpRequest.http2Request(hs, base, "x").toString())));
+        }
+        // SiteMapFilter.prefixFilter.
+        for (String pf : new String[] { null, "", "https://h.test/a", "HTTPS://h.test/a", "https://h.test/a/b?x" }) {
+            one(out, "smf[" + pf + "]", () -> {
+                var f = burp.api.montoya.sitemap.SiteMapFilter.prefixFilter(pf);
+                StringBuilder b = new StringBuilder();
+                for (String u : new String[] { "https://h.test/a", "https://h.test/a/b?x=1", "https://h.test/", "http://h.test/a" }) b.append(f.matches(smNode(u)) ? 'Y' : 'n');
+                return b.toString();
+            });
+        }
+
         HttpService svc = HttpService.httpService("h.test", 8443, true);
         for (int i = 0; i < REQUESTS.length; i++) {
             String raw = REQUESTS[i];
