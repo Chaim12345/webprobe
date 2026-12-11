@@ -547,8 +547,7 @@ impl ScanConfig {
         s.crawl_max_requests = Some(self.crawl.max_requests);
         s.bchecks = self.bchecks.clone();
         s.ignored_insertion_points = self.ignored_tree();
-        s.max_insertion_points =
-            Some(self.max_points).filter(|n| *n != DEFAULT_MAX_POINTS);
+        s.max_insertion_points = Some(self.max_points).filter(|n| *n != DEFAULT_MAX_POINTS);
         s.issues_reported = self.issues.as_ref().and_then(|_| {
             webprobe_support::scan_filter::get_path(
                 &config_to_tree(self, 1, 1),
