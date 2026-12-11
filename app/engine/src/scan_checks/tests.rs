@@ -2953,6 +2953,44 @@ fn r10_el_and_xpath_against_a_live_lab() {
     );
 }
 
+/// F-01 (#1295) false side of the EL and XPath lab: a page that shows
+/// the value as sent (the EL expression unevaluated, quotes and all) and
+/// never errors raises neither issue.
+#[test]
+fn el_and_xpath_are_not_reported_on_a_page_that_only_echoes() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, target, _raw| {
+        let v = target
+            .split_once('?')
+            .and_then(|(_, q)| q.split('&').find_map(|kv| kv.strip_prefix("name=")))
+            .unwrap_or("")
+            .to_string();
+        let v = util::url_decode(&v.replace('+', " "));
+        let body = format!("<html><body>profile of {v} (xpath lookup ok)</body></html>");
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    let host = format!("127.0.0.1:{port}");
+    let req = format!("GET /profile?name=x HTTP/1.1\r\nHost: {host}\r\n\r\n");
+    let got = lab_scan(
+        port,
+        &[
+            "active.expression-language-injection",
+            "active.xpath-injection",
+        ],
+        "GET",
+        "/profile?name=x",
+        req,
+    );
+    assert!(
+        !got.iter()
+            .any(|(n, ..)| n == "Expression Language injection" || n == "XPath injection"),
+        "{got:?}"
+    );
+}
+
 #[test]
 fn collaborator_everywhere_builds_burps_request_set() {
     let collab = |slot: &str| Some(format!("{slot}.oast.test"));
