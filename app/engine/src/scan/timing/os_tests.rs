@@ -11,19 +11,20 @@ fn the_list_has_burps_sizes_and_phrases() {
             n(ScanSpeed::Normal),
             n(ScanSpeed::Thorough)
         ],
-        [1, 5, 8]
+        [1, 6, 9]
     );
     assert!(
         OS_PING
             .iter()
             .all(|p| p.template.contains("ping -") && p.template.contains("%%"))
     );
-    assert_eq!(OS_PING[0].template.matches("%%").count(), 5);
+    assert_eq!(OS_PING[0].template.matches("%%").count(), 9);
     assert!(
         OS_PING[0].template.contains("#\\\" |ping"),
         "backslash and double quote"
     );
     assert_eq!(meta_phrase(1), "the pipe character (|)");
+    assert_eq!(meta_phrase(OS_PING[5].meta), "backtick characters (`)");
     assert_eq!(meta_phrase(17), "various shell metacharacters");
 }
 
@@ -86,6 +87,28 @@ fn a_shell_that_runs_ping_is_found_with_the_ping_schedule() {
     assert!(
         sh.sent[1].contains("ping -c 1 127.0.0.1"),
         "the control pings once"
+    );
+}
+
+/// The Normal-speed list as Burp 2026.11.3 sent it for the path filename
+/// `item` with a 21 s delay (`timing-spot-check/req2.jsonl`), in order.
+#[test]
+fn the_normal_list_is_burp_2026_11_3s_byte_for_byte() {
+    let sent: Vec<String> = OS_PING
+        .iter()
+        .filter(|p| p.speed <= ScanSpeed::Normal)
+        .map(|p| p.template.replace("%%", "21"))
+        .collect();
+    assert_eq!(
+        sent,
+        [
+            "|ping -n 21 -w 21 127.0.0.1||ping -c 21 127.0.0.1 #' |ping -n 21 -w 21 127.0.0.1||ping -c 21 127.0.0.1 #\\\" |ping -n 21 -w 21 127.0.0.1||ping -c 21 127.0.0.1",
+            "|ping -c 21 127.0.0.1||x",
+            "&ping -n 21 -w 21 127.0.0.1&",
+            "'|ping -c 21 127.0.0.1 #",
+            "\"|ping -n 21 -w 21 127.0.0.1 ||",
+            "`ping -c 21 127.0.0.1`",
+        ]
     );
 }
 
