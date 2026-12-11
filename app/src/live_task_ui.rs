@@ -20,6 +20,7 @@ pub fn draft() -> LiveTask {
         skip_duplicates: false,
         paused: false,
         taken: Vec::new(),
+        crawl: net::LiveCrawlOptions::default(),
     }
 }
 
@@ -279,6 +280,10 @@ fn hint(ui: &mut Ui, text: &str) {
 fn config_step(app: &mut App, ui: &mut Ui) {
     ui.label(RichText::new("Scan configuration").strong().size(13.5));
     let kind = app.dash.new_live.kind;
+    if kind == LiveKind::PassiveCrawl {
+        crawl_options(app, ui);
+        return;
+    }
     ui.add(egui::RadioButton::new(true, subtitle(kind)));
     hint(
         ui,
@@ -290,6 +295,43 @@ fn config_step(app: &mut App, ui: &mut Ui) {
                 "Adds each item the task takes, and the links in its response, to the site map. It sends no requests of its own."
             }
         },
+    );
+}
+
+/// A live passive crawl's settings (Burp's `crawler.live_passive_crawl`):
+/// set here, or taken from a library configuration that has them.
+fn crawl_options(app: &mut App, ui: &mut Ui) {
+    let configs = app.dash.scan_lib.live_crawl_configs();
+    let o = &mut app.dash.new_live.crawl;
+    egui::ComboBox::from_id_salt("new_live_crawl_config")
+        .selected_text("Use a library configuration ...")
+        .width(320.0)
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(false, "Burp's defaults").clicked() {
+                *o = net::LiveCrawlOptions::default();
+            }
+            for (name, tree) in &configs {
+                if ui.selectable_label(false, name).clicked() {
+                    *o = net::LiveCrawlOptions::default().from_tree(tree);
+                }
+            }
+        });
+    ui.add_space(4.0);
+    ui.checkbox(
+        &mut o.add_item_itself,
+        "Add the requested item itself to the site map",
+    );
+    ui.checkbox(&mut o.add_links, "Add links found in its response");
+    ui.add_enabled_ui(o.add_links, |ui| {
+        ui.indent("live_crawl_links", |ui| {
+            ui.checkbox(&mut o.add_urls_in_scope, "URLs in suite scope");
+            ui.checkbox(&mut o.add_same_domain, "URLs on the same domain");
+            ui.checkbox(&mut o.add_all_urls, "All URLs");
+        });
+    });
+    hint(
+        ui,
+        "Proxy items are in the history, which the site map shows, whatever is chosen here. The task sends no requests of its own.",
     );
 }
 

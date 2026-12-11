@@ -651,6 +651,12 @@ pub const APPLIED: &[&str] = &[
     "crawler.error_handling.number_of_follow_up_passes",
     "crawler.error_handling.pause_task_requests_timed_out_count",
     "crawler.error_handling.pause_task_requests_timed_out_percentage",
+    // Applied by a live passive crawl task that takes the configuration.
+    "crawler.live_passive_crawl.add_item_itself",
+    "crawler.live_passive_crawl.add_links",
+    "crawler.live_passive_crawl.add_urls_in_scope",
+    "crawler.live_passive_crawl.add_same_domain",
+    "crawler.live_passive_crawl.add_all_urls",
     "scanner.audit_optimization.follow_redirections",
     "scanner.audit_optimization.consolidate_passive_issues",
     "scanner.audit_optimization.skip_ineffective_checks",

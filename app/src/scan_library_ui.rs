@@ -89,6 +89,20 @@ impl LibraryState {
         self.notes.extend(rep.errors);
     }
 
+    /// The library configurations with live passive crawl settings
+    /// (`crawler.live_passive_crawl`), by name, project first.
+    pub fn live_crawl_configs(&mut self) -> Vec<(String, serde_json::Value)> {
+        self.ensure_loaded();
+        [Source::Project, Source::User, Source::BuiltIn]
+            .iter()
+            .flat_map(|s| self.list(*s).iter())
+            .filter_map(|c| {
+                let v = c.tree.pointer("/crawler/live_passive_crawl")?;
+                Some((c.name.clone(), v.clone()))
+            })
+            .collect()
+    }
+
     fn list(&self, source: Source) -> &Vec<LibraryConfig> {
         match source {
             Source::BuiltIn => &self.builtins,

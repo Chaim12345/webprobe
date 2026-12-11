@@ -4875,6 +4875,10 @@ mod tests {
             skip_duplicates: true,
             paused: true,
             taken: vec!["https:a.test:443:GET:/:".into()],
+            crawl: crate::net::LiveCrawlOptions {
+                add_all_urls: true,
+                ..Default::default()
+            },
         };
         let tasks = ProjectTasks {
             live_tasks: vec![task.clone()],

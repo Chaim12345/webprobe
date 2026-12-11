@@ -79,7 +79,7 @@ Still not applied after this slice, by key family (each a slice of its own):
 - `crawler.crawl_optimization.crawl_strategy` and the idle/navigation thresholds.
 - `scanner.modifying_parameter_locations.*`: moved-parameter insertion points; counted, never built.
 - `scanner.javascript_analysis` dynamic analysis.
-- `crawler.live_passive_crawl.*`.
+- `crawler.live_passive_crawl.add_form_submissions`, `scope_type` other than suite, `custom_scope`: WebProbe has no static form parser, and the custom scope format is not in any built-in.
 - `scanner.audit_optimization.maintain_session`: WebProbe has no crawl-path session replay to turn on or off.
 
 ## #609 / #763: baseline re-scan
@@ -176,3 +176,15 @@ on by default, as in Burp), and shown in the desktop editor.
   name does not hold. Burp doesn't list the characters; WebProbe uses
   `<>"|?*` and control characters. Burp's other skips are not published and
   are not guessed at.
+
+## Live passive crawl settings
+
+A live passive crawl task now carries Burp's `crawler.live_passive_crawl`
+settings (defaults from LivePassiveCrawlDefaults.json: the item itself, and
+links in suite scope or on the same domain; not other domains). The "New
+live task" wizard's Scan configuration step sets them, or takes them from a
+library configuration that has them ("Add requested item to site map", "Add
+all links to site map"). They are saved with the task in the project, so
+`webprobe-headless proxy` runs them too. Links to other origins are now
+added when "same domain" or "all URLs" allows it; before, only same-origin
+links were.
