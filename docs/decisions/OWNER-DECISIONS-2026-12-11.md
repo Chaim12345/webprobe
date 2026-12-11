@@ -74,3 +74,13 @@ Burp Community's jar (build 47134) ships the same `resources/BuiltInConfigs/`. A
 ## #610 / #1308: Collaborator
 
 Verified against a real interactsh-server 1.4.1 on loopback (`qa/collab-interactsh-2026-12-11/`). That run found and fixed WebProbe's payload-id alphabet. Burp's private-server `interactionRetention` maps to interactsh's `-eviction`; `docs/COLLABORATOR-PRIVATE-SERVER.md` is the deploy doc. Public deployment with real DNS delegation is left for whoever owns a domain for it.
+
+Still not applied after this slice, by key family (each a slice of its own):
+- `*_project_option_overrides` connect/normal timeouts: WebProbe has no project connection timeouts yet.
+- `crawler.crawl_optimization.crawl_strategy` and the idle/navigation thresholds.
+- `crawler/scanner.error_handling.*`: pausing a task after failures, and follow-up passes.
+- `scanner.modifying_parameter_locations.*`: moved-parameter insertion points; counted, never built.
+- `scanner.frequently_occurring_insertion_points.*`.
+- `scanner.javascript_analysis` dynamic analysis.
+- `crawler.live_passive_crawl.*`.
+- `audit_optimization.follow_redirections`, `maintain_session`, `consolidate_passive_issues`, `skip_ineffective_checks`: every built-in sets these to Burp's default `true`.
