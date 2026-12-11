@@ -3379,6 +3379,23 @@ pub fn ws_payload_text(text: &str) -> String {
     }
 }
 
+/// One WebSocket Repeater history line's preview: hex for a binary message,
+/// else the first 200 bytes on one line. A GraphQL subscription message
+/// (F-27 slice 2c) leads with its summary, as "[GraphQL operation: ...]".
+pub fn ws_repeater_preview(opcode: &str, payload: &[u8]) -> String {
+    if opcode == "binary" {
+        return util::hex_encode(&payload[..payload.len().min(48)]);
+    }
+    let raw = String::from_utf8_lossy(&payload[..payload.len().min(200)]).replace('\n', " ");
+    let decoded = std::str::from_utf8(payload)
+        .ok()
+        .and_then(webprobe_core::graphql_ws::decode);
+    match decoded {
+        Some(m) => format!("[{}] {raw}", m.summary()),
+        None => raw,
+    }
+}
+
 /// The largest message the stream listing decodes; larger ones are skipped.
 const WS_STREAM_SCAN_LEN: usize = 64 * 1024;
 /// The most messages the stream listing names.
@@ -3640,12 +3657,7 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
                     } else {
                         "\u{2190} server"
                     };
-                    let preview = if m.opcode == "binary" {
-                        util::hex_encode(&m.payload[..m.payload.len().min(48)])
-                    } else {
-                        String::from_utf8_lossy(&m.payload[..m.payload.len().min(200)])
-                            .replace('\n', " ")
-                    };
+                    let preview = ws_repeater_preview(&m.opcode, &m.payload);
                     ui.label(
                         RichText::new(format!(
                             "{arrow}  {}  {} B  {preview}",
@@ -4821,6 +4833,12 @@ mod tests {
         assert!(s.contains("#4 incoming next (selected)\n"), "{s}");
         assert!(s.contains("#6 incoming complete\n"), "{s}");
         assert!(!s.contains("#3"), "another stream is not listed: {s}");
+        // The Repeater history line leads with the summary; others are as before.
+        let p = ws_repeater_preview("text", rows[1].2.as_bytes());
+        assert!(p.starts_with("[GraphQL operation: subscribe"), "{p}");
+        assert!(p.ends_with(r#""subscription { m }"}}"#), "{p}");
+        assert_eq!(ws_repeater_preview("text", b"plain\nchat"), "plain chat");
+        assert_eq!(ws_repeater_preview("binary", &[0xde, 0xad]), "dead");
         // A stream of one message gets no listing.
         assert_eq!(ws_stream_text(&rows, "2", 3), None);
     }
