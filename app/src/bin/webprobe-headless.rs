@@ -84,7 +84,8 @@
 //! subcommand: --config-file FILE (project options JSON, repeatable,
 //! last wins), --user-config-file FILE (user options JSON, repeatable),
 //! --project-file FILE (alias of --project), --unpause-spider-and-scanner
-//! (accepted for parity; the headless binary never starts paused),
+//! (`proxy` opening an existing project starts with task execution paused,
+//! as Burp does, unless it is given; `scan` never starts paused),
 //! --data-dir DIR, --diagnostics, --version, --help.
 //!
 //! Only point it at hosts you are authorised to test.
@@ -864,6 +865,13 @@ impl BambdaPrint {
     }
 }
 
+/// #1313: whether `proxy` starts with task execution paused: when it opened
+/// an existing project and `--unpause-spider-and-scanner` was not given, as
+/// Burp documents the flag. `scan` never starts paused: it runs its scan.
+fn proxy_starts_paused(opened_existing: bool, unpause: bool) -> bool {
+    opened_existing && !unpause
+}
+
 fn proxy(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
     let (listener, http, api, scan_configs, config_certs, (config_scope, config_oos)) =
@@ -911,6 +919,14 @@ fn proxy(mut args: Vec<String>) {
     // The project's settings first; options given on the command line win.
     let mut cert_load = None;
     let opened = open_project_with(&shared, project_file.as_deref(), &mut cert_load);
+    // #1313: Burp pauses the scanner when it opens an existing project,
+    // unless --unpause-spider-and-scanner is given (R-15 research notes).
+    if proxy_starts_paused(opened.is_some(), flags.unpause_spider_and_scanner) {
+        webprobe_core::tasks::set_task_execution_paused(&shared, true);
+        eprintln!(
+            "task execution is paused: an existing project was opened (--unpause-spider-and-scanner runs it)"
+        );
+    }
     // Upstream and SOCKS proxies from --user-config-file, over the project's.
     for f in &flags.user_config_files {
         if let Some(json) = std::fs::read_to_string(f)
@@ -2146,6 +2162,15 @@ mod tests {
         assert_eq!(flags.user_config_files, vec!["u.json".to_string()]);
         assert!(flags.unpause_spider_and_scanner);
         assert_eq!(args, strings(&["--crawl", "http://x/"]));
+    }
+
+    /// #1313: `proxy` opening an existing project starts paused unless
+    /// `--unpause-spider-and-scanner` is given; a new project never does.
+    #[test]
+    fn proxy_on_an_existing_project_starts_paused_unless_unpaused() {
+        assert!(proxy_starts_paused(true, false));
+        assert!(!proxy_starts_paused(true, true));
+        assert!(!proxy_starts_paused(false, false));
     }
 
     /// --config-file feeds both the proxy listener and R-11's scan

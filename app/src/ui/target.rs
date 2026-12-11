@@ -98,7 +98,10 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
     // paused" banner, a Tasks rail on the left (New scan / New live task,
     // filter + search, one card per task) and the selected task on the right
     // with Summary | Audit items | Issues | Event log | Logger | Audit log.
-    let live_on = app.shared.scan_cfg.enabled.load(Ordering::SeqCst);
+    // #1313: task execution is paused by the button below or at start-up
+    // (the live audit and the scan tasks are held either way).
+    let live_on = app.shared.scan_cfg.enabled.load(Ordering::SeqCst)
+        && !webprobe_core::tasks::engine_paused(&app.shared);
     if !live_on {
         let r = ui.available_rect_before_wrap();
         let band = egui::Rect::from_min_size(
@@ -116,7 +119,8 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 );
                 ui.add_space(14.0);
                 if ui.button(RichText::new("Resume").strong()).clicked() {
-                    app.shared.scan_cfg.enabled.store(true, Ordering::SeqCst);
+                    // Resumes the scan tasks too, not only the live audit.
+                    webprobe_core::tasks::set_task_execution_paused(&app.shared, false);
                 }
             });
         });
@@ -252,13 +256,9 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                             })
                             .clicked()
                         {
-                            app.shared
-                                .scan_cfg
-                                .enabled
-                                .store(!live_on, Ordering::SeqCst);
                             // #1433: as in Burp, the button pauses task
                             // execution: running scan tasks are held too.
-                            webprobe_core::tasks::set_engine_paused(&app.shared, live_on);
+                            webprobe_core::tasks::set_task_execution_paused(&app.shared, live_on);
                         }
                     });
                 });

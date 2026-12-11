@@ -436,6 +436,36 @@ pub fn set_engine_paused(shared: &Shared, paused: bool) {
     shared.wake();
 }
 
+/// Pause or resume task execution as the Dashboard's button does: the
+/// live audit and every scan task together (#1433).
+pub fn set_task_execution_paused(shared: &Shared, paused: bool) {
+    shared.scan_cfg.enabled.store(!paused, Ordering::SeqCst);
+    set_engine_paused(shared, paused);
+}
+
+crate::net::tool_slot!(
+    /// #1313: set by the desktop app's start-up. Burp 2026.11.3 starts with
+    /// task execution paused at every start, a reopened project included
+    /// (`qa/burp-captures-2026-12-10/restart-2026.11.3/`), so every project
+    /// the desktop app opens comes up paused. Off elsewhere (headless, tests).
+    PauseOnOpen(AtomicBool)
+);
+
+/// Whether opening a project pauses task execution (see [`PauseOnOpen`]).
+pub fn set_pause_on_open(shared: &Shared, on: bool) {
+    let slot: PauseOnOpen = shared.tool_state.get_or_insert();
+    slot.store(on, Ordering::SeqCst);
+}
+
+/// A project was opened: pause task execution when the desktop app asked
+/// for it (see [`PauseOnOpen`]).
+pub fn project_opened(shared: &Shared) {
+    let slot: PauseOnOpen = shared.tool_state.get_or_insert();
+    if slot.load(Ordering::SeqCst) {
+        set_task_execution_paused(shared, true);
+    }
+}
+
 /// Task execution is paused.
 pub fn engine_paused(shared: &Shared) -> bool {
     shared.scan.engine_paused.load(Ordering::SeqCst)

@@ -892,7 +892,7 @@ mod tests {
     /// state: a paused scan reopens paused, and a scan that was waiting does
     /// not come back paused.
     #[test]
-    fn a_restart_restores_the_selected_tab_and_paused_tasks() {
+    fn a_restart_opens_on_dashboard_and_restores_paused_tasks() {
         let dir = std::env::temp_dir().join(format!("wp-restart-restore-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -931,13 +931,15 @@ mod tests {
         crate::project_io::save_project(&mut first, false).unwrap();
 
         let mut second = App::new(net::Shared::in_memory());
-        second.tab = crate::nav::Tab::Dashboard;
+        second.tab = crate::nav::Tab::Proxy;
         second.proj.path = file.display().to_string();
         crate::project_io::restore_project(&mut second, true);
         assert!(!second.proj.load_failed, "{}", second.proj.status);
+        // #1313: as in Burp 2026.11.3, a reopened project opens on Dashboard,
+        // whatever tab was selected when it was saved.
         assert!(
-            second.tab == crate::nav::Tab::Repeater,
-            "the selected tab comes back"
+            second.tab == crate::nav::Tab::Dashboard,
+            "a reopened project opens on Dashboard"
         );
         let state_of = |name: &str| {
             second
@@ -976,6 +978,43 @@ mod tests {
             .shared
             .scan
             .wait_idle(Some(std::time::Duration::from_secs(10)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1313: the desktop app opens every project with task execution
+    /// paused, as Burp 2026.11.3 does at every start; a project saved while
+    /// paused keeps its live audit switched on, and resuming runs both.
+    #[test]
+    fn a_project_opened_by_the_desktop_app_starts_paused() {
+        use std::sync::atomic::Ordering;
+        let dir = std::env::temp_dir().join(format!("wp-open-paused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("p.json");
+        let mut first = App::new(net::Shared::in_memory());
+        first.proj.path = file.display().to_string();
+        crate::tasks::set_task_execution_paused(&first.shared, true);
+        crate::project_io::save_project(&mut first, false).unwrap();
+
+        // Headless and tests: opening a project changes nothing.
+        let mut plain = App::new(net::Shared::in_memory());
+        plain.proj.path = file.display().to_string();
+        crate::project_io::restore_project(&mut plain, true);
+        assert!(!crate::tasks::engine_paused(&plain.shared));
+        assert!(
+            plain.shared.scan_cfg.enabled.load(Ordering::SeqCst),
+            "saved while paused, the live audit is still on"
+        );
+
+        let mut desktop = App::new(net::Shared::in_memory());
+        crate::tasks::set_pause_on_open(&desktop.shared, true);
+        desktop.proj.path = file.display().to_string();
+        crate::project_io::restore_project(&mut desktop, true);
+        assert!(crate::tasks::engine_paused(&desktop.shared));
+        assert!(!desktop.shared.scan_cfg.enabled.load(Ordering::SeqCst));
+        crate::tasks::set_task_execution_paused(&desktop.shared, false);
+        assert!(!crate::tasks::engine_paused(&desktop.shared));
+        assert!(desktop.shared.scan_cfg.enabled.load(Ordering::SeqCst));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

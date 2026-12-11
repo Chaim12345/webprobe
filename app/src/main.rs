@@ -748,6 +748,13 @@ fn startup_settings_pane(value: &str) -> ui::SettingsPane {
     }
 }
 
+/// #1313: whether the desktop app starts with task execution paused: yes,
+/// as Burp 2026.11.3 does, unless `--unpause-spider-and-scanner` was given or
+/// the run is scripted.
+fn start_paused(unpause_flag: bool, scripted: bool) -> bool {
+    !unpause_flag && !scripted
+}
+
 fn startup_chooser_allowed(autosave: bool, project_file: Option<&str>) -> bool {
     autosave && project_file.is_none()
 }
@@ -768,7 +775,7 @@ pub(crate) const USAGE: &str = "Usage:
 --config-file                     Load the specified project configuration file(s); this option may be repeated to load multiple files
 --user-config-file                Load the specified user configuration file(s); this option may be repeated to load multiple files
 --auto-repair                     Accepted and ignored; WebProbe does not repair project files
---unpause-spider-and-scanner      Accepted; WebProbe does not pause scans when it opens a project (each resumes as it was saved)
+--unpause-spider-and-scanner      Start with task execution running (by default it starts paused, as in Burp)
 --disable-auto-update             Accepted; WebProbe has no auto update
 --temporary-project               Start a temporary project: nothing is saved or restored
 --screenshot                      Draw about 120 frames without taking focus, save the window as the given PNG file and exit
@@ -806,13 +813,14 @@ fn main() {
     // Burp's command line flags (R-15): --project-file FILE opens that
     // project, --config-file FILE applies project options JSON and
     // --user-config-file FILE user options JSON (both repeatable, last
-    // wins), --unpause-spider-and-scanner is accepted for parity,
+    // wins), --unpause-spider-and-scanner starts task execution running,
     // --version / --help print and exit.
     let mut project_file: Option<String> = None;
     let mut config_files: Vec<String> = Vec::new();
     let mut user_config_files: Vec<String> = Vec::new();
     let mut disable_extensions = false;
     let mut diagnostics = false;
+    let mut unpause = false;
     let args: Vec<String> = std::env::args().collect();
     let mut i = 1;
     while i < args.len() {
@@ -839,7 +847,10 @@ fn main() {
                 }
                 i += 2;
             }
-            "--unpause-spider-and-scanner" => i += 1,
+            "--unpause-spider-and-scanner" => {
+                unpause = true;
+                i += 1;
+            }
             // F-11: Burp's other flags. WebProbe has no updater, so there
             // is nothing to suppress.
             "--disable-auto-update" => i += 1,
@@ -1278,6 +1289,19 @@ fn main() {
     // Reopen the project as Burp reopens its project file: history, issues,
     // Repeater tabs and rules come back after a restart.
     // J-02: an unclean previous exit asks first (recovery::startup).
+    // #1313: as Burp 2026.11.3, start with task execution paused, and open
+    // every project paused (`qa/burp-captures-2026-12-10/restart-2026.11.3/`).
+    // `--unpause-spider-and-scanner` starts unpaused, as Burp's documentation
+    // describes the flag (the 2026.11.3 desktop build ignored it). Scripted
+    // runs (a fixed tab, no start screen) are not paused either.
+    if start_paused(
+        unpause,
+        std::env::var_os("WEBPROBE_TAB").is_some()
+            || std::env::var_os("WEBPROBE_NO_START_SCREEN").is_some(),
+    ) {
+        webprobe_core::tasks::set_pause_on_open(&app.shared, true);
+        webprobe_core::tasks::set_task_execution_paused(&app.shared, true);
+    }
     let restoring = autosave_enabled() && recovery::startup(&mut app);
     if !restoring {
         // #940: no project file to restore, so this is a new session: it
@@ -1428,6 +1452,15 @@ mod tests {
         assert!(!startup_chooser_allowed(true, Some("chosen.json")));
         assert!(startup_chooser_allowed(true, None));
         assert!(!startup_chooser_allowed(false, None));
+    }
+
+    /// #1313: the desktop app starts paused, as Burp 2026.11.3, unless
+    /// `--unpause-spider-and-scanner` was given or the run is scripted.
+    #[test]
+    fn the_desktop_app_starts_with_task_execution_paused() {
+        assert!(start_paused(false, false));
+        assert!(!start_paused(true, false));
+        assert!(!start_paused(false, true));
     }
 
     /// #506's Settings check: a project whose only change is a setting (a
