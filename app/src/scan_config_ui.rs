@@ -178,17 +178,13 @@ fn issues_reported_editor(ui: &mut Ui, config: &mut crate::scan_config::ScanConf
     use webprobe_core::scan_library::{
         CAT_INTRUSIVE, CAT_JAVASCRIPT, CAT_LIGHT, CAT_MEDIUM, CAT_PASSIVE, IssueFilter,
     };
-    const ALL: u8 = CAT_PASSIVE | CAT_LIGHT | CAT_MEDIUM | CAT_INTRUSIVE | CAT_JAVASCRIPT;
     ui.label(
         RichText::new("Issues reported")
             .strong()
             .size(13.5)
             .color(theme::ink()),
     );
-    let mut f = config.issues.clone().unwrap_or(IssueFilter {
-        types_on: ALL,
-        selected: None,
-    });
+    let mut f = config.issues.clone().unwrap_or_else(IssueFilter::all);
     let mut individual = f.selected.is_some();
     if ui
         .checkbox(&mut individual, "Select individual issues")
@@ -196,16 +192,20 @@ fn issues_reported_editor(ui: &mut Ui, config: &mut crate::scan_config::ScanConf
     {
         f.selected = individual.then(Default::default);
     }
+    if f.selected.is_some() {
+        ui.checkbox(&mut f.only_selected, "Scan only selected issues");
+    }
+    let only = f.only_selected;
+    let methods = f.disabled_methods.clone();
     if let Some(sel) = &mut f.selected {
-        if sel.is_empty() {
-            ui.label(
-                RichText::new(
-                    "No issue types selected: an audit with this selection reports nothing.",
-                )
-                .size(12.0)
-                .color(theme::c(theme::WARN)),
-            );
-        }
+        // burp.Zwnn.Zo: a type the list leaves out stays on unless "Scan
+        // only selected issues" is set and the list is not empty.
+        let note = if only && !sel.is_empty() {
+            "Issue types not listed here are off."
+        } else {
+            "Issue types not listed here stay on."
+        };
+        ui.label(RichText::new(note).size(12.0).color(theme::c(theme::WARN)));
         egui::ScrollArea::vertical()
             .id_salt("issues_selected")
             .max_height(180.0)
@@ -214,11 +214,15 @@ fn issues_reported_editor(ui: &mut Ui, config: &mut crate::scan_config::ScanConf
                     let name = webprobe_core::scan_library::issue_type_name(*id)
                         .map_or_else(|| format!("0x{id:08x}"), str::to_string);
                     let missing = webprobe_core::scan::checks_for_issue_type(*id).is_empty();
-                    let label = if missing {
+                    let mut label = if missing {
                         format!("{name} (no WebProbe check: kept, not applied)")
                     } else {
                         name
                     };
+                    if let Some(off) = methods.get(id) {
+                        let off: Vec<&str> = off.iter().map(String::as_str).collect();
+                        label.push_str(&format!(" (methods off: {})", off.join(", ")));
+                    }
                     ui.checkbox(on, label);
                 }
             });
@@ -242,12 +246,11 @@ fn issues_reported_editor(ui: &mut Ui, config: &mut crate::scan_config::ScanConf
             }
         });
     }
-    let new = (f
-        != IssueFilter {
-            types_on: ALL,
-            selected: None,
-        })
-    .then_some(f);
+    if f.selected.is_none() {
+        f.only_selected = false;
+        f.disabled_methods.clear();
+    }
+    let new = (f != IssueFilter::all()).then_some(f);
     if new != config.issues {
         config.issues = new;
     }

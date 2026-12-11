@@ -327,3 +327,7 @@ pub fn code_time_detail(
 #[cfg(test)]
 #[path = "code_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "code_lab_tests.rs"]
+mod lab_tests;

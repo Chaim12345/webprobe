@@ -4847,3 +4847,23 @@ fn os_command_output_is_found_and_an_echo_is_not() {
     let ignore = |value: &str| Some((value.as_bytes().to_vec(), page("ok")));
     assert!(os_cmd_output_hit("localhost", ignore).is_none());
 }
+
+/// F-09: the timing checks are Burp's "Time delays" detection method, so a
+/// configuration that switches that method off for their issue type skips
+/// them; the other point checks carry no method switch.
+#[test]
+fn timing_checks_are_the_time_delays_method() {
+    let timed: Vec<&str> = POINT_CHECKS
+        .iter()
+        .filter(|c| c.detection_method() == Some(webprobe_support::scan_filter::METHOD_TIME_DELAYS))
+        .map(|c| c.id())
+        .collect();
+    assert_eq!(
+        timed,
+        [
+            "active.os-command-injection-time",
+            "active.sql-injection-time",
+            "active.code-injection-time"
+        ]
+    );
+}

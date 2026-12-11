@@ -411,6 +411,14 @@ impl ScanConfig {
             .is_none_or(|f| webprobe_support::scan_filter::filter_allows(f, name, active))
     }
 
+    /// Whether detection method `method` may run for issue `name` (see
+    /// [`webprobe_support::scan_filter::filter_allows_method`]).
+    pub fn method_allowed(&self, name: &str, method: &str) -> bool {
+        self.issues
+            .as_ref()
+            .is_none_or(|f| webprobe_support::scan_filter::filter_allows_method(f, name, method))
+    }
+
     pub fn insertion_enabled(&self, key: &str) -> bool {
         !self.disabled_insertion.contains(key)
     }
@@ -499,12 +507,7 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
     let f = c
         .issues
         .clone()
-        .unwrap_or(webprobe_support::scan_filter::IssueFilter {
-            types_on: webprobe_support::scan_filter::CAT_PASSIVE
-                | webprobe_support::scan_filter::CAT_ACTIVE
-                | webprobe_support::scan_filter::CAT_JAVASCRIPT,
-            selected: None,
-        });
+        .unwrap_or_else(webprobe_support::scan_filter::IssueFilter::all);
     let mut ipt = serde_json::Map::new();
     for t in &INSERTION_TYPES {
         ipt.insert(
@@ -516,7 +519,16 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
         .selected
         .iter()
         .flatten()
-        .map(|(id, on)| serde_json::json!({"detection_methods": [], "enabled": on, "type_index": format!("0x{id:08x}")}))
+        .map(|(id, on)| {
+            let methods: Vec<serde_json::Value> = f
+                .disabled_methods
+                .get(id)
+                .into_iter()
+                .flatten()
+                .map(|m| serde_json::json!({"enabled": false, "name": m}))
+                .collect();
+            serde_json::json!({"detection_methods": methods, "enabled": on, "type_index": format!("0x{id:08x}")})
+        })
         .collect();
     serde_json::json!({
         "crawler": {
@@ -540,6 +552,7 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
                 "scan_type_intrusive_active": f.types_on & webprobe_support::scan_filter::CAT_INTRUSIVE != 0,
                 "scan_type_javascript_analysis": f.types_on & webprobe_support::scan_filter::CAT_JAVASCRIPT != 0,
                 "select_individual_issues": f.selected.is_some(),
+                "scan_only_selected_issues": f.only_selected,
                 "selected_issues": selected,
             },
             "javascript_analysis": {

@@ -238,11 +238,32 @@ pub struct IssueFilter {
     /// The scan_type_* switches as CAT_* bits.
     pub types_on: u8,
     /// With select_individual_issues: each listed type id and whether it
-    /// is enabled (unlisted types are off).
+    /// is enabled. A type the list leaves out stays on unless
+    /// [`IssueFilter::only_selected`] is set (burp.Zwnn.Zo).
     pub selected: Option<std::collections::BTreeMap<u32, bool>>,
+    /// scan_only_selected_issues: with a non-empty selection, the types it
+    /// does not list are off.
+    pub only_selected: bool,
+    /// Per listed type, the detection methods switched off, by Burp's
+    /// display name ("Time delays", "Error messages", ...).
+    pub disabled_methods: std::collections::BTreeMap<u32, std::collections::BTreeSet<String>>,
 }
 
+/// Burp's display name of the time-based detection method (burp.Zwx_
+/// TIME_BASED), the one per-type method switch WebProbe applies.
+pub const METHOD_TIME_DELAYS: &str = "Time delays";
+
 impl IssueFilter {
+    /// Burp's default: every scan type on, no individual selection.
+    pub fn all() -> IssueFilter {
+        IssueFilter {
+            types_on: CAT_PASSIVE | CAT_ACTIVE | CAT_JAVASCRIPT,
+            selected: None,
+            only_selected: false,
+            disabled_methods: Default::default(),
+        }
+    }
+
     /// The filter a combined tree describes; None when it allows every
     /// issue (Burp's default), so a scan without a library selection runs
     /// exactly as before.
@@ -262,31 +283,50 @@ impl IssueFilter {
         .iter()
         .filter(|(k, _)| flag(k))
         .fold(0u8, |m, (_, b)| m | b);
-        let individual = get_path(tree, "scanner.issues_reported.select_individual_issues")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
+        let switch = |k: &str| {
+            get_path(tree, &format!("scanner.issues_reported.{k}"))
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        };
+        let only_selected = switch("scan_only_selected_issues");
+        // burp.Zmzw.Zr: either switch puts the scan on the per-type path,
+        // where the scan_type_* switches are not consulted.
+        let individual = switch("select_individual_issues") || only_selected;
+        let items: &[Value] = get_path(tree, "scanner.issues_reported.selected_issues")
+            .and_then(Value::as_array)
+            .map_or(&[], Vec::as_slice);
+        let mut disabled_methods = std::collections::BTreeMap::new();
         let selected = individual.then(|| {
-            get_path(tree, "scanner.issues_reported.selected_issues")
-                .and_then(Value::as_array)
-                .map(|items| {
-                    items
-                        .iter()
-                        .filter_map(|it| {
-                            Some((
-                                parse_type_index(it.get("type_index"))?,
-                                it.get("enabled").and_then(Value::as_bool).unwrap_or(true),
-                            ))
-                        })
-                        .collect()
+            items
+                .iter()
+                .filter_map(|it| {
+                    let id = parse_type_index(it.get("type_index"))?;
+                    let off: std::collections::BTreeSet<String> = it
+                        .get("detection_methods")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter(|d| d.get("enabled").and_then(Value::as_bool) == Some(false))
+                        .filter_map(|d| d.get("name").and_then(Value::as_str))
+                        .map(str::to_string)
+                        .collect();
+                    if !off.is_empty() {
+                        disabled_methods.insert(id, off);
+                    }
+                    Some((
+                        id,
+                        it.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                    ))
                 })
-                .unwrap_or_default()
+                .collect()
         });
-        let f = IssueFilter { types_on, selected };
-        (f != IssueFilter {
-            types_on: CAT_PASSIVE | CAT_ACTIVE | CAT_JAVASCRIPT,
-            selected: None,
-        })
-        .then_some(f)
+        let f = IssueFilter {
+            types_on,
+            selected,
+            only_selected,
+            disabled_methods,
+        };
+        (f != IssueFilter::all()).then_some(f)
     }
 
     /// Whether issue type `id` is on. Without an individual selection this
@@ -296,7 +336,7 @@ impl IssueFilter {
     /// categorise (`categories` None) counts as `fallback`.
     pub fn allows_type(&self, id: u32, fallback: u8) -> bool {
         if let Some(sel) = &self.selected {
-            return sel.get(&id).copied().unwrap_or(false);
+            return sel.get(&id).copied().unwrap_or(self.unlisted_on());
         }
         let cats = issue_categories(id).unwrap_or(fallback);
         let off = !self.types_on & (CAT_PASSIVE | CAT_ACTIVE);
@@ -308,18 +348,47 @@ impl IssueFilter {
         }
         true
     }
+
+    /// Whether a type an individual selection does not list is on:
+    /// burp.Zwnn.Zo stores no mask for it, which reads as enabled, unless
+    /// scan_only_selected_issues is set and the selection is not empty.
+    fn unlisted_on(&self) -> bool {
+        !(self.only_selected && self.selected.as_ref().is_some_and(|s| !s.is_empty()))
+    }
+
+    /// Whether detection method `method` (Burp's display name) may run for
+    /// issue type `id`. Burp reads the per-type method switches only on the
+    /// individual-selection path (burp.Zx9y.Zs); the scan_type_* path
+    /// ignores them.
+    pub fn allows_method(&self, id: u32, method: &str) -> bool {
+        self.selected.is_none()
+            || !self
+                .disabled_methods
+                .get(&id)
+                .is_some_and(|off| off.contains(method))
+    }
+}
+
+/// Whether detection method `method` may run for the issue named `name`
+/// (see [`IssueFilter::allows_method`]); issue types Burp does not have
+/// carry no method switches.
+pub fn filter_allows_method(f: &IssueFilter, name: &str, method: &str) -> bool {
+    let id = crate::issues::issue_type_id(name) as u32;
+    id == 0 || f.allows_method(id, method)
 }
 
 /// Whether checks for the issue named `name` may run and report under the
 /// filter. `active` says which kind of check asks, for issue types Burp does
 /// not have (WebProbe's own checks): active ones run while any active
-/// scan type is on, passive ones while passive is; an individual
-/// selection never includes them.
+/// scan type is on, passive ones while passive is; under an individual
+/// selection they count as unlisted types.
 pub fn filter_allows(f: &IssueFilter, name: &str, active: bool) -> bool {
     let id = crate::issues::issue_type_id(name) as u32;
     if id == 0 {
-        return f.selected.is_none()
-            && f.types_on & if active { CAT_ACTIVE } else { CAT_PASSIVE } != 0;
+        return match f.selected {
+            Some(_) => f.unlisted_on(),
+            None => f.types_on & if active { CAT_ACTIVE } else { CAT_PASSIVE } != 0,
+        };
     }
     f.allows_type(id, if active { CAT_ACTIVE } else { CAT_PASSIVE })
 }

@@ -25,6 +25,13 @@ pub trait PointCheck: Sync {
     /// on the skip_server_side_injection_for_parameters list (its `Zh`
     /// calls `Zgx0.Zr`; [`InsertionPoint::skips_server_side`]).
     fn server_side(&self) -> bool;
+    /// The Burp detection method the check is, by Burp's display name,
+    /// when a scan configuration can switch it off per issue type
+    /// (selected_issues detection_methods); None for checks the
+    /// configuration switches only with their issue type.
+    fn detection_method(&self) -> Option<&'static str> {
+        None
+    }
     /// Audit one insertion point. Reports through `cx.report`.
     fn run(&self, cx: &ScanCtx, st: &mut ScanState, pt: &mut PointRun);
 }
@@ -161,7 +168,8 @@ pub static REQUEST_CHECKS: &[&dyn RequestCheck] = &[
 ];
 
 /// Whether `check` audits `ip` under `config`: the point type suits it,
-/// it is switched on, and a server-side check leaves the points on Burp's
+/// it is switched on, its detection method is not switched off for its
+/// issue type, and a server-side check leaves the points on Burp's
 /// skip_server_side_injection_for_parameters list alone.
 pub fn check_applies(
     check: &dyn PointCheck,
@@ -170,5 +178,8 @@ pub fn check_applies(
 ) -> bool {
     check.applies_to(ip)
         && config.check_enabled(check.id())
+        && check
+            .detection_method()
+            .is_none_or(|m| config.method_allowed(check.issue(), m))
         && !(check.server_side() && ip.skips_server_side())
 }

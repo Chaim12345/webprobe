@@ -47,6 +47,9 @@ impl PointCheck for SqlTimeInjection {
     fn issue(&self) -> &'static str {
         "SQL injection"
     }
+    fn detection_method(&self) -> Option<&'static str> {
+        Some(webprobe_support::scan_filter::METHOD_TIME_DELAYS)
+    }
     /// burp.Zg_c / Zppj: as SqlErrorInjection.
     fn applies_to(&self, ip: &InsertionPoint) -> bool {
         SqlErrorInjection.applies_to(ip)
@@ -115,6 +118,9 @@ impl PointCheck for OsCommandTimeInjection {
     fn issue(&self) -> &'static str {
         "OS command injection"
     }
+    fn detection_method(&self) -> Option<&'static str> {
+        Some(webprobe_support::scan_filter::METHOD_TIME_DELAYS)
+    }
     /// burp.Zx8l.Zh: as OsCommandInjection.
     fn applies_to(&self, ip: &InsertionPoint) -> bool {
         OsCommandInjection.applies_to(ip)
@@ -165,6 +171,9 @@ impl PointCheck for CodeInjectionTime {
     }
     fn issue(&self) -> &'static str {
         "Unidentified code injection"
+    }
+    fn detection_method(&self) -> Option<&'static str> {
+        Some(webprobe_support::scan_filter::METHOD_TIME_DELAYS)
     }
     /// burp.Zsn3: the server-side points SqlErrorInjection takes.
     fn applies_to(&self, ip: &InsertionPoint) -> bool {

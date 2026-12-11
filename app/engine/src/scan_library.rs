@@ -798,18 +798,26 @@ fn not_applied_impl(configs: &[&LibraryConfig], scope_applied: bool) -> Vec<Stri
         if let Some(Value::Array(items)) =
             get_path(&c.tree, "scanner.issues_reported.selected_issues")
         {
-            let mut methods = false;
+            // "Time delays" is applied (the timing checks' detection
+            // method); the other methods are not separate WebProbe checks.
+            let mut methods = std::collections::BTreeSet::new();
             for it in items {
-                methods |= it
-                    .get("detection_methods")
-                    .and_then(Value::as_array)
-                    .is_some_and(|m| {
-                        m.iter()
-                            .any(|d| d.get("enabled").and_then(Value::as_bool) == Some(false))
-                    });
+                methods.extend(
+                    it.get("detection_methods")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter(|d| d.get("enabled").and_then(Value::as_bool) == Some(false))
+                        .filter_map(|d| d.get("name").and_then(Value::as_str))
+                        .filter(|m| *m != METHOD_TIME_DELAYS),
+                );
             }
-            if methods {
-                add("scanner.issues_reported.selected_issues: per-issue detection method choices (not applied by WebProbe: checks run all their methods)".into());
+            if !methods.is_empty() {
+                let names: Vec<&str> = methods.into_iter().collect();
+                add(format!(
+                    "scanner.issues_reported.selected_issues: detection methods switched off per issue type: {} (not applied by WebProbe: those checks run all their methods)",
+                    names.join(", ")
+                ));
             }
         }
         if let Some(f) = IssueFilter::from_tree(&c.tree) {
@@ -1166,6 +1174,74 @@ mod tests {
             None,
             "defaults allow everything"
         );
+    }
+
+    /// F-09: Burp's built-in "all except time-based detection methods"
+    /// lists only the injection types whose "Time delays" method it
+    /// switches off. Types it leaves out stay on (burp.Zwnn.Zo), the
+    /// listed ones keep their other methods, and "Scan only selected
+    /// issues" turns the unlisted types off.
+    #[test]
+    fn a_selection_keeps_unlisted_types_and_switches_methods() {
+        let tree = r#"{"scanner":{"issues_reported":{"scan_type_intrusive_active":true,"scan_type_light_active":true,"scan_type_medium_active":true,"scan_type_passive":true,"scan_type_javascript_analysis":true,"select_individual_issues":true,"selected_issues":[{"detection_methods":[{"enabled":true,"name":"Error messages"},{"enabled":false,"name":"Time delays"},{"enabled":true,"name":"Boolean conditions"}],"enabled":true,"type_index":"0x00100200"},{"detection_methods":[{"enabled":false,"name":"Time delays"}],"enabled":false,"type_index":"0x00100100"}]}}}"#;
+        let c = cfg("all except time-based", tree);
+        let f = IssueFilter::from_tree(&combine(None, &[&c])).unwrap();
+        assert!(filter_allows(&f, "SQL injection", true));
+        assert!(
+            !filter_allows(&f, "OS command injection", true),
+            "listed off"
+        );
+        assert!(filter_allows(
+            &f,
+            "Frameable response (potential Clickjacking)",
+            false
+        ));
+        assert!(filter_allows(&f, "Unencrypted communications", false));
+        assert!(!filter_allows_method(
+            &f,
+            "SQL injection",
+            METHOD_TIME_DELAYS
+        ));
+        assert!(filter_allows_method(&f, "SQL injection", "Error messages"));
+        assert!(filter_allows_method(
+            &f,
+            "Unidentified code injection",
+            METHOD_TIME_DELAYS
+        ));
+        let cur = crate::scan_config::ScanConfig {
+            issues: Some(f.clone()),
+            ..Default::default()
+        };
+        assert!(!cur.method_allowed("SQL injection", METHOD_TIME_DELAYS));
+        // The switch survives a save and reload.
+        let back = IssueFilter::from_tree(&crate::scan_config::config_to_tree(&cur, 1, 1)).unwrap();
+        assert_eq!(back, f);
+        let na = not_applied(&[&c]);
+        assert!(
+            !na.iter().any(|l| l.contains("detection method")),
+            "Time delays is applied: {na:?}"
+        );
+        let only = cfg(
+            "only",
+            &tree.replace(
+                r#""select_individual_issues":true"#,
+                r#""select_individual_issues":true,"scan_only_selected_issues":true"#,
+            ),
+        );
+        let f = IssueFilter::from_tree(&combine(None, &[&only])).unwrap();
+        assert!(filter_allows(&f, "SQL injection", true));
+        assert!(!filter_allows(
+            &f,
+            "Frameable response (potential Clickjacking)",
+            false
+        ));
+        // An empty list leaves every type on, as Burp's empty mask map does.
+        let empty = cfg(
+            "empty",
+            r#"{"scanner":{"issues_reported":{"select_individual_issues":true,"scan_only_selected_issues":true,"selected_issues":[]}}}"#,
+        );
+        let f = IssueFilter::from_tree(&combine(None, &[&empty])).unwrap();
+        assert!(filter_allows(&f, "SQL injection", true));
     }
 
     /// #855: an options import that applied target.scope must not also
