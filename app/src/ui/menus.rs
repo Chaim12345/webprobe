@@ -69,6 +69,48 @@ pub fn project_window(app: &mut App, ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(id, open));
 }
 
+pub fn burp_items_window_id() -> egui::Id {
+    egui::Id::unique("burp_items_import_window")
+}
+
+/// Project > Import Burp items (XML) (roadmap review G-6): Burp's "Save
+/// items" file into Proxy history. WebProbe cannot open Burp's binary
+/// project files; this is the documented way across.
+pub fn burp_items_window(app: &mut App, ctx: &egui::Context) {
+    let id = burp_items_window_id();
+    let mut open: bool = ctx.data_mut(|d| d.get_temp(id)).unwrap_or(false);
+    if !open {
+        return;
+    }
+    let path_id = egui::Id::unique("burp_items_import_path");
+    let mut path: String = ctx.data_mut(|d| d.get_temp(path_id)).unwrap_or_default();
+    let mut done = false;
+    egui::Window::new("Import Burp items").default_pos(crate::theme::window_pos(ctx)).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+        ui.label(RichText::new("A file written by Burp's Save items (Proxy history or Target site map, XML). Its requests and responses are added to Proxy history.").size(12.5).color(theme::ink_dim()));
+        ui.add_space(4.0);
+        crate::file_chooser::path_field(ui, "burp_items_import", &mut path, "/path/to/items.xml", 420.0, crate::file_chooser::Mode::Open);
+        ui.add_space(4.0);
+        if ui.add_enabled(!path.trim().is_empty(), egui::Button::new("Import")).clicked() {
+            let file = path.trim().to_string();
+            match std::fs::read_to_string(&file)
+                .map_err(|e| e.to_string())
+                .and_then(|t| webprobe_core::burp_items::parse(&t).map_err(|e| e.to_string()))
+            {
+                Ok(items) => {
+                    let n = webprobe_core::burp_items::import_into_history(&app.shared, items);
+                    feedback::toast(Level::Success, format!("{n} item(s) imported into Proxy history"));
+                    done = true;
+                }
+                Err(e) => feedback::toast(Level::Error, format!("{file}: {e}")),
+            }
+        }
+    });
+    ctx.data_mut(|d| {
+        d.insert_temp(id, open && !done);
+        d.insert_temp(path_id, path);
+    });
+}
+
 /// New-tab behaviour and automatic-position mode chosen in the Intruder menu
 /// (kept in egui memory: they are preferences of this session's UI).
 #[derive(Clone, Copy, PartialEq, Default)]

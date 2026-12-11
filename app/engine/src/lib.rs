@@ -8,6 +8,7 @@ pub mod agent;
 pub mod api_defs;
 pub mod audit_plan;
 pub mod burp_config;
+pub mod burp_items;
 pub mod ca_export;
 pub mod crawl;
 pub mod crawl_login;

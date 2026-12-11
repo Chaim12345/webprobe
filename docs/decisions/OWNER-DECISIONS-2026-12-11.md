@@ -425,3 +425,16 @@ takes OpenAPI, SOAP WSDL and Postman collections. Now:
   branch, WSDL 2.0, Postman scripts and auth helpers; Postman multipart bodies
   are sent URL-encoded. Burp's own API scan request shapes were not compared.
 - The recorded-login half of R-16 is still open (needs Burp's recorder output).
+
+## `.burp` project files (roadmap review G-6)
+
+- **Keep the `.burp` name** for new WebProbe projects: existing projects,
+  scripts and habits use it, and renaming would split users' files across two
+  extensions.
+- **Opening a real Burp project** (binary: a NUL byte in its first 4 KiB) now
+  fails with a message that says what it is and how to bring the data across,
+  instead of a UTF-8 or header error.
+- **The way across** is Burp's own Save items XML: Project > Import Burp items
+  (XML) adds the items (request, response, comment) to Proxy history, and
+  `webprobe-headless scan --burp-items FILE` audits them. Burp's binary
+  project format is not read; Burp still cannot open a WebProbe file.

@@ -63,6 +63,10 @@ pub enum ProjectError {
     #[error("not a WebProbe project file {label}: missing \"{magic} <version>\" header")]
     MissingHeader { label: String, magic: &'static str },
     #[error(
+        "{label} looks like a Burp Suite project file. WebProbe cannot read Burp's binary project format. In Burp, select the items you need (Proxy history or Target site map) and use Save items to write them as XML, then import that file in WebProbe with Project > Import Burp items (XML)."
+    )]
+    BurpProject { label: String },
+    #[error(
         "not a WebProbe project file {label}: wrong magic header {header:?} (expected {magic:?})"
     )]
     WrongMagic {
@@ -3667,8 +3671,19 @@ fn check_supported(version: u32, label: &str) -> Result<(), ProjectError> {
     Ok(())
 }
 
+/// A binary file (a NUL byte in its first 4 KiB): a Burp project, never a
+/// WebProbe one, which is text.
+fn looks_binary(bytes: &[u8]) -> bool {
+    bytes.iter().take(4096).any(|b| *b == 0)
+}
+
 /// Parse a project document from raw bytes, validating the header and version.
 fn decode(bytes: &[u8], label: &str) -> Result<ProjectData, ProjectError> {
+    if looks_binary(bytes) {
+        return Err(ProjectError::BurpProject {
+            label: label.to_string(),
+        });
+    }
     let text = std::str::from_utf8(bytes).map_err(|source| ProjectError::ParseNotUtf8 {
         label: label.to_string(),
         source,
@@ -3739,6 +3754,19 @@ static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(test)]
 mod tests {
+    /// G-6: a binary file (a Burp project) gets the message that names the
+    /// import path, not a UTF-8 or header error.
+    #[test]
+    fn a_burp_project_file_gets_an_actionable_message() {
+        let mut burp = b"\x00\x00\x00\x01burp project".to_vec();
+        burp.extend_from_slice(&[0xff, 0xfe, 0x00]);
+        let Err(err) = decode(&burp, "old.burp") else {
+            panic!("a binary file decoded");
+        };
+        assert!(matches!(err, ProjectError::BurpProject { .. }), "{err}");
+        assert!(err.to_string().contains("Import Burp items (XML)"), "{err}");
+    }
+
     /// F-26 (#1317): the stable item identity round-trips through the file
     /// when present, and a file written before the field existed still
     /// loads with `None` (serde default, AGENTS.md rule).
