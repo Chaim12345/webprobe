@@ -55,7 +55,12 @@ pub fn dispatch(request: &IncomingRequest, state: &ServerState) -> Response {
             _ => Response::json_error(405, "method not allowed"),
         },
         ["v1", "team", "projects", id, "export"] => match request.method.as_str() {
-            "GET" => export(state, id, &account),
+            "GET" => export(
+                state,
+                id,
+                &account,
+                request.path.split_once('?').map_or("", |q| q.1),
+            ),
             _ => Response::json_error(405, "method not allowed"),
         },
         ["v1", "team", "projects", id, "ops"] => match request.method.as_str() {
@@ -165,8 +170,18 @@ fn meta(state: &ServerState, id: &str, account: &str) -> Response {
 }
 
 /// `GET /v1/team/projects/{id}/export`: admins only (design §8 roles);
-/// byte-faithful to the stored snapshot.
-fn export(state: &ServerState, id: &str, account: &str) -> Response {
+/// byte-faithful to the stored snapshot. With `?include=audit` the answer
+/// is a bundle, so a leaving project takes its history with it (§7):
+/// `{"format": EXPORT_BUNDLE_FORMAT, "project": <snapshot text>, "audit":
+/// [every record, oldest first, this export's own record last]}`.
+fn export(state: &ServerState, id: &str, account: &str, query: &str) -> Response {
+    let with_audit = match query {
+        "" => false,
+        "include=audit" => true,
+        _ => {
+            return Response::json_error(400, "the only export option is include=audit");
+        }
+    };
     match store::role_of(&state.data_dir, id, account) {
         Ok(Some(Role::Admin)) => {}
         Ok(Some(_)) => return Response::json_error(403, "export requires the admin role"),
@@ -176,6 +191,23 @@ fn export(state: &ServerState, id: &str, account: &str) -> Response {
     }
     let _guard = state.projects.lock();
     match store::export_project(&state.data_dir, id, account) {
+        Ok(bytes) if with_audit => {
+            let all = store::AuditQuery {
+                limit: usize::MAX,
+                ..Default::default()
+            };
+            match store::read_audit(&state.data_dir, id, &all) {
+                Ok((records, _)) => Response::json(
+                    200,
+                    json!({
+                        "format": EXPORT_BUNDLE_FORMAT,
+                        "project": String::from_utf8_lossy(&bytes),
+                        "audit": records,
+                    }),
+                ),
+                Err(e) => Response::json_error(500, &format!("export failed: {e}")),
+            }
+        }
         Ok(bytes) => Response {
             status: 200,
             content_type: "application/json",
@@ -354,6 +386,8 @@ fn annotations(state: &ServerState, id: &str, account: &str) -> Response {
 
 /// The most audit records one page returns, and the default page.
 const AUDIT_PAGE_MAX: usize = 500;
+/// The `format` tag of an export bundle that carries the audit log.
+pub const EXPORT_BUNDLE_FORMAT: &str = "webprobe-team-export/1";
 const AUDIT_PAGE_DEFAULT: usize = 100;
 
 /// `GET /v1/team/projects/{id}/audit` (design §7 read path): who changed
@@ -571,6 +605,45 @@ mod tests {
         let uploaded: webprobe_engine::project::ProjectData =
             serde_json::from_slice(&project_doc()).expect("upload parses as a project");
         assert_eq!(parsed.version, uploaded.version);
+
+        // With the audit log: a bundle whose project text is the same
+        // snapshot and whose audit ends with this export's own record.
+        let bundle = dispatch(
+            &request(
+                "GET",
+                &format!("/v1/team/projects/{id}/export?include=audit"),
+                Some(&token),
+                &[],
+            ),
+            &state,
+        );
+        assert_eq!(bundle.status, 200);
+        let bundle: serde_json::Value = serde_json::from_slice(&bundle.body).expect("bundle json");
+        assert_eq!(bundle["format"], EXPORT_BUNDLE_FORMAT);
+        assert_eq!(
+            bundle["project"].as_str().expect("project text").as_bytes(),
+            &exported.body[..],
+            "the bundled project is the byte-faithful snapshot"
+        );
+        let audit = bundle["audit"].as_array().expect("audit");
+        let ops: Vec<&str> = audit.iter().filter_map(|r| r["op"].as_str()).collect();
+        assert_eq!(ops.first(), Some(&"import"), "{ops:?}");
+        assert_eq!(ops[ops.len() - 2..], ["export", "export"], "{ops:?}");
+        let seqs: Vec<u64> = audit.iter().filter_map(|r| r["seq"].as_u64()).collect();
+        assert!(
+            seqs.windows(2).all(|w| w[1] == w[0] + 1),
+            "gap-free: {seqs:?}"
+        );
+        let odd = dispatch(
+            &request(
+                "GET",
+                &format!("/v1/team/projects/{id}/export?include=everything"),
+                Some(&token),
+                &[],
+            ),
+            &state,
+        );
+        assert_eq!(odd.status, 400);
 
         // A malformed body is a 400, and unknown paths stay 404.
         let bad = dispatch(

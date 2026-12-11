@@ -39,6 +39,11 @@ pub struct TeamState {
     online: bool,
     offline_reason: String,
     rx: mpsc::Receiver<FeedEvent>,
+    /// The audit log view: its user filter, the rows last loaded, and the
+    /// error of the last load.
+    pub audit_user: String,
+    pub audit_rows: Vec<[String; 5]>,
+    pub audit_error: String,
 }
 
 /// What the background follower thread reports.
@@ -216,6 +221,9 @@ pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> R
         online: true,
         offline_reason: String::new(),
         rx,
+        audit_user: String::new(),
+        audit_rows: Vec::new(),
+        audit_error: String::new(),
     });
     // The server holds the document; there is no local file to autosave.
     app.proj.path = String::new();
@@ -224,6 +232,74 @@ pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> R
         format!("Attached to team project {project_id}"),
     );
     Ok(())
+}
+
+/// The newest audit records one load shows.
+pub const AUDIT_ROWS: usize = 200;
+
+/// The view's rows for an audit page: seq, user, op, item and the new
+/// value (or, for a rejected attempt, the reason), newest first.
+pub fn audit_rows(page: &serde_json::Value) -> Vec<[String; 5]> {
+    let text = |r: &serde_json::Value, k: &str| r[k].as_str().unwrap_or("").to_string();
+    let mut rows: Vec<[String; 5]> = page["records"]
+        .as_array()
+        .map(|a| a.as_slice())
+        .unwrap_or(&[])
+        .iter()
+        .map(|r| {
+            let rejected = r["result"].as_str() == Some("rejected");
+            [
+                r["seq"].as_u64().map(|s| s.to_string()).unwrap_or_default(),
+                text(r, "user"),
+                if rejected {
+                    format!("{} (rejected)", text(r, "op"))
+                } else {
+                    text(r, "op")
+                },
+                text(r, "item_uuid"),
+                if rejected {
+                    text(r, "reason")
+                } else {
+                    text(r, "new")
+                },
+            ]
+        })
+        .collect();
+    rows.reverse();
+    rows
+}
+
+/// Load the attached project's audit log (all of it, a page at a time,
+/// keeping the newest [`AUDIT_ROWS`]), filtered by the view's user field.
+pub fn load_audit(app: &mut App) {
+    let Some(team) = app.proj.team.as_mut() else {
+        return;
+    };
+    let user = team.audit_user.trim().to_string();
+    let mut all: Vec<[String; 5]> = Vec::new();
+    let mut after = 0u64;
+    let result = loop {
+        let mut query = format!("limit=500&after={after}");
+        if !user.is_empty() {
+            query.push_str(&format!("&user={}", util::url_encode_key(&user)));
+        }
+        match team.client.audit(&team.project_id, &query) {
+            Ok(page) => {
+                let mut rows = audit_rows(&page);
+                rows.reverse();
+                all.extend(rows);
+                match page["next"].as_u64() {
+                    Some(next) => after = next,
+                    None => break Ok(()),
+                }
+            }
+            Err(e) => break Err(e.to_string()),
+        }
+    };
+    all.reverse();
+    all.truncate(AUDIT_ROWS);
+    team.audit_rows = all;
+    team.audit_error = result.err().unwrap_or_default();
 }
 
 /// Drop the attach. The feed thread ends when its sends start failing.
@@ -334,4 +410,31 @@ pub fn set_highlight(app: &mut App, item_uuid: &str, index: Option<u8>) -> bool 
     let applied = result.map(|record| team.sequencer.push(record));
     posted(app, applied);
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The audit view shows newest first; a rejected attempt shows its
+    /// reason where an applied op shows the new value.
+    #[test]
+    fn audit_rows_are_newest_first_with_rejections_explained() {
+        let page = serde_json::json!({"records": [
+            {"seq": 1, "user": "ana", "op": "import", "result": "ok"},
+            {"seq": 2, "user": "bob", "op": "add_comment", "item_uuid": "i1", "new": "hi", "result": "ok"},
+            {"seq": 3, "user": "eve", "op": "edit_comment", "item_uuid": "i1", "result": "rejected",
+             "reason": "only the author or an admin may edit a comment"},
+        ], "next": null});
+        let rows = audit_rows(&page);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0][0], "3");
+        assert_eq!(rows[0][2], "edit_comment (rejected)");
+        assert!(rows[0][4].contains("only the author"));
+        assert_eq!(
+            rows[1],
+            ["2", "bob", "add_comment", "i1", "hi"].map(String::from)
+        );
+        assert_eq!(rows[2][2], "import");
+    }
 }

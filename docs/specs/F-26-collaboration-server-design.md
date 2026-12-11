@@ -505,7 +505,12 @@ Source of truth: the CEO's decision comment on issue #1317 of
 4. Audit log view + export. *Read endpoint landed:* `GET
    /v1/team/projects/{id}/audit` for any member, filtered by `user`, `op`
    and `item`, paged by `after` (sequence) and `limit` (default 100, at
-   most 500), with a `next` cursor; a torn final line is skipped. The
-   desktop view and the audit log in the export are still to come.
+   most 500), with a `next` cursor; a torn final line is skipped.
+   *Desktop view landed:* the attached-team section of the project
+   start screen loads the newest 200 records, optionally for one user.
+   *Export landed:* `GET .../export?include=audit` (admins) answers
+   `{"format": "webprobe-team-export/1", "project": <snapshot text>,
+   "audit": [...]}`, the full log oldest first ending with the export's
+   own record; a plain export stays the byte-faithful snapshot.
 5. Hardening: TLS-required-when-exposed, caps, retention, hash-chain
    tamper evidence with an explicit trust anchor (§7).

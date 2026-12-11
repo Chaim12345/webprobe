@@ -381,6 +381,52 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                             .color(crate::theme::c(theme::BAD)),
                     );
                 }
+                // F-26 section 7: who changed what, from the server's
+                // audit log.
+                ui.add_space(4.0);
+                ui.label(RichText::new("Audit log").strong());
+                let mut load = false;
+                if let Some(team) = app.proj.team.as_mut() {
+                    ui.horizontal(|ui| {
+                        ui.label("User");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut team.audit_user).desired_width(120.0),
+                        );
+                        load = ui.button("Load").clicked();
+                    });
+                    if !team.audit_error.is_empty() {
+                        ui.label(
+                            RichText::new(&team.audit_error)
+                                .size(12.0)
+                                .color(crate::theme::c(theme::BAD)),
+                        );
+                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("team_audit")
+                        .max_height(160.0)
+                        .show(ui, |ui| {
+                            egui::Grid::new("team_audit_rows")
+                                .striped(true)
+                                .show(ui, |ui| {
+                                    for h in ["#", "User", "Operation", "Item", "Value"] {
+                                        ui.label(RichText::new(h).strong());
+                                    }
+                                    ui.end_row();
+                                    for row in &team.audit_rows {
+                                        for cell in row {
+                                            ui.label(cell);
+                                        }
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                }
+                if load {
+                    action = Some(Box::new(|app| {
+                        crate::team_ui::load_audit(app);
+                        Ok(())
+                    }));
+                }
             } else {
                 let clean = crate::team_ui::session_is_clean(app);
                 ui.horizontal(|ui| {
