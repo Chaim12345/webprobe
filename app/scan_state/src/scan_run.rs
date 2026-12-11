@@ -56,6 +56,8 @@ pub struct ScanRun {
     collected: Mutex<Option<(u64, Vec<webprobe_support::issues::ScanIssue>)>>,
     /// Next collection generation. Zero is reserved for "not an API scan".
     next_collect_gen: AtomicU64,
+    /// Time-based probes run alone on their host (see [`crate::timing_gate`]).
+    pub timing_gate: crate::timing_gate::TimingGate,
 }
 
 /// What belongs to one scan task's run (#1428): its stop token, pause flag

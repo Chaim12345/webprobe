@@ -1,6 +1,7 @@
-import http.server, urllib.parse, re, time, json, threading, sys
+import http.server, urllib.parse, re, time, json, threading, sys, os
 PORT = int(sys.argv[1]); LOG = sys.argv[2]; FACTOR = sys.argv[3]
 SLEEP = re.compile(r'sleep\((\d+)\)', re.I)
+PING = re.compile(r'ping -[nc] (\d+)')
 lock = threading.Lock()
 class H(http.server.BaseHTTPRequestHandler):
     protocol_version = 'HTTP/1.1'
@@ -11,13 +12,21 @@ class H(http.server.BaseHTTPRequestHandler):
         body = self.rfile.read(n) if n else b''
         raw = urllib.parse.unquote_plus(self.path + ' ' + body.decode('latin-1'))
         m = SLEEP.search(raw)
+        if os.environ.get('MODE') == 'py':
+            # Only a Python time.sleep(N) delays.
+            m = re.search(r'time\.sleep\((\d+)\)', raw)
         try:
             f = float(open(FACTOR).read().strip())
         except Exception:
             f = 1.0
         slept = 0.0
+        p = PING.search(raw)
         if m:
             slept = int(m.group(1)) * f
+            time.sleep(slept)
+        elif p and os.environ.get('PING') == '1':
+            # A ping of N packets takes about N - 1 seconds.
+            slept = max(int(p.group(1)) - 1, 0) * f
             time.sleep(slept)
         page = b'<html><body><p>item</p></body></html>'
         self.send_response(200)

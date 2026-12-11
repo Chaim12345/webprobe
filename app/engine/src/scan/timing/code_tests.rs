@@ -27,6 +27,20 @@ fn the_lists_have_burps_sizes_and_order() {
     assert!(PHP[1].applies("12") && !PHP[0].applies("12"));
 }
 
+/// Burp 52685 (`qa/burp-captures-2026-12-11/timing-spot-check/`, runs 1
+/// and 6): the unquoted Python payload goes to `id=1`, the single-quoted
+/// one to `q=abc` and to the path filename `item`, never the other way.
+#[test]
+fn unquoted_payloads_go_to_integer_values_and_quoted_ones_to_the_rest() {
+    let (unquoted, single) = (&PYTHON[0], &PYTHON[1]);
+    assert!(unquoted.applies("1") && !single.applies("1"));
+    for v in ["abc", "item"] {
+        assert!(!unquoted.applies(v) && single.applies(v), "{v}");
+    }
+    // A date-like value takes the unquoted form too, as for SQL.
+    assert!(unquoted.applies("2026-12-11"));
+}
+
 /// A target that runs `sleep(N)` when `accepts` likes the text.
 struct Target<F: Fn(&str) -> bool> {
     accepts: F,
@@ -97,16 +111,14 @@ fn an_unidentified_hit_is_narrowed_to_php_by_its_variant() {
         (Lang::Php, Quote::Interpolated)
     );
     assert_eq!(hit.text, "{${sleep(hexdec(dechex(20)))}}");
-    // Python's Fast payload (1), the generic test (1 + 2*2), Ruby's variant
-    // pair (2), PHP's variant pair (2).
-    assert_eq!(t.sent.len(), 1 + 5 + 2 + 2);
-    assert_eq!(hit.sent.evidence, 9, "the variant's attack is the evidence");
+    // The generic test (1 + 2*2), Ruby's variant pair (2), PHP's variant
+    // pair (2). Python's Fast payload is unquoted, so a string value never
+    // gets it (Burp 52685, run 6 of the timing spot check).
+    assert_eq!(t.sent.len(), 5 + 2 + 2);
+    assert_eq!(hit.sent.evidence, 8, "the variant's attack is the evidence");
+    assert!(t.sent.iter().all(|s| !s.starts_with("eval(compile(")));
     assert!(
-        t.sent[0].starts_with("eval(compile("),
-        "unquoted replaces the value"
-    );
-    assert!(
-        t.sent[1].starts_with("abc{${sleep(20)}}"),
+        t.sent[0].starts_with("abc{${sleep(20)}}"),
         "the rest is appended"
     );
 }
@@ -133,8 +145,8 @@ fn a_hit_no_variant_confirms_stays_unidentified() {
         panic!("expected a hit")
     };
     assert_eq!(hit.payload.lang, Lang::Unidentified);
-    assert_eq!(hit.sent.evidence, 1, "the generic's first attack");
-    assert_eq!(t.sent.len(), 1 + 5 + 3 * 2);
+    assert_eq!(hit.sent.evidence, 0, "the generic's first attack");
+    assert_eq!(t.sent.len(), 5 + 3 * 2);
 }
 
 #[test]
@@ -157,8 +169,9 @@ fn after_an_sql_finding_only_the_typed_languages_run() {
         (hit.payload.lang, hit.payload.quote),
         (Lang::Perl, Quote::Single)
     );
-    // Python unquoted and single, Ruby single, PHP single miss; Perl single hits.
-    assert_eq!(t.sent.len(), 4 + 5);
+    // Python single, Ruby single, PHP single miss; Perl single hits. The
+    // unquoted Python payload is not for a string value.
+    assert_eq!(t.sent.len(), 3 + 5);
     assert!(
         t.sent.iter().all(|s| !s.contains("{${")),
         "no unidentified payloads"

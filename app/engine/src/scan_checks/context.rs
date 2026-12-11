@@ -179,8 +179,10 @@ impl ScanCtx {
             response_timeout_ms: Some((timeout.as_millis() as u64).max(1)),
             ..crate::net::SendContext::capture()
         };
+        // Nothing else goes to this host while the probe is timed, as in Burp.
+        let _alone = self.take_gate(true);
         let started = std::time::Instant::now();
-        let up = self.exchange_with(raw, &ctx);
+        let up = self.exchange_ungated(raw, &ctx);
         let elapsed = started.elapsed();
         let timed_out = up.resp.is_none() && elapsed >= timeout.mul_f64(0.9);
         let probe = crate::scan::timing::Probe {
@@ -197,6 +199,40 @@ impl ScanCtx {
     /// [`ScanCtx::exchange`] under an explicit context (a probe that needs
     /// its own SNI).
     pub fn exchange_with(&self, raw: &[u8], ctx: &crate::net::SendContext) -> crate::net::Upstream {
+        // Shares the host with other ordinary requests; waits for a timed
+        // probe in flight there.
+        let _shared = self.take_gate(false);
+        self.exchange_ungated(raw, ctx)
+    }
+
+    /// The timing gate for this host, taken only while the task is not
+    /// paused. A paused task holding the gate would hold every other task's
+    /// timed probe to this host until it resumes, so a pause is waited out
+    /// first, and a gate obtained after a pause began is given back.
+    fn take_gate(&self, exclusive: bool) -> webprobe_scan_state::timing_gate::GateGuard<'_> {
+        let gate = &self.shared.scan.timing_gate;
+        let key = self.gate_key();
+        loop {
+            crate::tasks::wait_while_paused(&self.shared);
+            let guard = if exclusive {
+                gate.exclusive(&key)
+            } else {
+                gate.shared(&key)
+            };
+            if !self.shared.scan.held() || self.stopped() {
+                return guard;
+            }
+        }
+    }
+
+    /// The timing gate's key for this scan's target.
+    fn gate_key(&self) -> String {
+        format!("{}:{}", self.host, self.port)
+    }
+
+    /// [`ScanCtx::exchange_with`] without taking the timing gate: the caller
+    /// holds it.
+    fn exchange_ungated(&self, raw: &[u8], ctx: &crate::net::SendContext) -> crate::net::Upstream {
         let up = crate::scan_send::exchange_one_with(
             &self.shared,
             ctx,

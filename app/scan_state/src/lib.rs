@@ -2,3 +2,4 @@
 
 pub mod passive_state;
 pub mod scan_run;
+pub mod timing_gate;
