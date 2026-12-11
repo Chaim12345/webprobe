@@ -231,6 +231,7 @@ impl Coordinator {
             let owner = self.fresh();
             self.shared
                 .scan
+                .run()
                 .stop
                 .store(false, std::sync::atomic::Ordering::SeqCst);
             *state = Some(Run {
@@ -270,6 +271,7 @@ impl Coordinator {
             let owner = self.fresh();
             self.shared
                 .scan
+                .run()
                 .stop
                 .store(false, std::sync::atomic::Ordering::SeqCst);
             *state = Some(Run {

@@ -745,8 +745,8 @@ fn stop_session_work(app: &mut App) {
         crate::tasks::cancel(&app.shared, id);
     }
     if app.shared.scan.is_busy() {
-        app.shared.scan.stop.store(true, Ordering::SeqCst);
-        app.shared.scan.paused.store(false, Ordering::SeqCst);
+        app.shared.scan.run().stop.store(true, Ordering::SeqCst);
+        app.shared.scan.run().paused.store(false, Ordering::SeqCst);
         // Requests blocked on a slow server end now, so the scan does not
         // outlive the switch (AR-06).
         crate::net::abort_scanner_sends(&app.shared);

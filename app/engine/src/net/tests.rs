@@ -4897,7 +4897,7 @@ fn inherited_net_refused_h2_retry_retains_old_cancelled_context_after_reset() {
         cancellation.cancel();
         drop(old);
         let _new = co.open().unwrap();
-        sh.scan.stop.store(false, Ordering::SeqCst);
+        sh.scan.run().stop.store(false, Ordering::SeqCst);
         tls.write_all(&[0, 0, 4, 3, 0, 0, 0, 0, 1, 0, 0, 0, 7])
             .unwrap();
         tls.flush().unwrap();

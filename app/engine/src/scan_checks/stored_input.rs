@@ -565,7 +565,7 @@ impl PairCtx {
         if crate::scan_lifecycle::captured().is_some_and(|c| c.validate(&self.shared).is_err()) {
             return true;
         }
-        self.shared.scan.stop.load(Ordering::SeqCst)
+        self.shared.scan.run().stop.load(Ordering::SeqCst)
     }
 
     /// One request to `item`'s service and its same-origin redirects; each
@@ -770,7 +770,7 @@ pub fn sweep_retrievals(shared: &Arc<Shared>, collect_gen: u64) {
     storing.dedup();
     let replant = |of: Option<usize>| {
         for (item, request) in &injections {
-            if shared.scan.stop.load(Ordering::SeqCst) {
+            if shared.scan.run().stop.load(Ordering::SeqCst) {
                 return;
             }
             if of.is_some_and(|only| only != *item) {
@@ -790,7 +790,7 @@ pub fn sweep_retrievals(shared: &Arc<Shared>, collect_gen: u64) {
     }
     if storing.len().saturating_mul(pages) <= SWEEP_ROUND_BUDGET {
         for item in storing {
-            if shared.scan.stop.load(Ordering::SeqCst) {
+            if shared.scan.run().stop.load(Ordering::SeqCst) {
                 return;
             }
             replant(Some(item));
@@ -823,7 +823,7 @@ fn sweep_once(shared: &Arc<Shared>, collect_gen: u64) {
             && config.issue_allowed(STORED_INPUT_ISSUE, true)
     };
     for (index, item) in shared.stored.items().into_iter().enumerate() {
-        if shared.scan.stop.load(Ordering::SeqCst) {
+        if shared.scan.run().stop.load(Ordering::SeqCst) {
             break;
         }
         if !retrievable(&item) {
@@ -862,7 +862,7 @@ pub fn run_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
         &[Field::Count("pairs", pairs.len() as u64)],
     );
     for pair in pairs {
-        if shared.scan.stop.load(Ordering::SeqCst) {
+        if shared.scan.run().stop.load(Ordering::SeqCst) {
             break;
         }
         let cx = PairCtx::new(shared.clone(), pair.clone()).with_collect_gen(collect_gen);
