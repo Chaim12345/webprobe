@@ -2350,6 +2350,70 @@ fn r10_graphql_checks_against_a_live_lab() {
     );
 }
 
+/// F-02 (#1296): the same three checks against a hardened GraphQL server
+/// report nothing. It refuses introspection, gives no field suggestions,
+/// and answers 415 to anything but a JSON POST.
+#[test]
+fn graphql_checks_stay_quiet_on_a_hardened_server() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |method, _path, raw| {
+        let json_post = method == "POST"
+            && raw.lines().any(|l| {
+                l.to_ascii_lowercase()
+                    .starts_with("content-type: application/json")
+            });
+        let (status, body, ct) = if !json_post {
+            (
+                "415 Unsupported Media Type",
+                "send JSON".to_string(),
+                "text/plain",
+            )
+        } else if raw.contains("__schema") {
+            (
+                "200 OK",
+                r#"{"errors":[{"message":"GraphQL introspection is not allowed"}]}"#.to_string(),
+                "application/json",
+            )
+        } else if raw.contains("__type") {
+            (
+                "200 OK",
+                r#"{"errors":[{"message":"Field '__type' must have a selection of subfields."}]}"#
+                    .to_string(),
+                "application/json",
+            )
+        } else {
+            (
+                "200 OK",
+                r#"{"data":{"user":{"name":"alice"}}}"#.to_string(),
+                "application/json",
+            )
+        };
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    let host = format!("127.0.0.1:{port}");
+    let req = format!(
+        "POST /graphql HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: 32\r\n\r\n{{\"query\":\"query{{ user {{ name }} }}\"}}"
+    );
+    let got = lab_scan(
+        port,
+        &[
+            "active.graphql-introspection",
+            "active.graphql-suggestions",
+            "active.graphql-content-type",
+        ],
+        "POST",
+        "/graphql",
+        req,
+    );
+    assert!(
+        got.iter().all(|(name, _, _)| !name.starts_with("GraphQL")),
+        "{got:?}"
+    );
+}
+
 /// R-10 batch 3: SpoofableClientIp and BackupFile against a live lab.
 /// The lab echoes the X-Forwarded-For value in its page and serves a
 /// copy of /files/index.php at /files/index.php~; everything else
