@@ -1,0 +1,64 @@
+# Owner decisions, 2026-12-11
+
+The owner delegated the open decisions of this round ("decide everything on your own"). The policy is the one in `OWNER-DECISIONS-2026-12-09.md`:
+- Match Burp where a difference changes what a user can do, what a tool produces, compatibility, or muscle memory.
+- Keep WebProbe extras that are additive and cheap.
+- Keep WebProbe's own presentation.
+- Never copy Burp code, images, branding or marketing text.
+
+| ID | Question | Decision | State |
+|---|---|---|---|
+| #1313 | Burp 2026.11.3 opens a reopened project on Dashboard and starts with task execution paused; WebProbe restored the saved tab and never started paused | **Match Burp** | Done on `claude/nifty-franklin-6x5ln0` |
+| #1318 | Add HTTP/3 to Repeater's protocol control, which in Burp offers HTTP/1 and HTTP/2 only | **Keep as a WebProbe extra** (additive, cheap) | Done on `claude/nifty-franklin-6x5ln0` |
+| #1318 | Scanning gRPC messages | **Build it, as its own slice** | Open: needs a byte-faithful scanner request path |
+| #1301 | Stored DOM-based variants | **Stay off** (reaffirms 2026-11-28) | No change |
+| #1301 | DOM issue severities ("canary severities") | **Keep Burp's knowledge-base severities** | No change: every DOM family already cites its KB id and severity |
+| #1306 | Burp 2026.11's new Academy tab | **Not copied** | No change |
+
+## #1313: project start and restart
+
+Evidence: `qa/burp-captures-2026-12-10/restart-2026.11.3/`.
+
+**Desktop**
+- A reopened project opens on Dashboard. The saved tab is still written to the project file, for older builds, but it is not restored. A QA launch hook (`WEBPROBE_TAB`) still wins.
+- The app starts with task execution paused. Every project it opens comes up paused, covering both the live audit and the scan tasks. A paused task stays paused after Resume; a running one runs.
+- `--unpause-spider-and-scanner` starts unpaused. This follows Burp's documentation of the flag (`docs/specs/R-15-cli-rest.research.md`), even though the 2026.11.3 desktop build kept the pause with it. A scripted run (`WEBPROBE_TAB` or `WEBPROBE_NO_START_SCREEN`) is not paused.
+- The Dashboard's Resume button now resumes the scan tasks too, not only the live audit.
+- A project saved while paused keeps its live audit switched on.
+
+**Headless**
+- `webprobe-headless proxy` opening an existing project starts paused unless `--unpause-spider-and-scanner` is given, as Burp documents the flag.
+- `webprobe-headless scan` never starts paused: it is an explicit scan run.
+
+## #1318: HTTP/3 in Repeater
+
+**How a request is sent**
+- The Inspector's Protocol control offers HTTP/1, HTTP/2 and HTTP/3. HTTP/3 writes `HTTP/3` in the request line.
+- Such a request goes over QUIC only:
+  - to the origin's Alt-Svc endpoint when one is known;
+  - otherwise to the same host and port over UDP.
+- This holds whatever the project's HTTP/3 switch says. A failure is the send's error, never a silent fall back to TCP.
+
+**Where it is refused**
+- Through an upstream proxy.
+- To a plain-HTTP target.
+- In a send group: group sends synchronise on TCP connections, and the group dialog says "There are HTTP/3 tabs in this group".
+
+A cross-domain redirect keeps HTTP/3.
+
+## #1318: gRPC scanning
+
+gRPC history and Repeater replay work. Scanning does not, because the scanner builds and edits requests as text, and a protobuf body is binary: its length varints are not valid UTF-8. Scanning protobuf string fields needs two things:
+1. A byte-faithful request path through the scanner.
+2. A protobuf insertion point type that re-encodes the field length and the gRPC frame length.
+
+This is scheduled as its own slice and not folded into other work.
+
+## #1301: DOM analysis
+
+- **Stored DOM variants stay off.** The 2026-11-28 decision in `docs/specs/R-13-dom-coverage-matrix.md` stands. Detecting them means writing a token to the application under test. A future opt-in must work from the desktop app, `webprobe-headless proxy` and `webprobe-headless scan`.
+- **Severities.** Each DOM family's severity is the one in Burp's knowledge base, and the check's documentation names the KB id (`app/engine/src/scan_checks/dom.rs`). Nothing changes.
+
+## #1306: Academy tab
+
+The Web Security Academy tab is a PortSwigger service (sign-in to their site), so it is not copied, for the same reason as #1036. With this, F-12's acceptance is met except for Collaborator (#610).
