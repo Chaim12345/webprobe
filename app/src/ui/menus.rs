@@ -158,9 +158,41 @@ pub fn intruder_menu(app: &mut App, ui: &mut Ui) {
     off(ui, "Close attack results preferences");
     ui.separator();
     ui.menu_button("Scan defined insertion points", |ui| {
-        off(ui, "Do passive scan");
-        off(ui, "Do active scan");
+        for (label, mode) in [
+            ("Do passive scan", webprobe_core::audit_plan::Mode::Passive),
+            ("Do active scan", webprobe_core::audit_plan::Mode::Active),
+        ] {
+            if ui.button(label).clicked() {
+                scan_defined_insertion_points(app, mode);
+                ui.close();
+            }
+        }
     });
+}
+
+/// Intruder's "Scan defined insertion points": queue a Dashboard task that
+/// audits only the marked positions. The baseline request is sent off the
+/// UI thread; a request with no or unbalanced markers is refused at once.
+pub fn scan_defined_insertion_points(app: &mut App, mode: webprobe_core::audit_plan::Mode) {
+    let marked = app.intr.req.clone();
+    if let Err(e) = webprobe_core::scan::audit_ranges::marked_request(&marked) {
+        feedback::toast(Level::Error, e.to_string());
+        return;
+    }
+    let (host, port, https) = target_parts(&app.intr.target, app.intr.https);
+    let shared = app.shared.clone();
+    webprobe_core::util::spawn_contained("scan-marked-points", move || {
+        match webprobe_core::scan::audit_ranges::queue_marked_audit(
+            &shared, &marked, &host, port, https, mode, None,
+        ) {
+            Ok(_) => feedback::toast(
+                Level::Success,
+                "Scan of the defined insertion points added to the Dashboard",
+            ),
+            Err(e) => feedback::toast(Level::Error, e.to_string()),
+        }
+    });
+    app.tab = Tab::Dashboard;
 }
 
 /// Open the Intruder request (payload markers removed) in a new Repeater tab.

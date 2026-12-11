@@ -355,3 +355,17 @@ per-task resource pools are not modelled: every task uses the one pool.
 
 Evidence: `scan_send::pool_tests::scan_sends_from_many_tasks_share_one_pool`
 (eight senders, limit 2, a slow server sees at most 2 open at once).
+
+## Intruder "Scan defined insertion points" (roadmap review R-12)
+
+Intruder > Scan defined insertion points > Do passive scan / Do active scan
+now queue a Dashboard task. The `§` markers become byte ranges, and the audit
+plan keeps only the insertion points whose span overlaps a marked range; this
+is the same path as Montoya's `addRequest(request, ranges)`. The request is
+sent once first for its baseline response (both modes). A request with no
+markers, or an odd number of them, is refused with a message.
+
+Difference from Burp: Burp treats each marked range as a custom insertion
+point. WebProbe attacks the parsed insertion points (parameters, headers,
+cookies, path segments) that overlap a mark, so a mark that covers part of a
+parameter value attacks the whole value. Not compared against Burp's requests.
