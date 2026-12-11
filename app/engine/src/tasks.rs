@@ -486,13 +486,6 @@ fn claim_next(shared: &Shared) -> Option<(u64, TaskKind)> {
                 // never by the scan runner (F-22 D1, design 5.1).
                 .find(|t| t.state == TaskState::Queued && !matches!(t.kind, TaskKind::Agent(_)))
                 .map(|t| {
-                    // The base before the id: once the id points at this
-                    // task, a status read must not subtract the previous
-                    // task's base (#735 G1).
-                    shared.scan.task_errors_base.store(
-                        shared.scan.probe_errors.load(Ordering::SeqCst),
-                        Ordering::SeqCst,
-                    );
                     // #1428: the task's own run (stop and pause clear),
                     // open before the id points at it.
                     shared.scan.open_task_run(t.id);
@@ -509,19 +502,21 @@ fn claim_next(shared: &Shared) -> Option<(u64, TaskKind)> {
     claimed
 }
 
-/// The failed probe requests of a task so far (#661): counted live for the
-/// task that is running, the stored figure for the others. Scanner requests
-/// sent outside the task queue while a task runs (an extension's crawl, a
-/// direct scan) are counted with it: sends carry no task id.
+fn errors_of_run(shared: &Shared, id: u64) -> usize {
+    shared
+        .scan
+        .task_run(id)
+        .map_or(0, |run| run.errors.load(Ordering::SeqCst))
+}
+
+/// The failed probe requests of a task so far (#661): counted live on the
+/// open task's own run (#1428), the stored figure for the others. A
+/// Scanner request sent on a thread with no task run while one task runs
+/// (an extension's crawl, a direct scan) is counted with it.
 pub fn errors_of(shared: &Shared, task: &ScanTask) -> usize {
-    if task.state.is_open() && shared.scan.running_task.load(Ordering::SeqCst) == task.id {
-        shared
-            .scan
-            .probe_errors
-            .load(Ordering::SeqCst)
-            .saturating_sub(shared.scan.task_errors_base.load(Ordering::SeqCst))
-    } else {
-        task.errors
+    match shared.scan.task_run(task.id) {
+        Some(run) if task.state.is_open() => run.errors.load(Ordering::SeqCst),
+        _ => task.errors,
     }
 }
 
@@ -537,6 +532,10 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     {
         settings.install(shared);
     }
+    // #1428: the task works for its own run; the threads it starts carry it
+    // in their send context. Entered first, so its settings below are keyed
+    // to it and dropped while it is still entered.
+    let _in_run = shared.scan.task_run(id).map(crate::net::enter_task_run);
     // #1120: the task reads its own copy from here on; edits made while it
     // runs are for later tasks.
     struct RunGuard<'a>(&'a Shared);
@@ -547,20 +546,9 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     }
     crate::scan_config::begin_run(shared);
     let _run = RunGuard(shared);
-    // #1428: the task works for its own run; the threads it starts carry it
-    // in their send context.
-    let _in_run = shared.scan.task_run(id).map(crate::net::enter_task_run);
     let issues_before = shared.issues.lock().len();
-    // Tasks run one at a time, so the failed sends counted from the claim
-    // (`claim_next` stored the base) to the task's end are its own (#661).
-    let errors_before = shared.scan.task_errors_base.load(Ordering::SeqCst);
-    let errors = || {
-        shared
-            .scan
-            .probe_errors
-            .load(Ordering::SeqCst)
-            .saturating_sub(errors_before)
-    };
+    // The failed sends counted on the task's own run are its own (#661).
+    let errors = || errors_of_run(shared, id);
     let _tool = crate::net::tool_scope("Scanner");
     // One stored-input store for the whole task; stage A4 runs as the
     // task ends (scan::StoredBatch).
@@ -1028,16 +1016,20 @@ mod tests {
     #[test]
     fn a_claimed_task_starts_with_no_errors_from_the_previous_one() {
         let shared = Shared::new();
-        // The previous task left 9 failed sends and 2 as its base.
+        // The previous task left 9 failed sends.
         shared.scan.probe_errors.store(9, Ordering::SeqCst);
-        shared.scan.task_errors_base.store(2, Ordering::SeqCst);
         let id = parked(&shared, TaskState::Queued);
         claim_next(&shared).unwrap();
         let tasks = shared.tasks.lock();
         let task = tasks.iter().find(|t| t.id == id).unwrap();
         assert_eq!(errors_of(&shared, task), 0);
-        // And a failure after the claim is this task's.
-        shared.scan.probe_errors.fetch_add(1, Ordering::SeqCst);
+        // And a failure after the claim, on its run, is this task's.
+        shared
+            .scan
+            .task_run(id)
+            .unwrap()
+            .errors
+            .fetch_add(1, Ordering::SeqCst);
         assert_eq!(errors_of(&shared, task), 1);
     }
 

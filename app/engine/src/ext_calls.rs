@@ -2073,8 +2073,11 @@ mod tests {
         running.state = crate::tasks::TaskState::Running;
         shared.tasks.lock().push(running);
         shared.scan.running_task.store(4, Ordering::SeqCst);
-        shared.scan.probe_errors.store(10, Ordering::SeqCst);
-        shared.scan.task_errors_base.store(7, Ordering::SeqCst);
+        shared
+            .scan
+            .open_task_run(4)
+            .errors
+            .store(3, Ordering::SeqCst);
         let status = dispatch(
             &shared,
             "x",

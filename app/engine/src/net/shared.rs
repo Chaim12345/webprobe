@@ -169,10 +169,9 @@ impl Shared {
         // A Collaborator payload belongs to the scan that embedded it, so a
         // late interaction's finding is that scan's (#1105 review).
         let scan = shared.scan.clone();
-        shared.oob.set_owner_source(move || {
-            scan.is_busy()
-                .then(|| scan.running_task.load(Ordering::SeqCst))
-        });
+        shared
+            .oob
+            .set_owner_source(move || scan.is_busy().then(|| scan.current_task()));
         shared
     }
 
