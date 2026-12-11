@@ -111,6 +111,7 @@ members = [
     "ext_process",
     "glenv",
     "h2",
+    "h3up",
     "inspector",
     "intruder",
     "js_static",
