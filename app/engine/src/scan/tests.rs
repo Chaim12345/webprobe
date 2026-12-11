@@ -3262,18 +3262,9 @@ const CHARACTERISATION_ISSUES: &[(&str, &str, &str, &str)] = &[
         "Tentative",
         "/search",
     ),
-    (
-        "Spoofable client IP address",
-        "info",
-        "Tentative",
-        "/search",
-    ),
-    (
-        "Spoofable client IP address",
-        "info",
-        "Tentative",
-        "/search",
-    ),
+    // One issue for both /search requests, Firm (Burp 52685,
+    // qa/burp-captures-2026-12-11/spoofable-ip/).
+    ("Spoofable client IP address", "info", "Firm", "/search"),
     ("XML external entity injection", "high", "Firm", "/xml"),
 ];
 
