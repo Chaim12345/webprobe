@@ -1,7 +1,7 @@
 //! Project connection timeouts (Settings > Network > Connections >
-//! Timeouts) from `webprobe-headless --config-file`: a server that accepts
-//! and never answers costs the run the configured normal timeout, not
-//! Burp's default two minutes.
+//! Timeouts) from `webprobe-headless --config-file`: a request to a
+//! server that accepts and never answers waits the configured normal
+//! timeout, not Burp's default two minutes.
 
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
@@ -33,8 +33,21 @@ fn silent_origin() -> u16 {
     port
 }
 
+/// A port nothing listens on now.
+fn free_port() -> u16 {
+    std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port()
+}
+
+/// `proxy` with a config file whose normal timeout is half a second: a
+/// request through it to a server that never answers comes back (as the
+/// proxy's error) in about that time, not after Burp's default 120 s.
 #[test]
 fn a_config_files_normal_timeout_bounds_the_wait_for_a_silent_server() {
+    use std::io::{Read, Write};
     let data = fresh("normal");
     let config = data.join("options.json");
     std::fs::write(
@@ -42,25 +55,60 @@ fn a_config_files_normal_timeout_bounds_the_wait_for_a_silent_server() {
         r#"{"project_options":{"connections":{"timeouts":{"normal_timeout":500}}}}"#,
     )
     .unwrap();
-    let port = silent_origin();
-    let started = Instant::now();
-    let out = Command::new(env!("CARGO_BIN_EXE_webprobe-headless"))
+    let origin = silent_origin();
+    let port = free_port();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_webprobe-headless"))
         .args([
             "--config-file",
             config.to_str().unwrap(),
-            "scan",
-            &format!("http://127.0.0.1:{port}/"),
+            "proxy",
+            "--port",
+            &port.to_string(),
+            "--seconds",
+            "90",
         ])
         .env("WEBPROBE_DATA_DIR", &data)
         .env_remove("WEBPROBE_EXT_JAR")
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
         .expect("run webprobe-headless");
+    let ready = Instant::now();
+    let mut client = loop {
+        match std::net::TcpStream::connect(("127.0.0.1", port)) {
+            Ok(c) => break c,
+            Err(_) if ready.elapsed() < Duration::from_secs(60) => {
+                std::thread::sleep(Duration::from_millis(100))
+            }
+            Err(e) => {
+                let _ = child.kill();
+                panic!("proxy did not start: {e}");
+            }
+        }
+    };
+    client
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+    let started = Instant::now();
+    client
+        .write_all(
+            format!(
+                "GET http://127.0.0.1:{origin}/ HTTP/1.1\r\nHost: 127.0.0.1:{origin}\r\nConnection: close\r\n\r\n"
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    let mut answer = Vec::new();
+    let _ = client.read_to_end(&mut answer);
     let took = started.elapsed();
-    let err = String::from_utf8_lossy(&out.stderr);
-    // Burp's default normal timeout is 120 s: the run would take at least
-    // that long without the setting.
-    assert!(took < Duration::from_secs(60), "took {took:?}\n{err}");
-    assert!(!err.contains("connections.timeouts"), "{err}");
+    let _ = child.kill();
+    let _ = child.wait();
     let _ = std::fs::remove_dir_all(&data);
+    // Burp's default normal timeout is 120 s; the client gives up at 60.
+    assert!(
+        took < Duration::from_secs(20),
+        "took {took:?}: {}",
+        String::from_utf8_lossy(&answer)
+    );
 }

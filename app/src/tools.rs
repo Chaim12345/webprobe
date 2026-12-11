@@ -886,10 +886,10 @@ pub fn connection_timeouts(ui: &mut Ui) {
                             .desired_width(80.0)
                             .font(egui::TextStyle::Monospace),
                     );
-                    if edit.changed() {
-                        if let Some(v) = parse_timeout_secs(&text) {
-                            *ms = v;
-                        }
+                    if edit.changed()
+                        && let Some(v) = parse_timeout_secs(&text)
+                    {
+                        *ms = v;
                     }
                     ui.end_row();
                 }

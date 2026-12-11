@@ -430,7 +430,7 @@ impl ExperimentalEngine {
         let _tool = net::tool_scope("Scanner");
         // scanner.audit_project_option_overrides: the audit's own timeouts,
         // carried to worker threads with the send context.
-        let _timeouts = crate::scan_config::run_config(&shared)
+        let _timeouts = crate::scan_config::run_config(shared)
             .lock()
             .audit_timeouts
             .enter();
@@ -624,7 +624,7 @@ fn run_stored_stage_claimed_for(shared: &Arc<Shared>, collect_gen: u64) {
     let _tool = crate::net::tool_scope("Scanner");
     // scanner.audit_project_option_overrides: the audit's own timeouts,
     // carried to worker threads with the send context.
-    let _timeouts = crate::scan_config::run_config(&shared)
+    let _timeouts = crate::scan_config::run_config(shared)
         .lock()
         .audit_timeouts
         .enter();
@@ -1228,7 +1228,7 @@ fn crawl_run(
     let _tool = crate::net::tool_scope("Scanner");
     // scanner.audit_project_option_overrides: the audit's own timeouts,
     // carried to worker threads with the send context.
-    let _timeouts = crate::scan_config::run_config(&shared)
+    let _timeouts = crate::scan_config::run_config(shared)
         .lock()
         .audit_timeouts
         .enter();
@@ -1574,7 +1574,7 @@ pub fn audit_requests(shared: &Arc<Shared>, items: Vec<HistEntry>) {
     let _tool = crate::net::tool_scope("Scanner");
     // scanner.audit_project_option_overrides: the audit's own timeouts,
     // carried to worker threads with the send context.
-    let _timeouts = crate::scan_config::run_config(&shared)
+    let _timeouts = crate::scan_config::run_config(shared)
         .lock()
         .audit_timeouts
         .enter();

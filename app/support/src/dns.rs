@@ -143,15 +143,18 @@ pub fn set_project_timeouts(t: Timeouts) {
 /// Where a sending thread's task overrides (connect, normal; ms) are kept:
 /// the engine keeps them with its send context and registers the reader
 /// here, so the transport below it sees them.
-static TASK_SOURCE: OnceLock<fn() -> (Option<u64>, Option<u64>)> = OnceLock::new();
+/// A task's (connect, normal) overrides in ms.
+pub type TaskOverrides = (Option<u64>, Option<u64>);
+
+static TASK_SOURCE: OnceLock<fn() -> TaskOverrides> = OnceLock::new();
 
 /// Register the reader of the calling thread's task overrides (once; later
 /// calls change nothing).
-pub fn set_task_source(read: fn() -> (Option<u64>, Option<u64>)) {
+pub fn set_task_source(read: fn() -> TaskOverrides) {
     let _ = TASK_SOURCE.set(read);
 }
 
-fn task() -> (Option<u64>, Option<u64>) {
+fn task() -> TaskOverrides {
     TASK_SOURCE.get().map_or((None, None), |read| read())
 }
 
@@ -223,10 +226,10 @@ fn transient(e: &str) -> bool {
 pub fn resolve(host: &str, port: u16, timeout_ms: u64) -> Lookup {
     let key = (host.to_ascii_lowercase(), port);
     let cached = cache_lock().as_ref().and_then(|m| m.get(&key)).cloned();
-    if let Some((at, r)) = cached {
-        if fresh(at, r.is_ok()) {
-            return r;
-        }
+    if let Some((at, r)) = cached
+        && fresh(at, r.is_ok())
+    {
+        return r;
     }
     let r = lookup(host, port, timeout_ms);
     let cacheable = match &r {
