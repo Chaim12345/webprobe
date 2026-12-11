@@ -87,6 +87,7 @@ pub use webprobe_upstream::ntlm;
 #[cfg(test)]
 mod request_reader_tests;
 pub mod rest_api;
+pub use webprobe_engine::resource_pool;
 pub use webprobe_engine::scan;
 pub use webprobe_engine::scan_config;
 pub use webprobe_engine::scan_library;

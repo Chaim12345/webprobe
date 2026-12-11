@@ -918,6 +918,14 @@ fn not_applied_impl(configs: &[&LibraryConfig], scope_applied: bool) -> Vec<Stri
                     stripped,
                     "http.http2.enable_http2" | "http.http1.enable_keep_alive"
                 )
+                // The default resource pool is applied by `resource_pool`
+                // (it names an unknown key itself); custom pools only when
+                // there are none.
+                || stripped.starts_with("resource_pools.default_resource_pool.")
+                || stripped == "resource_pools.custom_resource_pools"
+                    && get_path(&c.tree, &p)
+                        .and_then(Value::as_array)
+                        .is_some_and(Vec::is_empty)
                 || scope_applied
                     && (stripped == "target.scope" || stripped.starts_with("target.scope."));
             // Keys whose value is what WebProbe always does.

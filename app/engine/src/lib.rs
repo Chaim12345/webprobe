@@ -24,6 +24,7 @@ pub mod mr_script;
 pub mod net;
 pub mod project;
 pub mod project_files;
+pub mod resource_pool;
 pub mod scan;
 #[cfg(test)]
 mod scan_budget;

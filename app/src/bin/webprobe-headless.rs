@@ -296,6 +296,13 @@ fn apply_scan_configs(shared: &net::Shared, configs: &[scan_library::LibraryConf
     for line in scan_library::not_applied_options_import(&refs) {
         eprintln!("not applied by WebProbe: {line}");
     }
+    for c in configs {
+        let mut notes = Vec::new();
+        webprobe_core::resource_pool::apply_to(shared, &c.tree, &mut notes);
+        for n in notes {
+            eprintln!("{}: {n}", c.name);
+        }
+    }
     let slot = scan_config::shared_config(shared);
     let base = slot.lock().clone();
     let applied = scan_library::apply(
@@ -1000,9 +1007,6 @@ fn proxy(mut args: Vec<String>) {
     if let Some(dir) = export_ca_dir.as_deref() {
         export_ca(&shared, dir);
     }
-    if let Some(n) = scan_concurrency {
-        shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
-    }
     static_js.apply(&shared);
     webprobe_core::scan_config::apply_http_options(&shared, &http);
     // A --config-file's target.scope replaces the project's scope.
@@ -1024,6 +1028,10 @@ fn proxy(mut args: Vec<String>) {
     );
     apply_scope_lists(&shared, &scope_lists);
     apply_scan_configs(&shared, &scan_configs);
+    // After the config files' resource pool, so the flag wins.
+    if let Some(n) = scan_concurrency {
+        shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
+    }
     let collab_pump = pick_collaborator(collaborator, &collab_args, opened.as_ref())
         .map(|choice| start_collaborator(&shared, &choice, collab_timing(opened.as_ref())));
     if api.enabled {
@@ -1457,9 +1465,6 @@ fn scan_urls(mut args: Vec<String>) {
     if let Some(dir) = export_ca_dir.as_deref() {
         export_ca(&shared, dir);
     }
-    if let Some(n) = scan_concurrency {
-        shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
-    }
     if let Some(speed) = speed {
         shared.scan_cfg.speed.store(speed, Ordering::SeqCst);
     }
@@ -1488,6 +1493,10 @@ fn scan_urls(mut args: Vec<String>) {
     );
     apply_scope_lists(&shared, &scope_lists);
     apply_scan_configs(&shared, &scan_configs);
+    // After the config files' resource pool, so the flag wins.
+    if let Some(n) = scan_concurrency {
+        shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
+    }
     static_js.apply(&shared);
     // The run's settings, scope and certificates are all in place: extensions
     // start now, so their own start-up requests see them.
@@ -2497,6 +2506,47 @@ mod tests {
             .map(|issue| issue.name.as_str())
             .collect();
         assert_eq!(names, ["Old stored issue", "Found this run"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `--config-file`'s `project_options.resource_pools` (Burp's own
+    /// export shape) sets the scan pool: its limit, delay and back-off. A
+    /// project saved with a pool gives it back when opened.
+    #[test]
+    fn a_config_files_resource_pool_is_applied() {
+        let dir = std::env::temp_dir().join(format!("webprobe-pool-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("pool.json");
+        std::fs::write(
+            &config,
+            r#"{"project_options":{"resource_pools":{"custom_resource_pools":[],"default_resource_pool":{"auto_backoff":true,"auto_backoff_after_429_status_returned":true,"auto_backoff_after_503_status_returned":true,"concurrent_request_limit":3,"concurrent_request_limit_enabled":true,"custom_auto_backoff_status_codes":[],"custom_auto_backoff_status_codes_enabled":false,"name":"Default resource pool","throttle_interval_enabled":true,"throttle_interval_millis":750,"throttle_random_enabled":false}}}}"#,
+        )
+        .unwrap();
+        let mut args = strings(&["--config-file", config.to_str().unwrap()]);
+        let flags = take_burp_flags(&mut args);
+        let (_listener, _http, _api, configs, _certs, _scope) = load_burp_configs(&flags);
+        assert!(
+            scan_library::not_applied_options_import(&configs.iter().collect::<Vec<_>>())
+                .is_empty(),
+            "every pool key is applied"
+        );
+        let shared = net::Shared::in_memory();
+        apply_scan_configs(&shared, &configs);
+        let pool = webprobe_core::resource_pool::pool_state(&shared).options();
+        assert_eq!(shared.scan_cfg.concurrency(), 3);
+        assert!(pool.throttle_interval_enabled && pool.auto_backoff_after_503_status_returned);
+        assert_eq!(pool.throttle_interval_millis, 750);
+
+        let path = dir.join("pool.webprobe");
+        let mut data = project::ProjectData::default();
+        data.scanner.resource_pool = Some(pool.clone());
+        project::save(&path, &data).unwrap();
+        let fresh = net::Shared::in_memory();
+        open_project(&fresh, Some(path.to_str().unwrap())).expect("project opens");
+        assert_eq!(
+            webprobe_core::resource_pool::pool_state(&fresh).options(),
+            pool
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

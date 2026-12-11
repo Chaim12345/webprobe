@@ -1323,6 +1323,7 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 &mut json,
                 &app.rops.options_snapshot(),
             );
+            webprobe_core::resource_pool::export_from(&app.shared, &mut json);
             {
                 let request = app.shared.mr.request.lock().clone();
                 let response = app.shared.mr.response.lock().clone();
@@ -1491,6 +1492,7 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     ) {
                         app.rops.apply_options(&repeater);
                     }
+                    webprobe_core::resource_pool::apply_to(&app.shared, &json, &mut notes);
                     if let Ok(mut cfg) = webprobe_core::scan_library::parse_config(
                         opts_path.trim(),
                         text.as_bytes(),

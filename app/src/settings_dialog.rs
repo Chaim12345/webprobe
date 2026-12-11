@@ -84,7 +84,7 @@ pub const PAGES: &[PageDef] = &[
         label: "Tasks",
         pane: SettingsPane::Tasks,
         kind: Kind::Project,
-        keywords: "scan speed accuracy live passive audit crawl scanner concurrency",
+        keywords: "scan speed accuracy live passive audit crawl scanner concurrency resource pool delay throttle back-off backoff 429 503",
     },
     PageDef {
         group: "Sessions",
@@ -317,6 +317,8 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
                     }
                 });
             }
+            ui.add_space(10.0);
+            resource_pool(app, ui);
             ui.add_space(10.0);
             scan_configuration(app, ui);
         }
@@ -778,6 +780,107 @@ pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
         ui,
         "New rules are enabled with an empty pattern, like the original.",
     );
+}
+
+/// Burp's default resource pool, shared by every scan and crawl task: the
+/// request limit, a delay between requests and automatic back-off.
+fn resource_pool(app: &mut App, ui: &mut Ui) {
+    use std::sync::atomic::Ordering;
+    let note = |ui: &mut Ui, text: &str| {
+        ui.label(RichText::new(text).size(12.5).color(theme::ink_dim()));
+    };
+    let title = |ui: &mut Ui, text: &str| {
+        ui.label(RichText::new(text).strong().size(15.0).color(theme::ink()));
+        ui.add_space(4.0);
+    };
+    title(ui, "Resource pool");
+    note(
+        ui,
+        "Default resource pool: every scan and crawl task shares it. A delay or a back-off holds the next request of every task.",
+    );
+    let permits = webprobe_core::resource_pool::pool_state(&app.shared);
+    let mut p = permits.options();
+    let before = p.clone();
+    let mut limit = app.shared.scan_cfg.concurrency();
+    ui.horizontal(|ui| {
+        ui.checkbox(
+            &mut p.concurrent_request_limit_enabled,
+            "Maximum concurrent requests:",
+        );
+        ui.add_enabled(
+            p.concurrent_request_limit_enabled,
+            egui::DragValue::new(&mut limit).range(1..=webprobe_core::net::MAX_SCAN_CONCURRENCY),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(
+            &mut p.throttle_interval_enabled,
+            "Delay between requests (milliseconds):",
+        );
+        ui.add_enabled(
+            p.throttle_interval_enabled,
+            egui::DragValue::new(&mut p.throttle_interval_millis).range(0..=3_600_000),
+        );
+        ui.add_enabled(
+            p.throttle_interval_enabled,
+            egui::Checkbox::new(&mut p.throttle_random_enabled, "With random variations"),
+        );
+    });
+    ui.checkbox(
+        &mut p.auto_backoff,
+        "Automatically throttle when the target answers with these status codes:",
+    );
+    ui.add_enabled_ui(p.auto_backoff, |ui| {
+        ui.indent("pool_backoff", |ui| {
+            ui.checkbox(
+                &mut p.auto_backoff_after_429_status_returned,
+                "429 (Too Many Requests)",
+            );
+            ui.checkbox(
+                &mut p.auto_backoff_after_503_status_returned,
+                "503 (Service Unavailable)",
+            );
+            ui.horizontal(|ui| {
+                ui.checkbox(
+                    &mut p.custom_auto_backoff_status_codes_enabled,
+                    "Other codes:",
+                );
+                let mut text = p
+                    .custom_auto_backoff_status_codes
+                    .iter()
+                    .map(u16::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if ui
+                    .add_enabled(
+                        p.custom_auto_backoff_status_codes_enabled,
+                        egui::TextEdit::singleline(&mut text).desired_width(160.0),
+                    )
+                    .on_hover_text("Comma-separated status codes, 100 to 999.")
+                    .changed()
+                {
+                    p.custom_auto_backoff_status_codes = text
+                        .split([',', ' '])
+                        .filter_map(|c| c.trim().parse::<u16>().ok())
+                        .filter(|c| (100..=999).contains(c))
+                        .collect();
+                }
+            });
+            note(
+                ui,
+                "The first back-off is 1 second; each further one doubles it, up to 32 seconds.",
+            );
+        });
+    });
+    if p != before {
+        permits.set_options(p);
+    }
+    if limit != app.shared.scan_cfg.concurrency() {
+        app.shared
+            .scan_cfg
+            .concurrency
+            .store(limit, Ordering::SeqCst);
+    }
 }
 
 #[cfg(test)]

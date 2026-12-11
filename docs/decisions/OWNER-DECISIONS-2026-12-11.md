@@ -358,6 +358,40 @@ per-task resource pools are not modelled: every task uses the one pool.
 Evidence: `scan_send::pool_tests::scan_sends_from_many_tasks_share_one_pool`
 (eight senders, limit 2, a slow server sees at most 2 open at once).
 
+### The default pool's delay and automatic back-off (R-6, second half)
+
+Decision: the default pool now has Burp's other settings, in the key
+names and defaults of a live Burp export
+(`project_options.resource_pools.default_resource_pool`):
+"Maximum concurrent requests" on or off, a delay between requests (fixed,
+or with random variation), and automatic back-off after 429, 503 or listed
+status codes. They are read from `--config-file` in both binaries, from a
+desktop or Montoya options import, written by both exports, saved with the
+project (`scanner.resource_pool`, absent when it is Burp's default) and set
+in Settings › Tasks › Resource pool. `--scan-concurrency` still wins over a
+config file's limit.
+
+Inferred, not measured against Burp (no Burp run here):
+- **Random variation:** each delay is between half and one and a half times
+  the set value.
+- **Back-off length:** the first back-off is 1 second and each further
+  matching answer doubles it, up to 32 seconds. An answer that does not
+  match resets it. Burp's documentation names the setting but not the
+  timings.
+- **What waits:** a request held back by a delay or back-off does not hold
+  a place in the pool while it waits.
+
+Not modelled: named custom pools. A config's `custom_resource_pools` is
+kept and exported again unchanged, but every task uses the default pool,
+and a non-empty list is reported as not applied.
+
+Evidence: `resource_pool::tests` (Burp's exported defaults round-trip
+byte for byte; every key round-trips; bad values are named and leave the
+setting unchanged; back-off doubles and resets);
+`scan_send::pool_tests::the_pools_delay_spaces_the_requests`,
+`a_429_holds_the_next_request_back`, `a_pool_without_a_limit_lets_every_send_go`;
+`webprobe-headless` `a_config_files_resource_pool_is_applied`.
+
 ## Intruder "Scan defined insertion points" (roadmap review R-12)
 
 Intruder > Scan defined insertion points > Do passive scan / Do active scan
@@ -413,7 +447,7 @@ WebProbe had no API-definition scan input. Burp's New scan > API-only scan
 takes OpenAPI, SOAP WSDL and Postman collections. Now:
 
 - `app/engine/src/api_defs.rs` turns an OpenAPI 3.x or Swagger 2.0 document
-  (JSON), a Postman collection v2.x, or a WSDL 1.1 SOAP service into one
+  (JSON or YAML), a Postman collection v2.x, or a WSDL 1.1 SOAP service into one
   request per operation. Values come from the definition's examples and
   defaults, else a sample by type. An optional base URL replaces the
   definition's server.
@@ -421,8 +455,11 @@ takes OpenAPI, SOAP WSDL and Postman collections. Now:
   URL); the baselines are fetched in the background and the operations are
   queued as one audit task. Headless: `webprobe-headless scan
   --api-definition FILE [--api-base URL]`, beside `--request`.
-- Not handled, each said in the error or the module docs: YAML (no YAML
-  parser in the tree; save as JSON), OpenAPI `allOf`/`oneOf` beyond the first
+- YAML definitions are read too (added after the review): merge keys are
+  applied, integer keys such as response codes become strings, and tags are
+  dropped. A YAML document gives the same requests as its JSON twin
+  (`an_openapi_document_in_yaml_reads_as_its_json_twin`).
+- Not handled, each said in the error or the module docs: OpenAPI `allOf`/`oneOf` beyond the first
   branch, WSDL 2.0, Postman scripts and auth helpers; Postman multipart bodies
   are sent URL-encoded. Burp's own API scan request shapes were not compared.
 - The recorded-login half of R-16 is still open (needs Burp's recorder output).

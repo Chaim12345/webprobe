@@ -3577,6 +3577,8 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
             .clamp(1, crate::net::MAX_SCAN_CONCURRENCY),
         Ordering::SeqCst,
     );
+    crate::resource_pool::pool_state(shared)
+        .set_options(s.resource_pool.clone().unwrap_or_default());
     *shared.streaming().lock() = data.proxy.streaming_responses.clone();
     crate::scan_config::apply_http_options(
         shared,

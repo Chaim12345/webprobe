@@ -19,6 +19,10 @@ pub struct ProjectScanner {
     /// AR-05: insertion points audited at once (absent: Burp's 10).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub concurrency: Option<usize>,
+    /// The default resource pool's delay and back-off settings (absent:
+    /// Burp's defaults).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_pool: Option<crate::resource_pool::PoolOptions>,
     /// Check ids switched off in the scan configuration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_checks: Vec<String>,
@@ -505,6 +509,7 @@ impl Default for ProjectScanner {
             accuracy: 1,
             extra_checks: false,
             concurrency: None,
+            resource_pool: None,
             disabled_checks: Vec::new(),
             static_js_analysis: false,
             static_js_seconds: None,

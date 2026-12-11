@@ -1,11 +1,10 @@
 //! API definitions as scan input (roadmap review R-16; Burp's "API-only
-//! scan"): an OpenAPI 3.x or Swagger 2.0 document (JSON), a Postman
+//! scan"): an OpenAPI 3.x or Swagger 2.0 document (JSON or YAML), a Postman
 //! collection (v2.0 / v2.1) or a SOAP WSDL 1.1 document becomes one HTTP
 //! request per operation, with example values where the definition gives
 //! none, ready to send for a baseline and audit.
 //!
-//! Not handled: YAML documents (no YAML parser in the tree), OpenAPI
-//! `allOf`/`oneOf` composition beyond taking the first branch, WSDL 2.0,
+//! Not handled: OpenAPI `allOf`/`oneOf` composition beyond taking the first branch, WSDL 2.0,
 //! and Postman pre-request scripts and auth helpers.
 
 use serde_json::{Map, Value, json};
@@ -22,8 +21,8 @@ pub struct ApiRequest {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ApiDefError {
-    #[error("the API definition is YAML; save it as JSON (WebProbe reads OpenAPI as JSON)")]
-    Yaml,
+    #[error("the API definition looks like YAML but could not be read: {0}")]
+    Yaml(String),
     #[error("not an OpenAPI, Swagger, Postman or WSDL document: {0}")]
     Unknown(String),
     #[error("the definition names no server URL; give a base URL")]
@@ -36,6 +35,55 @@ pub enum ApiDefError {
     Empty,
 }
 
+/// A YAML document as JSON: merge keys (`<<`) applied, mapping keys made
+/// strings (OpenAPI's response codes are numbers in YAML), tags dropped.
+fn yaml_document(text: &str) -> Result<Value, yaml_serde::Error> {
+    let mut y: yaml_serde::Value = yaml_serde::from_str(text)?;
+    y.apply_merge()?;
+    Ok(yaml_to_json(y))
+}
+
+fn yaml_key(k: yaml_serde::Value) -> String {
+    match k {
+        yaml_serde::Value::String(s) => s,
+        yaml_serde::Value::Number(n) => n.to_string(),
+        yaml_serde::Value::Bool(b) => b.to_string(),
+        yaml_serde::Value::Null => "null".to_string(),
+        other => match yaml_to_json(other) {
+            Value::String(s) => s,
+            v => v.to_string(),
+        },
+    }
+}
+
+fn yaml_to_json(y: yaml_serde::Value) -> Value {
+    match y {
+        yaml_serde::Value::Null => Value::Null,
+        yaml_serde::Value::Bool(b) => Value::Bool(b),
+        yaml_serde::Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                json!(i)
+            } else if let Some(u) = n.as_u64() {
+                json!(u)
+            } else {
+                n.as_f64()
+                    .and_then(serde_json::Number::from_f64)
+                    .map_or(Value::Null, Value::Number)
+            }
+        }
+        yaml_serde::Value::String(s) => Value::String(s),
+        yaml_serde::Value::Sequence(items) => {
+            Value::Array(items.into_iter().map(yaml_to_json).collect())
+        }
+        yaml_serde::Value::Mapping(m) => Value::Object(
+            m.into_iter()
+                .map(|(k, v)| (yaml_key(k), yaml_to_json(v)))
+                .collect::<Map<String, Value>>(),
+        ),
+        yaml_serde::Value::Tagged(t) => yaml_to_json(t.value),
+    }
+}
+
 /// The requests of a definition. `base` (e.g. `https://api.test/v1`)
 /// replaces the definition's own server URL when given.
 pub fn requests(text: &str, base: Option<&str>) -> Result<Vec<ApiRequest>, ApiDefError> {
@@ -45,15 +93,20 @@ pub fn requests(text: &str, base: Option<&str>) -> Result<Vec<ApiRequest>, ApiDe
     } else {
         let v: Value = match serde_json::from_str(t) {
             Ok(v) => v,
-            Err(e) => {
-                if t.starts_with("openapi:")
-                    || t.starts_with("swagger:")
-                    || t.contains("\nopenapi:")
-                {
-                    return Err(ApiDefError::Yaml);
+            Err(e) => match yaml_document(t) {
+                Ok(v) if v.is_object() => v,
+                Ok(_) => return Err(ApiDefError::Unknown(e.to_string())),
+                Err(y) => {
+                    if t.starts_with("openapi:")
+                        || t.starts_with("swagger:")
+                        || t.contains("\nopenapi:")
+                        || t.contains("\nswagger:")
+                    {
+                        return Err(ApiDefError::Yaml(y.to_string()));
+                    }
+                    return Err(ApiDefError::Unknown(e.to_string()));
                 }
-                return Err(ApiDefError::Unknown(e.to_string()));
-            }
+            },
         };
         if v.get("openapi").is_some() || v.get("swagger").is_some() {
             openapi(&v, base)?
@@ -884,6 +937,73 @@ mod tests {
         );
     }
 
+    /// The same document in YAML gives the same requests: response codes
+    /// as integer keys, a merge key and a `$ref` all read.
+    #[test]
+    fn an_openapi_document_in_yaml_reads_as_its_json_twin() {
+        let json_doc = r##"{
+          "openapi": "3.0.1",
+          "servers": [{"url": "https://api.test/v1"}],
+          "components": {"schemas": {"Pet": {"type": "object",
+            "properties": {"name": {"type": "string", "example": "rex"}, "age": {"type": "integer"}}}}},
+          "paths": {
+            "/pets/{id}": {
+              "parameters": [{"name": "id", "in": "path", "schema": {"type": "integer"}}],
+              "get": {"parameters": [{"name": "verbose", "in": "query", "schema": {"type": "boolean"}},
+                                     {"name": "X-Trace", "in": "header", "schema": {"type": "string"}}],
+                      "responses": {"200": {"description": "ok"}}}
+            },
+            "/pets": {"post": {"requestBody": {"content": {"application/json":
+              {"schema": {"$ref": "#/components/schemas/Pet"}}}}}}
+          }
+        }"##;
+        let yaml_doc = r##"openapi: 3.0.1
+servers:
+  - url: https://api.test/v1
+x-common: &trace
+  name: X-Trace
+  in: header
+components:
+  schemas:
+    Pet:
+      type: object
+      properties:
+        name: {type: string, example: rex}
+        age: {type: integer}
+paths:
+  /pets/{id}:
+    parameters:
+      - {name: id, in: path, schema: {type: integer}}
+    get:
+      parameters:
+        - {name: verbose, in: query, schema: {type: boolean}}
+        - <<: *trace
+          schema: {type: string}
+      responses:
+        200:
+          description: ok
+  /pets:
+    post:
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Pet'
+"##;
+        let from_json = requests(json_doc, None).unwrap();
+        let from_yaml = requests(yaml_doc, None).unwrap();
+        assert_eq!(from_yaml, from_json);
+        assert_eq!(from_yaml.len(), 2);
+        // Swagger 2.0 in YAML too.
+        let swagger = "swagger: '2.0'\nhost: legacy.test\npaths:\n  /ping:\n    get: {}\n";
+        let got = requests(swagger, None).unwrap();
+        assert!(
+            text(&got[0]).starts_with("GET /ping HTTP/1.1\r\nHost: legacy.test\r\n"),
+            "{}",
+            text(&got[0])
+        );
+    }
+
     #[test]
     fn swagger2_reads_host_base_path_form_and_body_parameters() {
         let doc = r##"{"swagger": "2.0", "host": "legacy.test:8443", "basePath": "/api", "schemes": ["http", "https"],
@@ -990,10 +1110,10 @@ mod tests {
 
     #[test]
     fn unreadable_definitions_say_why() {
-        assert_eq!(
-            requests("openapi: 3.0.0\npaths: {}\n", None),
-            Err(ApiDefError::Yaml)
-        );
+        assert!(matches!(
+            requests("openapi: 3.0.0\npaths: [\n", None),
+            Err(ApiDefError::Yaml(_))
+        ));
         assert!(matches!(
             requests("{\"a\":1}", None),
             Err(ApiDefError::Unknown(_))

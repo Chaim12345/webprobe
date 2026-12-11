@@ -73,11 +73,15 @@ pub fn exchange_one_with(
     #[cfg(not(test))]
     crate::tasks::wait_while_paused(shared);
     let _permit = scan_permits(shared).acquire(shared);
-    if https {
+    let up = if https {
         net::send_tls_raw_with(shared, ctx, host, port, raw, None)
     } else {
         net::send_raw_with(shared, ctx, host, port, raw, None)
+    };
+    if let Some(resp) = &up.resp {
+        crate::resource_pool::pool_state(shared).observe(resp);
     }
+    up
 }
 
 /// Burp's resource pool for the Scanner: at most
@@ -118,9 +122,25 @@ impl ScanPermitsSlot {
     /// wait (its send is about to be refused or cut short anyway), so a
     /// stop never hangs behind a full pool.
     pub fn acquire(&self, shared: &Shared) -> ScanPermit {
+        let stopped = || {
+            shared
+                .scan
+                .run()
+                .stop
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+        // The delay between requests and any back-off come first: a start
+        // that must wait does not hold a place in the pool meanwhile.
+        let state = crate::resource_pool::pool_state(shared);
+        let options = state.options();
+        state.wait_for_start(&options, stopped);
         let mut n = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            let limit = shared.scan_cfg.concurrency();
+            let limit = if options.concurrent_request_limit_enabled {
+                shared.scan_cfg.concurrency()
+            } else {
+                crate::net::MAX_SCAN_CONCURRENCY
+            };
             if *n < limit
                 || shared
                     .scan
@@ -265,6 +285,109 @@ mod pool_tests {
         let started = std::time::Instant::now();
         let _second = pool.acquire(&shared);
         assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        assert_eq!(pool.in_flight(), 2);
+    }
+
+    /// A server that answers `first` to its first request and 200 after,
+    /// recording when each request arrived.
+    fn timed_server(first: &'static str) -> (u16, Arc<std::sync::Mutex<Vec<std::time::Instant>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = seen.clone();
+        std::thread::spawn(move || {
+            for s in listener.incoming() {
+                let Ok(mut s) = s else { break };
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let n = {
+                    let mut l = log.lock().unwrap();
+                    l.push(std::time::Instant::now());
+                    l.len()
+                };
+                let status = if n == 1 { first } else { "200 OK" };
+                let _ = s.write_all(
+                    format!(
+                        "HTTP/1.1 {status}\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok"
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        (port, seen)
+    }
+
+    fn send_n(shared: &Arc<Shared>, port: u16, n: usize) {
+        let req = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+        std::thread::scope(|scope| {
+            for _ in 0..n {
+                let (shared, req) = (shared, &req);
+                scope.spawn(move || {
+                    assert!(send_one(shared, false, "127.0.0.1", port, req.as_bytes()).is_some());
+                });
+            }
+        });
+    }
+
+    /// Burp's "Delay between requests": four concurrent sends start at
+    /// least the delay apart, though the pool would let them all go.
+    #[test]
+    fn the_pools_delay_spaces_the_requests() {
+        let (port, seen) = timed_server("200 OK");
+        let shared = net::Shared::in_memory();
+        crate::resource_pool::pool_state(&shared).set_options(crate::resource_pool::PoolOptions {
+            throttle_interval_enabled: true,
+            throttle_interval_millis: 120,
+            ..Default::default()
+        });
+        send_n(&shared, port, 4);
+        let at = seen.lock().unwrap().clone();
+        assert_eq!(at.len(), 4);
+        for pair in at.windows(2) {
+            let gap = pair[1] - pair[0];
+            assert!(gap >= std::time::Duration::from_millis(100), "{gap:?}");
+        }
+    }
+
+    /// Automatic back-off: after a 429 the next request waits about a
+    /// second; with back-off off it does not.
+    #[test]
+    fn a_429_holds_the_next_request_back() {
+        for (backoff, slow) in [(true, true), (false, false)] {
+            let (port, seen) = timed_server("429 Too Many Requests");
+            let shared = net::Shared::in_memory();
+            crate::resource_pool::pool_state(&shared).set_options(
+                crate::resource_pool::PoolOptions {
+                    auto_backoff: backoff,
+                    ..Default::default()
+                },
+            );
+            send_n(&shared, port, 1);
+            send_n(&shared, port, 1);
+            let at = seen.lock().unwrap().clone();
+            let gap = at[1] - at[0];
+            assert_eq!(
+                gap >= std::time::Duration::from_millis(900),
+                slow,
+                "back-off {backoff}: {gap:?}"
+            );
+        }
+    }
+
+    /// "Maximum concurrent requests" switched off: no limit.
+    #[test]
+    fn a_pool_without_a_limit_lets_every_send_go() {
+        let shared = net::Shared::in_memory();
+        shared.scan_cfg.concurrency.store(1, Ordering::SeqCst);
+        let pool = scan_permits(&shared);
+        crate::resource_pool::pool_state(&shared).set_options(crate::resource_pool::PoolOptions {
+            concurrent_request_limit_enabled: false,
+            ..Default::default()
+        });
+        let _a = pool.acquire(&shared);
+        let started = std::time::Instant::now();
+        let _b = pool.acquire(&shared);
+        assert!(started.elapsed() < std::time::Duration::from_millis(100));
         assert_eq!(pool.in_flight(), 2);
     }
 }

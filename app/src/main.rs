@@ -1101,6 +1101,13 @@ fn main() {
         for line in webprobe_core::scan_library::not_applied_options_import(&refs) {
             eprintln!("not applied by WebProbe: {line}");
         }
+        for c in &scan_configs {
+            let mut notes = Vec::new();
+            webprobe_core::resource_pool::apply_to(&shared, &c.tree, &mut notes);
+            for n in notes {
+                eprintln!("{}: {n}", c.name);
+            }
+        }
         let slot = scan_config::shared_config(&shared);
         let base = slot.lock().clone();
         let applied = webprobe_core::scan_library::apply(

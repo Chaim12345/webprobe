@@ -1663,7 +1663,7 @@
       "effort": "M",
       "status": "done",
       "completed": "2026-12-11",
-      "evidence": "engine/src/scan_send.rs ScanPermits; pool_tests; engine/src/tasks.rs eight_audit_tasks_share_the_default_pool_fairly (eight real audit tasks, default limit 10: at most 10 on the wire, at least 8 used, every task at least half an equal share); PR #1452."
+      "evidence": "engine/src/scan_send.rs ScanPermits; pool_tests; engine/src/tasks.rs eight_audit_tasks_share_the_default_pool_fairly (eight real audit tasks, default limit 10: at most 10 on the wire, at least 8 used, every task at least half an equal share); PR #1452. Second half: engine/src/resource_pool.rs (delay between requests, random variation, automatic back-off on 429/503/listed codes, limit on/off) from --config-file, options import/export, the project file and Settings › Tasks; tests resource_pool::tests, scan_send pool_tests, headless a_config_files_resource_pool_is_applied. Named custom pools are kept for export, not used."
     },
     {
       "id": "RV-7",

@@ -305,6 +305,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         accuracy: settings.accuracy,
         extra_checks: settings.extra_checks,
         concurrency: Some(settings.concurrency).filter(|n| *n != net::DEFAULT_SCAN_CONCURRENCY),
+        resource_pool: Some(webprobe_core::resource_pool::pool_state(&app.shared).options())
+            .filter(|p| *p != Default::default()),
         ..Default::default()
     };
     settings.scan.save_into(&mut locked_scanner);

@@ -1549,6 +1549,7 @@ pub fn dispatch(
             let http = crate::scan_config::http_options(shared);
             let mut all = crate::burp_config::export_project_options(&listener, &http);
             crate::burp_config::add_streaming_options(&mut all, &shared.streaming().lock());
+            crate::resource_pool::export_from(shared, &mut all);
             {
                 let request = shared.mr.request.lock().clone();
                 let response = shared.mr.response.lock().clone();
@@ -1755,6 +1756,12 @@ pub fn dispatch(
                         repeater.follow_redirections.as_str()
                     ));
                 }
+            }
+            if crate::resource_pool::apply_to(shared, &tree, &mut notes) {
+                switch_parts.push(format!(
+                    "resource pool: {} concurrent requests",
+                    shared.scan_cfg.concurrency()
+                ));
             }
             let switch_line: String = switch_parts.iter().map(|p| format!(", {p}")).collect();
             if let Some(scope) = crate::burp_config::scope_from_options(&tree, &mut notes) {
