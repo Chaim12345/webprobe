@@ -502,6 +502,10 @@ Source of truth: the CEO's decision comment on issue #1317 of
    upload/export over `/v1/team`, loopback only. No sync yet.
 3. Op log + annotation ops + SSE feed + desktop attach. The acceptance
    test lands here.
-4. Audit log view + export.
+4. Audit log view + export. *Read endpoint landed:* `GET
+   /v1/team/projects/{id}/audit` for any member, filtered by `user`, `op`
+   and `item`, paged by `after` (sequence) and `limit` (default 100, at
+   most 500), with a `next` cursor; a torn final line is skipped. The
+   desktop view and the audit log in the export are still to come.
 5. Hardening: TLS-required-when-exposed, caps, retention, hash-chain
    tamper evidence with an explicit trust anchor (§7).
