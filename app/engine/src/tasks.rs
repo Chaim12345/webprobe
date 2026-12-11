@@ -1025,6 +1025,80 @@ mod tests {
         assert!(wait_for(&shared, b, TaskState::Cancelled, 5));
     }
 
+    /// The review's R-6 at Burp's default: eight audit tasks started
+    /// together share one pool of 10 requests in flight (never more on the
+    /// wire), and each gets a fair share of it while all eight run (Burp
+    /// 2026.7.1 gave eight active audits equal shares).
+    #[test]
+    fn eight_audit_tasks_share_the_default_pool_fairly() {
+        crate::scan::register_task_ops();
+        let shared = Shared::in_memory();
+        assert_eq!(shared.scan_cfg.concurrency(), 10, "Burp's default pool");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let open = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let most = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let per_task = Arc::new(Mutex::new([0usize; 8]));
+        {
+            let (open, most, per_task) = (open.clone(), most.clone(), per_task.clone());
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut s) = stream else { continue };
+                    let (open, most, per_task) = (open.clone(), most.clone(), per_task.clone());
+                    std::thread::spawn(move || {
+                        let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                        let mut buf = [0u8; 8192];
+                        let n = s.read(&mut buf).unwrap_or(0);
+                        let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                        if let Some(i) = head
+                            .split_whitespace()
+                            .nth(1)
+                            .and_then(|t| t.strip_prefix("/t"))
+                            .and_then(|t| t.chars().next())
+                            .and_then(|c| c.to_digit(10))
+                        {
+                            per_task.lock()[i as usize] += 1;
+                        }
+                        let now = open.fetch_add(1, Ordering::SeqCst) + 1;
+                        most.fetch_max(now, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(40));
+                        open.fetch_sub(1, Ordering::SeqCst);
+                        let _ = s.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        );
+                    });
+                }
+            });
+        }
+        let ids: Vec<u64> = (0..8)
+            .map(|i| {
+                enqueue(
+                    &shared,
+                    format!("t{i}"),
+                    TaskKind::Audit(vec![entry(port, &format!("/t{i}?q=1&r=2"))]),
+                )
+            })
+            .collect();
+        // Let all eight run against the pool for a while.
+        std::thread::sleep(Duration::from_secs(4));
+        let counts = *per_task.lock();
+        for id in &ids {
+            cancel(&shared, *id);
+        }
+        for id in &ids {
+            assert!(wait_for(&shared, *id, TaskState::Cancelled, 10));
+        }
+        let most = most.load(Ordering::SeqCst);
+        assert!(most <= 10, "at most 10 on the wire, saw {most}");
+        assert!(most >= 8, "the pool was used, not run one by one: {most}");
+        let total: usize = counts.iter().sum();
+        let fair = total / 8;
+        assert!(
+            counts.iter().all(|c| *c * 2 >= fair),
+            "each task got at least half an equal share: {counts:?}"
+        );
+    }
+
     /// A site with a login form for `user`: a good login sets `sid=<sid>`,
     /// the pages behind it need that cookie. Each answer is slow enough that
     /// two crawls overlap. Every request's Cookie header is logged.

@@ -8,9 +8,9 @@
     "p1": 58,
     "p2": 37,
     "by_status": {
-      "done": 151,
+      "done": 153,
       "rejected": 3,
-      "todo": 12
+      "todo": 10
     }
   },
   "tasks": [
@@ -1618,8 +1618,10 @@
       "title": "Drive PR #1452's desktop settings once in the GUI",
       "acceptance": "A dated qa/ record with one line per setting: set, persisted, took effect.",
       "effort": "S",
-      "status": "todo",
-      "notes": "Driven under Xvfb with egui-mcp; record in qa/gui-drive-2026-12-11/README.md (14 settings, 5 bugs found and fixed in commit 121efb53). Reopened after the Fable review: timeouts, error handling, frequent insertion points, audit optimization, parameter moves, crawl strategy, maintain session, live-crawl settings, stored DOM and Python settings are not driven yet."
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "qa/gui-drive-2026-12-11/README.md: first drive (14 rows) and second drive (11 rows: Settings › Tasks, Python environment, live passive crawl), set / persisted / took effect each; URL-to-body control 94 vs 15 POSTs headless, 79 from the GUI; PR #1452",
+      "notes": "Driven under Xvfb with egui-mcp; record in qa/gui-drive-2026-12-11/README.md (14 settings, 5 bugs found and fixed in commit 121efb53). Reopened after the Fable review and finished with the second drive. Not driven: the team audit panel; several took-effect cells rely on engine tests instead."
     },
     {
       "id": "RV-3",
@@ -1661,7 +1663,7 @@
       "effort": "M",
       "status": "done",
       "completed": "2026-12-11",
-      "evidence": "engine/src/scan_send.rs ScanPermits; pool_tests; PR #1452."
+      "evidence": "engine/src/scan_send.rs ScanPermits; pool_tests; engine/src/tasks.rs eight_audit_tasks_share_the_default_pool_fairly (eight real audit tasks, default limit 10: at most 10 on the wire, at least 8 used, every task at least half an equal share); PR #1452."
     },
     {
       "id": "RV-7",
@@ -1819,8 +1821,10 @@
       "title": "Build and smoke test on Windows and macOS",
       "acceptance": "Two CI jobs, green or with a filed list.",
       "effort": "M",
-      "status": "todo",
-      "notes": "Windows: clippy --workspace --all-targets -D warnings clean for x86_64-pc-windows-gnu (cross-checked locally; fixes in a3892083/121efb53). With --all-features only the vendored egui-mcp-client (Linux QA feature) fails. macOS cannot be cross-checked here (ring needs an Apple SDK). .github/workflows/portability.yml adds the two hosted jobs; done once they run green."
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "portability.yml windows-latest and macos-latest both green on bbd09e13 (clippy -D warnings, build of both binaries, --version smoke, webprobe-support tests); fixes in d0583d7c",
+      "notes": "Windows: clippy --workspace --all-targets -D warnings clean for x86_64-pc-windows-gnu (cross-checked locally; fixes in a3892083/121efb53). With --all-features only the vendored egui-mcp-client (Linux QA feature) fails. macOS cannot be cross-checked here (ring needs an Apple SDK). .github/workflows/portability.yml adds the two hosted jobs; green on bbd09e13. The smoke is thin: it runs only the support crate tests, not the engine suite."
     },
     {
       "id": "GV-6",

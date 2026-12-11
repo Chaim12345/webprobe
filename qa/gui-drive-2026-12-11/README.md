@@ -35,3 +35,32 @@ but does not scroll to the section.
 
 Not driven: the stored-DOM checkbox, Python environment settings, connection
 timeouts, the Burp items import window's contents.
+
+## Second drive: Settings › Tasks, Python environment, live passive crawl
+
+Same harness, proxy port 18182, project `p.burp`, target `python3 -m
+http.server 18093` serving `form.html` (a GET form to `/search` with field
+`q=shoes`). Each value was set in the GUI, the app was stopped with SIGTERM,
+the project file and `~/.config/webprobe/extension-settings.json` were read,
+and the app was started again on the same project. Shots are in `shots-b/`.
+
+| Setting or control | Set | Persisted | Took effect | Shot |
+|---|---|---|---|---|
+| Crawl strategy "Most complete" | yes | yes, in `p.burp`, reloaded | not measured (crawl strategy is not applied, see decisions doc) | 07, 23 |
+| Create insertion points for all array elements | yes | yes, reloaded | unit test `all_array_elements_gives_points_past_the_fifth` | 09, 24 |
+| Follow redirections: off | yes | yes, reloaded | not measured in this drive | 09, 24 |
+| Maintain session: off | yes | yes, reloaded | n/a (WebProbe never refreshes sessions; decisions doc) | 09, 24 |
+| Move URL parameter to body | yes | yes, reloaded | yes: the GUI audit of `/search?q=shoes` sent 79 `POST /search`. The headless control on the same URL sent 94 with the setting on and 15 with it off | 09, 27 |
+| Frequently occurring insertion points: HTTP headers off | yes | yes, reloaded | not measured in this drive | 09, 24 |
+| Audit: failed checks in a row = 5 | yes | yes, reloaded | not measured (target never failed) | 11, 25 |
+| Audit connect timeout override 120 s | yes | yes, reloaded | not measured | 11, 25 |
+| Report stored DOM-based variants | yes | yes, reloaded | not measured (no DOM sink on the target) | 11, 25 |
+| Python environment: Jython jar and modules folder | yes | yes, in `extension-settings.json` (user file, not project) | not measured (no Python extension loaded) | 14 |
+| New live task: live passive crawl, Proxy and Repeater, custom scope `http://127.0.0.1:18093/`, ignore duplicates, add GET form submissions | yes | yes, the task and every option are in `p.burp` and on the Dashboard after restart | yes: proxying `form.html` added `/search?q=shoes` to the site map | 17, 18, 21, 22 |
+
+The restart opened on Dashboard with task execution paused (#1313), and
+"Resume" started the queued audit.
+
+Not driven in this pass: the team audit panel; the "took effect" half of the
+rows marked "not measured", which have engine tests or decisions-doc entries
+instead.

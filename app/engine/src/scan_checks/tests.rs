@@ -5304,6 +5304,13 @@ fn request_smuggling_check_reports_h2_te_over_https() {
 /// MySQL's syntax error, sent trailers-only in a percent-encoded
 /// `grpc-message`) and whose field 2 is handled safely.
 fn grpc_sql_lab() -> u16 {
+    grpc_sql_lab_with(None)
+}
+
+/// The same lab. With `drop_confirms`, the first request whose field 1
+/// ends in two quotes gets no answer (the connection is closed after the
+/// request is read), and every such request is counted there.
+fn grpc_sql_lab_with(drop_confirms: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>) -> u16 {
     use std::io::{Read, Write};
     use webprobe_h2::h2::*;
     let config = crate::net::Shared::in_memory()
@@ -5315,6 +5322,7 @@ fn grpc_sql_lab() -> u16 {
     std::thread::spawn(move || {
         for s in l.incoming().flatten() {
             let config = config.clone();
+            let drop_confirms = drop_confirms.clone();
             std::thread::spawn(move || {
                 let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(30)));
                 let conn = rustls::ServerConnection::new(config).unwrap();
@@ -5375,6 +5383,12 @@ fn grpc_sql_lab() -> u16 {
                     .find(|f| f.name == "1")
                     .map(|f| f.value.clone())
                     .unwrap_or_default();
+                if let Some(seen) = &drop_confirms
+                    && field1.ends_with("''")
+                    && seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+                {
+                    return;
+                }
                 let mut enc = hpack::Encoder::new();
                 let mut out = Vec::new();
                 if field1.matches('\'').count() % 2 == 1 {
@@ -5490,6 +5504,61 @@ fn a_grpc_request_is_scanned_end_to_end_against_a_grpc_server() {
     assert!(
         off.iter().all(|i| i.name != "SQL injection"),
         "no gRPC probes without extra checks"
+    );
+}
+
+/// The confirming send (two quotes) that gets no answer is sent once more,
+/// so a dropped connection does not lower the finding to Tentative.
+#[test]
+fn a_grpc_confirm_without_an_answer_is_sent_again() {
+    let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let port = grpc_sql_lab_with(Some(seen.clone()));
+    let shared = crate::net::Shared::in_memory();
+    shared
+        .scan_cfg
+        .extra_checks
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut cfg = crate::scan_config::ScanConfig::default();
+    for (id, ..) in crate::scan::check_catalogue() {
+        if id != "active.grpc-sql-injection" {
+            cfg.disabled_checks.insert(id.into());
+        }
+    }
+    *crate::scan_config::shared_config(&shared).lock() = cfg;
+    let mut msg = vec![0x0a, 5];
+    msg.extend_from_slice(b"alice");
+    let body = webprobe_support::grpc::frame_message(&msg);
+    let mut raw = format!(
+        "POST /shop.Orders/Find HTTP/2\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/grpc\r\nTE: trailers\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    raw.extend_from_slice(&body);
+    let mut e = crate::net::HistEntry {
+        method: "POST".into(),
+        host: "127.0.0.1".into(),
+        port,
+        path: "/shop.Orders/Find".into(),
+        https: true,
+        ..Default::default()
+    };
+    e.req_raw = raw.into();
+    crate::scan::start_active_scan(shared.clone(), e, &[], &[]);
+    let t0 = std::time::Instant::now();
+    while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(120) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(!shared.scan.is_busy(), "scan did not finish");
+    let issues = shared.issues.lock().clone();
+    let sqli: Vec<_> = issues
+        .iter()
+        .filter(|i| i.name == "SQL injection")
+        .collect();
+    assert_eq!(sqli.len(), 1);
+    assert_eq!(sqli[0].confidence, "Firm");
+    assert!(
+        seen.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+        "the unanswered confirm was not sent again"
     );
 }
 
