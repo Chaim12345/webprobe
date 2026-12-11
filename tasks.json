@@ -3,14 +3,14 @@
   "generated": "2026-11-18",
   "source": "TASKS.md",
   "summary": {
-    "total": 142,
-    "p0": 69,
-    "p1": 44,
-    "p2": 29,
+    "total": 166,
+    "p0": 71,
+    "p1": 58,
+    "p2": 37,
     "by_status": {
-      "done": 140,
+      "done": 150,
       "rejected": 2,
-      "todo": 0
+      "todo": 14
     }
   },
   "tasks": [
@@ -1599,6 +1599,257 @@
       "status": "done",
       "completed": "2026-11-26",
       "evidence": "core/src/burp_config.rs: HttpOptions models project_options.http.http2.enable_http2 (default on), read and written by apply_project_options/export_project_options. The live value sits in ScanConfig::http (the Shared::tool_state slot, so no new net::Shared field, ADR 0002 rule 2). ProjectProxy.http2_enabled saves it with the project; the Settings > Proxy HTTP/2 checkbox, --config-file and Load project options all set it. HiddenHttp2 skips when cx.http2_enabled is off. Tests: hidden_http2_is_skipped_when_the_project_http2_setting_is_off, http2_enable_setting_is_read_from_project_options, project_options_round_trip, project_http2_setting_round_trips, http2_is_on_until_the_project_turns_it_off."
+    },
+    {
+      "id": "RV-1",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Make the coverage gate honest (named vs reachable)",
+      "acceptance": "scripts/issue-coverage.py prints named and reachable counts; dormant types listed with a reason.",
+      "effort": "S",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "scripts/issue-coverage.py DORMANT; PR #1452 section 35."
+    },
+    {
+      "id": "RV-2",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Drive PR #1452's desktop settings once in the GUI",
+      "acceptance": "A dated qa/ record with one line per setting: set, persisted, took effect.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "Needs a QA display session."
+    },
+    {
+      "id": "RV-3",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "SMTP interaction from a real send (#1299)",
+      "acceptance": "A scan test reports External service interaction (SMTP) on the injectable parameter.",
+      "effort": "S",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "engine/src/scan/tests.rs smtp_to_a_plain_payload_is_an_external_service_interaction; PR #1452."
+    },
+    {
+      "id": "RV-4",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Close and re-scope the stale issues",
+      "acceptance": "Open-issue list matches the review's section 2.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "Waiting for the owner's OK to close issues."
+    },
+    {
+      "id": "RV-5",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Request counts on the baseline (#763, #609)",
+      "acceptance": "qa/baseline-*/ records WebProbe's request totals beside Burp's.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "Needs the BurpSy target."
+    },
+    {
+      "id": "RV-6",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P0",
+      "title": "Shared resource pool across scan tasks",
+      "acceptance": "Concurrent audits never exceed the pool limit in flight.",
+      "effort": "M",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "engine/src/scan_send.rs ScanPermits; pool_tests; PR #1452."
+    },
+    {
+      "id": "RV-7",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "Opt-in stored DOM variants",
+      "acceptance": "Lab reports stored DOM XSS with the switch on, nothing with it off.",
+      "effort": "M",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "scan_config stored_dom, --stored-dom; dom_xss_stored_variant_against_a_live_lab; PR #1452 section 42."
+    },
+    {
+      "id": "RV-8",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Full payload diff, Burp 2026.7.3 vs 2026.11.3",
+      "acceptance": "A capture pair and a table of differences.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Needs both Burp builds on the QA host."
+    },
+    {
+      "id": "RV-9",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Measure the guessed scanner behaviours",
+      "acceptance": "Per behaviour: a capture and WebProbe matched or the difference recorded.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Needs Burp 2026.11.3 on the QA host."
+    },
+    {
+      "id": "RV-10",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Montoya 2026.11 API",
+      "acceptance": "A table of API differences; corpus tests pass against 2026.11.3 captures.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Needs Burp 2026.11.3 and its API jar."
+    },
+    {
+      "id": "RV-11",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Juice Shop and DVWA accuracy runs (#609)",
+      "acceptance": "Found / missed / false-positive table per app and tool.",
+      "effort": "L",
+      "status": "todo",
+      "notes": "Needs container images and Burp."
+    },
+    {
+      "id": "RV-12",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Intruder menu stubs",
+      "acceptance": "Each item enabled with a test; scanning marked positions audits those positions.",
+      "effort": "M",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "ui/menus.rs; audit_ranges::queue_marked_audit; PR #1452 sections 40-41."
+    },
+    {
+      "id": "RV-13",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Python (Jython) legacy extensions",
+      "acceptance": "A Python extension loads and its proxy listener sees a request; no Jython bundled.",
+      "effort": "M",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "sidecar/Python.java; python_extension_proxy_listener_edits_and_drops; PR #1452 section 44.",
+      "notes": "Autorize itself not tried (GitHub download blocked in the container)."
+    },
+    {
+      "id": "RV-14",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "Workflow-level UI re-score",
+      "acceptance": "A dated score sheet per tab with workflow rows.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Needs Burp 2026.11.3 and a QA display."
+    },
+    {
+      "id": "RV-15",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "Smuggling follow-up (#1300 remainder)",
+      "acceptance": "The pair fixture yields Burp's stronger issue.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Needs a Burp capture."
+    },
+    {
+      "id": "RV-16",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "Recorded logins and more API inputs",
+      "acceptance": "A WSDL lab's operations become audit items; a two-step login lab is crawled behind the login.",
+      "effort": "L",
+      "status": "todo",
+      "evidence": "API inputs done: engine/src/api_defs.rs, a_wsdl_alone_drives_an_audit_that_finds_sql_injection; PR #1452 section 45.",
+      "notes": "Recorded-login half open: needs Burp's recorder output."
+    },
+    {
+      "id": "GV-1",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P0",
+      "title": "Split PR #1452",
+      "acceptance": "No PR over about 1,500 lines.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "Waiting for the owner's OK."
+    },
+    {
+      "id": "GV-2",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P1",
+      "title": "A live roadmap ledger",
+      "acceptance": "One place answers what is open.",
+      "effort": "S",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "These RV-* and GV-* entries in tasks.json."
+    },
+    {
+      "id": "GV-3",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P2",
+      "title": "Fix the decision record's contradictions",
+      "acceptance": "Each key appears once.",
+      "effort": "S",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "docs/decisions/OWNER-DECISIONS-2026-12-11.md; PR #1452 section 47."
+    },
+    {
+      "id": "GV-4",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P2",
+      "title": "Vulnerable-JS check without a Burp jar",
+      "acceptance": "A clean machine reports the vulnerable jQuery row after one documented step.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "Needs network access to the retire.js repository."
+    },
+    {
+      "id": "GV-5",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P1",
+      "title": "Build and smoke test on Windows and macOS",
+      "acceptance": "Two CI jobs, green or with a filed list.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "Needs hosted runners."
+    },
+    {
+      "id": "GV-6",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P1",
+      "title": "Decide .burp",
+      "acceptance": "Opening a real Burp project gives an actionable message.",
+      "effort": "S",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "project.rs BurpProject error; engine/src/burp_items.rs import; PR #1452 section 46."
+    },
+    {
+      "id": "GV-7",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P2",
+      "title": "Montoya M5 burn-down table (#635)",
+      "acceptance": "Table in MONTOYA-COVERAGE.md; Java lines tracked by arch-gate.",
+      "effort": "S",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "scripts/arch-gate.py sidecar_java_lines; PR #1452 section 47."
+    },
+    {
+      "id": "GV-8",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P2",
+      "title": "Team server TLS, or park it",
+      "acceptance": "Two clients converge over TLS, or the park is recorded.",
+      "effort": "M",
+      "status": "todo"
     }
   ],
   "order_note": "2026-11-18 (user): core features before deferrable extension work. Order after R-05/R-06: R-07, R-09, R-10, R-11, R-12, R-17, R-15, R-13, R-18, R-19, D-12, R-01 remainder; then the deferred extension items R-20, R-14, R-16."
