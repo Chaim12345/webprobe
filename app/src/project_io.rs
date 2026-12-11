@@ -471,6 +471,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
                 source: e.source.clone(),
                 hist_id: e.hist_id,
                 item_uuid: e.item_uuid.clone(),
+                task: e.task,
             })
             .collect(),
         organizer: org
@@ -1518,6 +1519,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
                 note: e.note.clone().unwrap_or_default(),
                 highlight: e.highlight,
                 item_uuid: e.item_uuid.clone(),
+                task: e.task,
                 ..Default::default()
             })
             .collect();

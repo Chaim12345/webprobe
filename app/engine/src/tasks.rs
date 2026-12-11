@@ -288,6 +288,21 @@ fn enqueue_as(
     id
 }
 
+/// List a task that already ended (a reopened project's finished or
+/// cancelled scan): it gets a fresh id and is never run.
+pub fn insert_ended(shared: &Arc<Shared>, mut task: ScanTask, settings: TaskScanSettings) -> u64 {
+    debug_assert!(!task.state.is_open());
+    let id = shared.ids.next_task.fetch_add(1, Ordering::SeqCst);
+    {
+        let queued: QueuedSettings = shared.tool_state.get_or_insert();
+        queued.lock().insert(id, settings);
+    }
+    task.id = id;
+    shared.tasks.lock().push(task);
+    notify_change(shared);
+    id
+}
+
 /// Record the scan configuration a task was started with (#830), so the
 /// Dashboard can name it and a saved project keeps it.
 pub fn set_config_name(shared: &Shared, id: u64, name: Option<String>) {
@@ -1420,6 +1435,65 @@ mod tests {
         run(&shared, id, kind);
         assert_eq!(shared.scan_cfg.speed.load(Ordering::SeqCst), 1, "unchanged");
         assert_eq!(queued_settings(&shared, id), None);
+    }
+
+    /// As Burp, a finished or cancelled task stays on the Dashboard of the
+    /// reopened project with its counts, and is not run again.
+    #[test]
+    fn an_ended_task_is_kept_with_the_project_and_not_rerun() {
+        let shared = Shared::in_memory();
+        let busy = webprobe_scan_state::scan_run::try_claim(&shared.scan).unwrap();
+        let id = enqueue(&shared, "done one", TaskKind::Audit(Vec::new()));
+        {
+            let mut tasks = shared.tasks.lock();
+            let t = tasks.iter_mut().find(|t| t.id == id).unwrap();
+            t.state = TaskState::Finished;
+            t.done = 1;
+            t.total = Some(1);
+            t.issues_found = 3;
+            t.errors = 2;
+            t.finished = Some(1_760_000_000);
+        }
+        shared.scan.set_sends(id, 214);
+        let cancelled = enqueue(&shared, "stopped", TaskKind::Audit(Vec::new()));
+        cancel(&shared, cancelled);
+        let saved = crate::project::ProjectScanTask::save_all(&shared);
+        assert_eq!(saved.len(), 2);
+        let text = serde_json::to_string(&saved).unwrap();
+        let back: Vec<crate::project::ProjectScanTask> = serde_json::from_str(&text).unwrap();
+        let reopened = Shared::in_memory();
+        let busy2 = webprobe_scan_state::scan_run::try_claim(&reopened.scan).unwrap();
+        crate::project::ProjectScanTask::restore_all(&back, &reopened);
+        let tasks = reopened.tasks.lock().clone();
+        assert_eq!(tasks.len(), 2);
+        let t = &tasks[0];
+        assert_eq!(
+            (
+                t.name.as_str(),
+                t.state,
+                t.done,
+                t.total,
+                t.issues_found,
+                t.errors,
+                t.finished
+            ),
+            (
+                "done one",
+                TaskState::Finished,
+                1,
+                Some(1),
+                3,
+                2,
+                Some(1_760_000_000)
+            )
+        );
+        assert_eq!(reopened.scan.sends_of(t.id), 214);
+        assert_eq!(tasks[1].state, TaskState::Cancelled);
+        assert!(
+            claim_next(&reopened).is_none(),
+            "an ended task is never run"
+        );
+        drop((busy, busy2));
     }
 
     /// #875 review: a saved queued task keeps its settings when the project

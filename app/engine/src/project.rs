@@ -1579,6 +1579,9 @@ pub struct ProjectLoggerEntry {
     /// identity, design D1); older files load with `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_uuid: Option<String>,
+    /// The scan task whose Scanner sent the row (0 or absent: none).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub task: u64,
 }
 
 /// One Organizer item: a request the user pinned for later.
@@ -2037,6 +2040,40 @@ pub struct ProjectScanTask {
     /// older files: the Dashboard then says it was not recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_name: Option<String>,
+    /// How an ended task ended ("finished" or "cancelled"); absent for a
+    /// task still open. As Burp, an ended task stays on the Dashboard of
+    /// the reopened project, with its counts, and is not run again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<String>,
+    /// An ended task's counts: items audited and in all, issues, failed
+    /// requests and scanner requests sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<ProjectTaskCounts>,
+}
+
+/// What an ended task's card and Summary show.
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq, Debug)]
+pub struct ProjectTaskCounts {
+    #[serde(default)]
+    pub done: usize,
+    #[serde(default)]
+    pub total: Option<usize>,
+    #[serde(default)]
+    pub issues_found: usize,
+    #[serde(default)]
+    pub errors: usize,
+    #[serde(default)]
+    pub requests: usize,
+    #[serde(default)]
+    pub created: u64,
+    #[serde(default)]
+    pub finished: Option<u64>,
+}
+
+/// Tasks the project keeps: every one but an agent task (the agent journal
+/// is its record, F-22 D1).
+fn kept_task(t: &crate::tasks::ScanTask) -> bool {
+    !matches!(t.kind, crate::tasks::TaskKind::Agent(_))
 }
 
 impl ProjectScanTask {
@@ -2046,11 +2083,11 @@ impl ProjectScanTask {
     pub fn save_all(shared: &crate::net::Shared) -> Vec<Self> {
         let tasks = shared.tasks.lock().clone();
         let mut saved = Self::save_tasks(&tasks);
-        for (s, t) in saved
-            .iter_mut()
-            .zip(tasks.iter().filter(|t| t.state.is_open()))
-        {
+        for (s, t) in saved.iter_mut().zip(tasks.iter().filter(|t| kept_task(t))) {
             s.settings = crate::tasks::settings_of(shared, t.id).map(|x| x.to_saved());
+            if let Some(c) = s.counts.as_mut() {
+                c.requests = shared.scan.sends_of(t.id);
+            }
         }
         saved
     }
@@ -2058,14 +2095,27 @@ impl ProjectScanTask {
     fn save_tasks(tasks: &[crate::tasks::ScanTask]) -> Vec<Self> {
         tasks
             .iter()
-            .filter(|t| t.state.is_open())
             // Agent tasks are never saved with the project: the agent
             // journal is their durable record, and an unfinished one is
             // journaled as interrupted, never auto-resumed (F-22 D1).
-            .filter(|t| !matches!(t.kind, crate::tasks::TaskKind::Agent(_)))
+            .filter(|t| kept_task(t))
             .map(|t| {
                 let paused = t.state == crate::tasks::TaskState::Paused;
-                match &t.kind {
+                let ended = match t.state {
+                    crate::tasks::TaskState::Finished => Some("finished".to_string()),
+                    crate::tasks::TaskState::Cancelled => Some("cancelled".to_string()),
+                    _ => None,
+                };
+                let counts = ended.is_some().then_some(ProjectTaskCounts {
+                    done: t.done,
+                    total: t.total,
+                    issues_found: t.issues_found,
+                    errors: t.errors,
+                    requests: 0,
+                    created: t.created,
+                    finished: t.finished,
+                });
+                let saved = match &t.kind {
                     crate::tasks::TaskKind::Audit(e) => ProjectScanTask {
                         name: t.name.clone(),
                         entries: e.iter().map(ProjectHistory::from_entry).collect(),
@@ -2074,6 +2124,8 @@ impl ProjectScanTask {
                         paused,
                         settings: None,
                         config_name: t.config_name.clone(),
+                        ended: None,
+                        counts: None,
                         crawl_only: false,
                     },
                     crate::tasks::TaskKind::Single { entry, .. } => ProjectScanTask {
@@ -2084,6 +2136,8 @@ impl ProjectScanTask {
                         paused,
                         settings: None,
                         config_name: t.config_name.clone(),
+                        ended: None,
+                        counts: None,
                         crawl_only: false,
                     },
                     crate::tasks::TaskKind::CrawlAudit { urls, audit_only } => ProjectScanTask {
@@ -2095,6 +2149,8 @@ impl ProjectScanTask {
                         paused,
                         settings: None,
                         config_name: t.config_name.clone(),
+                        ended: None,
+                        counts: None,
                     },
                     crate::tasks::TaskKind::Crawl { urls } => ProjectScanTask {
                         name: t.name.clone(),
@@ -2105,11 +2161,18 @@ impl ProjectScanTask {
                         paused,
                         settings: None,
                         config_name: t.config_name.clone(),
+                        ended: None,
+                        counts: None,
                     },
                     // Filtered above; the match still wants the arm.
                     crate::tasks::TaskKind::Agent(_) => {
                         unreachable!("agent tasks are filtered before save")
                     }
+                };
+                ProjectScanTask {
+                    ended,
+                    counts,
+                    ..saved
                 }
             })
             .collect()
@@ -2138,6 +2201,33 @@ impl ProjectScanTask {
                 Some(saved) => crate::tasks::TaskScanSettings::from_saved(saved),
                 None => crate::tasks::TaskScanSettings::current(shared),
             };
+            if let Some(ended) = &s.ended {
+                let state = if ended == "cancelled" {
+                    crate::tasks::TaskState::Cancelled
+                } else {
+                    crate::tasks::TaskState::Finished
+                };
+                let c = s.counts.clone().unwrap_or_default();
+                let id = crate::tasks::insert_ended(
+                    shared,
+                    crate::tasks::ScanTask {
+                        id: 0,
+                        name: s.name.clone(),
+                        kind,
+                        state,
+                        done: c.done,
+                        total: c.total,
+                        issues_found: c.issues_found,
+                        errors: c.errors,
+                        created: c.created,
+                        finished: c.finished,
+                        config_name: s.config_name.clone(),
+                    },
+                    settings,
+                );
+                shared.scan.set_sends(id, c.requests);
+                continue;
+            }
             let id = if s.paused {
                 crate::tasks::enqueue_paused(shared, s.name.clone(), kind, settings)
             } else {
@@ -3094,22 +3184,19 @@ fn save_impl(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proj
     // private (0600) must not become world-readable on the next save.
     // A new project is private from its first save: it holds captured
     // traffic, cookies and findings.
-    match std::fs::metadata(path) {
-        Ok(meta) => {
-            let _ = file.set_permissions(meta.permissions());
-        }
-        Err(_) => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if let Err(source) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
-                    drop(file);
-                    let _ = std::fs::remove_file(&temporary);
-                    return Err(ProjectError::CreateTemporary {
-                        path: temporary.clone(),
-                        source,
-                    });
-                }
+    if let Ok(meta) = std::fs::metadata(path) {
+        let _ = file.set_permissions(meta.permissions());
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(source) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+                drop(file);
+                let _ = std::fs::remove_file(&temporary);
+                return Err(ProjectError::CreateTemporary {
+                    path: temporary.clone(),
+                    source,
+                });
             }
         }
     }
@@ -4569,6 +4656,7 @@ mod tests {
                 source: "proxy".into(),
                 hist_id: Some(7),
                 item_uuid: None,
+                task: 4,
             }],
             organizer: vec![ProjectOrganizerItem {
                 id: 19,
@@ -4742,6 +4830,8 @@ mod tests {
                     settings: None,
                     config_name: Some("Audit checks - critical issues only".into()),
                     crawl_only: false,
+                    ended: None,
+                    counts: None,
                 }],
             },
             layout: ProjectLayout {
@@ -6674,4 +6764,8 @@ mod intruder_settings_tests {
         assert_eq!(s.pool.delay_ms, AttackSettings::default().pool.delay_ms);
         assert_eq!(s.grep_match, AttackSettings::default().grep_match);
     }
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }

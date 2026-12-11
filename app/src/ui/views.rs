@@ -775,6 +775,12 @@ pub(crate) const LOGGER_MENU: &[(&str, &str)] = &[
 /// Burp-style HTTP Logger view over the bounded `logger` engine. The tab name
 /// is jar-grounded: build 52685 `burp.Zi96` addTab("Logger", ...) (Zi96.java:16).
 pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
+    logger_view_of(app, ui, None);
+}
+
+/// The Logger, or with `task` a scan task's own Logger on the Dashboard:
+/// only the rows that task's Scanner sent, as Burp scopes it.
+pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
     // Burp's Logger (live 52685): a capture-filter bar with the "Logging on"
     // switch, then the log table and the message panes.
     ui.horizontal(|ui| {
@@ -897,6 +903,7 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
                         .filter(&app.log.filter)
                         .into_iter()
                         .rev()
+                        .filter(|e| task.is_none_or(|t| e.task == t))
                         .filter(|e| app.bambdas.tables.logger.keeps(e.id))
                         .cloned()
                         .collect();
@@ -952,6 +959,7 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
         .filter(&app.log.filter)
         .into_iter()
         .rev()
+        .filter(|e| task.is_none_or(|t| e.task == t))
         .filter(|e| app.bambdas.tables.logger.keeps(e.id))
         .cloned()
         .collect();

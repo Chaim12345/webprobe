@@ -266,6 +266,7 @@ fn mirror_tool_log(logger: &mut logger::Logger, sent: Vec<net::ToolExchange>) {
             request: Some(t.request),
             response: t.response,
             timing: t.timing,
+            task: t.task,
             ..Default::default()
         });
     }
@@ -757,6 +758,26 @@ fn startup_settings_pane(value: &str) -> ui::SettingsPane {
     }
 }
 
+/// Whether `--project-file` names a usable project: an existing file, or a
+/// new one in an existing folder (Burp creates the file).
+fn project_file_usable(path: &std::path::Path) -> Result<(), &'static str> {
+    if path.is_file() {
+        return Ok(());
+    }
+    if path.exists() {
+        return Err("not a file");
+    }
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => std::path::Path::new("."),
+    };
+    if parent.is_dir() {
+        Ok(())
+    } else {
+        Err("its folder does not exist")
+    }
+}
+
 /// #1313: whether the desktop app starts with task execution paused: yes,
 /// as Burp 2026.11.3 does, unless `--unpause-spider-and-scanner` was given or
 /// the run is scripted.
@@ -830,7 +851,8 @@ fn main() {
     let mut disable_extensions = false;
     let mut diagnostics = false;
     let mut unpause = false;
-    let args: Vec<String> = std::env::args().collect();
+    // Burp writes `--project-file=FILE`; both spellings are accepted.
+    let args: Vec<String> = webprobe_core::util::split_flag_values(std::env::args());
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -930,10 +952,12 @@ fn main() {
         );
         return;
     }
+    // As Burp, a project file that does not exist yet is created (its
+    // folder must exist); a directory or an unreachable folder is refused.
     if let Some(f) = &project_file
-        && !std::path::Path::new(f).is_file()
+        && let Err(why) = project_file_usable(std::path::Path::new(f))
     {
-        eprintln!("could not open project file {f}");
+        eprintln!("could not open project file {f}: {why}");
         std::process::exit(1);
     }
     // Read and merge the config JSONs (notes name files and sections only;
@@ -1441,6 +1465,28 @@ mod autosave_guard_tests;
 
 #[cfg(test)]
 mod tests {
+
+    /// Burp creates a `--project-file` that does not exist yet; WebProbe
+    /// opens it as a new project, and refuses a directory or a missing folder.
+    #[test]
+    fn a_new_project_file_is_accepted_in_an_existing_folder() {
+        let dir = std::env::temp_dir().join(format!("wp-pf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let existing = dir.join("old.burp");
+        std::fs::write(&existing, "{}").unwrap();
+        assert_eq!(super::project_file_usable(&existing), Ok(()));
+        assert_eq!(super::project_file_usable(&dir.join("new.burp")), Ok(()));
+        assert_eq!(super::project_file_usable(&dir), Err("not a file"));
+        assert_eq!(
+            super::project_file_usable(&dir.join("missing/new.burp")),
+            Err("its folder does not exist")
+        );
+        assert_eq!(
+            super::project_file_usable(std::path::Path::new("bare.burp")),
+            Ok(())
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     use super::*;
 
     #[test]

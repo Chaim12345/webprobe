@@ -1840,7 +1840,8 @@ fn main() {
     webprobe_core::keystore::set_key_store(std::sync::Arc::new(
         webprobe_core::keystore::OsKeyStore,
     ));
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // Burp writes `--config-file=FILE`; both spellings are accepted.
+    let mut args: Vec<String> = webprobe_core::util::split_flag_values(std::env::args().skip(1));
     if args.is_empty() {
         usage();
     }

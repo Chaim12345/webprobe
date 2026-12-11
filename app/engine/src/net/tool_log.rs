@@ -231,6 +231,9 @@ pub struct ToolExchange {
     /// When the request went out and how long the response took (Burp's
     /// `timingData()` on a Logger item); `None` where not measured.
     pub timing: Option<webprobe_support::hist::Timing>,
+    /// The scan task a Scanner send belongs to, 0 for none (other tools,
+    /// or a scan outside the task queue).
+    pub task: u64,
 }
 
 /// Bytes of each message kept for the Logger's detail pane.
@@ -423,5 +426,10 @@ pub fn log_tool_exchange(
             request: keep(request),
             response: up.resp.as_deref().map(keep),
             timing: up.timing,
+            task: if tool == "Scanner" {
+                shared.scan.current_task()
+            } else {
+                0
+            },
         }));
 }

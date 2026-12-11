@@ -814,7 +814,13 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         super::event_log_table(ui, "dash_events", events, &mut app.dash.events);
                     }
                     5 => audit_log_tab(app, ui),
-                    _ => logger_view(app, ui),
+                    _ => {
+                        let task = match app.dash.task {
+                            crate::dash_view::DashCard::Task(id) => Some(id),
+                            _ => None,
+                        };
+                        logger_view_of(app, ui, task)
+                    }
                 }
             });
         });
@@ -1276,13 +1282,17 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
     let (prog_total, prog_completed, prog_pending, prog_in_progress, prog_requests, prog_errors) =
         if let Some(t) = &queued {
             let total = t.total.unwrap_or(t.done);
+            // Burp's Requests is the scanner requests the task sent
+            // (`Audit.requestCount()`), not its finished items.
+            // The task's own failed requests (#661), kept with the project.
+            let errors = webprobe_core::tasks::errors_of(&app.shared, t).to_string();
             (
                 total,
                 t.done,
                 total.saturating_sub(t.done),
                 usize::from(t.state == crate::tasks::TaskState::Running),
-                t.done,
-                "\u{2013}".to_string(),
+                app.shared.scan.sends_of(t.id),
+                errors,
             )
         } else if app.dash.task == crate::dash_view::DashCard::Crawl {
             (

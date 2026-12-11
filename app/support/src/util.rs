@@ -691,6 +691,8 @@ pub fn own_process_group(cmd: &mut std::process::Command) {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    #[cfg(not(unix))]
+    let _ = cmd;
 }
 
 /// End a process group started with `own_process_group` (SIGTERM, then
@@ -1544,5 +1546,70 @@ mod private_write_tests {
             write_private_atomic(&dir.join(format!("again-{i}")), b"x").unwrap();
         }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Command-line arguments with `--name=value` split into `--name`, `value`,
+/// as Burp writes its flags (`--project-file=/path/project.burp`). Words
+/// that do not start with `--`, and `--` itself, are kept as given; a word
+/// after a bare `--` is never split.
+pub fn split_flag_values(args: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut literal = false;
+    for a in args {
+        if literal || a == "--" {
+            literal = true;
+            out.push(a);
+            continue;
+        }
+        match a.strip_prefix("--").and_then(|rest| rest.split_once('=')) {
+            Some((name, value)) if !name.is_empty() => {
+                out.push(format!("--{name}"));
+                out.push(value.to_string());
+            }
+            _ => out.push(a),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod split_flag_values_tests {
+    use super::split_flag_values;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn burp_style_flags_are_split_at_the_first_equals() {
+        assert_eq!(
+            split_flag_values(s(&[
+                "--project-file=/tmp/a b.burp",
+                "--config-file",
+                "c.json",
+                "--header=X-A=1",
+                "http://h/?q=1",
+                "--unpause-spider-and-scanner",
+                "--",
+                "--not=split",
+            ])),
+            s(&[
+                "--project-file",
+                "/tmp/a b.burp",
+                "--config-file",
+                "c.json",
+                "--header",
+                "X-A=1",
+                "http://h/?q=1",
+                "--unpause-spider-and-scanner",
+                "--",
+                "--not=split",
+            ])
+        );
+        assert_eq!(
+            split_flag_values(s(&["--=x", "-a=b"])),
+            s(&["--=x", "-a=b"])
+        );
     }
 }

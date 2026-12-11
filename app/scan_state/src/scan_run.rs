@@ -255,6 +255,13 @@ impl ScanRun {
         self.task_sends.lock().get(&id).copied().unwrap_or(0)
     }
 
+    /// Set task `id`'s send count (a reopened project's ended task).
+    pub fn set_sends(&self, id: u64, sends: usize) {
+        if id != 0 && sends != 0 {
+            self.task_sends.lock().insert(id, sends);
+        }
+    }
+
     /// Forget the send counts of tasks that are gone.
     pub fn forget_sends(&self, ids: &[u64]) {
         let mut map = self.task_sends.lock();
