@@ -37,7 +37,7 @@ pub(crate) fn scan_config_editor(
                 }
             })
             .response
-            .on_hover_text("Fastest: static crawl only, no browser-driven crawl and no session upkeep (for static sites). Faster and Normal crawl as WebProbe's default does; the More complete ones are not modelled and crawl the same way.");
+            .on_hover_text("Fastest: static crawl only, no browser-driven crawl and no session upkeep (for static sites). Faster and Normal crawl as WebProbe's default does. More complete and Most complete tell pages of one path apart by parameter values (overloaded URLs such as index.php?action=...), so they fetch more pages.");
     });
     ui.horizontal(|ui| {
         ui.label("Maximum crawl time (minutes, 0 = none)");

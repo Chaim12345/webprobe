@@ -76,7 +76,7 @@ Burp Community's jar (build 47134) ships the same `resources/BuiltInConfigs/`. A
 Verified against a real interactsh-server 1.4.1 on loopback (`qa/collab-interactsh-2026-12-11/`). That run found and fixed WebProbe's payload-id alphabet. Burp's private-server `interactionRetention` maps to interactsh's `-eviction`; `docs/COLLABORATOR-PRIVATE-SERVER.md` is the deploy doc. Public deployment with real DNS delegation is left for whoever owns a domain for it.
 
 Still not applied after this slice, by key family (each a slice of its own):
-- `crawler.crawl_optimization.crawl_strategy` "more complete" / "most complete", and the idle/navigation thresholds.
+- `crawler.crawl_optimization` idle/navigation thresholds (`dom_idle_threshold`, `network_idle_threshold`, `await_navigation_timeout`).
 - `scanner.javascript_analysis.request_missing_dependencies` and `fetch_out_of_scope_resources`: WebProbe's DOM probe fetches only same-origin resources on purpose (an egress blockade), so these stay off.
 - `crawler.crawl_optimization.crawl_strategy`, `dom_idle_threshold`, `network_idle_threshold`, `await_navigation_timeout`: Burp's documentation describes only "Fastest" (request pages directly, no state reset, which WebProbe's browser crawl already does). It gives no units or defaults for the thresholds, so they are not guessed at.
 - `crawler.live_passive_crawl.custom_scope` in advanced mode, or with exclusions: a live task's URL scope holds include prefixes only.
@@ -310,10 +310,14 @@ and (2022.2.3 release notes) it turns off automated session handling and
 state recovery. In WebProbe, Fastest crawls statically with no
 browser-driven crawl (the browser crawl is what clicks and fills forms) and
 turns off session upkeep (`maintain_session`). Faster and Normal crawl as
-WebProbe's default does. More complete and Most complete (for volatile URLs
-and complex state) are stored and written back but still reported as not
-applied: WebProbe has no more thorough crawl to switch to. The editor has a
-strategy drop-down.
+WebProbe's default does. More complete and Most complete, which Burp aims
+at volatile or overloaded URLs, are applied since: the crawl files a page
+under its path and parameters with their values (not the parameter names
+only), so each page of an overloaded URL such as `index.php?action=...` is
+fetched and its links followed. The location limit still caps the crawl,
+and the audit still treats a path and parameter names as one location. The
+two do the same in WebProbe; Burp's further differences between them
+(state handling) are not documented. The editor has a strategy drop-down.
 
 Sources: https://portswigger.net/burp/documentation/scanner/scan-configurations/crawl-settings,
 https://portswigger.net/burp/releases/professional-community-2022-2-3

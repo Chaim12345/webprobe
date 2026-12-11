@@ -404,7 +404,7 @@ pub fn crawl_expanding_in(
         if limits.excluded(&url) {
             return;
         }
-        if seen.len() < limits.max_locations && seen.insert(location_key(&p)) {
+        if seen.len() < limits.max_locations && seen.insert(limits.crawl_key(&p)) {
             queue.push_back((p, d));
         }
     };
@@ -449,7 +449,7 @@ pub fn crawl_expanding_in(
             for p in robots_paths(&body) {
                 push(p, 1, &mut seen, &mut queue);
             }
-            seen.insert(location_key(extra));
+            seen.insert(limits.crawl_key(extra));
             out.push(e);
         } else if extra == "/sitemap.xml" && ok && body.contains("<urlset") {
             for loc in sitemap_locs(&body) {
@@ -470,7 +470,7 @@ pub fn crawl_expanding_in(
                     );
                 }
             }
-            seen.insert(location_key(extra));
+            seen.insert(limits.crawl_key(extra));
             out.push(e);
         }
     }

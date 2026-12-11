@@ -836,9 +836,14 @@ pub fn apply(
 /// Keys WebProbe has no setting for because it always behaves one way:
 /// (key, the value that matches, what WebProbe does). A config with that
 /// value needs nothing applied; any other value is reported.
-/// The crawl strategies WebProbe applies ("fastest" its own way; "faster"
-/// and "normal" as its default crawl).
-const CRAWL_STRATEGIES_APPLIED: [&str; 3] = ["fastest", "faster", "normal"];
+/// The crawl strategies WebProbe applies (see `CrawlLimits::strategy`).
+const CRAWL_STRATEGIES_APPLIED: [&str; 5] = [
+    "fastest",
+    "faster",
+    "normal",
+    "more complete",
+    "most complete",
+];
 
 const FIXED: &[(&str, bool, &str)] = &[
     (
@@ -1616,11 +1621,16 @@ mod tests {
             "c",
             r#"{"crawler":{"crawl_optimization":{"crawl_strategy":"most complete"}}}"#,
         );
+        assert!(not_applied(&[&complete]).is_empty());
+        let unknown = cfg(
+            "u",
+            r#"{"crawler":{"crawl_optimization":{"crawl_strategy":"exhaustive"}}}"#,
+        );
         assert!(
-            not_applied(&[&complete])
+            not_applied(&[&unknown])
                 .iter()
                 .any(|l| l.starts_with("crawler.crawl_optimization.crawl_strategy")),
-            "the more thorough strategies are not modelled"
+            "an unknown strategy is reported"
         );
         // Applied since the audit optimization switches are.
         assert!(

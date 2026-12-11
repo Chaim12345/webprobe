@@ -1719,6 +1719,69 @@ pub fn audit_requests(shared: &Arc<Shared>, items: Vec<HistEntry>) {
 mod g11_tests {
     use super::*;
 
+    /// crawl_strategy "more complete" / "most complete": an overloaded URL
+    /// (one path, a page per parameter value) is crawled per value, so a
+    /// link only one of its pages carries is found; "normal" files them
+    /// as one location and fetches the first only.
+    #[test]
+    fn the_more_complete_strategies_crawl_each_page_of_an_overloaded_url() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { break };
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let target = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let body = match target.as_str() {
+                    "/" => {
+                        "<a href=\"/index.php?action=view\">v</a> <a href=\"/index.php?action=edit\">e</a>"
+                    }
+                    "/index.php?action=edit" => "<a href=\"/secret\">s</a>",
+                    "/index.php?action=view" => "viewing",
+                    "/secret" => "found",
+                    _ => "",
+                };
+                let status = if body.is_empty() {
+                    "404 Not Found"
+                } else {
+                    "200 OK"
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        let crawled = |strategy: &str| {
+            let shared = Shared::in_memory();
+            {
+                let config = crate::scan_config::run_config(&shared);
+                let mut config = config.lock();
+                config.crawl.strategy = strategy.into();
+                config.crawl.engine = "none".into();
+            }
+            crawl_only(&shared, &[format!("http://127.0.0.1:{port}/")]);
+            shared
+                .crawl
+                .items
+                .snapshot()
+                .iter()
+                .map(|e| e.path.clone())
+                .collect::<Vec<_>>()
+        };
+        let normal = crawled("normal");
+        assert!(!normal.iter().any(|p| p == "/secret"), "{normal:?}");
+        for strategy in ["more complete", "most complete"] {
+            let got = crawled(strategy);
+            assert!(got.iter().any(|p| p == "/secret"), "{strategy}: {got:?}");
+        }
+    }
+
     /// crawl_strategy "fastest": the crawl stays static (no browser-driven
     /// crawl); "normal" tries the browser.
     #[test]

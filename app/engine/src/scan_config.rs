@@ -788,8 +788,9 @@ pub struct CrawlLimits {
     /// crawler.crawl_optimization.crawl_strategy: "fastest", "faster",
     /// "normal" (Burp's default), "more complete" or "most complete".
     /// "fastest" is for static sites: no browser-driven crawl (Burp's does
-    /// not follow clickables then) and no session upkeep. The others crawl
-    /// as "normal" does.
+    /// not follow clickables then) and no session upkeep. "more complete"
+    /// and "most complete" tell pages of one path apart by parameter values
+    /// ([`Self::crawl_key`]). "faster" crawls as "normal" does.
     pub strategy: String,
     /// When the running crawl and audit must stop
     /// (scanner.audit_optimization.maximum_crawl_and_audit_time): set for
@@ -849,6 +850,32 @@ impl CrawlLimits {
             && started.elapsed() >= std::time::Duration::from_secs(self.max_minutes * 60))
             || (self.max_requests > 0 && requests >= self.max_requests)
             || self.out_of_time()
+    }
+
+    /// crawl_strategy "more complete" / "most complete": Burp aims them at
+    /// volatile or overloaded URLs, where one path serves different pages
+    /// by its parameter values.
+    pub fn overloaded_urls(&self) -> bool {
+        let s = self.strategy.to_ascii_lowercase();
+        s == "more complete" || s == "most complete"
+    }
+
+    /// The key the crawl files a path under: its location (path and
+    /// parameter names), or with [`Self::overloaded_urls`] the path and its
+    /// parameters with their values, in name order.
+    pub fn crawl_key(&self, path: &str) -> String {
+        if !self.overloaded_urls() {
+            return webprobe_crawl::crawl::location_key(path);
+        }
+        match path.split_once('?') {
+            Some((p, q)) => {
+                let mut pairs: Vec<&str> = q.split('&').collect();
+                pairs.sort_unstable();
+                pairs.dedup();
+                format!("{p}?{}", pairs.join("&"))
+            }
+            None => path.to_string(),
+        }
     }
 
     /// crawl_strategy "fastest": a static crawl only.
