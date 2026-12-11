@@ -251,3 +251,124 @@ fn h2_te_stops_on_a_host_without_http2() {
     ));
     assert_eq!(s.0, 1);
 }
+
+/// The head and the Content-Length body of one request read from `s`, or
+/// None when the client went away first.
+fn read_cl_request(s: &mut TcpStream) -> Option<Vec<u8>> {
+    let mut data = Vec::new();
+    let mut buf = [0u8; 4096];
+    loop {
+        if let Some(h) = data.windows(4).position(|w| w == b"\r\n\r\n") {
+            let head = String::from_utf8_lossy(&data[..h]).to_ascii_lowercase();
+            let cl = head
+                .lines()
+                .find_map(|l| l.strip_prefix("content-length:"))
+                .and_then(|v| v.trim().parse::<usize>().ok())
+                .unwrap_or(0);
+            if data.len() >= h + 4 + cl {
+                data.truncate(h + 4 + cl);
+                return Some(data);
+            }
+        }
+        let n = s.read(&mut buf).ok()?;
+        if n == 0 {
+            return None;
+        }
+        data.extend_from_slice(&buf[..n]);
+    }
+}
+
+/// A front-end that reads Content-Length only and relays each request, as
+/// it read it, to the back-end on `backend`, then the back-end's answer.
+fn cl_front_end(backend: u16) -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { break };
+            std::thread::spawn(move || {
+                let Some(req) = read_cl_request(&mut s) else {
+                    return;
+                };
+                let Ok(mut up) = TcpStream::connect(("127.0.0.1", backend)) else {
+                    return;
+                };
+                let _ = up.set_read_timeout(Some(Duration::from_secs(10)));
+                let _ = up.write_all(&req);
+                let mut out = Vec::new();
+                let _ = up.read_to_end(&mut out);
+                let _ = s.write_all(&out);
+            });
+        }
+    });
+    port
+}
+
+/// A back-end that reads Content-Length only, like the front-end.
+fn cl_backend() -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { break };
+            std::thread::spawn(move || {
+                if read_cl_request(&mut s).is_some() {
+                    let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                }
+            });
+        }
+    });
+    port
+}
+
+/// A server that refuses any request naming Transfer-Encoding in any form
+/// beside a Content-Length (RFC 9112 6.1 allows rejecting it).
+fn strict_server() -> u16 {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { break };
+            std::thread::spawn(move || {
+                let Some(req) = read_cl_request(&mut s) else {
+                    return;
+                };
+                let head = String::from_utf8_lossy(&req).to_ascii_lowercase();
+                let reply: &[u8] = if head.contains("transfer-encoding") {
+                    b"HTTP/1.1 400 Bad Request\r\nContent-Length: 3\r\nConnection: close\r\n\r\nbad"
+                } else {
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok"
+                };
+                let _ = s.write_all(reply);
+            });
+        }
+    });
+    port
+}
+
+/// #1300 acceptance: a real front-end/back-end pair. A Content-Length
+/// front-end before a Transfer-Encoding back-end is CL.TE; the same
+/// front-end before a Content-Length back-end, and a server that refuses
+/// the ambiguous requests, give nothing.
+#[test]
+fn a_front_end_and_back_end_pair_is_found_and_consistent_ones_are_not() {
+    let wait = Duration::from_millis(400);
+    let mut vulnerable = Loopback(cl_front_end(te_backend()));
+    let SmuggleOutcome::Hit(hit) = run_smuggling_timeout(&mut vulnerable, REQ, wait) else {
+        panic!("expected CL.TE through the pair")
+    };
+    assert_eq!(
+        (hit.technique, hit.variant),
+        (Technique::NoModification, Variant::ClTe)
+    );
+    let mut consistent = Loopback(cl_front_end(cl_backend()));
+    assert!(matches!(
+        run_smuggling_timeout(&mut consistent, REQ, wait),
+        SmuggleOutcome::Miss
+    ));
+    let mut strict = Loopback(strict_server());
+    assert!(matches!(
+        run_smuggling_timeout(&mut strict, REQ, wait),
+        SmuggleOutcome::Miss
+    ));
+}
