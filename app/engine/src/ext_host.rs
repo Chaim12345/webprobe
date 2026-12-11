@@ -6619,7 +6619,7 @@ mod tests {
             ),
             (
                 "rt.bs.version",
-                "WebProbe|2026|11|2|COMMUNITY_EDITION|20261102000000000",
+                "WebProbe|2026|11|3|COMMUNITY_EDITION|20261103000000000",
             ),
             ("rt.project.id.shape", "36 false"),
             (
