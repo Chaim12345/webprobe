@@ -84,6 +84,9 @@ pub struct ProjectScanner {
     /// crawler.error_handling when not Burp's defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crawl_errors: Option<CrawlErrorHandling>,
+    /// crawler.crawl_optimization.crawl_strategy when not "normal".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crawl_strategy: Option<String>,
     /// scanner.frequently_occurring_insertion_points when not Burp's
     /// defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -522,6 +525,7 @@ impl Default for ProjectScanner {
             audit_optimization: None,
             dynamic_js: None,
             max_task_minutes: None,
+            crawl_strategy: None,
             maintain_session: None,
             param_moves: None,
         }
@@ -781,6 +785,12 @@ pub struct CrawlLimits {
     pub timeouts: TimeoutOverrides,
     /// crawler.error_handling.
     pub errors: CrawlErrorHandling,
+    /// crawler.crawl_optimization.crawl_strategy: "fastest", "faster",
+    /// "normal" (Burp's default), "more complete" or "most complete".
+    /// "fastest" is for static sites: no browser-driven crawl (Burp's does
+    /// not follow clickables then) and no session upkeep. The others crawl
+    /// as "normal" does.
+    pub strategy: String,
     /// When the running crawl and audit must stop
     /// (scanner.audit_optimization.maximum_crawl_and_audit_time): set for
     /// the run only, never saved.
@@ -805,6 +815,7 @@ impl Default for CrawlLimits {
             login: None,
             timeouts: TimeoutOverrides::default(),
             errors: CrawlErrorHandling::default(),
+            strategy: "normal".into(),
             deadline: None,
         }
     }
@@ -838,6 +849,11 @@ impl CrawlLimits {
             && started.elapsed() >= std::time::Duration::from_secs(self.max_minutes * 60))
             || (self.max_requests > 0 && requests >= self.max_requests)
             || self.out_of_time()
+    }
+
+    /// crawl_strategy "fastest": a static crawl only.
+    pub fn fastest(&self) -> bool {
+        self.strategy.eq_ignore_ascii_case("fastest")
     }
 
     /// The run's crawl and audit time is up.
@@ -976,6 +992,7 @@ impl ScanConfig {
                 login: None,
                 timeouts: s.crawl_timeouts.unwrap_or_default(),
                 errors: s.crawl_errors.unwrap_or_default(),
+                strategy: s.crawl_strategy.clone().unwrap_or_else(|| "normal".into()),
                 deadline: None,
             },
             issues: s.issues_reported.as_ref().and_then(|ir| {
@@ -1031,6 +1048,7 @@ impl ScanConfig {
         s.crawl_timeouts = Some(self.crawl.timeouts).filter(|t| t.is_set());
         s.audit_errors = Some(self.audit_errors).filter(|e| *e != AuditErrorHandling::default());
         s.crawl_errors = Some(self.crawl.errors).filter(|e| *e != CrawlErrorHandling::default());
+        s.crawl_strategy = Some(self.crawl.strategy.clone()).filter(|v| v != "normal");
         s.frequent_points = Some(self.frequent_points).filter(|f| *f != FrequentPoints::default());
         s.audit_optimization =
             Some(self.audit_optimization).filter(|o| *o != AuditOptimization::default());
@@ -1109,7 +1127,10 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
                 "maximum_request_count": c.crawl.max_requests,
                 "maximum_unique_locations": c.crawl.max_locations,
             },
-            "crawl_optimization": {"maximum_link_depth": c.crawl.max_depth},
+            "crawl_optimization": {
+                "maximum_link_depth": c.crawl.max_depth,
+                "crawl_strategy": c.crawl.strategy,
+            },
             "customization": {"request_robots_txt": c.crawl.robots, "request_sitemap": c.crawl.sitemap},
             "crawl_project_option_overrides": c.crawl.timeouts.to_tree(),
             "error_handling": c.crawl.errors.to_tree(),
@@ -1425,6 +1446,7 @@ mod tests {
                 pause_after_requests: 30,
                 pause_after_percent: 0,
             },
+            strategy: "fastest".into(),
             deadline: None,
         };
         c.max_task_minutes = 15;

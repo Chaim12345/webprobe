@@ -715,6 +715,11 @@ pub fn tree_to_config(tree: &Value, base: &crate::scan_config::ScanConfig) -> Ap
             (v as usize).clamp(1, 100_000)
         };
     }
+    if let Some(v) =
+        get_path(tree, "crawler.crawl_optimization.crawl_strategy").and_then(Value::as_str)
+    {
+        c.crawl.strategy = v.to_string();
+    }
     if let Some(v) = int("crawler.crawl_optimization.maximum_link_depth") {
         c.crawl.max_depth = (v as usize).clamp(1, 50);
     }
@@ -831,6 +836,10 @@ pub fn apply(
 /// Keys WebProbe has no setting for because it always behaves one way:
 /// (key, the value that matches, what WebProbe does). A config with that
 /// value needs nothing applied; any other value is reported.
+/// The crawl strategies WebProbe applies ("fastest" its own way; "faster"
+/// and "normal" as its default crawl).
+const CRAWL_STRATEGIES_APPLIED: [&str; 3] = ["fastest", "faster", "normal"];
+
 const FIXED: &[(&str, bool, &str)] = &[
     (
         "crawler.crawl_optimization.crawl_using_provided_logins_only",
@@ -881,7 +890,15 @@ fn not_applied_impl(configs: &[&LibraryConfig], scope_applied: bool) -> Vec<Stri
                     .is_some_and(Vec::is_empty),
                 _ => false,
             };
-            let applied_elsewhere = plain_custom_scope
+            // crawl_strategy: "fastest" has its own behaviour and "faster" /
+            // "normal" crawl as the default does; the "more complete" ones
+            // are reported.
+            let strategy_applied = p == "crawler.crawl_optimization.crawl_strategy"
+                && get_path(&c.tree, &p)
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| CRAWL_STRATEGIES_APPLIED.contains(&v));
+            let applied_elsewhere = strategy_applied
+                || plain_custom_scope
                 || matches!(
                     stripped,
                     "http.http2.enable_http2" | "http.http1.enable_keep_alive"
@@ -1589,10 +1606,21 @@ mod tests {
         );
         assert_eq!(a.config.issues, None);
         let na = not_applied(&[&crawl10, &fast]);
+        assert_eq!(a.config.crawl.strategy, "fastest");
         assert!(
-            na.iter()
+            !na.iter()
                 .any(|l| l.starts_with("crawler.crawl_optimization.crawl_strategy")),
             "{na:?}"
+        );
+        let complete = cfg(
+            "c",
+            r#"{"crawler":{"crawl_optimization":{"crawl_strategy":"most complete"}}}"#,
+        );
+        assert!(
+            not_applied(&[&complete])
+                .iter()
+                .any(|l| l.starts_with("crawler.crawl_optimization.crawl_strategy")),
+            "the more thorough strategies are not modelled"
         );
         // Applied since the audit optimization switches are.
         assert!(

@@ -28,6 +28,18 @@ pub(crate) fn scan_config_editor(
         ui.add(egui::DragValue::new(&mut config.crawl.max_locations).range(1..=100_000));
     });
     ui.horizontal(|ui| {
+        ui.label("Crawl strategy");
+        egui::ComboBox::from_id_salt("crawl_strategy")
+            .selected_text(config.crawl.strategy.clone())
+            .show_ui(ui, |ui| {
+                for v in ["fastest", "faster", "normal", "more complete", "most complete"] {
+                    ui.selectable_value(&mut config.crawl.strategy, v.to_string(), v);
+                }
+            })
+            .response
+            .on_hover_text("Fastest: static crawl only, no browser-driven crawl and no session upkeep (for static sites). Faster and Normal crawl as WebProbe's default does; the More complete ones are not modelled and crawl the same way.");
+    });
+    ui.horizontal(|ui| {
         ui.label("Maximum crawl time (minutes, 0 = none)");
         ui.add(egui::DragValue::new(&mut config.crawl.max_minutes).range(0..=100_000));
         ui.add_space(16.0);

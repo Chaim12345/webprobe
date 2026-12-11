@@ -1332,7 +1332,19 @@ fn crawl_run(
             .crawl
             .engine
             .clone();
-        if !audit_only && !engine.is_empty() && !engine.eq_ignore_ascii_case("chromium") {
+        // crawl_strategy "fastest": a static crawl, without the browser.
+        let fastest = crate::scan_config::run_config(shared)
+            .lock()
+            .crawl
+            .fastest();
+        if !audit_only && fastest {
+            shared.event(
+                Level::Info,
+                "crawl.browser.skipped",
+                "Crawl strategy Fastest: static crawl only, no browser-driven crawl",
+                &[],
+            );
+        } else if !audit_only && !engine.is_empty() && !engine.eq_ignore_ascii_case("chromium") {
             // Another headless engine (headless.rs): render through the
             // proxy, then fetch each page it found as a crawl item.
             let js_crawl = crate::scan::browser_crawl()
@@ -1541,7 +1553,7 @@ fn session_upkeep(shared: &Shared, e: &HistEntry) -> Option<crate::crawl_login::
         .crawl
         .login
         .clone()
-        .filter(|_| config.maintain_session)?;
+        .filter(|_| config.maintain_session && !config.crawl.fastest())?;
     drop(config);
     let login_page = e
         .resp_raw
@@ -1706,6 +1718,27 @@ pub fn audit_requests(shared: &Arc<Shared>, items: Vec<HistEntry>) {
 #[cfg(test)]
 mod g11_tests {
     use super::*;
+
+    /// crawl_strategy "fastest": the crawl stays static (no browser-driven
+    /// crawl); "normal" tries the browser.
+    #[test]
+    fn the_fastest_crawl_strategy_skips_the_browser_crawl() {
+        let run = |strategy: &str| {
+            let shared = Shared::in_memory();
+            crate::scan_config::run_config(&shared)
+                .lock()
+                .crawl
+                .strategy = strategy.into();
+            crawl_only(&shared, &["http://127.0.0.1:9/".to_string()]);
+            shared
+                .events
+                .lock()
+                .iter()
+                .any(|l| l.contains("crawl.browser.skipped"))
+        };
+        assert!(run("fastest"));
+        assert!(!run("normal"));
+    }
 
     /// scanner.audit_optimization.maximum_crawl_and_audit_time: once the
     /// run's deadline has passed, no further item is audited and the crawl
