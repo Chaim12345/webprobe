@@ -52,7 +52,7 @@ gRPC history and Repeater replay work. Scanning does not, because the scanner bu
 1. A byte-faithful request path through the scanner.
 2. A protobuf insertion point type that re-encodes the field length and the gRPC frame length.
 
-This was built as its own slice: `app/engine/src/scan_checks/grpc_checks.rs` (`GrpcSqlInjection`) edits protobuf string fields at the byte level, re-encoding the field and gRPC frame lengths, and reports SQL injection. Burp has no gRPC insertion points, so it is a WebProbe extra check: it sends nothing unless "WebProbe extra checks" is on (`--extra-checks` for `webprobe-headless scan`), and a default scan sends no gRPC probes, as with Burp. Still open: an end-to-end scan of a gRPC lab server through the scan engine (unit tests only so far).
+This was built as its own slice: `app/engine/src/scan_checks/grpc_checks.rs` (`GrpcSqlInjection`) edits protobuf string fields at the byte level, re-encoding the field and gRPC frame lengths, and reports SQL injection. Burp has no gRPC insertion points, so it is a WebProbe extra check: it sends nothing unless "WebProbe extra checks" is on (`--extra-checks` for `webprobe-headless scan`), and a default scan sends no gRPC probes, as with Burp. An end-to-end scan through the scan engine against a TLS + HTTP/2 gRPC server is tested (`a_grpc_request_is_scanned_end_to_end_against_a_grpc_server`): field 1 is reported high/Firm, the safe field 2 is not, and nothing is sent with extra checks off. Still open: other injection classes in gRPC fields, and GraphQL-over-WebSocket and HTTP/3 scanning.
 
 ## #1301: DOM analysis
 

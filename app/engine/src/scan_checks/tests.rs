@@ -5269,3 +5269,198 @@ fn request_smuggling_check_reports_h2_te_over_https() {
         "{control}"
     );
 }
+
+/// A gRPC lab over TLS + HTTP/2 (one stream per connection), like
+/// `qa/grpc-scan-2026-12-11/grpclab.go`: `POST /shop.Orders/Find` takes a
+/// message whose field 1 goes into a query (an odd number of quotes is
+/// MySQL's syntax error, sent trailers-only in a percent-encoded
+/// `grpc-message`) and whose field 2 is handled safely.
+fn grpc_sql_lab() -> u16 {
+    use std::io::{Read, Write};
+    use webprobe_h2::h2::*;
+    let config = crate::net::Shared::in_memory()
+        .mitm
+        .server_config_with_alpn("localhost", vec![b"h2".to_vec()])
+        .unwrap();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let config = config.clone();
+            std::thread::spawn(move || {
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(30)));
+                let conn = rustls::ServerConnection::new(config).unwrap();
+                let mut tls = rustls::StreamOwned::new(conn, s);
+                if tls.conn.complete_io(&mut tls.sock).is_err() {
+                    return;
+                }
+                let mut head = vec![0u8; PREFACE.len()];
+                if tls.read_exact(&mut head).is_err() || head != PREFACE {
+                    return;
+                }
+                let mut out = Vec::new();
+                let _ = write_frame(&mut out, FRAME_SETTINGS, 0, 0, &[]);
+                let _ = tls.write_all(&out);
+                let _ = tls.flush();
+                let (mut buf, mut body) = (Vec::new(), Vec::new());
+                let mut chunk = [0u8; 8192];
+                let mut sid = 1;
+                let mut ended = false;
+                while !ended {
+                    match parse_frame(&buf, 1 << 20) {
+                        Ok(Some((f, used))) => {
+                            buf.drain(..used);
+                            match f.ty {
+                                FRAME_SETTINGS if f.flags & FLAG_ACK == 0 => {
+                                    let mut ack = Vec::new();
+                                    let _ = write_frame(&mut ack, FRAME_SETTINGS, FLAG_ACK, 0, &[]);
+                                    let _ = tls.write_all(&ack);
+                                    let _ = tls.flush();
+                                }
+                                FRAME_HEADERS | FRAME_CONTINUATION => {
+                                    sid = f.stream;
+                                    ended = f.flags & FLAG_END_STREAM != 0;
+                                }
+                                FRAME_DATA => {
+                                    body.extend_from_slice(
+                                        data_payload(f.flags, &f.payload).unwrap_or_default(),
+                                    );
+                                    ended = f.flags & FLAG_END_STREAM != 0;
+                                }
+                                _ => {}
+                            }
+                        }
+                        Ok(None) => match tls.read(&mut chunk) {
+                            Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+                            _ => return,
+                        },
+                        Err(_) => return,
+                    }
+                }
+                let fields = if body.len() > 5 {
+                    webprobe_support::grpc::text_fields(&body[5..])
+                } else {
+                    Vec::new()
+                };
+                let field1 = fields
+                    .iter()
+                    .find(|f| f.name == "1")
+                    .map(|f| f.value.clone())
+                    .unwrap_or_default();
+                let mut enc = hpack::Encoder::new();
+                let mut out = Vec::new();
+                if field1.matches('\'').count() % 2 == 1 {
+                    let message = "You%20have%20an%20error%20in%20your%20SQL%20syntax%3B%20check%20the%20manual%20that%20corresponds%20to%20your%20MySQL%20server%20version";
+                    let block = enc.encode(vec![
+                        (b":status".as_slice(), b"200".as_slice()),
+                        (b"content-type".as_slice(), b"application/grpc".as_slice()),
+                        (b"grpc-status".as_slice(), b"2".as_slice()),
+                        (b"grpc-message".as_slice(), message.as_bytes()),
+                    ]);
+                    let _ = write_frame(
+                        &mut out,
+                        FRAME_HEADERS,
+                        FLAG_END_HEADERS | FLAG_END_STREAM,
+                        sid,
+                        &block,
+                    );
+                } else {
+                    let head = enc.encode(vec![
+                        (b":status".as_slice(), b"200".as_slice()),
+                        (b"content-type".as_slice(), b"application/grpc".as_slice()),
+                    ]);
+                    let _ = write_frame(&mut out, FRAME_HEADERS, FLAG_END_HEADERS, sid, &head);
+                    let mut reply = vec![0x0a, 2];
+                    reply.extend_from_slice(b"ok");
+                    let _ = write_frame(
+                        &mut out,
+                        FRAME_DATA,
+                        0,
+                        sid,
+                        &webprobe_support::grpc::frame_message(&reply),
+                    );
+                    let trailers = enc.encode(vec![(b"grpc-status".as_slice(), b"0".as_slice())]);
+                    let _ = write_frame(
+                        &mut out,
+                        FRAME_HEADERS,
+                        FLAG_END_HEADERS | FLAG_END_STREAM,
+                        sid,
+                        &trailers,
+                    );
+                }
+                let _ = tls.write_all(&out);
+                let _ = tls.flush();
+                let _ = tls.read(&mut chunk);
+            });
+        }
+    });
+    port
+}
+
+/// #1318 "scanned": an active scan of a gRPC request through the scan
+/// engine, against a real TLS + HTTP/2 gRPC server, reports SQL injection
+/// on field 1 only (Firm: two quotes clear the error), with extra checks
+/// on; with them off, no gRPC probe is sent and nothing is reported.
+#[test]
+fn a_grpc_request_is_scanned_end_to_end_against_a_grpc_server() {
+    let port = grpc_sql_lab();
+    let scan = |extra: bool| {
+        let shared = crate::net::Shared::in_memory();
+        shared
+            .scan_cfg
+            .extra_checks
+            .store(extra, std::sync::atomic::Ordering::SeqCst);
+        let mut cfg = crate::scan_config::ScanConfig::default();
+        for (id, ..) in crate::scan::check_catalogue() {
+            if id != "active.grpc-sql-injection" {
+                cfg.disabled_checks.insert(id.into());
+            }
+        }
+        *crate::scan_config::shared_config(&shared).lock() = cfg;
+        let mut msg = vec![0x0a, 5];
+        msg.extend_from_slice(b"alice");
+        msg.extend_from_slice(&[0x12, 4]);
+        msg.extend_from_slice(b"note");
+        let body = webprobe_support::grpc::frame_message(&msg);
+        let mut raw = format!(
+            "POST /shop.Orders/Find HTTP/2\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/grpc\r\nTE: trailers\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        raw.extend_from_slice(&body);
+        let mut e = crate::net::HistEntry {
+            method: "POST".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: "/shop.Orders/Find".into(),
+            https: true,
+            ..Default::default()
+        };
+        e.req_raw = raw.into();
+        crate::scan::start_active_scan(shared.clone(), e, &[], &[]);
+        let t0 = std::time::Instant::now();
+        while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(120) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(!shared.scan.is_busy(), "scan did not finish");
+        shared.issues.lock().clone()
+    };
+    let on = scan(true);
+    let sqli: Vec<_> = on.iter().filter(|i| i.name == "SQL injection").collect();
+    assert_eq!(
+        sqli.len(),
+        1,
+        "{:?}",
+        on.iter().map(|i| &i.name).collect::<Vec<_>>()
+    );
+    assert_eq!(sqli[0].insertion_point, "gRPC field 1");
+    assert_eq!(
+        (sqli[0].sev.as_str(), sqli[0].confidence.as_str()),
+        ("high", "Firm")
+    );
+    let off = scan(false);
+    assert!(
+        off.iter().all(|i| i.name != "SQL injection"),
+        "no gRPC probes without extra checks"
+    );
+}
