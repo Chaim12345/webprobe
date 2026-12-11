@@ -355,6 +355,7 @@ pub fn log_tool_exchange(
         shared.scan.count_send();
         if up.resp.is_none() && up.error.is_some() {
             shared.scan.probe_errors.fetch_add(1, Ordering::SeqCst);
+            shared.scan.run().errors.fetch_add(1, Ordering::SeqCst);
         }
     }
     let first = request.split(|b| *b == b'\n').next().unwrap_or_default();

@@ -20,15 +20,16 @@ pub struct DomScanRecord {
 
 #[derive(Default)]
 pub struct ScanRun {
-    busy: Mutex<bool>,
     pub dom_outcomes: Mutex<Vec<DomScanRecord>>,
-    idle: Condvar,
     /// The run used by code that is not inside a task's run (#1428): the
     /// live proxy audit, a direct scan, and today every task, since the
     /// runner still runs one task at a time.
     default_run: Arc<TaskRun>,
-    /// The runs of the scan tasks that are running, by task id.
+    /// The runs of the scan tasks, by task id, kept until a task leaves
+    /// the list.
     runs: Mutex<std::collections::HashMap<u64, Arc<TaskRun>>>,
+    /// The tasks running now, oldest first (#1428: side by side).
+    active: Mutex<Vec<u64>>,
     /// The last active scan was started outside the task queue (the selftest
     /// hook, the headless runner); the Dashboard shows it as its own card.
     pub direct: AtomicBool,
@@ -39,9 +40,6 @@ pub struct ScanRun {
     /// part counted while it ran (#661). A request a stop or cancel cut
     /// short has no error and is not counted.
     pub probe_errors: AtomicUsize,
-    /// `probe_errors` as it stood when the running task started, so the
-    /// task's count can be read while it runs.
-    pub task_errors_base: AtomicUsize,
     /// Scanner requests sent, by the task that was running (Burp's
     /// `Audit.requestCount()`).
     task_sends: Mutex<std::collections::HashMap<u64, usize>>,
@@ -75,6 +73,57 @@ pub struct TaskRun {
     /// The stored-input store (pass A4): what this run submitted, to be
     /// looked for in later responses of the same run.
     pub stored: webprobe_stored::stored::StoredInputs,
+    /// Scanner requests of this run that got no response (#661).
+    pub errors: AtomicUsize,
+    /// A scan holds this run (one scan per run at a time).
+    busy: Mutex<bool>,
+    idle: Condvar,
+}
+
+impl TaskRun {
+    pub fn is_busy(&self) -> bool {
+        *self.busy.lock()
+    }
+
+    /// Block until no scan holds this run, or until `timeout` passes.
+    pub fn wait_idle(&self, timeout: Option<Duration>) -> bool {
+        let deadline = timeout.map(|t| Instant::now() + t);
+        let mut busy = self.busy.lock();
+        while *busy {
+            match deadline {
+                None => busy = self.idle.wait(busy).unwrap_or_else(|p| p.into_inner()),
+                Some(d) => {
+                    let left = d.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return false;
+                    }
+                    busy = self
+                        .idle
+                        .wait_timeout(busy, left)
+                        .unwrap_or_else(|p| p.into_inner())
+                        .0;
+                }
+            }
+        }
+        true
+    }
+
+    fn claim(&self) -> bool {
+        let mut busy = self.busy.lock();
+        if *busy {
+            return false;
+        }
+        *busy = true;
+        true
+    }
+
+    fn release(&self) {
+        // The planned total assumes every check runs; settle it at the end.
+        self.total
+            .store(self.done.load(Ordering::SeqCst), Ordering::SeqCst);
+        *self.busy.lock() = false;
+        self.idle.notify_all();
+    }
 }
 
 /// Bound on one task's collected issues.
@@ -109,6 +158,16 @@ impl ScanRun {
         Arc::clone(&self.default_run)
     }
 
+    /// The scan task the calling thread works for: its send context's task
+    /// run, else the running task; 0 when none (#1428). With tasks side by
+    /// side, the first answer is the one that tells them apart.
+    pub fn current_task(&self) -> u64 {
+        match RESOLVER.get().and_then(|resolve| resolve()) {
+            Some(run) if run.id != 0 => run.id,
+            _ => self.running_task.load(Ordering::SeqCst),
+        }
+    }
+
     /// Give task `id` a fresh run of its own, replacing any earlier one.
     pub fn open_task_run(&self, id: u64) -> Arc<TaskRun> {
         let run = Arc::new(TaskRun {
@@ -122,6 +181,34 @@ impl ScanRun {
     /// Task `id`'s run while it is open.
     pub fn task_run(&self, id: u64) -> Option<Arc<TaskRun>> {
         self.runs.lock().get(&id).cloned()
+    }
+
+    /// Task `id` started running; it is also the `running_task` from now.
+    pub fn begin_task(&self, id: u64) {
+        let mut active = self.active.lock();
+        if !active.contains(&id) {
+            active.push(id);
+        }
+        self.running_task.store(id, Ordering::SeqCst);
+    }
+
+    /// Task `id` stopped running; `running_task` names the newest task
+    /// still running, or 0.
+    pub fn end_task(&self, id: u64) {
+        let mut active = self.active.lock();
+        active.retain(|t| *t != id);
+        self.running_task
+            .store(active.last().copied().unwrap_or(0), Ordering::SeqCst);
+    }
+
+    /// Task `id` is running now.
+    pub fn is_active(&self, id: u64) -> bool {
+        self.active.lock().contains(&id)
+    }
+
+    /// The tasks running now, oldest first.
+    pub fn active_tasks(&self) -> Vec<u64> {
+        self.active.lock().clone()
     }
 
     /// Forget every task's run (the task list was cleared).
@@ -141,7 +228,7 @@ impl ScanRun {
 
     /// One Scanner request sent: counted for the task that is running.
     pub fn count_send(&self) {
-        let id = self.running_task.load(Ordering::SeqCst);
+        let id = self.current_task();
         if id != 0 {
             *self.task_sends.lock().entry(id).or_default() += 1;
         }
@@ -229,8 +316,10 @@ impl ScanRun {
             records.push(record);
         }
     }
+
+    /// A scan runs in any run: the default run or a task's.
     pub fn is_busy(&self) -> bool {
-        *self.busy.lock()
+        self.default_run.is_busy() || self.runs.lock().values().any(|r| r.is_busy())
     }
 
     /// Clear a stop left over from a cancelled scan. Cancelling sets the
@@ -245,66 +334,34 @@ impl ScanRun {
         }
     }
 
-    /// Block until no scan runs, or until `timeout` passes. True when idle.
+    /// Block until no scan holds the calling thread's run, or until
+    /// `timeout` passes. True when idle.
     pub fn wait_idle(&self, timeout: Option<Duration>) -> bool {
-        let deadline = timeout.map(|t| Instant::now() + t);
-        let mut busy = self.busy.lock();
-        while *busy {
-            match deadline {
-                None => busy = self.idle.wait(busy).unwrap_or_else(|p| p.into_inner()),
-                Some(d) => {
-                    let left = d.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
-                        return false;
-                    }
-                    busy = self
-                        .idle
-                        .wait_timeout(busy, left)
-                        .unwrap_or_else(|p| p.into_inner())
-                        .0;
-                }
-            }
-        }
-        true
-    }
-
-    fn claim(&self) -> bool {
-        let mut busy = self.busy.lock();
-        if *busy {
-            return false;
-        }
-        *busy = true;
-        self.dom_outcomes.lock().clear();
-        true
-    }
-
-    fn release(&self) {
-        // The planned total assumes every check runs; settle it at the end.
-        let run = self.run();
-        run.total
-            .store(run.done.load(Ordering::SeqCst), Ordering::SeqCst);
-        *self.busy.lock() = false;
-        self.idle.notify_all();
+        self.run().wait_idle(timeout)
     }
 }
 
-/// Holds the scanner; dropping it (however the scan ends, a panic included)
-/// releases it and wakes everyone waiting for idle.
+/// Holds a run's scanner; dropping it (however the scan ends, a panic
+/// included) releases it and wakes everyone waiting for idle.
 pub struct ScanGuard {
-    scan: Arc<ScanRun>,
+    run: Arc<TaskRun>,
 }
 
 impl Drop for ScanGuard {
     fn drop(&mut self) {
-        self.scan.release();
+        self.run.release();
     }
 }
 
-/// Claim the scanner, or `None` when a scan is already running.
+/// Claim the scanner of the calling thread's run (#1428: each task's run
+/// has its own), or `None` when a scan already holds it.
 pub fn try_claim(scan: &Arc<ScanRun>) -> Option<ScanGuard> {
-    scan.claim().then(|| ScanGuard {
-        scan: Arc::clone(scan),
-    })
+    let run = scan.run();
+    if !run.claim() {
+        return None;
+    }
+    scan.dom_outcomes.lock().clear();
+    Some(ScanGuard { run })
 }
 
 #[cfg(test)]

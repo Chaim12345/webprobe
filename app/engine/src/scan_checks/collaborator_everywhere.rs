@@ -427,11 +427,7 @@ pub fn run_extension_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
 /// montoya-scanner: the passive checks and a legacy passive check see
 /// `GET /scan?a=1&b=two resp=200` during `LEGACY_ACTIVE_AUDIT_CHECKS`).
 fn audit_passive_on_base(cx: &ScanCtx) {
-    let id = cx
-        .shared
-        .scan
-        .running_task
-        .load(std::sync::atomic::Ordering::SeqCst);
+    let id = cx.shared.scan.current_task();
     let is_ext_active = id != 0
         && crate::audit_plan::plan_of(&cx.shared, id)
             .is_some_and(|p| p.mode == crate::audit_plan::Mode::Active);

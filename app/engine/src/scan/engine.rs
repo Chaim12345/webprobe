@@ -46,7 +46,9 @@ pub fn start_active_scan_collecting(
     smtp: &[SmtpOob],
     collect_gen: u64,
 ) {
-    if shared.scan.is_busy() {
+    // #1428: busy means a scan already holds this caller's run; another
+    // task's scan does not stop this one.
+    if shared.scan.run().is_busy() {
         shared.event(
             Level::Warn,
             "scan.busy",

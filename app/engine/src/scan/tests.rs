@@ -5852,7 +5852,7 @@ fn a_scan_started_in_a_task_run_counts_on_that_run() {
         }
     });
     let shared = net::Shared::in_memory();
-    let task = std::sync::Arc::new(webprobe_scan_state::scan_run::TaskRun::default());
+    let task = shared.scan.open_task_run(99);
     let req = format!("GET /p?q=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     let entry = HistEntry {
         item_uuid: None,
@@ -5887,11 +5887,13 @@ fn a_scan_started_in_a_task_run_counts_on_that_run() {
         assert!(std::sync::Arc::ptr_eq(&shared.scan.run(), &task));
         start_active_scan(shared.clone(), entry, &[], &[]);
     }
-    let t0 = std::time::Instant::now();
-    while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(90) {
-        std::thread::sleep(std::time::Duration::from_millis(100));
-    }
-    assert!(!shared.scan.is_busy(), "scan did not finish");
+    assert!(task.is_busy(), "the scan holds the task's run");
+    assert!(!shared.scan.default_run().is_busy(), "not the default run");
+    assert!(
+        task.wait_idle(Some(std::time::Duration::from_secs(90))),
+        "scan did not finish"
+    );
+    assert!(!shared.scan.is_busy());
     assert!(
         task.done.load(Ordering::SeqCst) > 0,
         "the scan's progress is counted on the task's run"
