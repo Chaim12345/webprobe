@@ -226,6 +226,118 @@ fn render_into(fields: &[Field], depth: usize, out: &mut String) {
     }
 }
 
+fn put_varint(out: &mut Vec<u8>, mut v: u64) {
+    loop {
+        let b = (v & 0x7f) as u8;
+        v >>= 7;
+        if v == 0 {
+            out.push(b);
+            return;
+        }
+        out.push(b | 0x80);
+    }
+}
+
+/// Encodes fields as protobuf, the inverse of [`decode`]: `encode(&decode(b)?)`
+/// gives `b` back for every message `decode` accepts.
+pub fn encode(fields: &[Field]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for f in fields {
+        let (wire, value) = match &f.value {
+            Value::Varint(_) => (0, &f.value),
+            Value::Fixed64(_) => (1, &f.value),
+            Value::Bytes(_) => (2, &f.value),
+            Value::Fixed32(_) => (5, &f.value),
+        };
+        put_varint(&mut out, (f.number << 3) | wire);
+        match value {
+            Value::Varint(v) => put_varint(&mut out, *v),
+            Value::Fixed64(v) => out.extend_from_slice(&v.to_le_bytes()),
+            Value::Fixed32(v) => out.extend_from_slice(&v.to_le_bytes()),
+            Value::Bytes(b) => {
+                put_varint(&mut out, b.len() as u64);
+                out.extend_from_slice(b);
+            }
+        }
+    }
+    out
+}
+
+/// One gRPC message frame around `payload`, uncompressed.
+pub fn frame_message(payload: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(payload.len() + 5);
+    out.push(0);
+    out.extend_from_slice(&(payload.len() as u32).to_be_bytes());
+    out.extend_from_slice(payload);
+    out
+}
+
+/// A text field inside a message: the field indexes from the outermost
+/// message down (each the position in its message's field list), its field
+/// numbers joined with dots (`1.3`), and its value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TextField {
+    pub path: Vec<usize>,
+    pub name: String,
+    pub value: String,
+}
+
+/// The text fields of a payload, the ones a scanner can inject into: a
+/// length-delimited field whose bytes are printable UTF-8 (as the text view
+/// shows them), found in nested messages too. An empty field counts.
+pub fn text_fields(payload: &[u8]) -> Vec<TextField> {
+    fn walk(
+        fields: &[Field],
+        depth: usize,
+        path: &mut Vec<usize>,
+        name: &str,
+        out: &mut Vec<TextField>,
+    ) {
+        for (i, f) in fields.iter().enumerate() {
+            let Value::Bytes(b) = &f.value else { continue };
+            let here = if name.is_empty() {
+                f.number.to_string()
+            } else {
+                format!("{name}.{}", f.number)
+            };
+            path.push(i);
+            if let Some(s) = printable(b) {
+                out.push(TextField {
+                    path: path.clone(),
+                    name: here,
+                    value: s.to_string(),
+                });
+            } else if let Some(inner) = (depth < MAX_DEPTH).then(|| decode(b)).flatten() {
+                walk(&inner, depth + 1, path, &here, out);
+            }
+            path.pop();
+        }
+    }
+    let mut out = Vec::new();
+    if let Some(fields) = decode(payload) {
+        walk(&fields, 0, &mut Vec::new(), "", &mut out);
+    }
+    out
+}
+
+/// The payload with the field at `path` (from [`text_fields`]) set to
+/// `value`, every enclosing length re-encoded. `None` when the path does
+/// not lead to a length-delimited field.
+pub fn with_field(payload: &[u8], path: &[usize], value: &[u8]) -> Option<Vec<u8>> {
+    let (first, rest) = path.split_first()?;
+    let mut fields = decode(payload)?;
+    let field = fields.get_mut(*first)?;
+    let Value::Bytes(b) = &mut field.value else {
+        return None;
+    };
+    *b = if rest.is_empty() {
+        value.to_vec()
+    } else {
+        with_field(b, rest, value)?
+    };
+    Some(encode(&fields))
+}
+
 /// The text view of one payload: decoded fields, or hex when it does not
 /// parse as protobuf.
 pub fn render(payload: &[u8]) -> String {
@@ -373,5 +485,55 @@ mod tests {
             p = outer;
         }
         let _ = render(&p); // must not overflow the stack
+    }
+
+    /// #1318: encoding is the inverse of decoding, and a nested text field
+    /// can be replaced with every enclosing length re-encoded.
+    #[test]
+    fn text_fields_can_be_found_and_replaced() {
+        // { 1: "alice", 2: 7, 3: { 1: "x" } }
+        let inner = encode(&[Field {
+            number: 1,
+            value: Value::Bytes(b"x".to_vec()),
+        }]);
+        let msg = encode(&[
+            Field {
+                number: 1,
+                value: Value::Bytes(b"alice".to_vec()),
+            },
+            Field {
+                number: 2,
+                value: Value::Varint(300),
+            },
+            Field {
+                number: 3,
+                value: Value::Bytes(inner.clone()),
+            },
+            Field {
+                number: 4,
+                value: Value::Fixed32(9),
+            },
+        ]);
+        assert_eq!(encode(&decode(&msg).unwrap()), msg);
+        let found = text_fields(&msg);
+        assert_eq!(
+            found
+                .iter()
+                .map(|f| (f.name.as_str(), f.value.as_str()))
+                .collect::<Vec<_>>(),
+            [("1", "alice"), ("3.1", "x")]
+        );
+        let long = "y".repeat(200);
+        let edited = with_field(&msg, &found[1].path, long.as_bytes()).unwrap();
+        let again = text_fields(&edited);
+        assert_eq!(again[0].value, "alice");
+        assert_eq!(again[1].value, long);
+        assert_eq!(decode(&edited).unwrap()[1].value, Value::Varint(300));
+        assert!(
+            with_field(&msg, &[1], b"z").is_none(),
+            "a varint is not text"
+        );
+        let framed = frame_message(&msg);
+        assert_eq!(frame(&framed).messages[0].payload, msg);
     }
 }
