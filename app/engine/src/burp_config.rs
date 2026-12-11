@@ -268,6 +268,27 @@ impl Default for RepeaterOptions {
     }
 }
 
+/// Repeater's settings as the extension bridge sees them (#633 row 2).
+/// The desktop owns the Repeater state; each frame it applies an
+/// extension's import (`imported`, taken once) and then mirrors its own
+/// settings into `current`. Without a desktop (headless) `current` is
+/// what the last import set, or Burp's defaults.
+#[derive(Default)]
+pub struct RepeaterOptionsState {
+    pub current: Mutex<RepeaterOptions>,
+    pub imported: Mutex<Option<RepeaterOptions>>,
+}
+
+crate::net::tool_slot!(
+    /// [`RepeaterOptionsState`] as a tool-state slot of `Shared`.
+    pub RepeaterSlot(RepeaterOptionsState)
+);
+
+/// The Repeater settings slot of `shared`.
+pub fn repeater_state(shared: &Shared) -> RepeaterSlot {
+    shared.tool_state.get_or_insert()
+}
+
 /// Project options JSON, Burp's `proxy.request_listeners` and
 /// `http.http2.enable_http2` shapes. WebProbe has one listener, so it is
 /// the single array entry.

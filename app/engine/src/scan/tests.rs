@@ -1,5 +1,47 @@
 // Split from scan.rs (L5, issue #35): the file's cfg(test) suite.
 // Every item in this file is test-only code gated by #[cfg(test)] in mod.rs.
+/// #1299: mail sent to a plain external-interaction payload (no SMTP
+/// header injection in play) is Burp's "External service interaction
+/// (SMTP)": high, certain, reported once, and the payload stays live for
+/// its DNS and HTTP interactions.
+#[test]
+fn smtp_to_a_plain_payload_is_an_external_service_interaction() {
+    use webprobe_collab::collaborator::{Interaction, InteractionDetail, SmtpInteraction};
+    let shared = net::Shared::new();
+    let base = ScanIssue {
+        host: "127.0.0.1:1".into(),
+        path: "/contact".into(),
+        ..Default::default()
+    };
+    shared.oob.register("tokmail".to_string(), None, base);
+    let mail = |id| Interaction {
+        id,
+        at: 0,
+        source: "127.0.0.1".into(),
+        token: Some("tokmail".into()),
+        detail: InteractionDetail::Smtp(SmtpInteraction::default()),
+    };
+    assert_eq!(match_oob_interactions(&shared, &[mail(1)]), 1);
+    assert_eq!(
+        match_oob_interactions(&shared, &[mail(2)]),
+        0,
+        "a second mail is not a second issue"
+    );
+    let issues = shared.issues.lock();
+    let issue = issues
+        .iter()
+        .find(|i| i.name == "External service interaction (SMTP)")
+        .expect("the SMTP interaction issue");
+    assert_eq!(issue.sev, "high");
+    assert_eq!(issue.confidence, "Certain");
+    assert_eq!(issue.path, "/contact");
+    drop(issues);
+    assert!(
+        !shared.oob.is_pending_empty(),
+        "a plain payload is retired only after DNS and HTTP"
+    );
+}
+
 /// Collaborator matching lives in the engine and needs no UI: a plain
 /// external-interaction id raises one issue per interaction type and is
 /// retired after DNS and HTTP; a kind-bound id (SMTP) raises its own

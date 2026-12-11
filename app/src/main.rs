@@ -450,6 +450,15 @@ impl eframe::App for App {
         webprobe_core::ext_calls::set_open_project(&self.shared, &self.proj.path);
         // Autosave once a minute when the project changed.
         tick_minute_autosave(self);
+        // Montoya project options: apply an extension's Repeater import,
+        // then mirror Repeater's settings for the next export (#633).
+        {
+            let slot = webprobe_core::burp_config::repeater_state(&self.shared);
+            if let Some(imported) = slot.imported.lock().take() {
+                self.rops.apply_options(&imported);
+            }
+            *slot.current.lock() = self.rops.options_snapshot();
+        }
         if team_ui::poll(self) {
             ctx.request_repaint();
         }

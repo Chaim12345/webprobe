@@ -1591,6 +1591,8 @@ pub fn dispatch(
             crate::burp_config::add_cookie_jar_options(&mut all, &shared.session.cookie_jar.lock().update_from);
             // connections.timeouts, as the desktop's project options export.
             crate::burp_config::add_timeouts_options(&mut all, &webprobe_support::dns::project_timeouts());
+            let repeater = *crate::burp_config::repeater_state(shared).current.lock();
+            crate::burp_config::add_repeater_options(&mut all, &repeater);
             if let Some(s) = all.get_mut("sessions").and_then(Value::as_object_mut) {
                 let macros = shared.session.macros.lock().clone();
                 s.insert("macros".into(), crate::burp_config::export_macros(&macros));
@@ -1740,6 +1742,18 @@ pub fn dispatch(
                     t.connect_timeout, t.normal_timeout, t.open_ended_response_timeout
                 ));
                 webprobe_support::dns::set_project_timeouts(t);
+            }
+            {
+                let slot = crate::burp_config::repeater_state(shared);
+                let mut repeater = *slot.current.lock();
+                if crate::burp_config::apply_repeater_options(&tree, &mut repeater, &mut notes) {
+                    *slot.current.lock() = repeater;
+                    *slot.imported.lock() = Some(repeater);
+                    switch_parts.push(format!(
+                        "repeater: follow redirections {}",
+                        repeater.follow_redirections.as_str()
+                    ));
+                }
             }
             let switch_line: String = switch_parts.iter().map(|p| format!(", {p}")).collect();
             if let Some(scope) = crate::burp_config::scope_from_options(&tree, &mut notes) {
@@ -2790,6 +2804,53 @@ mod tests {
         assert!(
             shared.events.lock().join("\n").contains("timeouts (ms)"),
             "the import's log line names them"
+        );
+    }
+
+    /// #633 row 2: the top-level `repeater` section, as Burp's own export
+    /// writes it (`qa/burp-comparison-2026-12-07/mcp/project-options.json`):
+    /// exported from the slot the desktop mirrors, and an import updates
+    /// the slot and queues the settings for the desktop's Repeater.
+    #[test]
+    fn project_options_carry_the_repeater_settings() {
+        let shared = crate::net::Shared::new();
+        let export = || -> Value {
+            let text = dispatch(&shared, "x", "suite.project-options", &json!({})).unwrap();
+            serde_json::from_str(text.as_str().unwrap()).unwrap()
+        };
+        let r = export()["repeater"].clone();
+        assert_eq!(r["follow_redirections"], "never", "{r}");
+        assert_eq!(r["normalize_line_endings"], true);
+        assert_eq!(r["strip_connection_header_over_http2"], true);
+        let text = json!({"repeater": {
+            "follow_redirections": "always",
+            "process_cookies_in_redirections": true,
+        }})
+        .to_string();
+        dispatch(
+            &shared,
+            "x",
+            "suite.import-project-options",
+            &json!({ "json": text }),
+        )
+        .unwrap();
+        let r = export()["repeater"].clone();
+        assert_eq!(r["follow_redirections"], "always", "{r}");
+        assert_eq!(r["process_cookies_in_redirections"], true);
+        assert_eq!(
+            r["normalize_line_endings"], true,
+            "keys not named keep their value"
+        );
+        let slot = crate::burp_config::repeater_state(&shared);
+        let queued = slot.imported.lock().take().expect("queued for the desktop");
+        assert!(queued.process_cookies_in_redirections);
+        assert!(
+            shared
+                .events
+                .lock()
+                .join("\n")
+                .contains("repeater: follow redirections always"),
+            "the import's log line names it"
         );
     }
 
