@@ -584,7 +584,10 @@ mod tests {
                     "organizer_item_export",
                 ][..],
             ),
-            (include_str!("project_start.rs"), &["project_start"]),
+            (
+                include_str!("project_start.rs"),
+                &["project_start", "team_export"],
+            ),
             (include_str!("project_io.rs"), &["project_save_as"]),
             (
                 include_str!("bambda_ui.rs"),
