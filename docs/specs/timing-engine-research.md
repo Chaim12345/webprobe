@@ -347,6 +347,56 @@ Decision (`Zq`):
 
 Wording (`Zwuq`, runtime decrypted): `The server {is|may be} vulnerable to client-side desync attacks. ` + one of: "A POST request was sent to the path '{path}' with a second request sent as the body. The server ignored the Content-Length header and did not close the connection, leading to the smuggled request being interpreted as the next request." / "... with a second request inside the body. The server responded before the request body was sent and did not close the connection, which may have lead to the smuggled request being interpreted as the next request. To verify this finding, review the response to 'Request 2' to identify whether it was influenced by the smuggled request." / "... with a delay before sending the request body. The server timed out waiting for the request body but did not close the connection, and when the body was sent it was then interpreted as a new request." (the last is the 62 s pause variant).
 
+
+#### 5.2.1 Follow-up reading for the port (2026-12-11, #1419)
+
+What the port in `engine/src/scan/timing/client_desync.rs` relies on. Tags: [O] = read in the 51467 decompiled source; [I] = inference.
+
+- **Pair outcomes** (`Zw28`) [O]:
+  - `Z_`: the host was flagged meanwhile.
+  - `Zw`: request 1 got no response, timed out or threw.
+  - `ZH`: request 2 got no response.
+  - `Zr`: length mismatch.
+  - `ZN(r1, r2)`: both answered.
+- **Requests** (`Zhao.ZE`) [O]:
+  - Request 1 is the original request through `buildAttackRequestModifier(n)`: method POST, `Content-Length: n`, `Content-Type: application/x-www-form-urlencoded`, `Connection: keep-alive`.
+  - Request 2 is the original bytes.
+  - Both wait `d` (`Zpi0...Zz(d)`).
+  - `Zil7.ZU(token)` on request 1 and `ZP(token)` on request 2 set the same connection token, new for request 1 and reused by request 2 (`Zug_.ZR(token, new)`). [I] This is the one-connection mechanism.
+  - The initial pair is skipped as inconclusive (`Zr`) when request 2 did not go out as exactly the declared length (`Zhao.ZH(Zc58, Duration)`). The follow-up pairs have no such check.
+- **Pass logic** (`Zhao.Zq`) [O]:
+  - `Z_` stops the check.
+  - `Zw` asks for the pause pass. `doCheck` runs `Zq` again with 62 s only in that case.
+  - For `ZN` or `Zr`, the host's gadget is looked up (`Zw9n.ZV`, cached per host in `Zggr.Z_V`).
+  - With a gadget, and unless the gadget already matches response 1 of the initial pair, the follow-up runs:
+    - 2 s pass (`followUpClientSideDesync`): request 1 carries the gadget request as its body, with `Content-Length` set to the gadget's length; request 2 is the original.
+    - Pause pass (`Zhao.ZH(Zc58, Zg93)`): request 1 declares the gadget's length and sends nothing; request 2 is the gadget request followed by the original.
+  - If the follow-up pair is answered, the confidence byte is 2 when the gadget matches response 2 and not response 1, otherwise 1.
+  - Otherwise an answered initial pair reports with confidence 1.
+- **Gadgets** (`Zf9r`, in this order: CANARY, ROBOTS, FAVICON, SITEMAP) [O]. Each is a keep-alive HTTP/1.1 GET.
+  - CANARY (`Zhvj`): `/{t}?{t}={t}` with header `X: {h}`, both 10 random characters. Matches when the response contains `t` and not `h`.
+  - ROBOTS (`Zp40`): `/robots.txt`, matches `Allow:`.
+  - FAVICON (`Zgt0`): `/favicon.ico`, matches a `content-type` header containing `image/`.
+  - SITEMAP (`Zgkz`): `/sitemap.xml`, matches `<url>`, `<sitemap>` or `sitemaps.org`.
+  - Matching is case-sensitive (`Zpbf.Zo` gives `Zpbg.ZL(bytes, true)`, so ignore-case is false).
+  - [I] The supplier makes a new canary, with new tokens, each time a gadget is taken.
+- **Wording** (`Zwuq.Zf`) [O]:
+  - Confidence byte 2 gives "is" and byte 1 gives "may be".
+  - Variant 0 with byte 2 gives the "sent as the body ... ignored the Content-Length header" text.
+  - Variant 0 with byte 1 gives the "responded before the request body was sent ... To verify ..." text.
+  - Variant 1 gives the "delay before sending the request body" text.
+  - [I] Byte 2 is Firm and byte 1 is Tentative. This matches the wording strength.
+- **Severity** [O]: byte 4 (`Zg2f.Zk`), which is high.
+- **Wire evidence, Burp 2026.7.1 (51467), 2026-12-11** [O]. A LEGACY_ACTIVE_AUDIT_CHECKS audit of `GET /x?q=1` was run against a logging server that honours Content-Length, over HTTP and over HTTPS (`qa/burp-captures-2026-12-11/client-desync/`). On each:
+  - Burp sent `POST /x?q=1` with `Content-Length: 46` (the original request's exact length), `Connection: keep-alive` and no body, with no cache-buster added. So the token is a connection id, not a parameter.
+  - It sent the same POST again 2.0 s later. That is the pause pass, after request 1 went unanswered in the 2 s pass.
+  - The audit then went quiet for about 62 s.
+  - The scanner corpus run shows the same pair for `/scan?a=1&b=two` (`Content-Length: 68`). There, the extension's next audit started 32.8 s later, alongside the pause (#1428).
+- **Not ported** [I]:
+  - the per-server "already checked" set (`Zw9n.ZI`, keyed on host, `Server:` header, port and request), replaced by once per host;
+  - the mid-check flag test `Zh.Za().ZS(host)`;
+  - the request-2 option `Zms8.ZC(Zhao.ZK)` of the first pass, whose meaning was not read.
+
 ## 6. Proposed Rust design for WebProbe
 
 Existing hooks I checked (no edits made): checks are pure functions over send closures (`engine/src/active_checks.rs`, `scan/checks_sql.rs`: `run_sql_error_check<F: FnMut(&str) -> Option<String>>`), `ScanSpeed {Fast, Normal, Thorough}` (`engine/src/scan/checks_traversal.rs`), `webprobe_variations::Accuracy` (note its `rounds()` 4/6/10 is for response-diff checks, not these 2/3/6), `InsertionPoint { kind, name, value, parent }` and `inject_payload` (`support/src/insertion.rs`, `engine/src/insertion.rs`), and `scan_send::exchange_one_with` (the real sender, stop/budget aware). The doc comment at `engine/src/active_checks.rs:14` and the comments at `scan_checks/graphql.rs:1003,2043` mark where the "not ported" statements are; they should be updated when the port lands.

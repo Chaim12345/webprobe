@@ -846,3 +846,115 @@ impl<S: ResponseRead> ResponseRead for FirstByte<'_, S> {
         self.inner.quick_ack()
     }
 }
+
+/// Both exchanges of a [`send_pair`]: `None` where no complete response came
+/// back within the wait (timed out, closed or failed), the bytes the second
+/// request went out as (after routing), and why nothing was sent at all
+/// (refused out of scope, budget, or no connection).
+#[derive(Clone, Debug, Default)]
+pub struct PairExchange {
+    pub first: Option<Vec<u8>>,
+    pub second: Option<Vec<u8>>,
+    pub second_sent: Vec<u8>,
+    pub not_sent: Option<String>,
+}
+
+/// Client-side desync (#1419, Burp `Zhao`): two HTTP/1.1 requests on one
+/// new connection, each answered within `wait` before the next is written.
+/// The bytes go as given (no Connection or framing rewrite: the second
+/// request's length is the first one's Content-Length by design). The
+/// connection is never pooled. Out-of-scope requests are refused (#831).
+pub fn send_pair(
+    shared: &Shared,
+    https: bool,
+    host: &str,
+    port: u16,
+    first: &[u8],
+    second: &[u8],
+    wait: Duration,
+) -> PairExchange {
+    let not_sent = |why: String| PairExchange {
+        not_sent: Some(why),
+        ..PairExchange::default()
+    };
+    for request in [first, second] {
+        if let Some(dropped) =
+            super::out_of_scope::refuse_out_of_scope(shared, https, host, port, request)
+        {
+            return not_sent(dropped.error.unwrap_or_default());
+        }
+    }
+    #[cfg(test)]
+    if let Err(e) = scanner_send_admission(shared) {
+        return not_sent(e.to_string());
+    }
+    #[cfg(test)]
+    if let Some(permit) = scanner_io::permit(shared) {
+        permit.mark_incomplete();
+        return not_sent("budgeted transport incomplete: paired sends unsupported".into());
+    }
+    let ctx = SendContext {
+        http2: Some(Http2Choice {
+            want_h2: Some(false),
+            strip_connection: false,
+            force_h2: false,
+            reuse: ConnReuse {
+                h1: Some(false),
+                h2: None,
+            },
+        }),
+        response_timeout_ms: Some((wait.as_millis() as u64).max(1)),
+        ..SendContext::capture()
+    };
+    let config = shared.upstream_for(host);
+    let route = |request: &[u8]| -> Vec<u8> {
+        let request = as_http1(&util::origin_form(request)).into_owned();
+        if https {
+            request
+        } else {
+            webprobe_upstream::upstream::absolute_form_request(&config, &request, host, port)
+        }
+    };
+    let (first, second) = (route(first), route(second));
+    shared.conn.opened.fetch_add(1, Ordering::SeqCst);
+    let stream = if https {
+        let policy = EffectiveTlsPolicy::capture(shared, host);
+        new_tls_conn(&policy, &config, &ctx, host, port).map_err(|e| e.to_string())
+    } else {
+        webprobe_upstream::upstream::connect_target(&config, host, port)
+            .map(UpstreamConn::Plain)
+            .map_err(|e| e.to_string())
+    };
+    let mut stream = match stream {
+        Ok(stream) => stream,
+        Err(e) => return not_sent(e),
+    };
+    let _in_flight = super::send_abort::register(shared, &ctx, &stream);
+    // One read buffer for the connection: a server that answers both
+    // requests at once can put both responses in one read, and the bytes
+    // past the first response are the second one.
+    let mut buffer = Vec::new();
+    let mut one = |stream: &mut UpstreamConn, request: &[u8]| -> Option<Vec<u8>> {
+        let mut conn = SendConn::for_send(stream, &ctx).ok()?;
+        conn.write_all(request).ok()?;
+        conn.flush().ok()?;
+        let method = request
+            .split(|&b| b == b' ')
+            .next()
+            .map(String::from_utf8_lossy)
+            .unwrap_or_default()
+            .into_owned();
+        webprobe_codec::codec::read_message(&mut conn, &mut buffer, &method, None)
+            .ok()
+            .map(|(resp, _)| resp)
+    };
+    let mut out = PairExchange {
+        first: one(&mut stream, &first),
+        second_sent: second.clone(),
+        ..PairExchange::default()
+    };
+    if out.first.is_some() {
+        out.second = one(&mut stream, &second);
+    }
+    out
+}
