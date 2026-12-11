@@ -587,6 +587,16 @@ impl JavaSidecar {
             cmd.arg("-Dwebprobe.legacy.entry=StandInLegacyEntry");
         }
         cmd.arg("-cp").arg(cp).arg("MontoyaBridge");
+        // A Python extension (R-13): the bridge runs it in the user's
+        // Jython JAR; without one it explains how to set it and exits.
+        if ext_jar.to_ascii_lowercase().ends_with(".py") {
+            if let Some(j) = &opts.python.jython_jar {
+                cmd.arg("--jython").arg(j);
+            }
+            if let Some(m) = &opts.python.modules_dir {
+                cmd.arg("--python-modules").arg(m);
+            }
+        }
         if opts.startup {
             cmd.arg("--startup");
         }
@@ -2407,6 +2417,7 @@ mod tests {
         let with_library = SidecarOptions {
             headless: true,
             library_jars: settings.library_jars(),
+            python: Default::default(),
             ..Default::default()
         };
         let sc = JavaSidecar::spawn_opts(ext_dir.to_str().unwrap(), None, with_library)
@@ -2590,6 +2601,7 @@ mod tests {
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-dropped")),
             tap: None,
             library_jars: Vec::new(),
+            python: Default::default(),
         };
         let sc = JavaSidecar::spawn_opts(dir.0.to_str().unwrap(), None, opts)
             .expect("legacy scan extension loads");
@@ -2654,6 +2666,7 @@ mod tests {
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-scan")),
             tap: None,
             library_jars: Vec::new(),
+            python: Default::default(),
         };
         let sc = Arc::new(
             JavaSidecar::spawn_opts(
@@ -2872,6 +2885,7 @@ mod tests {
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-scan-body")),
             tap: None,
             library_jars: Vec::new(),
+            python: Default::default(),
         };
         let sc = Arc::new(
             JavaSidecar::spawn_opts(
@@ -3157,6 +3171,80 @@ mod tests {
         );
         assert!(matches!(dropped, ProxyAction::Drop), "{log:#?}");
     }
+    /// R-13: a Python (Jython) legacy extension loads from its .py with the
+    /// user's Jython JAR, imports a module from the modules folder, and its
+    /// proxy listener edits and drops requests. Needs WEBPROBE_JYTHON_JAR
+    /// (a jython-standalone 2.7 JAR) and the legacy burp.* interfaces.
+    #[test]
+    fn python_extension_proxy_listener_edits_and_drops() {
+        let (Some(jython), Some(legacy)) = (
+            std::env::var_os("WEBPROBE_JYTHON_JAR").map(std::path::PathBuf::from),
+            legacy_burp_jar(),
+        ) else {
+            eprintln!(
+                "skipping: set WEBPROBE_JYTHON_JAR and provide the legacy burp.* interfaces (WEBPROBE_BURP_LEGACY_JAR)"
+            );
+            return;
+        };
+        let dir =
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sidecar/stage-tests/python");
+        let py = dir.join("proxy_listener.py");
+        let opts = SidecarOptions {
+            headless: true,
+            library_jars: vec![legacy],
+            python: webprobe_support::ext::PythonEnv {
+                jython_jar: Some(jython),
+                modules_dir: Some(dir.join("modules")),
+            },
+            ..Default::default()
+        };
+        let sc = JavaSidecar::spawn_opts(py.to_str().unwrap(), None, opts).expect("the .py loads");
+        let svc = HttpService::new("py.test", 80, false);
+        let mut req = b"GET /x HTTP/1.1\r\nHost: py.test\r\n\r\n".to_vec();
+        let kept = ProxyHooks::handle_request_received(&sc, &svc, "GET", "/x", &mut req);
+        let mut dropped_req = b"GET /drop HTTP/1.1\r\nHost: py.test\r\n\r\n".to_vec();
+        let dropped =
+            ProxyHooks::handle_request_received(&sc, &svc, "GET", "/drop", &mut dropped_req);
+        let log = sc.errors();
+        sc.unload();
+        assert!(
+            log.iter().any(|l| l == "[out] python listener registered"),
+            "registration did not return: {log:#?}"
+        );
+        assert!(matches!(kept, ProxyAction::Continue), "{log:#?}");
+        let text = String::from_utf8_lossy(&req).into_owned();
+        assert!(
+            text.starts_with("GET /x HTTP/1.1\r\nX-Python: 1\r\n"),
+            "the listener's edit did not reach the request: {text:?} {log:#?}"
+        );
+        assert!(matches!(dropped, ProxyAction::Drop), "{log:#?}");
+    }
+
+    /// R-13: without a Jython JAR a .py extension does not load, and the
+    /// error says where to set one.
+    #[test]
+    fn python_extension_without_jython_explains_the_setting() {
+        if webprobe_support::paths::java().is_err()
+            || webprobe_support::paths::montoya_jar().is_err()
+        {
+            return;
+        }
+        let py = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../sidecar/stage-tests/python/proxy_listener.py");
+        let opts = SidecarOptions {
+            headless: true,
+            ..Default::default()
+        };
+        let err = match JavaSidecar::spawn_opts(py.to_str().unwrap(), None, opts) {
+            Ok(sc) => {
+                sc.unload();
+                panic!("a .py loaded without Jython");
+            }
+            Err(e) => e.to_string(),
+        };
+        assert!(err.contains("Jython standalone JAR"), "{err}");
+    }
+
     /// #656: IBurpExtenderCallbacks.registerIntruderPayloadProcessor makes
     /// a processor that Intruder runs with the current payload, the original
     /// payload and the position's base value.
@@ -3229,6 +3317,7 @@ mod tests {
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-legacy-tab")),
             tap: None,
             library_jars: Vec::new(),
+            python: Default::default(),
         };
         let sc =
             JavaSidecar::spawn_opts(dir.0.to_str().unwrap(), None, opts).expect("extension loads");
@@ -4399,6 +4488,7 @@ mod tests {
                 prefs_dir: Some(std::env::temp_dir().join("wp-prefs-bapp-survey")),
                 tap: None,
                 library_jars,
+                python: Default::default(),
             };
             let sc = match JavaSidecar::spawn_opts(
                 jar,
@@ -5202,6 +5292,7 @@ mod tests {
             prefs_dir: Some(prefs.to_path_buf()),
             tap: None,
             library_jars: Vec::new(),
+            python: Default::default(),
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("stage 3 loads");
         Some((sc, dir))
@@ -5238,6 +5329,7 @@ mod tests {
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-editor-dereg")),
             tap: None,
             library_jars: Vec::new(),
+            python: Default::default(),
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("loads");
         let u = eventually(|| {
@@ -5306,6 +5398,7 @@ mod tests {
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-editor-shared")),
             tap: None,
             library_jars: Vec::new(),
+            python: Default::default(),
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("loads");
         let u = eventually(|| {
@@ -6984,6 +7077,7 @@ mod tests {
             prefs_dir: Some(prefs_dir.clone()),
             tap: None,
             library_jars: Vec::new(),
+            python: Default::default(),
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("loads");
         eventually(|| {
@@ -7081,6 +7175,7 @@ mod tests {
             prefs_dir: Some(prefs.clone()),
             tap: None,
             library_jars: Vec::new(),
+            python: Default::default(),
         };
         let again = JavaSidecar::spawn_opts(&source.source, None, opts).unwrap();
         let second = eventually(|| again.extension_data().filter(|d| d["Integer"]["runs"] == 2));
@@ -7625,6 +7720,7 @@ mod tests {
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-stage4")),
             tap: None,
             library_jars: Vec::new(),
+            python: Default::default(),
         };
         let sc = Arc::new(
             JavaSidecar::spawn_opts(
@@ -8249,6 +8345,7 @@ mod tests {
             prefs_dir: Some(std::env::temp_dir().join("wp-prefs-stage5")),
             tap: None,
             library_jars: Vec::new(),
+            python: Default::default(),
         };
         let sc = JavaSidecar::spawn_opts(dir.to_str().unwrap(), None, opts).expect("lanes loads");
         eventually(|| sc.ui().filter(|u| u.active_checks == 1));

@@ -387,3 +387,21 @@ parameter value attacks the whole value. Not compared against Burp's requests.
   "Add from list" after Burp's (a name Burp already has is not repeated).
   The directory is saved with the Intruder settings (project and attack
   config), not as a user-level setting as in Burp.
+
+## Python (Jython) extensions (roadmap review R-13, Q-PY-RUBY)
+
+Built as decided on 2026-12-09. Extensions settings gain Burp's "Python
+environment": the Jython standalone JAR location and an optional modules
+folder (saved per user; `WEBPROBE_JYTHON_JAR` is used when no JAR is set, for
+batch runs). A `.py` added as a Java/Python extension, or given to
+`webprobe-headless --extension`, runs in the sidecar JVM: the bridge loads the
+user's Jython JAR, runs the file with its folder and the modules folder on
+`sys.path`, instantiates `BurpExtender` and hands it to the legacy
+`burp.IBurpExtender` shim. Without a JAR the load fails with a message naming
+the setting. WebProbe does not bundle or download Jython. The legacy `burp.*`
+interfaces must be on the class path, as for legacy Java extensions (a Burp
+JAR as the Montoya JAR, or one in the Java library folder).
+
+Tested with jython-standalone 2.7.4: a Python proxy listener edits and drops
+requests and imports a module from the modules folder. Not tested: Autorize
+or another real Python BApp; Ruby (JRuby) is still unsupported.
