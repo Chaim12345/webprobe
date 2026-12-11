@@ -91,16 +91,17 @@ pub trait ProxyIo: Read + Write {
 /// error) or `timeout` passes. A relay that found nothing to do waits here
 /// instead of waking every few milliseconds (AR-06).
 ///
-/// Where the kernel cannot be asked (not Linux, or the poll failed) this is
+/// Where the kernel cannot be asked (not Unix, or the poll failed) this is
 /// a short sleep, which is what the relay did before.
 pub fn wait_readable(sockets: &[&TcpStream], timeout: Duration) {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(unix)]
     if !sockets.is_empty() {
         use rustix::event::{PollFd, PollFlags, Timespec, poll};
-        let mut fds: Vec<PollFd> = sockets
-            .iter()
-            .map(|s| PollFd::new(*s, PollFlags::IN | PollFlags::RDHUP))
-            .collect();
+        #[cfg(any(target_os = "linux", target_os = "android"))]
+        let flags = PollFlags::IN | PollFlags::RDHUP;
+        #[cfg(not(any(target_os = "linux", target_os = "android")))]
+        let flags = PollFlags::IN;
+        let mut fds: Vec<PollFd> = sockets.iter().map(|s| PollFd::new(*s, flags)).collect();
         let wait = Timespec {
             tv_sec: timeout.as_secs() as _,
             tv_nsec: timeout.subsec_nanos() as _,
@@ -110,19 +111,19 @@ pub fn wait_readable(sockets: &[&TcpStream], timeout: Duration) {
             Err(_) => {}
         }
     }
-    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    #[cfg(not(unix))]
     let _ = sockets;
-    fallback_pause(timeout);
+    fallback_pause(timeout.min(SOCKET_WAIT_PAUSE));
 }
 
 /// Block until `socket` can take more bytes (or has an error) or `timeout`
 /// passes. A writer whose peer's window is full waits here instead of
 /// sleeping and retrying (AR-06).
 ///
-/// Where the kernel cannot be asked (not Linux, or the poll failed) this is
+/// Where the kernel cannot be asked (not Unix, or the poll failed) this is
 /// a short sleep, which is what the writer did before.
 pub fn wait_writable(socket: &TcpStream, timeout: Duration) {
-    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[cfg(unix)]
     {
         use rustix::event::{PollFd, PollFlags, Timespec, poll};
         let mut fds = [PollFd::new(socket, PollFlags::OUT)];
@@ -145,6 +146,10 @@ pub fn wait_writable(socket: &TcpStream, timeout: Duration) {
 pub fn fallback_pause(at_most: Duration) {
     std::thread::sleep(at_most);
 }
+
+/// The longest a socket wait sleeps where the kernel cannot be asked (not
+/// Unix): data that arrives meanwhile waits at most this long.
+const SOCKET_WAIT_PAUSE: Duration = Duration::from_millis(10);
 
 /// The peer closed or reset the connection, seen without consuming data.
 ///

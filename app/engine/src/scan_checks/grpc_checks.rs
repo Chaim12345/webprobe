@@ -151,8 +151,10 @@ impl RequestCheck for GrpcSqlInjection {
             // Two quotes close the string again: a real injection's error
             // goes away, an error page that shows for any odd input stays.
             let doubled = format!("{}''", field.value);
+            // A send that gets no answer says nothing either way: it is
+            // tried once more before the finding stays tentative.
             let confirmed = injected(&raw, split, &framed, &field.path, &doubled)
-                .and_then(|p| cx.send(&p))
+                .and_then(|p| cx.send(&p).or_else(|| cx.send(&p)))
                 .is_some_and(|r| !searchable(&r).contains(sig));
             let mut issue = mk(
                 "high",

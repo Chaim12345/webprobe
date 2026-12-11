@@ -151,7 +151,6 @@ impl From<&Body> for Body {
 /// mapping into a sparse file would raise SIGBUS instead. Reads use the map.
 struct Segment {
     map: memmap2::MmapRaw,
-    #[cfg(unix)]
     file: std::fs::File,
 }
 
@@ -182,16 +181,18 @@ fn store() -> &'static Mutex<Store> {
 }
 
 /// `WEBPROBE_BODY_DIR`, else `$XDG_CACHE_HOME/webprobe`, else
-/// `~/.cache/webprobe`. Not the temp dir: `/tmp` is often tmpfs, which is RAM.
+/// `~/.cache/webprobe`; on Windows `%LOCALAPPDATA%\webprobe\cache`. Not the
+/// temp dir: `/tmp` is often tmpfs, which is RAM.
 fn store_dir() -> Option<PathBuf> {
-    if !cfg!(unix) {
-        return None;
-    }
     let env = |k: &str| {
         std::env::var_os(k)
             .filter(|v| !v.is_empty())
             .map(PathBuf::from)
     };
+    if cfg!(windows) {
+        return env("WEBPROBE_BODY_DIR")
+            .or_else(|| env("LOCALAPPDATA").map(|d| d.join("webprobe").join("cache")));
+    }
     env("WEBPROBE_BODY_DIR")
         .or_else(|| env("XDG_CACHE_HOME").map(|d| d.join("webprobe")))
         .or_else(|| env("HOME").map(|d| d.join(".cache").join("webprobe")))
@@ -212,12 +213,7 @@ impl Store {
         let cap = need.max(SEGMENT);
         let path = dir.join(format!("bodies-{}-{}", std::process::id(), self.next));
         self.next += 1;
-        let mut opts = std::fs::OpenOptions::new();
-        opts.read(true).write(true).create_new(true);
-        // Private to this user from the first moment: traffic is sensitive.
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-        let file = opts.open(&path)?;
+        let file = private_temp_options().open(&path)?;
         let mapped = file.set_len(cap as u64).and_then(|()| {
             memmap2::MmapOptions::new()
                 .len(cap)
@@ -226,11 +222,7 @@ impl Store {
         // Unlinked at once: the mapping and the handle keep the data for this
         // process and nothing outlives it.
         let _ = std::fs::remove_file(&path);
-        let seg = Arc::new(Segment {
-            map: mapped?,
-            #[cfg(unix)]
-            file,
-        });
+        let seg = Arc::new(Segment { map: mapped?, file });
         self.current = Some((seg.clone(), 0, cap));
         Ok((seg, 0))
     }
@@ -248,13 +240,30 @@ pub fn scratch_file() -> Option<std::fs::File> {
         std::process::id(),
         NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
+    let file = private_temp_options().open(&path).ok()?;
+    let _ = std::fs::remove_file(&path);
+    Some(file)
+}
+
+/// How a store file is opened: new, read-write, private to this user from
+/// the first moment (traffic is sensitive), and gone with the process. On
+/// Unix the caller unlinks it at once; Windows cannot remove an open file,
+/// so it is opened delete-on-close and shared for deletion instead.
+fn private_temp_options() -> std::fs::OpenOptions {
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true).write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-    let file = opts.open(&path).ok()?;
-    let _ = std::fs::remove_file(&path);
-    Some(file)
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        // FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE.
+        opts.share_mode(0x1 | 0x2 | 0x4);
+        // FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE.
+        opts.attributes(0x100);
+        opts.custom_flags(0x0400_0000);
+    }
+    opts
 }
 
 impl Body {
@@ -267,11 +276,7 @@ impl Body {
         let map = memmap2::MmapOptions::new()
             .len(len)
             .map_raw_read_only(&file)?;
-        let seg = Arc::new(Segment {
-            map,
-            #[cfg(unix)]
-            file,
-        });
+        let seg = Arc::new(Segment { map, file });
         Ok(Body(Repr::Stored { seg, off: 0, len }))
     }
 }
@@ -322,7 +327,20 @@ fn write_at(seg: &Segment, off: usize, body: &[u8]) -> std::io::Result<()> {
     std::os::unix::fs::FileExt::write_all_at(&seg.file, body, off as u64)
 }
 
-#[cfg(not(unix))]
+#[cfg(windows)]
+fn write_at(seg: &Segment, mut off: usize, mut body: &[u8]) -> std::io::Result<()> {
+    while !body.is_empty() {
+        let n = std::os::windows::fs::FileExt::seek_write(&seg.file, body, off as u64)?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        off += n;
+        body = &body[n..];
+    }
+    Ok(())
+}
+
+#[cfg(not(any(unix, windows)))]
 fn write_at(_seg: &Segment, _off: usize, _body: &[u8]) -> std::io::Result<()> {
     Err(std::io::Error::other("no body store on this platform"))
 }
@@ -335,7 +353,7 @@ mod tests {
     fn spilled_bodies_read_back_exactly_and_small_ones_stay_inline() {
         let big: Vec<u8> = (0..10_000u32).map(|i| (i % 251) as u8).collect();
         let b = spill(&Body::from(big.clone()));
-        if cfg!(unix) && store_dir().is_some() {
+        if store_dir().is_some() {
             assert!(b.is_stored());
         }
         assert_eq!(b, big);

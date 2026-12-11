@@ -721,22 +721,11 @@ pub fn kill_process_tree(pid: u32, marker: Option<&str>, grace: std::time::Durat
         let _ = std::process::Command::new("kill")
             .args(["-KILL", "--", &group])
             .output();
-        if let Some(m) = marker
-            && let Ok(entries) = std::fs::read_dir("/proc")
-        {
-            for e in entries.flatten() {
-                let Ok(p) = e.file_name().to_string_lossy().parse::<u32>() else {
-                    continue;
-                };
-                if p == std::process::id() {
-                    continue;
-                }
-                let cmdline = std::fs::read(format!("/proc/{p}/cmdline")).unwrap_or_default();
-                if String::from_utf8_lossy(&cmdline).contains(m) {
-                    let _ = std::process::Command::new("kill")
-                        .args(["-KILL", &p.to_string()])
-                        .output();
-                }
+        if let Some(m) = marker {
+            for p in processes_with(m) {
+                let _ = std::process::Command::new("kill")
+                    .args(["-KILL", &p.to_string()])
+                    .output();
             }
         }
     }
@@ -746,7 +735,58 @@ pub fn kill_process_tree(pid: u32, marker: Option<&str>, grace: std::time::Durat
     }
 }
 
+/// Other processes whose command line contains `marker`: from /proc where
+/// there is one (Linux), else from `ps` (macOS and the BSDs).
+#[cfg(unix)]
+fn processes_with(marker: &str) -> Vec<u32> {
+    let me = std::process::id();
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        return entries
+            .flatten()
+            .filter_map(|e| e.file_name().to_string_lossy().parse::<u32>().ok())
+            .filter(|p| *p != me)
+            .filter(|p| {
+                let c = std::fs::read(format!("/proc/{p}/cmdline")).unwrap_or_default();
+                String::from_utf8_lossy(&c).contains(marker)
+            })
+            .collect();
+    }
+    let Ok(out) = std::process::Command::new("ps")
+        .args(["-axo", "pid=,command="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    ps_matches(&String::from_utf8_lossy(&out.stdout), marker, me)
+}
+
+/// The pids in `ps -axo pid=,command=` output whose command contains
+/// `marker`, `me` left out.
+#[cfg(unix)]
+fn ps_matches(text: &str, marker: &str, me: u32) -> Vec<u32> {
+    text.lines()
+        .filter_map(|l| {
+            let (pid, cmd) = l.trim_start().split_once(' ')?;
+            let pid: u32 = pid.parse().ok()?;
+            (pid != me && cmd.contains(marker)).then_some(pid)
+        })
+        .collect()
+}
+
 #[cfg(all(test, unix))]
+mod ps_tests {
+    #[test]
+    fn ps_output_is_matched_by_command_line() {
+        let text = "    1 /sbin/launchd\n  412 /Applications/Chrome --user-data-dir=/tmp/wp-7 --type=gpu\n  413 grep wp-7\n  999 /x --user-data-dir=/tmp/wp-7\nbad line\n";
+        assert_eq!(
+            super::ps_matches(text, "--user-data-dir=/tmp/wp-7", 999),
+            vec![412]
+        );
+    }
+}
+
+// The tests read process state from /proc, which only Linux has.
+#[cfg(all(test, target_os = "linux"))]
 mod process_tree_tests {
     fn alive_with(marker: &str) -> usize {
         std::fs::read_dir("/proc")
