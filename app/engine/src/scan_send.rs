@@ -72,10 +72,84 @@ pub fn exchange_one_with(
     }
     #[cfg(not(test))]
     crate::tasks::wait_while_paused(shared);
+    let _permit = scan_permits(shared).acquire(shared);
     if https {
         net::send_tls_raw_with(shared, ctx, host, port, raw, None)
     } else {
         net::send_raw_with(shared, ctx, host, port, raw, None)
+    }
+}
+
+/// Burp's resource pool for the Scanner: at most
+/// `scan_cfg.concurrency()` scan requests are in flight at once, across
+/// every scan and crawl task (one pool, as Burp's default resource pool is
+/// shared by the tasks that use it). The limit is read on every wait, so a
+/// change applies to requests not yet started.
+#[derive(Default)]
+pub struct ScanPermits {
+    in_flight: std::sync::Mutex<usize>,
+    freed: std::sync::Condvar,
+}
+
+crate::net::tool_slot!(
+    /// [`ScanPermits`] as a tool-state slot of `Shared`.
+    pub ScanPermitsSlot(ScanPermits)
+);
+
+/// The scan request pool of `shared`.
+pub fn scan_permits(shared: &Shared) -> ScanPermitsSlot {
+    shared.tool_state.get_or_insert()
+}
+
+/// One request's place in the pool, given back on drop.
+pub struct ScanPermit {
+    pool: ScanPermitsSlot,
+}
+
+impl ScanPermits {
+    /// Requests in flight now.
+    pub fn in_flight(&self) -> usize {
+        *self.in_flight.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl ScanPermitsSlot {
+    /// Wait for a place under the current limit. A stopped scan does not
+    /// wait (its send is about to be refused or cut short anyway), so a
+    /// stop never hangs behind a full pool.
+    pub fn acquire(&self, shared: &Shared) -> ScanPermit {
+        let mut n = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            let limit = shared.scan_cfg.concurrency();
+            if *n < limit
+                || shared
+                    .scan
+                    .run()
+                    .stop
+                    .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                *n += 1;
+                return ScanPermit { pool: self.clone() };
+            }
+            n = self
+                .freed
+                .wait_timeout(n, std::time::Duration::from_millis(100))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+impl Drop for ScanPermit {
+    fn drop(&mut self) {
+        let mut n = self
+            .pool
+            .in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *n = n.saturating_sub(1);
+        drop(n);
+        self.pool.freed.notify_one();
     }
 }
 
@@ -119,4 +193,78 @@ pub fn same_origin_path(
     let base = base_path.split('?').next().unwrap_or("/");
     let dir = &base[..base.rfind('/').map(|i| i + 1).unwrap_or(0)];
     Some(format!("{}{url}", if dir.is_empty() { "/" } else { dir }))
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::*;
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// The review's R-6: eight senders at once, from what would be eight
+    /// scan tasks, never put more than the pool's limit on the wire; a
+    /// slow server counts the connections it holds open at once.
+    #[test]
+    fn scan_sends_from_many_tasks_share_one_pool() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let open = Arc::new(AtomicUsize::new(0));
+        let most = Arc::new(AtomicUsize::new(0));
+        {
+            let (open, most) = (open.clone(), most.clone());
+            std::thread::spawn(move || {
+                for s in listener.incoming() {
+                    let Ok(mut s) = s else { break };
+                    let (open, most) = (open.clone(), most.clone());
+                    std::thread::spawn(move || {
+                        let mut buf = [0u8; 1024];
+                        let _ = s.read(&mut buf);
+                        let now = open.fetch_add(1, Ordering::SeqCst) + 1;
+                        most.fetch_max(now, Ordering::SeqCst);
+                        std::thread::sleep(std::time::Duration::from_millis(150));
+                        open.fetch_sub(1, Ordering::SeqCst);
+                        let _ = s.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        );
+                    });
+                }
+            });
+        }
+        let shared = net::Shared::in_memory();
+        shared.scan_cfg.concurrency.store(2, Ordering::SeqCst);
+        let req = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+        std::thread::scope(|scope| {
+            for _ in 0..8 {
+                let (shared, req) = (&shared, &req);
+                scope.spawn(move || {
+                    let resp = send_one(shared, false, "127.0.0.1", port, req.as_bytes());
+                    assert!(resp.is_some_and(|r| r.ends_with(b"ok")));
+                });
+            }
+        });
+        assert_eq!(
+            most.load(Ordering::SeqCst),
+            2,
+            "the pool's limit, reached and kept"
+        );
+        assert_eq!(
+            scan_permits(&shared).in_flight(),
+            0,
+            "every place given back"
+        );
+    }
+
+    /// A stopped scan's sends do not wait behind a full pool.
+    #[test]
+    fn a_stopped_scan_does_not_wait_for_a_place() {
+        let shared = net::Shared::in_memory();
+        shared.scan_cfg.concurrency.store(1, Ordering::SeqCst);
+        let pool = scan_permits(&shared);
+        let _held = pool.acquire(&shared);
+        shared.scan.run().stop.store(true, Ordering::SeqCst);
+        let started = std::time::Instant::now();
+        let _second = pool.acquire(&shared);
+        assert!(started.elapsed() < std::time::Duration::from_millis(500));
+        assert_eq!(pool.in_flight(), 2);
+    }
 }

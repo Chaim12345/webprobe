@@ -339,3 +339,19 @@ Evidence: loopback front-end/back-end pairs for both directions
 in `app/engine/src/scan/timing/smuggling_tests.rs`). Not measured: the
 false-positive rate on real lab applications, which needs the lab
 containers of #609.
+
+## One request pool across scan tasks (roadmap review R-6)
+
+Decision: the Scanner's "maximum concurrent requests" (default 10, Burp's
+default resource pool) caps every scan and crawl request in flight at
+once, across all tasks, as Burp's default resource pool is shared by the
+tasks that use it. Before, the limit applied per audit item, so eight
+concurrent tasks could put about eight times Burp's load on a target. The
+pool sits in the scanner's single send path (`scan_send::exchange_one_with`),
+so it holds for the desktop app, `webprobe-headless proxy` and
+`webprobe-headless scan` alike; a changed limit applies to requests not
+yet started, and a stopped scan never waits for a place. Burp's named,
+per-task resource pools are not modelled: every task uses the one pool.
+
+Evidence: `scan_send::pool_tests::scan_sends_from_many_tasks_share_one_pool`
+(eight senders, limit 2, a slow server sees at most 2 open at once).
