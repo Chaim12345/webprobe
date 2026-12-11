@@ -456,3 +456,30 @@ fn the_live_crawl_queues_while_task_execution_is_paused() {
     drop(p);
     assert_eq!(shared.crawl.captured.lock().len(), 3);
 }
+
+/// F-27 slice 3: an HTTPS response that reaches history teaches the
+/// egress its origin's HTTP/3 alternative; a plain-HTTP one does not
+/// (RFC 7838 §2.1).
+#[test]
+fn an_https_response_records_its_alt_svc_h3_alternative() {
+    let shared = Shared::in_memory();
+    let resp = "HTTP/1.1 200 OK\r\nAlt-Svc: h3=\":8443\"; ma=3600\r\nContent-Length: 0\r\n\r\n";
+    let mut e = entry("GET / HTTP/1.1\r\nHost: a.test\r\n\r\n", Some(resp));
+    e.host = "a.test".into();
+    e.port = 443;
+    e.https = true;
+    shared.push_history(e);
+    let now = std::time::Instant::now();
+    let h3 = shared
+        .egress
+        .alt_svc
+        .h3_for("https://a.test:443", "a.test", now);
+    assert_eq!(
+        h3.map(|h| (h.host, h.port)),
+        Some(("a.test".to_string(), 8443))
+    );
+    let mut plain = entry("GET / HTTP/1.1\r\nHost: b.test\r\n\r\n", Some(resp));
+    plain.host = "b.test".into();
+    shared.push_history(plain);
+    assert_eq!(shared.egress.alt_svc.len(), 1, "plain HTTP teaches nothing");
+}

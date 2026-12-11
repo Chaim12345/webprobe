@@ -271,6 +271,18 @@ impl Shared {
     }
 
     pub fn push_history(&self, e: HistEntry) {
+        // Alt-Svc is honoured only from secure origins (RFC 7838 §2.1).
+        if e.https
+            && let Some(value) = e
+                .resp_raw
+                .as_deref()
+                .and_then(webprobe_support::alt_svc::header_of_response)
+        {
+            let origin = format!("https://{}:{}", e.host, e.port);
+            self.egress
+                .alt_svc
+                .record(&origin, &value, std::time::Instant::now());
+        }
         self.history.push(e);
         self.conn.messages.fetch_add(1, Ordering::SeqCst);
         self.wake();
