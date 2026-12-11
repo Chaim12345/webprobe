@@ -48,7 +48,7 @@ fn allowed(p: &InsertionPoint, config: &ScanConfig) -> bool {
             }
         }
     }
-    !skipped_by_skip_all(p)
+    !skipped_by_skip_all_with(p, config.skip_all.as_deref())
 }
 
 /// The points a scan of `req` attacks under `config`, in burp.Zuq.Zs order:
@@ -129,7 +129,7 @@ struct Sink<'a> {
 
 impl Sink<'_> {
     fn full(&self) -> bool {
-        self.out.len() >= MAX_INSERTION_POINTS
+        self.out.len() >= self.config.max_points
     }
 
     /// Offer a point; false once the cap is reached (stop building).
@@ -562,7 +562,9 @@ struct JsonLeaf {
 /// The JSON values of `text` in request order (Burp's parser keeps the
 /// order it reads; serde_json's map sorts keys): strings, numbers and
 /// booleans, not null; the first five elements of an array; at most
-/// [`MAX_INSERTION_POINTS`] values (WebProbe's limits from before D-11).
+/// [`crate::scan_config::MAX_POINTS_CEILING`] values. The scan's own cap
+/// (`max_insertion_points_per_base_request`) is applied as points are
+/// accepted, so a configuration that raises it reaches later values.
 /// Empty unless `text` is valid JSON.
 fn json_leaves(text: &str) -> Vec<JsonLeaf> {
     if serde_json::from_str::<serde::de::IgnoredAny>(text).is_err() {
@@ -605,7 +607,7 @@ fn json_value(
     out: &mut Vec<JsonLeaf>,
 ) -> Option<usize> {
     let mut i = json_ws(b, i);
-    let record = record && out.len() < MAX_INSERTION_POINTS;
+    let record = record && out.len() < crate::scan_config::MAX_POINTS_CEILING;
     match *b.get(i)? {
         b'{' => {
             i += 1;
@@ -887,7 +889,7 @@ fn build_points(req: &str, sink: &mut Sink) {
     {
         return;
     }
-    for (name, value) in query_params(&parts.path) {
+    for (name, value) in query_params_all(&parts.path) {
         if !sink.offer_base(InsertionPoint::new(IpKind::Query, name, value)) {
             return;
         }
@@ -2200,6 +2202,71 @@ mod tests {
         assert_eq!(
             json_escape("a\"/\\\n\u{1}\u{e9}"),
             "a\\\"\\/\\\\\\n\\u0001\\u00c3\\u00a9"
+        );
+    }
+
+    /// #1303: "Audit coverage - maximum" empties both ignored lists and
+    /// raises the cap to 999; a configuration's own rules replace Burp's.
+    #[test]
+    fn a_configuration_replaces_the_ignored_lists_and_the_cap() {
+        let params: String = (0..40).map(|i| format!("p{i}=v&")).collect();
+        let req =
+            format!("GET /a?{params} HTTP/1.1\r\nHost: h\r\nCookie: _ga=1; PHPSESSID=abc\r\n\r\n");
+        let default = ScanConfig::default();
+        let pts = audit_points(&req, &default);
+        assert_eq!(pts.len(), MAX_INSERTION_POINTS);
+        let tree = serde_json::json!({"scanner": {
+            "ignored_insertion_points": {
+                "skip_all_tests_for_parameters": [],
+                "skip_server_side_injection_for_parameters": []
+            },
+            "misc_insertion_point_options": {"max_insertion_points_per_base_request": 999}
+        }});
+        let max = crate::scan_library::tree_to_config(&tree, &default).config;
+        let pts = audit_points(&req, &max);
+        assert!(pts.len() > 40, "{}", pts.len());
+        let cookie = |pts: &[InsertionPoint], n: &str| {
+            pts.iter()
+                .find(|p| p.name == n && p.kind.point_type() == PointType::Cookie)
+                .cloned()
+        };
+        assert!(
+            cookie(&pts, "_ga").is_some(),
+            "the emptied skip-all list keeps _ga"
+        );
+        let sid = cookie(&pts, "PHPSESSID").expect("session cookie point");
+        assert!(default.skips_server_side(&sid));
+        assert!(!max.skips_server_side(&sid));
+        assert!(check_applies(&ck::SqlErrorInjection, &sid, &max));
+        assert!(!check_applies(&ck::SqlErrorInjection, &sid, &default));
+        // A rule of the configuration's own: skip every check on p3's value.
+        let own = serde_json::json!({"scanner": {"ignored_insertion_points": {
+            "skip_all_tests_for_parameters": [{"enabled": true, "parameter": "url_parameter",
+                "item": "name", "match_type": "matches_regex", "expression": "^p3$"}]
+        }}});
+        let c = crate::scan_library::tree_to_config(&own, &max).config;
+        let pts = audit_points(&req, &c);
+        assert!(!pts.iter().any(|p| p.name == "p3"));
+        assert!(
+            pts.iter().any(|p| p.name == "_ga"),
+            "the built-in skip-all list was replaced"
+        );
+        // Kept in the project and in the Burp tree.
+        let mut saved = crate::scan_config::ProjectScanner::default();
+        c.save_into(&mut saved);
+        let back = ScanConfig::from_saved(&saved);
+        assert_eq!(back.skip_all, c.skip_all);
+        assert_eq!(back.skip_server_side, c.skip_server_side);
+        assert_eq!(back.max_points, 999);
+        let tree = crate::scan_config::config_to_tree(&c, 1, 1);
+        assert_eq!(
+            crate::scan_library::tree_to_config(&tree, &default).config,
+            c
+        );
+        assert!(
+            ScanConfig::from_saved(&Default::default())
+                .skip_all
+                .is_none()
         );
     }
 

@@ -65,6 +65,13 @@ pub struct ProjectScanner {
     /// R-14: BCheck definition sources loaded in the Extensions tab.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bchecks: Vec<String>,
+    /// #1303: Burp's scanner.ignored_insertion_points object when a
+    /// configuration replaced the built-in lists (absent: Burp's defaults).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignored_insertion_points: Option<serde_json::Value>,
+    /// #1303: max_insertion_points_per_base_request when not Burp's 30.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_insertion_points: Option<usize>,
 }
 
 /// One project library entry: its name and Burp's JSON for it.
@@ -101,6 +108,8 @@ impl Default for ProjectScanner {
             library: Vec::new(),
             library_selection: Vec::new(),
             bchecks: Vec::new(),
+            ignored_insertion_points: None,
+            max_insertion_points: None,
         }
     }
 }
@@ -300,6 +309,14 @@ pub struct ScanConfig {
     /// request count is not budget-capped: `crawl_limits.
     /// maximum_request_count` bounds the crawl, not BCheck traffic.
     pub bchecks: Vec<String>,
+    /// #1303: a configuration's skip_all_tests_for_parameters list; None
+    /// keeps Burp's built-in list.
+    pub skip_all: Option<Vec<webprobe_support::insertion::ParamRule>>,
+    /// #1303: a configuration's skip_server_side_injection_for_parameters
+    /// list; None keeps Burp's built-in list.
+    pub skip_server_side: Option<Vec<webprobe_support::insertion::ParamRule>>,
+    /// #1303: max_insertion_points_per_base_request (Burp's default 30).
+    pub max_points: usize,
 }
 
 /// Burp's crawl settings (CrawlDefaults.json): link depth, unique locations,
@@ -388,6 +405,9 @@ impl Default for ScanConfig {
             issues: None,
             http2_enabled: true,
             bchecks: Vec::new(),
+            skip_all: None,
+            skip_server_side: None,
+            max_points: DEFAULT_MAX_POINTS,
         }
     }
 }
@@ -417,6 +437,43 @@ impl ScanConfig {
 
     pub fn insertion_enabled(&self, key: &str) -> bool {
         !self.disabled_insertion.contains(key)
+    }
+
+    /// Whether server-side injection checks leave `p` alone under this
+    /// configuration's list (Burp's built-in one unless replaced).
+    pub fn skips_server_side(&self, p: &webprobe_support::insertion::InsertionPoint) -> bool {
+        p.skips_server_side_with(self.skip_server_side.as_deref())
+    }
+
+    /// Burp's scanner.ignored_insertion_points object for the lists this
+    /// configuration replaced; None when both are Burp's built-in ones.
+    pub fn ignored_tree(&self) -> Option<serde_json::Value> {
+        if self.skip_all.is_none() && self.skip_server_side.is_none() {
+            return None;
+        }
+        let list = |l: &Option<Vec<webprobe_support::insertion::ParamRule>>| {
+            l.as_ref()
+                .map(|v| serde_json::Value::Array(v.iter().map(|r| r.to_json()).collect()))
+        };
+        let mut m = serde_json::Map::new();
+        if let Some(v) = list(&self.skip_all) {
+            m.insert("skip_all_tests_for_parameters".into(), v);
+        }
+        if let Some(v) = list(&self.skip_server_side) {
+            m.insert("skip_server_side_injection_for_parameters".into(), v);
+        }
+        Some(serde_json::Value::Object(m))
+    }
+
+    /// Set the lists a Burp scanner.ignored_insertion_points object names.
+    pub fn set_ignored_tree(&mut self, tree: &serde_json::Value) {
+        use webprobe_support::insertion::ParamRule;
+        if let Some(v) = tree.get("skip_all_tests_for_parameters") {
+            self.skip_all = ParamRule::list_from_json(v);
+        }
+        if let Some(v) = tree.get("skip_server_side_injection_for_parameters") {
+            self.skip_server_side = ParamRule::list_from_json(v);
+        }
     }
 }
 
@@ -457,7 +514,21 @@ impl ScanConfig {
             }),
             http2_enabled: true,
             bchecks: s.bchecks.clone(),
+            skip_all: None,
+            skip_server_side: None,
+            max_points: s
+                .max_insertion_points
+                .unwrap_or(DEFAULT_MAX_POINTS)
+                .clamp(1, MAX_POINTS_CEILING),
         }
+        .with_ignored(s.ignored_insertion_points.as_ref())
+    }
+
+    fn with_ignored(mut self, tree: Option<&serde_json::Value>) -> Self {
+        if let Some(t) = tree {
+            self.set_ignored_tree(t);
+        }
+        self
     }
 
     /// Write this configuration into a project's scanner section.
@@ -475,6 +546,9 @@ impl ScanConfig {
         s.crawl_max_minutes = Some(self.crawl.max_minutes);
         s.crawl_max_requests = Some(self.crawl.max_requests);
         s.bchecks = self.bchecks.clone();
+        s.ignored_insertion_points = self.ignored_tree();
+        s.max_insertion_points =
+            Some(self.max_points).filter(|n| *n != DEFAULT_MAX_POINTS);
         s.issues_reported = self.issues.as_ref().and_then(|_| {
             webprobe_support::scan_filter::get_path(
                 &config_to_tree(self, 1, 1),
@@ -484,6 +558,14 @@ impl ScanConfig {
         });
     }
 }
+
+/// AuditDefaults.json misc_insertion_point_options.max_insertion_points_per_base_request.
+pub const DEFAULT_MAX_POINTS: usize = 30;
+
+/// The most insertion points per base request a setting may ask for
+/// (Burp's own field accepts up to 9999; its "Audit coverage - maximum"
+/// asks for 999).
+pub const MAX_POINTS_CEILING: usize = 9999;
 
 /// The longest static analysis time per item a setting may ask for: an
 /// hour (Burp's largest built-in value is 600).
@@ -522,7 +604,7 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
         .flatten()
         .map(|(id, on)| serde_json::json!({"detection_methods": [], "enabled": on, "type_index": format!("0x{id:08x}")}))
         .collect();
-    serde_json::json!({
+    let mut tree = serde_json::json!({
         "crawler": {
             "crawl_limits": {
                 "maximum_crawl_time": c.crawl.max_minutes,
@@ -551,9 +633,20 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
                 "max_static_time_per_item": c.static_js_seconds,
             },
             "insertion_point_types": serde_json::Value::Object(ipt),
-            "misc_insertion_point_options": {"use_nested_insertion_points": c.insertion_enabled(NESTED_KEY)},
+            "misc_insertion_point_options": {
+                "use_nested_insertion_points": c.insertion_enabled(NESTED_KEY),
+                "max_insertion_points_per_base_request": c.max_points,
+            },
         },
-    })
+    });
+    if let Some(ignored) = c.ignored_tree()
+        && let Some(scanner) = tree
+            .get_mut("scanner")
+            .and_then(serde_json::Value::as_object_mut)
+    {
+        scanner.insert("ignored_insertion_points".into(), ignored);
+    }
+    tree
 }
 
 #[cfg(test)]

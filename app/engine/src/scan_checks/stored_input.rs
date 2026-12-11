@@ -877,7 +877,7 @@ pub fn run_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
             if runs
                 && check.applies_to(&pair.point)
                 && config.check_enabled(check.id())
-                && !(check.server_side() && pair.point.skips_server_side())
+                && !(check.server_side() && config.skips_server_side(&pair.point))
             {
                 check.run(&cx);
             }
@@ -961,6 +961,9 @@ pub fn run_stored_stage_budgeted(
                 continue;
             }
         };
+        let skips_server_side = crate::scan_config::run_config(shared)
+            .lock()
+            .skips_server_side(&pair.point);
         let cx = PairCtx::new(shared.clone(), pair);
         for (check, enabled) in STORED_CHECKS.iter().zip(enabled) {
             if permit.validate_shared(shared).is_err() || permit.ledger().reserve(&[]).is_err() {
@@ -969,7 +972,7 @@ pub fn run_stored_stage_budgeted(
             if (is_burp_issue(check.issue()) || crate::scan_config::run_extra_checks(shared))
                 && enabled
                 && check.applies_to(&cx.pair.point)
-                && !(check.server_side() && cx.pair.point.skips_server_side())
+                && !(check.server_side() && skips_server_side)
             {
                 check.run(&cx);
                 if cx.incomplete.get() {

@@ -636,6 +636,9 @@ pub const APPLIED: &[&str] = &[
     "scanner.insertion_point_types.insert_url_path_folders",
     "scanner.insertion_point_types.insert_url_path_filename",
     "scanner.misc_insertion_point_options.use_nested_insertion_points",
+    "scanner.misc_insertion_point_options.max_insertion_points_per_base_request",
+    "scanner.ignored_insertion_points.skip_all_tests_for_parameters",
+    "scanner.ignored_insertion_points.skip_server_side_injection_for_parameters",
 ];
 
 /// Settings decoded from a Burp tree: the scan configuration and the
@@ -695,6 +698,14 @@ pub fn tree_to_config(tree: &Value, base: &crate::scan_config::ScanConfig) -> Ap
             c.disabled_insertion
                 .insert(crate::scan_config::NESTED_KEY.to_string());
         }
+    }
+    if let Some(v) =
+        int("scanner.misc_insertion_point_options.max_insertion_points_per_base_request")
+    {
+        c.max_points = (v as usize).clamp(1, crate::scan_config::MAX_POINTS_CEILING);
+    }
+    if let Some(ignored) = get_path(tree, "scanner.ignored_insertion_points") {
+        c.set_ignored_tree(ignored);
     }
     if let Some(on) = flag("scanner.javascript_analysis.use_static_analysis") {
         c.static_js = on;

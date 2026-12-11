@@ -5,7 +5,7 @@ use super::*;
 use webprobe_support::diagnostics::{Field, Level};
 
 /// AuditDefaults.json misc_insertion_point_options.max_insertion_points_per_base_request
-pub const MAX_INSERTION_POINTS: usize = 30;
+pub const MAX_INSERTION_POINTS: usize = crate::scan_config::DEFAULT_MAX_POINTS;
 
 /// CrawlDefaults.json crawl_limits.maximum_unique_locations
 pub const CRAWL_MAX_UNIQUE_LOCATIONS: usize = 1500;

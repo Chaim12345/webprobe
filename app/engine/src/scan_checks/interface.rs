@@ -182,5 +182,5 @@ pub fn check_applies(
 ) -> bool {
     check.applies_to(ip)
         && config.check_enabled(check.id())
-        && !(check.server_side() && ip.skips_server_side())
+        && !(check.server_side() && config.skips_server_side(ip))
 }

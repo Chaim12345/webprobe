@@ -104,6 +104,14 @@ pub fn passive_check_budgeted(
 }
 
 pub fn query_params(path: &str) -> Vec<(String, String)> {
+    let mut all = query_params_all(path);
+    all.truncate(MAX_INSERTION_POINTS);
+    all
+}
+
+/// Every query parameter of `path`, in order. The insertion point builder
+/// applies the scan's own cap (#1303), which a configuration can raise.
+pub fn query_params_all(path: &str) -> Vec<(String, String)> {
     let q = path.split('?').nth(1).unwrap_or("");
     q.split('&')
         .filter(|s| !s.is_empty())
@@ -114,6 +122,5 @@ pub fn query_params(path: &str) -> Vec<(String, String)> {
                 it.next().unwrap_or("").to_string(),
             )
         })
-        .take(MAX_INSERTION_POINTS)
         .collect()
 }
