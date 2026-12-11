@@ -83,7 +83,7 @@ The API jar is pinned at 2026.7; golden corpora come from Burp 2026.7.1; `versio
 
 ### 3.7 Menu items that are permanently greyed out
 `app/src/ui/menus.rs` and `ui/mod.rs` use `off(...)` for items Burp has working:
-- Intruder: "Open saved attack" (`menus.rs:93`), "Copy attack config > With / Without payload positions" (`:119-120`; the comment "WebProbe has one Intruder tab" is stale since #1163), "Configure predefined payload lists" (`:157`), "Scan defined insertion points > Do passive scan / Do active scan" (`:161-162`, done in PR #1452).
+- Intruder: "Open saved attack" (`menus.rs:93`, done in PR #1452), "Copy attack config > With / Without payload positions" (`:119-120`; the comment "WebProbe has one Intruder tab" is stale since #1163), "Configure predefined payload lists" (`:157`, done in PR #1452), "Scan defined insertion points > Do passive scan / Do active scan" (`:161-162`, done in PR #1452).
 - Burp menu: "Clickbandit" (`ui/mod.rs:213`), project "Rename" (`:257`).
 - Infiltrator is decided out of scope; Clickbandit has no decision on record.
 

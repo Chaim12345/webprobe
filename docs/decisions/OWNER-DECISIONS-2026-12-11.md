@@ -369,3 +369,20 @@ Difference from Burp: Burp treats each marked range as a custom insertion
 point. WebProbe attacks the parsed insertion points (parameters, headers,
 cookies, path segments) that overlap a mark, so a mark that covers part of a
 parameter value attacks the whole value. Not compared against Burp's requests.
+
+## Intruder menu: the other disabled items (roadmap review R-12)
+
+- **Copy attack config > With / Without payload positions:** opens a new
+  Intruder tab with this tab's attack type, payloads, processing rules and
+  settings; "With" also copies the target and the marked request. (The old
+  comment said WebProbe had one Intruder tab; it has had several since #663.)
+- **Open saved attack:** a submenu of the attacks the Dashboard keeps;
+  clicking one opens its results window. Attacks kept only in memory are
+  listed too, marked "(in memory)". Inference: Burp's list is the attacks
+  saved in the project; not compared with a Burp build.
+- **Configure predefined payload lists / Close attack results preferences:**
+  both open Settings > Tools > Intruder. That page gains "Predefined payload
+  lists", a directory of the user's own `.pay` files whose lists appear in
+  "Add from list" after Burp's (a name Burp already has is not repeated).
+  The directory is saved with the Intruder settings (project and attack
+  config), not as a user-level setting as in Burp.

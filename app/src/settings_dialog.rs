@@ -229,6 +229,8 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
             ui.add_space(8.0);
             crate::intruder_ui::resource_pool_panel(ui, &mut app.intr.x);
             ui.add_space(8.0);
+            predefined_lists_panel(ui, &mut app.intr.x.settings.custom_lists_dir);
+            ui.add_space(8.0);
             crate::intruder_ui::settings_panel(ui, &mut app.intr.x);
         }
         SettingsPane::Repeater => {
@@ -355,6 +357,54 @@ pub(crate) fn snapshot(app: &mut App) -> Result<crate::project::ProjectData, Str
 pub(crate) fn install(app: &mut App, data: &crate::project::ProjectData) -> Result<(), String> {
     crate::project_io::apply_project(app, data, false);
     Ok(())
+}
+
+/// Intruder > "Configure predefined payload lists": a directory of the
+/// user's own `*.pay` lists, shown in "Add from list" after Burp's.
+/// Choosing one of its files selects the file's directory.
+fn predefined_lists_panel(ui: &mut Ui, dir: &mut String) {
+    ui.label(
+        RichText::new("Predefined payload lists")
+            .strong()
+            .size(13.0)
+            .color(theme::ink()),
+    );
+    ui.label(
+        RichText::new("A directory of your own .pay files (one payload per line). Its lists appear in \"Add from list\" after the built-in ones.")
+            .size(12.5)
+            .color(theme::ink_dim()),
+    );
+    let resp = crate::file_chooser::path_field(
+        ui,
+        "intruder_custom_lists",
+        dir,
+        "directory of .pay lists",
+        420.0,
+        crate::file_chooser::Mode::Open,
+    );
+    if resp.changed() {
+        *dir = lists_dir_of(dir);
+    }
+    let found = webprobe_core::paths::payload_list_names(std::path::Path::new(dir.trim()));
+    if !dir.trim().is_empty() {
+        ui.label(
+            RichText::new(format!("{} list(s) found", found.len()))
+                .size(12.5)
+                .color(theme::ink_dim()),
+        );
+    }
+}
+
+/// The directory a chosen path names: itself, or a chosen file's folder.
+pub(crate) fn lists_dir_of(path: &str) -> String {
+    let p = std::path::Path::new(path.trim());
+    if p.is_file() {
+        p.parent()
+            .map(|d| d.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    } else {
+        path.trim().to_string()
+    }
 }
 
 fn manage_menu(app: &mut App, ui: &mut Ui) {

@@ -370,15 +370,15 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                                         .config(egui::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside))
                                         .ui(ui, |ui| {
                                             ui.set_min_width(220.0);
-                                            let names = webprobe_core::paths::predefined_payload_lists();
+                                            let names = webprobe_core::paths::predefined_payload_lists_with(&app.intr.x.settings.custom_lists_dir);
                                             if names.is_empty() {
                                                 ui.label(RichText::new("No payload lists found").size(12.5).color(theme::ink_dim()));
                                                 ui.label(RichText::new("Extract resources/ from burpsuite.jar and set WEBPROBE_BURP_RESOURCES").size(11.5).color(theme::ink_faint()));
                                             }
-                                            for name in names {
+                                            for (name, dir) in names {
                                                 if ui.add(egui::Button::new(RichText::new(&name).size(12.5)).wrap_mode(egui::TextWrapMode::Extend)).clicked() {
                                                     ui.close();
-                                                    match webprobe_core::paths::predefined_payload_list(&name) {
+                                                    match webprobe_core::paths::payload_list(&dir, &name) {
                                                         Ok(items) => {
                                                             let set = &mut app.intr.sets[set_n];
                                                             if !set.is_empty() && !set.ends_with('\n') { set.push('\n'); }

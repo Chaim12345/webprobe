@@ -628,7 +628,10 @@ mod tests {
                     "project_options_file",
                 ],
             ),
-            (include_str!("settings_dialog.rs"), &["settings_file"]),
+            (
+                include_str!("settings_dialog.rs"),
+                &["settings_file", "intruder_custom_lists"],
+            ),
             (include_str!("report.rs"), &["report_save"]),
             (include_str!("analysis_ui.rs"), &["analysis_export"]),
         ] {

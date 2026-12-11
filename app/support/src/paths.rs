@@ -558,6 +558,29 @@ pub fn predefined_payload_lists() -> Vec<String> {
     payload_list_names(&dir)
 }
 
+/// Burp's predefined lists, then the `*.pay` lists of the user's own
+/// directory (`custom`, empty for none) that are not already named. Each
+/// name comes with the directory it is read from.
+pub fn predefined_payload_lists_with(custom: &str) -> Vec<(String, PathBuf)> {
+    let mut out: Vec<(String, PathBuf)> = match payload_strings() {
+        Ok(dir) => payload_list_names(&dir)
+            .into_iter()
+            .map(|n| (n, dir.clone()))
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    let custom = custom.trim();
+    if !custom.is_empty() {
+        let dir = PathBuf::from(custom);
+        for n in payload_list_names(&dir) {
+            if !out.iter().any(|(m, _)| *m == n) {
+                out.push((n, dir.clone()));
+            }
+        }
+    }
+    out
+}
+
 /// One predefined list's entries, from the resolved directory.
 pub fn predefined_payload_list(name: &str) -> Result<Vec<String>, String> {
     let dir = payload_strings().map_err(|m| m.to_string())?;
@@ -830,6 +853,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// "Configure predefined payload lists": the user's directory adds
+    /// its lists, read from that directory; an empty setting adds none.
+    #[test]
+    fn a_custom_list_directory_adds_its_lists() {
+        let dir = scratch("customlists");
+        std::fs::write(dir.join("zz-mine-only.pay"), "x\ny\n").unwrap();
+        let base = predefined_payload_lists_with("");
+        let with = predefined_payload_lists_with(&dir.to_string_lossy());
+        assert_eq!(with.len(), base.len() + 1);
+        let (_, from) = with
+            .iter()
+            .find(|(n, _)| n == "zz-mine-only")
+            .expect("the custom list");
+        assert_eq!(payload_list(from, "zz-mine-only").unwrap(), vec!["x", "y"]);
     }
 
     #[test]
