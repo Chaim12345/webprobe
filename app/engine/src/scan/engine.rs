@@ -117,12 +117,12 @@ pub fn start_active_scan_collecting(
         port,
         https: entry.https,
     });
-    shared.scan.total.store(
+    shared.scan.run().total.store(
         planned_progress(&entry, points.len(), oob.len()),
         Ordering::SeqCst,
     );
-    shared.scan.done.store(0, Ordering::SeqCst);
-    shared.scan.stop.store(false, Ordering::SeqCst);
+    shared.scan.run().done.store(0, Ordering::SeqCst);
+    shared.scan.run().stop.store(false, Ordering::SeqCst);
     shared.scan.direct.store(
         shared.scan.running_task.load(Ordering::SeqCst) == 0,
         Ordering::SeqCst,
@@ -146,7 +146,7 @@ pub fn start_active_scan_collecting(
     let flag = shared.clone();
     webprobe_rt::rt::engine().spawn_engine(
         "scan",
-        move || flag.scan.stop.load(Ordering::SeqCst),
+        move || flag.scan.run().stop.load(Ordering::SeqCst),
         move || {
             let _tool = crate::net::tool_scope("Scanner");
             // The guard releases the scanner however this thread ends: a
@@ -193,7 +193,7 @@ pub fn start_active_scan_collecting(
                     checks::run_stored_stage(&shared, collect_gen);
                 }
             }));
-            let stopped = run.is_err() || shared.scan.stop.load(Ordering::SeqCst);
+            let stopped = run.is_err() || shared.scan.run().stop.load(Ordering::SeqCst);
             records.update(audit_id, |r| {
                 r.active = Some(if stopped {
                     super::audit_record::Phase::Stopped
@@ -385,7 +385,7 @@ impl ExperimentalEngine {
         })?;
         admitted();
         // Admission succeeds before changing the accepted run's UI flags.
-        shared.scan.done.store(0, Ordering::SeqCst);
+        shared.scan.run().done.store(0, Ordering::SeqCst);
         let context = ExecutionContext::Legacy(legacy.clone());
         let _expected = match net::scanner_io::ExpectedScanner.install() {
             Ok(v) => v,
@@ -443,7 +443,7 @@ impl ExperimentalEngine {
         drop(installed);
         let completion = if matches!(run, Ok(true))
             && context.validate(shared).is_ok()
-            && !shared.scan.stop.load(Ordering::SeqCst)
+            && !shared.scan.run().stop.load(Ordering::SeqCst)
         {
             crate::scan_lifecycle::Finish::Complete
         } else {
@@ -556,8 +556,8 @@ fn run_stored_stage_claimed_for(shared: &Arc<Shared>, collect_gen: u64) {
     let Some(guard) = webprobe_scan_state::scan_run::try_claim(&shared.scan) else {
         return;
     };
-    shared.scan.done.store(0, Ordering::SeqCst);
-    shared.scan.total.store(
+    shared.scan.run().done.store(0, Ordering::SeqCst);
+    shared.scan.run().total.store(
         shared.stored.pairs().len() * 30 + shared.stored.items().len(),
         Ordering::SeqCst,
     );
@@ -1079,7 +1079,7 @@ fn missing_scripts(
     let host_header = util::get_header(&parts.headers, "Host").unwrap_or_else(|| e.host.clone());
     let mut out = Vec::new();
     for src in webprobe_js_static::js_static::script_sources(response) {
-        if out.len() >= MAX_MISSING_SCRIPTS || shared.scan.stop.load(Ordering::SeqCst) {
+        if out.len() >= MAX_MISSING_SCRIPTS || shared.scan.run().stop.load(Ordering::SeqCst) {
             break;
         }
         let Some(path) = same_origin_path(&src, e.https, &host_header, &e.path) else {
@@ -1332,7 +1332,7 @@ fn crawl_run(
                 &[Field::Count("items", items.len() as u64)],
             );
             shared.add_crawl_items(items);
-            if shared.scan.stop.load(Ordering::SeqCst) {
+            if shared.scan.run().stop.load(Ordering::SeqCst) {
                 return;
             }
             continue;
@@ -1464,7 +1464,7 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
         });
     }
     for e in audited {
-        if shared.scan.stop.load(Ordering::SeqCst) {
+        if shared.scan.run().stop.load(Ordering::SeqCst) {
             return false;
         }
         records.update(e.id, |r| {

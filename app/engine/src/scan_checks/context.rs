@@ -150,7 +150,7 @@ impl ScanCtx {
         if crate::scan_lifecycle::captured().is_some_and(|c| c.validate(&self.shared).is_err()) {
             return true;
         }
-        self.shared.scan.stop.load(Ordering::SeqCst)
+        self.shared.scan.run().stop.load(Ordering::SeqCst)
     }
 
     /// One request to the scan target, plain or TLS. The scan's single
@@ -283,6 +283,7 @@ impl ScanCtx {
     pub fn pace(&self, ms: u64) {
         self.shared
             .scan
+            .run()
             .stop
             .sleep(std::time::Duration::from_millis(ms));
     }

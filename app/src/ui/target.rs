@@ -141,7 +141,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
         }
         v
     };
-    let scan_total = app.shared.scan.total.load(Ordering::SeqCst);
+    let scan_total = app.shared.scan.run().total.load(Ordering::SeqCst);
     let busy = app.shared.scan.is_busy();
     let has_active = scan_total > 0 || busy;
     // The selection is a DashCard: a fixed live card, or a queued task's
@@ -286,7 +286,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         }
                         (crate::tasks::TaskState::Running, None) => format!(
                             "Crawling and auditing: request {} of {}",
-                            app.shared.scan.done.load(Ordering::SeqCst),
+                            app.shared.scan.run().done.load(Ordering::SeqCst),
                             scan_total
                         ),
                         (s, Some(n)) => format!("{}: {} of {n} items", s.label(), t.done),
@@ -300,7 +300,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                     ));
                 }
                 if has_active && app.shared.scan.direct.load(Ordering::SeqCst) {
-                    let done = app.shared.scan.done.load(Ordering::SeqCst);
+                    let done = app.shared.scan.run().done.load(Ordering::SeqCst);
                     cards.push((
                         crate::dash_view::DashCard::Direct,
                         format!(
@@ -475,6 +475,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                                 {
                                                     app.shared
                                                         .scan
+                                                        .run()
                                                         .stop
                                                         .store(true, Ordering::SeqCst);
                                                     ui.close();
@@ -503,6 +504,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                                 None => app
                                                     .shared
                                                     .scan
+                                                    .run()
                                                     .stop
                                                     .store(true, Ordering::SeqCst),
                                             }
@@ -1215,8 +1217,8 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
     );
     let total = app.shared.history.len();
     let (done, all, busy) = (
-        app.shared.scan.done.load(Ordering::SeqCst),
-        app.shared.scan.total.load(Ordering::SeqCst),
+        app.shared.scan.run().done.load(Ordering::SeqCst),
+        app.shared.scan.run().total.load(Ordering::SeqCst),
         app.shared.scan.is_busy(),
     );
     let msgs = app.shared.conn.messages.load(Ordering::SeqCst);

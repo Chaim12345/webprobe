@@ -311,6 +311,7 @@ impl Collaborator for ScanCollab {
                 || self
                     .shared
                     .scan
+                    .run()
                     .stop
                     .load(std::sync::atomic::Ordering::SeqCst)
                 || std::time::Instant::now() >= deadline
@@ -318,7 +319,11 @@ impl Collaborator for ScanCollab {
                 return found;
             }
             // A stop wakes the wait; the check above then returns.
-            self.shared.scan.stop.sleep(Duration::from_millis(250));
+            self.shared
+                .scan
+                .run()
+                .stop
+                .sleep(Duration::from_millis(250));
         }
     }
 }

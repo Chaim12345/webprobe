@@ -335,7 +335,7 @@ pub fn pause(shared: &Shared, id: u64) {
         let mut tasks = shared.tasks.lock();
         match tasks.iter_mut().find(|t| t.id == id) {
             Some(t) if t.state == TaskState::Running => {
-                shared.scan.paused.store(true, Ordering::SeqCst);
+                shared.scan.run().paused.store(true, Ordering::SeqCst);
                 t.state = TaskState::Paused;
                 true
             }
@@ -365,7 +365,7 @@ pub fn resume(shared: &Shared, id: u64) {
             Some(t) if t.state == TaskState::Paused => {
                 let running = shared.scan.running_task.load(Ordering::SeqCst) == id;
                 if running {
-                    shared.scan.paused.store(false, Ordering::SeqCst);
+                    shared.scan.run().paused.store(false, Ordering::SeqCst);
                 }
                 t.state = if running {
                     TaskState::Running
@@ -396,8 +396,8 @@ pub fn cancel(shared: &Shared, id: u64) {
         match tasks.iter_mut().find(|t| t.id == id) {
             Some(t) if t.state.is_open() => {
                 if shared.scan.running_task.load(Ordering::SeqCst) == id {
-                    shared.scan.stop.store(true, Ordering::SeqCst);
-                    shared.scan.paused.store(false, Ordering::SeqCst);
+                    shared.scan.run().stop.store(true, Ordering::SeqCst);
+                    shared.scan.run().paused.store(false, Ordering::SeqCst);
                     // A request blocked on a slow server ends now (AR-06).
                     crate::net::abort_scanner_sends(shared);
                 }
@@ -429,7 +429,9 @@ pub fn remove(shared: &Shared, id: u64) {
 
 /// Block while the scanner is paused (called before every scanner request).
 pub fn wait_while_paused(shared: &Shared) {
-    while shared.scan.paused.load(Ordering::SeqCst) && !shared.scan.stop.load(Ordering::SeqCst) {
+    while shared.scan.run().paused.load(Ordering::SeqCst)
+        && !shared.scan.run().stop.load(Ordering::SeqCst)
+    {
         wait_for_change(shared, Duration::from_millis(100));
     }
 }
@@ -481,8 +483,8 @@ fn claim_next(shared: &Shared) -> Option<(u64, TaskKind)> {
                         Ordering::SeqCst,
                     );
                     shared.scan.running_task.store(t.id, Ordering::SeqCst);
-                    shared.scan.stop.store(false, Ordering::SeqCst);
-                    shared.scan.paused.store(false, Ordering::SeqCst);
+                    shared.scan.run().stop.store(false, Ordering::SeqCst);
+                    shared.scan.run().paused.store(false, Ordering::SeqCst);
                     t.state = TaskState::Running;
                     (t.id, t.kind.clone())
                 })
@@ -620,7 +622,7 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
         live.crawl.login = None;
     }
     shared.scan.running_task.store(0, Ordering::SeqCst);
-    shared.scan.paused.store(false, Ordering::SeqCst);
+    shared.scan.run().paused.store(false, Ordering::SeqCst);
     let found = shared.issues.lock().len().saturating_sub(issues_before);
     if let Some(t) = shared.tasks.lock().iter_mut().find(|t| t.id == id) {
         t.issues_found = found;
@@ -670,7 +672,7 @@ mod tests {
                 .scan
                 .wait_idle(Some(std::time::Duration::from_secs(10)))
         );
-        assert!(!shared.scan.paused.load(Ordering::SeqCst));
+        assert!(!shared.scan.run().paused.load(Ordering::SeqCst));
         assert_eq!(state_and_done(&shared), (TaskState::Paused, 0));
     }
 
@@ -1031,10 +1033,10 @@ mod tests {
         claim_next(&shared).unwrap();
         pause(&shared, id);
         assert_eq!(state_of(&shared, id), Some(TaskState::Paused));
-        assert!(shared.scan.paused.load(Ordering::SeqCst));
+        assert!(shared.scan.run().paused.load(Ordering::SeqCst));
         resume(&shared, id);
         assert_eq!(state_of(&shared, id), Some(TaskState::Running));
-        assert!(!shared.scan.paused.load(Ordering::SeqCst));
+        assert!(!shared.scan.run().paused.load(Ordering::SeqCst));
         // A transition that does not fit the current state does nothing.
         resume(&shared, id);
         assert_eq!(state_of(&shared, id), Some(TaskState::Running));

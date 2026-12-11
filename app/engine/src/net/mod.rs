@@ -213,7 +213,7 @@ pub fn scanner_send_admission(shared: &Shared) -> Result<(), scanner_io::BudgetE
                 .reserve(&[])
                 .map_err(|_| scanner_io::BudgetError::LedgerDenied)?;
         }
-        if !shared.scan.paused.load(Ordering::SeqCst) {
+        if !shared.scan.run().paused.load(Ordering::SeqCst) {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(5));

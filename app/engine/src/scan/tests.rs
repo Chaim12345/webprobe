@@ -2726,8 +2726,8 @@ fn scan_configuration_switches_checks_and_insertion_types_off() {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert_eq!(
-            shared.scan.total.load(Ordering::SeqCst),
-            shared.scan.done.load(Ordering::SeqCst),
+            shared.scan.run().total.load(Ordering::SeqCst),
+            shared.scan.run().done.load(Ordering::SeqCst),
             "progress settles at the end"
         );
         let mut names: Vec<String> = shared
@@ -4232,8 +4232,8 @@ fn stored_input_pairs_across_items_and_stage_a4_finds_stored_xss() {
     assert!(x.detail.contains("\"GET /list HTTP/1.1\""), "{}", x.detail);
     // The stage's requests were counted (progress settles at the end).
     assert_eq!(
-        shared.scan.total.load(Ordering::SeqCst),
-        shared.scan.done.load(Ordering::SeqCst)
+        shared.scan.run().total.load(Ordering::SeqCst),
+        shared.scan.run().done.load(Ordering::SeqCst)
     );
 }
 
@@ -4281,8 +4281,8 @@ fn stored_input_pairs_when_the_retrieval_item_is_audited_first() {
         "stored XSS from stage A4"
     );
     assert_eq!(
-        shared.scan.total.load(Ordering::SeqCst),
-        shared.scan.done.load(Ordering::SeqCst)
+        shared.scan.run().total.load(Ordering::SeqCst),
+        shared.scan.run().done.load(Ordering::SeqCst)
     );
 }
 
@@ -4749,11 +4749,11 @@ fn stop_ends_the_stored_stage() {
         {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        sh.scan.stop.store(true, Ordering::SeqCst);
+        sh.scan.run().stop.store(true, Ordering::SeqCst);
         // Requests already counted when the stop was raised.
         h.load(Ordering::SeqCst)
     });
-    shared.scan.stop.store(false, Ordering::SeqCst);
+    shared.scan.run().stop.store(false, Ordering::SeqCst);
     checks::run_stored_stage(&shared, 0);
     let at_stop = stopper.join().unwrap();
     let after = hits.load(Ordering::SeqCst) - at_stop;
@@ -5493,7 +5493,7 @@ fn crawl_and_audit_runs_after_a_cancelled_scan_left_the_stop_flag_set() {
         }
     });
     let shared = Arc::new(net::Shared::in_memory());
-    shared.scan.stop.store(true, Ordering::SeqCst);
+    shared.scan.run().stop.store(true, Ordering::SeqCst);
     crawl_and_audit(
         &shared,
         &[format!("http://127.0.0.1:{port}/page?id=1")],

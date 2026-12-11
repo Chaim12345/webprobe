@@ -3350,7 +3350,7 @@ mod extension_crawl_tests {
         let shared = std::sync::Arc::new(Shared::in_memory());
         // A scan cancelled earlier leaves the stop flag set; the crawl
         // must still run.
-        shared.scan.stop.store(true, Ordering::SeqCst);
+        shared.scan.run().stop.store(true, Ordering::SeqCst);
         start_crawl(
             &shared,
             &serde_json::json!({"urls": [format!("http://127.0.0.1:{port}/")]}),
