@@ -3331,7 +3331,7 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
         } else if st.ws_hex || (e.is_binary() && std::str::from_utf8(&e.payload).is_err()) {
             util::hex_view(&e.payload, 65536)
         } else {
-            e.text().into_owned()
+            ws_payload_text(&e.text())
         };
         egui::ScrollArea::both()
             .id_salt("ws_hist_payload")
@@ -3347,6 +3347,19 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                     .selectable(true),
                 );
             });
+    }
+}
+
+/// A text message as the WebSocket history pane shows it: a GraphQL
+/// subscription envelope (F-27 slice 2) reads as its operation or result,
+/// with the raw frame below; any other message as it is.
+pub fn ws_payload_text(text: &str) -> String {
+    match webprobe_core::graphql_ws::decode(text) {
+        Some(message) => format!(
+            "{}\n# Raw message\n{text}",
+            webprobe_core::graphql_ws::render(&message)
+        ),
+        None => text.to_string(),
     }
 }
 
@@ -4712,6 +4725,22 @@ mod tests {
             back.repeaters[0].response.as_deref(),
             Some("HTTP/1.1 200 OK\r\n\r\n")
         );
+    }
+
+    #[test]
+    fn a_graphql_subscription_message_reads_as_its_operation_with_the_raw_frame() {
+        let raw = r#"{"id":"1","type":"subscribe","payload":{"query":"subscription { tick }"}}"#;
+        let text = ws_payload_text(raw);
+        assert!(
+            text.starts_with("GraphQL operation: subscribe (id 1)\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("# Operation\nsubscription { tick }\n"),
+            "{text}"
+        );
+        assert!(text.ends_with(&format!("# Raw message\n{raw}")), "{text}");
+        assert_eq!(ws_payload_text("plain chat"), "plain chat");
     }
 
     #[test]
