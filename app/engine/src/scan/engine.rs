@@ -147,11 +147,15 @@ pub fn start_active_scan_collecting(
     // runtime; the blocking checks (extension hooks included) run in
     // `spawn_blocking`. Abort cannot interrupt a started blocking body;
     // its cooperative stop checks end it after in-flight calls return.
-    let flag = shared.clone();
+    // The engine runs the body on a pool thread: carry the caller's send
+    // context (its task run included, #1428) there, and watch that run's stop.
+    let caller = crate::net::SendContext::capture();
+    let flag = shared.scan.run();
     webprobe_rt::rt::engine().spawn_engine(
         "scan",
-        move || flag.scan.run().stop.load(Ordering::SeqCst),
+        move || flag.stop.load(Ordering::SeqCst),
         move || {
+            let _caller = caller.install();
             let _tool = crate::net::tool_scope("Scanner");
             // The guard releases the scanner however this thread ends: a
             // panicking check used to leave it claimed, so every later scan was

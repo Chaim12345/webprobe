@@ -5814,3 +5814,77 @@ fn a_second_crawl_and_audit_of_the_same_start_url_audits_again() {
         "the second run sent {second} requests, the first {first}"
     );
 }
+
+/// #1428: a scan started inside a task's run works for that run. Its
+/// progress lands on the task's run, the scan threads see it through the
+/// send context, and the default run is left alone.
+#[test]
+fn a_scan_started_in_a_task_run_counts_on_that_run() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 16384];
+            let _ = s.read(&mut buf);
+            let body = "<html><body>ok</body></html>";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let shared = net::Shared::in_memory();
+    let task = std::sync::Arc::new(webprobe_scan_state::scan_run::TaskRun::default());
+    let req = format!("GET /p?q=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let entry = HistEntry {
+        item_uuid: None,
+        id: 1,
+        ts: 0,
+        method: "GET".into(),
+        host: "127.0.0.1".into(),
+        port,
+        https: false,
+        path: "/p?q=1".into(),
+        status: "200".into(),
+        resp_len: 0,
+        req_raw: req.into_bytes().into(),
+        resp_raw: None,
+        note: None,
+        highlight: None,
+        audited: false,
+        params: true,
+        edited: false,
+        orig_req: None,
+        orig_resp: None,
+        extension: String::new(),
+        title: String::new(),
+        cookies: String::new(),
+        listener_port: 0,
+        ip: String::new(),
+        diffs: 0,
+        timing: None,
+    };
+    {
+        let _in_task = net::enter_task_run(task.clone());
+        assert!(std::sync::Arc::ptr_eq(&shared.scan.run(), &task));
+        start_active_scan(shared.clone(), entry, &[], &[]);
+    }
+    let t0 = std::time::Instant::now();
+    while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(90) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(!shared.scan.is_busy(), "scan did not finish");
+    assert!(
+        task.done.load(Ordering::SeqCst) > 0,
+        "the scan's progress is counted on the task's run"
+    );
+    assert_eq!(
+        shared.scan.default_run().done.load(Ordering::SeqCst),
+        0,
+        "the default run is untouched"
+    );
+}

@@ -30,7 +30,7 @@ All of this lives in one `ScanRun` (`scan_state/src/scan_run.rs`, `Shared::scan`
 
 **1. A per-task run handle.** Add `TaskRun` holding what belongs to one task: id, its own `stop` token, `paused`, `total`/`done`, error count, DOM outcomes, the frozen `RunSettings`, its stored-input store and its attempt scope. `ScanRun` keeps a registry of live `TaskRun`s and the global "pause task execution" flag.
 
-**2. How code finds its run.** Scan code runs on threads the audit starts, and today reaches its state as `shared.scan.X`. Slice 1 changes every such read to `shared.scan.run().X`, so one function decides which run a caller gets. Two ways to route a task's threads to its own run, to be chosen in slice 3: (a) a thread-local set by one spawn helper; this raises the arch gate's `thread_locals` count, which ADR 0002 says only goes down, so it needs an explicit exception; (b) pass the run handle through `ScanContext` and the send path, which touches more signatures but adds no hidden state. (b) is preferred. With no task (the live proxy audit, a direct scan) code gets the default run, which is today's behaviour.
+**2. How code finds its run.** Scan code reaches its state as `shared.scan.run().X` (slice 1). `run()` asks a resolver the engine registers, and falls back to the default run. The engine's resolver reads the task run held in the **send context** (AR-04): `SendContext::capture` already carries the tool, HTTP/2 choice, SNI and listener port to every thread a scan starts, and now carries the task run too. That adds no new `thread_local!` block (the arch gate counts blocks), and the run travels the same way the rest of the send context does. The one hand-over that carried no context, `spawn_engine` in `start_active_scan`, now captures it before spawning and installs it on the pool thread, and its stop watch holds the run itself. A thread-local of its own, or passing the handle through every check's signature, was considered and rejected: the first adds hidden state the gate forbids, the second touches about 100 signatures for the same result.
 
 **3. The runner.** `ensure_runner` claims every queued task and runs each on its own thread. Requests stay bounded by the resource pool and the per-host limits, not by the number of tasks. This matches Burp, where tasks share a resource pool.
 
@@ -40,7 +40,8 @@ All of this lives in one `ScanRun` (`scan_state/src/scan_run.rs`, `Shared::scan`
 
 1. **Run handle, behaviour unchanged.** Add `TaskRun` and the thread-local; move stop, pause, progress, errors and settings behind it. The runner still runs one task. Every existing test must pass unchanged.
 2. **Stored input and host probes per task.** Each task gets its own stored-input store and attempt scope; nested batches inside one task still share.
-3. **Concurrent runner.** Claim and run tasks side by side. Dashboard cards read each task's own progress. Register `ClientSideDesync` (#1419) and check that `montoya_scanner_matches_burp` still matches Burp.
+3. **a. Routing (no behaviour change).** The send context carries the task run; `spawn_engine` carries the send context. Tested: a scan started inside a task's run counts its progress there and leaves the default run alone.
+   **b. Concurrent runner.** Claim and run tasks side by side. Dashboard cards read each task's own progress. Register `ClientSideDesync` (#1419) and check that `montoya_scanner_matches_burp` still matches Burp.
 
 ## Open questions
 
