@@ -813,6 +813,13 @@ impl ScanConfig {
 
     /// Whether checks for issue `name` run and report (see
     /// [`webprobe_support::scan_filter::filter_allows`]).
+    /// Whether detection method `method` may report issue `name`.
+    pub fn method_allowed(&self, name: &str, method: &str) -> bool {
+        self.issues
+            .as_ref()
+            .is_none_or(|f| webprobe_support::scan_filter::method_allows(f, name, method))
+    }
+
     pub fn issue_allowed(&self, name: &str, active: bool) -> bool {
         self.issues
             .as_ref()
@@ -986,6 +993,7 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
                 | webprobe_support::scan_filter::CAT_ACTIVE
                 | webprobe_support::scan_filter::CAT_JAVASCRIPT,
             selected: None,
+            methods_off: Default::default(),
         });
     let mut ipt = serde_json::Map::new();
     for t in &INSERTION_TYPES {
@@ -998,7 +1006,15 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
         .selected
         .iter()
         .flatten()
-        .map(|(id, on)| serde_json::json!({"detection_methods": [], "enabled": on, "type_index": format!("0x{id:08x}")}))
+        .map(|(id, on)| {
+            let off: Vec<serde_json::Value> = f
+                .methods_off
+                .iter()
+                .filter(|(t, _)| t == id)
+                .map(|(_, m)| serde_json::json!({"enabled": false, "name": m}))
+                .collect();
+            serde_json::json!({"detection_methods": off, "enabled": on, "type_index": format!("0x{id:08x}")})
+        })
         .collect();
     let mut tree = serde_json::json!({
         "crawler": {

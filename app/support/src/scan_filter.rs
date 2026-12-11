@@ -240,6 +240,10 @@ pub struct IssueFilter {
     /// With select_individual_issues: each listed type id and whether it
     /// is enabled (unlisted types are off).
     pub selected: Option<std::collections::BTreeMap<u32, bool>>,
+    /// With an individual selection: detection methods turned off for a
+    /// type (`selected_issues[].detection_methods`, Burp's names such as
+    /// "Time delays").
+    pub methods_off: std::collections::BTreeSet<(u32, String)>,
 }
 
 impl IssueFilter {
@@ -281,10 +285,38 @@ impl IssueFilter {
                 })
                 .unwrap_or_default()
         });
-        let f = IssueFilter { types_on, selected };
+        let mut methods_off = std::collections::BTreeSet::new();
+        if individual
+            && let Some(items) =
+                get_path(tree, "scanner.issues_reported.selected_issues").and_then(Value::as_array)
+        {
+            for it in items {
+                let Some(id) = parse_type_index(it.get("type_index")) else {
+                    continue;
+                };
+                for m in it
+                    .get("detection_methods")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                {
+                    if m.get("enabled").and_then(Value::as_bool) == Some(false)
+                        && let Some(name) = m.get("name").and_then(Value::as_str)
+                    {
+                        methods_off.insert((id, name.to_string()));
+                    }
+                }
+            }
+        }
+        let f = IssueFilter {
+            types_on,
+            selected,
+            methods_off,
+        };
         (f != IssueFilter {
             types_on: CAT_PASSIVE | CAT_ACTIVE | CAT_JAVASCRIPT,
             selected: None,
+            methods_off: Default::default(),
         })
         .then_some(f)
     }
@@ -310,6 +342,12 @@ impl IssueFilter {
     }
 }
 
+/// Whether detection method `method` may report the issue named `name`.
+pub fn method_allows(f: &IssueFilter, name: &str, method: &str) -> bool {
+    let id = crate::issues::issue_type_id(name) as u32;
+    !f.methods_off.contains(&(id, method.to_string()))
+}
+
 /// Whether checks for the issue named `name` may run and report under the
 /// filter. `active` says which kind of check asks, for issue types Burp does
 /// not have (WebProbe's own checks): active ones run while any active
@@ -332,6 +370,19 @@ static TYPE_CHECKS: std::sync::OnceLock<fn(u32) -> bool> = std::sync::OnceLock::
 /// check reports (called once at app startup; unregistered keeps selections).
 pub fn register_type_checks(f: fn(u32) -> bool) {
     let _ = TYPE_CHECKS.set(f);
+}
+
+static METHOD_CHECKS: std::sync::OnceLock<fn(u32, &str) -> bool> = std::sync::OnceLock::new();
+
+/// Register the lookup for [`method_has_check`].
+pub fn register_method_checks(f: fn(u32, &str) -> bool) {
+    let _ = METHOD_CHECKS.set(f);
+}
+
+/// Whether a check of its own is detection method `method` of issue type
+/// `id` (true while unregistered).
+pub fn method_has_check(id: u32, method: &str) -> bool {
+    METHOD_CHECKS.get().map(|f| f(id, method)).unwrap_or(true)
 }
 
 /// Whether any check reports the issue type (true while unregistered).

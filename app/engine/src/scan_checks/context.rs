@@ -294,8 +294,20 @@ impl ScanCtx {
 
     /// [`ScanCtx::runs`] for check `id`: its main issue type, or any other
     /// it may report, is wanted.
+    /// A check that is one detection method of its issue types runs only
+    /// for the types that method is on for.
     pub fn runs_check(&self, id: &str, issue: &str) -> bool {
-        self.runs(issue) || crate::scan::secondary_issues(id).any(|i| self.runs(i))
+        let wanted = |i: &str| self.runs(i) && self.method_on(id, i);
+        wanted(issue) || crate::scan::secondary_issues(id).any(wanted)
+    }
+
+    /// Whether check `id` may report issue `issue` by its detection method.
+    pub fn method_on(&self, id: &str, issue: &str) -> bool {
+        crate::scan::check_method(id).is_none_or(|m| {
+            crate::scan_config::run_config(&self.shared)
+                .lock()
+                .method_allowed(issue, m)
+        })
     }
 
     /// Report what a check proved (ids are assigned by the Issues list). Issue types Burp does not have (the

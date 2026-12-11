@@ -192,6 +192,10 @@ impl PointCheck for CodeInjectionTime {
             pt.sqli_reported,
         ) {
             let lang = hit.payload.lang;
+            if !cx.method_on(self.id(), lang.issue_name()) {
+                cx.progress();
+                return;
+            }
             let text = code_time_detail(
                 lang,
                 hit.payload.quote,

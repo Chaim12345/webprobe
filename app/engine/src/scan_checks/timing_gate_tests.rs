@@ -112,3 +112,25 @@ fn an_ordinary_request_waits_while_a_timed_probe_is_in_flight() {
         "the ordinary request reached the host while the timed probe was in flight"
     );
 }
+
+/// A detection method turned off for every type a check reports stops it;
+/// the other methods of the same types still run.
+#[test]
+fn a_check_whose_method_is_off_does_not_run() {
+    let shared = Arc::new(crate::net::Shared::in_memory());
+    let tree = serde_json::json!({"scanner":{"issues_reported":{"select_individual_issues":true,"selected_issues":[
+        {"type_index":"0x00100200","enabled":true,"detection_methods":[{"name":"Time delays","enabled":false}]},
+        {"type_index":"0x00100c00","enabled":true,"detection_methods":[{"name":"Time delays","enabled":false}]},
+        {"type_index":"0x00100e00","enabled":true,"detection_methods":[]}
+    ]}}});
+    let config = crate::scan_library::tree_to_config(&tree, &Default::default()).config;
+    *crate::scan_config::shared_config(&shared).lock() = config;
+    let cx = ctx(&shared, 9);
+    assert!(!cx.runs_check("active.sql-injection-time", "SQL injection"));
+    assert!(cx.runs_check("active.sql-injection-error", "SQL injection"));
+    // PHP's time method is off, Perl's is not: the time check still runs,
+    // for Perl.
+    assert!(cx.runs_check("active.code-injection-time", "Unidentified code injection"));
+    assert!(!cx.method_on("active.code-injection-time", "PHP code injection"));
+    assert!(cx.method_on("active.code-injection-time", "Perl code injection"));
+}

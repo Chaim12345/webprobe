@@ -197,3 +197,17 @@ check does report them, naming the language it proved, but only its main
 type ("Unidentified code injection") was registered. They are now registered
 as its other types. A selection that wants any of them runs the check, and
 none is listed as not applied.
+
+## Per-issue detection methods
+
+`selected_issues[].detection_methods` is applied for the checks that are one
+detection method of an issue type: OS command injection (Burp Collaborator,
+Time delays), SQL injection (Error messages, Boolean conditions, Time
+delays), PHP code injection (String echo) and the time-based code injection
+check (Time delays). A check runs only for the issue types its method is on
+for. The code injection check drops a finding in a language whose time
+method is off. "Audit checks - all except time-based detection methods" now
+applies in full. A method turned off for a type with no check of its own
+(the database-specific SQL methods, Burp Infiltrator) is listed as not
+applied. Methods are kept when the configuration is written back. The
+desktop editor does not show them yet.

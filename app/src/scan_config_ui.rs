@@ -345,6 +345,7 @@ fn issues_reported_editor(ui: &mut Ui, config: &mut crate::scan_config::ScanConf
     let mut f = config.issues.clone().unwrap_or(IssueFilter {
         types_on: ALL,
         selected: None,
+        methods_off: Default::default(),
     });
     let mut individual = f.selected.is_some();
     if ui
@@ -403,6 +404,7 @@ fn issues_reported_editor(ui: &mut Ui, config: &mut crate::scan_config::ScanConf
         != IssueFilter {
             types_on: ALL,
             selected: None,
+            methods_off: Default::default(),
         })
     .then_some(f);
     if new != config.issues {
