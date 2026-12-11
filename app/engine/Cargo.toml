@@ -31,6 +31,7 @@ webprobe-codec = { path = "../codec" }
 webprobe-crawl = { path = "../crawl" }
 webprobe-collab = { path = "../collab" }
 webprobe-h2 = { path = "../h2" }
+webprobe-h3 = { path = "../h3up" }
 webprobe-intruder = { path = "../intruder" }
 webprobe-js-static = { path = "../js_static" }
 webprobe-primitives = { path = "../primitives" }
@@ -67,4 +68,5 @@ webpki-roots.workspace = true
 keyring = { version = "4", optional = true }
 
 [dev-dependencies]
+webprobe-h3 = { path = "../h3up", features = ["test-origin"] }
 webprobe-core = { path = "../core" }

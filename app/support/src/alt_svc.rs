@@ -258,6 +258,15 @@ impl AltSvcCache {
             })
     }
 
+    /// Forgets `origin`'s alternatives: an HTTP/3 attempt to it failed, so
+    /// it is marked broken until it advertises again (RFC 7838 §2.4).
+    pub fn forget(&self, origin: &str) {
+        self.origins
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(origin);
+    }
+
     /// How many origins have entries (fresh or not).
     pub fn len(&self) -> usize {
         self.origins.lock().unwrap_or_else(|e| e.into_inner()).len()

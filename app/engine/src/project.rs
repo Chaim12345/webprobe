@@ -1942,6 +1942,10 @@ pub struct ProjectProxy {
     /// project_options.http.http1.enable_keep_alive, default off).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub http1_keep_alive: bool,
+    /// WebProbe's "Use HTTP/3 for servers that advertise it (Alt-Svc)"
+    /// (F-27 slice 3; Burp has no HTTP/3). Off by default.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub http3: bool,
     /// WebSocket match and replace (Burp's proxy.ws_match_replace_rules).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ws_match_replace_rules: Vec<webprobe_session::ws_rules::WsRule>,
@@ -1974,6 +1978,7 @@ impl Default for ProjectProxy {
             listener_http2: true,
             http2_enabled: true,
             http1_keep_alive: false,
+            http3: false,
             ws_match_replace_rules: Vec::new(),
             ws_match_replace_disable_out_of_scope: false,
             match_replace_disable_out_of_scope: false,
@@ -4677,6 +4682,7 @@ mod tests {
                     ..Default::default()
                 },
                 http1_keep_alive: true,
+                http3: true,
                 listener_http2: false,
                 http2_enabled: false,
                 ws_match_replace_rules: vec![webprobe_session::ws_rules::WsRule::new(

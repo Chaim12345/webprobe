@@ -640,6 +640,30 @@ pub fn http2_setting(app: &mut App, ui: &mut Ui) {
         webprobe_core::scan_config::apply_http_options(&app.shared, &http);
     }
     ui.add_space(10.0);
+    heading(ui, "HTTP/3");
+    let mut h3 = app
+        .shared
+        .conn
+        .http3
+        .load(std::sync::atomic::Ordering::SeqCst);
+    if ui
+        .checkbox(
+            &mut h3,
+            "Use HTTP/3 for servers that advertise it (Alt-Svc)",
+        )
+        .on_hover_text(
+            "WebProbe only; Burp has no HTTP/3. HTTPS requests on a direct route go over \
+             QUIC to servers whose Alt-Svc header offered h3, and fall back to HTTP/2 or \
+             HTTP/1.1 when that fails. Off by default; WEBPROBE_H3=1 turns it on at start.",
+        )
+        .changed()
+    {
+        app.shared
+            .conn
+            .http3
+            .store(h3, std::sync::atomic::Ordering::SeqCst);
+    }
+    ui.add_space(10.0);
     heading(ui, "HTTP/1");
     let mut keep = webprobe_core::scan_config::http_options(&app.shared).keep_alive;
     if ui

@@ -543,6 +543,23 @@ pub fn send_tls_inner(
     // Capture the effective TLS policy once: the pool key and any fresh
     // connection's TLS config below come from the same snapshot.
     let policy = EffectiveTlsPolicy::capture(shared, host);
+    // F-27 slice 3c: HTTP/3 to an origin that advertised it in Alt-Svc,
+    // when switched on, on a direct route, with no protocol pinned by the
+    // sender and no custom SNI. A failure before the request left falls
+    // through to TCP below; one after it is this request's error, since
+    // sending it again could repeat a write.
+    if shared.conn.http3.load(Ordering::SeqCst)
+        && matches!(config.kind, webprobe_upstream::upstream::UpstreamKind::None)
+        && want_h2.is_none()
+        && !force_h2
+        && !custom_sni
+    {
+        match send_h3(shared, &policy, host, port, &req, sink.as_deref_mut()) {
+            H3Send::Answered(answered) => return Ok(answered),
+            H3Send::Failed(error) => return Err(error),
+            H3Send::Fallback => {}
+        }
+    }
     let h2key = h2_pool_key(&policy, host, port, &config, want_h2);
     // The HTTP/1 pool discriminates the same way (route and TLS policy).
     let key = (
@@ -810,6 +827,89 @@ use webprobe_support::hist::Timing;
 /// What [`exchange`] and the HTTP/2 sends return: the response, the
 /// protocol the exchange used, and its timing where it was measured.
 pub type Answered = (Vec<u8>, &'static str, Option<Timing>);
+
+/// What [`send_h3`] did with a request.
+enum H3Send {
+    /// Answered over HTTP/3.
+    Answered(Answered),
+    /// No advertised endpoint, or the attempt failed before the request
+    /// left: the caller goes on over TCP.
+    Fallback,
+    /// Failed after the request may have reached the origin: this is the
+    /// request's result, and the caller must not send it again.
+    Failed(String),
+}
+
+/// One HTTPS send over HTTP/3 (F-27 slice 3c) to the endpoint `host:port`
+/// advertised in Alt-Svc. A failed endpoint is forgotten until the origin
+/// advertises it again (RFC 7838 §2.4).
+fn send_h3(
+    shared: &Shared,
+    policy: &EffectiveTlsPolicy,
+    host: &str,
+    port: u16,
+    req: &[u8],
+    sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
+) -> H3Send {
+    let origin = format!("https://{host}:{port}");
+    let Some(endpoint) = shared
+        .egress
+        .alt_svc
+        .h3_for(&origin, host, std::time::Instant::now())
+    else {
+        return H3Send::Fallback;
+    };
+    #[cfg(test)]
+    if scanner_send_admission(shared).is_err() {
+        return H3Send::Fallback;
+    }
+    let tls = policy.config_with_choice(None);
+    let resp = match webprobe_h3::send(
+        &endpoint.host,
+        endpoint.port,
+        host,
+        req,
+        &tls,
+        Duration::from_millis(READ_TIMEOUT_MS),
+    ) {
+        Ok(resp) => resp,
+        Err(e) => {
+            shared.egress.alt_svc.forget(&origin);
+            if e.may_have_reached_origin() {
+                return H3Send::Failed(e.to_string());
+            }
+            return H3Send::Fallback;
+        }
+    };
+    let Some(sink) = sink else {
+        return H3Send::Answered((resp, "HTTP/3", None));
+    };
+    // The head as a sink reads it: no framing header. The whole response is
+    // in hand, so streaming is one write.
+    let Some(end) = resp.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return H3Send::Failed("HTTP/3 response without a header end".into());
+    };
+    let end = end + 4;
+    let head = &resp[..end];
+    let bare: Vec<u8> = {
+        let text = String::from_utf8_lossy(head);
+        text.split("\r\n")
+            .filter(|l| !l.to_ascii_lowercase().starts_with("content-length:"))
+            .collect::<Vec<_>>()
+            .join("\r\n")
+            .into_bytes()
+    };
+    H3Send::Answered(match sink.head(&bare) {
+        webprobe_support::streaming::BodyMode::Buffer => (resp, "HTTP/3", None),
+        webprobe_support::streaming::BodyMode::HeadOnly => (bare, "HTTP/3", None),
+        webprobe_support::streaming::BodyMode::Stream => {
+            let ok = sink.wire(&resp).is_ok();
+            sink.payload(&resp[end..]);
+            sink.end(ok);
+            (bare, "HTTP/3", None)
+        }
+    })
+}
 
 fn nanos(d: std::time::Duration) -> u64 {
     u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
