@@ -145,6 +145,42 @@ impl LiveCrawlOptions {
     }
 }
 
+/// The URL scope a `crawler.live_passive_crawl` object gives a live task:
+/// `scope_type` "suite" is suite scope; "custom" is the enabled include
+/// prefixes of `custom_scope` (simple mode). None when the object names no
+/// scope, or one a live task cannot hold (advanced mode, exclusions).
+pub fn live_crawl_scope(v: &serde_json::Value) -> Option<LiveUrlScope> {
+    match v.get("scope_type")?.as_str()? {
+        "suite" => Some(LiveUrlScope::Suite),
+        "custom" => {
+            let custom = v.get("custom_scope")?;
+            let advanced = custom
+                .get("advanced_mode")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            let excludes = custom
+                .get("exclude")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|e| !e.is_empty());
+            if advanced || excludes {
+                return None;
+            }
+            let prefixes = custom
+                .get("include")?
+                .as_array()?
+                .iter()
+                .filter(|e| e.get("enabled").and_then(serde_json::Value::as_bool) != Some(false))
+                .filter_map(|e| e.get("prefix").and_then(serde_json::Value::as_str))
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(str::to_string)
+                .collect();
+            Some(LiveUrlScope::Custom(prefixes))
+        }
+        _ => None,
+    }
+}
+
 /// The submissions of the GET forms in `resp`, the page at `page_url`, as
 /// (origin, host, path): the action with the fields' page values as the
 /// query. (A form's bare action is already one of the page's links.)
@@ -899,6 +935,36 @@ mod tests {
             all.contains(&"http://other.test/x?z=".to_string()),
             "{all:?}"
         );
+    }
+
+    /// `crawler.live_passive_crawl.scope_type` / `custom_scope`: suite
+    /// scope, or the enabled simple-mode include prefixes; advanced mode
+    /// and exclusions are not something a live task holds.
+    #[test]
+    fn live_crawl_scope_reads_burps_scope_type() {
+        use serde_json::json as j;
+        assert_eq!(
+            live_crawl_scope(&j!({"scope_type": "suite", "custom_scope": {"include": []}})),
+            Some(LiveUrlScope::Suite)
+        );
+        assert_eq!(
+            live_crawl_scope(&j!({"scope_type": "custom", "custom_scope": {
+                "advanced_mode": false, "exclude": [],
+                "include": [{"enabled": true, "prefix": "https://a.test/api"},
+                            {"enabled": false, "prefix": "https://b.test/"}]}})),
+            Some(LiveUrlScope::Custom(vec!["https://a.test/api".into()]))
+        );
+        assert_eq!(
+            live_crawl_scope(&j!({"scope_type": "custom", "custom_scope": {
+                "advanced_mode": true, "include": []}})),
+            None
+        );
+        assert_eq!(
+            live_crawl_scope(&j!({"scope_type": "custom", "custom_scope": {
+                "include": [], "exclude": [{"enabled": true, "prefix": "https://a.test/x"}]}})),
+            None
+        );
+        assert_eq!(live_crawl_scope(&j!({"add_links": true})), None);
     }
 
     /// #1028 review: a custom prefix matches at URL boundaries.

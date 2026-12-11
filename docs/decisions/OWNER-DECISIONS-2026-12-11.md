@@ -79,7 +79,7 @@ Still not applied after this slice, by key family (each a slice of its own):
 - `crawler.crawl_optimization.crawl_strategy` and the idle/navigation thresholds.
 - `scanner.javascript_analysis.request_missing_dependencies` and `fetch_out_of_scope_resources`: WebProbe's DOM probe fetches only same-origin resources on purpose (an egress blockade), so these stay off.
 - `crawler.crawl_optimization.crawl_strategy`, `dom_idle_threshold`, `network_idle_threshold`, `await_navigation_timeout`: Burp's documentation describes only "Fastest" (request pages directly, no state reset, which WebProbe's browser crawl already does). It gives no units or defaults for the thresholds, so they are not guessed at.
-- `crawler.live_passive_crawl.scope_type` other than suite and `custom_scope`: the custom scope format is not in any built-in. A live task's own URL scope (Everything, suite scope or custom prefixes) is chosen in the task.
+- `crawler.live_passive_crawl.custom_scope` in advanced mode, or with exclusions: a live task's URL scope holds include prefixes only.
 - `scanner.audit_optimization.maintain_session`: WebProbe has no crawl-path session replay to turn on or off.
 
 ## #609 / #763: baseline re-scan
@@ -271,4 +271,14 @@ Still not applied: `scanner.audit_optimization.maintain_session`. The audit
 sends each item's request with the cookies it was captured with; it does not
 replay crawl paths or update cookies between requests, so neither value is
 claimed.
+
+## Live passive crawl scope
+
+`crawler.live_passive_crawl.scope_type` and `custom_scope` are applied when
+a library configuration is picked in a new live task's crawl settings:
+"suite" sets the task's URL scope to suite scope, and "custom" in simple
+mode sets it to the enabled include prefixes. Advanced mode and exclusions
+have no place in a live task's URL scope, so a configuration with them is
+reported, and the scope is left as chosen. Burp's "Add requested item to
+site map" built-in is now applied in full.
 

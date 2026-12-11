@@ -658,6 +658,8 @@ pub const APPLIED: &[&str] = &[
     "crawler.live_passive_crawl.add_same_domain",
     "crawler.live_passive_crawl.add_all_urls",
     "crawler.live_passive_crawl.add_form_submissions",
+    "crawler.live_passive_crawl.scope_type",
+    "crawler.live_passive_crawl.custom_scope.include",
     "scanner.modifying_parameter_locations.url_to_body",
     "scanner.modifying_parameter_locations.url_to_cookie",
     "scanner.modifying_parameter_locations.body_to_url",
@@ -864,11 +866,24 @@ fn not_applied_impl(configs: &[&LibraryConfig], scope_applied: bool) -> Vec<Stri
             // level or under `project_options`. On an options import so is
             // target.scope: `scope_from_options` applies it and writes its
             // own precise note when a rule cannot be read (#855).
-            let applied_elsewhere = matches!(
-                stripped,
-                "http.http2.enable_http2" | "http.http1.enable_keep_alive"
-            ) || scope_applied
-                && (stripped == "target.scope" || stripped.starts_with("target.scope."));
+            // A live crawl's custom scope in simple mode with no exclusion
+            // is what a live task's URL scope holds (`live_crawl_scope`).
+            let plain_custom_scope = match p.as_str() {
+                "crawler.live_passive_crawl.custom_scope.advanced_mode" => {
+                    get_path(&c.tree, &p).and_then(Value::as_bool) == Some(false)
+                }
+                "crawler.live_passive_crawl.custom_scope.exclude" => get_path(&c.tree, &p)
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty),
+                _ => false,
+            };
+            let applied_elsewhere = plain_custom_scope
+                || matches!(
+                    stripped,
+                    "http.http2.enable_http2" | "http.http1.enable_keep_alive"
+                )
+                || scope_applied
+                    && (stripped == "target.scope" || stripped.starts_with("target.scope."));
             // Keys whose value is what WebProbe always does.
             let fixed = FIXED
                 .iter()
@@ -1121,6 +1136,27 @@ mod tests {
 
     /// `scanner.error_handling` and `crawler.error_handling` are applied,
     /// written back and not reported as ignored.
+    /// Burp's "Add requested item to site map" built-in, as shipped: every
+    /// key is applied (its suite scope sets the live task's URL scope).
+    #[test]
+    fn the_add_requested_item_builtin_is_fully_applied() {
+        let c = cfg(
+            "Add requested item to site map",
+            r#"{"crawler":{"live_passive_crawl":{"add_links":false,"add_form_submissions":false,"add_all_urls":false,"add_item_itself":true,"add_same_domain":false,"add_urls_in_scope":false,"custom_scope":{"advanced_mode":false,"exclude":[],"include":[]},"scope_type":"suite"}}}"#,
+        );
+        assert!(not_applied(&[&c]).is_empty(), "{:?}", not_applied(&[&c]));
+        let excluding = cfg(
+            "x",
+            r#"{"crawler":{"live_passive_crawl":{"custom_scope":{"advanced_mode":true,"exclude":[{"enabled":true,"prefix":"https://a.test/"}],"include":[]},"scope_type":"custom"}}}"#,
+        );
+        assert_eq!(
+            not_applied(&[&excluding]).len(),
+            2,
+            "{:?}",
+            not_applied(&[&excluding])
+        );
+    }
+
     #[test]
     fn keys_holding_what_webprobe_always_does_are_not_reported() {
         let same = cfg(

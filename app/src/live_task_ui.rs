@@ -302,6 +302,9 @@ fn config_step(app: &mut App, ui: &mut Ui) {
 /// set here, or taken from a library configuration that has them.
 fn crawl_options(app: &mut App, ui: &mut Ui) {
     let configs = app.dash.scan_lib.live_crawl_configs();
+    // A library configuration's scope_type / custom_scope sets the task's
+    // URL scope (Task details) as well.
+    let mut picked_scope = None;
     let o = &mut app.dash.new_live.crawl;
     egui::ComboBox::from_id_salt("new_live_crawl_config")
         .selected_text("Use a library configuration ...")
@@ -313,6 +316,7 @@ fn crawl_options(app: &mut App, ui: &mut Ui) {
             for (name, tree) in &configs {
                 if ui.selectable_label(false, name).clicked() {
                     *o = net::LiveCrawlOptions::default().from_tree(tree);
+                    picked_scope = net::live_crawl_scope(tree);
                 }
             }
         });
@@ -331,12 +335,25 @@ fn crawl_options(app: &mut App, ui: &mut Ui) {
     });
     ui.checkbox(
         &mut o.add_form_submissions,
-        "Add the targets of forms in its response",
+        "Add the submissions of GET forms in its response",
     );
     hint(
         ui,
         "Proxy items are in the history, which the site map shows, whatever is chosen here. The task sends no requests of its own.",
     );
+    if let Some(scope) = picked_scope {
+        (app.dash.new_live_scope, app.dash.new_live_custom) = scope_fields(&scope);
+    }
+}
+
+/// The dialog's URL scope fields for `scope`: the inverse of [`task_of`]'s
+/// reading of them.
+fn scope_fields(scope: &LiveUrlScope) -> (usize, String) {
+    match scope {
+        LiveUrlScope::Everything => (0, String::new()),
+        LiveUrlScope::Suite => (1, String::new()),
+        LiveUrlScope::Custom(prefixes) => (2, prefixes.join("\n")),
+    }
 }
 
 /// Step 3: the resource pool. Live passive tasks send no requests, so they
@@ -361,6 +378,14 @@ mod tests {
         let mut d = draft();
         d.repeater = true;
         d.skip_duplicates = true;
+        for scope in [
+            LiveUrlScope::Everything,
+            LiveUrlScope::Suite,
+            LiveUrlScope::Custom(vec!["https://a.test/api".into(), "https://b.test/".into()]),
+        ] {
+            let (i, text) = scope_fields(&scope);
+            assert_eq!(task_of(&d, i, &text).unwrap().url_scope, scope);
+        }
         let t = task_of(&d, 2, " https://a.test/api \n\n").unwrap();
         assert_eq!(
             t.url_scope,
