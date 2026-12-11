@@ -1589,6 +1589,8 @@ pub fn dispatch(
             // #633: which tools' traffic updates the cookie jar, and the
             // session macros (shape from a Burp 2026.7.3 export).
             crate::burp_config::add_cookie_jar_options(&mut all, &shared.session.cookie_jar.lock().update_from);
+            // connections.timeouts, as the desktop's project options export.
+            crate::burp_config::add_timeouts_options(&mut all, &webprobe_support::dns::project_timeouts());
             if let Some(s) = all.get_mut("sessions").and_then(Value::as_object_mut) {
                 let macros = shared.session.macros.lock().clone();
                 s.insert("macros".into(), crate::burp_config::export_macros(&macros));
@@ -1731,6 +1733,13 @@ pub fn dispatch(
                     }
                 }
                 switch_parts.push(format!("cookie jar updated from: {}", if jar.update_from.is_empty() { "no tool".to_string() } else { jar.update_from.join(", ") }));
+            }
+            if let Some(t) = crate::burp_config::timeouts_from_options(&tree, &mut notes) {
+                switch_parts.push(format!(
+                    "timeouts (ms): connect {}, normal {}, open-ended {}",
+                    t.connect_timeout, t.normal_timeout, t.open_ended_response_timeout
+                ));
+                webprobe_support::dns::set_project_timeouts(t);
             }
             let switch_line: String = switch_parts.iter().map(|p| format!(", {p}")).collect();
             if let Some(scope) = crate::burp_config::scope_from_options(&tree, &mut notes) {
@@ -2742,6 +2751,45 @@ mod tests {
         assert!(
             names(json!({"tasks": [10]})).is_empty(),
             "merged into the listed one"
+        );
+    }
+
+    /// `connections.timeouts` through the Montoya bridge: exported in Burp's
+    /// key names (ms) and applied on import, as the desktop's project
+    /// options load does. Only the failed-lookup lifetime is changed here,
+    /// since the timeouts are process-wide and other tests send.
+    #[test]
+    fn project_options_carry_the_connection_timeouts() {
+        let shared = crate::net::Shared::new();
+        let before = webprobe_support::dns::project_timeouts();
+        let export = || -> Value {
+            let text = dispatch(&shared, "x", "suite.project-options", &json!({})).unwrap();
+            serde_json::from_str(text.as_str().unwrap()).unwrap()
+        };
+        let t = &export()["project_options"]["connections"]["timeouts"];
+        assert_eq!(t["connect_timeout"], json!(before.connect_timeout), "{t}");
+        let changed = before.failed_domain_name_resolution_timeout + 1;
+        let text = json!({"project_options": {"connections": {"timeouts": {
+            "connect_timeout": before.connect_timeout,
+            "normal_timeout": before.normal_timeout,
+            "open_ended_response_timeout": before.open_ended_response_timeout,
+            "domain_name_resolution_timeout": before.domain_name_resolution_timeout,
+            "failed_domain_name_resolution_timeout": changed,
+        }}}})
+        .to_string();
+        dispatch(
+            &shared,
+            "x",
+            "suite.import-project-options",
+            &json!({ "json": text }),
+        )
+        .unwrap();
+        let now = webprobe_support::dns::project_timeouts();
+        webprobe_support::dns::set_project_timeouts(before);
+        assert_eq!(now.failed_domain_name_resolution_timeout, changed);
+        assert!(
+            shared.events.lock().join("\n").contains("timeouts (ms)"),
+            "the import's log line names them"
         );
     }
 
