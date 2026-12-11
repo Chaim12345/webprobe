@@ -439,3 +439,10 @@ takes OpenAPI, SOAP WSDL and Postman collections. Now:
   (XML) adds the items (request, response, comment) to Proxy history, and
   `webprobe-headless scan --burp-items FILE` audits them. Burp's binary
   project format is not read; Burp still cannot open a WebProbe file.
+
+## Vulnerable-JS check without a Burp jar (review G-4)
+
+- **Decision:** WebProbe does not ship a retire.js repository; it reads Burp's from burpsuite.jar when there is one, else retire.js's own `jsrepository-v4.json`, downloaded in one step to `~/.config/webprobe/RetireJS/jsrepository.json` (or named by `WEBPROBE_RETIREJS`). Shipping a copy would go stale; the file changes weekly.
+- **Start-up note:** `webprobe-headless scan` prints `note: …` naming the missing file and the download step when the check is on and has no repository, so an empty result is not mistaken for a clean one. The desktop app already shows the same note beside the check in the scan configuration.
+- **Version text:** for `jquery-1.8.1.min.js` the reported version is `1.8.1.min`, because the `§§version§§` placeholder is Burp's own pattern (`[0-9][0-9.a-z_\\-]+`, greedy). The version comparison still flags it. Kept as Burp's behaviour; not verified against Burp's output for that file name.
+- **Checked:** on an empty `HOME`, a headless scan of a page loading `jquery-1.8.1.min.js` reported no issue and printed the note; after the one `curl` it reported "Vulnerable JavaScript dependency". The engine test `real_repository_loads_when_given` now also asserts the jQuery rows when `WEBPROBE_RETIREJS` is set.

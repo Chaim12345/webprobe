@@ -8,9 +8,9 @@
     "p1": 58,
     "p2": 37,
     "by_status": {
-      "done": 150,
+      "done": 151,
       "rejected": 3,
-      "todo": 13
+      "todo": 12
     }
   },
   "tasks": [
@@ -1807,7 +1807,8 @@
       "title": "Vulnerable-JS check without a Burp jar",
       "acceptance": "A clean machine reports the vulnerable jQuery row after one documented step.",
       "effort": "S",
-      "status": "todo",
+      "status": "done",
+      "evidence": "PR #1452: README one-step download, headless start-up note, real-repository test; clean-HOME headless scan reported the jQuery 1.8.1 row after the step.",
       "notes": "Needs network access to the retire.js repository."
     },
     {

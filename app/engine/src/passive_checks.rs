@@ -1781,10 +1781,14 @@ mod tests {
     }
 
     fn vuln_js(e: &HistEntry) -> Vec<ScanIssue> {
+        retire_with(&repo(), e)
+    }
+
+    fn retire_with(r: &retirejs::Repository, e: &HistEntry) -> Vec<ScanIssue> {
         let resp = e.resp_raw.clone().unwrap();
         let cx = PassiveCtx::new(e, &resp, None, &|_| true);
         let mut v = Vec::new();
-        retirejs::run_with(&repo(), &cx, &mut v);
+        retirejs::run_with(r, &cx, &mut v);
         v
     }
 
@@ -1953,6 +1957,17 @@ mod tests {
             "jquery's back-reference and lodash's look-behind are rewritten: {:?}",
             r.skipped
         );
+        // The roadmap's acceptance row: an old jQuery, by URL and by content.
+        let by_url = retire_with(&r, &ex("/js/jquery-1.8.1.min.js", true, JS, "x"));
+        assert_eq!(by_url.len(), 1);
+        assert!(
+            by_url[0].detail.contains("version <strong>1.8.1"),
+            "{}",
+            by_url[0].detail
+        );
+        let body = "/*! jQuery v1.8.1 jquery.com | jquery.org/license */ var x;";
+        assert_eq!(retire_with(&r, &ex("/app.js", true, JS, body)).len(), 1);
+        assert!(retire_with(&r, &ex("/js/jquery-3.7.1.min.js", true, JS, "x")).is_empty());
     }
 
     #[test]

@@ -286,7 +286,7 @@ impl Lookup {
         looked.iter().find(|p| p.is_file()).cloned().ok_or(Missing {
             what: "a retire.js repository (retirejs_repository.json or jsrepository.json)",
             looked,
-            how: "\"Vulnerable JavaScript dependency\" is not checked. Set WEBPROBE_RETIREJS to a retire.js jsrepository.json, set WEBPROBE_BURP_JAR to your burpsuite.jar, or extract resources/ from it and set WEBPROBE_BURP_RESOURCES.",
+            how: "\"Vulnerable JavaScript dependency\" is not checked. Download retire.js's repository (https://raw.githubusercontent.com/RetireJS/retire.js/master/repository/jsrepository-v4.json) to ~/.config/webprobe/RetireJS/jsrepository.json, or set WEBPROBE_RETIREJS to it, set WEBPROBE_BURP_JAR to your burpsuite.jar, or extract resources/ from it and set WEBPROBE_BURP_RESOURCES.",
         })
     }
 

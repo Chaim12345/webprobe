@@ -1313,6 +1313,19 @@ fn pick_collaborator(
     }
 }
 
+/// Says at scan start when the vulnerable-JavaScript check is on but has no
+/// retire.js repository (roadmap review G-4): without it the check reports
+/// nothing, which would otherwise look like a clean result.
+fn vulnerable_js_note(shared: &net::Shared) {
+    let id = scan::retirejs::CH_VULNERABLE_JS.id;
+    if !scan_config::run_config(shared).lock().check_enabled(id) {
+        return;
+    }
+    if let Some(note) = scan::check_note(id) {
+        eprintln!("note: {note}");
+    }
+}
+
 fn scan_urls(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
     let (
@@ -1505,6 +1518,7 @@ fn scan_urls(mut args: Vec<String>) {
             Err(why) => eprintln!("{file}: {}: {why}", r.name),
         }
     }
+    vulnerable_js_note(&shared);
     if !sent.is_empty() {
         scan::audit_requests(&shared, sent);
     }
