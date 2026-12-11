@@ -93,7 +93,11 @@ fn a_request_goes_over_http3_and_returns_a_raw_response() {
     )
     .expect("HTTP/3 exchange");
     let text = String::from_utf8(out).unwrap();
-    assert!(text.starts_with("HTTP/3 200 OK\r\n"), "{text}");
+    assert!(text.starts_with("HTTP/1.1 200\r\n"), "{text}");
+    assert!(
+        text.contains("content-length: 10\r\n") || text.contains("Content-Length: 10\r\n"),
+        "{text}"
+    );
     assert!(text.contains("x-echo-path: /api/items\r\n"), "{text}");
     assert!(
         text.contains("x-echo-authority: localhost:8443\r\n"),
@@ -152,4 +156,21 @@ fn requests_that_http3_cannot_carry_are_refused_before_any_packet() {
     )
     .unwrap_err();
     assert!(matches!(e, H3Error::Request(_)), "{e}");
+}
+
+#[test]
+fn the_response_drops_framing_and_connection_headers() {
+    let head = http::Response::builder()
+        .status(404)
+        .header("content-length", "999")
+        .header("transfer-encoding", "chunked")
+        .header("connection", "close")
+        .header("x-kept", "1")
+        .body(())
+        .unwrap();
+    let raw = render_response(&head, b"gone");
+    assert_eq!(
+        raw,
+        b"HTTP/1.1 404\r\nx-kept: 1\r\nContent-Length: 4\r\n\r\ngone"
+    );
 }

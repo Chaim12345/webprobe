@@ -2,9 +2,9 @@
 //!
 //! [`send`] takes a raw HTTP/1.1-shaped request, sends it over QUIC and
 //! HTTP/3 to an endpoint the origin advertised in `Alt-Svc`, and returns
-//! the response in the same raw shape (`HTTP/3 200 OK` status line,
-//! header lines, then the body), so history, the scanner and Repeater read
-//! it like any other. QUIC comes from quinn and HTTP/3 from h3; nothing
+//! the response in the HTTP/1.1 shape the HTTP/2 client also gives
+//! (`HTTP/1.1 200`, header lines, `Content-Length`, body), so history,
+//! the scanner and Repeater read it like any other. QUIC comes from quinn and HTTP/3 from h3; nothing
 //! here frames QUIC or QPACK by hand. Every call has a deadline, and the
 //! caller falls back to TCP on any error.
 
@@ -97,22 +97,23 @@ fn parse_request(raw: &[u8]) -> Result<Parsed, H3Error> {
     })
 }
 
-/// The raw response: status line, header lines, blank line, body.
-fn render_response(head: &http::Response<()>, body: &[u8]) -> Vec<u8> {
-    let status = head.status();
-    let mut out = format!(
-        "HTTP/3 {} {}\r\n",
-        status.as_u16(),
-        status.canonical_reason().unwrap_or("")
-    )
-    .into_bytes();
+/// The response in the HTTP/1.1 shape the rest of the app reads, as the
+/// HTTP/2 client gives it: `HTTP/1.1 <status>`, the header lines without
+/// framing or connection headers, then `Content-Length` and the body. The
+/// caller records the protocol (`HTTP/3`) beside it.
+pub fn render_response(head: &http::Response<()>, body: &[u8]) -> Vec<u8> {
+    let mut out = format!("HTTP/1.1 {}\r\n", head.status().as_u16()).into_bytes();
     for (name, value) in head.headers() {
-        out.extend_from_slice(name.as_str().as_bytes());
+        let lower = name.as_str();
+        if lower == "content-length" || DROPPED.contains(&lower) {
+            continue;
+        }
+        out.extend_from_slice(lower.as_bytes());
         out.extend_from_slice(b": ");
         out.extend_from_slice(value.as_bytes());
         out.extend_from_slice(b"\r\n");
     }
-    out.extend_from_slice(b"\r\n");
+    out.extend_from_slice(format!("Content-Length: {}\r\n\r\n", body.len()).as_bytes());
     out.extend_from_slice(body);
     out
 }
