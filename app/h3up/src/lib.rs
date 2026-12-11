@@ -14,6 +14,11 @@ use std::time::Duration;
 
 use bytes::{Buf, Bytes};
 
+/// The longest a QUIC handshake may take. Kept short: where UDP is blocked
+/// the handshake gets no answer at all, and the caller then falls back to
+/// TCP after this long, not after the whole deadline.
+pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
+
 /// The largest response body read; past it the call fails.
 pub const MAX_BODY: usize = 64 * 1024 * 1024;
 
@@ -168,10 +173,10 @@ async fn exchange(
     };
     let mut endpoint = quinn::Endpoint::client(bind).map_err(|e| q(&e))?;
     endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic)));
-    let conn = endpoint
-        .connect(addr, server_name)
-        .map_err(|e| q(&e))?
+    let connecting = endpoint.connect(addr, server_name).map_err(|e| q(&e))?;
+    let conn = tokio::time::timeout(CONNECT_TIMEOUT, connecting)
         .await
+        .map_err(|_| H3Error::Timeout)?
         .map_err(|e| q(&e))?;
     let (mut driver, mut sender) = h3::client::new(h3_quinn::Connection::new(conn))
         .await
@@ -213,6 +218,9 @@ async fn exchange(
     endpoint.close(0u32.into(), b"done");
     Ok(render_response(&head, &body))
 }
+
+#[cfg(any(test, feature = "test-origin"))]
+pub mod test_origin;
 
 #[cfg(test)]
 mod tests;

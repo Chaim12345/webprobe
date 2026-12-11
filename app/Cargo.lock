@@ -7117,6 +7117,7 @@ dependencies = [
  "webprobe-core",
  "webprobe-crawl",
  "webprobe-h2",
+ "webprobe-h3",
  "webprobe-intruder",
  "webprobe-js-static",
  "webprobe-primitives",
