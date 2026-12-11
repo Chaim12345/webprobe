@@ -401,9 +401,11 @@ impl crate::scan::timing::client_desync::PairSend for DesyncSender<'_> {
 /// without a body: high severity; firm when a gadget's response came back
 /// to the smuggled request, tentative otherwise.
 ///
-/// Not registered in `interface.rs` yet (#1428): its 62 s pause pass holds
-/// WebProbe's one-at-a-time task queue, where Burp runs the next audit
-/// alongside it.
+/// Registered last in `REQUEST_CHECKS`, and run beside the rest of its audit
+/// (`beside`): Burp sends the pair about 2 s into the audit and its other
+/// checks go on during the 62 s pause (golden montoya-scanner). Run inline,
+/// the pause left an audit sending nothing for over 30 s, so the scanner
+/// corpus extension saw it as finished before its own checks had run.
 pub struct ClientSideDesync;
 
 impl RequestCheck for ClientSideDesync {
@@ -415,6 +417,9 @@ impl RequestCheck for ClientSideDesync {
     }
     fn scope(&self) -> Scope {
         Scope::Host
+    }
+    fn beside(&self) -> bool {
+        true
     }
     fn run(&self, cx: &ScanCtx) {
         use crate::scan::timing::client_desync::{

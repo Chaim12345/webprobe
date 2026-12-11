@@ -456,6 +456,7 @@ fn registry_order_is_pinned() {
             ("active.graphql-endpoint-discovered", Scope::Host, None),
             ("active.web-cache-poisoning", Scope::Request, None),
             ("active.web-cache-deception", Scope::Request, None),
+            ("active.client-side-desync", Scope::Host, None),
         ]
     );
     let mut ids: Vec<&str> = points

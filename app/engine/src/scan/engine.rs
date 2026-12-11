@@ -178,25 +178,27 @@ pub fn start_active_scan_collecting(
                     host_scope,
                     collect_gen,
                 );
-                checks::run_stored_seeding(&cx, &points);
-                if shared.scan_cfg.concurrency() > 1 {
-                    // AR-05: the request-level checks do not wait for the
-                    // insertion points; they run beside them.
-                    let context = crate::net::SendContext::capture();
-                    std::thread::scope(|scope| {
-                        scope.spawn(|| {
-                            let _worker = webprobe_support::util::enter_worker("scan-request");
-                            let _context = context.install();
-                            checks::run_request_checks(&cx);
+                checks::with_beside_checks(&cx, || {
+                    checks::run_stored_seeding(&cx, &points);
+                    if shared.scan_cfg.concurrency() > 1 {
+                        // AR-05: the request-level checks do not wait for the
+                        // insertion points; they run beside them.
+                        let context = crate::net::SendContext::capture();
+                        std::thread::scope(|scope| {
+                            scope.spawn(|| {
+                                let _worker = webprobe_support::util::enter_worker("scan-request");
+                                let _context = context.install();
+                                checks::run_request_checks(&cx);
+                            });
+                            checks::run_point_checks(&cx, &points);
                         });
+                    } else {
                         checks::run_point_checks(&cx, &points);
-                    });
-                } else {
-                    checks::run_point_checks(&cx, &points);
-                    checks::run_request_checks(&cx);
-                }
-                checks::run_extension_checks(&cx, &points);
-                checks::run_bcheck_checks(&cx, &points);
+                        checks::run_request_checks(&cx);
+                    }
+                    checks::run_extension_checks(&cx, &points);
+                    checks::run_bcheck_checks(&cx, &points);
+                });
                 // A scan on its own runs stage A4 now; a batch runs it once its
                 // last item is done (`run_stored_stage_claimed`).
                 if !shared.scan.run().stored.in_batch() {
@@ -444,10 +446,12 @@ impl ExperimentalEngine {
                 0,
             );
             let baseline_complete = cx.baseline.resp.is_some();
-            checks::run_stored_seeding(&cx, &points);
-            checks::run_point_checks(&cx, &points);
-            checks::run_request_checks(&cx);
-            checks::run_extension_checks(&cx, &points);
+            checks::with_beside_checks(&cx, || {
+                checks::run_stored_seeding(&cx, &points);
+                checks::run_point_checks(&cx, &points);
+                checks::run_request_checks(&cx);
+                checks::run_extension_checks(&cx, &points);
+            });
             baseline_complete
         }));
         drop(installed);

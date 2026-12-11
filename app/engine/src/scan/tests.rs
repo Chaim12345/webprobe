@@ -3141,6 +3141,9 @@ const CHARACTERISATION_ISSUES: &[(&str, &str, &str, &str)] = &[
         "Tentative",
         "/search",
     ),
+    // #1419: /search answers without reading a declared body, so the pair's
+    // second request gets its own response on the same connection.
+    ("Client-side desync", "high", "Tentative", "/search"),
     ("Cross-origin resource sharing", "info", "Certain", "/board"),
     ("Cross-origin resource sharing", "info", "Certain", "/go"),
     ("Cross-origin resource sharing", "info", "Certain", "/item"),
