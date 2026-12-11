@@ -2355,6 +2355,116 @@ fn r10_graphql_checks_against_a_live_lab() {
     );
 }
 
+/// F-02 (#1296) acceptance: all five GraphQL issue types against a
+/// permissive lab, and none of the three misconfigurations against a
+/// hardened one (introspection off, no field suggestions, JSON only).
+#[test]
+fn f02_graphql_pack_all_five_and_nothing_on_a_hardened_server() {
+    fn reply(ct: &str, status: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+    let gql = |hardened: bool| {
+        move |_method: &str, path: &str, raw: &str| {
+            let json = raw
+                .split_once("\r\n\r\n")
+                .map(|(h, _)| {
+                    h.to_ascii_lowercase()
+                        .contains("content-type: application/json")
+                })
+                .unwrap_or(false);
+            if !path.starts_with("/graphql") {
+                return reply("text/html", "404 Not Found", "<html>none</html>");
+            }
+            if hardened && !json {
+                return reply(
+                    "application/json",
+                    "415 Unsupported Media Type",
+                    r#"{"errors":[{"message":"Unsupported content type"}]}"#,
+                );
+            }
+            let body = if raw.contains("__schema") {
+                if hardened {
+                    r#"{"errors":[{"message":"GraphQL introspection is not allowed"}]}"#
+                } else {
+                    r#"{"data":{"__schema":{"queryType":{"name":"Query"},"mutationType":null,"types":[]}}}"#
+                }
+            } else if raw.contains("query{__type}") || raw.contains("query%7B__type%7D") {
+                if hardened {
+                    r#"{"errors":[{"message":"Validation error"}]}"#
+                } else {
+                    r#"{"errors":[{"message":"Field '__type' must have a selection of subfields. Did you mean '__type { ... }'?"}]}"#
+                }
+            } else if raw.contains("__typename") {
+                r#"{"data":{"__typename":"Query"}}"#
+            } else {
+                r#"{"data":{"user":{"name":"alice"}}}"#
+            };
+            reply("application/json", "200 OK", body)
+        }
+    };
+    let checks = [
+        "active.graphql-endpoint-discovered",
+        "active.graphql-introspection",
+        "active.graphql-suggestions",
+        "active.graphql-content-type",
+    ];
+    let scan = |hardened: bool| {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = lab_serve(l, gql(hardened));
+        let host = format!("127.0.0.1:{port}");
+        let req = format!(
+            "POST /graphql HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: 32\r\n\r\n{{\"query\":\"query{{ user {{ name }} }}\"}}"
+        );
+        let mut got: Vec<String> = lab_scan(port, &checks, "POST", "/graphql", req.clone())
+            .into_iter()
+            .map(|(n, ..)| n)
+            .collect();
+        // The passive type, on the item's own exchange.
+        let resp = reply(
+            "application/json",
+            "200 OK",
+            r#"{"data":{"user":{"name":"alice"}}}"#,
+        );
+        let e = crate::net::HistEntry {
+            method: "POST".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: "/graphql".into(),
+            req_raw: req.into_bytes().into(),
+            resp_raw: Some(resp.into_bytes().into()),
+            ..Default::default()
+        };
+        got.extend(
+            crate::scan::passive_checks::run_passive(&e, &|id| {
+                id == "passive.graphql-endpoint-found"
+            })
+            .into_iter()
+            .map(|i| i.name),
+        );
+        got.sort();
+        got.dedup();
+        got
+    };
+    assert_eq!(
+        scan(false),
+        [
+            "GraphQL content type not validated",
+            "GraphQL endpoint discovered",
+            "GraphQL endpoint found",
+            "GraphQL introspection enabled",
+            "GraphQL suggestions enabled",
+        ]
+    );
+    assert_eq!(
+        scan(true),
+        ["GraphQL endpoint discovered", "GraphQL endpoint found"],
+        "a hardened server is still a GraphQL endpoint, and nothing more"
+    );
+}
+
 /// R-10 batch 3: SpoofableClientIp and BackupFile against a live lab.
 /// The lab echoes the X-Forwarded-For value in its page and serves a
 /// copy of /files/index.php at /files/index.php~; everything else
