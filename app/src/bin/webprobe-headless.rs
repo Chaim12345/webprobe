@@ -101,7 +101,7 @@ use webprobe_core::decoder_ops;
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--stored-dom] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--stored-dom] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -418,6 +418,8 @@ fn take_opt(args: &mut Vec<String>, name: &str) -> Option<String> {
 struct StaticJsOptions {
     on: bool,
     seconds: Option<u64>,
+    /// `--stored-dom`: the stored DOM-based variants (roadmap review R-7).
+    stored_dom: bool,
 }
 
 impl StaticJsOptions {
@@ -429,6 +431,9 @@ impl StaticJsOptions {
         }
         if let Some(seconds) = self.seconds {
             config.static_js_seconds = seconds;
+        }
+        if self.stored_dom {
+            config.stored_dom = true;
         }
     }
 }
@@ -442,7 +447,12 @@ fn take_static_js(args: &mut Vec<String>) -> StaticJsOptions {
             webprobe_core::scan_config::MAX_STATIC_JS_SECONDS
         )),
     });
-    StaticJsOptions { on, seconds }
+    let stored_dom = take_flag(args, "--stored-dom");
+    StaticJsOptions {
+        on,
+        seconds,
+        stored_dom,
+    }
 }
 
 /// Consume both project aliases in their original order, including repeats.

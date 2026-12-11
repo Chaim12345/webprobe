@@ -1267,6 +1267,18 @@ fn lab_scan(
     path: &str,
     req_raw: String,
 ) -> Vec<(String, String, String)> {
+    lab_scan_with(port, keep, method, path, req_raw, |_| {})
+}
+
+/// [`lab_scan`] with a change to the scan configuration.
+fn lab_scan_with(
+    port: u16,
+    keep: &[&str],
+    method: &str,
+    path: &str,
+    req_raw: String,
+    tweak: impl FnOnce(&mut crate::scan_config::ScanConfig),
+) -> Vec<(String, String, String)> {
     let shared = crate::net::Shared::new();
     let mut cfg = crate::scan_config::ScanConfig::default();
     for (id, ..) in crate::scan::check_catalogue() {
@@ -1274,6 +1286,7 @@ fn lab_scan(
             cfg.disabled_checks.insert(id.into());
         }
     }
+    tweak(&mut cfg);
     *crate::scan_config::shared_config(&shared).lock() = cfg;
     let mut e = crate::net::HistEntry {
         method: method.into(),
@@ -3525,10 +3538,9 @@ fn dom_xss_reflected_variant_against_a_live_lab() {
 /// plain or reflected ones (Tentative, like every non-location.hash
 /// provenance). Skipped when no Chromium is available.
 ///
-/// Ignored: stored-DOM submissions are disabled by default (`dom.rs` sets
-/// `tok_st` empty) because submitting authenticated payloads can mutate
-/// server-side state. Re-enable together with the opt-in stored submission.
-#[ignore = "stored DOM submission is disabled by default (state-mutating)"]
+/// The stored submission is opt-in (`stored_dom`, roadmap review R-7): with
+/// it off, the same lab reports no stored variant and the page is never
+/// requested with a stored token.
 #[test]
 fn dom_xss_stored_variant_against_a_live_lab() {
     if crate::crawl::chromium_binary().is_none() {
@@ -3558,12 +3570,24 @@ fn dom_xss_stored_variant_against_a_live_lab() {
         )
     });
     let host = format!("127.0.0.1:{port}");
-    let got = lab_scan(
+    let off = lab_scan(
         port,
         &["active.dom-xss"],
         "GET",
         "/storexss",
         format!("GET /storexss HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(
+        !off.iter().any(|(n, ..)| n.contains("(stored DOM-based)")),
+        "off by default: {off:?}"
+    );
+    let got = lab_scan_with(
+        port,
+        &["active.dom-xss"],
+        "GET",
+        "/storexss",
+        format!("GET /storexss HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+        |c| c.stored_dom = true,
     );
     assert!(
         got.iter()
@@ -4052,9 +4076,7 @@ function parseqs(s) { var cfg = {}; s.replace(/^[?#]/, '').split('&').forEach(fu
 /// both families, including separate hash/query pollution and stored DOM
 /// evidence. No overwrite-detection claim.
 ///
-/// Ignored: the stored half requires the state-mutating stored submission,
-/// which is disabled by default (`dom.rs` sets `tok_st` empty).
-#[ignore = "stored DOM submission is disabled by default (state-mutating)"]
+/// The stored half needs the opt-in stored submission (`stored_dom`).
 #[test]
 fn dom_pollution_stored_exclusion_and_combined_budget_against_a_live_lab() {
     if crate::crawl::chromium_binary().is_none() {
@@ -4116,7 +4138,10 @@ fn dom_pollution_stored_exclusion_and_combined_budget_against_a_live_lab() {
     ] {
         wire.lock().clear();
         let shared = crate::net::Shared::new();
-        let mut config = crate::scan_config::ScanConfig::default();
+        let mut config = crate::scan_config::ScanConfig {
+            stored_dom: true,
+            ..Default::default()
+        };
         for (id, ..) in crate::scan::check_catalogue() {
             if !["active.dom-prototype-pollution", "active.dom-xss"].contains(&id) {
                 config.disabled_checks.insert(id.into());
@@ -4152,11 +4177,14 @@ fn dom_pollution_stored_exclusion_and_combined_budget_against_a_live_lab() {
             .iter()
             .filter(|i| i.name == "Cross-site scripting (stored DOM-based)")
             .collect();
+        // The scan's own baseline GET of the bare route, then the DOM
+        // operation: the stored submission and the navigation (the probe's
+        // budget counts the submission, so /ppcap stops at its cap).
         let requests = wire.lock();
         let expected = if route == "/ppcap" {
             1 + crate::crawl::DOM_MAX_REQUESTS_PER_PROBE
         } else {
-            2
+            3
         };
         assert_eq!(
             requests.len(),

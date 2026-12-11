@@ -57,6 +57,7 @@ This was built as its own slice: `app/engine/src/scan_checks/grpc_checks.rs` (`G
 ## #1301: DOM analysis
 
 - **Stored DOM variants stay off.** The 2026-11-28 decision in `docs/specs/R-13-dom-coverage-matrix.md` stands. Detecting them means writing a token to the application under test. A future opt-in must work from the desktop app, `webprobe-headless proxy` and `webprobe-headless scan`.
+  - **Update (roadmap review R-7):** the opt-in now exists and stays off by default. Scan configuration "Report stored DOM-based variants" (desktop, Audit > JavaScript analysis), `--stored-dom` on `webprobe-headless proxy` and `scan`, saved in the project's scan settings as `stored_dom`. On, each DOM probe first sends the audited page's GET with a random `__proto__[token]=token` query in the audited session; a later page that embeds the token reports the "(stored DOM-based)" variant. The two lab tests that were ignored now run (`dom_xss_stored_variant_against_a_live_lab` checks both off and on).
 - **Severities.** Each DOM family's severity is the one in Burp's knowledge base, and the check's documentation names the KB id (`app/engine/src/scan_checks/dom.rs`). Nothing changes.
 
 ## #1306: Academy tab

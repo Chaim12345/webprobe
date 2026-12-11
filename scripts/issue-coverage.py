@@ -60,7 +60,7 @@ STATUSES = ("todo", "decision", "excluded")
 # also reports how many are reachable without them.
 DORMANT = [
     (lambda n: n.endswith("(stored DOM-based)"),
-     "stored DOM variants are off by decision (docs/decisions/OWNER-DECISIONS-2026-12-11.md, #1301)"),
+     "stored DOM variants are opt-in, off by default (scan config stored_dom / --stored-dom; docs/decisions/OWNER-DECISIONS-2026-12-11.md, #1301)"),
 ]
 
 

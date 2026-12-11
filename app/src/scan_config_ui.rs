@@ -171,6 +171,8 @@ pub(crate) fn scan_config_editor(
             )
             .on_hover_text("0 runs no dynamic analysis. Burp's default is 30; WebProbe watches a page for at most 2.5 s within it.");
         });
+        ui.checkbox(&mut config.stored_dom, "Report stored DOM-based variants (sends a token in your session)")
+            .on_hover_text("Off by default. On, each DOM probe first requests the page with a random token in the audited session, so a page that later embeds it is reported as the stored DOM-based issue. That request can change server-side state (logs, search history, saved items).");
     });
     ui.add_space(8.0);
     ui.horizontal(|ui| {

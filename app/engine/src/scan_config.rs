@@ -106,6 +106,9 @@ pub struct ProjectScanner {
     /// scanner.modifying_parameter_locations when any move is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub param_moves: Option<ParamMoves>,
+    /// Stored DOM-based variants, when on (off by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_dom: Option<bool>,
 }
 
 /// `scanner.javascript_analysis.use_dynamic_analysis` and
@@ -528,6 +531,7 @@ impl Default for ProjectScanner {
             crawl_strategy: None,
             maintain_session: None,
             param_moves: None,
+            stored_dom: None,
         }
     }
 }
@@ -756,6 +760,12 @@ pub struct ScanConfig {
     pub maintain_session: bool,
     /// scanner.modifying_parameter_locations.
     pub param_moves: ParamMoves,
+    /// WebProbe's opt-in for the stored DOM-based issue variants (off by
+    /// default; roadmap review R-7). On, the DOM checks first send the
+    /// audited page's GET with a random token in the audited session, so a
+    /// page that later embeds it reports the "(stored DOM-based)" issue.
+    /// That request can change server-side state.
+    pub stored_dom: bool,
 }
 
 /// Burp's crawl settings (CrawlDefaults.json): link depth, unique locations,
@@ -912,6 +922,7 @@ impl Default for ScanConfig {
             max_task_minutes: 0,
             maintain_session: true,
             param_moves: Default::default(),
+            stored_dom: false,
         }
     }
 }
@@ -1043,6 +1054,7 @@ impl ScanConfig {
             max_task_minutes: s.max_task_minutes.unwrap_or(0),
             maintain_session: s.maintain_session.unwrap_or(true),
             param_moves: s.param_moves.unwrap_or_default(),
+            stored_dom: s.stored_dom.unwrap_or(false),
         }
         .with_ignored(s.ignored_insertion_points.as_ref())
     }
@@ -1083,6 +1095,7 @@ impl ScanConfig {
         s.max_task_minutes = Some(self.max_task_minutes).filter(|m| *m > 0);
         s.maintain_session = Some(self.maintain_session).filter(|m| !*m);
         s.param_moves = Some(self.param_moves).filter(|m| m.any());
+        s.stored_dom = Some(self.stored_dom).filter(|on| *on);
         s.issues_reported = self.issues.as_ref().and_then(|_| {
             webprobe_support::scan_filter::get_path(
                 &config_to_tree(self, 1, 1),
