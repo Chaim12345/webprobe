@@ -10,7 +10,7 @@ The owner delegated the open decisions of this round ("decide everything on your
 |---|---|---|---|
 | #1313 | Burp 2026.11.3 opens a reopened project on Dashboard and starts with task execution paused; WebProbe restored the saved tab and never started paused | **Match Burp** | Done on `claude/nifty-franklin-6x5ln0` |
 | #1318 | Add HTTP/3 to Repeater's protocol control, which in Burp offers HTTP/1 and HTTP/2 only | **Keep as a WebProbe extra** (additive, cheap) | Done on `claude/nifty-franklin-6x5ln0` |
-| #1318 | Scanning gRPC messages | **Build it, as its own slice** | Open: needs a byte-faithful scanner request path |
+| #1318 | Scanning gRPC messages | **Build it, as its own slice** | Built as a WebProbe extra check (`grpc_checks.rs`); see below |
 | #1301 | Stored DOM-based variants | **Stay off** (reaffirms 2026-11-28) | No change |
 | #1301 | DOM issue severities ("canary severities") | **Keep Burp's knowledge-base severities** | No change: every DOM family already cites its KB id and severity |
 | #1306 | Burp 2026.11's new Academy tab | **Not copied** | No change |
@@ -52,7 +52,7 @@ gRPC history and Repeater replay work. Scanning does not, because the scanner bu
 1. A byte-faithful request path through the scanner.
 2. A protobuf insertion point type that re-encodes the field length and the gRPC frame length.
 
-This is scheduled as its own slice and not folded into other work.
+This was built as its own slice: `app/engine/src/scan_checks/grpc_checks.rs` (`GrpcSqlInjection`) edits protobuf string fields at the byte level, re-encoding the field and gRPC frame lengths, and reports SQL injection. Burp has no gRPC insertion points, so it is a WebProbe extra check: it sends nothing unless "WebProbe extra checks" is on (`--extra-checks` for `webprobe-headless scan`), and a default scan sends no gRPC probes, as with Burp. Still open: an end-to-end scan of a gRPC lab server through the scan engine (unit tests only so far).
 
 ## #1301: DOM analysis
 
@@ -322,3 +322,20 @@ two do the same in WebProbe; Burp's further differences between them
 Sources: https://portswigger.net/burp/documentation/scanner/scan-configurations/crawl-settings,
 https://portswigger.net/burp/releases/professional-community-2022-2-3
 
+
+## Request smuggling: on by default, no extra opt-in flag (#1300)
+
+Decision: HTTP request smuggling (CL.TE, TE.CL, H2.TE, timeout detection)
+stays in the default active audit, as in Burp, where it is part of the
+default audit checks. No separate opt-in flag is added: a user who does
+not want it turns the check off like any other, in the scan
+configuration's issue-type selection (`disabled_checks`). The probes are
+the timeout probes only; the intrusive follow-ups that poison another
+user's request remain unbuilt (Burp's severity and confidence for them are not known).
+
+Evidence: loopback front-end/back-end pairs for both directions
+(`a_front_end_and_back_end_pair_is_found_and_consistent_ones_are_not`,
+`a_te_cl_front_end_and_back_end_pair_is_found_and_a_consistent_one_is_not`
+in `app/engine/src/scan/timing/smuggling_tests.rs`). Not measured: the
+false-positive rate on real lab applications, which needs the lab
+containers of #609.

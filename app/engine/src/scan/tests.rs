@@ -7,7 +7,7 @@
 #[test]
 fn smtp_to_a_plain_payload_is_an_external_service_interaction() {
     use webprobe_collab::collaborator::{Interaction, InteractionDetail, SmtpInteraction};
-    let shared = net::Shared::new();
+    let shared = net::Shared::in_memory();
     let base = ScanIssue {
         host: "127.0.0.1:1".into(),
         path: "/contact".into(),
