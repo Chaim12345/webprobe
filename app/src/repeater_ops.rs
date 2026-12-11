@@ -3331,7 +3331,23 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
         } else if st.ws_hex || (e.is_binary() && std::str::from_utf8(&e.payload).is_err()) {
             util::hex_view(&e.payload, 65536)
         } else {
-            ws_payload_text(&e.text())
+            let text = e.text();
+            let mut shown = ws_payload_text(&text);
+            // F-27 slice 2b: the other messages of this subscription, on the
+            // same connection and with the same operation id.
+            if let Some(op) = webprobe_core::graphql_ws::decode(&text).and_then(|m| m.id) {
+                let stream = history.with_rows(|rows| {
+                    rows.iter()
+                        .filter(|r| r.socket == e.socket && r.direction != "handshake")
+                        .filter(|r| !r.is_binary() && r.payload.len() <= WS_STREAM_SCAN_LEN)
+                        .map(|r| (r.id, r.direction.clone(), r.text().into_owned()))
+                        .collect::<Vec<_>>()
+                });
+                if let Some(s) = ws_stream_text(&stream, &op, e.id) {
+                    shown.push_str(&s);
+                }
+            }
+            shown
         };
         egui::ScrollArea::both()
             .id_salt("ws_hist_payload")
@@ -3361,6 +3377,39 @@ pub fn ws_payload_text(text: &str) -> String {
         ),
         None => text.to_string(),
     }
+}
+
+/// The largest message the stream listing decodes; larger ones are skipped.
+const WS_STREAM_SCAN_LEN: usize = 64 * 1024;
+/// The most messages the stream listing names.
+const WS_STREAM_MAX: usize = 200;
+
+/// The messages of one GraphQL subscription stream (F-27 slice 2b): those
+/// of the connection whose envelope carries operation id `op`, in history
+/// order, as "# Stream" lines. `None` when the selected message is alone.
+pub fn ws_stream_text(rows: &[(u64, String, String)], op: &str, selected: u64) -> Option<String> {
+    let members: Vec<String> = rows
+        .iter()
+        .filter_map(|(id, direction, text)| {
+            let m = webprobe_core::graphql_ws::decode(text)?;
+            (m.id.as_deref() == Some(op)).then(|| {
+                let mark = if *id == selected { " (selected)" } else { "" };
+                format!("#{id} {direction} {}{mark}", m.kind)
+            })
+        })
+        .collect();
+    if members.len() < 2 {
+        return None;
+    }
+    let mut out = format!("\n# Stream (id {op}): {} messages\n", members.len());
+    for line in members.iter().take(WS_STREAM_MAX) {
+        out.push_str(line);
+        out.push('\n');
+    }
+    if members.len() > WS_STREAM_MAX {
+        out.push_str(&format!("... {} more\n", members.len() - WS_STREAM_MAX));
+    }
+    Some(out)
 }
 
 /// Proxy > WebSockets history > "Send to Repeater": a WebSocket Repeater
@@ -4741,6 +4790,39 @@ mod tests {
         );
         assert!(text.ends_with(&format!("# Raw message\n{raw}")), "{text}");
         assert_eq!(ws_payload_text("plain chat"), "plain chat");
+    }
+
+    #[test]
+    fn a_subscription_message_lists_its_stream_by_operation_id() {
+        let row = |id: u64, dir: &str, text: &str| (id, dir.to_string(), text.to_string());
+        let rows = vec![
+            row(1, "outgoing", r#"{"type":"connection_init"}"#),
+            row(
+                2,
+                "outgoing",
+                r#"{"id":"1","type":"subscribe","payload":{"query":"subscription { m }"}}"#,
+            ),
+            row(
+                3,
+                "outgoing",
+                r#"{"id":"2","type":"subscribe","payload":{"query":"subscription { n }"}}"#,
+            ),
+            row(
+                4,
+                "incoming",
+                r#"{"id":"1","type":"next","payload":{"data":{"m":1}}}"#,
+            ),
+            row(5, "incoming", "plain chat"),
+            row(6, "incoming", r#"{"id":"1","type":"complete"}"#),
+        ];
+        let s = ws_stream_text(&rows, "1", 4).expect("stream of three");
+        assert!(s.contains("# Stream (id 1): 3 messages"), "{s}");
+        assert!(s.contains("#2 outgoing subscribe\n"), "{s}");
+        assert!(s.contains("#4 incoming next (selected)\n"), "{s}");
+        assert!(s.contains("#6 incoming complete\n"), "{s}");
+        assert!(!s.contains("#3"), "another stream is not listed: {s}");
+        // A stream of one message gets no listing.
+        assert_eq!(ws_stream_text(&rows, "2", 3), None);
     }
 
     #[test]
