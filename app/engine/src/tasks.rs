@@ -335,7 +335,9 @@ pub fn pause(shared: &Shared, id: u64) {
         let mut tasks = shared.tasks.lock();
         match tasks.iter_mut().find(|t| t.id == id) {
             Some(t) if t.state == TaskState::Running => {
-                shared.scan.run().paused.store(true, Ordering::SeqCst);
+                if let Some(run) = shared.scan.task_run(id) {
+                    run.paused.store(true, Ordering::SeqCst);
+                }
                 t.state = TaskState::Paused;
                 true
             }
@@ -364,8 +366,8 @@ pub fn resume(shared: &Shared, id: u64) {
         match tasks.iter_mut().find(|t| t.id == id) {
             Some(t) if t.state == TaskState::Paused => {
                 let running = shared.scan.running_task.load(Ordering::SeqCst) == id;
-                if running {
-                    shared.scan.run().paused.store(false, Ordering::SeqCst);
+                if running && let Some(run) = shared.scan.task_run(id) {
+                    run.paused.store(false, Ordering::SeqCst);
                 }
                 t.state = if running {
                     TaskState::Running
@@ -395,9 +397,11 @@ pub fn cancel(shared: &Shared, id: u64) {
         let mut tasks = shared.tasks.lock();
         match tasks.iter_mut().find(|t| t.id == id) {
             Some(t) if t.state.is_open() => {
-                if shared.scan.running_task.load(Ordering::SeqCst) == id {
-                    shared.scan.run().stop.store(true, Ordering::SeqCst);
-                    shared.scan.run().paused.store(false, Ordering::SeqCst);
+                if shared.scan.running_task.load(Ordering::SeqCst) == id
+                    && let Some(run) = shared.scan.task_run(id)
+                {
+                    run.stop.store(true, Ordering::SeqCst);
+                    run.paused.store(false, Ordering::SeqCst);
                     // A request blocked on a slow server ends now (AR-06).
                     crate::net::abort_scanner_sends(shared);
                 }
@@ -420,10 +424,17 @@ pub fn cancel(shared: &Shared, id: u64) {
 
 /// Remove a finished or cancelled task from the list.
 pub fn remove(shared: &Shared, id: u64) {
-    shared
-        .tasks
-        .lock()
-        .retain(|t| t.id != id || t.state.is_open());
+    let removed = {
+        let mut tasks = shared.tasks.lock();
+        let before = tasks.len();
+        tasks.retain(|t| t.id != id || t.state.is_open());
+        tasks.len() < before
+    };
+    // #1428: a finished task keeps its run (progress, stored inputs) until
+    // it leaves the list.
+    if removed {
+        shared.scan.close_task_run(id);
+    }
     shared.wake();
 }
 
@@ -482,9 +493,10 @@ fn claim_next(shared: &Shared) -> Option<(u64, TaskKind)> {
                         shared.scan.probe_errors.load(Ordering::SeqCst),
                         Ordering::SeqCst,
                     );
+                    // #1428: the task's own run (stop and pause clear),
+                    // open before the id points at it.
+                    shared.scan.open_task_run(t.id);
                     shared.scan.running_task.store(t.id, Ordering::SeqCst);
-                    shared.scan.run().stop.store(false, Ordering::SeqCst);
-                    shared.scan.run().paused.store(false, Ordering::SeqCst);
                     t.state = TaskState::Running;
                     (t.id, t.kind.clone())
                 })
@@ -535,6 +547,9 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     }
     crate::scan_config::begin_run(shared);
     let _run = RunGuard(shared);
+    // #1428: the task works for its own run; the threads it starts carry it
+    // in their send context.
+    let _in_run = shared.scan.task_run(id).map(crate::net::enter_task_run);
     let issues_before = shared.issues.lock().len();
     // Tasks run one at a time, so the failed sends counted from the claim
     // (`claim_next` stored the base) to the task's end are its own (#661).

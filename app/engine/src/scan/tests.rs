@@ -4167,6 +4167,19 @@ fn run_task(shared: &std::sync::Arc<Shared>, entries: Vec<HistEntry>) {
     panic!("task did not finish");
 }
 
+/// The run of the newest task (#1428): a task keeps its run, stored-input
+/// store included, until it is removed from the list.
+fn last_task(shared: &Shared) -> std::sync::Arc<webprobe_scan_state::scan_run::TaskRun> {
+    let id = shared
+        .tasks
+        .lock()
+        .iter()
+        .map(|t| t.id)
+        .max()
+        .expect("a task");
+    shared.scan.task_run(id).expect("the task's run is kept")
+}
+
 fn issues_named(shared: &Shared, name: &str) -> Vec<ScanIssue> {
     shared
         .issues
@@ -4192,7 +4205,7 @@ fn stored_input_pairs_across_items_and_stage_a4_finds_stored_xss() {
             guestbook_entry(port, "GET", "/list", ""),
         ],
     );
-    let pairs = shared.scan.run().stored.pairs();
+    let pairs = last_task(&shared).stored.pairs();
     assert!(
         pairs.iter().any(|p| p.point.name == "c"
             && p.item.url().ends_with("/comment")
@@ -4252,7 +4265,7 @@ fn stored_input_pairs_when_the_retrieval_item_is_audited_first() {
             guestbook_entry(port, "POST", "/comment", "c=hi"),
         ],
     );
-    let pairs = shared.scan.run().stored.pairs();
+    let pairs = last_task(&shared).stored.pairs();
     assert!(
         pairs.iter().any(|p| p.point.name == "c"
             && p.item.url().ends_with("/comment")
@@ -4301,7 +4314,7 @@ fn stored_input_pairs_through_a_page_that_shows_only_the_newest_entries() {
             guestbook_entry(port, "GET", "/recent", ""),
         ],
     );
-    let pairs = shared.scan.run().stored.pairs();
+    let pairs = last_task(&shared).stored.pairs();
     assert!(
         pairs.iter().any(|p| p.point.name == "c"
             && p.item.url().ends_with("/comment")
@@ -4665,7 +4678,7 @@ fn a_post_can_be_the_retrieval_request_and_own_reflection_is_not_stored() {
             guestbook_entry(port, "POST", "/search", "q=shoes"),
         ],
     );
-    let pairs = shared.scan.run().stored.pairs();
+    let pairs = last_task(&shared).stored.pairs();
     assert!(
         pairs
             .iter()
@@ -4701,7 +4714,7 @@ fn nothing_is_recorded_without_a_returned_token_and_scans_do_not_share_the_store
     let shared = Shared::new();
     // GET /list?x=1 stores nothing and echoes nothing.
     run_task(&shared, vec![guestbook_entry(port, "GET", "/list?x=1", "")]);
-    assert!(shared.scan.run().stored.pairs().is_empty());
+    assert!(last_task(&shared).stored.pairs().is_empty());
     assert!(issues_named(&shared, "Input returned in response (stored)").is_empty());
     // A scan that finds a pair, then one that cannot: the second sees
     // none of the first's pairs (the store is cleared at its start).
@@ -4712,7 +4725,7 @@ fn nothing_is_recorded_without_a_returned_token_and_scans_do_not_share_the_store
             guestbook_entry(port, "GET", "/list", ""),
         ],
     );
-    assert!(!shared.scan.run().stored.pairs().is_empty());
+    assert!(!last_task(&shared).stored.pairs().is_empty());
     let e = guestbook_entry(port, "GET", "/nothing?y=2", "");
     start_active_scan(shared.clone(), e, &[], &[]);
     assert!(
@@ -4738,10 +4751,11 @@ fn stop_ends_the_stored_stage() {
             guestbook_entry(port, "GET", "/list", ""),
         ],
     );
-    assert!(!shared.scan.run().stored.pairs().is_empty());
+    assert!(!last_task(&shared).stored.pairs().is_empty());
     // Run the stage again with a stop raised after a few of its requests.
     let before = hits.load(Ordering::SeqCst);
-    let (sh, h) = (shared.clone(), hits.clone());
+    let (task, h) = (last_task(&shared), hits.clone());
+    let _in_task = net::enter_task_run(task.clone());
     let stopper = std::thread::spawn(move || {
         let t0 = std::time::Instant::now();
         while h.load(Ordering::SeqCst) < before + 3
@@ -4749,7 +4763,7 @@ fn stop_ends_the_stored_stage() {
         {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        sh.scan.run().stop.store(true, Ordering::SeqCst);
+        task.stop.store(true, Ordering::SeqCst);
         // Requests already counted when the stop was raised.
         h.load(Ordering::SeqCst)
     });
