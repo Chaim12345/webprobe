@@ -50,6 +50,9 @@ struct ApiTask {
     /// The issues this task's scan raised, set when it finishes. While it
     /// runs they are read from the scanner's live collection.
     events: Option<Vec<scan::ScanIssue>>,
+    /// When the task started and finished (seconds), for the dashboard.
+    created: u64,
+    finished: Option<u64>,
 }
 
 struct ApiState {
@@ -78,6 +81,8 @@ fn reserve_task(state: &mut ApiState) -> Result<usize, TaskAdmissionError> {
     state.tasks.push(ApiTask {
         status: "running".to_string(),
         events: None,
+        created: webprobe_support::util::now_secs(),
+        finished: None,
     });
     Ok(id)
 }
@@ -311,7 +316,7 @@ fn handle(
             respond(&mut stream, 200, "OK", issue_definitions(defs))
         }
         ("GET", ["v0.1", "dashboard"]) => dashboard_shell(&mut stream),
-        ("GET", ["v0.1", "dashboard", "data"]) => dashboard_data(&mut stream, shared),
+        ("GET", ["v0.1", "dashboard", "data"]) => dashboard_data(&mut stream, shared, state),
         ("GET", ["v0.1", "dashboard", "issue", id]) => dashboard_issue(&mut stream, shared, id),
         _ => respond(
             &mut stream,
@@ -517,6 +522,7 @@ fn start_scan(
         let events = shared2.scan.end_collect();
         let mut st = state2.lock();
         st.tasks[id].events = Some(events);
+        st.tasks[id].finished = Some(webprobe_support::util::now_secs());
         st.tasks[id].status = if result.is_ok() {
             "succeeded".to_string()
         } else {
@@ -682,10 +688,16 @@ fn dashboard_nonce() -> String {
 }
 
 /// GET /v0.1/dashboard/data: the snapshot the shell polls. Scans from
-/// shared.tasks, issues from shared.issues, severity-then-recency, capped
-/// at DASHBOARD_MAX_ISSUES with the full count alongside.
-fn dashboard_data(stream: &mut std::net::TcpStream, shared: &Arc<net::Shared>) {
-    let scans: Vec<Value> = shared
+/// shared.tasks and the scans this API started (POST /v0.1/scan, which the
+/// desktop task list does not hold), issues from shared.issues,
+/// severity-then-recency, capped at DASHBOARD_MAX_ISSUES with the full
+/// count alongside.
+fn dashboard_data(
+    stream: &mut std::net::TcpStream,
+    shared: &Arc<net::Shared>,
+    state: &Arc<Mutex<ApiState>>,
+) {
+    let mut scans: Vec<Value> = shared
         .tasks
         .lock()
         .iter()
@@ -702,6 +714,27 @@ fn dashboard_data(stream: &mut std::net::TcpStream, shared: &Arc<net::Shared>) {
             })
         })
         .collect();
+    // #1319: the REST API's own scans, so the dashboard lists what F-11
+    // started. They have no request counts; the shell leaves that part out.
+    {
+        let st = state.lock();
+        for (n, task) in st.tasks.iter().enumerate() {
+            let issues_found = match &task.events {
+                Some(events) => events.len(),
+                None => shared.scan.collected().len(),
+            };
+            scans.push(json!({
+                "id": format!("rest-{n}"),
+                "name": format!("REST API scan {n}"),
+                "state": task.status,
+                "done": Value::Null,
+                "total": Value::Null,
+                "issues_found": issues_found,
+                "created": task.created,
+                "finished": task.finished,
+            }));
+        }
+    }
     let issues = shared.issues.lock();
     let mut sorted: Vec<&scan::ScanIssue> = issues.iter().collect();
     let by_rank = |a: &&scan::ScanIssue, b: &&scan::ScanIssue| {
@@ -914,8 +947,8 @@ function render(data) {
     li.appendChild(title);
     var meta = document.createElement("span");
     meta.className = "meta";
-    var progress = s.total == null ? String(s.done) : s.done + "/" + s.total;
-    text(meta, progress + " requests, " + s.issues_found + " issues, started " + fmtTime(s.created) + (s.finished ? ", finished " + fmtTime(s.finished) : ""));
+    var progress = s.done == null ? "" : (s.total == null ? String(s.done) : s.done + "/" + s.total) + " requests, ";
+    text(meta, progress + s.issues_found + " issues, started " + fmtTime(s.created) + (s.finished ? ", finished " + fmtTime(s.finished) : ""));
     li.appendChild(meta);
     scans.appendChild(li);
   });
@@ -1326,6 +1359,32 @@ mod tests {
         let first_low = issues.iter().position(|i| i["severity"] == "low").unwrap();
         assert!(issues[..first_low].iter().all(|i| i["severity"] == "high"));
         assert!(issues[0]["ts"].as_u64() >= issues[1]["ts"].as_u64());
+    }
+
+    /// #1319: a scan started through POST /v0.1/scan is listed on the
+    /// dashboard too, though the desktop task list does not hold it.
+    #[test]
+    fn dashboard_data_lists_scans_the_rest_api_started() {
+        let api = keyed_api();
+        let (_shared, port) = start_test_server(&api);
+        let key = api.keys[0].clone();
+        let (code, _) = request(
+            port,
+            "POST",
+            &format!("/{key}/v0.1/scan"),
+            Some(r#"{"urls":["http://127.0.0.1:9/"]}"#),
+        );
+        assert_eq!(code, 201);
+        let (code, body) = request(port, "GET", &format!("/{key}/v0.1/dashboard/data"), None);
+        assert_eq!(code, 200);
+        let scans = body["scans"].as_array().unwrap();
+        let rest = scans
+            .iter()
+            .find(|s| s["id"] == "rest-0")
+            .unwrap_or_else(|| panic!("the REST scan is listed: {body}"));
+        assert_eq!(rest["name"], "REST API scan 0");
+        assert!(rest["done"].is_null(), "no request count for a REST scan");
+        assert!(rest["created"].as_u64().unwrap() > 0);
     }
 
     /// F-28: issue text reaches the dashboard through the #980 choke point.
