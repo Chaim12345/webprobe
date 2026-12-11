@@ -371,6 +371,39 @@ fn check_hpack_block(block: &[u8]) -> Result<(), HpackError> {
     Ok(())
 }
 
+/// Writes a header block as one HEADERS frame and as many CONTINUATION
+/// frames as the peer's `max_frame` needs (RFC 9113 §6.2, §6.10): a block
+/// that fits goes in one frame, a larger one is split rather than sent as an
+/// oversized frame the peer must treat as a connection error. END_STREAM,
+/// when asked for, rides on the HEADERS frame; END_HEADERS on the last.
+fn write_header_block(
+    out: &mut Vec<u8>,
+    id: u32,
+    block: &[u8],
+    max_frame: usize,
+    end_stream: bool,
+) -> std::io::Result<()> {
+    let max = max_frame.max(1);
+    let first = &block[..block.len().min(max)];
+    let rest: Vec<&[u8]> = block[first.len()..].chunks(max).collect();
+    let mut flags = if end_stream { FLAG_END_STREAM } else { 0 };
+    if rest.is_empty() {
+        flags |= FLAG_END_HEADERS;
+    }
+    write_frame(out, FRAME_HEADERS, flags, id, first)?;
+    for (i, part) in rest.iter().enumerate() {
+        let last = i + 1 == rest.len();
+        write_frame(
+            out,
+            FRAME_CONTINUATION,
+            if last { FLAG_END_HEADERS } else { 0 },
+            id,
+            part,
+        )?;
+    }
+    Ok(())
+}
+
 /// A header field as an HPACK literal without indexing, never Huffman: our
 /// encoder keeps no dynamic table, so the peer's table size cannot matter.
 fn encode_field(out: &mut Vec<u8>, name: &str, value: &str) {
@@ -780,12 +813,12 @@ impl Conn {
             if s.ending && s.pending.is_empty() && !s.finished {
                 match s.trailers.take() {
                     Some(block) => {
-                        let _ = write_frame(
+                        let _ = write_header_block(
                             &mut self.out,
-                            FRAME_HEADERS,
-                            FLAG_END_HEADERS | FLAG_END_STREAM,
                             id,
                             &block,
+                            self.peer_max_frame,
+                            true,
                         );
                     }
                     None => {
@@ -1001,6 +1034,69 @@ impl webprobe_support::io_traits::ProxyIo for ResponseWriter {
     /// The client reset the stream or the connection closed.
     fn peer_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)
+    }
+}
+
+#[cfg(test)]
+mod trailer_frame_tests {
+    use super::*;
+
+    fn frames(out: &[u8]) -> Vec<(u8, u8, Vec<u8>)> {
+        let mut rest = out;
+        let mut v = Vec::new();
+        // The peer's default limit: a frame over it fails to parse.
+        while let Some((f, used)) = crate::h2::parse_frame(rest, DEFAULT_MAX_FRAME).unwrap() {
+            v.push((f.ty, f.flags, f.payload));
+            rest = &rest[used..];
+        }
+        assert!(rest.is_empty());
+        v
+    }
+
+    /// The #1426 review case: 4096 fields of `a: b` count 8 KiB against
+    /// MAX_TRAILERS but encode to 20,480 bytes, over the 16,384-byte default
+    /// frame. The block goes out as HEADERS plus CONTINUATION, each within
+    /// the peer's limit, and reassembles to the same block.
+    #[test]
+    fn a_trailer_block_over_the_peers_frame_size_is_split() {
+        let fields: Vec<(String, String)> = (0..4096).map(|_| ("a".into(), "b".into())).collect();
+        let block = trailer_block(&fields);
+        assert!(block.len() > DEFAULT_MAX_FRAME, "{}", block.len());
+        let mut out = Vec::new();
+        write_header_block(&mut out, 1, &block, DEFAULT_MAX_FRAME, true).unwrap();
+        let f = frames(&out);
+        assert_eq!(f.len(), 2);
+        assert_eq!(f[0].0, FRAME_HEADERS);
+        assert_eq!(f[0].1 & FLAG_END_STREAM, FLAG_END_STREAM);
+        assert_eq!(f[0].1 & FLAG_END_HEADERS, 0);
+        assert_eq!(f[1].0, FRAME_CONTINUATION);
+        assert_eq!(f[1].1, FLAG_END_HEADERS);
+        let joined: Vec<u8> = f.iter().flat_map(|x| x.2.clone()).collect();
+        assert_eq!(joined, block);
+    }
+
+    #[test]
+    fn a_small_trailer_block_is_one_headers_frame() {
+        let block = trailer_block(&[("grpc-status".into(), "0".into())]);
+        let mut out = Vec::new();
+        write_header_block(&mut out, 3, &block, DEFAULT_MAX_FRAME, true).unwrap();
+        let f = frames(&out);
+        assert_eq!(f.len(), 1);
+        assert_eq!(f[0].1, FLAG_END_STREAM | FLAG_END_HEADERS);
+        assert_eq!(f[0].2, block);
+    }
+
+    /// A peer that advertised a smaller frame size gets smaller fragments.
+    #[test]
+    fn fragments_follow_the_peers_advertised_frame_size() {
+        let block = vec![0u8; 50];
+        let mut out = Vec::new();
+        write_header_block(&mut out, 1, &block, 16, true).unwrap();
+        let f = frames(&out);
+        assert_eq!(f.len(), 4);
+        assert!(f.iter().all(|x| x.2.len() <= 16));
+        assert_eq!(f[3].1, FLAG_END_HEADERS);
+        assert!(f[1..3].iter().all(|x| x.1 == 0));
     }
 }
 
