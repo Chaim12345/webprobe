@@ -159,6 +159,12 @@ pub fn start_active_scan_collecting(
         move || {
             let _caller = caller.install();
             let _tool = crate::net::tool_scope("Scanner");
+            // scanner.audit_project_option_overrides: the audit's own timeouts,
+            // carried to worker threads with the send context.
+            let _timeouts = crate::scan_config::run_config(&shared)
+                .lock()
+                .audit_timeouts
+                .enter();
             // The guard releases the scanner however this thread ends: a
             // panicking check used to leave it claimed, so every later scan was
             // refused and the task runner waited forever.
@@ -422,6 +428,12 @@ impl ExperimentalEngine {
             }
         };
         let _tool = net::tool_scope("Scanner");
+        // scanner.audit_project_option_overrides: the audit's own timeouts,
+        // carried to worker threads with the send context.
+        let _timeouts = crate::scan_config::run_config(&shared)
+            .lock()
+            .audit_timeouts
+            .enter();
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let config = crate::scan_config::run_config(shared).lock().clone();
             let points = audit_points(&req, &config);
@@ -610,6 +622,12 @@ fn run_stored_stage_claimed_for(shared: &Arc<Shared>, collect_gen: u64) {
         Ordering::SeqCst,
     );
     let _tool = crate::net::tool_scope("Scanner");
+    // scanner.audit_project_option_overrides: the audit's own timeouts,
+    // carried to worker threads with the send context.
+    let _timeouts = crate::scan_config::run_config(&shared)
+        .lock()
+        .audit_timeouts
+        .enter();
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // Pages audited before the item that stored into them.
         checks::sweep_retrievals(shared, collect_gen);
@@ -1208,6 +1226,12 @@ fn crawl_run(
     shared.scan.clear_stale_stop();
     let _stored = StoredBatch::open_with(shared, true, collect_gen);
     let _tool = crate::net::tool_scope("Scanner");
+    // scanner.audit_project_option_overrides: the audit's own timeouts,
+    // carried to worker threads with the send context.
+    let _timeouts = crate::scan_config::run_config(&shared)
+        .lock()
+        .audit_timeouts
+        .enter();
     // Ask the UI thread for Collaborator payloads for the whole run, so the
     // out-of-band checks work here as they do for a scan started on one item.
     let _wanted = OobWanted::new(shared);
@@ -1548,6 +1572,12 @@ pub fn audit_requests(shared: &Arc<Shared>, items: Vec<HistEntry>) {
     shared.scan.clear_stale_stop();
     let _stored = StoredBatch::open_with(shared, true, 0);
     let _tool = crate::net::tool_scope("Scanner");
+    // scanner.audit_project_option_overrides: the audit's own timeouts,
+    // carried to worker threads with the send context.
+    let _timeouts = crate::scan_config::run_config(&shared)
+        .lock()
+        .audit_timeouts
+        .enter();
     let _wanted = OobWanted::new(shared);
     audit_items(shared, items, 0);
 }

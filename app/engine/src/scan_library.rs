@@ -639,6 +639,10 @@ pub const APPLIED: &[&str] = &[
     "scanner.misc_insertion_point_options.max_insertion_points_per_base_request",
     "scanner.ignored_insertion_points.skip_all_tests_for_parameters",
     "scanner.ignored_insertion_points.skip_server_side_injection_for_parameters",
+    "scanner.audit_project_option_overrides.connect_timeout",
+    "scanner.audit_project_option_overrides.normal_timeout",
+    "crawler.crawl_project_option_overrides.connect_timeout",
+    "crawler.crawl_project_option_overrides.normal_timeout",
 ];
 
 /// Settings decoded from a Burp tree: the scan configuration and the
@@ -703,6 +707,12 @@ pub fn tree_to_config(tree: &Value, base: &crate::scan_config::ScanConfig) -> Ap
         int("scanner.misc_insertion_point_options.max_insertion_points_per_base_request")
     {
         c.max_points = (v as usize).clamp(1, crate::scan_config::MAX_POINTS_CEILING);
+    }
+    if let Some(o) = get_path(tree, "scanner.audit_project_option_overrides") {
+        c.audit_timeouts = crate::scan_config::TimeoutOverrides::from_tree(o);
+    }
+    if let Some(o) = get_path(tree, "crawler.crawl_project_option_overrides") {
+        c.crawl.timeouts = crate::scan_config::TimeoutOverrides::from_tree(o);
     }
     if let Some(ignored) = get_path(tree, "scanner.ignored_insertion_points") {
         c.set_ignored_tree(ignored);
@@ -989,6 +999,38 @@ mod tests {
 
     fn cfg(name: &str, json: &str) -> LibraryConfig {
         parse_config(name, json.as_bytes(), false).unwrap()
+    }
+
+    /// The CI/CD configuration's 10-second audit and crawl timeouts are
+    /// applied, -1 keeps the project's, and the tree written back carries
+    /// them in Burp's form.
+    #[test]
+    fn project_option_overrides_are_applied_and_written_back() {
+        let tree = serde_json::json!({
+            "scanner": {"audit_project_option_overrides": {"connect_timeout": 10, "normal_timeout": 10}},
+            "crawler": {"crawl_project_option_overrides": {"connect_timeout": 10, "normal_timeout": -1}},
+        });
+        let got = tree_to_config(&tree, &crate::scan_config::ScanConfig::default()).config;
+        let ten = crate::scan_config::TimeoutOverrides {
+            connect_secs: Some(10),
+            normal_secs: Some(10),
+        };
+        assert_eq!(got.audit_timeouts, ten);
+        assert_eq!(got.crawl.timeouts.connect_secs, Some(10));
+        assert_eq!(got.crawl.timeouts.normal_secs, None);
+        let back = crate::scan_config::config_to_tree(&got, 1, 1);
+        assert_eq!(
+            back.pointer("/crawler/crawl_project_option_overrides/normal_timeout"),
+            Some(&serde_json::json!(-1))
+        );
+        assert_eq!(
+            back.pointer("/scanner/audit_project_option_overrides/connect_timeout"),
+            Some(&serde_json::json!(10))
+        );
+        // A scan's sends use them on its thread.
+        let _g = got.audit_timeouts.enter();
+        assert_eq!(webprobe_support::dns::connect_timeout_ms(), 10_000);
+        assert_eq!(webprobe_support::dns::read_timeout_ms(), 10_000);
     }
 
     #[test]

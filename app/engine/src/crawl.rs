@@ -367,6 +367,9 @@ pub fn crawl_expanding_in(
     let origin = origin_key(start_url);
 
     let limits = crate::scan_config::run_config(shared).lock().crawl.clone();
+    // crawler.crawl_project_option_overrides: the crawl's own timeouts,
+    // in place of an audit's while it runs.
+    let _timeouts = limits.timeouts.enter();
     let started = std::time::Instant::now();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut queue: VecDeque<(String, usize)> = VecDeque::new();

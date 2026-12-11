@@ -72,6 +72,56 @@ pub struct ProjectScanner {
     /// #1303: max_insertion_points_per_base_request when not Burp's 30.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_insertion_points: Option<usize>,
+    /// scanner.audit_project_option_overrides when it overrides anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_timeouts: Option<TimeoutOverrides>,
+    /// crawler.crawl_project_option_overrides when it overrides anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crawl_timeouts: Option<TimeoutOverrides>,
+}
+
+/// A scan configuration's `*_project_option_overrides`: the task's own
+/// connect and normal timeouts, in seconds (Burp's -1, here None, keeps the
+/// project's; 0 is never).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeoutOverrides {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_secs: Option<u64>,
+}
+
+impl TimeoutOverrides {
+    /// Read Burp's object (`connect_timeout`, `normal_timeout`); a negative
+    /// or absent value keeps the project's.
+    pub fn from_tree(v: &serde_json::Value) -> Self {
+        let secs = |k: &str| v.get(k).and_then(serde_json::Value::as_u64);
+        TimeoutOverrides {
+            connect_secs: secs("connect_timeout"),
+            normal_secs: secs("normal_timeout"),
+        }
+    }
+
+    pub fn to_tree(self) -> serde_json::Value {
+        let n = |v: Option<u64>| v.map_or(serde_json::json!(-1), |s| serde_json::json!(s));
+        serde_json::json!({
+            "connect_timeout": n(self.connect_secs),
+            "normal_timeout": n(self.normal_secs),
+        })
+    }
+
+    pub fn is_set(self) -> bool {
+        self != TimeoutOverrides::default()
+    }
+
+    /// While the guard lives, the calling thread's sends (and work handed
+    /// on with its send context) use these timeouts.
+    pub fn enter(self) -> crate::net::TaskTimeouts {
+        crate::net::TaskTimeouts::enter(
+            self.connect_secs.map(|s| s.saturating_mul(1000)),
+            self.normal_secs.map(|s| s.saturating_mul(1000)),
+        )
+    }
 }
 
 /// One project library entry: its name and Burp's JSON for it.
@@ -110,6 +160,8 @@ impl Default for ProjectScanner {
             bchecks: Vec::new(),
             ignored_insertion_points: None,
             max_insertion_points: None,
+            audit_timeouts: None,
+            crawl_timeouts: None,
         }
     }
 }
@@ -317,6 +369,8 @@ pub struct ScanConfig {
     pub skip_server_side: Option<Vec<webprobe_support::insertion::ParamRule>>,
     /// #1303: max_insertion_points_per_base_request (Burp's default 30).
     pub max_points: usize,
+    /// scanner.audit_project_option_overrides: the audit's own timeouts.
+    pub audit_timeouts: TimeoutOverrides,
 }
 
 /// Burp's crawl settings (CrawlDefaults.json): link depth, unique locations,
@@ -342,6 +396,8 @@ pub struct CrawlLimits {
     /// in with. Like `exclude`, a scan's own; never written to a project
     /// file.
     pub login: Option<crate::crawl_login::LoginCredentials>,
+    /// crawler.crawl_project_option_overrides: the crawl's own timeouts.
+    pub timeouts: TimeoutOverrides,
 }
 
 impl Default for CrawlLimits {
@@ -360,6 +416,7 @@ impl Default for CrawlLimits {
             engine: String::new(),
             exclude: Vec::new(),
             login: None,
+            timeouts: TimeoutOverrides::default(),
         }
     }
 }
@@ -408,6 +465,7 @@ impl Default for ScanConfig {
             skip_all: None,
             skip_server_side: None,
             max_points: DEFAULT_MAX_POINTS,
+            audit_timeouts: TimeoutOverrides::default(),
         }
     }
 }
@@ -506,6 +564,7 @@ impl ScanConfig {
                 engine: s.crawl_engine.clone().unwrap_or_default(),
                 exclude: s.crawl_exclude.clone(),
                 login: None,
+                timeouts: s.crawl_timeouts.unwrap_or_default(),
             },
             issues: s.issues_reported.as_ref().and_then(|ir| {
                 webprobe_support::scan_filter::IssueFilter::from_tree(
@@ -520,6 +579,7 @@ impl ScanConfig {
                 .max_insertion_points
                 .unwrap_or(DEFAULT_MAX_POINTS)
                 .clamp(1, MAX_POINTS_CEILING),
+            audit_timeouts: s.audit_timeouts.unwrap_or_default(),
         }
         .with_ignored(s.ignored_insertion_points.as_ref())
     }
@@ -548,6 +608,8 @@ impl ScanConfig {
         s.bchecks = self.bchecks.clone();
         s.ignored_insertion_points = self.ignored_tree();
         s.max_insertion_points = Some(self.max_points).filter(|n| *n != DEFAULT_MAX_POINTS);
+        s.audit_timeouts = Some(self.audit_timeouts).filter(|t| t.is_set());
+        s.crawl_timeouts = Some(self.crawl.timeouts).filter(|t| t.is_set());
         s.issues_reported = self.issues.as_ref().and_then(|_| {
             webprobe_support::scan_filter::get_path(
                 &config_to_tree(self, 1, 1),
@@ -612,12 +674,14 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
             },
             "crawl_optimization": {"maximum_link_depth": c.crawl.max_depth},
             "customization": {"request_robots_txt": c.crawl.robots, "request_sitemap": c.crawl.sitemap},
+            "crawl_project_option_overrides": c.crawl.timeouts.to_tree(),
         },
         "scanner": {
             "audit_optimization": {
                 "scan_speed": SPEEDS[speed.min(2) as usize],
                 "scan_accuracy": ACCURACIES[accuracy.min(2) as usize],
             },
+            "audit_project_option_overrides": c.audit_timeouts.to_tree(),
             "issues_reported": {
                 "scan_type_passive": f.types_on & webprobe_support::scan_filter::CAT_PASSIVE != 0,
                 "scan_type_light_active": f.types_on & webprobe_support::scan_filter::CAT_LIGHT != 0,
@@ -697,6 +761,14 @@ mod tests {
             engine: "Lightpanda".into(),
             exclude: Vec::new(),
             login: None,
+            timeouts: TimeoutOverrides {
+                connect_secs: Some(10),
+                normal_secs: None,
+            },
+        };
+        c.audit_timeouts = TimeoutOverrides {
+            connect_secs: Some(10),
+            normal_secs: Some(0),
         };
         let mut saved = ProjectScanner::default();
         c.save_into(&mut saved);

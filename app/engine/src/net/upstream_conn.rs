@@ -36,10 +36,10 @@ impl Write for UpstreamConn {
 impl ResponseRead for UpstreamConn {
     fn set_read_timeout_ms(&self, ms: u64) -> std::io::Result<()> {
         match self {
-            UpstreamConn::Plain(s) => s.set_read_timeout(Some(Duration::from_millis(ms))),
+            UpstreamConn::Plain(s) => s.set_read_timeout(webprobe_support::dns::socket_timeout(ms)),
             UpstreamConn::Tls(s) => s
                 .get_ref()
-                .set_read_timeout(Some(Duration::from_millis(ms))),
+                .set_read_timeout(webprobe_support::dns::socket_timeout(ms)),
         }
     }
     fn quick_ack(&self) {

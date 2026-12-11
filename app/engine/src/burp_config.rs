@@ -1033,6 +1033,36 @@ pub fn cookie_jar_monitors_from_options(
 /// `project_options`), or None when the file has none. An unreadable
 /// `scope_option` reads as the suite scope, so a drop rule that is on
 /// stays on; an unreadable `drop_all_out_of_scope` leaves the section out.
+/// `connections.timeouts` of a project options file (top level or under
+/// `project_options`), Burp's key names and units (ms; zero or blank is
+/// never). None when the file has no such section.
+pub fn timeouts_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<webprobe_support::dns::Timeouts> {
+    let section = json
+        .pointer("/connections/timeouts")
+        .or_else(|| json.pointer("/project_options/connections/timeouts"))?;
+    let t = webprobe_support::dns::Timeouts::from_json(section);
+    if t.is_none() {
+        notes.push("connections.timeouts is not an object; ignored".to_string());
+    }
+    t
+}
+
+/// Write `connections.timeouts` into a project options export.
+pub fn add_timeouts_options(options: &mut Value, t: &webprobe_support::dns::Timeouts) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let connections = root
+        .entry("connections")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(c) = connections.as_object_mut() {
+        c.insert("timeouts".into(), t.to_json());
+    }
+}
+
 pub fn out_of_scope_from_options(
     json: &Value,
     notes: &mut Vec<String>,
@@ -2382,6 +2412,31 @@ mod connections_tests {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// `connections.timeouts` is read from either place Burp puts it and
+    /// written back in Burp's key names.
+    #[test]
+    fn connection_timeouts_round_trip_through_a_project_options_file() {
+        let mut notes = Vec::new();
+        let json = json!({"project_options": {"connections": {"timeouts": {
+            "connect_timeout": 15000, "normal_timeout": 0, "open_ended_response_timeout": 2000,
+            "domain_name_resolution_timeout": 300000, "failed_domain_name_resolution_timeout": 60000
+        }}}});
+        let t = timeouts_from_options(&json, &mut notes).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(t.connect_timeout, 15000);
+        assert_eq!(t.normal_timeout, 0);
+        assert_eq!(t.open_ended_response_timeout, 2000);
+        let mut out = json!({});
+        add_timeouts_options(&mut out, &t);
+        assert_eq!(timeouts_from_options(&out, &mut notes), Some(t));
+        assert_eq!(
+            timeouts_from_options(&json!({"connections": {}}), &mut notes),
+            None
+        );
+        timeouts_from_options(&json!({"connections": {"timeouts": 5}}), &mut notes);
+        assert_eq!(notes.len(), 1);
+    }
 
     #[test]
     fn project_options_are_nested_and_printed_as_burp_writes_them() {

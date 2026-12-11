@@ -186,7 +186,11 @@ fn take_burp_flags(args: &mut Vec<String>) -> BurpFlags {
 /// file order; a file that cannot be used notes itself and is skipped.
 /// A --config-file's `target.scope` and its out-of-scope request handling
 /// (#831), each from the last file that has one.
-type ConfigScope = (Option<net::ScopeRules>, Option<net::OutOfScopeRequests>);
+type ConfigScope = (
+    Option<net::ScopeRules>,
+    Option<net::OutOfScopeRequests>,
+    Option<webprobe_core::dns::Timeouts>,
+);
 
 fn load_burp_configs(
     flags: &BurpFlags,
@@ -207,6 +211,8 @@ fn load_burp_configs(
     let mut scope = None;
     // `connections.out_of_scope_requests` likewise (#831).
     let mut out_of_scope = None;
+    // `connections.timeouts` likewise.
+    let mut timeouts = None;
     let read = |path: &str| -> String {
         std::fs::read_to_string(path).unwrap_or_else(|e| {
             eprintln!("cannot read {path}: {e}");
@@ -226,6 +232,9 @@ fn load_burp_configs(
         }
         if let Some(o) = burp_config::out_of_scope_from_options(&json, &mut notes) {
             out_of_scope = Some(o);
+        }
+        if let Some(t) = burp_config::timeouts_from_options(&json, &mut notes) {
+            timeouts = Some(t);
         }
         for n in notes {
             eprintln!("{f}: {n}");
@@ -272,7 +281,7 @@ fn load_burp_configs(
         api,
         configs,
         client_certs,
-        (scope, out_of_scope),
+        (scope, out_of_scope, timeouts),
     )
 }
 
@@ -874,8 +883,14 @@ fn proxy_starts_paused(opened_existing: bool, unpause: bool) -> bool {
 
 fn proxy(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
-    let (listener, http, api, scan_configs, config_certs, (config_scope, config_oos)) =
-        load_burp_configs(&flags);
+    let (
+        listener,
+        http,
+        api,
+        scan_configs,
+        config_certs,
+        (config_scope, config_oos, config_timeouts),
+    ) = load_burp_configs(&flags);
     // Without a --config-file the headless default stays 8090; with one,
     // the config's listener port applies and an explicit --port beats it.
     let default_port = if flags.config_files.is_empty() {
@@ -961,6 +976,10 @@ fn proxy(mut args: Vec<String>) {
     // #831: and its out-of-scope request handling.
     if let Some(oos) = config_oos.clone() {
         net::set_out_of_scope_requests(&shared, oos);
+    }
+    // And its connection timeouts.
+    if let Some(t) = config_timeouts {
+        webprobe_core::dns::set_project_timeouts(t);
     }
     // #1007: the user's enabled library BChecks run here too.
     webprobe_core::bcheck_library::install(
@@ -1260,8 +1279,14 @@ fn pick_collaborator(
 
 fn scan_urls(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
-    let (_listener, http, _api, scan_configs, config_certs, (config_scope, config_oos)) =
-        load_burp_configs(&flags);
+    let (
+        _listener,
+        http,
+        _api,
+        scan_configs,
+        config_certs,
+        (config_scope, config_oos, config_timeouts),
+    ) = load_burp_configs(&flags);
     let crawl = take_flag(&mut args, "--crawl");
     let report_file = take_opt(&mut args, "--report");
     // Roadmap F-20: JUnit XML beside --report's formats, and a severity
@@ -1370,6 +1395,10 @@ fn scan_urls(mut args: Vec<String>) {
     // #831: and its out-of-scope request handling.
     if let Some(oos) = config_oos.clone() {
         net::set_out_of_scope_requests(&shared, oos);
+    }
+    // And its connection timeouts.
+    if let Some(t) = config_timeouts {
+        webprobe_core::dns::set_project_timeouts(t);
     }
     // #1007: the user's enabled library BChecks run here too.
     webprobe_core::bcheck_library::install(

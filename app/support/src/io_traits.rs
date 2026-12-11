@@ -17,7 +17,7 @@ pub trait ResponseRead: Read {
     /// A body without length information is bounded by the open-ended
     /// timeout (ProjectDefaults.json connections.timeouts).
     fn set_open_ended_timeout(&self) -> std::io::Result<()> {
-        self.set_read_timeout_ms(OPEN_ENDED_RESPONSE_TIMEOUT_MS)
+        self.set_read_timeout_ms(crate::dns::open_ended_timeout_ms())
     }
     /// The caller's own limit on each wait for response data, when this one
     /// exchange carries one (an extension's `withResponseTimeout`). A reader
@@ -50,7 +50,7 @@ pub fn quick_ack(socket: &TcpStream) {
 
 impl ResponseRead for TcpStream {
     fn set_read_timeout_ms(&self, ms: u64) -> std::io::Result<()> {
-        self.set_read_timeout(Some(Duration::from_millis(ms)))
+        self.set_read_timeout(crate::dns::socket_timeout(ms))
     }
     fn quick_ack(&self) {
         quick_ack(self)
@@ -60,7 +60,7 @@ impl ResponseRead for TcpStream {
 impl ResponseRead for rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
     fn set_read_timeout_ms(&self, ms: u64) -> std::io::Result<()> {
         self.get_ref()
-            .set_read_timeout(Some(Duration::from_millis(ms)))
+            .set_read_timeout(crate::dns::socket_timeout(ms))
     }
     fn quick_ack(&self) {
         quick_ack(self.get_ref())

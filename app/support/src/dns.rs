@@ -1,26 +1,263 @@
-// Shared networking vocabulary (L8, issue #38): the suite's standard
-// timeouts and bounded DNS resolution. Moved from core net::types /
-// net::send so modules that only need these (upstream) no longer pull the
-// net module (and its cycle) into their graph.
+// Shared networking vocabulary (L8, issue #38): the suite's timeouts and
+// bounded DNS resolution. Moved from core net::types / net::send so modules
+// that only need these (upstream) no longer pull the net module (and its
+// cycle) into their graph.
+//
+// The timeouts are Burp's project-level `connections.timeouts` (Settings >
+// Network > Connections > Timeouts). They are set once per process from the
+// open project (one project per process, as in Burp), and a scan or crawl
+// task can override the connect and normal timeouts for the sends its own
+// thread makes (`*_project_option_overrides` in a scan configuration).
 
+use std::collections::HashMap;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
+use std::sync::{Mutex, OnceLock};
+
+/// Burp's defaults (ProjectDefaults.json `connections.timeouts`), in ms.
 pub const CONNECT_TIMEOUT_MS: u64 = 120000;
-
 pub const READ_TIMEOUT_MS: u64 = 120000;
-
+/// How long a successful lookup is reused before it is made again.
 pub const DNS_TIMEOUT_MS: u64 = 300000;
+/// How long a failed lookup is reused before it is tried again.
+pub const FAILED_DNS_TIMEOUT_MS: u64 = 60000;
+pub const OPEN_ENDED_TIMEOUT_MS: u64 = 10000;
 
-/// Resolve a host with the suite's DNS timeout (ProjectDefaults.json: domain_name_resolution_timeout).
-pub fn resolve(
-    host: &str,
-    port: u16,
-    timeout_ms: u64,
-) -> Result<Vec<std::net::SocketAddr>, String> {
+/// The longest a single lookup is waited for. Burp has no setting for this;
+/// the system resolver gives up long before it.
+const LOOKUP_WAIT_MS: u64 = 300000;
+
+/// `connections.timeouts` in Burp's key names and units (ms). Zero means
+/// never time out (for the two DNS values: never look the name up again).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Timeouts {
+    #[serde(default = "d_connect")]
+    pub connect_timeout: u64,
+    #[serde(default = "d_normal")]
+    pub normal_timeout: u64,
+    #[serde(default = "d_open")]
+    pub open_ended_response_timeout: u64,
+    #[serde(default = "d_dns")]
+    pub domain_name_resolution_timeout: u64,
+    #[serde(default = "d_failed")]
+    pub failed_domain_name_resolution_timeout: u64,
+}
+
+fn d_connect() -> u64 {
+    CONNECT_TIMEOUT_MS
+}
+fn d_normal() -> u64 {
+    READ_TIMEOUT_MS
+}
+fn d_open() -> u64 {
+    OPEN_ENDED_TIMEOUT_MS
+}
+fn d_dns() -> u64 {
+    DNS_TIMEOUT_MS
+}
+fn d_failed() -> u64 {
+    FAILED_DNS_TIMEOUT_MS
+}
+
+impl Default for Timeouts {
+    fn default() -> Self {
+        Timeouts {
+            connect_timeout: CONNECT_TIMEOUT_MS,
+            normal_timeout: READ_TIMEOUT_MS,
+            open_ended_response_timeout: OPEN_ENDED_TIMEOUT_MS,
+            domain_name_resolution_timeout: DNS_TIMEOUT_MS,
+            failed_domain_name_resolution_timeout: FAILED_DNS_TIMEOUT_MS,
+        }
+    }
+}
+
+impl Timeouts {
+    /// Read Burp's `connections.timeouts` object; absent or non-numeric
+    /// keys keep their default. A negative value is "never" (zero), as a
+    /// blank field is in Burp.
+    pub fn from_json(v: &serde_json::Value) -> Option<Self> {
+        let o = v.as_object()?;
+        let mut t = Timeouts::default();
+        let get = |k: &str, slot: &mut u64| {
+            if let Some(n) = o.get(k) {
+                if let Some(u) = n.as_u64() {
+                    *slot = u;
+                } else if n.as_i64().is_some() || n.is_null() {
+                    *slot = 0;
+                }
+            }
+        };
+        get("connect_timeout", &mut t.connect_timeout);
+        get("normal_timeout", &mut t.normal_timeout);
+        get(
+            "open_ended_response_timeout",
+            &mut t.open_ended_response_timeout,
+        );
+        get(
+            "domain_name_resolution_timeout",
+            &mut t.domain_name_resolution_timeout,
+        );
+        get(
+            "failed_domain_name_resolution_timeout",
+            &mut t.failed_domain_name_resolution_timeout,
+        );
+        Some(t)
+    }
+
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::to_value(self).unwrap_or_default()
+    }
+}
+
+static CONNECT: AtomicU64 = AtomicU64::new(CONNECT_TIMEOUT_MS);
+static NORMAL: AtomicU64 = AtomicU64::new(READ_TIMEOUT_MS);
+static OPEN_ENDED: AtomicU64 = AtomicU64::new(OPEN_ENDED_TIMEOUT_MS);
+static DNS: AtomicU64 = AtomicU64::new(DNS_TIMEOUT_MS);
+static FAILED_DNS: AtomicU64 = AtomicU64::new(FAILED_DNS_TIMEOUT_MS);
+
+/// The project's timeouts as in force now.
+pub fn project_timeouts() -> Timeouts {
+    Timeouts {
+        connect_timeout: CONNECT.load(Ordering::Relaxed),
+        normal_timeout: NORMAL.load(Ordering::Relaxed),
+        open_ended_response_timeout: OPEN_ENDED.load(Ordering::Relaxed),
+        domain_name_resolution_timeout: DNS.load(Ordering::Relaxed),
+        failed_domain_name_resolution_timeout: FAILED_DNS.load(Ordering::Relaxed),
+    }
+}
+
+/// Put the project's timeouts in force (project load, options import, the
+/// settings page). The DNS cache is emptied, so new lifetimes apply at once.
+pub fn set_project_timeouts(t: Timeouts) {
+    CONNECT.store(t.connect_timeout, Ordering::Relaxed);
+    NORMAL.store(t.normal_timeout, Ordering::Relaxed);
+    OPEN_ENDED.store(t.open_ended_response_timeout, Ordering::Relaxed);
+    DNS.store(t.domain_name_resolution_timeout, Ordering::Relaxed);
+    FAILED_DNS.store(t.failed_domain_name_resolution_timeout, Ordering::Relaxed);
+    *cache_lock() = None;
+}
+
+/// Where a sending thread's task overrides (connect, normal; ms) are kept:
+/// the engine keeps them with its send context and registers the reader
+/// here, so the transport below it sees them.
+static TASK_SOURCE: OnceLock<fn() -> (Option<u64>, Option<u64>)> = OnceLock::new();
+
+/// Register the reader of the calling thread's task overrides (once; later
+/// calls change nothing).
+pub fn set_task_source(read: fn() -> (Option<u64>, Option<u64>)) {
+    let _ = TASK_SOURCE.set(read);
+}
+
+fn task() -> (Option<u64>, Option<u64>) {
+    TASK_SOURCE.get().map_or((None, None), |read| read())
+}
+
+/// The connect timeout for a send from this thread, in ms (0 = never).
+pub fn connect_timeout_ms() -> u64 {
+    task().0.unwrap_or_else(|| CONNECT.load(Ordering::Relaxed))
+}
+
+/// The normal (read and write) timeout for a send from this thread, in ms
+/// (0 = never).
+pub fn read_timeout_ms() -> u64 {
+    task().1.unwrap_or_else(|| NORMAL.load(Ordering::Relaxed))
+}
+
+/// The open-ended response timeout, in ms (0 = never).
+pub fn open_ended_timeout_ms() -> u64 {
+    OPEN_ENDED.load(Ordering::Relaxed)
+}
+
+/// A timeout in ms as a socket timeout: zero is none (wait for ever).
+pub fn socket_timeout(ms: u64) -> Option<Duration> {
+    (ms > 0).then(|| Duration::from_millis(ms))
+}
+
+/// A timeout in ms as a wait: zero is a very long one (a day), for code
+/// that needs a bound to compute a deadline with.
+pub fn wait(ms: u64) -> Duration {
+    if ms == 0 {
+        Duration::from_secs(86400)
+    } else {
+        Duration::from_millis(ms)
+    }
+}
+
+type Lookup = Result<Vec<std::net::SocketAddr>, String>;
+
+/// Lookups by (host, port), with when they were made.
+type Cache = Option<HashMap<(String, u16), (Instant, Lookup)>>;
+static CACHE: Mutex<Cache> = Mutex::new(None);
+
+/// The cache, also after a panic while it was held (it holds only lookups).
+fn cache_lock() -> std::sync::MutexGuard<'static, Cache> {
+    CACHE.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// Whether a cached lookup made at `at` may still be used: a successful
+/// one for the domain name resolution timeout, a failed one for the failed
+/// domain name resolution timeout (zero: for ever).
+fn fresh(at: Instant, ok: bool) -> bool {
+    let ttl = if ok {
+        DNS.load(Ordering::Relaxed)
+    } else {
+        FAILED_DNS.load(Ordering::Relaxed)
+    };
+    ttl == 0 || at.elapsed() < Duration::from_millis(ttl)
+}
+
+/// A lookup that did not finish (a timeout, the resolver's "try again") is
+/// not cached: the name may well exist.
+fn transient(e: &str) -> bool {
+    let lower = e.to_ascii_lowercase();
+    ["timed out", "temporary failure", "try again", "eai_again"]
+        .iter()
+        .any(|t| lower.contains(t))
+}
+
+/// Resolve a host, reusing an earlier lookup for as long as the project's
+/// DNS timeouts allow. `timeout_ms` bounds the wait for one lookup.
+pub fn resolve(host: &str, port: u16, timeout_ms: u64) -> Lookup {
+    let key = (host.to_ascii_lowercase(), port);
+    let cached = cache_lock().as_ref().and_then(|m| m.get(&key)).cloned();
+    if let Some((at, r)) = cached {
+        if fresh(at, r.is_ok()) {
+            return r;
+        }
+    }
+    let r = lookup(host, port, timeout_ms);
+    let cacheable = match &r {
+        Ok(addrs) => !addrs.is_empty(),
+        Err(e) => !transient(e),
+    };
+    if cacheable {
+        let mut cache = cache_lock();
+        let map = cache.get_or_insert_with(HashMap::new);
+        // A bound on the cache: a crawl of many hosts must not grow it
+        // without end.
+        if map.len() >= 4096 {
+            map.retain(|_, (at, r)| fresh(*at, r.is_ok()));
+            if map.len() >= 4096 {
+                map.clear();
+            }
+        }
+        map.insert(key, (Instant::now(), r.clone()));
+    }
+    r
+}
+
+/// The wait for one lookup when the caller names none.
+pub fn lookup_wait_ms() -> u64 {
+    LOOKUP_WAIT_MS
+}
+
+fn lookup(host: &str, port: u16, timeout_ms: u64) -> Lookup {
     use std::net::ToSocketAddrs;
     let display = host.to_string();
-    let (tx, rx) = mpsc::sync_channel::<Result<Vec<std::net::SocketAddr>, String>>(1);
+    let (tx, rx) = mpsc::sync_channel::<Lookup>(1);
     let host = host.to_string();
     crate::util::spawn_contained("net", move || {
         let r = match (host.as_str(), port).to_socket_addrs() {
@@ -29,6 +266,32 @@ pub fn resolve(
         };
         let _ = tx.send(r);
     });
-    rx.recv_timeout(Duration::from_millis(timeout_ms))
+    rx.recv_timeout(wait(timeout_ms))
         .map_err(|_| format!("dns {display}: timed out after {timeout_ms} ms"))?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn burp_timeouts_read_with_defaults_and_never() {
+        let t = Timeouts::from_json(&serde_json::json!({
+            "connect_timeout": 5000,
+            "normal_timeout": -1,
+            "open_ended_response_timeout": null
+        }))
+        .unwrap();
+        assert_eq!(t.connect_timeout, 5000);
+        assert_eq!(t.normal_timeout, 0);
+        assert_eq!(t.open_ended_response_timeout, 0);
+        assert_eq!(t.domain_name_resolution_timeout, DNS_TIMEOUT_MS);
+        assert_eq!(Timeouts::from_json(&t.to_json()), Some(t));
+    }
+
+    #[test]
+    fn zero_is_no_socket_timeout() {
+        assert_eq!(socket_timeout(0), None);
+        assert_eq!(socket_timeout(5), Some(Duration::from_millis(5)));
+    }
 }

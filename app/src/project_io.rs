@@ -421,6 +421,10 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         out_of_scope_requests: project::ProjectOutOfScope::from_setting(
             &webprobe_core::net::out_of_scope_requests(&app.shared),
         ),
+        connection_timeouts: {
+            let t = webprobe_core::dns::project_timeouts();
+            (t != webprobe_core::dns::Timeouts::default()).then_some(t)
+        },
         cookie_jar: locked_cookie_jar,
         intercept_rules: locked_intercept_rules,
         session_rules: locked_session_rules,

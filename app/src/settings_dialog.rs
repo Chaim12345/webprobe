@@ -322,6 +322,8 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
             title(ui, "Connections");
             crate::tools::upstream_options(app, ui);
             ui.add_space(14.0);
+            crate::tools::connection_timeouts(ui);
+            ui.add_space(14.0);
             title(ui, "TLS");
             crate::tools::client_certificates(app, ui);
         }

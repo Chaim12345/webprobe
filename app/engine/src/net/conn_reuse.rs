@@ -239,7 +239,7 @@ impl ResponseRead for SendConn<'_> {
 /// send with its own response timeout goes into the pool.
 fn restore_read_timeout(stream: &UpstreamConn, ctx: &SendContext) {
     if ctx.response_timeout_ms.is_some_and(|ms| ms > 0) {
-        let _ = stream.set_read_timeout_ms(READ_TIMEOUT_MS);
+        let _ = stream.set_read_timeout_ms(webprobe_support::dns::read_timeout_ms());
     }
 }
 
@@ -289,8 +289,10 @@ pub fn send_inner(
             scanner_send_admission(shared)?;
             shared.conn.opened.fetch_add(1, Ordering::SeqCst);
             let tcp = webprobe_upstream::upstream::connect_target(&config, host, port)?;
-            tcp.set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)))
-                .ok();
+            tcp.set_read_timeout(webprobe_support::dns::socket_timeout(
+                webprobe_support::dns::read_timeout_ms(),
+            ))
+            .ok();
             UpstreamConn::Plain(tcp)
         }
     };
@@ -496,7 +498,9 @@ fn stream_idle(stream: &mut UpstreamConn, ms: u64) {
 /// pool's normal read timeout again.
 fn restore_after_stream(conn: &mut webprobe_h2::h2::Conn<UpstreamConn>) {
     if conn.stream_idle_applied() {
-        let _ = conn.get_mut().set_read_timeout_ms(READ_TIMEOUT_MS);
+        let _ = conn
+            .get_mut()
+            .set_read_timeout_ms(webprobe_support::dns::read_timeout_ms());
     }
 }
 
@@ -656,8 +660,10 @@ pub fn send_tls_inner(
             scanner_send_admission(shared)?;
             shared.conn.opened.fetch_add(1, Ordering::SeqCst);
             let tcp = webprobe_upstream::upstream::connect_tls_target(&config, host, port)?;
-            tcp.set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)))
-                .ok();
+            tcp.set_read_timeout(webprobe_support::dns::socket_timeout(
+                webprobe_support::dns::read_timeout_ms(),
+            ))
+            .ok();
             let name = rustls::pki_types::ServerName::try_from(
                 super::sni::effective_server_name_with(host, ctx.sni.as_deref()),
             )
@@ -785,8 +791,10 @@ pub fn new_tls_conn(
     }
     let tcp = webprobe_upstream::upstream::connect_tls_target(config, host, port)
         .map_err(|e| NetError::Upstream(e.to_string()))?;
-    tcp.set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)))
-        .ok();
+    tcp.set_read_timeout(webprobe_support::dns::socket_timeout(
+        webprobe_support::dns::read_timeout_ms(),
+    ))
+    .ok();
     let name = rustls::pki_types::ServerName::try_from(super::sni::effective_server_name_with(
         host,
         ctx.sni.as_deref(),
@@ -915,7 +923,7 @@ fn send_h3(
         return H3Send::Fallback;
     }
     let tls = policy.config_with_choice(None);
-    let deadline = Duration::from_millis(READ_TIMEOUT_MS);
+    let deadline = webprobe_support::dns::wait(webprobe_support::dns::read_timeout_ms());
     // F-27 slice 3: QUIC connections are pooled as HTTP/2 ones are, under
     // the same reuse choice (the project's keep-alive, or the sender's own).
     let sent = if reuse {

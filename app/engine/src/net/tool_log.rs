@@ -279,6 +279,9 @@ pub struct SendContext {
     pub(crate) extension_send: bool,
     /// The scan task run the work belongs to (#1428).
     pub(crate) task_run: Option<super::TaskRunRef>,
+    /// A scan or crawl task's own connect and normal timeouts, in ms
+    /// (`*_project_option_overrides`); None keeps the project's.
+    pub(crate) task_timeouts: (Option<u64>, Option<u64>),
 }
 
 impl SendContext {
@@ -293,6 +296,7 @@ impl SendContext {
             response_timeout_ms: None,
             extension_send: false,
             task_run: super::TASK_RUN.with(|r| r.borrow().clone()),
+            task_timeouts: super::task_timeouts(),
         }
     }
 
@@ -310,6 +314,7 @@ impl SendContext {
             _task_run: super::TaskRunScope(
                 super::TASK_RUN.with(|r| r.replace(self.task_run.clone())),
             ),
+            _timeouts: super::TaskTimeouts::enter(self.task_timeouts.0, self.task_timeouts.1),
         }
     }
 }
@@ -322,6 +327,7 @@ pub struct SendContextGuard {
     in_session: bool,
     _listener_port: ListenerPortScope,
     _task_run: super::TaskRunScope,
+    _timeouts: super::TaskTimeouts,
 }
 
 /// Restores the thread's previous listener port when dropped.

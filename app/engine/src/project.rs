@@ -2538,6 +2538,10 @@ pub struct ProjectData {
     /// #831: "Drop all out-of-scope requests" and its scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out_of_scope_requests: Option<ProjectOutOfScope>,
+    /// Settings > Network > Connections > Timeouts, in Burp's key names
+    /// (`connections.timeouts`, ms). Absent: Burp's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_timeouts: Option<webprobe_support::dns::Timeouts>,
     #[serde(default)]
     pub session_rules: Vec<ProjectSessionRule>,
     /// The session-handling cookie jar; absent in older files, which load
@@ -2683,6 +2687,7 @@ impl Default for ProjectData {
             scope_advanced_mode: false,
             scope_advanced: Vec::new(),
             out_of_scope_requests: None,
+            connection_timeouts: None,
             session_rules: Vec::new(),
             cookie_jar: None,
             intercept_rules: None,
@@ -2935,6 +2940,7 @@ pub fn apply_settings(current: &ProjectData, settings: &ProjectData) -> ProjectD
         collaborator: settings.collaborator.clone(),
         upstream: settings.upstream.clone(),
         upstream_rules: settings.upstream_rules.clone(),
+        connection_timeouts: settings.connection_timeouts,
         listener_port: settings.listener_port,
         scanner: settings.scanner.clone(),
         proxy: settings.proxy.clone(),
@@ -3411,6 +3417,7 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
             .map(ProjectOutOfScope::to_setting)
             .unwrap_or_default(),
     );
+    webprobe_support::dns::set_project_timeouts(data.connection_timeouts.unwrap_or_default());
     *shared.mr.request.lock() = rules_of(&data.match_request, "request");
     *shared.mr.response.lock() = rules_of(&data.match_response, "response");
     *shared.scope.lock() = crate::net::ScopeRules::with_advanced(
@@ -4332,6 +4339,7 @@ mod tests {
     fn sample() -> ProjectData {
         ProjectData {
             out_of_scope_requests: None,
+            connection_timeouts: None,
             audit_log: Vec::new(),
             intruder_tabs: Vec::new(),
             intruder_active: None,
@@ -6354,6 +6362,32 @@ mod engine_restore_tests {
                 ..Default::default()
             }));
         data
+    }
+
+    /// Connection timeouts are saved in Burp's key names, and a file from
+    /// before they were saved loads with Burp's defaults.
+    #[test]
+    fn connection_timeouts_are_saved_and_an_older_file_has_none() {
+        let t = webprobe_support::dns::Timeouts {
+            connect_timeout: 10_000,
+            normal_timeout: 0,
+            ..Default::default()
+        };
+        let data = ProjectData {
+            connection_timeouts: Some(t),
+            ..ProjectData::default()
+        };
+        let json = serde_json::to_value(&data).unwrap();
+        assert_eq!(json["connection_timeouts"]["connect_timeout"], 10_000);
+        let back: ProjectData = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(back.connection_timeouts, Some(t));
+        let mut older = json;
+        older.as_object_mut().unwrap().remove("connection_timeouts");
+        let back: ProjectData = serde_json::from_value(older).unwrap();
+        assert_eq!(back.connection_timeouts, None);
+        // "Load settings from project" carries them.
+        let applied = apply_settings(&ProjectData::default(), &data);
+        assert_eq!(applied.connection_timeouts, Some(t));
     }
 
     #[test]

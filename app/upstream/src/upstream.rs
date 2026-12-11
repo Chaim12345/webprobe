@@ -3,11 +3,10 @@
 
 use std::io::{Read, Write};
 use std::net::{IpAddr, TcpStream};
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
-use webprobe_support::dns::{CONNECT_TIMEOUT_MS, DNS_TIMEOUT_MS, READ_TIMEOUT_MS};
+use webprobe_support::dns::{connect_timeout_ms, lookup_wait_ms, read_timeout_ms, socket_timeout};
 use webprobe_support::util;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -109,7 +108,7 @@ fn resolve_error(text: String) -> UpstreamError {
 
 fn connect_socket(host: &str, port: u16) -> Result<TcpStream, UpstreamError> {
     let addrs =
-        webprobe_support::dns::resolve(host, port, DNS_TIMEOUT_MS).map_err(resolve_error)?;
+        webprobe_support::dns::resolve(host, port, lookup_wait_ms()).map_err(resolve_error)?;
     if addrs.is_empty() {
         return Err(UpstreamError::Resolve(format!(
             "no address for {host}:{port}"
@@ -120,7 +119,12 @@ fn connect_socket(host: &str, port: u16) -> Result<TcpStream, UpstreamError> {
     let mut errors = Vec::new();
     let mut connected = None;
     for addr in &addrs {
-        match TcpStream::connect_timeout(addr, Duration::from_millis(CONNECT_TIMEOUT_MS)) {
+        // A connect timeout of zero is none (Burp: never time out).
+        let connected_to = match socket_timeout(connect_timeout_ms()) {
+            Some(t) => TcpStream::connect_timeout(addr, t),
+            None => TcpStream::connect(addr),
+        };
+        match connected_to {
             Ok(s) => {
                 connected = Some(s);
                 break;
@@ -134,10 +138,10 @@ fn connect_socket(host: &str, port: u16) -> Result<TcpStream, UpstreamError> {
     // 40 ms a time, which a reused connection pays on every request.
     let _ = stream.set_nodelay(true);
     stream
-        .set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)))
+        .set_read_timeout(socket_timeout(read_timeout_ms()))
         .map_err(|e| UpstreamError::Connect(format!("set read timeout: {e}")))?;
     stream
-        .set_write_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)))
+        .set_write_timeout(socket_timeout(read_timeout_ms()))
         .map_err(|e| UpstreamError::Connect(format!("set write timeout: {e}")))?;
     Ok(stream)
 }

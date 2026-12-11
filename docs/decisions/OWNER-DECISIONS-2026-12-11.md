@@ -76,7 +76,6 @@ Burp Community's jar (build 47134) ships the same `resources/BuiltInConfigs/`. A
 Verified against a real interactsh-server 1.4.1 on loopback (`qa/collab-interactsh-2026-12-11/`). That run found and fixed WebProbe's payload-id alphabet. Burp's private-server `interactionRetention` maps to interactsh's `-eviction`; `docs/COLLABORATOR-PRIVATE-SERVER.md` is the deploy doc. Public deployment with real DNS delegation is left for whoever owns a domain for it.
 
 Still not applied after this slice, by key family (each a slice of its own):
-- `*_project_option_overrides` connect/normal timeouts: WebProbe has no project connection timeouts yet.
 - `crawler.crawl_optimization.crawl_strategy` and the idle/navigation thresholds.
 - `crawler/scanner.error_handling.*`: pausing a task after failures, and follow-up passes.
 - `scanner.modifying_parameter_locations.*`: moved-parameter insertion points; counted, never built.
@@ -94,3 +93,22 @@ positive Burp's run could not show: DOM data manipulation through
 `element.textContent` on `/dm/safe/domdata`. Decision: keep it. The sink is on
 Burp's published sink list for that issue, the severity is Information, and
 dropping it would also drop the true positives through the same sink.
+
+## Project connection timeouts and the scan/crawl overrides
+
+Settings > Network > Connections > Timeouts is now a project setting, as in
+Burp: normal, open-ended responses, connect, and the two domain name
+resolution lifetimes. They are entered in seconds and stored in ms under
+Burp's key names (`connections.timeouts`), and zero or blank means never.
+They work from the desktop Settings, a project file, `--config-file` for
+both `proxy` and `scan`, and the desktop's project options import/export.
+
+Burp's two DNS values are cache lifetimes, not lookup timeouts: a successful
+lookup is reused for the first, a failed one for the second. WebProbe used
+the 300 s value as a lookup timeout before; it now caches lookups that way,
+and a single lookup is still bounded at 300 s.
+
+`scanner.audit_project_option_overrides` and
+`crawler.crawl_project_option_overrides` (seconds, -1 = the project's) are
+applied to a scan's and a crawl's own sends, worker threads included. One
+project per process, as in Burp: the project values are process-wide.

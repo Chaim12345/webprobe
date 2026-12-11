@@ -946,6 +946,7 @@ fn main() {
     // `target.scope` of the last --config-file that has one.
     let mut config_scope: Option<net::ScopeRules> = None;
     let mut config_oos: Option<net::OutOfScopeRequests> = None;
+    let mut config_timeouts: Option<webprobe_core::dns::Timeouts> = None;
     // --config-file's client TLS certificates, resolved now (a file that
     // cannot be used notes itself and is skipped, like the other config
     // keys) and put in front of the project's after the restore.
@@ -964,6 +965,9 @@ fn main() {
         }
         if let Some(oos) = burp_config::out_of_scope_from_options(&json, &mut notes) {
             config_oos = Some(oos);
+        }
+        if let Some(t) = burp_config::timeouts_from_options(&json, &mut notes) {
+            config_timeouts = Some(t);
         }
         for n in notes {
             eprintln!("{f}: {n}");
@@ -1051,6 +1055,9 @@ fn main() {
         }
         if let Some(oos) = config_oos.clone() {
             net::set_out_of_scope_requests(&shared, oos);
+        }
+        if let Some(t) = config_timeouts {
+            webprobe_core::dns::set_project_timeouts(t);
         }
         if !listener.running {
             eprintln!("note: proxy listener disabled by configuration");
@@ -1320,6 +1327,9 @@ fn main() {
         }
         if let Some(oos) = config_oos.clone() {
             net::set_out_of_scope_requests(&app.shared, oos);
+        }
+        if let Some(t) = config_timeouts {
+            webprobe_core::dns::set_project_timeouts(t);
         }
         app.proj.autosave_sig = autosave_signature(&app);
     }
