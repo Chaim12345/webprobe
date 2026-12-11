@@ -44,7 +44,7 @@ All of this lives in one `ScanRun` (`scan_state/src/scan_run.rs`, `Shared::scan`
 
 ## Open questions
 
-- Does Burp cap how many tasks run at once beyond the resource pool? To be measured with Burp 2026.11.3 by queuing several slow audits.
+- ~~Does Burp cap how many tasks run at once beyond the resource pool?~~ Measured 2026-12-11 (`qa/burp-captures-2026-12-11/concurrency/`): no. Eight active audits started together all ran side by side; at most 10 requests were in flight (the default pool), and each audit sent the same number of requests (150 in 150 s). Slice 3 therefore runs every claimed task at once and shares the pool's slots evenly between them.
 - Does Burp's "pause task execution" pause tasks or only stop new ones from starting? #1313's capture says tasks start paused; the running-task case is not captured yet.
 
 ## Risk
