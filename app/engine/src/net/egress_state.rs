@@ -32,6 +32,9 @@ pub struct EgressState {
     /// (host, port): a reused h2 connection answers on its next odd stream.
     /// Entries carry a last-used time and the map is capped (see [`H2Pool`]).
     pub(crate) h2_pool: Mutex<H2Pool>,
+    /// The HTTP/3 alternatives HTTPS origins advertised in `Alt-Svc`
+    /// (F-27 slice 3), learned from every response that reaches history.
+    pub alt_svc: webprobe_support::alt_svc::AltSvcCache,
 }
 
 impl Default for EgressState {
@@ -50,6 +53,7 @@ impl Default for EgressState {
             pool: Mutex::new(IdleConns::default()),
             tls_pool: Mutex::new(IdleConns::default()),
             h2_pool: Mutex::new(H2Pool::default()),
+            alt_svc: webprobe_support::alt_svc::AltSvcCache::new(),
         }
     }
 }
