@@ -191,8 +191,22 @@ pub fn check_catalogue() -> Vec<(&'static str, &'static str, &'static str)> {
 
 /// Issues a check reports besides its own `issue()` (one check, several
 /// Burp issue types).
-pub const SECONDARY_ISSUES: &[(&str, &str)] =
-    &[("active.web-cache-poisoning", "Request URL override")];
+pub const SECONDARY_ISSUES: &[(&str, &str)] = &[
+    ("active.web-cache-poisoning", "Request URL override"),
+    // The time-based code injection check names the language it proved.
+    ("active.code-injection-time", "PHP code injection"),
+    ("active.code-injection-time", "Perl code injection"),
+    ("active.code-injection-time", "Ruby code injection"),
+    ("active.code-injection-time", "Python code injection"),
+];
+
+/// The other issue types check `id` may report ([`SECONDARY_ISSUES`]).
+pub fn secondary_issues(id: &str) -> impl Iterator<Item = &'static str> + '_ {
+    SECONDARY_ISSUES
+        .iter()
+        .filter(move |(check, _)| *check == id)
+        .map(|(_, issue)| *issue)
+}
 
 /// R-11's issue table: the WebProbe check ids that report Burp issue type
 /// `type_id` (from [`check_catalogue`] and [`SECONDARY_ISSUES`]). Empty

@@ -188,3 +188,12 @@ all links to site map"). They are saved with the task in the project, so
 `webprobe-headless proxy` runs them too. Links to other origins are now
 added when "same domain" or "all URLs" allows it; before, only same-origin
 links were.
+
+## Perl, Ruby and Python code injection selections
+
+"Audit checks - critical issues only" listed Perl, Ruby and Python code
+injection as types WebProbe has no check for. The time-based code injection
+check does report them, naming the language it proved, but only its main
+type ("Unidentified code injection") was registered. They are now registered
+as its other types. A selection that wants any of them runs the check, and
+none is listed as not applied.

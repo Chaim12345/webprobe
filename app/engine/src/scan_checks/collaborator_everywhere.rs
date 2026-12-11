@@ -354,7 +354,7 @@ pub fn run_point_checks(cx: &ScanCtx, points: &[InsertionPoint]) -> bool {
             }
             let issues_before = cx.shared.issues.lock().len();
             for check in POINT_CHECKS.iter().filter(|_| !quick_only) {
-                if check_applies(*check, ip, &config) && cx.runs(check.issue()) {
+                if check_applies(*check, ip, &config) && cx.runs_check(check.id(), check.issue()) {
                     let before = crate::net::scanner_sends();
                     check.run(cx, &mut st, &mut pt);
                     let after = crate::net::scanner_sends();
@@ -520,7 +520,7 @@ pub fn with_beside_checks<R>(cx: &ScanCtx, audit: impl FnOnce() -> R) -> R {
     let beside: Vec<&dyn RequestCheck> = REQUEST_CHECKS
         .iter()
         .copied()
-        .filter(|c| c.beside() && config.check_enabled(c.id()) && cx.runs(c.issue()))
+        .filter(|c| c.beside() && config.check_enabled(c.id()) && cx.runs_check(c.id(), c.issue()))
         .collect();
     if beside.is_empty() {
         return audit();
@@ -547,7 +547,10 @@ pub fn run_request_checks(cx: &ScanCtx) {
     let mut open: Vec<(&'static str, bool)> = Vec::new();
     let config = crate::scan_config::run_config(&cx.shared).lock().clone();
     for check in REQUEST_CHECKS {
-        if check.beside() || !config.check_enabled(check.id()) || !cx.runs(check.issue()) {
+        if check.beside()
+            || !config.check_enabled(check.id())
+            || !cx.runs_check(check.id(), check.issue())
+        {
             continue;
         }
         if let Some(g) = check.group() {

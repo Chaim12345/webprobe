@@ -6456,3 +6456,29 @@ fn traversal_is_skipped_on_a_value_unlike_a_file_name() {
     assert!(!found(true), "skipped by default");
     assert!(found(false), "tried with the setting off");
 }
+
+/// Burp's "Audit checks - critical issues only" selects Perl, Ruby and
+/// Python code injection. The time-based code injection check reports
+/// them, so they have a check, and a selection of only one of them still
+/// runs it.
+#[test]
+fn code_injection_languages_have_the_time_based_check() {
+    for name in [
+        "Perl code injection",
+        "Ruby code injection",
+        "Python code injection",
+        "PHP code injection",
+        "Unidentified code injection",
+    ] {
+        let id = issue_type_id(name) as u32;
+        assert!(
+            checks_for_issue_type(id).contains(&"active.code-injection-time"),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        secondary_issues("active.code-injection-time").count(),
+        4,
+        "PHP, Perl, Ruby, Python"
+    );
+}

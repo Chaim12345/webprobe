@@ -292,6 +292,12 @@ impl ScanCtx {
                 .issue_allowed(issue, true)
     }
 
+    /// [`ScanCtx::runs`] for check `id`: its main issue type, or any other
+    /// it may report, is wanted.
+    pub fn runs_check(&self, id: &str, issue: &str) -> bool {
+        self.runs(issue) || crate::scan::secondary_issues(id).any(|i| self.runs(i))
+    }
+
     /// Report what a check proved (ids are assigned by the Issues list). Issue types Burp does not have (the
     /// WebProbe-only probes) stay hidden unless Settings > Scanner >
     /// "WebProbe extra checks" is on, the same rule as passive issues, so the
