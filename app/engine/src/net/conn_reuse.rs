@@ -1202,9 +1202,13 @@ pub fn send_pair(
             .map(String::from_utf8_lossy)
             .unwrap_or_default()
             .into_owned();
+        // A connection the server closed reads as an empty message: that
+        // is no response, not an empty one (#1419; a server that answers
+        // with Connection: close must not look desynced).
         webprobe_codec::codec::read_message(&mut conn, &mut buffer, &method, None)
             .ok()
             .map(|(resp, _)| resp)
+            .filter(|resp| !resp.is_empty())
     };
     let mut out = PairExchange {
         first: one(&mut stream, &first),
