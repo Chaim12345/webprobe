@@ -383,6 +383,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         listener_http2: app.shared.listen.http2.load(Ordering::SeqCst),
         http2_enabled: settings.scan.http2_enabled,
         http1_keep_alive: settings.keep_alive,
+        http3: app.shared.conn.http3.load(Ordering::SeqCst),
         ws_match_replace_rules: app.shared.ws.rules.lock().rules().to_vec(),
         ws_match_replace_disable_out_of_scope: app
             .shared
@@ -1215,6 +1216,10 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
         .listen
         .http2
         .store(data.proxy.listener_http2, Ordering::SeqCst);
+    app.shared
+        .conn
+        .http3
+        .store(data.proxy.http3, Ordering::SeqCst);
     // Again after the library entries above, which rebuild the scan
     // configuration this lives in.
     webprobe_core::scan_config::shared_config(&app.shared)
