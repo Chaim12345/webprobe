@@ -5464,3 +5464,74 @@ fn a_grpc_request_is_scanned_end_to_end_against_a_grpc_server() {
         "no gRPC probes without extra checks"
     );
 }
+
+/// #1301: the reflected DOM variant beyond XSS. Each page embeds the
+/// request's query in a JavaScript string literal and passes it to its
+/// family's sink, so the source is the response, not location: each is
+/// reported under its "(reflected DOM-based)" name, with the family's
+/// severity and the conservative Tentative confidence, and never as the
+/// plain variant. Skipped when no Chromium is available.
+#[test]
+fn reflected_dom_variants_of_other_families_against_a_live_lab() {
+    if crate::crawl::chromium_binary().is_none() {
+        return;
+    }
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, path, _raw| {
+        let q = path.split('?').nth(1).unwrap_or("");
+        let sink = if path.starts_with("/r-js") {
+            "eval(t);"
+        } else if path.starts_with("/r-redir") {
+            "window.open(t);"
+        } else if path.starts_with("/r-cookie") {
+            "document.cookie = 'x=' + t;"
+        } else {
+            ""
+        };
+        let body = format!("<html><body><script>var t = '{q}'; {sink}</script></body></html>");
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    let host = format!("127.0.0.1:{port}");
+    for (page, id, family, sev) in [
+        (
+            "/r-js",
+            "active.dom-javascript-injection",
+            "JavaScript injection",
+            "high",
+        ),
+        (
+            "/r-redir",
+            "active.dom-open-redirection",
+            "Open redirection",
+            "low",
+        ),
+        (
+            "/r-cookie",
+            "active.dom-cookie-manipulation",
+            "Cookie manipulation",
+            "low",
+        ),
+    ] {
+        let got = lab_scan(
+            port,
+            &[id],
+            "GET",
+            page,
+            format!("GET {page} HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+        );
+        let reflected = format!("{family} (reflected DOM-based)");
+        assert!(
+            got.iter()
+                .any(|(n, s, c)| *n == reflected && s == sev && c == "Tentative"),
+            "{reflected}: {got:?}"
+        );
+        let plain = format!("{family} (DOM-based)");
+        assert!(
+            !got.iter().any(|(n, ..)| *n == plain),
+            "not the plain variant: {got:?}"
+        );
+    }
+}
