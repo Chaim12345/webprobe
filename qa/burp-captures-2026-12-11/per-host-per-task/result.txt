@@ -1,0 +1,45 @@
+## one audit (/a1)
+conc.started = 1.79694999611E9
+conc.a1.requests = 330 status=finished
+conc.done = ok
+server log: 332 requests
+requests outside the audited path, without payload text:
+1 /8gumkksrpa
+1 /../../../../../../../../../../../../../../../../etc/passwd
+1 /etc/passwd
+1 /w8tx1e830c
+1 /robots.txt
+1 /favicon.ico
+1 /sitemap.xml
+1 /lgiwna1
+1 /old_a1
+1 /bak_a1
+1 /backup_a1
+1 /2bejyg8ipclgindh8q32grz8nztrhh59xxopbfz4
+
+## two audits on the same host (/a1, /a2)
+conc.started = 1.796950224101E9
+conc.a1.requests = 332 status=finished
+conc.a2.requests = 332 status=finished
+conc.done = ok
+server log: 664 requests
+requests outside the audited paths, without payload text:
+1 /hb30ghonau
+1 /asrj9skmqt
+2 /../../../../../../../../../../../../../../../../etc/passwd
+2 /etc/passwd
+1 /nf5cqoo8xy
+1 /bgpq8qrtwi
+2 /robots.txt
+2 /favicon.ico
+2 /sitemap.xml
+1 /umqmka1
+1 /old_a1
+1 /nvpbwa2
+1 /bak_a1
+1 /old_a2
+1 /backup_a1
+1 /bak_a2
+1 /backup_a2
+1 /5flearleocwovcf2ew41vo74uv0oofc74vvnid62
+1 /tqn2lfw2z07c60qqpkfp6cis5jbcz2nufi6at0hp

@@ -121,7 +121,7 @@ fn inherited_net_old_cancel_new_owner_reset_blocks_plain_tls_helpers_and_macro()
         cancel.cancel();
         drop(old);
         let new = c.open().unwrap();
-        shared.scan.stop.store(false, Ordering::SeqCst);
+        shared.scan.run().stop.store(false, Ordering::SeqCst);
         resume_tx.send(()).unwrap();
         join(worker);
         assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 0);
@@ -200,7 +200,7 @@ fn inherited_net_macro_continuation_keeps_cancelled_owner_after_reset() {
         cancellation.cancel();
         drop(b);
         let _next = co.open().unwrap();
-        sh.scan.stop.store(false, Ordering::SeqCst);
+        sh.scan.run().stop.store(false, Ordering::SeqCst);
         s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok")
             .unwrap();
         l

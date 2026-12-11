@@ -11,7 +11,6 @@
 
 use super::Shared;
 use std::collections::VecDeque;
-use std::sync::atomic::Ordering;
 use webprobe_support::sync::Mutex;
 
 crate::net::tool_slot!(
@@ -102,8 +101,7 @@ pub(super) fn push_event(
     message: &str,
 ) {
     let task = task.or_else(|| {
-        (source == "Scanner" && shared.scan.is_busy())
-            .then(|| shared.scan.running_task.load(Ordering::SeqCst))
+        (source == "Scanner" && shared.scan.is_busy()).then(|| shared.scan.current_task())
     });
     let slot: EventLog = shared.tool_state.get_or_insert();
     let mut log = slot.lock();

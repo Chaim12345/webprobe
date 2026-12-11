@@ -834,7 +834,7 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         let mut config = limits();
         config.duration = Duration::from_millis(30);
-        shared.scan.paused.store(true, Ordering::SeqCst);
+        shared.scan.run().paused.store(true, Ordering::SeqCst);
         assert_eq!(
             finish(&shared, config, |p| {
                 assert!(

@@ -64,6 +64,7 @@ pub fn exchange_read(shared: &Shared, scope: &ScopeRules, args: &serde_json::Val
             result: "rejected:bad_args".into(),
             context: "exchange_read needs an integer id".into(),
             history: vec![],
+            sends: None,
         };
     };
     let Some(entry) = shared.history.get(id) else {
@@ -71,6 +72,7 @@ pub fn exchange_read(shared: &Shared, scope: &ScopeRules, args: &serde_json::Val
             result: "rejected:unknown_id".into(),
             context: format!("no exchange #{id}"),
             history: vec![],
+            sends: None,
         };
     };
     if !(scope.has_includes()
@@ -80,6 +82,7 @@ pub fn exchange_read(shared: &Shared, scope: &ScopeRules, args: &serde_json::Val
             result: "denied:out_of_scope".into(),
             context: format!("exchange #{id} is outside the agent task's scope"),
             history: vec![],
+            sends: None,
         };
     }
     let req = slice(&entry, true);

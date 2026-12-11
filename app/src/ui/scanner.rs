@@ -335,8 +335,8 @@ pub(crate) fn scanner_of(
     let mut report_all = false;
     let busy = app.shared.scan.is_busy();
     let (done, total) = (
-        app.shared.scan.done.load(Ordering::SeqCst),
-        app.shared.scan.total.load(Ordering::SeqCst),
+        app.shared.scan.run().done.load(Ordering::SeqCst),
+        app.shared.scan.run().total.load(Ordering::SeqCst),
     );
     ui.horizontal(|ui| {
         let btn = RichText::new(if busy {
@@ -364,7 +364,7 @@ pub(crate) fn scanner_of(
             }
         }
         if total > 0 && feedback::progress(ui, done, total, busy) {
-            app.shared.scan.stop.store(true, Ordering::SeqCst);
+            app.shared.scan.run().stop.store(true, Ordering::SeqCst);
             feedback::toast(feedback::Level::Warn, "Active scan cancelled");
         }
         ui.separator();

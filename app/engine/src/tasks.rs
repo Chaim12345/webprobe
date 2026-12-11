@@ -194,7 +194,9 @@ impl TaskScanSettings {
 /// running now, the settings in force.
 pub fn settings_of(shared: &Shared, id: u64) -> Option<TaskScanSettings> {
     queued_settings(shared, id).or_else(|| {
-        (shared.scan.running_task.load(Ordering::SeqCst) == id)
+        shared
+            .scan
+            .is_active(id)
             .then(|| TaskScanSettings::current(shared))
     })
 }
@@ -335,7 +337,9 @@ pub fn pause(shared: &Shared, id: u64) {
         let mut tasks = shared.tasks.lock();
         match tasks.iter_mut().find(|t| t.id == id) {
             Some(t) if t.state == TaskState::Running => {
-                shared.scan.paused.store(true, Ordering::SeqCst);
+                if let Some(run) = shared.scan.task_run(id) {
+                    run.paused.store(true, Ordering::SeqCst);
+                }
                 t.state = TaskState::Paused;
                 true
             }
@@ -363,9 +367,9 @@ pub fn resume(shared: &Shared, id: u64) {
         let mut tasks = shared.tasks.lock();
         match tasks.iter_mut().find(|t| t.id == id) {
             Some(t) if t.state == TaskState::Paused => {
-                let running = shared.scan.running_task.load(Ordering::SeqCst) == id;
-                if running {
-                    shared.scan.paused.store(false, Ordering::SeqCst);
+                let running = shared.scan.is_active(id);
+                if running && let Some(run) = shared.scan.task_run(id) {
+                    run.paused.store(false, Ordering::SeqCst);
                 }
                 t.state = if running {
                     TaskState::Running
@@ -395,9 +399,11 @@ pub fn cancel(shared: &Shared, id: u64) {
         let mut tasks = shared.tasks.lock();
         match tasks.iter_mut().find(|t| t.id == id) {
             Some(t) if t.state.is_open() => {
-                if shared.scan.running_task.load(Ordering::SeqCst) == id {
-                    shared.scan.stop.store(true, Ordering::SeqCst);
-                    shared.scan.paused.store(false, Ordering::SeqCst);
+                if shared.scan.is_active(id)
+                    && let Some(run) = shared.scan.task_run(id)
+                {
+                    run.stop.store(true, Ordering::SeqCst);
+                    run.paused.store(false, Ordering::SeqCst);
                     // A request blocked on a slow server ends now (AR-06).
                     crate::net::abort_scanner_sends(shared);
                 }
@@ -410,7 +416,7 @@ pub fn cancel(shared: &Shared, id: u64) {
     };
     if changed {
         // A task cancelled before it started never needs its settings.
-        if shared.scan.running_task.load(Ordering::SeqCst) != id {
+        if !shared.scan.is_active(id) {
             take_queued_settings(shared, id);
         }
         notify_change(shared);
@@ -418,18 +424,40 @@ pub fn cancel(shared: &Shared, id: u64) {
     }
 }
 
+/// Pause or resume task execution (#1433), as Burp's Dashboard button and
+/// Montoya's `TaskExecutionEngine.setState` do: while paused, no scanner
+/// request of any task starts and no queued task is claimed. Requests in
+/// flight finish.
+pub fn set_engine_paused(shared: &Shared, paused: bool) {
+    shared.scan.engine_paused.store(paused, Ordering::SeqCst);
+    notify_change(shared);
+    shared.wake();
+}
+
+/// Task execution is paused.
+pub fn engine_paused(shared: &Shared) -> bool {
+    shared.scan.engine_paused.load(Ordering::SeqCst)
+}
+
 /// Remove a finished or cancelled task from the list.
 pub fn remove(shared: &Shared, id: u64) {
-    shared
-        .tasks
-        .lock()
-        .retain(|t| t.id != id || t.state.is_open());
+    let removed = {
+        let mut tasks = shared.tasks.lock();
+        let before = tasks.len();
+        tasks.retain(|t| t.id != id || t.state.is_open());
+        tasks.len() < before
+    };
+    // #1428: a finished task keeps its run (progress, stored inputs) until
+    // it leaves the list.
+    if removed {
+        shared.scan.close_task_run(id);
+    }
     shared.wake();
 }
 
 /// Block while the scanner is paused (called before every scanner request).
 pub fn wait_while_paused(shared: &Shared) {
-    while shared.scan.paused.load(Ordering::SeqCst) && !shared.scan.stop.load(Ordering::SeqCst) {
+    while shared.scan.held() && !shared.scan.run().stop.load(Ordering::SeqCst) {
         wait_for_change(shared, Duration::from_millis(100));
     }
 }
@@ -449,12 +477,30 @@ pub fn ensure_runner(shared: &Arc<Shared>) {
     webprobe_support::util::try_spawn_named("scan-tasks", move || {
         loop {
             match claim_next(&shared) {
-                Some((id, kind)) => run(&shared, id, kind),
+                // #1428: each task on its own thread, so the next queued
+                // audit starts while this one runs.
+                Some((id, kind)) => {
+                    let worker = shared.clone();
+                    let started = webprobe_support::util::try_spawn_named("scan-task", move || {
+                        run(&worker, id, kind);
+                        notify_change(&worker);
+                    });
+                    if started.is_err() {
+                        // No thread: end the claimed task rather than leave
+                        // it running forever.
+                        shared.scan.end_task(id);
+                        cancel(&shared, id);
+                    }
+                }
                 None => wait_for_change(&shared, Duration::from_millis(200)),
             }
         }
     })
     .expect("scan task runner thread");
+}
+
+fn is_crawl(kind: &TaskKind) -> bool {
+    matches!(kind, TaskKind::Crawl { .. } | TaskKind::CrawlAudit { .. })
 }
 
 /// Take the next queued task for the runner: the lock that finds it also
@@ -464,7 +510,17 @@ pub fn ensure_runner(shared: &Arc<Shared>) {
 fn claim_next(shared: &Shared) -> Option<(u64, TaskKind)> {
     let claimed = {
         let mut tasks = shared.tasks.lock();
-        if shared.scan.is_busy() {
+        // #1428: audits run side by side, as in Burp (the resource pool
+        // bounds their requests). A crawl still runs alone: the crawler's
+        // state is not yet per task.
+        let active = shared.scan.active_tasks();
+        let crawl_running = tasks
+            .iter()
+            .any(|t| active.contains(&t.id) && is_crawl(&t.kind));
+        if shared.scan.engine_paused.load(Ordering::SeqCst)
+            || crawl_running
+            || (active.is_empty() && shared.scan.is_busy())
+        {
             None
         } else {
             tasks
@@ -472,17 +528,12 @@ fn claim_next(shared: &Shared) -> Option<(u64, TaskKind)> {
                 // Agent tasks are claimed by the dedicated agent worker,
                 // never by the scan runner (F-22 D1, design 5.1).
                 .find(|t| t.state == TaskState::Queued && !matches!(t.kind, TaskKind::Agent(_)))
+                .filter(|t| !is_crawl(&t.kind) || active.is_empty())
                 .map(|t| {
-                    // The base before the id: once the id points at this
-                    // task, a status read must not subtract the previous
-                    // task's base (#735 G1).
-                    shared.scan.task_errors_base.store(
-                        shared.scan.probe_errors.load(Ordering::SeqCst),
-                        Ordering::SeqCst,
-                    );
-                    shared.scan.running_task.store(t.id, Ordering::SeqCst);
-                    shared.scan.stop.store(false, Ordering::SeqCst);
-                    shared.scan.paused.store(false, Ordering::SeqCst);
+                    // #1428: the task's own run (stop and pause clear),
+                    // open before the id points at it.
+                    shared.scan.open_task_run(t.id);
+                    shared.scan.begin_task(t.id);
                     t.state = TaskState::Running;
                     (t.id, t.kind.clone())
                 })
@@ -495,19 +546,21 @@ fn claim_next(shared: &Shared) -> Option<(u64, TaskKind)> {
     claimed
 }
 
-/// The failed probe requests of a task so far (#661): counted live for the
-/// task that is running, the stored figure for the others. Scanner requests
-/// sent outside the task queue while a task runs (an extension's crawl, a
-/// direct scan) are counted with it: sends carry no task id.
+fn errors_of_run(shared: &Shared, id: u64) -> usize {
+    shared
+        .scan
+        .task_run(id)
+        .map_or(0, |run| run.errors.load(Ordering::SeqCst))
+}
+
+/// The failed probe requests of a task so far (#661): counted live on the
+/// open task's own run (#1428), the stored figure for the others. A
+/// Scanner request sent on a thread with no task run while one task runs
+/// (an extension's crawl, a direct scan) is counted with it.
 pub fn errors_of(shared: &Shared, task: &ScanTask) -> usize {
-    if task.state.is_open() && shared.scan.running_task.load(Ordering::SeqCst) == task.id {
-        shared
-            .scan
-            .probe_errors
-            .load(Ordering::SeqCst)
-            .saturating_sub(shared.scan.task_errors_base.load(Ordering::SeqCst))
-    } else {
-        task.errors
+    match shared.scan.task_run(task.id) {
+        Some(run) if task.state.is_open() => run.errors.load(Ordering::SeqCst),
+        _ => task.errors,
     }
 }
 
@@ -523,6 +576,10 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     {
         settings.install(shared);
     }
+    // #1428: the task works for its own run; the threads it starts carry it
+    // in their send context. Entered first, so its settings below are keyed
+    // to it and dropped while it is still entered.
+    let _in_run = shared.scan.task_run(id).map(crate::net::enter_task_run);
     // #1120: the task reads its own copy from here on; edits made while it
     // runs are for later tasks.
     struct RunGuard<'a>(&'a Shared);
@@ -534,16 +591,8 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     crate::scan_config::begin_run(shared);
     let _run = RunGuard(shared);
     let issues_before = shared.issues.lock().len();
-    // Tasks run one at a time, so the failed sends counted from the claim
-    // (`claim_next` stored the base) to the task's end are its own (#661).
-    let errors_before = shared.scan.task_errors_base.load(Ordering::SeqCst);
-    let errors = || {
-        shared
-            .scan
-            .probe_errors
-            .load(Ordering::SeqCst)
-            .saturating_sub(errors_before)
-    };
+    // The failed sends counted on the task's own run are its own (#661).
+    let errors = || errors_of_run(shared, id);
     let _tool = crate::net::tool_scope("Scanner");
     // One stored-input store for the whole task; stage A4 runs as the
     // task ends (scan::StoredBatch).
@@ -619,8 +668,8 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
         live.crawl.exclude.clear();
         live.crawl.login = None;
     }
-    shared.scan.running_task.store(0, Ordering::SeqCst);
-    shared.scan.paused.store(false, Ordering::SeqCst);
+    shared.scan.run().paused.store(false, Ordering::SeqCst);
+    shared.scan.end_task(id);
     let found = shared.issues.lock().len().saturating_sub(issues_before);
     if let Some(t) = shared.tasks.lock().iter_mut().find(|t| t.id == id) {
         t.issues_found = found;
@@ -670,7 +719,7 @@ mod tests {
                 .scan
                 .wait_idle(Some(std::time::Duration::from_secs(10)))
         );
-        assert!(!shared.scan.paused.load(Ordering::SeqCst));
+        assert!(!shared.scan.run().paused.load(Ordering::SeqCst));
         assert_eq!(state_and_done(&shared), (TaskState::Paused, 0));
     }
 
@@ -734,6 +783,97 @@ mod tests {
         false
     }
 
+    /// #1433: pausing task execution holds a running task's requests and
+    /// keeps queued tasks queued; resuming lets both go on (Burp 2026.7.1,
+    /// `qa/burp-captures-2026-12-11/pause-running`).
+    #[test]
+    fn pausing_task_execution_holds_running_and_queued_tasks() {
+        crate::scan::register_task_ops();
+        let shared = Shared::in_memory();
+        let (port, hits) = origin();
+        let a = enqueue(
+            &shared,
+            "a",
+            TaskKind::Audit(vec![entry(port, "/a?x=1"), entry(port, "/b?y=2")]),
+        );
+        assert!(wait_for(&shared, a, TaskState::Running, 10));
+        set_engine_paused(&shared, true);
+        assert!(engine_paused(&shared));
+        let b = enqueue(&shared, "b", TaskKind::Audit(vec![entry(port, "/c?z=3")]));
+        std::thread::sleep(Duration::from_millis(400));
+        let held_at = hits.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(800));
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            held_at,
+            "no request while paused"
+        );
+        assert_eq!(
+            state_of(&shared, b),
+            Some(TaskState::Queued),
+            "nothing is claimed"
+        );
+        assert_eq!(
+            state_of(&shared, a),
+            Some(TaskState::Running),
+            "a task's own state is kept"
+        );
+        set_engine_paused(&shared, false);
+        assert!(wait_for(&shared, a, TaskState::Finished, 120));
+        assert!(wait_for(&shared, b, TaskState::Finished, 120));
+        assert!(hits.load(Ordering::SeqCst) > held_at);
+    }
+
+    /// #1428: two audit tasks run side by side, as in Burp (eight active
+    /// audits started together all ran at once in Burp 2026.7.1). Each
+    /// counts its progress on its own run.
+    #[test]
+    fn two_audit_tasks_run_side_by_side() {
+        crate::scan::register_task_ops();
+        let shared = Shared::in_memory();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { continue };
+                std::thread::spawn(move || {
+                    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut buf = [0u8; 8192];
+                    let _ = s.read(&mut buf);
+                    // Slow enough that both tasks are mid-scan together.
+                    std::thread::sleep(Duration::from_millis(150));
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    );
+                });
+            }
+        });
+        let a = enqueue(&shared, "a", TaskKind::Audit(vec![entry(port, "/a?x=1")]));
+        let b = enqueue(&shared, "b", TaskKind::Audit(vec![entry(port, "/b?y=2")]));
+        let t0 = std::time::Instant::now();
+        let mut together = false;
+        while t0.elapsed() < Duration::from_secs(60) {
+            if state_of(&shared, a) == Some(TaskState::Running)
+                && state_of(&shared, b) == Some(TaskState::Running)
+            {
+                together = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(together, "both tasks were running at the same time");
+        let (ra, rb) = (
+            shared.scan.task_run(a).unwrap(),
+            shared.scan.task_run(b).unwrap(),
+        );
+        assert!(!std::sync::Arc::ptr_eq(&ra, &rb), "each has its own run");
+        for id in [a, b] {
+            cancel(&shared, id);
+        }
+        assert!(wait_for(&shared, a, TaskState::Cancelled, 5));
+        assert!(wait_for(&shared, b, TaskState::Cancelled, 5));
+    }
+
     #[test]
     fn tasks_run_in_order_and_can_be_paused_resumed_and_cancelled() {
         crate::scan::register_task_ops();
@@ -744,14 +884,7 @@ mod tests {
             "first",
             TaskKind::Audit(vec![entry(port, "/a?x=1"), entry(port, "/b?y=2")]),
         );
-        let b = enqueue(
-            &shared,
-            "second",
-            TaskKind::Audit(vec![entry(port, "/c?z=3")]),
-        );
-        // The second waits while the first runs.
         assert!(wait_for(&shared, a, TaskState::Running, 10));
-        assert_eq!(state_of(&shared, b), Some(TaskState::Queued));
         // Pause: no further requests reach the site.
         pause(&shared, a);
         std::thread::sleep(Duration::from_millis(400));
@@ -762,11 +895,20 @@ mod tests {
             paused_at,
             "no traffic while paused"
         );
-        assert_eq!(
-            state_of(&shared, b),
-            Some(TaskState::Queued),
-            "the queue waits behind a paused task"
+        // #1428: tasks run side by side, as in Burp, so a task queued behind
+        // a paused one still runs, and the paused one stays paused.
+        let b = enqueue(
+            &shared,
+            "second",
+            TaskKind::Audit(vec![entry(port, "/c?z=3")]),
         );
+        assert!(
+            wait_for(&shared, b, TaskState::Finished, 120),
+            "{:?}",
+            state_of(&shared, b)
+        );
+        assert_eq!(state_of(&shared, a), Some(TaskState::Paused));
+        let paused_at = hits.load(Ordering::SeqCst);
         resume(&shared, a);
         assert!(
             wait_for(&shared, a, TaskState::Finished, 120),
@@ -782,6 +924,11 @@ mod tests {
             .unwrap();
         assert_eq!((t.done, t.total), (2, Some(2)));
         assert!(hits.load(Ordering::SeqCst) > paused_at);
+        let b = enqueue(
+            &shared,
+            "third",
+            TaskKind::Audit(vec![entry(port, "/d?w=4")]),
+        );
         // The second then runs; cancel it. Its one-request scan can finish
         // before the 50ms poll sees Running on a loaded or fast machine, so
         // wait for it to leave the queue, then cancel it if it is still open.
@@ -1011,16 +1158,20 @@ mod tests {
     #[test]
     fn a_claimed_task_starts_with_no_errors_from_the_previous_one() {
         let shared = Shared::new();
-        // The previous task left 9 failed sends and 2 as its base.
+        // The previous task left 9 failed sends.
         shared.scan.probe_errors.store(9, Ordering::SeqCst);
-        shared.scan.task_errors_base.store(2, Ordering::SeqCst);
         let id = parked(&shared, TaskState::Queued);
         claim_next(&shared).unwrap();
         let tasks = shared.tasks.lock();
         let task = tasks.iter().find(|t| t.id == id).unwrap();
         assert_eq!(errors_of(&shared, task), 0);
-        // And a failure after the claim is this task's.
-        shared.scan.probe_errors.fetch_add(1, Ordering::SeqCst);
+        // And a failure after the claim, on its run, is this task's.
+        shared
+            .scan
+            .task_run(id)
+            .unwrap()
+            .errors
+            .fetch_add(1, Ordering::SeqCst);
         assert_eq!(errors_of(&shared, task), 1);
     }
 
@@ -1031,10 +1182,10 @@ mod tests {
         claim_next(&shared).unwrap();
         pause(&shared, id);
         assert_eq!(state_of(&shared, id), Some(TaskState::Paused));
-        assert!(shared.scan.paused.load(Ordering::SeqCst));
+        assert!(shared.scan.run().paused.load(Ordering::SeqCst));
         resume(&shared, id);
         assert_eq!(state_of(&shared, id), Some(TaskState::Running));
-        assert!(!shared.scan.paused.load(Ordering::SeqCst));
+        assert!(!shared.scan.run().paused.load(Ordering::SeqCst));
         // A transition that does not fit the current state does nothing.
         resume(&shared, id);
         assert_eq!(state_of(&shared, id), Some(TaskState::Running));

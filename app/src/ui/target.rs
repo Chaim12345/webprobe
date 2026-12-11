@@ -141,7 +141,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
         }
         v
     };
-    let scan_total = app.shared.scan.total.load(Ordering::SeqCst);
+    let scan_total = app.shared.scan.run().total.load(Ordering::SeqCst);
     let busy = app.shared.scan.is_busy();
     let has_active = scan_total > 0 || busy;
     // The selection is a DashCard: a fixed live card, or a queued task's
@@ -256,6 +256,9 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                 .scan_cfg
                                 .enabled
                                 .store(!live_on, Ordering::SeqCst);
+                            // #1433: as in Burp, the button pauses task
+                            // execution: running scan tasks are held too.
+                            webprobe_core::tasks::set_engine_paused(&app.shared, live_on);
                         }
                     });
                 });
@@ -284,11 +287,18 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         (crate::tasks::TaskState::Running, Some(n)) => {
                             format!("Auditing: {} of {n} items", t.done)
                         }
-                        (crate::tasks::TaskState::Running, None) => format!(
-                            "Crawling and auditing: request {} of {}",
-                            app.shared.scan.done.load(Ordering::SeqCst),
-                            scan_total
-                        ),
+                        // #1428: each running task's own run, since tasks
+                        // run side by side.
+                        (crate::tasks::TaskState::Running, None) => {
+                            let (done, total) =
+                                app.shared.scan.task_run(t.id).map_or((0, scan_total), |r| {
+                                    (
+                                        r.done.load(Ordering::SeqCst),
+                                        r.total.load(Ordering::SeqCst),
+                                    )
+                                });
+                            format!("Crawling and auditing: request {done} of {total}")
+                        }
                         (s, Some(n)) => format!("{}: {} of {n} items", s.label(), t.done),
                         (s, None) => s.label().to_string(),
                     };
@@ -300,7 +310,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                     ));
                 }
                 if has_active && app.shared.scan.direct.load(Ordering::SeqCst) {
-                    let done = app.shared.scan.done.load(Ordering::SeqCst);
+                    let done = app.shared.scan.run().done.load(Ordering::SeqCst);
                     cards.push((
                         crate::dash_view::DashCard::Direct,
                         format!(
@@ -475,6 +485,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                                 {
                                                     app.shared
                                                         .scan
+                                                        .run()
                                                         .stop
                                                         .store(true, Ordering::SeqCst);
                                                     ui.close();
@@ -503,6 +514,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                                 None => app
                                                     .shared
                                                     .scan
+                                                    .run()
                                                     .stop
                                                     .store(true, Ordering::SeqCst),
                                             }
@@ -1214,9 +1226,16 @@ fn task_side_cards(app: &mut App, ui: &mut Ui) {
         },
     );
     let total = app.shared.history.len();
+    // #1428: the selected task's own run (tasks run side by side); other
+    // cards read the shared one.
+    let run = match app.dash.task {
+        crate::dash_view::DashCard::Task(id) => app.shared.scan.task_run(id),
+        _ => None,
+    }
+    .unwrap_or_else(|| app.shared.scan.run());
     let (done, all, busy) = (
-        app.shared.scan.done.load(Ordering::SeqCst),
-        app.shared.scan.total.load(Ordering::SeqCst),
+        run.done.load(Ordering::SeqCst),
+        run.total.load(Ordering::SeqCst),
         app.shared.scan.is_busy(),
     );
     let msgs = app.shared.conn.messages.load(Ordering::SeqCst);

@@ -453,7 +453,11 @@ pub fn js_crawl(
     let mut queue = VecDeque::from([(start_url.to_string(), 0usize)]);
     let mut out = Vec::new();
     while let Some((url, depth)) = queue.pop_front() {
-        if shared.scan.stop.load(std::sync::atomic::Ordering::SeqCst)
+        if shared
+            .scan
+            .run()
+            .stop
+            .load(std::sync::atomic::Ordering::SeqCst)
             || out.len() >= limits.max_locations
             || limits.exhausted(started, out.len())
         {
