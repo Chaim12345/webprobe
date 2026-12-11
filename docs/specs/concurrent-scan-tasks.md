@@ -47,6 +47,10 @@ All of this lives in one `ScanRun` (`scan_state/src/scan_run.rs`, `Shared::scan`
 - ~~Does Burp cap how many tasks run at once beyond the resource pool?~~ Measured 2026-12-11 (`qa/burp-captures-2026-12-11/concurrency/`): no. Eight active audits started together all ran side by side; at most 10 requests were in flight (the default pool), and each audit sent the same number of requests (150 in 150 s). Slice 3 therefore runs every claimed task at once and shares the pool's slots evenly between them.
 - ~~Does Burp's "pause task execution" pause running tasks or only stop new ones from starting?~~ Measured 2026-12-11 (`qa/burp-captures-2026-12-11/pause-running/`): it pauses running tasks. No request started during a 30 s pause; requests in flight finished, and sending went on at the same rate after the resume. So the global pause in slice 1's `ScanRun` holds every task's run, and a task's own pause holds only its run.
 
+## Per-host checks are per task
+
+Measured 2026-12-11 (`qa/burp-captures-2026-12-11/per-host-per-task/`): with two audits on the same host, Burp requested `/robots.txt`, `/favicon.ico`, `/sitemap.xml` and the `/etc/passwd` probes once per audit, twice in all. Slice 3 therefore gives each task its own host-probe attempt scope (`HostAdmission`), as slice 2 did for the stored-input store.
+
 ## Risk
 
 This is an engine change across about 200 call sites. Each slice needs the exact-head CTO pin and green CI before it merges.

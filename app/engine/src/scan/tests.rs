@@ -4192,7 +4192,7 @@ fn stored_input_pairs_across_items_and_stage_a4_finds_stored_xss() {
             guestbook_entry(port, "GET", "/list", ""),
         ],
     );
-    let pairs = shared.stored.pairs();
+    let pairs = shared.scan.run().stored.pairs();
     assert!(
         pairs.iter().any(|p| p.point.name == "c"
             && p.item.url().ends_with("/comment")
@@ -4252,7 +4252,7 @@ fn stored_input_pairs_when_the_retrieval_item_is_audited_first() {
             guestbook_entry(port, "POST", "/comment", "c=hi"),
         ],
     );
-    let pairs = shared.stored.pairs();
+    let pairs = shared.scan.run().stored.pairs();
     assert!(
         pairs.iter().any(|p| p.point.name == "c"
             && p.item.url().ends_with("/comment")
@@ -4301,7 +4301,7 @@ fn stored_input_pairs_through_a_page_that_shows_only_the_newest_entries() {
             guestbook_entry(port, "GET", "/recent", ""),
         ],
     );
-    let pairs = shared.stored.pairs();
+    let pairs = shared.scan.run().stored.pairs();
     assert!(
         pairs.iter().any(|p| p.point.name == "c"
             && p.item.url().ends_with("/comment")
@@ -4330,8 +4330,8 @@ fn stored_input_pairs_through_a_page_that_shows_only_the_newest_entries() {
 fn a_batch_without_stored_input_sends_no_extra_requests() {
     let (port, hits) = guestbook(false);
     let shared = Shared::new();
-    shared.stored.open_batch();
-    shared.stored.add_item({
+    shared.scan.run().stored.open_batch();
+    shared.scan.run().stored.add_item({
         let entry = guestbook_entry(port, "GET", "/list", "");
         webprobe_stored::stored::Item {
             req: String::from_utf8_lossy(&entry.req_raw).into_owned(),
@@ -4665,7 +4665,7 @@ fn a_post_can_be_the_retrieval_request_and_own_reflection_is_not_stored() {
             guestbook_entry(port, "POST", "/search", "q=shoes"),
         ],
     );
-    let pairs = shared.stored.pairs();
+    let pairs = shared.scan.run().stored.pairs();
     assert!(
         pairs
             .iter()
@@ -4701,7 +4701,7 @@ fn nothing_is_recorded_without_a_returned_token_and_scans_do_not_share_the_store
     let shared = Shared::new();
     // GET /list?x=1 stores nothing and echoes nothing.
     run_task(&shared, vec![guestbook_entry(port, "GET", "/list?x=1", "")]);
-    assert!(shared.stored.pairs().is_empty());
+    assert!(shared.scan.run().stored.pairs().is_empty());
     assert!(issues_named(&shared, "Input returned in response (stored)").is_empty());
     // A scan that finds a pair, then one that cannot: the second sees
     // none of the first's pairs (the store is cleared at its start).
@@ -4712,7 +4712,7 @@ fn nothing_is_recorded_without_a_returned_token_and_scans_do_not_share_the_store
             guestbook_entry(port, "GET", "/list", ""),
         ],
     );
-    assert!(!shared.stored.pairs().is_empty());
+    assert!(!shared.scan.run().stored.pairs().is_empty());
     let e = guestbook_entry(port, "GET", "/nothing?y=2", "");
     start_active_scan(shared.clone(), e, &[], &[]);
     assert!(
@@ -4721,7 +4721,7 @@ fn nothing_is_recorded_without_a_returned_token_and_scans_do_not_share_the_store
             .wait_idle(Some(std::time::Duration::from_secs(120)))
     );
     assert!(
-        shared.stored.pairs().is_empty(),
+        shared.scan.run().stored.pairs().is_empty(),
         "a new scan clears the store"
     );
 }
@@ -4738,7 +4738,7 @@ fn stop_ends_the_stored_stage() {
             guestbook_entry(port, "GET", "/list", ""),
         ],
     );
-    assert!(!shared.stored.pairs().is_empty());
+    assert!(!shared.scan.run().stored.pairs().is_empty());
     // Run the stage again with a stop raised after a few of its requests.
     let before = hits.load(Ordering::SeqCst);
     let (sh, h) = (shared.clone(), hits.clone());

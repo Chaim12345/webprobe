@@ -227,7 +227,7 @@ impl Coordinator {
             // The mutex binds actual stored clear/publication to owner creation.
             let ledger =
                 Arc::new(Ledger::pending(self.limits).map_err(|_| AdmissionError::InvalidLimits)?);
-            self.shared.stored.open_batch();
+            self.shared.scan.run().stored.open_batch();
             let owner = self.fresh();
             self.shared
                 .scan
@@ -267,7 +267,7 @@ impl Coordinator {
         if state.is_none() {
             let ledger =
                 Arc::new(Ledger::pending(self.limits).map_err(|_| AdmissionError::InvalidLimits)?);
-            self.shared.stored.clear();
+            self.shared.scan.run().stored.clear();
             let owner = self.fresh();
             self.shared
                 .scan
@@ -287,7 +287,7 @@ impl Coordinator {
         run.active = true;
         let owner = run.owner.clone();
         let lease = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let index = self.shared.stored.add_item(item);
+        let index = self.shared.scan.run().stored.add_item(item);
         Ok((
             Audit {
                 lease: lease.clone(),
@@ -317,7 +317,7 @@ impl Coordinator {
             *self.terminal.lock() = Some((owner.clone(), outcome));
             run.owner.cancel();
             run.phase = Phase::Closed;
-            self.shared.stored.close_batch();
+            self.shared.scan.run().stored.close_batch();
             *state = None;
         }
     }
@@ -564,7 +564,16 @@ mod tests {
         let (audit, legacy, index) = c.admit(item("/baseline")).unwrap();
         let batch = c.open().unwrap();
         assert!(Arc::ptr_eq(&batch.owner, &legacy.owner));
-        assert!(shared.stored.item(index).unwrap().req.contains("/baseline"));
+        assert!(
+            shared
+                .scan
+                .run()
+                .stored
+                .item(index)
+                .unwrap()
+                .req
+                .contains("/baseline")
+        );
         assert!(matches!(audit.complete(), Ok(Handoff::Joined)));
         let f = finalizer(batch.finish().unwrap());
         assert!(matches!(c.open(), Err(AdmissionError::Busy)));
@@ -617,7 +626,7 @@ mod tests {
         let b = c.open().unwrap();
         let (a, _, index) = c.admit(item("/keep")).unwrap();
         assert!(matches!(b.finish(), Err(AdmissionError::IncompleteActive)));
-        assert!(shared.stored.item(index).is_some());
+        assert!(shared.scan.run().stored.item(index).is_some());
         assert!(matches!(c.open(), Err(AdmissionError::Busy)));
         drop(a);
         let b = c.open().unwrap();
@@ -652,7 +661,16 @@ mod tests {
             .unwrap();
         let batch = c.open().unwrap();
         assert!(Arc::ptr_eq(&owner, &batch.owner));
-        assert!(shared.stored.item(index).unwrap().req.contains("/barrier"));
+        assert!(
+            shared
+                .scan
+                .run()
+                .stored
+                .item(index)
+                .unwrap()
+                .req
+                .contains("/barrier")
+        );
         release_tx.send(()).unwrap();
         finished_rx
             .recv_timeout(std::time::Duration::from_secs(2))

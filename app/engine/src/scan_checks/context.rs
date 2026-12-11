@@ -206,7 +206,7 @@ impl ScanCtx {
             raw,
         );
         if let Some(r) = &up.resp {
-            for pair in self.shared.stored.observe(self.item, raw, r) {
+            for pair in self.shared.scan.run().stored.observe(self.item, raw, r) {
                 if self.stored_report {
                     self.report(vec![stored_input_issue(&pair, raw, r)]);
                 }
