@@ -179,8 +179,10 @@ impl ScanCtx {
             response_timeout_ms: Some((timeout.as_millis() as u64).max(1)),
             ..crate::net::SendContext::capture()
         };
+        // Nothing else goes to this host while the probe is timed, as in Burp.
+        let _alone = self.shared.scan.timing_gate.exclusive(&self.gate_key());
         let started = std::time::Instant::now();
-        let up = self.exchange_with(raw, &ctx);
+        let up = self.exchange_ungated(raw, &ctx);
         let elapsed = started.elapsed();
         let timed_out = up.resp.is_none() && elapsed >= timeout.mul_f64(0.9);
         let probe = crate::scan::timing::Probe {
@@ -197,6 +199,20 @@ impl ScanCtx {
     /// [`ScanCtx::exchange`] under an explicit context (a probe that needs
     /// its own SNI).
     pub fn exchange_with(&self, raw: &[u8], ctx: &crate::net::SendContext) -> crate::net::Upstream {
+        // Shares the host with other ordinary requests; waits for a timed
+        // probe in flight there.
+        let _shared = self.shared.scan.timing_gate.shared(&self.gate_key());
+        self.exchange_ungated(raw, ctx)
+    }
+
+    /// The timing gate's key for this scan's target.
+    fn gate_key(&self) -> String {
+        format!("{}:{}", self.host, self.port)
+    }
+
+    /// [`ScanCtx::exchange_with`] without taking the timing gate: the caller
+    /// holds it.
+    fn exchange_ungated(&self, raw: &[u8], ctx: &crate::net::SendContext) -> crate::net::Upstream {
         let up = crate::scan_send::exchange_one_with(
             &self.shared,
             ctx,

@@ -1,0 +1,112 @@
+//! A timed probe has its host to itself: an ordinary scanner request that
+//! comes while it waits is held until it has its answer, as in Burp
+//! (`qa/burp-captures-2026-12-11/timing-spot-check/`).
+
+use super::*;
+use std::io::{Read, Write};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+/// Each request's first line, when it arrived and when it was answered.
+type Log = Arc<Mutex<Vec<(String, Instant, Instant)>>>;
+
+/// A loopback server that answers `/slow` after 400 ms and anything else
+/// at once, recording when each request arrived and was answered.
+fn server() -> (u16, Log) {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let log2 = log.clone();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { break };
+            let log = log2.clone();
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let start = Instant::now();
+                let line = String::from_utf8_lossy(&buf[..n])
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                if line.contains("/slow") {
+                    std::thread::sleep(Duration::from_millis(400));
+                }
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+                log.lock().unwrap().push((line, start, Instant::now()));
+            });
+        }
+    });
+    (port, log)
+}
+
+fn ctx(shared: &Arc<crate::net::Shared>, port: u16) -> ScanCtx {
+    let raw = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    ScanCtx {
+        shared: shared.clone(),
+        entry: HistEntry {
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: "/".into(),
+            ..Default::default()
+        },
+        req: raw.clone(),
+        parts: util::parse_http(raw.as_bytes()),
+        host: "127.0.0.1".into(),
+        port,
+        host_hdr: format!("127.0.0.1:{port}"),
+        settings: Settings {
+            speed: ScanSpeed::from_u8(0),
+            accuracy: webprobe_variations::Accuracy::from_u8(0),
+        },
+        host_scope: crate::host_probe_state::experimental_scope(shared),
+        baseline: Baseline {
+            resp: None,
+            raw: Vec::new(),
+            body: String::new(),
+            elapsed_ms: 0,
+        },
+        oob: vec![],
+        smtp: vec![],
+        item: 0,
+        stored_report: false,
+        http2_enabled: true,
+        collect_gen: 0,
+    }
+}
+
+#[test]
+fn an_ordinary_request_waits_while_a_timed_probe_is_in_flight() {
+    let (port, log) = server();
+    let shared = crate::net::Shared::in_memory();
+    let timed_cx = ctx(&shared, port);
+    let other_cx = ctx(&shared, port);
+    let timed = std::thread::spawn(move || {
+        let raw = format!("GET /slow HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let (up, probe) = timed_cx.exchange_timed(raw.as_bytes(), Duration::from_secs(5));
+        assert!(up.resp.is_some());
+        assert!(probe.elapsed_ms >= 400, "{probe:?}");
+    });
+    // Let the timed probe reach the server, then send an ordinary request.
+    std::thread::sleep(Duration::from_millis(100));
+    let raw = format!("GET /fast HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    assert!(other_cx.exchange(raw.as_bytes()).resp.is_some());
+    timed.join().unwrap();
+    let log = log.lock().unwrap();
+    let slow = log
+        .iter()
+        .find(|r| r.0.contains("/slow"))
+        .expect("slow seen");
+    let fast = log
+        .iter()
+        .find(|r| r.0.contains("/fast"))
+        .expect("fast seen");
+    assert!(
+        fast.1 >= slow.2,
+        "the ordinary request reached the host while the timed probe was in flight"
+    );
+}

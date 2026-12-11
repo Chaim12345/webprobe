@@ -49,3 +49,5 @@ pub use time_checks::*;
 mod graphql_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod timing_gate_tests;
