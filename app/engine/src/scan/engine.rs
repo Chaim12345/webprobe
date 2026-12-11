@@ -186,7 +186,7 @@ pub fn start_active_scan_collecting(
                 );
                 checks::with_beside_checks(&cx, || {
                     checks::run_stored_seeding(&cx, &points);
-                    if shared.scan_cfg.concurrency() > 1 {
+                    let failed = if shared.scan_cfg.concurrency() > 1 {
                         // AR-05: the request-level checks do not wait for the
                         // insertion points; they run beside them.
                         let context = crate::net::SendContext::capture();
@@ -196,12 +196,18 @@ pub fn start_active_scan_collecting(
                                 let _context = context.install();
                                 checks::run_request_checks(&cx);
                             });
-                            checks::run_point_checks(&cx, &points);
-                        });
+                            checks::run_point_checks(&cx, &points)
+                        })
                     } else {
-                        checks::run_point_checks(&cx, &points);
+                        let failed = checks::run_point_checks(&cx, &points);
                         checks::run_request_checks(&cx);
-                    }
+                        failed
+                    };
+                    shared
+                        .scan
+                        .run()
+                        .item_failed
+                        .store(failed, Ordering::SeqCst);
                     checks::run_extension_checks(&cx, &points);
                     checks::run_bcheck_checks(&cx, &points);
                 });
@@ -1535,6 +1541,7 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
             r.active = Some(super::audit_record::Phase::Queued);
         });
     }
+    let mut outcomes = crate::tasks::ItemErrors::default();
     for e in audited {
         if shared.scan.run().stop.load(Ordering::SeqCst) {
             return false;
@@ -1557,11 +1564,40 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
         shared.scan.collect(collect_gen, &passive);
         add_passive_issues(shared, passive);
         records.update(e.id, |r| r.passive = Some(super::audit_record::Phase::Done));
+        let again = e.clone();
+        crate::tasks::ItemErrors::begin(shared);
         let oob = pooled_oob(shared, &e.req_raw);
         let smtp = pooled_smtp(shared, &e.req_raw);
         start_active_scan_collecting(shared.clone(), e, &oob, &smtp, collect_gen);
         // start_active_scan claims the scanner before it returns.
         shared.scan.wait_idle(None);
+        outcomes.record(shared, shared.scan.current_task(), &again);
+    }
+    // scanner.error_handling.number_of_follow_up_passes: the failed items'
+    // active audit again, once the others are done.
+    for _ in 0..outcomes.follow_up_passes(shared) {
+        let retry = std::mem::take(&mut outcomes.failed_items);
+        if retry.is_empty() {
+            break;
+        }
+        shared.event(
+            Level::Info,
+            "scan.follow_up_pass",
+            "Scanner: follow-up pass over failed audit items",
+            &[Field::Count("items", retry.len() as u64)],
+        );
+        for e in retry {
+            if shared.scan.run().stop.load(Ordering::SeqCst) {
+                return false;
+            }
+            let again = e.clone();
+            crate::tasks::ItemErrors::begin(shared);
+            let oob = pooled_oob(shared, &e.req_raw);
+            let smtp = pooled_smtp(shared, &e.req_raw);
+            start_active_scan_collecting(shared.clone(), e, &oob, &smtp, collect_gen);
+            shared.scan.wait_idle(None);
+            outcomes.record_retry(shared, &again);
+        }
     }
     true
 }

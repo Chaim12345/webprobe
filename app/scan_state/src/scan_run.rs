@@ -81,6 +81,10 @@ pub struct TaskRun {
     pub stored: webprobe_stored::stored::StoredInputs,
     /// Scanner requests of this run that got no response (#661).
     pub errors: AtomicUsize,
+    /// The last audit item this run finished failed
+    /// (`scanner.error_handling`): its insertion points were cut short by
+    /// requests that got no response.
+    pub item_failed: AtomicBool,
     /// A scan holds this run (one scan per run at a time).
     busy: Mutex<bool>,
     idle: Condvar,

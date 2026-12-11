@@ -6184,3 +6184,110 @@ fn a_passive_only_library_config_runs_no_active_checks() {
         );
     }
 }
+
+/// `scanner.error_handling`: a target that answers only the base request
+/// and drops every probe. Two failed checks in a row skip a point, two
+/// skipped points fail the item and the rest of its points are not
+/// audited, so far fewer probes are sent than with the limits off.
+#[test]
+fn a_target_that_stops_answering_fails_the_audit_item() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits = std::sync::Arc::new(AtomicU64::new(0));
+    let counter = hits.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            counter.fetch_add(1, Ordering::SeqCst);
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 16384];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).to_string();
+            let target = head.split_whitespace().nth(1).unwrap_or("/");
+            // The base request only; anything else is dropped unanswered.
+            if head.starts_with("GET ") && target == "/page?a=1&b=2&c=3&d=4&e=5" {
+                let body = "<html><body>ok</body></html>";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        }
+    });
+    let run = |limits: crate::scan_config::AuditErrorHandling| {
+        let shared = net::Shared::in_memory();
+        shared.scan_cfg.concurrency.store(1, Ordering::SeqCst);
+        crate::scan_config::shared_config(&shared)
+            .lock()
+            .audit_errors = limits;
+        let req =
+            format!("GET /page?a=1&b=2&c=3&d=4&e=5 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let entry = HistEntry {
+            item_uuid: None,
+            id: 1,
+            ts: 0,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port,
+            https: false,
+            path: "/page?a=1&b=2&c=3&d=4&e=5".into(),
+            status: "200".into(),
+            resp_len: 0,
+            req_raw: req.into_bytes().into(),
+            resp_raw: None,
+            note: None,
+            highlight: None,
+            audited: false,
+            params: true,
+            edited: false,
+            orig_req: None,
+            orig_resp: None,
+            extension: String::new(),
+            title: String::new(),
+            cookies: String::new(),
+            listener_port: 0,
+            ip: String::new(),
+            diffs: 0,
+            timing: None,
+        };
+        hits.store(0, Ordering::SeqCst);
+        start_active_scan(shared.clone(), entry, &[], &[]);
+        let t0 = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(240) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(!shared.scan.is_busy(), "scan did not finish");
+        let skipped = shared
+            .events
+            .lock()
+            .iter()
+            .filter(|l| l.contains("scan.point_skipped"))
+            .count();
+        (
+            shared.scan.run().item_failed.load(Ordering::SeqCst),
+            skipped,
+            hits.load(Ordering::SeqCst),
+        )
+    };
+    let (failed, skipped, with_limits) = run(Default::default());
+    assert!(
+        failed,
+        "the item failed (skipped {skipped}, probes {with_limits})"
+    );
+    assert_eq!(skipped, 2, "two points skipped, then the item failed");
+    let off = crate::scan_config::AuditErrorHandling {
+        skip_point_after: 0,
+        fail_item_after: 0,
+        ..Default::default()
+    };
+    let (failed, skipped, without) = run(off);
+    assert!(!failed && skipped == 0, "limits off: nothing skipped");
+    assert!(
+        with_limits * 2 < without,
+        "probes with the limits {with_limits}, without {without}"
+    );
+}

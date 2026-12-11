@@ -365,6 +365,9 @@ pub fn log_tool_exchange(
     }
     if tool == "Scanner" {
         shared.scan.count_send();
+        // A dropped connection reads as an empty response on plain HTTP;
+        // either way no response came back.
+        super::count_scanner_send(up.resp.as_ref().is_none_or(|r| r.is_empty()));
         if up.resp.is_none() && up.error.is_some() {
             shared.scan.probe_errors.fetch_add(1, Ordering::SeqCst);
             shared.scan.run().errors.fetch_add(1, Ordering::SeqCst);

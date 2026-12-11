@@ -298,8 +298,15 @@ pub fn zibp_zu_value_ok(v: &str) -> bool {
 /// every point. Up to `scan_cfg.concurrency` points are audited at once
 /// (AR-05); with 1 they go strictly in order. A point's own checks always
 /// run one after another. No new point is started once the scan is stopped.
-pub fn run_point_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
+/// Run the point checks over `points`. True when the audit item failed
+/// (`scanner.error_handling`): enough insertion points in a row were cut
+/// short by requests that got no response that the rest were skipped.
+pub fn run_point_checks(cx: &ScanCtx, points: &[InsertionPoint]) -> bool {
     let config = crate::scan_config::run_config(&cx.shared).lock().clone();
+    let errors = config.audit_errors;
+    // Failed insertion points in a row, and whether the item has failed.
+    let failed_points = std::sync::atomic::AtomicU64::new(0);
+    let item_failed = std::sync::atomic::AtomicBool::new(false);
     // Scan-wide state. A point starts from what the points finished before
     // it left here and adds its own when it is done.
     let state = webprobe_support::sync::Mutex::new(ScanState::default());
@@ -308,7 +315,7 @@ pub fn run_point_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
         loop {
             let idx = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             let Some(ip) = points.get(idx) else { break };
-            if cx.stopped() {
+            if cx.stopped() || item_failed.load(std::sync::atomic::Ordering::SeqCst) {
                 break;
             }
             let (mut st, seen) = {
@@ -321,10 +328,45 @@ pub fn run_point_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
                 sqli_reported: false,
                 cmd_reported: false,
             };
+            // Failed checks in a row on this point. A check failed when
+            // more than half of its own requests got no response.
+            let mut failed_checks = 0u64;
+            let mut point_failed = false;
             for check in POINT_CHECKS {
                 if check_applies(*check, ip, &config) && cx.runs(check.issue()) {
+                    let before = crate::net::scanner_sends();
                     check.run(cx, &mut st, &mut pt);
+                    let after = crate::net::scanner_sends();
+                    let (sent, bad) = (after.0 - before.0, after.1 - before.1);
+                    if sent > 0 {
+                        if bad * 2 > sent {
+                            failed_checks += 1;
+                        } else {
+                            failed_checks = 0;
+                        }
+                    }
+                    if errors.skip_point_after > 0 && failed_checks >= errors.skip_point_after {
+                        point_failed = true;
+                        break;
+                    }
                 }
+            }
+            if point_failed {
+                cx.shared.event(
+                    webprobe_support::diagnostics::Level::Warn,
+                    "scan.point_skipped",
+                    "Scanner: skipped the rest of an insertion point after failed audit checks",
+                    &[
+                        webprobe_support::diagnostics::Field::Count("insertion_point", idx as u64),
+                        webprobe_support::diagnostics::Field::Count("failed_checks", failed_checks),
+                    ],
+                );
+                let n = failed_points.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
+                if errors.fail_item_after > 0 && n >= errors.fail_item_after {
+                    item_failed.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            } else {
+                failed_points.store(0, std::sync::atomic::Ordering::SeqCst);
             }
             let mut all = state.lock();
             all.stored_markers.extend(st.stored_markers.drain(seen.0..));
@@ -343,7 +385,7 @@ pub fn run_point_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
     };
     if workers <= 1 {
         audit_points();
-        return;
+        return item_failed.load(std::sync::atomic::Ordering::SeqCst);
     }
     // The workers send as this thread does (tool, HTTP/2 choice, SNI).
     let context = crate::net::SendContext::capture();
@@ -356,6 +398,7 @@ pub fn run_point_checks(cx: &ScanCtx, points: &[InsertionPoint]) {
             });
         }
     });
+    item_failed.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// Montoya extensions' active scan checks (R-03 stage 4), after the

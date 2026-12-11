@@ -77,7 +77,6 @@ Verified against a real interactsh-server 1.4.1 on loopback (`qa/collab-interact
 
 Still not applied after this slice, by key family (each a slice of its own):
 - `crawler.crawl_optimization.crawl_strategy` and the idle/navigation thresholds.
-- `crawler/scanner.error_handling.*`: pausing a task after failures, and follow-up passes.
 - `scanner.modifying_parameter_locations.*`: moved-parameter insertion points; counted, never built.
 - `scanner.frequently_occurring_insertion_points.*`.
 - `scanner.javascript_analysis` dynamic analysis.
@@ -112,3 +111,28 @@ and a single lookup is still bounded at 300 s.
 `crawler.crawl_project_option_overrides` (seconds, -1 = the project's) are
 applied to a scan's and a crawl's own sends, worker threads included. One
 project per process, as in Burp: the project values are process-wide.
+
+## Scanner and crawler error handling
+
+`scanner.error_handling` and `crawler.error_handling` are applied, with
+Burp's defaults, from a scan configuration, the project's scanner settings
+and `--config-file`. They are written back under Burp's key names.
+
+- Audit: an audit check failed when more than half of its own requests got
+  no response (a timeout, a refused connection, or a connection dropped
+  before any byte). Burp's exact rule is not published; this is the
+  approximation. After the set number of failed checks in a row the rest of
+  that insertion point is skipped. After the set number of skipped points in
+  a row the audit item fails and its remaining points are not audited.
+- Failed audit items get the configured follow-up passes once the others
+  are done. A pass re-runs the whole item's active audit, not only the
+  requests that failed.
+- A scan task pauses after the configured count, or percentage, of failed
+  audit items, and logs why. Follow-up passes never pause it.
+- Crawl: a page that got no response counts as timed out. The task pauses
+  after the configured count or percentage. Timed-out pages are fetched
+  again in the follow-up passes; when one answers, the links on it are
+  fetched once each.
+- A crawl or audit run with no task (the REST API's direct scans, headless
+  `scan` without a queue) is not paused; skipping and follow-up passes still
+  apply.

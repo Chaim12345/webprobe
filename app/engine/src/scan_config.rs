@@ -78,6 +78,156 @@ pub struct ProjectScanner {
     /// crawler.crawl_project_option_overrides when it overrides anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crawl_timeouts: Option<TimeoutOverrides>,
+    /// scanner.error_handling when not Burp's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_errors: Option<AuditErrorHandling>,
+    /// crawler.error_handling when not Burp's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crawl_errors: Option<CrawlErrorHandling>,
+}
+
+/// `scanner.error_handling` ("Handling application errors during audit"):
+/// what a run does about requests that time out or fail to connect. Zero
+/// turns a limit off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditErrorHandling {
+    /// Consecutive failed audit checks before the rest of an insertion
+    /// point's checks are skipped.
+    pub skip_point_after: u64,
+    /// Consecutive failed insertion points before the rest are skipped and
+    /// the audit item is failed.
+    pub fail_item_after: u64,
+    /// Passes over the failed audit items once the others are done.
+    pub follow_up_passes: u64,
+    /// Consecutive failed audit items before the task pauses.
+    pub pause_after_items: u64,
+    /// Percentage of failed audit items before the task pauses.
+    pub pause_after_percent: u64,
+}
+
+impl Default for AuditErrorHandling {
+    fn default() -> Self {
+        AuditErrorHandling {
+            skip_point_after: 2,
+            fail_item_after: 2,
+            follow_up_passes: 1,
+            pause_after_items: 60,
+            pause_after_percent: 0,
+        }
+    }
+}
+
+impl AuditErrorHandling {
+    const KEYS: [&'static str; 5] = [
+        "consecutive_audit_check_failures_to_skip_insertion_point",
+        "consecutive_insertion_point_failures_to_fail_audit_item",
+        "number_of_follow_up_passes",
+        "pause_task_failed_audit_item_count",
+        "pause_task_failed_audit_item_percentage",
+    ];
+
+    fn slots(&mut self) -> [&mut u64; 5] {
+        [
+            &mut self.skip_point_after,
+            &mut self.fail_item_after,
+            &mut self.follow_up_passes,
+            &mut self.pause_after_items,
+            &mut self.pause_after_percent,
+        ]
+    }
+
+    /// Burp's object over `self`: absent or non-numeric keys keep theirs.
+    pub fn from_tree(mut self, v: &serde_json::Value) -> Self {
+        for (k, slot) in Self::KEYS.iter().zip(self.slots()) {
+            if let Some(n) = v.get(*k).and_then(serde_json::Value::as_u64) {
+                *slot = n;
+            }
+        }
+        self.pause_after_percent = self.pause_after_percent.min(100);
+        self
+    }
+
+    pub fn to_tree(mut self) -> serde_json::Value {
+        let mut m = serde_json::Map::new();
+        for (k, slot) in Self::KEYS.iter().zip(self.slots()) {
+            m.insert((*k).into(), serde_json::json!(*slot));
+        }
+        serde_json::Value::Object(m)
+    }
+
+    /// Whether a task with `failed` audit items, the last `in_a_row` of them
+    /// one after the other, out of `done` so far, is to pause.
+    pub fn pauses(self, in_a_row: u64, failed: u64, done: u64) -> bool {
+        (self.pause_after_items > 0 && in_a_row >= self.pause_after_items)
+            || (self.pause_after_percent > 0
+                && done > 0
+                && failed * 100 >= self.pause_after_percent * done)
+    }
+}
+
+/// `crawler.error_handling`: what a crawl does about requests that time
+/// out. Zero turns a limit off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrawlErrorHandling {
+    /// Passes over the timed-out requests once the crawl is done.
+    pub follow_up_passes: u64,
+    /// Consecutive timed-out requests before the task pauses.
+    pub pause_after_requests: u64,
+    /// Percentage of timed-out requests before the task pauses.
+    pub pause_after_percent: u64,
+}
+
+impl Default for CrawlErrorHandling {
+    fn default() -> Self {
+        CrawlErrorHandling {
+            follow_up_passes: 1,
+            pause_after_requests: 15,
+            pause_after_percent: 0,
+        }
+    }
+}
+
+impl CrawlErrorHandling {
+    const KEYS: [&'static str; 3] = [
+        "number_of_follow_up_passes",
+        "pause_task_requests_timed_out_count",
+        "pause_task_requests_timed_out_percentage",
+    ];
+
+    fn slots(&mut self) -> [&mut u64; 3] {
+        [
+            &mut self.follow_up_passes,
+            &mut self.pause_after_requests,
+            &mut self.pause_after_percent,
+        ]
+    }
+
+    pub fn from_tree(mut self, v: &serde_json::Value) -> Self {
+        for (k, slot) in Self::KEYS.iter().zip(self.slots()) {
+            if let Some(n) = v.get(*k).and_then(serde_json::Value::as_u64) {
+                *slot = n;
+            }
+        }
+        self.pause_after_percent = self.pause_after_percent.min(100);
+        self
+    }
+
+    pub fn to_tree(mut self) -> serde_json::Value {
+        let mut m = serde_json::Map::new();
+        for (k, slot) in Self::KEYS.iter().zip(self.slots()) {
+            m.insert((*k).into(), serde_json::json!(*slot));
+        }
+        serde_json::Value::Object(m)
+    }
+
+    /// Whether `timed_out` of `sent` requests, the last `in_a_row` of them
+    /// one after the other, pause the task.
+    pub fn pauses(self, in_a_row: u64, timed_out: u64, sent: u64) -> bool {
+        (self.pause_after_requests > 0 && in_a_row >= self.pause_after_requests)
+            || (self.pause_after_percent > 0
+                && sent > 0
+                && timed_out * 100 >= self.pause_after_percent * sent)
+    }
 }
 
 /// A scan configuration's `*_project_option_overrides`: the task's own
@@ -162,6 +312,8 @@ impl Default for ProjectScanner {
             max_insertion_points: None,
             audit_timeouts: None,
             crawl_timeouts: None,
+            audit_errors: None,
+            crawl_errors: None,
         }
     }
 }
@@ -371,6 +523,8 @@ pub struct ScanConfig {
     pub max_points: usize,
     /// scanner.audit_project_option_overrides: the audit's own timeouts.
     pub audit_timeouts: TimeoutOverrides,
+    /// scanner.error_handling.
+    pub audit_errors: AuditErrorHandling,
 }
 
 /// Burp's crawl settings (CrawlDefaults.json): link depth, unique locations,
@@ -398,6 +552,8 @@ pub struct CrawlLimits {
     pub login: Option<crate::crawl_login::LoginCredentials>,
     /// crawler.crawl_project_option_overrides: the crawl's own timeouts.
     pub timeouts: TimeoutOverrides,
+    /// crawler.error_handling.
+    pub errors: CrawlErrorHandling,
 }
 
 impl Default for CrawlLimits {
@@ -417,6 +573,7 @@ impl Default for CrawlLimits {
             exclude: Vec::new(),
             login: None,
             timeouts: TimeoutOverrides::default(),
+            errors: CrawlErrorHandling::default(),
         }
     }
 }
@@ -466,6 +623,7 @@ impl Default for ScanConfig {
             skip_server_side: None,
             max_points: DEFAULT_MAX_POINTS,
             audit_timeouts: TimeoutOverrides::default(),
+            audit_errors: AuditErrorHandling::default(),
         }
     }
 }
@@ -565,6 +723,7 @@ impl ScanConfig {
                 exclude: s.crawl_exclude.clone(),
                 login: None,
                 timeouts: s.crawl_timeouts.unwrap_or_default(),
+                errors: s.crawl_errors.unwrap_or_default(),
             },
             issues: s.issues_reported.as_ref().and_then(|ir| {
                 webprobe_support::scan_filter::IssueFilter::from_tree(
@@ -580,6 +739,7 @@ impl ScanConfig {
                 .unwrap_or(DEFAULT_MAX_POINTS)
                 .clamp(1, MAX_POINTS_CEILING),
             audit_timeouts: s.audit_timeouts.unwrap_or_default(),
+            audit_errors: s.audit_errors.unwrap_or_default(),
         }
         .with_ignored(s.ignored_insertion_points.as_ref())
     }
@@ -610,6 +770,8 @@ impl ScanConfig {
         s.max_insertion_points = Some(self.max_points).filter(|n| *n != DEFAULT_MAX_POINTS);
         s.audit_timeouts = Some(self.audit_timeouts).filter(|t| t.is_set());
         s.crawl_timeouts = Some(self.crawl.timeouts).filter(|t| t.is_set());
+        s.audit_errors = Some(self.audit_errors).filter(|e| *e != AuditErrorHandling::default());
+        s.crawl_errors = Some(self.crawl.errors).filter(|e| *e != CrawlErrorHandling::default());
         s.issues_reported = self.issues.as_ref().and_then(|_| {
             webprobe_support::scan_filter::get_path(
                 &config_to_tree(self, 1, 1),
@@ -675,6 +837,7 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
             "crawl_optimization": {"maximum_link_depth": c.crawl.max_depth},
             "customization": {"request_robots_txt": c.crawl.robots, "request_sitemap": c.crawl.sitemap},
             "crawl_project_option_overrides": c.crawl.timeouts.to_tree(),
+            "error_handling": c.crawl.errors.to_tree(),
         },
         "scanner": {
             "audit_optimization": {
@@ -682,6 +845,7 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
                 "scan_accuracy": ACCURACIES[accuracy.min(2) as usize],
             },
             "audit_project_option_overrides": c.audit_timeouts.to_tree(),
+            "error_handling": c.audit_errors.to_tree(),
             "issues_reported": {
                 "scan_type_passive": f.types_on & webprobe_support::scan_filter::CAT_PASSIVE != 0,
                 "scan_type_light_active": f.types_on & webprobe_support::scan_filter::CAT_LIGHT != 0,
@@ -716,6 +880,61 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
 mod tests {
     use super::*;
     use ProjectScanner;
+
+    /// Burp's `scanner.error_handling` keys and defaults; zero turns a
+    /// pause limit off, and a percentage caps at 100.
+    #[test]
+    fn audit_error_handling_reads_burps_keys_and_pauses() {
+        let d = AuditErrorHandling::default();
+        assert_eq!(AuditErrorHandling::default().from_tree(&d.to_tree()), d);
+        let e = d.from_tree(&serde_json::json!({
+            "consecutive_audit_check_failures_to_skip_insertion_point": 3,
+            "consecutive_insertion_point_failures_to_fail_audit_item": 0,
+            "number_of_follow_up_passes": 2,
+            "pause_task_failed_audit_item_count": 0,
+            "pause_task_failed_audit_item_percentage": 250,
+            "unknown": 9,
+        }));
+        assert_eq!(
+            (e.skip_point_after, e.fail_item_after, e.follow_up_passes),
+            (3, 0, 2)
+        );
+        assert_eq!(e.pause_after_percent, 100);
+        assert!(d.pauses(60, 60, 100));
+        assert!(!d.pauses(59, 90, 100), "the percentage is off by default");
+        let pct = AuditErrorHandling {
+            pause_after_items: 0,
+            pause_after_percent: 25,
+            ..d
+        };
+        assert!(!pct.pauses(1000, 24, 100));
+        assert!(pct.pauses(0, 25, 100));
+        assert!(!pct.pauses(0, 0, 0));
+    }
+
+    #[test]
+    fn crawl_error_handling_reads_burps_keys_and_pauses() {
+        let d = CrawlErrorHandling::default();
+        assert_eq!((d.follow_up_passes, d.pause_after_requests), (1, 15));
+        assert_eq!(CrawlErrorHandling::default().from_tree(&d.to_tree()), d);
+        let e = d.from_tree(&serde_json::json!({
+            "number_of_follow_up_passes": 0,
+            "pause_task_requests_timed_out_count": 0,
+            "pause_task_requests_timed_out_percentage": 50,
+        }));
+        assert_eq!(
+            e,
+            CrawlErrorHandling {
+                follow_up_passes: 0,
+                pause_after_requests: 0,
+                pause_after_percent: 50
+            }
+        );
+        assert!(d.pauses(15, 15, 15));
+        assert!(!d.pauses(14, 14, 14));
+        assert!(e.pauses(0, 5, 10));
+        assert!(!e.pauses(100, 4, 10));
+    }
 
     #[test]
     fn http2_is_on_until_the_project_turns_it_off() {
@@ -765,7 +984,13 @@ mod tests {
                 connect_secs: Some(10),
                 normal_secs: None,
             },
+            errors: CrawlErrorHandling {
+                follow_up_passes: 0,
+                pause_after_requests: 30,
+                pause_after_percent: 0,
+            },
         };
+        c.audit_errors.pause_after_items = 0;
         c.audit_timeouts = TimeoutOverrides {
             connect_secs: Some(10),
             normal_secs: Some(0),

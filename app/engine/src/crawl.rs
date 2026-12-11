@@ -253,6 +253,28 @@ pub fn crawl_expanding(
     crawl_expanding_with(shared, start_url, true)
 }
 
+/// A fetch that got nothing back: no response, or a connection dropped
+/// before any byte of one (an empty response).
+fn no_response(e: &HistEntry) -> bool {
+    e.resp_raw.as_ref().is_none_or(|r| r.is_empty())
+}
+
+/// `crawler.error_handling` limits reached: pause the crawl's task (a crawl
+/// with no task, from the API or headless, is not paused) and wait for it
+/// to be resumed.
+fn pause_for_timeouts(shared: &Arc<Shared>, timed_out: u64, sent: u64) {
+    let id = shared.scan.current_task();
+    if id == 0 {
+        return;
+    }
+    shared.log_for_task(
+        id,
+        &format!("Task {id} paused: {timed_out} of {sent} crawl request(s) timed out"),
+    );
+    crate::tasks::pause(shared, id);
+    crate::tasks::wait_while_paused(shared);
+}
+
 /// The origin a start URL crawls, as one key: scheme (default http), host,
 /// and port, with the scheme's default port dropped. The crawler and the
 /// run's "robots.txt and sitemap.xml once per origin" set share this, so a
@@ -456,6 +478,10 @@ pub fn crawl_expanding_in(
     let mut complete = true;
     let mut followed: Vec<(String, usize)> = Vec::new();
     let skipped_before = memory.skipped;
+    // crawler.error_handling: requests that got no response, how many in a
+    // row, and the pages to try again in the follow-up passes.
+    let (mut sent, mut timed_out, mut in_a_row) = (0u64, 0u64, 0u64);
+    let mut retry: Vec<(String, usize, HistEntry)> = Vec::new();
     while let Some((path, depth)) = queue.pop_front() {
         // Maximum crawl time / request count (R-11).
         if shared.scan.run().stop.load(Ordering::SeqCst) || limits.exhausted(started, out.len()) {
@@ -478,6 +504,22 @@ pub fn crawl_expanding_in(
             shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst),
         );
         memory.fetched.insert(id.clone());
+        sent += 1;
+        // A dropped connection reads as an empty response on plain HTTP.
+        if no_response(&e) {
+            timed_out += 1;
+            in_a_row += 1;
+            if limits.errors.pauses(in_a_row, timed_out, sent) {
+                pause_for_timeouts(shared, timed_out, sent);
+                in_a_row = 0;
+            }
+            if limits.errors.follow_up_passes > 0 {
+                retry.push((path, depth, e));
+                continue;
+            }
+        } else {
+            in_a_row = 0;
+        }
         if depth < limits.max_depth
             && let Some(resp) = &e.resp_raw
         {
@@ -495,6 +537,55 @@ pub fn crawl_expanding_in(
             .stop
             .sleep(std::time::Duration::from_millis(10));
     }
+    // crawler.error_handling.number_of_follow_up_passes: the pages that got
+    // no response, again. A page that answers now has its links followed
+    // (not their own links: the pass does not grow the crawl).
+    for _ in 0..limits.errors.follow_up_passes {
+        if retry.is_empty() || shared.scan.run().stop.load(Ordering::SeqCst) {
+            break;
+        }
+        for (path, depth, failed) in std::mem::take(&mut retry) {
+            let e = fetch(
+                shared,
+                https,
+                &host,
+                port,
+                authority,
+                &path,
+                shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst),
+            );
+            match &e.resp_raw {
+                Some(resp) if !resp.is_empty() => {
+                    if depth < limits.max_depth {
+                        let id = location_id("GET", https, &host, port, &path);
+                        expanded.insert(id);
+                        for link in crawl_links(&origin, &path, resp) {
+                            push(link, depth + 1, &mut seen, &mut queue);
+                        }
+                    }
+                    out.push(e);
+                }
+                _ => retry.push((path, depth, failed)),
+            }
+        }
+    }
+    // Links the passes found, fetched once each.
+    while let Some((path, _)) = queue.pop_front() {
+        if shared.scan.run().stop.load(Ordering::SeqCst) || limits.exhausted(started, out.len()) {
+            break;
+        }
+        out.push(fetch(
+            shared,
+            https,
+            &host,
+            port,
+            authority,
+            &path,
+            shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst),
+        ));
+    }
+    // What still failed is kept as it failed.
+    out.extend(retry.into_iter().map(|(_, _, e)| e));
     // A crawl that filled its location limit may have dropped links.
     if complete && seen.len() < limits.max_locations {
         for (id, left) in followed {
@@ -727,6 +818,65 @@ mod tests {
             !expanded.contains(&id("/a")),
             "/a was fetched at the depth limit, its links were not followed: {expanded:?}"
         );
+    }
+
+    /// `crawler.error_handling`: a page that got no response is tried again
+    /// in a follow-up pass once the crawl is done; when it answers then,
+    /// the links on it are fetched. With no follow-up passes it stays
+    /// failed and its links are never found.
+    #[test]
+    fn a_page_that_timed_out_is_fetched_again_in_a_follow_up_pass() {
+        use std::io::{Read, Write};
+        let crawl = |passes: u64| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let flaky_hits = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let hits = flaky_hits.clone();
+            std::thread::spawn(move || {
+                for mut s in listener.incoming().flatten() {
+                    let mut buf = [0u8; 2048];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let line = String::from_utf8_lossy(&buf[..n])
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_string();
+                    let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    let body = match path.as_str() {
+                        "/" => "<a href=\"/flaky\">f</a>",
+                        // Dropped unanswered the first time only.
+                        "/flaky" if hits.fetch_add(1, Ordering::SeqCst) == 0 => continue,
+                        "/flaky" => "<a href=\"/found\">x</a>",
+                        _ => "end",
+                    };
+                    let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+                }
+            });
+            let shared = Shared::in_memory();
+            crate::scan_config::shared_config(&shared).lock().crawl =
+                crate::scan_config::CrawlLimits {
+                    max_depth: 5,
+                    max_locations: 100,
+                    robots: false,
+                    sitemap: false,
+                    errors: crate::scan_config::CrawlErrorHandling {
+                        follow_up_passes: passes,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+            let (items, _) = crawl_expanding(&shared, &format!("http://127.0.0.1:{port}/"));
+            items
+                .iter()
+                .map(|e| (e.path.clone(), !no_response(e)))
+                .collect::<Vec<_>>()
+        };
+        let with = crawl(1);
+        assert!(with.contains(&("/flaky".into(), true)), "{with:?}");
+        assert!(with.contains(&("/found".into(), true)), "{with:?}");
+        let without = crawl(0);
+        assert!(without.contains(&("/flaky".into(), false)), "{without:?}");
+        assert!(!without.iter().any(|(p, _)| p == "/found"), "{without:?}");
     }
 
     /// #1027: a scan with an excluded path does not request it, whether the

@@ -38,6 +38,22 @@ thread_local! {
     /// A scan or crawl task's own (connect, normal) timeouts in ms
     /// (`*_project_option_overrides`), part of the send context too.
     static TASK_TIMEOUTS: std::cell::Cell<(Option<u64>, Option<u64>)> = const { std::cell::Cell::new((None, None)) };
+    /// Scanner requests this thread sent, and those that got no response
+    /// (a timeout or a connection failure): how an audit check tells it
+    /// failed (`scanner.error_handling`).
+    static SCANNER_SENDS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// This thread's Scanner requests so far: (sent, failed).
+pub fn scanner_sends() -> (u64, u64) {
+    SCANNER_SENDS.with(|c| c.get())
+}
+
+pub(crate) fn count_scanner_send(failed: bool) {
+    SCANNER_SENDS.with(|c| {
+        let (sent, bad) = c.get();
+        c.set((sent + 1, bad + u64::from(failed)));
+    });
 }
 
 /// The calling thread's task timeouts (connect, normal; ms), None where

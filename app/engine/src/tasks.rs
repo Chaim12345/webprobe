@@ -576,6 +576,63 @@ fn claim_next(shared: &Shared) -> Option<(u64, TaskKind)> {
     claimed
 }
 
+/// The audit items of one run that failed (`scanner.error_handling`): it
+/// pauses the task past the configured limits, and keeps the failed items
+/// for the follow-up passes.
+#[derive(Default)]
+pub(crate) struct ItemErrors {
+    pub(crate) in_a_row: u64,
+    failed: u64,
+    done: u64,
+    pub(crate) failed_items: Vec<HistEntry>,
+}
+
+impl ItemErrors {
+    /// Before an item's audit: an earlier item's outcome is not this one's.
+    pub(crate) fn begin(shared: &Shared) {
+        shared.scan.run().item_failed.store(false, Ordering::SeqCst);
+    }
+
+    /// The item just audited (the run's `item_failed` says how it went).
+    pub(crate) fn record(&mut self, shared: &Shared, id: u64, entry: &HistEntry) {
+        let failed = shared.scan.run().item_failed.swap(false, Ordering::SeqCst);
+        self.done += 1;
+        if !failed {
+            self.in_a_row = 0;
+            return;
+        }
+        self.failed += 1;
+        self.in_a_row += 1;
+        self.failed_items.push(entry.clone());
+        let limits = crate::scan_config::run_config(shared).lock().audit_errors;
+        if id != 0 && limits.pauses(self.in_a_row, self.failed, self.done) {
+            shared.log_for_task(
+                id,
+                &format!(
+                    "Task {id} paused: {} of {} audit item(s) failed ({} in a row)",
+                    self.failed, self.done, self.in_a_row
+                ),
+            );
+            pause(shared, id);
+        }
+    }
+
+    /// An item audited again in a follow-up pass: failed again, it is kept
+    /// for the next pass; the task is not paused for it.
+    pub(crate) fn record_retry(&mut self, shared: &Shared, entry: &HistEntry) {
+        if shared.scan.run().item_failed.swap(false, Ordering::SeqCst) {
+            self.failed_items.push(entry.clone());
+        }
+    }
+
+    pub(crate) fn follow_up_passes(&self, shared: &Shared) -> u64 {
+        crate::scan_config::run_config(shared)
+            .lock()
+            .audit_errors
+            .follow_up_passes
+    }
+}
+
 fn errors_of_run(shared: &Shared, id: u64) -> usize {
     shared
         .scan
@@ -659,11 +716,14 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     };
     if !items.is_empty() {
         shared.oob.want(true);
-        for (e, prepared) in items {
+        let mut outcomes = ItemErrors::default();
+        // The audit of one item; true when it ran.
+        let audit_one = |e: HistEntry, prepared: Prepared| -> bool {
             wait_while_paused(shared);
             if state_of(shared, id) == Some(TaskState::Cancelled) {
-                break;
+                return false;
             }
+            ItemErrors::begin(shared);
             let (oob, smtp) = prepared.unwrap_or_else(|| {
                 scan_ops().map_or_else(Default::default, |ops| {
                     (
@@ -682,6 +742,14 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
                 (ops.start_active_scan)(shared.clone(), e, &oob, &smtp);
                 wait_idle(shared);
             }
+            true
+        };
+        for (e, prepared) in items {
+            let again = e.clone();
+            if !audit_one(e, prepared) {
+                break;
+            }
+            outcomes.record(shared, id, &again);
             // Read the issue count first: `tasks` is never held while
             // `issues` is locked (one lock order everywhere).
             let found = shared.issues.lock().len().saturating_sub(issues_before);
@@ -694,6 +762,34 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
                 t.errors = errors();
             }
             shared.wake();
+        }
+        // scanner.error_handling.number_of_follow_up_passes: the failed
+        // items again, once the others are done.
+        for _ in 0..outcomes.follow_up_passes(shared) {
+            let retry = std::mem::take(&mut outcomes.failed_items);
+            if retry.is_empty() {
+                break;
+            }
+            shared.log_for_task(
+                id,
+                &format!(
+                    "Task {id}: follow-up pass over {} failed audit item(s)",
+                    retry.len()
+                ),
+            );
+            outcomes.in_a_row = 0;
+            for e in retry {
+                let again = e.clone();
+                if !audit_one(e, None) {
+                    break;
+                }
+                outcomes.record_retry(shared, &again);
+            }
+            let found = shared.issues.lock().len().saturating_sub(issues_before);
+            if let Some(t) = shared.tasks.lock().iter_mut().find(|t| t.id == id) {
+                t.issues_found = found;
+                t.errors = errors();
+            }
         }
         shared.oob.want(false);
     }
@@ -1055,6 +1151,59 @@ mod tests {
             !cookies_a.lock().iter().any(|c| c.contains("sid=bbb")),
             "task b's session never reached task a's site"
         );
+    }
+
+    /// `scanner.error_handling`: audit items whose probes all go
+    /// unanswered fail; the configured count of failed items in a row
+    /// pauses the task, and once resumed the failed items get a follow-up
+    /// pass at the end.
+    #[test]
+    fn failed_audit_items_pause_the_task_and_get_a_follow_up_pass() {
+        crate::scan::register_task_ops();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = vec![0u8; 16384];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let target = head.split_whitespace().nth(1).unwrap_or("/");
+                // Only the base requests are answered.
+                if head.starts_with("GET ") && ["/a?x=1&q=2", "/b?y=1&q=2"].contains(&target) {
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    );
+                }
+            }
+        });
+        let shared = Shared::in_memory();
+        shared.scan_cfg.concurrency.store(1, Ordering::SeqCst);
+        crate::scan_config::shared_config(&shared)
+            .lock()
+            .audit_errors = crate::scan_config::AuditErrorHandling {
+            pause_after_items: 2,
+            ..Default::default()
+        };
+        let id = enqueue(
+            &shared,
+            "flaky",
+            TaskKind::Audit(vec![entry(port, "/a?x=1&q=2"), entry(port, "/b?y=1&q=2")]),
+        );
+        assert!(
+            wait_for(&shared, id, TaskState::Paused, 120),
+            "{:?}",
+            state_of(&shared, id)
+        );
+        let logged = |needle: &str| shared.events.lock().iter().any(|l| l.contains(needle));
+        assert!(logged("2 of 2 audit item(s) failed (2 in a row)"));
+        resume(&shared, id);
+        assert!(
+            wait_for(&shared, id, TaskState::Finished, 120),
+            "{:?}",
+            state_of(&shared, id)
+        );
+        assert!(logged("follow-up pass over 2 failed audit item(s)"));
     }
 
     #[test]

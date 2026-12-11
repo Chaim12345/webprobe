@@ -643,6 +643,14 @@ pub const APPLIED: &[&str] = &[
     "scanner.audit_project_option_overrides.normal_timeout",
     "crawler.crawl_project_option_overrides.connect_timeout",
     "crawler.crawl_project_option_overrides.normal_timeout",
+    "scanner.error_handling.consecutive_audit_check_failures_to_skip_insertion_point",
+    "scanner.error_handling.consecutive_insertion_point_failures_to_fail_audit_item",
+    "scanner.error_handling.number_of_follow_up_passes",
+    "scanner.error_handling.pause_task_failed_audit_item_count",
+    "scanner.error_handling.pause_task_failed_audit_item_percentage",
+    "crawler.error_handling.number_of_follow_up_passes",
+    "crawler.error_handling.pause_task_requests_timed_out_count",
+    "crawler.error_handling.pause_task_requests_timed_out_percentage",
 ];
 
 /// Settings decoded from a Burp tree: the scan configuration and the
@@ -713,6 +721,12 @@ pub fn tree_to_config(tree: &Value, base: &crate::scan_config::ScanConfig) -> Ap
     }
     if let Some(o) = get_path(tree, "crawler.crawl_project_option_overrides") {
         c.crawl.timeouts = crate::scan_config::TimeoutOverrides::from_tree(o);
+    }
+    if let Some(o) = get_path(tree, "scanner.error_handling") {
+        c.audit_errors = c.audit_errors.from_tree(o);
+    }
+    if let Some(o) = get_path(tree, "crawler.error_handling") {
+        c.crawl.errors = c.crawl.errors.from_tree(o);
     }
     if let Some(ignored) = get_path(tree, "scanner.ignored_insertion_points") {
         c.set_ignored_tree(ignored);
@@ -1031,6 +1045,44 @@ mod tests {
         let _g = got.audit_timeouts.enter();
         assert_eq!(webprobe_support::dns::connect_timeout_ms(), 10_000);
         assert_eq!(webprobe_support::dns::read_timeout_ms(), 10_000);
+    }
+
+    /// `scanner.error_handling` and `crawler.error_handling` are applied,
+    /// written back and not reported as ignored.
+    #[test]
+    fn error_handling_is_applied_and_written_back() {
+        let text = r#"{"scanner":{"error_handling":{"consecutive_audit_check_failures_to_skip_insertion_point":4,"consecutive_insertion_point_failures_to_fail_audit_item":3,"number_of_follow_up_passes":0,"pause_task_failed_audit_item_count":10,"pause_task_failed_audit_item_percentage":20}},"crawler":{"error_handling":{"number_of_follow_up_passes":2,"pause_task_requests_timed_out_count":0,"pause_task_requests_timed_out_percentage":40}}}"#;
+        let c = cfg("eh", text);
+        assert!(not_applied(&[&c]).is_empty(), "{:?}", not_applied(&[&c]));
+        let tree: Value = serde_json::from_str(text).unwrap();
+        let got = tree_to_config(&tree, &crate::scan_config::ScanConfig::default()).config;
+        assert_eq!(
+            got.audit_errors,
+            crate::scan_config::AuditErrorHandling {
+                skip_point_after: 4,
+                fail_item_after: 3,
+                follow_up_passes: 0,
+                pause_after_items: 10,
+                pause_after_percent: 20,
+            }
+        );
+        assert_eq!(
+            got.crawl.errors,
+            crate::scan_config::CrawlErrorHandling {
+                follow_up_passes: 2,
+                pause_after_requests: 0,
+                pause_after_percent: 40,
+            }
+        );
+        let back = crate::scan_config::config_to_tree(&got, 1, 1);
+        assert_eq!(
+            back.pointer("/scanner/error_handling"),
+            tree.pointer("/scanner/error_handling")
+        );
+        assert_eq!(
+            back.pointer("/crawler/error_handling"),
+            tree.pointer("/crawler/error_handling")
+        );
     }
 
     #[test]
