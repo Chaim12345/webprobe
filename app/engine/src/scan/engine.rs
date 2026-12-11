@@ -106,17 +106,21 @@ pub fn start_active_scan_collecting(
     });
     // The stored-input store lives for one scan run: this scan, or the
     // batch (task, crawl) it belongs to.
-    if !shared.stored.in_batch() {
-        shared.stored.clear();
+    if !shared.scan.run().stored.in_batch() {
+        shared.scan.run().stored.clear();
         crate::scan::scan_dedup_of(&shared).reset_dom();
     }
-    let item = shared.stored.add_item(webprobe_stored::stored::Item {
-        entry: entry.clone(),
-        req: req.clone(),
-        host: host.clone(),
-        port,
-        https: entry.https,
-    });
+    let item = shared
+        .scan
+        .run()
+        .stored
+        .add_item(webprobe_stored::stored::Item {
+            entry: entry.clone(),
+            req: req.clone(),
+            host: host.clone(),
+            port,
+            https: entry.https,
+        });
     shared.scan.run().total.store(
         planned_progress(&entry, points.len(), oob.len()),
         Ordering::SeqCst,
@@ -189,7 +193,7 @@ pub fn start_active_scan_collecting(
                 checks::run_bcheck_checks(&cx, &points);
                 // A scan on its own runs stage A4 now; a batch runs it once its
                 // last item is done (`run_stored_stage_claimed`).
-                if !shared.stored.in_batch() {
+                if !shared.scan.run().stored.in_batch() {
                     checks::run_stored_stage(&shared, collect_gen);
                 }
             }));
@@ -550,7 +554,7 @@ pub fn run_stored_stage_claimed(shared: &Arc<Shared>) {
 fn run_stored_stage_claimed_for(shared: &Arc<Shared>, collect_gen: u64) {
     shared.scan.wait_idle(None);
     // Nothing was submitted for storing: nothing can come back.
-    if !shared.stored.has_tokens() {
+    if !shared.scan.run().stored.has_tokens() {
         return;
     }
     let Some(guard) = webprobe_scan_state::scan_run::try_claim(&shared.scan) else {
@@ -558,7 +562,7 @@ fn run_stored_stage_claimed_for(shared: &Arc<Shared>, collect_gen: u64) {
     };
     shared.scan.run().done.store(0, Ordering::SeqCst);
     shared.scan.run().total.store(
-        shared.stored.pairs().len() * 30 + shared.stored.items().len(),
+        shared.scan.run().stored.pairs().len() * 30 + shared.scan.run().stored.items().len(),
         Ordering::SeqCst,
     );
     let _tool = crate::net::tool_scope("Scanner");
@@ -595,7 +599,7 @@ impl StoredBatch {
     }
     fn open_with(shared: &Arc<Shared>, fresh_crawl: bool, collect_gen: u64) -> StoredBatch {
         let host_owner = crate::host_probe_state::open_batch(shared, fresh_crawl);
-        let opened = shared.stored.open_batch();
+        let opened = shared.scan.run().stored.open_batch();
         if opened {
             crate::scan::scan_dedup_of(shared).reset_dom();
         }
@@ -1051,7 +1055,7 @@ impl Drop for StoredBatch {
         // Host scope stays open through the stored stage; only its owner closes it.
         if self.opened {
             run_stored_stage_claimed_for(&self.shared, self.collect_gen);
-            self.shared.stored.close_batch();
+            self.shared.scan.run().stored.close_batch();
         }
         crate::host_probe_state::close_batch(&self.shared, &self.host_owner);
     }

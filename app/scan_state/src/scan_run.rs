@@ -68,6 +68,9 @@ pub struct TaskRun {
     /// Progress: requests planned and done.
     pub total: AtomicUsize,
     pub done: AtomicUsize,
+    /// The stored-input store (pass A4): what this run submitted, to be
+    /// looked for in later responses of the same run.
+    pub stored: webprobe_stored::stored::StoredInputs,
 }
 
 /// Bound on one task's collected issues.

@@ -29,8 +29,6 @@ pub struct Shared {
     pub scan: Arc<webprobe_scan_state::scan_run::ScanRun>,
     /// Collaborator ids: the payload pool, registered ids and matching.
     pub oob: webprobe_collab::oob::OobState,
-    /// Stored input pairing of the current scan run (D-10).
-    pub stored: webprobe_stored::stored::StoredInputs,
     /// Repeater: send in flight, its generation, status line, tab ids.
     pub rep: webprobe_repeater_run::repeater_run::RepeaterRun,
     /// The scan task queue (`tasks.rs`).
@@ -148,7 +146,6 @@ impl Shared {
             issues: Mutex::new(Vec::new()),
             scan: Default::default(),
             oob: Default::default(),
-            stored: Default::default(),
             rep: Default::default(),
             tasks: Mutex::new(Vec::new()),
 

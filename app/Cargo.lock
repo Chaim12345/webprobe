@@ -7109,6 +7109,7 @@ version = "0.1.0"
 dependencies = [
  "time",
  "webprobe-js-static",
+ "webprobe-stored",
  "webprobe-support",
 ]
 
