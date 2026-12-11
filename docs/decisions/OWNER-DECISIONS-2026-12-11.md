@@ -246,3 +246,29 @@ bare action, including a POST form's, is already added as a link. The task
 still sends nothing: a POST submission is not made up from a passive view.
 The checkbox is in the live task's crawl settings.
 
+## Maximum crawl and audit time, and keys WebProbe always matches
+
+`scanner.audit_optimization.maximum_crawl_and_audit_time` (minutes, 0 = no
+limit, Burp's default) is applied. A crawl and audit, an audit of selected
+items or a crawl run sets its deadline when it starts: the crawl stops as
+at its own time limit, and no further item is audited once it has passed
+(logged as `scan.time_limit`). An item already being audited finishes. The
+deadline belongs to the run only and is cleared when it ends. The editor
+has the field under Audit optimization; Burp's "Lightweight" and "CICD
+Optimized" built-ins set it.
+
+Two keys have no setting because WebProbe always behaves one way; a config
+holding that value needs nothing applied, and any other value is reported:
+- `crawler.crawl_optimization.crawl_using_provided_logins_only`: true.
+  WebProbe crawls with the provided logins only and never registers an
+  account (Burp's `false` allows self-registration, which writes to the
+  target).
+- `scanner.issues_reported.store_issues_within_queue_items`: false (Burp's
+  desktop default; `true` is the Enterprise agent's). Issues are kept in the
+  project's issue list.
+
+Still not applied: `scanner.audit_optimization.maintain_session`. The audit
+sends each item's request with the cookies it was captured with; it does not
+replay crawl paths or update cookies between requests, so neither value is
+claimed.
+

@@ -115,6 +115,10 @@ pub(crate) fn scan_config_editor(
         &mut o.skip_ineffective_checks,
         "Skip checks unlikely to be effective due to insertion point's base value",
     );
+    ui.horizontal(|ui| {
+        ui.label("Maximum crawl and audit time (minutes, 0 = no limit)");
+        ui.add(egui::DragValue::new(&mut config.max_task_minutes).range(0..=100_000));
+    });
     ui.add_space(8.0);
     section(ui, "Modifying parameter locations");
     let m = &mut config.param_moves;

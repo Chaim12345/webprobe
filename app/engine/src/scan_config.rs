@@ -94,6 +94,9 @@ pub struct ProjectScanner {
     /// Dynamic JavaScript analysis when not Burp's defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dynamic_js: Option<DynamicJs>,
+    /// scanner.audit_optimization.maximum_crawl_and_audit_time, when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_task_minutes: Option<u64>,
     /// scanner.modifying_parameter_locations when any move is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub param_moves: Option<ParamMoves>,
@@ -515,6 +518,7 @@ impl Default for ProjectScanner {
             frequent_points: None,
             audit_optimization: None,
             dynamic_js: None,
+            max_task_minutes: None,
             param_moves: None,
         }
     }
@@ -733,6 +737,10 @@ pub struct ScanConfig {
     pub audit_optimization: AuditOptimization,
     /// Dynamic JavaScript analysis.
     pub dynamic_js: DynamicJs,
+    /// scanner.audit_optimization.maximum_crawl_and_audit_time in minutes
+    /// (0: no limit, Burp's default): a crawl and audit stops when it has
+    /// run this long.
+    pub max_task_minutes: u64,
     /// scanner.modifying_parameter_locations.
     pub param_moves: ParamMoves,
 }
@@ -764,6 +772,10 @@ pub struct CrawlLimits {
     pub timeouts: TimeoutOverrides,
     /// crawler.error_handling.
     pub errors: CrawlErrorHandling,
+    /// When the running crawl and audit must stop
+    /// (scanner.audit_optimization.maximum_crawl_and_audit_time): set for
+    /// the run only, never saved.
+    pub deadline: Option<std::time::Instant>,
 }
 
 impl Default for CrawlLimits {
@@ -784,6 +796,7 @@ impl Default for CrawlLimits {
             login: None,
             timeouts: TimeoutOverrides::default(),
             errors: CrawlErrorHandling::default(),
+            deadline: None,
         }
     }
 }
@@ -815,6 +828,13 @@ impl CrawlLimits {
         (self.max_minutes > 0
             && started.elapsed() >= std::time::Duration::from_secs(self.max_minutes * 60))
             || (self.max_requests > 0 && requests >= self.max_requests)
+            || self.out_of_time()
+    }
+
+    /// The run's crawl and audit time is up.
+    pub fn out_of_time(&self) -> bool {
+        self.deadline
+            .is_some_and(|d| std::time::Instant::now() >= d)
     }
 }
 
@@ -837,6 +857,7 @@ impl Default for ScanConfig {
             frequent_points: FrequentPoints::default(),
             audit_optimization: AuditOptimization::default(),
             dynamic_js: DynamicJs::default(),
+            max_task_minutes: 0,
             param_moves: Default::default(),
         }
     }
@@ -945,6 +966,7 @@ impl ScanConfig {
                 login: None,
                 timeouts: s.crawl_timeouts.unwrap_or_default(),
                 errors: s.crawl_errors.unwrap_or_default(),
+                deadline: None,
             },
             issues: s.issues_reported.as_ref().and_then(|ir| {
                 webprobe_support::scan_filter::IssueFilter::from_tree(
@@ -964,6 +986,7 @@ impl ScanConfig {
             frequent_points: s.frequent_points.unwrap_or_default(),
             audit_optimization: s.audit_optimization.unwrap_or_default(),
             dynamic_js: s.dynamic_js.unwrap_or_default(),
+            max_task_minutes: s.max_task_minutes.unwrap_or(0),
             param_moves: s.param_moves.unwrap_or_default(),
         }
         .with_ignored(s.ignored_insertion_points.as_ref())
@@ -1001,6 +1024,7 @@ impl ScanConfig {
         s.audit_optimization =
             Some(self.audit_optimization).filter(|o| *o != AuditOptimization::default());
         s.dynamic_js = Some(self.dynamic_js).filter(|d| *d != DynamicJs::default());
+        s.max_task_minutes = Some(self.max_task_minutes).filter(|m| *m > 0);
         s.param_moves = Some(self.param_moves).filter(|m| m.any());
         s.issues_reported = self.issues.as_ref().and_then(|_| {
             webprobe_support::scan_filter::get_path(
@@ -1085,6 +1109,7 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
                 "follow_redirections": c.audit_optimization.follow_redirections,
                 "consolidate_passive_issues": c.audit_optimization.consolidate_passive_issues,
                 "skip_ineffective_checks": c.audit_optimization.skip_ineffective_checks,
+                "maximum_crawl_and_audit_time": c.max_task_minutes,
             },
             "audit_project_option_overrides": c.audit_timeouts.to_tree(),
             "error_handling": c.audit_errors.to_tree(),
@@ -1387,7 +1412,9 @@ mod tests {
                 pause_after_requests: 30,
                 pause_after_percent: 0,
             },
+            deadline: None,
         };
+        c.max_task_minutes = 15;
         c.audit_errors.pause_after_items = 0;
         c.audit_timeouts = TimeoutOverrides {
             connect_secs: Some(10),

@@ -669,6 +669,7 @@ pub const APPLIED: &[&str] = &[
     "scanner.audit_optimization.follow_redirections",
     "scanner.audit_optimization.consolidate_passive_issues",
     "scanner.audit_optimization.skip_ineffective_checks",
+    "scanner.audit_optimization.maximum_crawl_and_audit_time",
     "scanner.frequently_occurring_insertion_points.quick_scan_url_params",
     "scanner.frequently_occurring_insertion_points.quick_scan_body_params",
     "scanner.frequently_occurring_insertion_points.quick_scan_cookies",
@@ -754,6 +755,9 @@ pub fn tree_to_config(tree: &Value, base: &crate::scan_config::ScanConfig) -> Ap
     if let Some(o) = get_path(tree, "crawler.error_handling") {
         c.crawl.errors = c.crawl.errors.from_tree(o);
     }
+    if let Some(v) = int("scanner.audit_optimization.maximum_crawl_and_audit_time") {
+        c.max_task_minutes = v;
+    }
     if let Some(o) = get_path(tree, "scanner.audit_optimization") {
         c.audit_optimization = c.audit_optimization.from_tree(o);
     }
@@ -818,6 +822,22 @@ pub fn apply(
 /// What `configs` set that WebProbe does not apply, one line per setting:
 /// keys outside [`APPLIED`], values WebProbe has no engine for, detection
 /// method choices, and selected issue types no WebProbe check reports.
+/// Keys WebProbe has no setting for because it always behaves one way:
+/// (key, the value that matches, what WebProbe does). A config with that
+/// value needs nothing applied; any other value is reported.
+const FIXED: &[(&str, bool, &str)] = &[
+    (
+        "crawler.crawl_optimization.crawl_using_provided_logins_only",
+        true,
+        "crawls with the provided logins only; it never registers an account",
+    ),
+    (
+        "scanner.issues_reported.store_issues_within_queue_items",
+        false,
+        "keeps issues in the project's issue list, not on the task's queue items",
+    ),
+];
+
 pub fn not_applied(configs: &[&LibraryConfig]) -> Vec<String> {
     not_applied_impl(configs, false)
 }
@@ -849,8 +869,23 @@ fn not_applied_impl(configs: &[&LibraryConfig], scope_applied: bool) -> Vec<Stri
                 "http.http2.enable_http2" | "http.http1.enable_keep_alive"
             ) || scope_applied
                 && (stripped == "target.scope" || stripped.starts_with("target.scope."));
-            if !applied_elsewhere && !APPLIED.contains(&p.as_str()) {
-                add(format!("{p} (not applied by WebProbe)"));
+            // Keys whose value is what WebProbe always does.
+            let fixed = FIXED
+                .iter()
+                .find(|(k, _, _)| *k == p.as_str())
+                .map(|(_, v, how)| {
+                    (
+                        get_path(&c.tree, &p).and_then(Value::as_bool) == Some(*v),
+                        how,
+                    )
+                });
+            match fixed {
+                Some((true, _)) => {}
+                Some((false, how)) => add(format!("{p} (not applied: WebProbe always {how})")),
+                None if !applied_elsewhere && !APPLIED.contains(&p.as_str()) => {
+                    add(format!("{p} (not applied by WebProbe)"));
+                }
+                None => {}
             }
         }
         for (p, names) in [
@@ -1086,6 +1121,45 @@ mod tests {
 
     /// `scanner.error_handling` and `crawler.error_handling` are applied,
     /// written back and not reported as ignored.
+    #[test]
+    fn keys_holding_what_webprobe_always_does_are_not_reported() {
+        let same = cfg(
+            "same",
+            r#"{"crawler":{"crawl_optimization":{"crawl_using_provided_logins_only":true}},"scanner":{"issues_reported":{"store_issues_within_queue_items":false}}}"#,
+        );
+        assert!(
+            not_applied(&[&same]).is_empty(),
+            "{:?}",
+            not_applied(&[&same])
+        );
+        let other = cfg(
+            "other",
+            r#"{"crawler":{"crawl_optimization":{"crawl_using_provided_logins_only":false}}}"#,
+        );
+        let notes = not_applied(&[&other]);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("never registers an account"), "{notes:?}");
+    }
+
+    #[test]
+    fn the_crawl_and_audit_time_limit_is_applied_and_written_back() {
+        let text = r#"{"scanner":{"audit_optimization":{"maximum_crawl_and_audit_time":15,"scan_speed":"fast"}}}"#;
+        let c = cfg("lightweight", text);
+        assert!(not_applied(&[&c]).is_empty(), "{:?}", not_applied(&[&c]));
+        let tree: Value = serde_json::from_str(text).unwrap();
+        let got = tree_to_config(&tree, &crate::scan_config::ScanConfig::default()).config;
+        assert_eq!(got.max_task_minutes, 15);
+        let back = crate::scan_config::config_to_tree(&got, 0, 1);
+        assert_eq!(
+            back.pointer("/scanner/audit_optimization/maximum_crawl_and_audit_time"),
+            Some(&serde_json::json!(15))
+        );
+        assert_eq!(
+            crate::scan_config::ScanConfig::default().max_task_minutes,
+            0
+        );
+    }
+
     #[test]
     fn parameter_moves_are_applied_and_written_back() {
         let text = r#"{"scanner":{"modifying_parameter_locations":{"body_to_cookie":false,"body_to_url":false,"cookie_to_body":false,"cookie_to_url":true,"url_to_body":true,"url_to_cookie":false}}}"#;
