@@ -76,10 +76,29 @@ pub struct TaskRun {
 /// Bound on one task's collected issues.
 const MAX_COLLECTED: usize = 10_000;
 
+/// Finds the run the calling thread works for (#1428). The engine registers
+/// one that reads its send context, which every scan thread installs.
+pub type RunResolver = fn() -> Option<Arc<TaskRun>>;
+
+static RESOLVER: std::sync::OnceLock<RunResolver> = std::sync::OnceLock::new();
+
+/// Register the resolver; the first registration wins.
+pub fn set_run_resolver(resolver: RunResolver) {
+    let _ = RESOLVER.set(resolver);
+}
+
 impl ScanRun {
-    /// The run scan code works for. Today that is always the default run;
-    /// #1428's later slices route a task's threads to the task's own run.
+    /// The run scan code works for: the one the calling thread's send
+    /// context names, else the default run.
     pub fn run(&self) -> Arc<TaskRun> {
+        RESOLVER
+            .get()
+            .and_then(|resolve| resolve())
+            .unwrap_or_else(|| Arc::clone(&self.default_run))
+    }
+
+    /// The default run, whatever the calling thread works for.
+    pub fn default_run(&self) -> Arc<TaskRun> {
         Arc::clone(&self.default_run)
     }
 
