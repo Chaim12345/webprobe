@@ -386,6 +386,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 ui.add_space(4.0);
                 ui.label(RichText::new("Audit log").strong());
                 let mut load = false;
+                let mut export = false;
                 if let Some(team) = app.proj.team.as_mut() {
                     ui.horizontal(|ui| {
                         ui.label("User");
@@ -393,6 +394,20 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                             egui::TextEdit::singleline(&mut team.audit_user).desired_width(120.0),
                         );
                         load = ui.button("Load").clicked();
+                    });
+                    ui.horizontal(|ui| {
+                        crate::file_chooser::path_field(
+                            ui,
+                            "team_export",
+                            &mut team.export_path,
+                            "project-with-audit.json",
+                            260.0,
+                            crate::file_chooser::Mode::Save,
+                        );
+                        export = ui
+                            .button("Export with audit log")
+                            .on_hover_text("Admins only: the project plus its full audit log")
+                            .clicked();
                     });
                     if !team.audit_error.is_empty() {
                         ui.label(
@@ -426,6 +441,9 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                         crate::team_ui::load_audit(app);
                         Ok(())
                     }));
+                }
+                if export {
+                    action = Some(Box::new(crate::team_ui::export_with_audit));
                 }
             } else {
                 let clean = crate::team_ui::session_is_clean(app);

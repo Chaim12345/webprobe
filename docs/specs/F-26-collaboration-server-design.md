@@ -512,5 +512,7 @@ Source of truth: the CEO's decision comment on issue #1317 of
    `{"format": "webprobe-team-export/1", "project": <snapshot text>,
    "audit": [...]}`, the full log oldest first ending with the export's
    own record; a plain export stays the byte-faithful snapshot.
+   The desktop's "Export with audit log" (attached-team section) saves
+   that bundle to a chosen file.
 5. Hardening: TLS-required-when-exposed, caps, retention, hash-chain
    tamper evidence with an explicit trust anchor (§7).

@@ -196,6 +196,17 @@ impl TeamClient {
         self.call_json("GET", &path, &[])
     }
 
+    /// `GET /v1/team/projects/{id}/export?include=audit` (admins): the
+    /// export bundle, the stored snapshot plus the full audit log, so a
+    /// leaving project takes its history with it (design section 7).
+    pub fn export_with_audit(&self, project_id: &str) -> Result<serde_json::Value, ClientError> {
+        self.call_json(
+            "GET",
+            &format!("/v1/team/projects/{project_id}/export?include=audit"),
+            &[],
+        )
+    }
+
     /// One annotation op, sequenced by the server (R2). The returned
     /// record is the state to render; a retried op_id returns the
     /// sequenced op instead of applying twice.
@@ -737,7 +748,7 @@ mod tests {
         // Audit: who changed what, with before/after values and a
         // monotonic, gap-free sequence (section 10.1.2), read over the wire
         // from the audit endpoint (slice 4) by the other member.
-        let page = TeamClient::new(address, boaz.as_str())
+        let page = TeamClient::new(address.clone(), boaz.as_str())
             .audit(&id, "limit=500")
             .expect("audit");
         assert!(page["next"].is_null(), "one page holds it all");
@@ -779,6 +790,20 @@ mod tests {
         let before = highlights[1]["old"].as_str().expect("the before value");
         assert!(matches!(before, "red" | "blue"));
         assert_ne!(before, highlights[1]["new"].as_str().expect("new"));
+
+        // The export bundle carries the same log, plus the export's own
+        // record; only the admin (the uploader) may take it.
+        let bundle = TeamClient::new(address.clone(), ana.as_str())
+            .export_with_audit(&id)
+            .expect("export bundle");
+        let exported = bundle["audit"].as_array().expect("audit");
+        assert_eq!(exported.len(), records.len() + 1);
+        assert_eq!(exported.last().expect("last")["op"], "export");
+        assert!(bundle["project"].as_str().is_some_and(|p| !p.is_empty()));
+        match TeamClient::new(address, boaz.as_str()).export_with_audit(&id) {
+            Err(ClientError::Http { status: 403, .. }) => {}
+            other => panic!("a member who is not admin exports: {other:?}"),
+        }
     }
 
     /// Regression for the desktop-attach review: the desktop first wired

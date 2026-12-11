@@ -44,6 +44,8 @@ pub struct TeamState {
     pub audit_user: String,
     pub audit_rows: Vec<[String; 5]>,
     pub audit_error: String,
+    /// Where "Export with audit log" writes the bundle.
+    pub export_path: String,
 }
 
 /// What the background follower thread reports.
@@ -224,6 +226,7 @@ pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> R
         audit_user: String::new(),
         audit_rows: Vec::new(),
         audit_error: String::new(),
+        export_path: String::new(),
     });
     // The server holds the document; there is no local file to autosave.
     app.proj.path = String::new();
@@ -300,6 +303,30 @@ pub fn load_audit(app: &mut App) {
     all.truncate(AUDIT_ROWS);
     team.audit_rows = all;
     team.audit_error = result.err().unwrap_or_default();
+}
+
+/// Save the server's export bundle (snapshot plus full audit log) to the
+/// chosen path. Admins only; the server's refusal is the error.
+pub fn export_with_audit(app: &mut App) -> Result<(), String> {
+    let Some(team) = app.proj.team.as_ref() else {
+        return Err("not attached to a team server".to_string());
+    };
+    let path = team.export_path.trim().to_string();
+    if path.is_empty() {
+        return Err("choose a file to export to".to_string());
+    }
+    let bundle = team
+        .client
+        .export_with_audit(&team.project_id)
+        .map_err(|e| e.to_string())?;
+    let records = bundle["audit"].as_array().map_or(0, Vec::len);
+    let text = serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?;
+    std::fs::write(&path, text).map_err(|e| format!("could not write {path}: {e}"))?;
+    feedback::toast(
+        Level::Success,
+        format!("Exported the project with {records} audit records to {path}"),
+    );
+    Ok(())
 }
 
 /// Drop the attach. The feed thread ends when its sends start failing.
