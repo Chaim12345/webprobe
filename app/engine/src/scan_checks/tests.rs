@@ -2350,6 +2350,43 @@ fn r10_graphql_checks_against_a_live_lab() {
     );
 }
 
+/// F-02 (#1296): the per-host discovery finds a GraphQL endpoint at one of
+/// Burp's common paths from a request to another page.
+#[test]
+fn graphql_endpoint_discovered_against_a_live_lab() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, path, raw| {
+        let gql = path.split('?').next() == Some("/graphql") && raw.contains("__typename");
+        let (status, body, ct) = if gql {
+            (
+                "200 OK",
+                r#"{"data":{"__typename":"Query"}}"#,
+                "application/json",
+            )
+        } else {
+            ("404 Not Found", "not here", "text/plain")
+        };
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    let host = format!("127.0.0.1:{port}");
+    let req = format!("GET /home HTTP/1.1\r\nHost: {host}\r\n\r\n");
+    let got = lab_scan(
+        port,
+        &["active.graphql-endpoint-discovered"],
+        "GET",
+        "/home",
+        req,
+    );
+    let got: Vec<(&str, &str, &str)> = got
+        .iter()
+        .map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str()))
+        .collect();
+    assert_eq!(got, [("GraphQL endpoint discovered", "info", "Certain")]);
+}
+
 /// F-02 (#1296): the same three checks against a hardened GraphQL server
 /// report nothing. It refuses introspection, gives no field suggestions,
 /// and answers 415 to anything but a JSON POST.
