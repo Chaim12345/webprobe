@@ -13,9 +13,18 @@
 //! ordinary requests that arrive after it, so a steady stream of ordinary
 //! requests cannot hold it off. The gate is held for one exchange at a time,
 //! never across exchanges, so no caller waits for a gate it already holds.
+//!
+//! A timed probe waits at most [`EXCLUSIVE_WAIT`] for the ordinary requests
+//! in flight; past that it goes ahead beside them. An ordinary request of a
+//! task paused at the wrong moment can hold its share for as long as the
+//! pause lasts, and a probe of another task must not wait on that forever.
 
 use std::collections::HashMap;
 use std::sync::{Condvar, Mutex};
+use std::time::{Duration, Instant};
+
+/// The longest a timed probe waits for ordinary requests to finish.
+pub const EXCLUSIVE_WAIT: Duration = Duration::from_secs(30);
 
 #[derive(Default)]
 struct Host {
@@ -67,18 +76,36 @@ impl TimingGate {
         }
     }
 
-    /// A timed probe to `key`: waits until nothing else is in flight there.
+    /// A timed probe to `key`: waits until nothing else is in flight there,
+    /// for at most [`EXCLUSIVE_WAIT`].
     pub fn exclusive(&self, key: &str) -> GateGuard<'_> {
+        self.exclusive_within(key, EXCLUSIVE_WAIT)
+    }
+
+    /// [`TimingGate::exclusive`] with its own bound on the wait for ordinary
+    /// requests. Another timed probe is always waited for: probes never
+    /// overlap.
+    pub fn exclusive_within(&self, key: &str, max_wait: Duration) -> GateGuard<'_> {
+        let deadline = Instant::now() + max_wait;
         let mut hosts = self.hosts.lock().unwrap_or_else(|p| p.into_inner());
         hosts.entry(key.to_string()).or_default().waiting += 1;
         loop {
             let h = hosts.entry(key.to_string()).or_default();
-            if !h.exclusive && h.shared == 0 {
+            let ordinary_done = h.shared == 0 || Instant::now() >= deadline;
+            if !h.exclusive && ordinary_done {
                 h.waiting -= 1;
                 h.exclusive = true;
                 break;
             }
-            hosts = self.changed.wait(hosts).unwrap_or_else(|p| p.into_inner());
+            let left = deadline.saturating_duration_since(Instant::now());
+            hosts = if h.exclusive || left.is_zero() {
+                self.changed.wait(hosts).unwrap_or_else(|p| p.into_inner())
+            } else {
+                self.changed
+                    .wait_timeout(hosts, left)
+                    .unwrap_or_else(|p| p.into_inner())
+                    .0
+            };
         }
         GateGuard {
             gate: self,
@@ -113,6 +140,22 @@ impl Drop for GateGuard<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An ordinary request that never finishes (a task paused mid-send)
+    /// delays a timed probe only by the bound, not forever.
+    #[test]
+    fn a_timed_probe_waits_for_a_stuck_ordinary_request_only_so_long() {
+        let gate = TimingGate::default();
+        let stuck = gate.shared("h:80");
+        let t0 = Instant::now();
+        let probe = gate.exclusive_within("h:80", Duration::from_millis(200));
+        let waited = t0.elapsed();
+        assert!(waited >= Duration::from_millis(200), "{waited:?}");
+        assert!(waited < Duration::from_secs(5), "{waited:?}");
+        drop(probe);
+        drop(stuck);
+        assert_eq!(gate.busy_hosts(), 0);
+    }
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;

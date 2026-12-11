@@ -180,7 +180,7 @@ impl ScanCtx {
             ..crate::net::SendContext::capture()
         };
         // Nothing else goes to this host while the probe is timed, as in Burp.
-        let _alone = self.shared.scan.timing_gate.exclusive(&self.gate_key());
+        let _alone = self.take_gate(true);
         let started = std::time::Instant::now();
         let up = self.exchange_ungated(raw, &ctx);
         let elapsed = started.elapsed();
@@ -201,8 +201,28 @@ impl ScanCtx {
     pub fn exchange_with(&self, raw: &[u8], ctx: &crate::net::SendContext) -> crate::net::Upstream {
         // Shares the host with other ordinary requests; waits for a timed
         // probe in flight there.
-        let _shared = self.shared.scan.timing_gate.shared(&self.gate_key());
+        let _shared = self.take_gate(false);
         self.exchange_ungated(raw, ctx)
+    }
+
+    /// The timing gate for this host, taken only while the task is not
+    /// paused. A paused task holding the gate would hold every other task's
+    /// timed probe to this host until it resumes, so a pause is waited out
+    /// first, and a gate obtained after a pause began is given back.
+    fn take_gate(&self, exclusive: bool) -> webprobe_scan_state::timing_gate::GateGuard<'_> {
+        let gate = &self.shared.scan.timing_gate;
+        let key = self.gate_key();
+        loop {
+            crate::tasks::wait_while_paused(&self.shared);
+            let guard = if exclusive {
+                gate.exclusive(&key)
+            } else {
+                gate.shared(&key)
+            };
+            if !self.shared.scan.held() || self.stopped() {
+                return guard;
+            }
+        }
     }
 
     /// The timing gate's key for this scan's target.

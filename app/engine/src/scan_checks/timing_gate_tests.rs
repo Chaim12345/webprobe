@@ -33,10 +33,12 @@ fn server() -> (u16, Log) {
                 if line.contains("/slow") {
                     std::thread::sleep(Duration::from_millis(400));
                 }
+                // Recorded before the answer goes out, so the client never
+                // sees an answer whose request is not in the log yet.
+                log.lock().unwrap().push((line, start, Instant::now()));
                 let _ = s.write_all(
                     b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
                 );
-                log.lock().unwrap().push((line, start, Instant::now()));
             });
         }
     });
