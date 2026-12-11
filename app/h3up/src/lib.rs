@@ -137,11 +137,18 @@ pub fn render_response(head: &http::Response<()>, body: &[u8]) -> Vec<u8> {
     out
 }
 
-/// Sends `raw` over HTTP/3 to `host:port` (the `Alt-Svc` endpoint),
-/// presenting `server_name` (the origin's host) in TLS and `:authority`.
-/// `tls` is the upstream client configuration; its ALPN is replaced by
-/// `h3` and TLS 1.3 is required, as QUIC demands. Blocks the calling
-/// thread for at most `deadline`.
+/// An HTTP/3 response and when it came, measured from the moment the
+/// request's headers were handed to QUIC: to the response head (the first
+/// byte a sender can see; QUIC hides earlier ones) and to the end of its
+/// body.
+#[derive(Debug)]
+pub struct Timed {
+    pub raw: Vec<u8>,
+    pub to_first_byte: Duration,
+    pub to_end: Duration,
+}
+
+/// [`send_timed`] without the timings.
 pub fn send(
     host: &str,
     port: u16,
@@ -150,6 +157,22 @@ pub fn send(
     tls: &rustls::ClientConfig,
     deadline: Duration,
 ) -> Result<Vec<u8>, H3Error> {
+    send_timed(host, port, server_name, raw, tls, deadline).map(|t| t.raw)
+}
+
+/// Sends `raw` over HTTP/3 to `host:port` (the `Alt-Svc` endpoint),
+/// presenting `server_name` (the origin's host) in TLS and `:authority`.
+/// `tls` is the upstream client configuration; its ALPN is replaced by
+/// `h3` and TLS 1.3 is required, as QUIC demands. Blocks the calling
+/// thread for at most `deadline`.
+pub fn send_timed(
+    host: &str,
+    port: u16,
+    server_name: &str,
+    raw: &[u8],
+    tls: &rustls::ClientConfig,
+    deadline: Duration,
+) -> Result<Timed, H3Error> {
     let req = parse_request(raw)?;
     let addr: SocketAddr = (host, port)
         .to_socket_addrs()
@@ -189,7 +212,7 @@ async fn exchange(
     quic: quinn::crypto::rustls::QuicClientConfig,
     req: Parsed,
     sent: &std::sync::atomic::AtomicBool,
-) -> Result<Vec<u8>, H3Error> {
+) -> Result<Timed, H3Error> {
     let q = |e: &dyn std::fmt::Display| H3Error::Quic(e.to_string());
     let h = |e: &dyn std::fmt::Display| H3Error::H3(e.to_string());
     let bind: SocketAddr = if addr.is_ipv4() {
@@ -218,6 +241,7 @@ async fn exchange(
         .body(())
         .map_err(|e| H3Error::Request(e.to_string()))?;
     sent.store(true, std::sync::atomic::Ordering::SeqCst);
+    let sent_at = std::time::Instant::now();
     let mut stream = sender.send_request(request).await.map_err(|e| h(&e))?;
     if !req.body.is_empty() {
         stream
@@ -227,6 +251,7 @@ async fn exchange(
     }
     stream.finish().await.map_err(|e| h(&e))?;
     let head = stream.recv_response().await.map_err(|e| h(&e))?;
+    let to_first_byte = sent_at.elapsed();
     let mut body = Vec::new();
     while let Some(mut chunk) = stream.recv_data().await.map_err(|e| h(&e))? {
         if body.len() + chunk.remaining() > MAX_BODY {
@@ -239,11 +264,16 @@ async fn exchange(
             chunk.advance(n);
         }
     }
+    let to_end = sent_at.elapsed();
     drop(stream);
     drop(sender);
     drive.abort();
     endpoint.close(0u32.into(), b"done");
-    Ok(render_response(&head, &body))
+    Ok(Timed {
+        raw: render_response(&head, &body),
+        to_first_byte,
+        to_end,
+    })
 }
 
 #[cfg(any(test, feature = "test-origin"))]

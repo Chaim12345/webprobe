@@ -864,7 +864,7 @@ fn send_h3(
         return H3Send::Fallback;
     }
     let tls = policy.config_with_choice(None);
-    let resp = match webprobe_h3::send(
+    let (resp, timing) = match webprobe_h3::send_timed(
         &endpoint.host,
         endpoint.port,
         host,
@@ -872,7 +872,18 @@ fn send_h3(
         &tls,
         Duration::from_millis(READ_TIMEOUT_MS),
     ) {
-        Ok(resp) => resp,
+        // F-27 slice 3: timings for HTTP/3 sends. As on HTTP/1, they run
+        // from the request leaving (after the QUIC handshake), and the send
+        // time is when it left: now, less the time to the response's end.
+        Ok(t) => (
+            t.raw,
+            Some(Timing {
+                sent_ms: webprobe_support::util::now_millis()
+                    .saturating_sub(u64::try_from(t.to_end.as_millis()).unwrap_or(u64::MAX)),
+                start_nanos: Some(nanos(t.to_first_byte)),
+                end_nanos: Some(nanos(t.to_end)),
+            }),
+        ),
         Err(e) => {
             shared.egress.alt_svc.forget(&origin);
             if e.may_have_reached_origin() {
@@ -882,7 +893,7 @@ fn send_h3(
         }
     };
     let Some(sink) = sink else {
-        return H3Send::Answered((resp, "HTTP/3", None));
+        return H3Send::Answered((resp, "HTTP/3", timing));
     };
     // The head as a sink reads it: no framing header. The whole response is
     // in hand, so streaming is one write.
@@ -900,13 +911,13 @@ fn send_h3(
             .into_bytes()
     };
     H3Send::Answered(match sink.head(&bare) {
-        webprobe_support::streaming::BodyMode::Buffer => (resp, "HTTP/3", None),
-        webprobe_support::streaming::BodyMode::HeadOnly => (bare, "HTTP/3", None),
+        webprobe_support::streaming::BodyMode::Buffer => (resp, "HTTP/3", timing),
+        webprobe_support::streaming::BodyMode::HeadOnly => (bare, "HTTP/3", timing),
         webprobe_support::streaming::BodyMode::Stream => {
             let ok = sink.wire(&resp).is_ok();
             sink.payload(&resp[end..]);
             sink.end(ok);
-            (bare, "HTTP/3", None)
+            (bare, "HTTP/3", timing)
         }
     })
 }

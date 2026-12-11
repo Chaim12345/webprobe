@@ -37,6 +37,15 @@ fn an_advertised_origin_answers_over_http3_when_switched_on() {
     assert!(resp.starts_with("HTTP/1.1 200\r\n"), "{resp}");
     assert!(resp.contains("x-echo-path: /h3/item\r\n"), "{resp}");
     assert!(resp.ends_with("Content-Length: 4\r\n\r\nGET "), "{resp}");
+    // F-27 slice 3: the exchange is timed, as an HTTP/1 one is.
+    let timing = up.timing.expect("an HTTP/3 send is timed");
+    let (first, end) = (timing.start_nanos.unwrap(), timing.end_nanos.unwrap());
+    assert!(first > 0 && first <= end, "{timing:?}");
+    let now = webprobe_support::util::now_millis();
+    assert!(
+        timing.sent_ms <= now && now - timing.sent_ms < 60_000,
+        "{timing:?}"
+    );
 }
 
 #[test]
