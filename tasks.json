@@ -8,9 +8,9 @@
     "p1": 58,
     "p2": 37,
     "by_status": {
-      "done": 152,
+      "done": 151,
       "rejected": 3,
-      "todo": 11
+      "todo": 12
     }
   },
   "tasks": [
@@ -1618,8 +1618,8 @@
       "title": "Drive PR #1452's desktop settings once in the GUI",
       "acceptance": "A dated qa/ record with one line per setting: set, persisted, took effect.",
       "effort": "S",
-      "status": "done",
-      "notes": "Driven under Xvfb with egui-mcp; record in qa/gui-drive-2026-12-11/README.md (14 settings, 5 bugs found and fixed in commit 121efb53)."
+      "status": "todo",
+      "notes": "Driven under Xvfb with egui-mcp; record in qa/gui-drive-2026-12-11/README.md (14 settings, 5 bugs found and fixed in commit 121efb53). Reopened after the Fable review: timeouts, error handling, frequent insertion points, audit optimization, parameter moves, crawl strategy, maintain session, live-crawl settings, stored DOM and Python settings are not driven yet."
     },
     {
       "id": "RV-3",
@@ -1630,7 +1630,7 @@
       "effort": "S",
       "status": "done",
       "completed": "2026-12-11",
-      "evidence": "engine/src/scan/tests.rs smtp_to_a_plain_payload_is_an_external_service_interaction; PR #1452."
+      "evidence": "engine/src/scan/tests.rs a_real_mail_to_a_scan_payload_is_an_smtp_interaction: a lab mails the address in its to parameter through the local Collaborator SMTP listener; the audit reports External service interaction (SMTP), high/Certain, on to; a twin that sends no mail reports none. PR #1452 section 56."
     },
     {
       "id": "RV-4",

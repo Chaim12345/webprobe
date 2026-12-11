@@ -6314,6 +6314,139 @@ fn smtp_header_injection_end_to_end_on_the_local_smtp_listener() {
     assert!(pooled_smtp(&shared, format!("GET {path} HTTP/1.1\r\n\r\n").as_bytes()).is_empty());
 }
 
+/// RV-3 (#1299) from a real send: a newsletter form mails whatever
+/// address it is given, through the local Collaborator's SMTP listener,
+/// and the audit reports Burp's "External service interaction (SMTP)" on
+/// that parameter. Its twin, which never sends mail, reports nothing of
+/// the kind.
+#[test]
+fn a_real_mail_to_a_scan_payload_is_an_smtp_interaction() {
+    use std::io::{Read, Write};
+    let run = |sends_mail: bool| {
+        let mut collab = webprobe_collab::collaborator::CollaboratorState::new();
+        let smtp_port = collab.start_smtp_on(0).expect("SMTP listener");
+        let stocked: Vec<(String, String)> = (0..80)
+            .map(|_| {
+                let p = collab.generate_payload();
+                (p.token, p.dns_name)
+            })
+            .collect();
+        let hosts: Vec<String> = stocked.iter().map(|(_, h)| h.clone()).collect();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { continue };
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut buf = vec![0u8; 16384];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let target = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let to = target
+                    .split_once("to=")
+                    .map(|(_, v)| {
+                        String::from_utf8_lossy(&pct_decode(v.split('&').next().unwrap_or("")))
+                            .into_owned()
+                    })
+                    .unwrap_or_default();
+                // The mailer delivers to the domain in the address (its MX
+                // is the local listener): any stocked payload host.
+                let host = hosts.iter().find(|h| to.contains(h.as_str()));
+                if let (true, Some(host)) = (sends_mail, host)
+                    && let Ok(mut m) = std::net::TcpStream::connect(("127.0.0.1", smtp_port))
+                {
+                    let _ = m.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                    let mut b = [0u8; 512];
+                    let _ = m.read(&mut b);
+                    for cmd in [
+                        "EHLO shop.test\r\n".to_string(),
+                        "MAIL FROM:<news@shop.test>\r\n".into(),
+                        format!("RCPT TO:<subscriber@{host}>\r\n"),
+                        "DATA\r\n".into(),
+                        "Subject: welcome\r\n\r\nthanks\r\n.\r\n".into(),
+                        "QUIT\r\n".into(),
+                    ] {
+                        let _ = m.write_all(cmd.as_bytes());
+                        let _ = m.read(&mut b);
+                    }
+                }
+                let body = "<html>subscribed</html>";
+                let _ = s.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        let shared = net::Shared::in_memory();
+        shared.oob.set_supplier(true);
+        shared.oob.set_mail(true);
+        shared.oob.stock(stocked);
+        let path = "/subscribe?to=me@example.com";
+        let mut e = entry(path, false, "");
+        e.host = "127.0.0.1".into();
+        e.port = port;
+        e.req_raw = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+            .into_bytes()
+            .into();
+        audit_requests(&shared, vec![e]);
+        let mut raised = Vec::new();
+        let t0 = std::time::Instant::now();
+        let wait = std::time::Duration::from_secs(if sends_mail { 10 } else { 2 });
+        while t0.elapsed() < wait {
+            raised.extend(shared.oob.match_new(&collab));
+            if raised
+                .iter()
+                .any(|i| i.name == "External service interaction (SMTP)")
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let mails = collab
+            .interactions()
+            .iter()
+            .filter(|i| i.kind().label() == "SMTP")
+            .count();
+        collab.stop_all();
+        (raised, mails)
+    };
+    let (raised, mails) = run(true);
+    assert!(mails > 0, "the lab delivered no mail");
+    let issue = raised
+        .iter()
+        .find(|i| i.name == "External service interaction (SMTP)")
+        .unwrap_or_else(|| {
+            panic!(
+                "no SMTP interaction issue; raised {:?}",
+                raised.iter().map(|i| &i.name).collect::<Vec<_>>()
+            )
+        });
+    assert_eq!(issue.path, "/subscribe");
+    assert_eq!(
+        (issue.sev.as_str(), issue.confidence.as_str()),
+        ("high", "Certain")
+    );
+    assert!(
+        issue
+            .detail
+            .contains("was submitted in the <b>to</b> parameter"),
+        "{}",
+        issue.detail
+    );
+    let (raised, mails) = run(false);
+    assert_eq!(mails, 0);
+    assert!(
+        !raised
+            .iter()
+            .any(|i| i.name.starts_with("External service interaction (SMTP)")),
+        "{:?}",
+        raised.iter().map(|i| &i.name).collect::<Vec<_>>()
+    );
+}
+
 /// #1303 (F-09): a scan run with the library's passive-only configuration
 /// (the issue selection of Burp's "Audit checks - passive") runs no active
 /// check: it sends at most one request per item (the base response, which
