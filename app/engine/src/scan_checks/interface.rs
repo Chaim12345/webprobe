@@ -91,6 +91,7 @@ pub static POINT_CHECKS: &[&dyn PointCheck] = &[
     &SqlBooleanInjection,
     &SqlTimeInjection,
     &CodeInjectionTime,
+    &ServerSideJsInjection,
     &XmlInjectionOob,
     &XmlInjectionError,
     &LdapInjection,

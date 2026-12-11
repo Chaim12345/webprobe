@@ -11,6 +11,7 @@ use crate::scan::timing::smuggling::{
     ATTACK_TIMEOUT, RawSend, SmuggleOutcome, run_smuggling_timeout,
 };
 use crate::scan::timing::sql::{point_speed, run_sql_time_check, timing_sentence};
+use crate::scan::timing::ssjs::{self, ValueKind, run_ssjs_check, ssjs_detail};
 use crate::scan::timing::{Outcome, Probe, Schedule, Sent, TimedSend, TimingConfig};
 use std::time::Duration;
 
@@ -204,6 +205,76 @@ impl PointCheck for CodeInjectionTime {
                 ),
             );
             let mut i = mk("high", lang.issue_name(), &cx.entry, text);
+            i.confidence = "Firm".into();
+            cx.report(vec![i.with_evidence(vec![hit.sent.evidence])]);
+        }
+        cx.progress();
+    }
+}
+
+/// Server-side JavaScript code injection (Burp `Zg_v`): busy-wait payloads
+/// chosen by the value's kind, confirmed by 2 s / 22 s pairs. Burp's ladder
+/// here is 1, 3 or 6 pairs by accuracy (the other timing checks use 2, 3, 6).
+pub struct ServerSideJsInjection;
+
+impl PointCheck for ServerSideJsInjection {
+    fn id(&self) -> &'static str {
+        "active.server-side-js-injection"
+    }
+    fn issue(&self) -> &'static str {
+        "Server-side JavaScript code injection"
+    }
+    /// burp.Zg_v.Zh: the server-side points SqlErrorInjection takes.
+    fn applies_to(&self, ip: &InsertionPoint) -> bool {
+        SqlErrorInjection.applies_to(ip)
+    }
+    fn server_side(&self) -> bool {
+        true
+    }
+    fn run(&self, cx: &ScanCtx, _st: &mut ScanState, pt: &mut PointRun) {
+        if cx.stopped() {
+            cx.progress();
+            return;
+        }
+        let ip = pt.ip;
+        let (speed, mut cfg) = timing_setup(cx, ip);
+        cfg.repeats = match cx.settings.accuracy {
+            webprobe_variations::Accuracy::MinimizeFalseNegatives => 1,
+            webprobe_variations::Accuracy::Normal => 3,
+            webprobe_variations::Accuracy::MinimizeFalsePositives => 6,
+        };
+        let kind = ValueKind::of(&ip.value, crate::scan::insertion::value_is_json);
+        let list = ssjs::payloads(&ip.value, speed, kind);
+        let mut sender = PointSender { cx, ip };
+        let mut canary = || crate::scan::active_checks::rnd_alnum(5);
+        if let Outcome::Hit(hit) = run_ssjs_check(
+            &mut sender,
+            &ip.value,
+            &list,
+            &ssjs::FIRST,
+            &ssjs::CONFIRM,
+            &cfg,
+            &mut canary,
+        ) {
+            let text = ssjs_detail(
+                hit.context,
+                &ip.describe_short(true),
+                &ip.describe_short(false),
+                &hit.text,
+                &timing_sentence(
+                    hit.sent.probe.elapsed_ms,
+                    hit.sent.probe.timed_out,
+                    cfg.baseline_ms,
+                    "JavaScript code",
+                ),
+                &hit.canary,
+            );
+            let mut i = mk(
+                "high",
+                "Server-side JavaScript code injection",
+                &cx.entry,
+                text,
+            );
             i.confidence = "Firm".into();
             cx.report(vec![i.with_evidence(vec![hit.sent.evidence])]);
         }
