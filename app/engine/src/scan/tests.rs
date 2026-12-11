@@ -6457,6 +6457,83 @@ fn traversal_is_skipped_on_a_value_unlike_a_file_name() {
     assert!(found(false), "tried with the setting off");
 }
 
+/// scanner.modifying_parameter_locations: an application that reads a
+/// parameter only from a form body is found through the URL parameter
+/// moved there, and is not when the move is off.
+#[test]
+fn a_url_parameter_moved_to_the_body_is_audited_there() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 16384];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let text = String::from_utf8_lossy(&buf[..n]).to_string();
+            // Only a POST form body's `file` is read; the query is ignored.
+            let body_part = text.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("");
+            let file = if text.starts_with("POST ") {
+                body_part
+                    .split('&')
+                    .find_map(|kv| kv.strip_prefix("file="))
+                    .map(|v| pct_decode(&v.replace('+', " ")))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let file = file.split(|b| *b == 0).next().unwrap_or(&[]).to_vec();
+            let f = String::from_utf8_lossy(&file);
+            let body = if f.ends_with("/etc/passwd") {
+                "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1::/:/usr/sbin/nologin\n".to_string()
+            } else {
+                "<html><body>no such page</body></html>".to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let found = |moves: bool| {
+        let shared = net::Shared::in_memory();
+        crate::scan_config::shared_config(&shared)
+            .lock()
+            .param_moves
+            .url_to_body = moves;
+        let path = "/read?file=a.txt";
+        let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let entry = HistEntry {
+            id: 1,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: path.into(),
+            status: "200".into(),
+            req_raw: req.into_bytes().into(),
+            params: true,
+            extension: "txt".into(),
+            ..Default::default()
+        };
+        start_active_scan(shared.clone(), entry, &[], &[]);
+        let t0 = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(180) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(!shared.scan.is_busy(), "scan did not finish");
+        shared
+            .issues
+            .lock()
+            .iter()
+            .any(|i| i.name == "File path traversal")
+    };
+    assert!(!found(false), "the query alone is never read");
+    assert!(found(true), "found through the moved parameter");
+}
+
 /// Burp's "Audit checks - critical issues only" selects Perl, Ruby and
 /// Python code injection. The time-based code injection check reports
 /// them, so they have a check, and a selection of only one of them still

@@ -94,6 +94,9 @@ pub struct ProjectScanner {
     /// Dynamic JavaScript analysis when not Burp's defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dynamic_js: Option<DynamicJs>,
+    /// scanner.modifying_parameter_locations when any move is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param_moves: Option<ParamMoves>,
 }
 
 /// `scanner.javascript_analysis.use_dynamic_analysis` and
@@ -512,6 +515,7 @@ impl Default for ProjectScanner {
             frequent_points: None,
             audit_optimization: None,
             dynamic_js: None,
+            param_moves: None,
         }
     }
 }
@@ -729,6 +733,8 @@ pub struct ScanConfig {
     pub audit_optimization: AuditOptimization,
     /// Dynamic JavaScript analysis.
     pub dynamic_js: DynamicJs,
+    /// scanner.modifying_parameter_locations.
+    pub param_moves: ParamMoves,
 }
 
 /// Burp's crawl settings (CrawlDefaults.json): link depth, unique locations,
@@ -831,6 +837,7 @@ impl Default for ScanConfig {
             frequent_points: FrequentPoints::default(),
             audit_optimization: AuditOptimization::default(),
             dynamic_js: DynamicJs::default(),
+            param_moves: Default::default(),
         }
     }
 }
@@ -957,6 +964,7 @@ impl ScanConfig {
             frequent_points: s.frequent_points.unwrap_or_default(),
             audit_optimization: s.audit_optimization.unwrap_or_default(),
             dynamic_js: s.dynamic_js.unwrap_or_default(),
+            param_moves: s.param_moves.unwrap_or_default(),
         }
         .with_ignored(s.ignored_insertion_points.as_ref())
     }
@@ -993,6 +1001,7 @@ impl ScanConfig {
         s.audit_optimization =
             Some(self.audit_optimization).filter(|o| *o != AuditOptimization::default());
         s.dynamic_js = Some(self.dynamic_js).filter(|d| *d != DynamicJs::default());
+        s.param_moves = Some(self.param_moves).filter(|m| m.any());
         s.issues_reported = self.issues.as_ref().and_then(|_| {
             webprobe_support::scan_filter::get_path(
                 &config_to_tree(self, 1, 1),
@@ -1080,6 +1089,7 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
             "audit_project_option_overrides": c.audit_timeouts.to_tree(),
             "error_handling": c.audit_errors.to_tree(),
             "frequently_occurring_insertion_points": c.frequent_points.to_tree(),
+            "modifying_parameter_locations": c.param_moves.to_tree(),
             "issues_reported": {
                 "scan_type_passive": f.types_on & webprobe_support::scan_filter::CAT_PASSIVE != 0,
                 "scan_type_light_active": f.types_on & webprobe_support::scan_filter::CAT_LIGHT != 0,
@@ -1110,6 +1120,96 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
         scanner.insert("ignored_insertion_points".into(), ignored);
     }
     tree
+}
+
+// scanner.modifying_parameter_locations (see `scan::moved_params`).
+/// The six moves, Burp's keys, all off by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ParamMoves {
+    pub url_to_body: bool,
+    pub url_to_cookie: bool,
+    pub body_to_url: bool,
+    pub body_to_cookie: bool,
+    pub cookie_to_url: bool,
+    pub cookie_to_body: bool,
+}
+
+/// Where a parameter sits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Url,
+    Body,
+    Cookie,
+}
+
+impl Place {
+    /// Whether an insertion point of `kind` is a parameter in this place.
+    pub fn holds(self, kind: &webprobe_support::insertion::IpKind) -> bool {
+        matches!(
+            (self, kind),
+            (Place::Url, webprobe_support::insertion::IpKind::Query)
+                | (Place::Body, webprobe_support::insertion::IpKind::Body)
+                | (Place::Cookie, webprobe_support::insertion::IpKind::Cookie)
+        )
+    }
+}
+
+impl ParamMoves {
+    pub const KEYS: [&'static str; 6] = [
+        "url_to_body",
+        "url_to_cookie",
+        "body_to_url",
+        "body_to_cookie",
+        "cookie_to_url",
+        "cookie_to_body",
+    ];
+
+    fn slots(&mut self) -> [&mut bool; 6] {
+        [
+            &mut self.url_to_body,
+            &mut self.url_to_cookie,
+            &mut self.body_to_url,
+            &mut self.body_to_cookie,
+            &mut self.cookie_to_url,
+            &mut self.cookie_to_body,
+        ]
+    }
+
+    pub fn from_tree(mut self, v: &serde_json::Value) -> Self {
+        for (k, slot) in Self::KEYS.iter().zip(self.slots()) {
+            if let Some(b) = v.get(*k).and_then(serde_json::Value::as_bool) {
+                *slot = b;
+            }
+        }
+        self
+    }
+
+    pub fn to_tree(mut self) -> serde_json::Value {
+        let mut m = serde_json::Map::new();
+        for (k, slot) in Self::KEYS.iter().zip(self.slots()) {
+            m.insert((*k).into(), serde_json::json!(*slot));
+        }
+        serde_json::Value::Object(m)
+    }
+
+    pub fn any(self) -> bool {
+        self != ParamMoves::default()
+    }
+
+    /// The moves that are on, as (from, to).
+    pub fn enabled(self) -> Vec<(Place, Place)> {
+        [
+            (self.url_to_body, Place::Url, Place::Body),
+            (self.url_to_cookie, Place::Url, Place::Cookie),
+            (self.body_to_url, Place::Body, Place::Url),
+            (self.body_to_cookie, Place::Body, Place::Cookie),
+            (self.cookie_to_url, Place::Cookie, Place::Url),
+            (self.cookie_to_body, Place::Cookie, Place::Body),
+        ]
+        .into_iter()
+        .filter_map(|(on, a, b)| on.then_some((a, b)))
+        .collect()
+    }
 }
 
 #[cfg(test)]

@@ -77,7 +77,6 @@ Verified against a real interactsh-server 1.4.1 on loopback (`qa/collab-interact
 
 Still not applied after this slice, by key family (each a slice of its own):
 - `crawler.crawl_optimization.crawl_strategy` and the idle/navigation thresholds.
-- `scanner.modifying_parameter_locations.*`: moved-parameter insertion points; counted, never built.
 - `scanner.javascript_analysis.request_missing_dependencies` and `fetch_out_of_scope_resources`: WebProbe's DOM probe fetches only same-origin resources on purpose (an egress blockade), so these stay off.
 - `crawler.crawl_optimization.crawl_strategy`, `dom_idle_threshold`, `network_idle_threshold`, `await_navigation_timeout`: Burp's documentation describes only "Fastest" (request pages directly, no state reset, which WebProbe's browser crawl already does). It gives no units or defaults for the thresholds, so they are not guessed at.
 - `crawler.live_passive_crawl.add_form_submissions`, `scope_type` other than suite, `custom_scope`: WebProbe has no static form parser, and the custom scope format is not in any built-in.
@@ -219,3 +218,21 @@ desktop editor does not show them yet.
 defaults: on, 30 s), and shown in the desktop editor. Off, or 0 seconds, the
 DOM checks do not run the page in Chromium. WebProbe watches a running page
 for 2.5 s; a shorter per-item time cuts that watch.
+
+## Modifying parameter locations
+
+`scanner.modifying_parameter_locations` (Burp's six moves: URL, body and
+cookie parameters each sent in one of the other two places) is applied.
+Each parameter and move gives a base request of its own, with that one
+parameter moved and its own baseline, and only the moved parameter is
+audited in it. Only form (urlencoded) bodies give or take parameters; a GET
+that gains a body becomes a POST with a form Content-Type, as Burp's moved
+requests are. A parameter already present under its name in the target
+place is not moved there. All six are off by default, as in Burp, and they
+appear in the scan configuration editor.
+
+Decision: Collaborator payloads are not allocated for the moved requests,
+so out-of-band checks run only on the original locations. Burp's
+allocation for them is not documented; extending it would double the
+Collaborator traffic per item for a rarely used option.
+

@@ -116,6 +116,15 @@ pub(crate) fn scan_config_editor(
         "Skip checks unlikely to be effective due to insertion point's base value",
     );
     ui.add_space(8.0);
+    section(ui, "Modifying parameter locations");
+    let m = &mut config.param_moves;
+    ui.checkbox(&mut m.url_to_body, "URL to body");
+    ui.checkbox(&mut m.url_to_cookie, "URL to cookie");
+    ui.checkbox(&mut m.body_to_url, "Body to URL");
+    ui.checkbox(&mut m.body_to_cookie, "Body to cookie");
+    ui.checkbox(&mut m.cookie_to_url, "Cookie to URL");
+    ui.checkbox(&mut m.cookie_to_body, "Cookie to body");
+    ui.add_space(8.0);
     frequent_points_editor(ui, &mut config.frequent_points);
     ui.add_space(8.0);
     error_handling_editor(ui, config, salt);

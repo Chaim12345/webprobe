@@ -203,6 +203,9 @@ pub fn start_active_scan_collecting(
                         checks::run_request_checks(&cx);
                         failed
                     };
+                    // scanner.modifying_parameter_locations.
+                    let config = crate::scan_config::run_config(&shared).lock().clone();
+                    let failed = super::moved_params::run_moved_points(&cx, &config) || failed;
                     shared
                         .scan
                         .run()
@@ -468,6 +471,7 @@ impl ExperimentalEngine {
                 checks::run_stored_seeding(&cx, &points);
                 checks::run_point_checks(&cx, &points);
                 checks::run_request_checks(&cx);
+                super::moved_params::run_moved_points(&cx, &config);
                 checks::run_extension_checks(&cx, &points);
             });
             baseline_complete

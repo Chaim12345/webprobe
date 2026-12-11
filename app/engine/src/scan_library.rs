@@ -657,6 +657,12 @@ pub const APPLIED: &[&str] = &[
     "crawler.live_passive_crawl.add_urls_in_scope",
     "crawler.live_passive_crawl.add_same_domain",
     "crawler.live_passive_crawl.add_all_urls",
+    "scanner.modifying_parameter_locations.url_to_body",
+    "scanner.modifying_parameter_locations.url_to_cookie",
+    "scanner.modifying_parameter_locations.body_to_url",
+    "scanner.modifying_parameter_locations.body_to_cookie",
+    "scanner.modifying_parameter_locations.cookie_to_url",
+    "scanner.modifying_parameter_locations.cookie_to_body",
     "scanner.javascript_analysis.use_dynamic_analysis",
     "scanner.javascript_analysis.max_dynamic_time_per_item",
     "scanner.audit_optimization.follow_redirections",
@@ -749,6 +755,9 @@ pub fn tree_to_config(tree: &Value, base: &crate::scan_config::ScanConfig) -> Ap
     }
     if let Some(o) = get_path(tree, "scanner.audit_optimization") {
         c.audit_optimization = c.audit_optimization.from_tree(o);
+    }
+    if let Some(o) = get_path(tree, "scanner.modifying_parameter_locations") {
+        c.param_moves = c.param_moves.from_tree(o);
     }
     if let Some(o) = get_path(tree, "scanner.frequently_occurring_insertion_points") {
         c.frequent_points = c.frequent_points.from_tree(o);
@@ -1076,6 +1085,22 @@ mod tests {
 
     /// `scanner.error_handling` and `crawler.error_handling` are applied,
     /// written back and not reported as ignored.
+    #[test]
+    fn parameter_moves_are_applied_and_written_back() {
+        let text = r#"{"scanner":{"modifying_parameter_locations":{"body_to_cookie":false,"body_to_url":false,"cookie_to_body":false,"cookie_to_url":true,"url_to_body":true,"url_to_cookie":false}}}"#;
+        let c = cfg("moves", text);
+        assert!(not_applied(&[&c]).is_empty(), "{:?}", not_applied(&[&c]));
+        let tree: Value = serde_json::from_str(text).unwrap();
+        let got = tree_to_config(&tree, &crate::scan_config::ScanConfig::default()).config;
+        assert!(got.param_moves.url_to_body && got.param_moves.cookie_to_url);
+        assert!(!got.param_moves.body_to_url && !got.param_moves.url_to_cookie);
+        let back = crate::scan_config::config_to_tree(&got, 1, 1);
+        assert_eq!(
+            back.pointer("/scanner/modifying_parameter_locations"),
+            tree.pointer("/scanner/modifying_parameter_locations")
+        );
+    }
+
     #[test]
     fn error_handling_is_applied_and_written_back() {
         let text = r#"{"scanner":{"error_handling":{"consecutive_audit_check_failures_to_skip_insertion_point":4,"consecutive_insertion_point_failures_to_fail_audit_item":3,"number_of_follow_up_passes":0,"pause_task_failed_audit_item_count":10,"pause_task_failed_audit_item_percentage":20}},"crawler":{"error_handling":{"number_of_follow_up_passes":2,"pause_task_requests_timed_out_count":0,"pause_task_requests_timed_out_percentage":40}}}"#;
