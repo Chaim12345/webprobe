@@ -27,6 +27,8 @@ pub struct ScanRun {
     /// live proxy audit, a direct scan, and today every task, since the
     /// runner still runs one task at a time.
     default_run: Arc<TaskRun>,
+    /// The runs of the scan tasks that are running, by task id.
+    runs: Mutex<std::collections::HashMap<u64, Arc<TaskRun>>>,
     /// The last active scan was started outside the task queue (the selftest
     /// hook, the headless runner); the Dashboard shows it as its own card.
     pub direct: AtomicBool,
@@ -58,6 +60,8 @@ pub struct ScanRun {
 /// and progress. Scan code reaches it through [`ScanRun::run`].
 #[derive(Default)]
 pub struct TaskRun {
+    /// The scan task this run belongs to, 0 for the default run.
+    pub id: u64,
     /// Stop the run at the next check. A cancel token (AR-06): setting it
     /// wakes every wait the scan is in. Arc so cancellable sub-operations can
     /// share it; `flag()` hands out the bare flag to a compile that only
@@ -89,12 +93,45 @@ pub fn set_run_resolver(resolver: RunResolver) {
 
 impl ScanRun {
     /// The run scan code works for: the one the calling thread's send
-    /// context names, else the default run.
+    /// context names; else the running task's run (tasks run one at a time
+    /// for now, so a Stop or a progress read from the UI reaches it); else
+    /// the default run.
     pub fn run(&self) -> Arc<TaskRun> {
-        RESOLVER
-            .get()
-            .and_then(|resolve| resolve())
-            .unwrap_or_else(|| Arc::clone(&self.default_run))
+        if let Some(run) = RESOLVER.get().and_then(|resolve| resolve()) {
+            return run;
+        }
+        let id = self.running_task.load(Ordering::SeqCst);
+        if id != 0
+            && let Some(run) = self.task_run(id)
+        {
+            return run;
+        }
+        Arc::clone(&self.default_run)
+    }
+
+    /// Give task `id` a fresh run of its own, replacing any earlier one.
+    pub fn open_task_run(&self, id: u64) -> Arc<TaskRun> {
+        let run = Arc::new(TaskRun {
+            id,
+            ..TaskRun::default()
+        });
+        self.runs.lock().insert(id, Arc::clone(&run));
+        run
+    }
+
+    /// Task `id`'s run while it is open.
+    pub fn task_run(&self, id: u64) -> Option<Arc<TaskRun>> {
+        self.runs.lock().get(&id).cloned()
+    }
+
+    /// Forget every task's run (the task list was cleared).
+    pub fn close_all_task_runs(&self) {
+        self.runs.lock().clear();
+    }
+
+    /// Task `id` ended: forget its run.
+    pub fn close_task_run(&self, id: u64) {
+        self.runs.lock().remove(&id);
     }
 
     /// The default run, whatever the calling thread works for.
@@ -299,6 +336,28 @@ mod tests {
         })
         .join();
         assert!(!scan.is_busy());
+    }
+}
+
+#[cfg(test)]
+mod task_run_tests {
+    use super::*;
+
+    /// With no send context naming a run, the running task's run is used;
+    /// once the task's run closes, the default run is back.
+    #[test]
+    fn the_running_task_run_is_used_until_it_closes() {
+        let scan = ScanRun::default();
+        let run = scan.open_task_run(7);
+        assert!(
+            Arc::ptr_eq(&scan.run(), &scan.default_run()),
+            "no task running"
+        );
+        scan.running_task.store(7, Ordering::SeqCst);
+        assert!(Arc::ptr_eq(&scan.run(), &run));
+        assert_eq!(scan.run().id, 7);
+        scan.close_task_run(7);
+        assert!(Arc::ptr_eq(&scan.run(), &scan.default_run()));
     }
 }
 

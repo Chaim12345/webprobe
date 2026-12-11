@@ -1292,6 +1292,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     project::ProjectAuditLogEntry::restore(&app.shared, &data.audit_log);
     // The old session's tasks were cancelled in `stop_session_work`.
     app.shared.tasks.lock().clear();
+    app.shared.scan.close_all_task_runs();
     project::ProjectScanTask::restore_all(&data.tasks.scans, &app.shared);
     let l = &data.layout;
     // QA launch hooks (main.rs) win over the saved layout.
