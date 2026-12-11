@@ -22,7 +22,9 @@ pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
 /// The largest response body read; past it the call fails.
 pub const MAX_BODY: usize = 64 * 1024 * 1024;
 
-/// Why an HTTP/3 exchange failed. Each one means "fall back to TCP".
+/// Why an HTTP/3 exchange failed. Every kind but [`H3Error::AfterSend`]
+/// failed before the request could leave, so the caller may send it again
+/// over TCP.
 #[derive(Debug, thiserror::Error)]
 pub enum H3Error {
     #[error("bad request: {0}")]
@@ -37,6 +39,18 @@ pub enum H3Error {
     Timeout,
     #[error("response body over {MAX_BODY} bytes")]
     TooLarge,
+    /// The exchange failed after the request started to go out, so the
+    /// origin may have received it and acted on it. Sending it again would
+    /// repeat a write: the caller reports this as the request's result.
+    #[error("HTTP/3 request sent, no complete answer: {0}")]
+    AfterSend(String),
+}
+
+impl H3Error {
+    /// True when the origin may have received the request.
+    pub fn may_have_reached_origin(&self) -> bool {
+        matches!(self, H3Error::AfterSend(_))
+    }
 }
 
 /// Headers that do not exist in HTTP/3 (RFC 9114 §4.2) or are carried as
@@ -151,11 +165,22 @@ pub fn send(
         .build()
         .map_err(|e| H3Error::Quic(e.to_string()))?;
     let server_name = server_name.to_string();
-    rt.block_on(async move {
-        tokio::time::timeout(deadline, exchange(addr, &server_name, quic, req))
+    // Set just before the request's first frame is handed to QUIC: from
+    // then on any failure, a timeout included, may come after the origin
+    // has the request.
+    let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let flag = sent.clone();
+    let result = rt.block_on(async move {
+        tokio::time::timeout(deadline, exchange(addr, &server_name, quic, req, &flag))
             .await
             .map_err(|_| H3Error::Timeout)?
-    })
+    });
+    match result {
+        Err(e) if sent.load(std::sync::atomic::Ordering::SeqCst) => {
+            Err(H3Error::AfterSend(e.to_string()))
+        }
+        other => other,
+    }
 }
 
 async fn exchange(
@@ -163,6 +188,7 @@ async fn exchange(
     server_name: &str,
     quic: quinn::crypto::rustls::QuicClientConfig,
     req: Parsed,
+    sent: &std::sync::atomic::AtomicBool,
 ) -> Result<Vec<u8>, H3Error> {
     let q = |e: &dyn std::fmt::Display| H3Error::Quic(e.to_string());
     let h = |e: &dyn std::fmt::Display| H3Error::H3(e.to_string());
@@ -191,6 +217,7 @@ async fn exchange(
     let request = builder
         .body(())
         .map_err(|e| H3Error::Request(e.to_string()))?;
+    sent.store(true, std::sync::atomic::Ordering::SeqCst);
     let mut stream = sender.send_request(request).await.map_err(|e| h(&e))?;
     if !req.body.is_empty() {
         stream

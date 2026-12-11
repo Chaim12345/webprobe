@@ -2,6 +2,7 @@
 //! the engine's egress tests.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use bytes::{Buf, Bytes};
 
@@ -9,6 +10,21 @@ use bytes::{Buf, Bytes};
 /// `x-echo-path` header naming the path, and a body that echoes the
 /// method and the request body. Returns its port and the trusted roots.
 pub fn origin() -> (u16, rustls::RootCertStore) {
+    let (port, roots, _) = start(true);
+    (port, roots)
+}
+
+/// A loopback HTTP/3 origin that reads each request in full, counts it, and
+/// then closes the connection without answering: the client's request has
+/// arrived but its response is lost. Returns its port, the trusted roots
+/// and the count of requests received.
+pub fn dropping_origin() -> (u16, rustls::RootCertStore, Arc<AtomicUsize>) {
+    start(false)
+}
+
+fn start(answer: bool) -> (u16, rustls::RootCertStore, Arc<AtomicUsize>) {
+    let received = Arc::new(AtomicUsize::new(0));
+    let count = received.clone();
     let cert = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
     let der = cert.cert.der().clone();
     let key = rustls::pki_types::PrivateKeyDer::Pkcs8(cert.key_pair.serialize_der().into());
@@ -40,6 +56,7 @@ pub fn origin() -> (u16, rustls::RootCertStore) {
             tx.send(endpoint.local_addr().unwrap().port()).unwrap();
             while let Some(incoming) = endpoint.accept().await {
                 let Ok(conn) = incoming.await else { continue };
+                let quic_conn = conn.clone();
                 let mut h3c: h3::server::Connection<_, Bytes> =
                     h3::server::Connection::new(h3_quinn::Connection::new(conn))
                         .await
@@ -55,6 +72,11 @@ pub fn origin() -> (u16, rustls::RootCertStore) {
                             chunk.advance(part.len());
                             body.extend_from_slice(&part);
                         }
+                    }
+                    count.fetch_add(1, Ordering::SeqCst);
+                    if !answer {
+                        quic_conn.close(0u32.into(), b"gone");
+                        break;
                     }
                     let resp = http::Response::builder()
                         .status(200)
@@ -77,5 +99,5 @@ pub fn origin() -> (u16, rustls::RootCertStore) {
     let port = rx.recv().unwrap();
     let mut roots = rustls::RootCertStore::empty();
     roots.add(der).unwrap();
-    (port, roots)
+    (port, roots, received)
 }

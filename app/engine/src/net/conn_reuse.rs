@@ -545,13 +545,15 @@ pub fn send_tls_inner(
     let policy = EffectiveTlsPolicy::capture(shared, host);
     // F-27 slice 3c: HTTP/3 to an origin that advertised it in Alt-Svc,
     // when switched on, on a direct route, with no protocol pinned by the
-    // sender and no custom SNI. Any failure falls through to TCP below.
+    // sender and no custom SNI. A failure before the request left falls
+    // through to TCP below; one after it is this request's error, since
+    // sending it again could repeat a write.
     if shared.conn.http3.load(Ordering::SeqCst)
         && matches!(config.kind, webprobe_upstream::upstream::UpstreamKind::None)
         && want_h2.is_none()
         && !force_h2
         && !custom_sni
-        && let Some(answered) = send_h3(shared, &policy, host, port, &req, sink.as_deref_mut())
+        && let Some(answered) = send_h3(shared, &policy, host, port, &req, sink.as_deref_mut())?
     {
         return Ok(answered);
     }
@@ -824,9 +826,11 @@ use webprobe_support::hist::Timing;
 pub type Answered = (Vec<u8>, &'static str, Option<Timing>);
 
 /// One HTTPS send over HTTP/3 (F-27 slice 3c) to the endpoint `host:port`
-/// advertised in Alt-Svc; `None` when it advertised none or the attempt
-/// failed, and the caller then goes on over TCP. A failed endpoint is
-/// forgotten until the origin advertises it again (RFC 7838 §2.4).
+/// advertised in Alt-Svc. `Ok(None)` when it advertised none or the attempt
+/// failed before the request left, and the caller then goes on over TCP.
+/// `Err` when it failed after the request may have reached the origin: the
+/// caller must not send it again. A failed endpoint is forgotten until the
+/// origin advertises it again (RFC 7838 §2.4).
 fn send_h3(
     shared: &Shared,
     policy: &EffectiveTlsPolicy,
@@ -834,14 +838,19 @@ fn send_h3(
     port: u16,
     req: &[u8],
     sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
-) -> Option<Answered> {
+) -> Result<Option<Answered>, String> {
     let origin = format!("https://{host}:{port}");
-    let endpoint = shared
+    let Some(endpoint) = shared
         .egress
         .alt_svc
-        .h3_for(&origin, host, std::time::Instant::now())?;
+        .h3_for(&origin, host, std::time::Instant::now())
+    else {
+        return Ok(None);
+    };
     #[cfg(test)]
-    scanner_send_admission(shared).ok()?;
+    if scanner_send_admission(shared).is_err() {
+        return Ok(None);
+    }
     let tls = policy.config_with_choice(None);
     let resp = match webprobe_h3::send(
         &endpoint.host,
@@ -852,17 +861,23 @@ fn send_h3(
         Duration::from_millis(READ_TIMEOUT_MS),
     ) {
         Ok(resp) => resp,
-        Err(_) => {
+        Err(e) => {
             shared.egress.alt_svc.forget(&origin);
-            return None;
+            if e.may_have_reached_origin() {
+                return Err(e.to_string());
+            }
+            return Ok(None);
         }
     };
     let Some(sink) = sink else {
-        return Some((resp, "HTTP/3", None));
+        return Ok(Some((resp, "HTTP/3", None)));
     };
     // The head as a sink reads it: no framing header. The whole response is
     // in hand, so streaming is one write.
-    let end = resp.windows(4).position(|w| w == b"\r\n\r\n")? + 4;
+    let Some(end) = resp.windows(4).position(|w| w == b"\r\n\r\n") else {
+        return Err("HTTP/3 response without a header end".into());
+    };
+    let end = end + 4;
     let head = &resp[..end];
     let bare: Vec<u8> = {
         let text = String::from_utf8_lossy(head);
@@ -872,7 +887,7 @@ fn send_h3(
             .join("\r\n")
             .into_bytes()
     };
-    match sink.head(&bare) {
+    Ok(match sink.head(&bare) {
         webprobe_support::streaming::BodyMode::Buffer => Some((resp, "HTTP/3", None)),
         webprobe_support::streaming::BodyMode::HeadOnly => Some((bare, "HTTP/3", None)),
         webprobe_support::streaming::BodyMode::Stream => {
@@ -881,7 +896,7 @@ fn send_h3(
             sink.end(ok);
             Some((bare, "HTTP/3", None))
         }
-    }
+    })
 }
 
 fn nanos(d: std::time::Duration) -> u64 {

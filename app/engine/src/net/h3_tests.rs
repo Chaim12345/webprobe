@@ -82,6 +82,52 @@ fn a_failed_http3_attempt_falls_back_to_tcp_and_forgets_the_endpoint() {
     assert!(t0.elapsed() < std::time::Duration::from_secs(60));
 }
 
+/// A write whose HTTP/3 response is lost is not sent again over TCP: the
+/// origin may already have acted on it, so the loss is the request's error.
+#[test]
+fn a_write_whose_http3_answer_is_lost_is_not_resent_over_tcp() {
+    let (h3_port, _, received) = webprobe_h3::test_origin::dropping_origin();
+    // A TCP origin that counts every connection made to it.
+    let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let tcp_port = tcp.local_addr().unwrap().port();
+    let tcp_hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let hits = tcp_hits.clone();
+    std::thread::spawn(move || {
+        for s in tcp.incoming() {
+            hits.fetch_add(1, Ordering::SeqCst);
+            drop(s);
+        }
+    });
+    let shared = advertised(tcp_port, h3_port, true);
+    let post = b"POST /h3/charge HTTP/1.1\r\nHost: localhost\r\nContent-Length: 9\r\n\r\namount=10";
+    let up = send_tls_raw(&shared, "localhost", tcp_port, post);
+    assert_eq!(
+        received.load(Ordering::SeqCst),
+        1,
+        "the origin got the POST once"
+    );
+    assert!(up.resp.is_none());
+    let err = up.error.expect("the lost answer is the request's error");
+    assert!(err.contains("HTTP/3 request sent"), "{err}");
+    assert_eq!(
+        tcp_hits.load(Ordering::SeqCst),
+        0,
+        "the POST was sent again over TCP"
+    );
+    assert!(
+        shared
+            .egress
+            .alt_svc
+            .h3_for(
+                &format!("https://localhost:{tcp_port}"),
+                "localhost",
+                Instant::now()
+            )
+            .is_none(),
+        "the endpoint is forgotten"
+    );
+}
+
 #[test]
 fn a_pinned_protocol_or_an_upstream_proxy_keeps_the_send_on_tcp() {
     let (h3_port, _) = webprobe_h3::test_origin::origin();
