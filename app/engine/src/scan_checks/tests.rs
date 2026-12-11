@@ -2391,7 +2391,7 @@ fn r10_spoofable_ip_and_backup_file_against_a_live_lab() {
         .map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_str()))
         .collect();
     assert!(
-        got.contains(&("Spoofable client IP address", "info", "Tentative")),
+        got.contains(&("Spoofable client IP address", "info", "Firm")),
         "{got:?}"
     );
     assert!(got.contains(&("Backup file", "info", "Certain")), "{got:?}");

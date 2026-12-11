@@ -387,9 +387,8 @@ pub fn without_header(raw: &[u8], name: &str) -> Vec<u8> {
 /// request): the request without X-Forwarded-For and the request with
 /// `X-Forwarded-For: 127.0.0.1` are sent alternately for the accuracy's
 /// rounds; reported when their responses stay distinguishable (the base
-/// response counts with the "without" side). Zf9t.ZV: Information;
-/// confidence Firm or Tentative by Zex1.Zg (not established: Tentative
-/// here). Burp's detail text for this variant was not recovered. The
+/// response counts with the "without" side). Zf9t.ZV: Information, Firm,
+/// no detail text, one issue per path (all observed on Burp 52685). The
 /// Collaborator half (burp.Zc7h, Zwv9 text) is not ported.
 pub struct SpoofableClientIp;
 
@@ -434,14 +433,29 @@ impl RequestCheck for SpoofableClientIp {
             }
             (last_a, last_b) = (a, b);
         }
-        let mut i = mk(
-            "info",
-            self.issue(),
-            &cx.entry,
-            format!("It may be possible for clients to spoof their IP address using the X-Forwarded-For HTTP header.<br><br>The response changed consistently when the header <b>X-Forwarded-For: 127.0.0.1</b> was added to the request (attributes: {:?}).", c.attributes()),
-        )
-        .with_evidence(vec![ScanEvidence::new(&without, Some(&last_a)), ScanEvidence::new(&with, Some(&last_b))]);
-        i.confidence = "Tentative".into();
+        // Burp runs the check on every request but keeps one issue per
+        // path: two requests to /search with different queries give one
+        // issue (Burp 52685, qa/burp-captures-2026-12-11/spoofable-ip/).
+        let (scheme, _) = origin_of(cx);
+        let path = cx
+            .req
+            .split(' ')
+            .nth(1)
+            .unwrap_or("/")
+            .split('?')
+            .next()
+            .unwrap_or("/");
+        let key = format!("spoof-ip|{scheme}://{}:{}{path}", cx.host, cx.port);
+        if !cx.state().openapi_hosts.lock().insert(key) {
+            return;
+        }
+        // Burp gives this variant no detail text (`AuditIssue.detail()` is
+        // null) and rates it Firm when the responses stay distinguishable.
+        let mut i = mk("info", self.issue(), &cx.entry, String::new()).with_evidence(vec![
+            ScanEvidence::new(&without, Some(&last_a)),
+            ScanEvidence::new(&with, Some(&last_b)),
+        ]);
+        i.confidence = "Firm".into();
         cx.report(vec![i]);
     }
 }
