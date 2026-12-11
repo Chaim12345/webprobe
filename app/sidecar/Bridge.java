@@ -193,6 +193,22 @@ final class Bridge {
 
     /** F-21: ai().isEnabled() - the host has a usable AI endpoint. An older
      *  or absent host answers as switched off (the M4 posture). */
+    /** #1433: getState() reads WebProbe's own task execution pause; an
+     *  older host that does not know it answers with the last state set. */
+    private static TaskExecutionEngine.TaskExecutionEngineState engineState() {
+        try {
+            Object r = Wire.call("burp.task-engine-state", "{}");
+            if (r instanceof java.util.Map<?, ?> m) {
+                return Boolean.TRUE.equals(m.get("paused"))
+                        ? TaskExecutionEngine.TaskExecutionEngineState.PAUSED
+                        : TaskExecutionEngine.TaskExecutionEngineState.RUNNING;
+            }
+        } catch (RuntimeException e) {
+            // fall through
+        }
+        return taskState;
+    }
+
     private static boolean aiEnabled() {
         try {
             return Boolean.TRUE.equals(Wire.call("ai.enabled", "{}"));
@@ -291,11 +307,21 @@ final class Bridge {
                 .on("edition", a -> BurpSuiteEdition.COMMUNITY_EDITION)
                 .text("WebProbe (Burp 2026.11.2 Montoya API, Community Edition)")
                 .as(Version.class);
+        // #1433: the state is WebProbe's own task execution pause, as in Burp:
+        // PAUSED holds every running scan task and keeps queued ones queued.
         TaskExecutionEngine engine = Api.obj()
-                .on("getState", a -> taskState)
+                .on("getState", a -> engineState())
                 .on("setState", a -> {
-                    taskState = (TaskExecutionEngine.TaskExecutionEngineState) a[0];
-                    Wire.event("info", "task execution engine set to " + taskState + " (WebProbe's own tasks are not paused by extensions)");
+                    TaskExecutionEngine.TaskExecutionEngineState s = (TaskExecutionEngine.TaskExecutionEngineState) a[0];
+                    if (s == null) throw new NullPointerException("state");
+                    taskState = s;
+                    try {
+                        Wire.call("burp.task-engine", "{\"paused\":" + (s == TaskExecutionEngine.TaskExecutionEngineState.PAUSED) + "}");
+                    } catch (RuntimeException e) {
+                        // An older host has no task execution pause: the
+                        // state is only recorded, as before #1433.
+                        Wire.event("info", "task execution engine set to " + s + " (this host does not pause its tasks)");
+                    }
                     return null;
                 })
                 .as(TaskExecutionEngine.class);

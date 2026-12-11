@@ -424,6 +424,21 @@ pub fn cancel(shared: &Shared, id: u64) {
     }
 }
 
+/// Pause or resume task execution (#1433), as Burp's Dashboard button and
+/// Montoya's `TaskExecutionEngine.setState` do: while paused, no scanner
+/// request of any task starts and no queued task is claimed. Requests in
+/// flight finish.
+pub fn set_engine_paused(shared: &Shared, paused: bool) {
+    shared.scan.engine_paused.store(paused, Ordering::SeqCst);
+    notify_change(shared);
+    shared.wake();
+}
+
+/// Task execution is paused.
+pub fn engine_paused(shared: &Shared) -> bool {
+    shared.scan.engine_paused.load(Ordering::SeqCst)
+}
+
 /// Remove a finished or cancelled task from the list.
 pub fn remove(shared: &Shared, id: u64) {
     let removed = {
@@ -442,9 +457,7 @@ pub fn remove(shared: &Shared, id: u64) {
 
 /// Block while the scanner is paused (called before every scanner request).
 pub fn wait_while_paused(shared: &Shared) {
-    while shared.scan.run().paused.load(Ordering::SeqCst)
-        && !shared.scan.run().stop.load(Ordering::SeqCst)
-    {
+    while shared.scan.held() && !shared.scan.run().stop.load(Ordering::SeqCst) {
         wait_for_change(shared, Duration::from_millis(100));
     }
 }
@@ -504,7 +517,10 @@ fn claim_next(shared: &Shared) -> Option<(u64, TaskKind)> {
         let crawl_running = tasks
             .iter()
             .any(|t| active.contains(&t.id) && is_crawl(&t.kind));
-        if crawl_running || (active.is_empty() && shared.scan.is_busy()) {
+        if shared.scan.engine_paused.load(Ordering::SeqCst)
+            || crawl_running
+            || (active.is_empty() && shared.scan.is_busy())
+        {
             None
         } else {
             tasks
@@ -765,6 +781,47 @@ mod tests {
             std::thread::sleep(Duration::from_millis(50));
         }
         false
+    }
+
+    /// #1433: pausing task execution holds a running task's requests and
+    /// keeps queued tasks queued; resuming lets both go on (Burp 2026.7.1,
+    /// `qa/burp-captures-2026-12-11/pause-running`).
+    #[test]
+    fn pausing_task_execution_holds_running_and_queued_tasks() {
+        crate::scan::register_task_ops();
+        let shared = Shared::in_memory();
+        let (port, hits) = origin();
+        let a = enqueue(
+            &shared,
+            "a",
+            TaskKind::Audit(vec![entry(port, "/a?x=1"), entry(port, "/b?y=2")]),
+        );
+        assert!(wait_for(&shared, a, TaskState::Running, 10));
+        set_engine_paused(&shared, true);
+        assert!(engine_paused(&shared));
+        let b = enqueue(&shared, "b", TaskKind::Audit(vec![entry(port, "/c?z=3")]));
+        std::thread::sleep(Duration::from_millis(400));
+        let held_at = hits.load(Ordering::SeqCst);
+        std::thread::sleep(Duration::from_millis(800));
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            held_at,
+            "no request while paused"
+        );
+        assert_eq!(
+            state_of(&shared, b),
+            Some(TaskState::Queued),
+            "nothing is claimed"
+        );
+        assert_eq!(
+            state_of(&shared, a),
+            Some(TaskState::Running),
+            "a task's own state is kept"
+        );
+        set_engine_paused(&shared, false);
+        assert!(wait_for(&shared, a, TaskState::Finished, 120));
+        assert!(wait_for(&shared, b, TaskState::Finished, 120));
+        assert!(hits.load(Ordering::SeqCst) > held_at);
     }
 
     /// #1428: two audit tasks run side by side, as in Burp (eight active
