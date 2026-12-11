@@ -1591,8 +1591,9 @@ pub fn dispatch(
             crate::burp_config::add_cookie_jar_options(&mut all, &shared.session.cookie_jar.lock().update_from);
             // connections.timeouts, as the desktop's project options export.
             crate::burp_config::add_timeouts_options(&mut all, &webprobe_support::dns::project_timeouts());
-            let repeater = *crate::burp_config::repeater_state(shared).current.lock();
-            crate::burp_config::add_repeater_options(&mut all, &repeater);
+            // No `repeater` section: Burp's Montoya export has none (the
+            // corpus pins it, montoya_runtime_services_match_burp); an
+            // import that carries one is still applied.
             if let Some(s) = all.get_mut("sessions").and_then(Value::as_object_mut) {
                 let macros = shared.session.macros.lock().clone();
                 s.insert("macros".into(), crate::burp_config::export_macros(&macros));
@@ -2818,10 +2819,10 @@ mod tests {
             let text = dispatch(&shared, "x", "suite.project-options", &json!({})).unwrap();
             serde_json::from_str(text.as_str().unwrap()).unwrap()
         };
-        let r = export()["repeater"].clone();
-        assert_eq!(r["follow_redirections"], "never", "{r}");
-        assert_eq!(r["normalize_line_endings"], true);
-        assert_eq!(r["strip_connection_header_over_http2"], true);
+        assert!(
+            export().get("repeater").is_none(),
+            "Burp's Montoya export has no repeater section"
+        );
         let text = json!({"repeater": {
             "follow_redirections": "always",
             "process_cookies_in_redirections": true,
@@ -2834,14 +2835,14 @@ mod tests {
             &json!({ "json": text }),
         )
         .unwrap();
-        let r = export()["repeater"].clone();
-        assert_eq!(r["follow_redirections"], "always", "{r}");
-        assert_eq!(r["process_cookies_in_redirections"], true);
-        assert_eq!(
-            r["normalize_line_endings"], true,
+        let slot = crate::burp_config::repeater_state(&shared);
+        let current = *slot.current.lock();
+        assert_eq!(current.follow_redirections.as_str(), "always");
+        assert!(current.process_cookies_in_redirections);
+        assert!(
+            current.normalize_line_endings,
             "keys not named keep their value"
         );
-        let slot = crate::burp_config::repeater_state(&shared);
         let queued = slot.imported.lock().take().expect("queued for the desktop");
         assert!(queued.process_cookies_in_redirections);
         assert!(
