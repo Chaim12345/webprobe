@@ -177,6 +177,20 @@ def test_ca_default_shared(app, roots):
     return sites
 
 
+def sidecar_java_lines(app):
+    """Non-blank lines of app/sidecar/*.java (the bridge, not the stage
+    tests); 0 when there is no sidecar."""
+    d = os.path.join(app, "sidecar")
+    if not os.path.isdir(d):
+        return 0
+    n = 0
+    for name in sorted(os.listdir(d)):
+        if name.endswith(".java"):
+            with open(os.path.join(d, name), encoding="utf-8") as fh:
+                n += sum(1 for line in fh if line.strip())
+    return n
+
+
 def measure(app):
     roots = crate_roots(app)
     all_src = sorted(roots.values())
@@ -211,6 +225,10 @@ def measure(app):
             "allow_attributes": count(all_src, r"#!?\[(?:cfg_attr\([^\]]*,\s*)?allow\(", tests=True),
             # F13: no test may build the persisted CA (tests/ca_isolation.rs).
             "test_ca_default_shared": test_ca_default_shared(app, roots),
+            # G-7 (#635, Montoya M5): logic moves from the Java sidecar into
+            # Rust, so its non-blank lines only go down; a new Java feature
+            # (a stub the JVM must hold) raises it with --update, in review.
+            "sidecar_java_lines": sidecar_java_lines(app),
         },
     }
 

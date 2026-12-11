@@ -76,11 +76,12 @@ Burp Community's jar (build 47134) ships the same `resources/BuiltInConfigs/`. A
 
 Verified against a real interactsh-server 1.4.1 on loopback (`qa/collab-interactsh-2026-12-11/`). That run found and fixed WebProbe's payload-id alphabet. Burp's private-server `interactionRetention` maps to interactsh's `-eviction`; `docs/COLLABORATOR-PRIVATE-SERVER.md` is the deploy doc. Public deployment with real DNS delegation is left for whoever owns a domain for it.
 
-Still not applied after this slice, by key family (each a slice of its own):
-- `crawler.crawl_optimization` idle/navigation thresholds (`dom_idle_threshold`, `network_idle_threshold`, `await_navigation_timeout`).
+Scan-configuration keys still not applied (the one list; each key appears once in this file's "not applied" sense, and the sections below say what was applied later):
+- `crawler.crawl_optimization.dom_idle_threshold`, `network_idle_threshold`, `await_navigation_timeout`: Burp's documentation gives no units or defaults, so they are not guessed at.
 - `scanner.javascript_analysis.request_missing_dependencies` and `fetch_out_of_scope_resources`: WebProbe's DOM probe fetches only same-origin resources on purpose (an egress blockade), so these stay off.
-- `crawler.crawl_optimization.crawl_strategy`, `dom_idle_threshold`, `network_idle_threshold`, `await_navigation_timeout`: Burp's documentation describes only "Fastest" (request pages directly, no state reset, which WebProbe's browser crawl already does). It gives no units or defaults for the thresholds, so they are not guessed at.
 - `crawler.live_passive_crawl.custom_scope` in advanced mode, or with exclusions: a live task's URL scope holds include prefixes only.
+
+Applied since this list was first written: `crawl_strategy` (section "Crawl strategy"), `maintain_session` (section "Maintain session"), `maximum_crawl_and_audit_time` and the two fixed-behaviour keys (section "Maximum crawl and audit time"), and the live-crawl `scope_type` (section "Live passive crawl scope").
 
 ## #609 / #763: baseline re-scan
 

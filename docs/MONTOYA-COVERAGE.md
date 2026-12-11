@@ -254,3 +254,41 @@ Intruder rows come from the 2026-12-09 sweep under `qa/bapps/run-sandboxed.sh`
 | Turbo Intruder (69) | yes | PASS in the harness (2026-12-09 late sweep): after the driver clicks the window's Run button, the plant receives at least the 10 `/ti/` requests the default script queues (#706 item 17: all ten, not the first five), and the settled X-root capture shows the results table. The table is Swing pixels the accessibility tree cannot read, so that capture is its evidence. The driver waits for Turbo Intruder's window to appear (Jython start-up under load took longer than the old fixed wait). The trailing "User Python error" after "done" is triaged: the jar's default script (examples/default.py) then opens /usr/share/dict/words, which may not exist on the QA box; an environment artifact, not a bridge bug (#624) |
 | WebSocket Turbo Intruder (5) | yes | PASS (2026-12-09 sandboxed sweep): from this run's WebSockets history row, the WSTI window opens and its Attack runs the default script; the extension opens its own socket and sends 10 messages to the planted echo (10 echoes back in its results table). Needs the WS history rows' AccessKit node (#1180); the gate counts a socket opened after the driver's offset, since the default script replays the seed message (#626, #1182) |
 | Sharpener (45) | yes (after #637) | PASS: loads and stays loaded (#637; evidence in `qa/bapps/evidence/2026-12-07-sharpener-637/`; pre-fix it unloaded itself at startup, #627). Exercised manually in a QA-lane session: registers 2 proxy request + 1 proxy response handlers and context-menu items, and Extensions > Sharpener > Print request runs end-to-end (the proxied request prints to the extension output). No suite tab by design - the extension's own extension.properties ships hasSuiteTab=false, so the tab is disabled by the extension build, not the bridge |
+
+## Sidecar Java burn-down (#635, roadmap review G-7)
+
+The sidecar's Java should shrink to stubs: JVM-side types the extension holds,
+proxies, class loading and Swing. `scripts/arch-gate.py` now tracks
+`sidecar_java_lines` (non-blank lines of `app/sidecar/*.java`) so it can only
+go down; a change that must add Java raises it with `--update`, visible in
+review. On 2026-12-11: 11774 lines, of which 4265 are in files whose logic
+the Rust side already has ("Rust candidate"). Owner says where the logic
+should live, not where it is today; no file is "done" yet.
+
+| File | Non-blank lines | Owner | Why it could move |
+|---|---|---|---|
+| `Legacy.java` | 1697 | Java (JVM-side types, proxies, loading or Swing) |  |
+| `Engine.java` | 1457 | Rust candidate | already answers from Rust over the wire; what logic remains here is translation |
+| `Bridge.java` | 1442 | Java (JVM-side types, proxies, loading or Swing) |  |
+| `Ui.java` | 821 | Java (JVM-side types, proxies, loading or Swing) |  |
+| `BurpHttp.java` | 814 | Rust candidate | HTTP sending in the JVM; the engine's own client could serve it over the wire |
+| `Messages.java` | 755 | Java (JVM-side types, proxies, loading or Swing) |  |
+| `MontoyaBridge.java` | 597 | Java (JVM-side types, proxies, loading or Swing) |  |
+| `Persist.java` | 496 | Java (JVM-side types, proxies, loading or Swing) |  |
+| `Utils.java` | 468 | Rust candidate | Base64/URL/HTML/hash helpers that the Rust codec crate has |
+| `MimeSniff.java` | 452 | Rust candidate | duplicates `support/src/mime.rs` |
+| `JsonNodes.java` | 404 | Java (JVM-side types, proxies, loading or Swing) |  |
+| `Factory.java` | 367 | Java (JVM-side types, proxies, loading or Swing) |  |
+| `Settings.java` | 308 | Java (JVM-side types, proxies, loading or Swing) |  |
+| `WsClient.java` | 305 | Rust candidate | WebSocket client in the JVM; the engine has one |
+| `Wire.java` | 236 | Java (JVM-side types, proxies, loading or Swing) |  |
+| `Http2.java` | 217 | Rust candidate | HTTP/2 request shaping; the h2 crate has it |
+| `BambdaRunner.java` | 141 | Rust candidate | Bambda evaluation; the Rust Bambda runtime covers most of it |
+| `Shell.java` | 134 | Rust candidate | shell utilities; small, could call out through the engine |
+| `Bytes.java` | 123 | Java (JVM-side types, proxies, loading or Swing) |  |
+| `Api.java` | 114 | Java (JVM-side types, proxies, loading or Swing) |  |
+| `VariationAnalysis.java` | 109 | Rust candidate | response attributes; `webprobe-analysis` computes the same |
+| `KeywordAnalysis.java` | 103 | Rust candidate | keyword counts; `webprobe-analysis` computes the same |
+| `Python.java` | 81 | Java (JVM-side types, proxies, loading or Swing) |  |
+| `Logs.java` | 68 | Java (JVM-side types, proxies, loading or Swing) |  |
+| `Ranking.java` | 65 | Rust candidate | ranking utilities; pure logic |
