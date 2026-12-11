@@ -8,9 +8,9 @@
     "p1": 44,
     "p2": 29,
     "by_status": {
-      "done": 138,
+      "done": 140,
       "rejected": 2,
-      "todo": 2
+      "todo": 0
     }
   },
   "tasks": [

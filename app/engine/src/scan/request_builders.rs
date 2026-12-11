@@ -46,6 +46,43 @@ pub fn reflected_xss_severity(kind: &IpKind) -> &'static str {
     }
 }
 
+/// #1185: the stated media type of a response that browsers will not render
+/// as markup: `X-Content-Type-Options: nosniff` (the first such header) and
+/// a Content-Type that is not HTML, XML or SVG. None when the response may
+/// be rendered or sniffed (no Content-Type, no nosniff, or a markup type).
+/// Keyed on nosniff, not on `text/plain` alone, so a plain-text response a
+/// browser may still sniff keeps its severity (#762).
+pub fn unrendered_media_type(resp: &[u8]) -> Option<String> {
+    let p = util::parse_http(resp);
+    let nosniff = p
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case("x-content-type-options"))
+        .is_some_and(|(_, v)| v.trim().eq_ignore_ascii_case("nosniff"));
+    if !nosniff {
+        return None;
+    }
+    let ct = p
+        .headers
+        .iter()
+        .rev()
+        .find(|(k, _)| k.eq_ignore_ascii_case("content-type"))?;
+    let essence =
+        ct.1.split(';')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+    let markup = essence.is_empty()
+        || essence == "text/html"
+        || essence == "application/xhtml+xml"
+        || essence == "text/xml"
+        || essence == "application/xml"
+        || essence == "text/xsl"
+        || essence.ends_with("+xml");
+    (!markup).then_some(essence)
+}
+
 /// Collaborator slots the scanner wants for a request: `#<point>:ext`,
 /// `ext1`.. for the external-interaction probes of every insertion point
 /// (one per burp.Zbxl URL variant), plus `#<point>:xsd`
