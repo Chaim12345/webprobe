@@ -80,7 +80,6 @@ Still not applied after this slice, by key family (each a slice of its own):
 - `scanner.javascript_analysis.request_missing_dependencies` and `fetch_out_of_scope_resources`: WebProbe's DOM probe fetches only same-origin resources on purpose (an egress blockade), so these stay off.
 - `crawler.crawl_optimization.crawl_strategy`, `dom_idle_threshold`, `network_idle_threshold`, `await_navigation_timeout`: Burp's documentation describes only "Fastest" (request pages directly, no state reset, which WebProbe's browser crawl already does). It gives no units or defaults for the thresholds, so they are not guessed at.
 - `crawler.live_passive_crawl.custom_scope` in advanced mode, or with exclusions: a live task's URL scope holds include prefixes only.
-- `scanner.audit_optimization.maintain_session`: WebProbe has no crawl-path session replay to turn on or off.
 
 ## #609 / #763: baseline re-scan
 
@@ -267,10 +266,7 @@ holding that value needs nothing applied, and any other value is reported:
   desktop default; `true` is the Enterprise agent's). Issues are kept in the
   project's issue list.
 
-Still not applied: `scanner.audit_optimization.maintain_session`. The audit
-sends each item's request with the cookies it was captured with; it does not
-replay crawl paths or update cookies between requests, so neither value is
-claimed.
+`scanner.audit_optimization.maintain_session` is applied since; see below.
 
 ## Live passive crawl scope
 
@@ -281,4 +277,27 @@ mode sets it to the enabled include prefixes. Advanced mode and exclusions
 have no place in a live task's URL scope, so a configuration with them is
 reported, and the scope is left as chosen. Burp's "Add requested item to
 site map" built-in is now applied in full.
+
+## Maintain session
+
+`scanner.audit_optimization.maintain_session` (Burp's default on) is
+applied for scans with an application login. Burp's documentation says it
+keeps the audit in session by replaying the crawl's navigation path,
+checking responses during the audit and rolling back to the last
+checkpoint when the session drops (Auditing; Audit settings). WebProbe's
+form of it:
+- each crawled item is audited with the run's current session cookies;
+- after an item's audit its request is sent once more, and when the answer
+  is a login page (a password form, or a 401) the session was lost: the scan
+  logs in again with the given credentials and audits that item once more;
+- an item that is itself a login page is not checked.
+
+This costs one request per item, as Burp says the setting adds requests.
+Off, items are audited with the cookies they were crawled with and a lost
+session is not noticed. Without a login nothing changes. Not modelled:
+replaying multi-step navigation paths or single-use CSRF tokens; the
+"checkpoint" is the login itself.
+
+Sources: https://portswigger.net/burp/documentation/scanner/auditing,
+https://portswigger.net/burp/documentation/scanner/scan-configurations/audit-settings
 

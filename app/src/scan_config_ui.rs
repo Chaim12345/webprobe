@@ -115,6 +115,8 @@ pub(crate) fn scan_config_editor(
         &mut o.skip_ineffective_checks,
         "Skip checks unlikely to be effective due to insertion point's base value",
     );
+    ui.checkbox(&mut config.maintain_session, "Maintain session")
+        .on_hover_text("With an application login: each crawled item is audited with the current session, and when the session is lost during an item's audit the scan logs in again and audits the item once more. Costs one request per item.");
     ui.horizontal(|ui| {
         ui.label("Maximum crawl and audit time (minutes, 0 = no limit)");
         ui.add(egui::DragValue::new(&mut config.max_task_minutes).range(0..=100_000));

@@ -97,6 +97,9 @@ pub struct ProjectScanner {
     /// scanner.audit_optimization.maximum_crawl_and_audit_time, when set.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_task_minutes: Option<u64>,
+    /// scanner.audit_optimization.maintain_session, when off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintain_session: Option<bool>,
     /// scanner.modifying_parameter_locations when any move is on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub param_moves: Option<ParamMoves>,
@@ -519,6 +522,7 @@ impl Default for ProjectScanner {
             audit_optimization: None,
             dynamic_js: None,
             max_task_minutes: None,
+            maintain_session: None,
             param_moves: None,
         }
     }
@@ -741,6 +745,11 @@ pub struct ScanConfig {
     /// (0: no limit, Burp's default): a crawl and audit stops when it has
     /// run this long.
     pub max_task_minutes: u64,
+    /// scanner.audit_optimization.maintain_session (Burp's default on):
+    /// with an application login, each crawled item is audited with the
+    /// run's current session cookies, and a session lost during an item's
+    /// audit is restored by logging in again and the item audited once more.
+    pub maintain_session: bool,
     /// scanner.modifying_parameter_locations.
     pub param_moves: ParamMoves,
 }
@@ -858,6 +867,7 @@ impl Default for ScanConfig {
             audit_optimization: AuditOptimization::default(),
             dynamic_js: DynamicJs::default(),
             max_task_minutes: 0,
+            maintain_session: true,
             param_moves: Default::default(),
         }
     }
@@ -987,6 +997,7 @@ impl ScanConfig {
             audit_optimization: s.audit_optimization.unwrap_or_default(),
             dynamic_js: s.dynamic_js.unwrap_or_default(),
             max_task_minutes: s.max_task_minutes.unwrap_or(0),
+            maintain_session: s.maintain_session.unwrap_or(true),
             param_moves: s.param_moves.unwrap_or_default(),
         }
         .with_ignored(s.ignored_insertion_points.as_ref())
@@ -1025,6 +1036,7 @@ impl ScanConfig {
             Some(self.audit_optimization).filter(|o| *o != AuditOptimization::default());
         s.dynamic_js = Some(self.dynamic_js).filter(|d| *d != DynamicJs::default());
         s.max_task_minutes = Some(self.max_task_minutes).filter(|m| *m > 0);
+        s.maintain_session = Some(self.maintain_session).filter(|m| !*m);
         s.param_moves = Some(self.param_moves).filter(|m| m.any());
         s.issues_reported = self.issues.as_ref().and_then(|_| {
             webprobe_support::scan_filter::get_path(
@@ -1110,6 +1122,7 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
                 "consolidate_passive_issues": c.audit_optimization.consolidate_passive_issues,
                 "skip_ineffective_checks": c.audit_optimization.skip_ineffective_checks,
                 "maximum_crawl_and_audit_time": c.max_task_minutes,
+                "maintain_session": c.maintain_session,
             },
             "audit_project_option_overrides": c.audit_timeouts.to_tree(),
             "error_handling": c.audit_errors.to_tree(),

@@ -5778,6 +5778,146 @@ fn a_scan_with_login_credentials_reaches_a_page_behind_the_login() {
     );
 }
 
+/// scanner.audit_optimization.maintain_session: a session that expires
+/// during an item's audit is noticed after the item (its request now gets
+/// the login page), the scan logs in again and audits the item once more
+/// with the new session. With the setting off it logs in once only.
+#[test]
+fn a_session_lost_during_the_audit_is_restored() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::AtomicUsize;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let logins = Arc::new(AtomicUsize::new(0));
+    let used = Arc::new(webprobe_support::sync::Mutex::new(
+        std::collections::HashMap::<String, usize>::new(),
+    ));
+    let fresh_sid_seen = Arc::new(AtomicUsize::new(0));
+    {
+        let (logins, used, fresh) = (logins.clone(), used.clone(), fresh_sid_seen.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { break };
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut got = Vec::new();
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = s.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    got.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&got);
+                    if let Some(h) = text.find("\r\n\r\n") {
+                        let len = text[..h]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if got.len() >= h + 4 + len {
+                            break;
+                        }
+                    }
+                }
+                let req = String::from_utf8_lossy(&got).into_owned();
+                let target = req
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_string();
+                let path = target.split('?').next().unwrap_or("/").to_string();
+                let sid = req
+                    .lines()
+                    .filter(|l| l.to_ascii_lowercase().starts_with("cookie:"))
+                    .find_map(|l| l.split("sid=").nth(1))
+                    .map(|v| v.split(';').next().unwrap_or("").trim().to_string());
+                // A session is good for 4 requests to the account page.
+                let logged_in = path == "/account"
+                    && sid.as_ref().is_some_and(|sid| {
+                        let mut used = used.lock();
+                        let n = used.entry(sid.clone()).or_insert(0);
+                        *n += 1;
+                        let real = sid.len() > 1 && sid[1..].bytes().all(|b| b.is_ascii_digit());
+                        if real && sid != "s1" {
+                            fresh.fetch_add(1, Ordering::SeqCst);
+                        }
+                        sid.starts_with('s') && *n <= 4
+                    });
+                let page = |body: &str| {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                let login_page = page(
+                    "<html><body><form method=\"post\" action=\"/session\">\
+                     <input type=\"text\" name=\"username\">\
+                     <input type=\"password\" name=\"password\">\
+                     </form></body></html>",
+                );
+                let resp = match path.as_str() {
+                    "/" => page("<html><body><a href=\"/login\">Log in</a></body></html>"),
+                    "/login" => login_page,
+                    "/session" if req.ends_with("username=alice&password=pw") => {
+                        let n = logins.fetch_add(1, Ordering::SeqCst) + 1;
+                        format!(
+                            "HTTP/1.1 302 Found\r\nLocation: /account?q=1\r\nSet-Cookie: sid=s{n}; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                    }
+                    "/account" if logged_in => page("<html><body>your account</body></html>"),
+                    "/account" => login_page,
+                    _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string(),
+                };
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+    }
+    let run = |maintain: bool| {
+        logins.store(0, Ordering::SeqCst);
+        used.lock().clear();
+        fresh_sid_seen.store(0, Ordering::SeqCst);
+        let shared = Arc::new(net::Shared::in_memory());
+        {
+            let slot = crate::scan_config::shared_config(&shared);
+            let mut c = slot.lock();
+            c.crawl.engine = "none".into();
+            c.maintain_session = maintain;
+            c.crawl.login = Some(crate::crawl_login::LoginCredentials {
+                username: "alice".into(),
+                password: "pw".into(),
+            });
+            for (id, ..) in crate::scan::check_catalogue() {
+                if id != "active.xpath-injection" {
+                    c.disabled_checks.insert(id.into());
+                }
+            }
+        }
+        crawl_and_audit(&shared, &[format!("http://127.0.0.1:{port}/")], false);
+        let restored = shared
+            .events
+            .lock()
+            .iter()
+            .any(|l| l.contains("scan.session.restored"));
+        (
+            restored,
+            logins.load(Ordering::SeqCst),
+            fresh_sid_seen.load(Ordering::SeqCst),
+        )
+    };
+    let (restored, n, fresh) = run(true);
+    assert!(restored, "the lost session was noticed");
+    assert!(n >= 2, "logged in again ({n} logins)");
+    assert!(fresh > 0, "the item was audited again with the new session");
+    let (restored, n, fresh) = run(false);
+    assert!(
+        !restored && n == 1 && fresh == 0,
+        "off: {restored} {n} {fresh}"
+    );
+}
+
 /// #851: a second scan of the same items in the same project audits them
 /// again (a new Burp scan task does): it sends about as many probes as the
 /// first, not none.

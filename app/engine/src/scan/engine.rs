@@ -1530,6 +1530,26 @@ fn seed_is_covered(
 
 /// Passive checks, then the active audit, of each crawled item in turn.
 /// False when the scan was stopped before the last item.
+/// The login to keep up during `e`'s audit
+/// (scanner.audit_optimization.maintain_session): the run's credentials,
+/// when the setting is on, the run logged in, and the item is not itself a
+/// login page (whose answer always looks logged out).
+fn session_upkeep(shared: &Shared, e: &HistEntry) -> Option<crate::crawl_login::LoginCredentials> {
+    let config = crate::scan_config::run_config(shared);
+    let config = config.lock();
+    let creds = config
+        .crawl
+        .login
+        .clone()
+        .filter(|_| config.maintain_session)?;
+    drop(config);
+    let login_page = e
+        .resp_raw
+        .as_ref()
+        .is_some_and(|r| crate::crawl_login::is_login_page(r, &creds));
+    (!login_page).then_some(creds)
+}
+
 /// The crawl and audit time limit is up: logged once per check that stops.
 fn out_of_time(shared: &Shared) -> bool {
     let up = crate::scan_config::run_config(shared)
@@ -1602,6 +1622,13 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
         shared.scan.collect(collect_gen, &passive);
         add_passive_issues(shared, passive);
         records.update(e.id, |r| r.passive = Some(super::audit_record::Phase::Done));
+        // scanner.audit_optimization.maintain_session: the run's current
+        // session, and a check after the item that it is still there.
+        let session = session_upkeep(shared, &e);
+        let mut e = e;
+        if session.is_some() {
+            crate::crawl_login::refresh(shared, &mut e);
+        }
         let again = e.clone();
         crate::tasks::ItemErrors::begin(shared);
         let oob = pooled_oob(shared, &e.req_raw);
@@ -1610,6 +1637,26 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
         // start_active_scan claims the scanner before it returns.
         shared.scan.wait_idle(None);
         outcomes.record(shared, shared.scan.current_task(), &again);
+        if let Some(creds) = session
+            && !shared.scan.run().stop.load(Ordering::SeqCst)
+            && crate::crawl_login::session_lost(shared, &again, &creds)
+        {
+            shared.event(
+                Level::Info,
+                "scan.session.restored",
+                "Scanner: the login session was lost during an item's audit; logging in again and auditing the item once more",
+                &[],
+            );
+            let _ =
+                crate::crawl_login::log_in(shared, &crate::crawl_login::origin_url(&again), &creds);
+            let mut retry = again;
+            crate::crawl_login::refresh(shared, &mut retry);
+            crate::tasks::ItemErrors::begin(shared);
+            let oob = pooled_oob(shared, &retry.req_raw);
+            let smtp = pooled_smtp(shared, &retry.req_raw);
+            start_active_scan_collecting(shared.clone(), retry, &oob, &smtp, collect_gen);
+            shared.scan.wait_idle(None);
+        }
     }
     // scanner.error_handling.number_of_follow_up_passes: the failed items'
     // active audit again, once the others are done.

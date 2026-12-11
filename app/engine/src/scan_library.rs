@@ -671,6 +671,7 @@ pub const APPLIED: &[&str] = &[
     "scanner.audit_optimization.follow_redirections",
     "scanner.audit_optimization.consolidate_passive_issues",
     "scanner.audit_optimization.skip_ineffective_checks",
+    "scanner.audit_optimization.maintain_session",
     "scanner.audit_optimization.maximum_crawl_and_audit_time",
     "scanner.frequently_occurring_insertion_points.quick_scan_url_params",
     "scanner.frequently_occurring_insertion_points.quick_scan_body_params",
@@ -756,6 +757,9 @@ pub fn tree_to_config(tree: &Value, base: &crate::scan_config::ScanConfig) -> Ap
     }
     if let Some(o) = get_path(tree, "crawler.error_handling") {
         c.crawl.errors = c.crawl.errors.from_tree(o);
+    }
+    if let Some(v) = flag("scanner.audit_optimization.maintain_session") {
+        c.maintain_session = v;
     }
     if let Some(v) = int("scanner.audit_optimization.maximum_crawl_and_audit_time") {
         c.max_task_minutes = v;
@@ -1194,6 +1198,21 @@ mod tests {
             crate::scan_config::ScanConfig::default().max_task_minutes,
             0
         );
+        let off: Value = serde_json::from_str(
+            r#"{"scanner":{"audit_optimization":{"maintain_session":false}}}"#,
+        )
+        .unwrap();
+        let got = tree_to_config(&off, &crate::scan_config::ScanConfig::default()).config;
+        assert!(!got.maintain_session);
+        assert!(crate::scan_config::ScanConfig::default().maintain_session);
+        assert_eq!(
+            crate::scan_config::config_to_tree(&got, 0, 1)
+                .pointer("/scanner/audit_optimization/maintain_session"),
+            Some(&serde_json::json!(false))
+        );
+        let mut saved = crate::scan_config::ProjectScanner::default();
+        got.save_into(&mut saved);
+        assert_eq!(saved.maintain_session, Some(false));
     }
 
     #[test]
