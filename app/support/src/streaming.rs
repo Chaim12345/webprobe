@@ -199,6 +199,10 @@ pub trait ResponseSink {
 pub struct Dechunker {
     state: ChunkState,
     line: Vec<u8>,
+    /// The trailer section's fields (F-27 slice 1b: gRPC's status travels
+    /// there), at most [`MAX_TRAILERS`] bytes of them.
+    trailers: Vec<(String, String)>,
+    trailer_bytes: usize,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -214,6 +218,9 @@ enum ChunkState {
 
 /// Longest chunk-size or trailer line kept while it is read.
 const MAX_LINE: usize = 8 * 1024;
+/// Most trailer bytes kept (name plus value); the rest are dropped. Small
+/// enough that the fields fit one HTTP/2 frame of the default size.
+pub const MAX_TRAILERS: usize = 8 * 1024;
 
 /// Outcome of [`Dechunker::feed`].
 #[derive(Debug, PartialEq, Eq)]
@@ -227,6 +234,11 @@ pub enum Fed {
 }
 
 impl Dechunker {
+    /// The trailer fields read so far (complete once [`Fed::Done`]).
+    pub fn trailers(&self) -> &[(String, String)] {
+        &self.trailers
+    }
+
     /// Consume `input`, handing chunk data to `data`.
     pub fn feed(&mut self, input: &[u8], mut data: impl FnMut(&[u8])) -> Fed {
         let mut i = 0;
@@ -261,7 +273,19 @@ impl Dechunker {
                         ChunkState::DataEnd if line.is_empty() => ChunkState::Size,
                         ChunkState::DataEnd => ChunkState::Bad,
                         ChunkState::Trailer if line.is_empty() => ChunkState::Done,
-                        ChunkState::Trailer => ChunkState::Trailer,
+                        ChunkState::Trailer => {
+                            if let Some((k, v)) = std::str::from_utf8(line)
+                                .ok()
+                                .and_then(|l| l.split_once(':'))
+                                .map(|(k, v)| (k.trim(), v.trim()))
+                                .filter(|(k, _)| !k.is_empty())
+                                && self.trailer_bytes + k.len() + v.len() <= MAX_TRAILERS
+                            {
+                                self.trailer_bytes += k.len() + v.len();
+                                self.trailers.push((k.to_string(), v.to_string()));
+                            }
+                            ChunkState::Trailer
+                        }
                         _ => {
                             let size = line
                                 .split(|&c| c == b';')
@@ -635,6 +659,34 @@ mod tests {
         ] {
             assert!(v.get(k).is_some(), "{k}");
         }
+    }
+
+    #[test]
+    fn dechunker_keeps_bounded_trailer_fields() {
+        let mut d = Dechunker::default();
+        let mut data = Vec::new();
+        let input = b"2\r\nhi\r\n0\r\ngrpc-status: 0\r\nnot a field\r\ngrpc-message:  ok \r\n\r\n";
+        assert_eq!(
+            d.feed(input, |b| data.extend_from_slice(b)),
+            Fed::Done(input.len())
+        );
+        assert_eq!(data, b"hi");
+        assert_eq!(
+            d.trailers(),
+            [
+                ("grpc-status".to_string(), "0".to_string()),
+                ("grpc-message".to_string(), "ok".to_string())
+            ]
+        );
+        // Past MAX_TRAILERS bytes the fields are dropped, the body still ends.
+        let mut d = Dechunker::default();
+        let mut big = b"0\r\n".to_vec();
+        for i in 0..4 {
+            big.extend(format!("x{i}: {}\r\n", "v".repeat(4000)).as_bytes());
+        }
+        big.extend(b"\r\n");
+        assert_eq!(d.feed(&big, |_| {}), Fed::Done(big.len()));
+        assert_eq!(d.trailers().len(), 2);
     }
 
     #[test]

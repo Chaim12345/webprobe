@@ -1,0 +1,15 @@
+F-27 slice 1 acceptance, 2026-12-11, WebProbe at lane/f27-grpc-decode, grpcio 1.84.0 (Python)
+Command: cargo test -p webprobe-engine --lib grpc_client_interop_through_the_proxy -- --ignored --nocapture
+
+With the slice 1b fix (trailers relayed as trailers):
+grpcio: {"code": "OK", "details": "", "response": "0807"}
+test net::tests::grpc_client_interop_through_the_proxy ... ok
+
+With the slice 1b fix reverted (h2/src/h2.rs, h2/src/h2_server.rs, support/src/streaming.rs at the parent commit):
+grpcio: {"code": "UNKNOWN", "details": "Stream removed (Data frame with END_STREAM flag received)", "response": null}
+test net::tests::grpc_client_interop_through_the_proxy ... FAILED
+
+Reading: before the fix, the proxy merged the origin's grpc-status into the response head and ended the
+stream with a DATA frame, so a real gRPC client failed every call made through WebProbe. With the fix
+the trailers reach it as the HEADERS frame that ends the stream, and the call completes.
+grpcio leaves details empty on an OK call, so the test checks the code and the response only.

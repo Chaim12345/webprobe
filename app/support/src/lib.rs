@@ -13,6 +13,7 @@ pub mod diagnostics;
 pub mod dns;
 pub mod ext;
 pub mod graphql_ws;
+pub mod grpc;
 pub mod haraka;
 mod haraka_tables;
 pub mod hash_list;

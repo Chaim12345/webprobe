@@ -5890,3 +5890,287 @@ fn a_graphql_subscription_passes_through_the_proxy_and_decodes_from_history() {
     assert_eq!(stream, ["subscribe", "next", "complete"]);
     assert_eq!(decoded[1].operation_name.as_deref(), Some("OnMsg"));
 }
+
+// ---------- F-27 slice 1b (#1318): gRPC trailers end to end ----------
+
+fn h2_frame(ty: u8, flags: u8, stream: u32, payload: &[u8]) -> Vec<u8> {
+    let len = payload.len();
+    let mut f = vec![(len >> 16) as u8, (len >> 8) as u8, len as u8, ty, flags];
+    f.extend_from_slice(&stream.to_be_bytes());
+    f.extend_from_slice(payload);
+    f
+}
+
+/// The origin of a unary gRPC call over h2 (TLS, ALPN h2): checks the
+/// request reached it whole with `te: trailers`, then answers HEADERS,
+/// one message (field 1 = 7) and trailers (grpc-status 0, grpc-message ok).
+fn grpc_origin(upstream: TcpListener, upstream_config: Arc<rustls::ServerConfig>) {
+    use hpack::{Decoder, Encoder};
+    let (stream, _) = upstream.accept().unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+    let mut tls = StreamOwned::new(ServerConnection::new(upstream_config).unwrap(), stream);
+    let mut preface = [0u8; 24];
+    tls.read_exact(&mut preface).unwrap();
+    tls.write_all(&h2_frame(0x4, 0, 0, &[])).unwrap();
+    let mut block = Vec::new();
+    let mut body = Vec::new();
+    let mut sid = 0;
+    loop {
+        let (ty, flags, stream, payload) = read_frame(&mut tls);
+        match ty {
+            0x1 => {
+                sid = stream;
+                block.extend_from_slice(&payload);
+                if flags & 0x1 != 0 {
+                    break;
+                }
+            }
+            0x0 => {
+                body.extend_from_slice(&payload);
+                if flags & 0x1 != 0 {
+                    break;
+                }
+            }
+            0x4 if flags & 0x1 == 0 => tls.write_all(&h2_frame(0x4, 0x1, 0, &[])).unwrap(),
+            _ => {}
+        }
+    }
+    let req: Vec<(String, String)> = Decoder::new()
+        .decode(&block)
+        .unwrap()
+        .into_iter()
+        .map(|(k, v)| (String::from_utf8(k).unwrap(), String::from_utf8(v).unwrap()))
+        .collect();
+    assert!(
+        req.iter()
+            .any(|(k, v)| k == ":path" && v == "/demo.Echo/Say"),
+        "{req:?}"
+    );
+    assert!(
+        req.iter().any(|(k, v)| k == "te" && v == "trailers"),
+        "te: trailers is forwarded: {req:?}"
+    );
+    assert_eq!(body, [0, 0, 0, 0, 3, 0x08, 0x96, 0x01]);
+    let mut enc = Encoder::new();
+    let head = enc.encode(vec![
+        (b":status".as_ref(), b"200".as_ref()),
+        (b"content-type".as_ref(), b"application/grpc".as_ref()),
+    ]);
+    let trailers = enc.encode(vec![
+        (b"grpc-status".as_ref(), b"0".as_ref()),
+        (b"grpc-message".as_ref(), b"ok".as_ref()),
+    ]);
+    let mut out = h2_frame(0x1, 0x4, sid, &head);
+    out.extend(h2_frame(0x0, 0, sid, &[0, 0, 0, 0, 2, 0x08, 0x07]));
+    out.extend(h2_frame(0x1, 0x4 | 0x1, sid, &trailers));
+    tls.write_all(&out).unwrap();
+    tls.flush().unwrap();
+    // Stay open while the proxy reads the response and replenishes its
+    // windows: a real server does not close under a WINDOW_UPDATE.
+    tls.sock
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    let mut sink = [0u8; 4096];
+    while matches!(tls.read(&mut sink), Ok(n) if n > 0) {}
+}
+
+/// A unary gRPC call through the proxy listener with an h2 client: the
+/// origin's trailers (grpc-status, grpc-message) reach the client as a
+/// trailing HEADERS frame that ends the stream, after the DATA, not merged
+/// into the response head. gRPC clients read the call status only there.
+#[test]
+fn grpc_trailers_reach_an_h2_client_as_trailers() {
+    use hpack::{Decoder, Encoder};
+    let mut shared = Shared::in_memory();
+    let ca = shared.mitm.ca_der();
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca.clone());
+    let message: &[u8] = &[0, 0, 0, 0, 3, 0x08, 0x96, 0x01];
+
+    let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+    let upstream_port = upstream.local_addr().unwrap().port();
+    let upstream_config = shared
+        .mitm
+        .server_config_with_alpn("localhost", vec![b"h2".to_vec()])
+        .unwrap();
+    let upstream_thread = std::thread::spawn(move || grpc_origin(upstream, upstream_config));
+
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_port = proxy.local_addr().unwrap().port();
+    let proxy_shared = shared.clone();
+    let proxy_thread = std::thread::spawn(move || {
+        let (stream, _) = proxy.accept().unwrap();
+        handle_conn(proxy_shared, stream);
+    });
+
+    let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(60)))
+        .unwrap();
+    write!(
+        client,
+        "CONNECT localhost:{upstream_port} HTTP/1.1\r\nHost: localhost:{upstream_port}\r\n\r\n"
+    )
+    .unwrap();
+    let mut connect_response = Vec::new();
+    while !connect_response.ends_with(b"\r\n\r\n") {
+        let mut byte = [0u8; 1];
+        client.read_exact(&mut byte).unwrap();
+        connect_response.push(byte[0]);
+    }
+    assert!(connect_response.starts_with(b"HTTP/1.1 200"));
+    let mut tls = StreamOwned::new(
+        ClientConnection::new(
+            client_config(ca),
+            ServerName::try_from("localhost").unwrap(),
+        )
+        .unwrap(),
+        client,
+    );
+    let mut enc = Encoder::new();
+    let authority = format!("localhost:{upstream_port}");
+    let req = enc.encode(vec![
+        (b":method".as_ref(), b"POST".as_ref()),
+        (b":scheme".as_ref(), b"https".as_ref()),
+        (b":authority".as_ref(), authority.as_bytes()),
+        (b":path".as_ref(), b"/demo.Echo/Say".as_ref()),
+        (b"content-type".as_ref(), b"application/grpc".as_ref()),
+        (b"te".as_ref(), b"trailers".as_ref()),
+    ]);
+    let mut out = webprobe_h2::h2::PREFACE.to_vec();
+    out.extend(h2_frame(0x4, 0, 0, &[]));
+    out.extend(h2_frame(0x1, 0x4, 1, &req));
+    out.extend(h2_frame(0x0, 0x1, 1, message));
+    tls.write_all(&out).unwrap();
+    tls.flush().unwrap();
+    assert_eq!(
+        tls.conn.alpn_protocol(),
+        Some(b"h2".as_slice()),
+        "the listener speaks h2 to the client"
+    );
+
+    // (kind, end_stream, fields) for each HEADERS block on stream 1, and the DATA.
+    let mut dec = Decoder::new();
+    let mut blocks: Vec<(bool, Vec<(String, String)>)> = Vec::new();
+    let mut data = Vec::new();
+    loop {
+        let (ty, flags, stream, payload) = read_frame(&mut tls);
+        match ty {
+            0x1 if stream == 1 => {
+                let fields = dec
+                    .decode(&payload)
+                    .unwrap()
+                    .into_iter()
+                    .map(|(k, v)| (String::from_utf8(k).unwrap(), String::from_utf8(v).unwrap()))
+                    .collect();
+                blocks.push((flags & 0x1 != 0, fields));
+                if flags & 0x1 != 0 {
+                    break;
+                }
+            }
+            0x0 if stream == 1 => {
+                data.extend_from_slice(&payload);
+                if flags & 0x1 != 0 {
+                    break;
+                }
+            }
+            0x4 if flags & 0x1 == 0 => tls.write_all(&h2_frame(0x4, 0x1, 0, &[])).unwrap(),
+            0x3 | 0x7 => panic!("stream reset or GOAWAY: {payload:?}"),
+            _ => {}
+        }
+    }
+    upstream_thread.join().unwrap();
+    drop(tls);
+    proxy_thread.join().unwrap();
+
+    assert_eq!(
+        data,
+        [0, 0, 0, 0, 2, 0x08, 0x07],
+        "the gRPC message is relayed as is"
+    );
+    let has = |b: &[(String, String)], k: &str| b.iter().any(|(n, _)| n == k);
+    assert_eq!(
+        blocks.len(),
+        2,
+        "a response head and a trailer block: {blocks:?}"
+    );
+    assert!(!blocks[0].0 && has(&blocks[0].1, ":status"), "{blocks:?}");
+    assert!(
+        !has(&blocks[0].1, "grpc-status"),
+        "trailers are not merged into the head: {blocks:?}"
+    );
+    assert!(blocks[1].0, "the trailer block ends the stream");
+    assert!(
+        blocks[1].1.contains(&("grpc-status".into(), "0".into()))
+            && blocks[1].1.contains(&("grpc-message".into(), "ok".into())),
+        "{blocks:?}"
+    );
+    // History keeps the trailers visible on the response.
+    let history = shared.history.snapshot();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].path, "/demo.Echo/Say");
+}
+
+/// F-27 slice 1 acceptance (#1318): a real gRPC client (grpcio, through
+/// `qa/f27-grpc-2026-12-11/grpc_client.py`) makes a unary call through the
+/// proxy listener and gets the status from the trailers. Needs python3 with
+/// grpcio, so it runs on request:
+/// `cargo test -p webprobe-engine --lib grpc_client_interop -- --ignored`.
+#[test]
+#[ignore = "needs python3 with grpcio"]
+fn grpc_client_interop_through_the_proxy() {
+    use base64::Engine as _;
+    let mut shared = Shared::in_memory();
+    let ca = shared.mitm.ca_der();
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = client_config(ca.clone());
+    let upstream = TcpListener::bind("127.0.0.1:0").unwrap();
+    let upstream_port = upstream.local_addr().unwrap().port();
+    let upstream_config = shared
+        .mitm
+        .server_config_with_alpn("localhost", vec![b"h2".to_vec()])
+        .unwrap();
+    let upstream_thread = std::thread::spawn(move || grpc_origin(upstream, upstream_config));
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_port = proxy.local_addr().unwrap().port();
+    let proxy_shared = shared.clone();
+    std::thread::spawn(move || {
+        let (stream, _) = proxy.accept().unwrap();
+        handle_conn(proxy_shared, stream);
+    });
+    let dir = std::env::temp_dir().join(format!("wp-grpc-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pem = dir.join("ca.pem");
+    let b64 = base64::engine::general_purpose::STANDARD.encode(ca.as_ref());
+    let mut text = String::from("-----BEGIN CERTIFICATE-----\n");
+    for line in b64.as_bytes().chunks(64) {
+        text.push_str(std::str::from_utf8(line).unwrap());
+        text.push('\n');
+    }
+    text.push_str("-----END CERTIFICATE-----\n");
+    std::fs::write(&pem, text).unwrap();
+    let script = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../qa/f27-grpc-2026-12-11/grpc_client.py");
+    let out = std::process::Command::new("python3")
+        .arg("-I")
+        .arg(&script)
+        .arg(proxy_port.to_string())
+        .arg(upstream_port.to_string())
+        .arg(&pem)
+        .env_remove("http_proxy")
+        .env_remove("https_proxy")
+        .env_remove("grpc_proxy")
+        .env_remove("no_proxy")
+        .output()
+        .unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    println!("grpcio: {stdout}{}", String::from_utf8_lossy(&out.stderr));
+    upstream_thread.join().unwrap();
+    let v: serde_json::Value = serde_json::from_str(stdout.trim()).unwrap();
+    assert_eq!(v["code"], "OK", "{v}");
+    assert_eq!(v["response"], "0807", "{v}");
+    let history = shared.history.snapshot();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].path, "/demo.Echo/Say");
+}
