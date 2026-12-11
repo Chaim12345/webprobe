@@ -62,7 +62,7 @@ pub fn exchange_one_with(
             if shared.scan.run().stop.load(Ordering::SeqCst) {
                 return net::Upstream::default();
             }
-            if !shared.scan.run().paused.load(Ordering::SeqCst) {
+            if !shared.scan.held() {
                 break;
             }
             std::thread::sleep(wait);

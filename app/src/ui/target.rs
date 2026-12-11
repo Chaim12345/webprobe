@@ -256,6 +256,9 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                                 .scan_cfg
                                 .enabled
                                 .store(!live_on, Ordering::SeqCst);
+                            // #1433: as in Burp, the button pauses task
+                            // execution: running scan tasks are held too.
+                            webprobe_core::tasks::set_engine_paused(&app.shared, live_on);
                         }
                     });
                 });

@@ -30,6 +30,10 @@ pub struct ScanRun {
     runs: Mutex<std::collections::HashMap<u64, Arc<TaskRun>>>,
     /// The tasks running now, oldest first (#1428: side by side).
     active: Mutex<Vec<u64>>,
+    /// Task execution is paused (#1433): no scanner request of any task
+    /// starts and no queued task is claimed until it is resumed. Requests
+    /// already in flight finish, as in Burp.
+    pub engine_paused: AtomicBool,
     /// The last active scan was started outside the task queue (the selftest
     /// hook, the headless runner); the Dashboard shows it as its own card.
     pub direct: AtomicBool,
@@ -181,6 +185,12 @@ impl ScanRun {
     /// Task `id`'s run while it is open.
     pub fn task_run(&self, id: u64) -> Option<Arc<TaskRun>> {
         self.runs.lock().get(&id).cloned()
+    }
+
+    /// Scanner requests of the calling thread's run must wait: task
+    /// execution is paused, or the run's own task is.
+    pub fn held(&self) -> bool {
+        self.engine_paused.load(Ordering::SeqCst) || self.run().paused.load(Ordering::SeqCst)
     }
 
     /// Task `id` started running; it is also the `running_task` from now.

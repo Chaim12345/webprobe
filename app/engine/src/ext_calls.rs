@@ -1502,6 +1502,15 @@ pub fn dispatch(
         // Montoya ai() (F-21): isEnabled is configuration; the prompt
         // execute overloads are one blocking completion behind the
         // per-extension, per-session consent and the 64 KB content cap.
+        // TaskExecutionEngine (#1433): pausing holds every scan task.
+        "burp.task-engine" => {
+            let paused = args["paused"]
+                .as_bool()
+                .ok_or_else(|| CallError::Failed("paused: expected a boolean".into()))?;
+            crate::tasks::set_engine_paused(shared, paused);
+            Ok(Value::Null)
+        }
+        "burp.task-engine-state" => Ok(json!({"paused": crate::tasks::engine_paused(shared)})),
         "ai.enabled" => Ok(crate::ext_ai::ext_ai().configured().into()),
         "ai.prompt" => {
             let messages: Vec<crate::ai::AiMessage> = args["messages"]
@@ -2086,6 +2095,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(status["errors"], 2 + 3);
+    }
+
+    /// #1433: Montoya's TaskExecutionEngine reads and sets WebProbe's own
+    /// task execution pause.
+    #[test]
+    fn the_task_execution_engine_state_is_webprobes_own() {
+        let shared = Shared::in_memory();
+        let state = |s: &Shared| dispatch(s, "x", "burp.task-engine-state", &json!({})).unwrap();
+        assert_eq!(state(&shared)["paused"], false);
+        dispatch(&shared, "x", "burp.task-engine", &json!({"paused": true})).unwrap();
+        assert!(crate::tasks::engine_paused(&shared));
+        assert_eq!(state(&shared)["paused"], true);
+        dispatch(&shared, "x", "burp.task-engine", &json!({"paused": false})).unwrap();
+        assert_eq!(state(&shared)["paused"], false);
+        assert!(dispatch(&shared, "x", "burp.task-engine", &json!({})).is_err());
     }
 
     #[test]
