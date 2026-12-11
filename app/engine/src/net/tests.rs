@@ -417,12 +417,14 @@ impl crate::ext_host::ProxyHooks for SpoofAll {
     }
 }
 
-/// #1383: with "Drop all out-of-scope requests" on, an extension that
-/// answers a request (a proxy handler's drop page, an HTTP handler's
-/// spoof) does not get its answer onto the wire for an out-of-scope
-/// request: the connection closes, as #831 closes it, the origin is not
-/// contacted, and the event log says why. An in-scope request still gets
-/// the handler's answer.
+/// #831, #1383: with "Drop all out-of-scope requests" on, an out-of-scope
+/// request is answered as Burp 2026.7.1 answers it
+/// (qa/burp-captures-2026-12-09/scope-drop/): Burp's "No response received
+/// from remote server." page, the request in Proxy history without a
+/// response, the origin not contacted and the event log saying why. An
+/// extension's answer (a proxy handler's drop page, an HTTP handler's
+/// spoof) never reaches the client for it, and the HTTP handler does not
+/// run. An in-scope request still gets the handler's answer.
 #[test]
 fn out_of_scope_drop_comes_before_an_extensions_early_answer() {
     for what in ["proxy handler drop", "HTTP handler spoof"] {
@@ -475,10 +477,13 @@ fn out_of_scope_drop_comes_before_an_extensions_early_answer() {
             response
         };
         let out = exchange("/out");
+        let text = String::from_utf8_lossy(&out);
         assert!(
-            out.is_empty(),
-            "{what}: an out-of-scope answer reached the client: {}",
-            String::from_utf8_lossy(&out)
+            text.starts_with("HTTP/1.1 200 OK\r\nConnection: close\r\n")
+                && text.contains(
+                    "<p>No&#32;response&#32;received&#32;from&#32;remote&#32;server&#46;</p>"
+                ),
+            "{what}: the out-of-scope request did not get Burp's page: {text}"
         );
         assert!(
             shared.events.lock().iter().any(|l| l
@@ -486,9 +491,10 @@ fn out_of_scope_drop_comes_before_an_extensions_early_answer() {
                 && l.contains("/out")),
             "{what}: the event log does not say why"
         );
+        let rows = shared.history.snapshot();
         assert!(
-            shared.history.snapshot().is_empty(),
-            "{what}: a dropped out-of-scope request is not recorded (#831)"
+            rows.len() == 1 && rows[0].resp_raw.is_none(),
+            "{what}: Proxy history keeps the dropped request, without a response"
         );
         // In scope, the handler's answer is served as before.
         let inside = exchange("/in/a");
