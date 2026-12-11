@@ -84,3 +84,13 @@ Still not applied after this slice, by key family (each a slice of its own):
 - `scanner.javascript_analysis` dynamic analysis.
 - `crawler.live_passive_crawl.*`.
 - `audit_optimization.follow_redirections`, `maintain_session`, `consolidate_passive_issues`, `skip_ineffective_checks`: every built-in sets these to Burp's default `true`.
+
+## #609 / #763: baseline re-scan
+
+Re-run on BurpSy demo-target (`qa/baseline-2026-12-11`): 648 audit items
+(Burp 637, WebProbe before 3,198), 93 vulnerable rows found (Burp 78), every
+Burp row covered once the retire.js repository is available. One false
+positive Burp's run could not show: DOM data manipulation through
+`element.textContent` on `/dm/safe/domdata`. Decision: keep it. The sink is on
+Burp's published sink list for that issue, the severity is Information, and
+dropping it would also drop the true positives through the same sink.
