@@ -88,6 +88,9 @@ pub struct ProjectScanner {
     /// defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub frequent_points: Option<FrequentPoints>,
+    /// scanner.audit_optimization's switches when not Burp's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_optimization: Option<AuditOptimization>,
 }
 
 /// `scanner.error_handling` ("Handling application errors during audit"):
@@ -270,6 +273,58 @@ impl FrequentPoints {
     }
 }
 
+/// `scanner.audit_optimization`'s switches (scan speed and accuracy are
+/// kept apart). All on by default, as in Burp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditOptimization {
+    /// "Follow redirections where necessary": checks that follow a
+    /// response's same-origin redirects (stored input) do.
+    pub follow_redirections: bool,
+    /// "Consolidate frequently occurring passive issues": an issue found at
+    /// 10 locations becomes one issue at their common path.
+    pub consolidate_passive_issues: bool,
+    /// "Skip checks unlikely to be effective due to insertion point's base
+    /// value": file path traversal is not tried on a value holding
+    /// characters a file name does not.
+    pub skip_ineffective_checks: bool,
+}
+
+impl Default for AuditOptimization {
+    fn default() -> Self {
+        AuditOptimization {
+            follow_redirections: true,
+            consolidate_passive_issues: true,
+            skip_ineffective_checks: true,
+        }
+    }
+}
+
+impl AuditOptimization {
+    pub fn from_tree(mut self, v: &serde_json::Value) -> Self {
+        let flag = |k: &str| v.get(k).and_then(serde_json::Value::as_bool);
+        if let Some(b) = flag("follow_redirections") {
+            self.follow_redirections = b;
+        }
+        if let Some(b) = flag("consolidate_passive_issues") {
+            self.consolidate_passive_issues = b;
+        }
+        if let Some(b) = flag("skip_ineffective_checks") {
+            self.skip_ineffective_checks = b;
+        }
+        self
+    }
+}
+
+/// Burp's example of a check unlikely to be effective: a value holding
+/// characters that do not normally appear in file names gets no file path
+/// traversal. Burp does not list them; WebProbe takes the characters no
+/// common file system allows (`<>"|?*`) and control characters.
+pub fn unlike_a_file_name(value: &str) -> bool {
+    value
+        .chars()
+        .any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*') || c.is_control())
+}
+
 /// `crawler.error_handling`: what a crawl does about requests that time
 /// out. Zero turns a limit off.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -420,6 +475,7 @@ impl Default for ProjectScanner {
             audit_errors: None,
             crawl_errors: None,
             frequent_points: None,
+            audit_optimization: None,
         }
     }
 }
@@ -633,6 +689,8 @@ pub struct ScanConfig {
     pub audit_errors: AuditErrorHandling,
     /// scanner.frequently_occurring_insertion_points.
     pub frequent_points: FrequentPoints,
+    /// scanner.audit_optimization's switches.
+    pub audit_optimization: AuditOptimization,
 }
 
 /// Burp's crawl settings (CrawlDefaults.json): link depth, unique locations,
@@ -733,6 +791,7 @@ impl Default for ScanConfig {
             audit_timeouts: TimeoutOverrides::default(),
             audit_errors: AuditErrorHandling::default(),
             frequent_points: FrequentPoints::default(),
+            audit_optimization: AuditOptimization::default(),
         }
     }
 }
@@ -850,6 +909,7 @@ impl ScanConfig {
             audit_timeouts: s.audit_timeouts.unwrap_or_default(),
             audit_errors: s.audit_errors.unwrap_or_default(),
             frequent_points: s.frequent_points.unwrap_or_default(),
+            audit_optimization: s.audit_optimization.unwrap_or_default(),
         }
         .with_ignored(s.ignored_insertion_points.as_ref())
     }
@@ -883,6 +943,8 @@ impl ScanConfig {
         s.audit_errors = Some(self.audit_errors).filter(|e| *e != AuditErrorHandling::default());
         s.crawl_errors = Some(self.crawl.errors).filter(|e| *e != CrawlErrorHandling::default());
         s.frequent_points = Some(self.frequent_points).filter(|f| *f != FrequentPoints::default());
+        s.audit_optimization =
+            Some(self.audit_optimization).filter(|o| *o != AuditOptimization::default());
         s.issues_reported = self.issues.as_ref().and_then(|_| {
             webprobe_support::scan_filter::get_path(
                 &config_to_tree(self, 1, 1),
@@ -954,6 +1016,9 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
             "audit_optimization": {
                 "scan_speed": SPEEDS[speed.min(2) as usize],
                 "scan_accuracy": ACCURACIES[accuracy.min(2) as usize],
+                "follow_redirections": c.audit_optimization.follow_redirections,
+                "consolidate_passive_issues": c.audit_optimization.consolidate_passive_issues,
+                "skip_ineffective_checks": c.audit_optimization.skip_ineffective_checks,
             },
             "audit_project_option_overrides": c.audit_timeouts.to_tree(),
             "error_handling": c.audit_errors.to_tree(),
@@ -1059,6 +1124,31 @@ mod tests {
         assert_eq!(ScanConfig::from_saved(&s).frequent_points, all_off);
         ScanConfig::default().save_into(&mut s);
         assert_eq!(s.frequent_points, None, "the default is not stored");
+    }
+
+    #[test]
+    fn audit_optimization_reads_burps_switches() {
+        let d = AuditOptimization::default();
+        assert!(d.follow_redirections && d.consolidate_passive_issues && d.skip_ineffective_checks);
+        let o = d.from_tree(&serde_json::json!({
+            "consolidate_passive_issues": false,
+            "skip_ineffective_checks": false,
+            "scan_speed": "thorough",
+        }));
+        assert!(
+            o.follow_redirections && !o.consolidate_passive_issues && !o.skip_ineffective_checks
+        );
+        let c = ScanConfig {
+            audit_optimization: o,
+            ..Default::default()
+        };
+        let tree = config_to_tree(&c, 2, 1);
+        assert_eq!(
+            AuditOptimization::default().from_tree(&tree["scanner"]["audit_optimization"]),
+            o
+        );
+        assert!(unlike_a_file_name("a|b") && unlike_a_file_name("<x>"));
+        assert!(!unlike_a_file_name("../etc/passwd") && !unlike_a_file_name("my file.txt"));
     }
 
     #[test]

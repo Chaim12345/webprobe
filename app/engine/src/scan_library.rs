@@ -651,6 +651,9 @@ pub const APPLIED: &[&str] = &[
     "crawler.error_handling.number_of_follow_up_passes",
     "crawler.error_handling.pause_task_requests_timed_out_count",
     "crawler.error_handling.pause_task_requests_timed_out_percentage",
+    "scanner.audit_optimization.follow_redirections",
+    "scanner.audit_optimization.consolidate_passive_issues",
+    "scanner.audit_optimization.skip_ineffective_checks",
     "scanner.frequently_occurring_insertion_points.quick_scan_url_params",
     "scanner.frequently_occurring_insertion_points.quick_scan_body_params",
     "scanner.frequently_occurring_insertion_points.quick_scan_cookies",
@@ -735,6 +738,9 @@ pub fn tree_to_config(tree: &Value, base: &crate::scan_config::ScanConfig) -> Ap
     }
     if let Some(o) = get_path(tree, "crawler.error_handling") {
         c.crawl.errors = c.crawl.errors.from_tree(o);
+    }
+    if let Some(o) = get_path(tree, "scanner.audit_optimization") {
+        c.audit_optimization = c.audit_optimization.from_tree(o);
     }
     if let Some(o) = get_path(tree, "scanner.frequently_occurring_insertion_points") {
         c.frequent_points = c.frequent_points.from_tree(o);
@@ -1365,10 +1371,12 @@ mod tests {
                 .any(|l| l.starts_with("crawler.crawl_optimization.crawl_strategy")),
             "{na:?}"
         );
+        // Applied since the audit optimization switches are.
         assert!(
-            na.iter()
+            !na.iter()
                 .any(|l| l.starts_with("scanner.audit_optimization.skip_ineffective_checks"))
         );
+        assert!(a.config.audit_optimization.skip_ineffective_checks);
         assert!(!na.iter().any(|l| l.contains("maximum_crawl_time")));
         // Round trip: the current settings as a tree decode to themselves.
         let back = tree_to_config(

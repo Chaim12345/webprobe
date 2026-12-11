@@ -101,6 +101,21 @@ pub(crate) fn scan_config_editor(
         }
     });
     ui.add_space(8.0);
+    section(ui, "Audit optimization");
+    let o = &mut config.audit_optimization;
+    ui.checkbox(
+        &mut o.follow_redirections,
+        "Follow redirections where necessary",
+    );
+    ui.checkbox(
+        &mut o.consolidate_passive_issues,
+        "Consolidate frequently occurring passive issues",
+    );
+    ui.checkbox(
+        &mut o.skip_ineffective_checks,
+        "Skip checks unlikely to be effective due to insertion point's base value",
+    );
+    ui.add_space(8.0);
     frequent_points_editor(ui, &mut config.frequent_points);
     ui.add_space(8.0);
     error_handling_editor(ui, config, salt);
@@ -432,6 +447,7 @@ mod tests {
             "Audit: failed checks in a row to skip an insertion point",
             "Crawl: pause the task after timed-out requests in a row",
             "Audit normal timeout",
+            "Consolidate frequently occurring passive issues",
         ] {
             assert!(found.iter().any(|t| t == want), "{want} missing: {found:?}");
         }

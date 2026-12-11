@@ -256,7 +256,7 @@ impl ScanCtx {
     pub fn send_following(&self, raw: &str) -> Vec<(String, Option<Vec<u8>>)> {
         let mut out = Vec::new();
         let mut req = raw.to_string();
-        for _ in 0..=STORED_MAX_REDIRECTS {
+        for _ in 0..=max_redirects(&self.shared) {
             if self.stopped() {
                 break;
             }

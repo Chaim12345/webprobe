@@ -6385,3 +6385,74 @@ fn a_frequent_cookie_the_server_ignores_gets_the_lightweight_audit() {
     let (quick, _) = run("echo=abc123", true);
     assert_eq!(quick, 0, "a reflected cookie is always audited in full");
 }
+
+/// scanner.audit_optimization.skip_ineffective_checks: file path traversal
+/// is not tried on a base value holding a character no file name holds,
+/// and is when the setting is off.
+#[test]
+fn traversal_is_skipped_on_a_value_unlike_a_file_name() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 16384];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).to_string();
+            let target = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+            let file = target
+                .split_once("file=")
+                .map(|(_, v)| pct_decode(v.split('&').next().unwrap_or("")))
+                .unwrap_or_default();
+            let file = file.split(|b| *b == 0).next().unwrap_or(&[]).to_vec();
+            let f = String::from_utf8_lossy(&file);
+            let body = if f.ends_with("/etc/passwd") {
+                "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1::/:/usr/sbin/nologin\n".to_string()
+            } else {
+                "<html><body>no such page</body></html>".to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let found = |skip: bool| {
+        let shared = net::Shared::in_memory();
+        crate::scan_config::shared_config(&shared)
+            .lock()
+            .audit_optimization
+            .skip_ineffective_checks = skip;
+        let path = "/read?file=a%7Cb.txt";
+        let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let entry = HistEntry {
+            id: 1,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: path.into(),
+            status: "200".into(),
+            req_raw: req.into_bytes().into(),
+            params: true,
+            extension: "txt".into(),
+            ..Default::default()
+        };
+        start_active_scan(shared.clone(), entry, &[], &[]);
+        let t0 = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(90) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(!shared.scan.is_busy(), "scan did not finish");
+        shared
+            .issues
+            .lock()
+            .iter()
+            .any(|i| i.name == "File path traversal")
+    };
+    assert!(!found(true), "skipped by default");
+    assert!(found(false), "tried with the setting off");
+}

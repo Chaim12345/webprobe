@@ -80,7 +80,7 @@ Still not applied after this slice, by key family (each a slice of its own):
 - `scanner.modifying_parameter_locations.*`: moved-parameter insertion points; counted, never built.
 - `scanner.javascript_analysis` dynamic analysis.
 - `crawler.live_passive_crawl.*`.
-- `audit_optimization.follow_redirections`, `maintain_session`, `consolidate_passive_issues`, `skip_ineffective_checks`: every built-in sets these to Burp's default `true`.
+- `scanner.audit_optimization.maintain_session`: WebProbe has no crawl-path session replay to turn on or off.
 
 ## #609 / #763: baseline re-scan
 
@@ -160,3 +160,19 @@ threshold and no description of the light audit, so WebProbe chose:
   value. A reflected marker, a different status, or a body length that
   moves more than 10% (and 64 bytes) from the base response counts as
   processing, and the point gets its full audit.
+
+## Audit optimization switches
+
+`scanner.audit_optimization`'s `follow_redirections`,
+`consolidate_passive_issues` and `skip_ineffective_checks` are applied (all
+on by default, as in Burp), and shown in the desktop editor.
+
+- Follow redirections: the checks that follow redirects (stored input) follow
+  up to 5 same-origin ones; off, they follow none.
+- Consolidate: the existing merge of a passive issue found at 10 locations
+  into one at their common path; off, every location stays its own issue.
+- Skip ineffective checks: Burp's one documented example is ported. File
+  path traversal is not tried on a base value holding a character a file
+  name does not hold. Burp doesn't list the characters; WebProbe uses
+  `<>"|?*` and control characters. Burp's other skips are not published and
+  are not guessed at.

@@ -1255,6 +1255,15 @@ impl PointCheck for PathTraversal {
             return;
         }
         let ip = pt.ip;
+        // scanner.audit_optimization.skip_ineffective_checks
+        if crate::scan_config::unlike_a_file_name(&ip.decoded_value())
+            && crate::scan_config::run_config(&cx.shared)
+                .lock()
+                .audit_optimization
+                .skip_ineffective_checks
+        {
+            return;
+        }
         let rec = Recorder::default();
         let send = |payload: &str| -> Option<String> {
             if cx.stopped() {
