@@ -200,6 +200,14 @@ fn dom_submission_requires_complete_final_response_head() {
 /// per HIT (see dom_family_check!), so the tokens must be cached with
 /// the hits.
 pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutcome {
+    // scanner.javascript_analysis.use_dynamic_analysis
+    if !crate::scan_config::run_config(&cx.shared)
+        .lock()
+        .dynamic_js
+        .runs()
+    {
+        return Default::default();
+    }
     // Only GET history can be navigated faithfully as a browser GET.
     if !matches!(cx.req.split_whitespace().next(), Some("GET")) {
         return Default::default();

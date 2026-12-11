@@ -657,6 +657,8 @@ pub const APPLIED: &[&str] = &[
     "crawler.live_passive_crawl.add_urls_in_scope",
     "crawler.live_passive_crawl.add_same_domain",
     "crawler.live_passive_crawl.add_all_urls",
+    "scanner.javascript_analysis.use_dynamic_analysis",
+    "scanner.javascript_analysis.max_dynamic_time_per_item",
     "scanner.audit_optimization.follow_redirections",
     "scanner.audit_optimization.consolidate_passive_issues",
     "scanner.audit_optimization.skip_ineffective_checks",
@@ -759,6 +761,12 @@ pub fn tree_to_config(tree: &Value, base: &crate::scan_config::ScanConfig) -> Ap
     }
     if let Some(v) = int("scanner.javascript_analysis.max_static_time_per_item") {
         c.static_js_seconds = v.min(crate::scan_config::MAX_STATIC_JS_SECONDS);
+    }
+    if let Some(on) = flag("scanner.javascript_analysis.use_dynamic_analysis") {
+        c.dynamic_js.on = on;
+    }
+    if let Some(v) = int("scanner.javascript_analysis.max_dynamic_time_per_item") {
+        c.dynamic_js.seconds = v.min(crate::scan_config::MAX_STATIC_JS_SECONDS);
     }
     c.issues = IssueFilter::from_tree(tree);
     let pick = |p: &str, names: &[&str; 3]| {
@@ -1138,6 +1146,27 @@ mod tests {
         assert!(
             na.iter().any(|l| l.contains("\"Oracle specific\"")),
             "{na:?}"
+        );
+    }
+
+    #[test]
+    fn dynamic_analysis_settings_are_applied_and_written_back() {
+        let text = r#"{"scanner":{"javascript_analysis":{"use_dynamic_analysis":false,"max_dynamic_time_per_item":600}}}"#;
+        let c = cfg("dj", text);
+        assert!(not_applied(&[&c]).is_empty(), "{:?}", not_applied(&[&c]));
+        let tree: Value = serde_json::from_str(text).unwrap();
+        let got = tree_to_config(&tree, &crate::scan_config::ScanConfig::default()).config;
+        assert_eq!(
+            got.dynamic_js,
+            crate::scan_config::DynamicJs {
+                on: false,
+                seconds: 600
+            }
+        );
+        let back = crate::scan_config::config_to_tree(&got, 1, 1);
+        assert_eq!(
+            back.pointer("/scanner/javascript_analysis/use_dynamic_analysis"),
+            Some(&serde_json::json!(false))
         );
     }
 

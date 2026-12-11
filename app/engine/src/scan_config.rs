@@ -91,6 +91,41 @@ pub struct ProjectScanner {
     /// scanner.audit_optimization's switches when not Burp's defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit_optimization: Option<AuditOptimization>,
+    /// Dynamic JavaScript analysis when not Burp's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_js: Option<DynamicJs>,
+}
+
+/// `scanner.javascript_analysis.use_dynamic_analysis` and
+/// `max_dynamic_time_per_item` (seconds; Burp's defaults: on, 30). Dynamic
+/// analysis is the DOM checks' run of the page in Chromium; 0 seconds runs
+/// none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DynamicJs {
+    pub on: bool,
+    pub seconds: u64,
+}
+
+impl Default for DynamicJs {
+    fn default() -> Self {
+        DynamicJs {
+            on: true,
+            seconds: 30,
+        }
+    }
+}
+
+impl DynamicJs {
+    /// Whether the DOM checks run the page at all.
+    pub fn runs(self) -> bool {
+        self.on && self.seconds > 0
+    }
+
+    /// How long a probe watches the running page: WebProbe's 2.5 s, or
+    /// less when the per-item time is shorter.
+    pub fn watch(self) -> std::time::Duration {
+        std::time::Duration::from_millis(2500).min(std::time::Duration::from_secs(self.seconds))
+    }
 }
 
 /// `scanner.error_handling` ("Handling application errors during audit"):
@@ -476,6 +511,7 @@ impl Default for ProjectScanner {
             crawl_errors: None,
             frequent_points: None,
             audit_optimization: None,
+            dynamic_js: None,
         }
     }
 }
@@ -691,6 +727,8 @@ pub struct ScanConfig {
     pub frequent_points: FrequentPoints,
     /// scanner.audit_optimization's switches.
     pub audit_optimization: AuditOptimization,
+    /// Dynamic JavaScript analysis.
+    pub dynamic_js: DynamicJs,
 }
 
 /// Burp's crawl settings (CrawlDefaults.json): link depth, unique locations,
@@ -792,6 +830,7 @@ impl Default for ScanConfig {
             audit_errors: AuditErrorHandling::default(),
             frequent_points: FrequentPoints::default(),
             audit_optimization: AuditOptimization::default(),
+            dynamic_js: DynamicJs::default(),
         }
     }
 }
@@ -917,6 +956,7 @@ impl ScanConfig {
             audit_errors: s.audit_errors.unwrap_or_default(),
             frequent_points: s.frequent_points.unwrap_or_default(),
             audit_optimization: s.audit_optimization.unwrap_or_default(),
+            dynamic_js: s.dynamic_js.unwrap_or_default(),
         }
         .with_ignored(s.ignored_insertion_points.as_ref())
     }
@@ -952,6 +992,7 @@ impl ScanConfig {
         s.frequent_points = Some(self.frequent_points).filter(|f| *f != FrequentPoints::default());
         s.audit_optimization =
             Some(self.audit_optimization).filter(|o| *o != AuditOptimization::default());
+        s.dynamic_js = Some(self.dynamic_js).filter(|d| *d != DynamicJs::default());
         s.issues_reported = self.issues.as_ref().and_then(|_| {
             webprobe_support::scan_filter::get_path(
                 &config_to_tree(self, 1, 1),
@@ -1051,6 +1092,8 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
             "javascript_analysis": {
                 "use_static_analysis": c.static_js,
                 "max_static_time_per_item": c.static_js_seconds,
+                "use_dynamic_analysis": c.dynamic_js.on,
+                "max_dynamic_time_per_item": c.dynamic_js.seconds,
             },
             "insertion_point_types": serde_json::Value::Object(ipt),
             "misc_insertion_point_options": {

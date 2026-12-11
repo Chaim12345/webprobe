@@ -3439,7 +3439,13 @@ fn dom_probe_with_binary(
         // arrives, retain only the previously confirmed bounded snapshot.
         let mut hits = Vec::<DomHit>::new();
         let mut evaluation_failed = false;
-        for _ in 0..25 {
+        // scanner.javascript_analysis.max_dynamic_time_per_item caps the
+        // watch.
+        let watch = crate::scan_config::run_config(shared)
+            .lock()
+            .dynamic_js
+            .watch();
+        for _ in 0..(watch.as_millis() / 100).max(1) {
             if shared.scan.run().stop.load(Ordering::SeqCst) {
                 break;
             }

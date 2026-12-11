@@ -134,3 +134,48 @@ fn a_check_whose_method_is_off_does_not_run() {
     assert!(!cx.method_on("active.code-injection-time", "PHP code injection"));
     assert!(cx.method_on("active.code-injection-time", "Perl code injection"));
 }
+
+/// `use_dynamic_analysis` off (or 0 seconds per item): the DOM checks do
+/// not run the page; no probe is started or cached.
+#[test]
+fn dynamic_analysis_off_runs_no_dom_probe() {
+    let shared = Arc::new(crate::net::Shared::in_memory());
+    for off in [
+        crate::scan_config::DynamicJs {
+            on: false,
+            seconds: 30,
+        },
+        crate::scan_config::DynamicJs {
+            on: true,
+            seconds: 0,
+        },
+    ] {
+        crate::scan_config::shared_config(&shared).lock().dynamic_js = off;
+        let mut cx = ctx(&shared, 9);
+        let page = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<script>document.write(location.hash)</script>";
+        cx.baseline = Baseline {
+            resp: Some(page.as_bytes().to_vec()),
+            raw: page.as_bytes().to_vec(),
+            body: "<script>document.write(location.hash)</script>".into(),
+            elapsed_ms: 0,
+        };
+        let out = dom_analysis_hits(&cx);
+        assert!(out.hits.is_empty());
+        assert!(
+            cx.state().dom_hits.lock().is_empty(),
+            "no probe was started"
+        );
+    }
+    assert_eq!(
+        crate::scan_config::DynamicJs::default().watch(),
+        Duration::from_millis(2500)
+    );
+    assert_eq!(
+        crate::scan_config::DynamicJs {
+            on: true,
+            seconds: 1
+        }
+        .watch(),
+        Duration::from_secs(1)
+    );
+}

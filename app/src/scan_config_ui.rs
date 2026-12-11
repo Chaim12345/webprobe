@@ -133,6 +133,18 @@ pub(crate) fn scan_config_editor(
             .on_hover_text("How long the static analysis may work on one response, parsing included. What it found before the time ran out is reported. 0 runs no static analysis. Burp's default is 30.");
         });
     });
+    ui.checkbox(&mut config.dynamic_js.on, "Use dynamic JavaScript analysis")
+        .on_hover_text("The DOM-based checks load each scanned HTML page that has script in Chromium with probe values in its URL and watch the page's sinks. Needs Chromium.");
+    ui.add_enabled_ui(config.dynamic_js.on, |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Maximum dynamic analysis time per item (seconds)");
+            ui.add(
+                egui::DragValue::new(&mut config.dynamic_js.seconds)
+                    .range(0..=webprobe_core::scan_config::MAX_STATIC_JS_SECONDS),
+            )
+            .on_hover_text("0 runs no dynamic analysis. Burp's default is 30; WebProbe watches a page for at most 2.5 s within it.");
+        });
+    });
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.label(
@@ -450,6 +462,7 @@ mod tests {
             "Crawl: pause the task after timed-out requests in a row",
             "Audit normal timeout",
             "Consolidate frequently occurring passive issues",
+            "Use dynamic JavaScript analysis",
         ] {
             assert!(found.iter().any(|t| t == want), "{want} missing: {found:?}");
         }

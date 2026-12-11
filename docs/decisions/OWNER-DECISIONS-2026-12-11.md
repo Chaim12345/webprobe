@@ -78,7 +78,8 @@ Verified against a real interactsh-server 1.4.1 on loopback (`qa/collab-interact
 Still not applied after this slice, by key family (each a slice of its own):
 - `crawler.crawl_optimization.crawl_strategy` and the idle/navigation thresholds.
 - `scanner.modifying_parameter_locations.*`: moved-parameter insertion points; counted, never built.
-- `scanner.javascript_analysis` dynamic analysis.
+- `scanner.javascript_analysis.request_missing_dependencies` and `fetch_out_of_scope_resources`: WebProbe's DOM probe fetches only same-origin resources on purpose (an egress blockade), so these stay off.
+- `crawler.crawl_optimization.crawl_strategy`, `dom_idle_threshold`, `network_idle_threshold`, `await_navigation_timeout`: Burp's documentation describes only "Fastest" (request pages directly, no state reset, which WebProbe's browser crawl already does). It gives no units or defaults for the thresholds, so they are not guessed at.
 - `crawler.live_passive_crawl.add_form_submissions`, `scope_type` other than suite, `custom_scope`: WebProbe has no static form parser, and the custom scope format is not in any built-in.
 - `scanner.audit_optimization.maintain_session`: WebProbe has no crawl-path session replay to turn on or off.
 
@@ -211,3 +212,10 @@ applies in full. A method turned off for a type with no check of its own
 (the database-specific SQL methods, Burp Infiltrator) is listed as not
 applied. Methods are kept when the configuration is written back. The
 desktop editor does not show them yet.
+
+## Dynamic JavaScript analysis
+
+`use_dynamic_analysis` and `max_dynamic_time_per_item` are applied (Burp's
+defaults: on, 30 s), and shown in the desktop editor. Off, or 0 seconds, the
+DOM checks do not run the page in Chromium. WebProbe watches a running page
+for 2.5 s; a shorter per-item time cuts that watch.
