@@ -28,9 +28,13 @@ impl std::fmt::Debug for LoginCredentials {
 }
 
 crate::net::tool_slot!(
-    /// The session the login got, for the scan running now.
-    LoginJar(webprobe_support::sync::Mutex<Option<webprobe_session::cookie_jar::CookieJar>>)
+    /// The sessions the logins got, by the scan task they belong to (#1428:
+    /// crawl tasks run side by side, each with its own session; 0 is a scan
+    /// started outside the task queue).
+    LoginJar(webprobe_support::sync::Mutex<Sessions>)
 );
+
+type Sessions = std::collections::HashMap<u64, webprobe_session::cookie_jar::CookieJar>;
 
 fn jar(shared: &Shared) -> LoginJar {
     shared.tool_state.get_or_insert()
@@ -38,12 +42,12 @@ fn jar(shared: &Shared) -> LoginJar {
 
 /// The scan ended: forget its session.
 pub fn clear(shared: &Shared) {
-    *jar(shared).lock() = None;
+    jar(shared).lock().remove(&shared.scan.current_task());
 }
 
 /// `raw` with the login session's cookies for its URL, when a login ran.
 pub fn with_session(shared: &Shared, raw: Vec<u8>, host: &str, https: bool) -> Vec<u8> {
-    match &*jar(shared).lock() {
+    match jar(shared).lock().get(&shared.scan.current_task()) {
         Some(j) => j.apply(&raw, host, https, util::now_secs()),
         None => raw,
     }
@@ -51,7 +55,7 @@ pub fn with_session(shared: &Shared, raw: Vec<u8>, host: &str, https: bool) -> V
 
 /// Keep the cookies a response of the logged-in crawl sets.
 pub fn remember(shared: &Shared, host: &str, path: &str, resp: &[u8]) {
-    if let Some(j) = jar(shared).lock().as_mut() {
+    if let Some(j) = jar(shared).lock().get_mut(&shared.scan.current_task()) {
         j.update_from_response(host, path, resp, util::now_secs());
     }
 }
@@ -255,11 +259,10 @@ pub fn log_in(shared: &Arc<Shared>, start_url: &str, creds: &LoginCredentials) -
         authority,
     };
     {
-        let j = jar(shared);
-        let mut j = j.lock();
-        if j.is_none() {
-            *j = Some(webprobe_session::cookie_jar::CookieJar::default());
-        }
+        jar(shared)
+            .lock()
+            .entry(shared.scan.current_task())
+            .or_default();
     }
     let start = get(shared, &o, &start_path)?;
     let start_body = body_of(&start);
@@ -313,7 +316,10 @@ pub fn log_in(shared: &Arc<Shared>, start_url: &str, creds: &LoginCredentials) -
             landing = Some(format!("{scheme}://{}{path}", o.authority));
         }
     }
-    let cookies = jar(shared).lock().as_ref().map_or(0, |j| j.cookies.len());
+    let cookies = jar(shared)
+        .lock()
+        .get(&shared.scan.current_task())
+        .map_or(0, |j| j.cookies.len());
     shared.event(
         webprobe_support::diagnostics::Level::Info,
         "crawl.login.submitted",
