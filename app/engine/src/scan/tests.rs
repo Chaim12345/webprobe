@@ -3141,6 +3141,9 @@ const CHARACTERISATION_ISSUES: &[(&str, &str, &str, &str)] = &[
         "Tentative",
         "/search",
     ),
+    // #1419: /search answers without reading a declared body, so the pair's
+    // second request gets its own response on the same connection.
+    ("Client-side desync", "high", "Tentative", "/search"),
     ("Cross-origin resource sharing", "info", "Certain", "/board"),
     ("Cross-origin resource sharing", "info", "Certain", "/go"),
     ("Cross-origin resource sharing", "info", "Certain", "/item"),
@@ -5894,4 +5897,293 @@ fn a_scan_started_in_a_task_run_counts_on_that_run() {
         0,
         "the default run is untouched"
     );
+}
+
+/// #1185: a response with nosniff and a non-markup type is not rendered;
+/// markup types, a missing type and a sniffable text/plain still are.
+#[test]
+fn unrendered_media_type_needs_nosniff_and_a_non_markup_type() {
+    let r = |h: &str| format!("HTTP/1.1 200 OK\r\n{h}Content-Length: 0\r\n\r\n");
+    assert_eq!(
+        unrendered_media_type(
+            r("Content-Type: text/plain; charset=utf-8\r\nX-Content-Type-Options: nosniff\r\n")
+                .as_bytes()
+        )
+        .as_deref(),
+        Some("text/plain")
+    );
+    assert_eq!(
+        unrendered_media_type(
+            r("Content-Type: application/json\r\nx-content-type-options:  NOSNIFF \r\n").as_bytes()
+        )
+        .as_deref(),
+        Some("application/json")
+    );
+    // #762's case: text/plain without nosniff may still be sniffed.
+    assert_eq!(
+        unrendered_media_type(r("Content-Type: text/plain\r\n").as_bytes()),
+        None
+    );
+    for ct in [
+        "text/html",
+        "application/xhtml+xml",
+        "image/svg+xml",
+        "text/xml",
+    ] {
+        let h = format!("Content-Type: {ct}\r\nX-Content-Type-Options: nosniff\r\n");
+        assert_eq!(unrendered_media_type(r(&h).as_bytes()), None, "{ct}");
+    }
+    assert_eq!(
+        unrendered_media_type(r("X-Content-Type-Options: nosniff\r\n").as_bytes()),
+        None,
+        "no Content-Type: the browser picks the type"
+    );
+}
+
+/// #1185 end to end: the same raw reflection is High on an HTML page and
+/// Information on a text/plain + nosniff preview (Burp 2026.7.3 reported
+/// the BurpSy upload preview at Information/Certain).
+#[test]
+fn reflected_xss_on_a_nosniff_plain_text_response_is_information() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 8192];
+            while !raw.windows(4).any(|w| w == b"\r\n\r\n") {
+                let n = s.read(&mut buf).unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                raw.extend_from_slice(&buf[..n]);
+            }
+            let text = String::from_utf8_lossy(&raw).to_string();
+            let target = text.split_whitespace().nth(1).unwrap_or("/").to_string();
+            let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+            let q = query
+                .split('&')
+                .find_map(|kv| kv.strip_prefix("q="))
+                .map(|v| String::from_utf8_lossy(&pct_decode(&v.replace('+', " "))).to_string())
+                .unwrap_or_default();
+            let (ct, extra, body) = if path == "/preview" {
+                (
+                    "text/plain; charset=utf-8",
+                    "X-Content-Type-Options: nosniff\r\n",
+                    q,
+                )
+            } else {
+                (
+                    "text/html",
+                    "",
+                    format!("<html><body><p>{q}</p></body></html>"),
+                )
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {ct}\r\n{extra}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let scan = |path: &str| {
+        let shared = net::Shared::in_memory();
+        let mut e = entry(&format!("{path}?q=hello"), false, "");
+        e.host = "127.0.0.1".into();
+        e.port = port;
+        e.req_raw = format!("GET {path}?q=hello HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+            .into_bytes()
+            .into();
+        start_active_scan(shared.clone(), e, &[], &[]);
+        let t0 = std::time::Instant::now();
+        while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(120) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(!shared.scan.is_busy(), "scan of {path} did not finish");
+        let issues = shared.issues.lock();
+        let names: Vec<_> = issues
+            .iter()
+            .map(|i| (i.name.clone(), i.sev.clone()))
+            .collect();
+        issues
+            .iter()
+            .find(|i| i.name == "Cross-site scripting (reflected)" && i.detail.contains("q "))
+            .map(|i| (i.sev.clone(), i.confidence.clone(), i.detail.clone()))
+            .unwrap_or_else(|| panic!("no reflected XSS on {path}: {names:?}"))
+    };
+    let (sev, conf, detail) = scan("/preview");
+    assert_eq!(
+        (sev.as_str(), conf.as_str()),
+        ("info", "Certain"),
+        "{detail}"
+    );
+    assert!(
+        detail.contains("text/plain") && detail.contains("nosniff"),
+        "{detail}"
+    );
+    let (sev, _, detail) = scan("/page");
+    assert_eq!(sev, "high", "{detail}");
+    assert!(!detail.contains("nosniff"), "{detail}");
+}
+
+/// F-05 (#1299) end to end on loopback, through the plain-audit path
+/// (`scan --request`, `audit_requests`): the pooled payloads come from a
+/// local Collaborator whose SMTP listener runs, the audit gets Burp's SMTP
+/// pairs from the pool, a contact form relays the injected BCC to that
+/// listener, and matching the interactions raises SMTP header injection.
+#[test]
+fn smtp_header_injection_end_to_end_on_the_local_smtp_listener() {
+    use std::io::{Read, Write};
+    let mut collab = webprobe_collab::collaborator::CollaboratorState::new();
+    let smtp_port = collab.start_smtp_on(0).expect("SMTP listener");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 16384];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).to_string();
+            let target = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+            let email = target
+                .split_once("email=")
+                .map(|(_, v)| {
+                    String::from_utf8_lossy(&pct_decode(v.split('&').next().unwrap_or("")))
+                        .into_owned()
+                })
+                .unwrap_or_default();
+            // The vulnerable mailer: header lines come from user input, and
+            // its relay is the local SMTP listener.
+            for line in email.split("\r\n") {
+                let Some(rcpt) = line.strip_prefix("BCC:") else {
+                    continue;
+                };
+                let Ok(mut m) = std::net::TcpStream::connect(("127.0.0.1", smtp_port)) else {
+                    continue;
+                };
+                let _ = m.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut b = [0u8; 512];
+                let _ = m.read(&mut b);
+                for cmd in [
+                    "EHLO shop.test\r\n".to_string(),
+                    "MAIL FROM:<shop@shop.test>\r\n".into(),
+                    format!("RCPT TO:<{rcpt}>\r\n"),
+                    "DATA\r\n".into(),
+                    "Subject: hi\r\n\r\nthanks\r\n.\r\n".into(),
+                    "QUIT\r\n".into(),
+                ] {
+                    let _ = m.write_all(cmd.as_bytes());
+                    let _ = m.read(&mut b);
+                }
+            }
+            let body = "<html>thanks</html>";
+            let _ = s.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    let shared = net::Shared::in_memory();
+    shared.oob.set_supplier(true);
+    shared.oob.set_mail(true);
+    shared.oob.stock((0..80).map(|_| {
+        let p = collab.generate_payload();
+        (p.token, p.dns_name)
+    }));
+    let path = "/contact?email=a@b.c";
+    let mut e = entry(path, false, "");
+    e.host = "127.0.0.1".into();
+    e.port = port;
+    e.req_raw = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+        .into_bytes()
+        .into();
+    audit_requests(&shared, vec![e]);
+    let mut raised = Vec::new();
+    let t0 = std::time::Instant::now();
+    while t0.elapsed() < std::time::Duration::from_secs(10) {
+        raised.extend(shared.oob.match_new(&collab));
+        if raised.iter().any(|i| i.name == "SMTP header injection") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let kinds: Vec<_> = collab
+        .interactions()
+        .iter()
+        .map(|i| (i.kind().label(), i.token.clone()))
+        .collect();
+    collab.stop_all();
+    let issue = raised
+        .iter()
+        .find(|i| i.name == "SMTP header injection")
+        .unwrap_or_else(|| {
+            panic!(
+                "no SMTP header injection; raised {:?}; interactions {kinds:?}",
+                raised.iter().map(|i| &i.name).collect::<Vec<_>>()
+            )
+        });
+    assert!(issue.detail.contains("email"), "{}", issue.detail);
+    // Without mail, a plain audit plans no SMTP pairs.
+    shared.oob.set_mail(false);
+    assert!(pooled_smtp(&shared, format!("GET {path} HTTP/1.1\r\n\r\n").as_bytes()).is_empty());
+}
+
+/// #1303 (F-09): a scan run with the library's passive-only configuration
+/// (the issue selection of Burp's "Audit checks - passive") runs no active
+/// check: it sends at most one request per item (the base response, which
+/// these items do not carry), where a default scan of them sends hundreds,
+/// and reports no issue type the selection excludes.
+#[test]
+fn a_passive_only_library_config_runs_no_active_checks() {
+    let items = |port| {
+        vec![
+            guestbook_entry(port, "POST", "/comment", "c=hi"),
+            guestbook_entry(port, "GET", "/list", ""),
+        ]
+    };
+    let (port, hits) = guestbook(false);
+    let full = Shared::in_memory();
+    run_task(&full, items(port));
+    let default_hits = hits.swap(0, Ordering::SeqCst);
+
+    let shared = Shared::in_memory();
+    let passive = crate::scan_library::parse_config(
+        "Audit checks - passive",
+        r#"{"scanner":{"issues_reported":{"scan_type_intrusive_active":false,"scan_type_light_active":false,"scan_type_medium_active":false,"scan_type_passive":true,"scan_type_javascript_analysis":false,"select_individual_issues":false,"selected_issues":[]}}}"#
+            .as_bytes(),
+        false,
+    )
+    .expect("a valid configuration");
+    {
+        let slot = crate::scan_config::shared_config(&shared);
+        let mut live = slot.lock();
+        let applied = crate::scan_library::apply(&[&passive], &live, 1, 1);
+        *live = applied.config;
+    }
+    run_task(&shared, items(port));
+    let passive_hits = hits.load(Ordering::SeqCst);
+    assert!(default_hits > 50, "default scan requests: {default_hits}");
+    assert!(
+        passive_hits <= 2,
+        "passive-only sent {passive_hits} requests, the default scan {default_hits}"
+    );
+    let filter = crate::scan_config::shared_config(&shared)
+        .lock()
+        .issues
+        .clone()
+        .expect("the passive-only selection is installed");
+    for issue in shared.issues.lock().iter() {
+        assert!(
+            webprobe_support::scan_filter::filter_allows(&filter, &issue.name, false),
+            "an issue the passive-only selection excludes: {}",
+            issue.name
+        );
+    }
 }

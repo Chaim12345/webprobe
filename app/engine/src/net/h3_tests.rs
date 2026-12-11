@@ -37,6 +37,15 @@ fn an_advertised_origin_answers_over_http3_when_switched_on() {
     assert!(resp.starts_with("HTTP/1.1 200\r\n"), "{resp}");
     assert!(resp.contains("x-echo-path: /h3/item\r\n"), "{resp}");
     assert!(resp.ends_with("Content-Length: 4\r\n\r\nGET "), "{resp}");
+    // F-27 slice 3: the exchange is timed, as an HTTP/1 one is.
+    let timing = up.timing.expect("an HTTP/3 send is timed");
+    let (first, end) = (timing.start_nanos.unwrap(), timing.end_nanos.unwrap());
+    assert!(first > 0 && first <= end, "{timing:?}");
+    let now = webprobe_support::util::now_millis();
+    assert!(
+        timing.sent_ms <= now && now - timing.sent_ms < 60_000,
+        "{timing:?}"
+    );
 }
 
 #[test]
@@ -151,4 +160,25 @@ fn the_http3_switch_round_trips_through_the_project_file() {
     let json = serde_json::to_string(&on).unwrap();
     let back: crate::project::ProjectProxy = serde_json::from_str(&json).unwrap();
     assert!(back.http3);
+}
+
+/// F-27 slice 3: HTTP/3 sends share a pooled QUIC connection while
+/// keep-alive is on, and each opens its own while it is off.
+#[test]
+fn http3_sends_share_a_pooled_connection_under_keep_alive() {
+    for (keep_alive, want) in [(true, 1), (false, 3)] {
+        let (h3_port, _, connections) = webprobe_h3::test_origin::counting_origin();
+        let tcp = closed_tcp_port();
+        let shared = advertised(tcp, h3_port, true);
+        shared.conn.keep_alive.store(keep_alive, Ordering::SeqCst);
+        for _ in 0..3 {
+            let up = send_tls_raw(&shared, "localhost", tcp, GET);
+            assert_eq!(up.protocol, "HTTP/3", "{:?}", up.error);
+        }
+        assert_eq!(
+            connections.load(Ordering::SeqCst),
+            want,
+            "keep-alive {keep_alive}"
+        );
+    }
 }

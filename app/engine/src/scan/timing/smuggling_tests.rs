@@ -183,3 +183,71 @@ fn a_real_te_backend_hangs_on_the_cl_te_attack() {
         (Technique::NoModification, Variant::ClTe)
     );
 }
+
+/// #1300: the H2_TE attack ends in an unfinished 15-byte chunk; its HTTP/2
+/// form keeps the chunked body and the Transfer-Encoding header (in a
+/// header value after a CRLF for HTTP2_CRLF_BOOGALOO), drops Host,
+/// Content-Length and Connection, and is sent verbatim.
+#[test]
+fn h2_te_probes_carry_the_transfer_encoding_header_or_a_crlf_value() {
+    let c = control(REQ, Technique::NoModification);
+    let a = attack(&c, Variant::H2Te);
+    assert!(a.ends_with("\r\n1\r\nZ\r\nF\r\n\r\n"), "{a}");
+    let plain = h2_request(&a, Technique::NoModification).unwrap();
+    assert!(plain.verbatim);
+    assert_eq!(plain.method, "POST");
+    assert!(plain.body.ends_with(b"1\r\nZ\r\nF\r\n\r\n"));
+    let names: Vec<String> = plain
+        .headers
+        .iter()
+        .map(|(k, _)| k.to_ascii_lowercase())
+        .collect();
+    assert!(
+        names.contains(&"transfer-encoding".to_string()),
+        "{names:?}"
+    );
+    for gone in ["host", "content-length", "connection"] {
+        assert!(!names.contains(&gone.to_string()), "{gone}: {names:?}");
+    }
+    assert!(!plain.authority.is_empty());
+    let crlf = h2_request(&a, Technique::Http2CrlfBoogaloo).unwrap();
+    assert!(
+        !crlf
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("transfer-encoding"))
+    );
+    let (name, value) = crlf
+        .headers
+        .iter()
+        .find(|(_, v)| v.contains('\r'))
+        .expect("a CRLF header");
+    assert!(name.starts_with("x-"));
+    assert_eq!(value, "x\r\nTransfer-Encoding: chunked");
+    // Evidence text shows the CRLF escaped, on one line.
+    let text = h2_text(&crlf);
+    assert!(
+        text.contains(": x\\r\\nTransfer-Encoding: chunked\r\n"),
+        "{text}"
+    );
+    assert!(text.starts_with("POST ") && text.contains(" HTTP/2\r\n"));
+}
+
+/// A host that does not speak HTTP/2 is a miss after one probe.
+#[test]
+fn h2_te_stops_on_a_host_without_http2() {
+    struct NoH2(usize);
+    impl H2Send for NoH2 {
+        type Evidence = ();
+        fn send_h2(&mut self, _: &webprobe_h2::h2::H2Request, _: Option<Duration>) -> H2Sent<()> {
+            self.0 += 1;
+            H2Sent::NotH2
+        }
+    }
+    let mut s = NoH2(0);
+    assert!(matches!(
+        run_h2_smuggling_timeout(&mut s, REQ, ATTACK_TIMEOUT),
+        SmuggleOutcome::Miss
+    ));
+    assert_eq!(s.0, 1);
+}

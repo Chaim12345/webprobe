@@ -258,6 +258,7 @@ pub mod code;
 pub mod os;
 pub mod smuggling;
 pub mod sql;
+pub mod ssjs;
 
 #[cfg(test)]
 mod tests;

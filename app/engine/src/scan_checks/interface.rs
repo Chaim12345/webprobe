@@ -63,6 +63,13 @@ pub trait RequestCheck: Sync {
     fn consumes_cached_dom_after_stop(&self) -> bool {
         false
     }
+    /// Runs on its own thread from the start of the audit, beside every
+    /// other phase, instead of in the request phase ([`run_beside_checks`]).
+    /// For a check that waits a long time on its own connection, as Burp's
+    /// client-side desync pause pass does while the rest of its audit goes on.
+    fn beside(&self) -> bool {
+        false
+    }
     fn run(&self, cx: &ScanCtx);
 }
 
@@ -91,6 +98,7 @@ pub static POINT_CHECKS: &[&dyn PointCheck] = &[
     &SqlBooleanInjection,
     &SqlTimeInjection,
     &CodeInjectionTime,
+    &ServerSideJsInjection,
     &XmlInjectionOob,
     &XmlInjectionError,
     &LdapInjection,
@@ -158,6 +166,8 @@ pub static REQUEST_CHECKS: &[&dyn RequestCheck] = &[
     &GraphqlEndpointDiscovered,
     &cache::WebCachePoisoning,
     &cache::WebCacheDeception,
+    // #1419: last, so no existing check changes its place in the order.
+    &ClientSideDesync,
 ];
 
 /// Whether `check` audits `ip` under `config`: the point type suits it,

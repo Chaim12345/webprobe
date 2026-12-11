@@ -33,6 +33,12 @@ pub fn rnd_lower(n: usize) -> String {
 /// burp.Zcub's alphabet; Burp's Collaborator-style ids use it too.
 const ALNUM36: &str = "abcdefghijklmnopqrstuvwxyz0123456789";
 
+/// Random lowercase letters and digits (Burp's `Zo1.ZK`, as in the
+/// server-side JavaScript canaries `d98nm`, `st8j9`).
+pub fn rnd_alnum(n: usize) -> String {
+    rnd_from(ALNUM36.as_bytes(), n)
+}
+
 /// A random id in the a-z0-9 alphabet (the id Burp's Zie.ZS hands out when
 /// no Collaborator rewrites it).
 pub use webprobe_support::util::rnd_id;

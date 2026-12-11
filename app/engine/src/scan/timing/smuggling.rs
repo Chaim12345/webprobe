@@ -1,7 +1,11 @@
 //! Request smuggling, TIMEOUT detection (51467 `Zg3d.Z_`, permutations
-//! `Zpmx`, probe shapes `Zqv.Zo` / `Zuox` / `Zx5i`). HTTP/1 variants only:
-//! the HTTP/2 one (H2_TE with `HTTP2_CRLF_BOOGALOO`) needs an HTTP/2 sender
-//! that sends a header value carrying CRLF, which is not ported yet.
+//! `Zpmx`, probe shapes `Zqv.Zo` / `Zuox` / `Zx5i`). The HTTP/1 variants
+//! (CL.TE, TE.CL) go as text on fresh HTTP/1 connections; the HTTP/2 one
+//! (H2_TE, with NO_MODIFICATION and `HTTP2_CRLF_BOOGALOO`) goes as an
+//! [`H2Request`] whose headers are sent verbatim (#1300), to a host that
+//! negotiates HTTP/2. Burp's table lists the two H2_TE permutations after
+//! the HTTP/1 ones; the order inside its filtered list was not read, so
+//! running them last is inferred.
 //!
 //! An attack whose Content-Length and Transfer-Encoding disagree makes a
 //! back-end that reads the other header wait for input that never comes;
@@ -9,6 +13,7 @@
 //! Burp's fixed order must all behave that way.
 
 use std::time::Duration;
+use webprobe_h2::h2::H2Request;
 
 /// How the Transfer-Encoding header is obfuscated (`Zbbj`, mutation shapes
 /// from the `Zsne` classes).
@@ -21,6 +26,10 @@ pub enum Technique {
     GangsterGareth,
     KillerChunks,
     BourneIdentity,
+    /// H2_TE only: a random header whose value is CRLF then the
+    /// Transfer-Encoding header, which a downgrading front-end may write out
+    /// as a header line of its own.
+    Http2CrlfBoogaloo,
 }
 
 impl Technique {
@@ -40,7 +49,12 @@ impl Technique {
 pub enum Variant {
     ClTe,
     TeCl,
+    /// HTTP/2 front-end, Transfer-Encoding back-end.
+    H2Te,
 }
+
+/// The H2_TE techniques, in Burp's table order.
+pub const H2_TECHNIQUES: [Technique; 2] = [Technique::NoModification, Technique::Http2CrlfBoogaloo];
 
 /// The fixed request order: attack, control, attack, control, control,
 /// attack, control, attack.
@@ -73,6 +87,9 @@ fn te_lines(t: Technique) -> (String, bool) {
             false,
         ),
         Technique::BourneIdentity => ("Transfer-Encoding: chunked, identity".into(), false),
+        // Only meaningful over HTTP/2 (see `h2_request`); as text it is the
+        // plain header.
+        Technique::Http2CrlfBoogaloo => ("Transfer-Encoding: chunked".into(), false),
     }
 }
 
@@ -145,6 +162,10 @@ pub fn attack(control: &str, v: Variant) -> String {
             None => body.to_string(),
         },
         Variant::TeCl => format!("{body}X"),
+        Variant::H2Te => match body.strip_suffix("0\r\n\r\n") {
+            Some(rest) => format!("{rest}1\r\nZ\r\nF\r\n\r\n"),
+            None => body.to_string(),
+        },
     };
     let head: Vec<String> = head
         .split("\r\n")
@@ -157,6 +178,73 @@ pub fn attack(control: &str, v: Variant) -> String {
         })
         .collect();
     format!("{}\r\n\r\n{body}", head.join("\r\n"))
+}
+
+/// The HTTP/2 form of a control or attack built for `t` (H2_TE): its
+/// headers except Host, Content-Length and Connection, sent verbatim, the
+/// chunked body as it is. `HTTP2_CRLF_BOOGALOO` moves the Transfer-Encoding
+/// header into the value of a random header, after a CRLF.
+pub fn h2_request(text: &str, t: Technique) -> Option<H2Request> {
+    let (head, body) = text.split_once("\r\n\r\n")?;
+    let mut lines = head.split("\r\n");
+    let mut first = lines.next()?.splitn(3, ' ');
+    let (method, path) = (first.next()?, first.next()?);
+    let mut authority = String::new();
+    let mut headers = Vec::new();
+    for line in lines {
+        let (name, value) = line.split_once(':')?;
+        let (name, value) = (name.trim(), value.trim());
+        match name.to_ascii_lowercase().as_str() {
+            "host" => authority = value.to_string(),
+            "content-length" | "connection" => {}
+            "transfer-encoding" if t == Technique::Http2CrlfBoogaloo => headers.push((
+                format!("x-{}", rnd(5)),
+                format!("x\r\nTransfer-Encoding: {value}"),
+            )),
+            _ => headers.push((name.to_string(), value.to_string())),
+        }
+    }
+    Some(H2Request {
+        method: method.to_string(),
+        scheme: "https".into(),
+        authority,
+        path: path.to_string(),
+        headers,
+        body: body.as_bytes().to_vec(),
+        connection: None,
+        verbatim: true,
+    })
+}
+
+/// An HTTP/2 probe as evidence text, a CR or LF inside a header value shown
+/// escaped so it does not read as a header line of its own.
+pub fn h2_text(req: &H2Request) -> String {
+    let mut out = format!(
+        "{} {} HTTP/2\r\nHost: {}\r\n",
+        req.method, req.path, req.authority
+    );
+    for (k, v) in &req.headers {
+        let v = v.replace('\r', "\\r").replace('\n', "\\n");
+        out.push_str(&format!("{k}: {v}\r\n"));
+    }
+    out.push_str(&format!("Content-Length: {}\r\n\r\n", req.body.len()));
+    out.push_str(&String::from_utf8_lossy(&req.body));
+    out
+}
+
+/// Sends one HTTP/2 probe on a fresh connection.
+pub trait H2Send {
+    type Evidence;
+    fn send_h2(&mut self, req: &H2Request, timeout: Option<Duration>) -> H2Sent<Self::Evidence>;
+}
+
+/// What an HTTP/2 send gave.
+pub enum H2Sent<E> {
+    /// The response (empty when none came back) and its evidence.
+    Answered(Vec<u8>, E),
+    /// The host does not speak HTTP/2: no H2_TE permutation applies.
+    NotH2,
+    Stopped,
 }
 
 /// Sends one probe on a fresh HTTP/1 connection. `None` means the scan
@@ -184,6 +272,43 @@ pub enum SmuggleOutcome<E> {
     Stopped,
 }
 
+/// One permutation's outcome.
+enum Confirm<E> {
+    Hit(E, E),
+    /// An attack was answered: try the next permutation.
+    Failed,
+    Unreliable,
+    Stopped,
+}
+
+/// `Zg3d.Z_` for one permutation: the eight requests in [`SEQUENCE`];
+/// `send(true)` sends the attack, `send(false)` the control. Every attack
+/// must go unanswered and every control be answered.
+fn confirm<E>(mut send: impl FnMut(bool) -> Option<(Vec<u8>, E)>) -> Confirm<E> {
+    let mut last_control = None;
+    let mut first_attack = None;
+    for is_attack in SEQUENCE {
+        let Some((resp, ev)) = send(is_attack) else {
+            return Confirm::Stopped;
+        };
+        if is_attack {
+            if !resp.is_empty() {
+                return Confirm::Failed;
+            }
+            first_attack.get_or_insert(ev);
+        } else {
+            if resp.is_empty() {
+                return Confirm::Unreliable;
+            }
+            last_control.get_or_insert(ev);
+        }
+    }
+    match (last_control, first_attack) {
+        (Some(c), Some(a)) => Confirm::Hit(c, a),
+        _ => Confirm::Failed,
+    }
+}
+
 /// `Zg3d.Z_` over every HTTP/1 permutation in turn.
 pub fn run_smuggling_timeout<S: RawSend>(
     s: &mut S,
@@ -194,39 +319,74 @@ pub fn run_smuggling_timeout<S: RawSend>(
         for v in [Variant::ClTe, Variant::TeCl] {
             let c = control(req, t);
             let a = attack(&c, v);
-            let mut last_control = None;
-            let mut first_attack = None;
-            let mut passed = true;
-            for is_attack in SEQUENCE {
-                let sent = if is_attack {
+            let outcome = confirm(|is_attack| {
+                if is_attack {
                     s.send(&a, Some(attack_timeout))
                 } else {
                     s.send(&c, None)
-                };
-                let Some((resp, ev)) = sent else {
-                    return SmuggleOutcome::Stopped;
-                };
-                if is_attack {
-                    if !resp.is_empty() {
-                        passed = false;
-                        break;
-                    }
-                    first_attack.get_or_insert(ev);
-                } else {
-                    if resp.is_empty() {
-                        return SmuggleOutcome::Unreliable;
-                    }
-                    last_control.get_or_insert(ev);
                 }
+            });
+            match outcome {
+                Confirm::Hit(control, attack) => {
+                    return SmuggleOutcome::Hit(SmuggleHit {
+                        technique: t,
+                        variant: v,
+                        control,
+                        attack,
+                    });
+                }
+                Confirm::Failed => {}
+                Confirm::Unreliable => return SmuggleOutcome::Unreliable,
+                Confirm::Stopped => return SmuggleOutcome::Stopped,
             }
-            if passed && let (Some(control), Some(attack)) = (last_control, first_attack) {
+        }
+    }
+    SmuggleOutcome::Miss
+}
+
+/// `Zg3d.Z_` over the H2_TE permutations, for a host that speaks HTTP/2
+/// (a host that does not is a miss, as Burp filters these permutations
+/// out for it).
+pub fn run_h2_smuggling_timeout<S: H2Send>(
+    s: &mut S,
+    req: &str,
+    attack_timeout: Duration,
+) -> SmuggleOutcome<S::Evidence> {
+    for t in H2_TECHNIQUES {
+        let c = control(req, Technique::NoModification);
+        let a = attack(&c, Variant::H2Te);
+        let (Some(c), Some(a)) = (h2_request(&c, t), h2_request(&a, t)) else {
+            return SmuggleOutcome::Miss;
+        };
+        let mut not_h2 = false;
+        let outcome = confirm(|is_attack| {
+            let sent = if is_attack {
+                s.send_h2(&a, Some(attack_timeout))
+            } else {
+                s.send_h2(&c, None)
+            };
+            match sent {
+                H2Sent::Answered(resp, ev) => Some((resp, ev)),
+                H2Sent::NotH2 => {
+                    not_h2 = true;
+                    None
+                }
+                H2Sent::Stopped => None,
+            }
+        });
+        match outcome {
+            Confirm::Hit(control, attack) => {
                 return SmuggleOutcome::Hit(SmuggleHit {
                     technique: t,
-                    variant: v,
+                    variant: Variant::H2Te,
                     control,
                     attack,
                 });
             }
+            Confirm::Failed => {}
+            Confirm::Stopped if not_h2 => return SmuggleOutcome::Miss,
+            Confirm::Unreliable => return SmuggleOutcome::Unreliable,
+            Confirm::Stopped => return SmuggleOutcome::Stopped,
         }
     }
     SmuggleOutcome::Miss

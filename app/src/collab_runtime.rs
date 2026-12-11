@@ -97,6 +97,14 @@ fn run(shared: Arc<Shared>, state: Arc<Mutex<CollaboratorState>>, stop: Arc<Atom
             break;
         }
         if shared.oob.is_wanted() {
+            {
+                // Mail reaches a payload through a Collaborator server or
+                // the local SMTP listener (F-05, #1299).
+                let collab = state.lock();
+                shared
+                    .oob
+                    .set_mail(collab.remote_server().is_some() || collab.smtp.is_running());
+            }
             refill(&shared, &state, &stop);
         }
         if Instant::now() >= next_match {

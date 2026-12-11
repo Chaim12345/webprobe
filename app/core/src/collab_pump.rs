@@ -58,6 +58,8 @@ pub fn start_with_token(
         .map_err(PumpError::Register)?;
     let (until_tx, until_rx) = std::sync::mpsc::channel::<Instant>();
     shared.oob.set_supplier(true);
+    // An interactsh server receives mail for its payload domains.
+    shared.oob.set_mail(true);
     let engine = shared.clone();
     let worker = crate::util::spawn_contained("collaborator-pump", move || {
         let mut until: Option<Instant> = None;

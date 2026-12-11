@@ -178,25 +178,27 @@ pub fn start_active_scan_collecting(
                     host_scope,
                     collect_gen,
                 );
-                checks::run_stored_seeding(&cx, &points);
-                if shared.scan_cfg.concurrency() > 1 {
-                    // AR-05: the request-level checks do not wait for the
-                    // insertion points; they run beside them.
-                    let context = crate::net::SendContext::capture();
-                    std::thread::scope(|scope| {
-                        scope.spawn(|| {
-                            let _worker = webprobe_support::util::enter_worker("scan-request");
-                            let _context = context.install();
-                            checks::run_request_checks(&cx);
+                checks::with_beside_checks(&cx, || {
+                    checks::run_stored_seeding(&cx, &points);
+                    if shared.scan_cfg.concurrency() > 1 {
+                        // AR-05: the request-level checks do not wait for the
+                        // insertion points; they run beside them.
+                        let context = crate::net::SendContext::capture();
+                        std::thread::scope(|scope| {
+                            scope.spawn(|| {
+                                let _worker = webprobe_support::util::enter_worker("scan-request");
+                                let _context = context.install();
+                                checks::run_request_checks(&cx);
+                            });
+                            checks::run_point_checks(&cx, &points);
                         });
+                    } else {
                         checks::run_point_checks(&cx, &points);
-                    });
-                } else {
-                    checks::run_point_checks(&cx, &points);
-                    checks::run_request_checks(&cx);
-                }
-                checks::run_extension_checks(&cx, &points);
-                checks::run_bcheck_checks(&cx, &points);
+                        checks::run_request_checks(&cx);
+                    }
+                    checks::run_extension_checks(&cx, &points);
+                    checks::run_bcheck_checks(&cx, &points);
+                });
                 // A scan on its own runs stage A4 now; a batch runs it once its
                 // last item is done (`run_stored_stage_claimed`).
                 if !shared.scan.run().stored.in_batch() {
@@ -444,10 +446,12 @@ impl ExperimentalEngine {
                 0,
             );
             let baseline_complete = cx.baseline.resp.is_some();
-            checks::run_stored_seeding(&cx, &points);
-            checks::run_point_checks(&cx, &points);
-            checks::run_request_checks(&cx);
-            checks::run_extension_checks(&cx, &points);
+            checks::with_beside_checks(&cx, || {
+                checks::run_stored_seeding(&cx, &points);
+                checks::run_point_checks(&cx, &points);
+                checks::run_request_checks(&cx);
+                checks::run_extension_checks(&cx, &points);
+            });
             baseline_complete
         }));
         drop(installed);
@@ -547,6 +551,40 @@ pub fn pooled_oob(shared: &Shared, req_raw: &[u8]) -> Vec<(String, String, Strin
         .into_iter()
         .zip(ids)
         .map(|(slot, (token, dns))| (slot, token, dns))
+        .collect()
+}
+
+/// Burp's SMTP header injection pairs for a plain audit (F-05, #1299): two
+/// pooled payloads per URL parameter, as "Do active scan" mints them, when
+/// the pooled payloads can receive mail. Empty otherwise, or when the pool
+/// cannot cover every parameter.
+pub fn pooled_smtp(shared: &Shared, req_raw: &[u8]) -> Vec<SmtpOob> {
+    if !shared.oob.mail() {
+        return Vec::new();
+    }
+    let parts = util::parse_http(req_raw);
+    let names: Vec<String> = query_params(&parts.path)
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    if names.is_empty() {
+        return Vec::new();
+    }
+    shared.wake();
+    let ids = shared
+        .oob
+        .take(names.len() * 2, std::time::Duration::from_millis(1500));
+    if ids.len() < names.len() * 2 {
+        return Vec::new();
+    }
+    names
+        .into_iter()
+        .zip(ids.chunks(2))
+        .map(|(param, pair)| SmtpOob {
+            param,
+            simple: pair[0].clone(),
+            enclosed: pair[1].clone(),
+        })
         .collect()
 }
 
@@ -1496,7 +1534,8 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
         add_passive_issues(shared, passive);
         records.update(e.id, |r| r.passive = Some(super::audit_record::Phase::Done));
         let oob = pooled_oob(shared, &e.req_raw);
-        start_active_scan_collecting(shared.clone(), e, &oob, &[], collect_gen);
+        let smtp = pooled_smtp(shared, &e.req_raw);
+        start_active_scan_collecting(shared.clone(), e, &oob, &smtp, collect_gen);
         // start_active_scan claims the scanner before it returns.
         shared.scan.wait_idle(None);
     }

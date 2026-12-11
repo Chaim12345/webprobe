@@ -14,8 +14,12 @@
 //! HTTP capture binds a loopback `TcpListener` and parses the request line,
 //! headers, declared body (Content-Length or chunked), while DNS capture binds a
 //! loopback `UdpSocket`, parses the first question, records it, and answers A
-//! queries with 127.0.0.1. Both workers share state through `Arc`, `Mutex`, and
-//! `AtomicBool`, so stopping a listener is explicit and prompt.
+//! queries with 127.0.0.1. SMTP capture (F-05, #1299) binds a loopback
+//! `TcpListener`, speaks enough SMTP for a mail relay to hand over a message
+//! (EHLO/HELO, MAIL, RCPT, DATA, RSET, NOOP, QUIT) and records each message
+//! with the payload id from a recipient domain. The workers share state
+//! through `Arc`, `Mutex`, and `AtomicBool`, so stopping a listener is
+//! explicit and prompt.
 
 mod polling;
 
@@ -32,6 +36,8 @@ use webprobe_support::sync::Mutex;
 pub const DEFAULT_HTTP_PORT: u16 = 8090;
 /// A non-privileged DNS port; point a DNS client at this port explicitly.
 pub const DEFAULT_DNS_PORT: u16 = 15353;
+/// A non-privileged SMTP port (25 needs root); point the relay at it.
+pub const DEFAULT_SMTP_PORT: u16 = 2525;
 /// Bound on retained interactions, so a noisy probe cannot grow memory forever.
 pub const MAX_INTERACTIONS: usize = 500;
 /// Seconds between polls of an interactsh server unless set otherwise.
@@ -48,6 +54,10 @@ const DNS_READ_TIMEOUT: Duration = Duration::from_millis(150);
 const DNS_TTL_SECS: u32 = 30;
 const MAX_DNS_PACKET: usize = 4096;
 const DNS_HEADER_LEN: usize = 12;
+const SMTP_LINE_MAX: usize = 4096;
+const SMTP_CONVERSATION_MAX: usize = 64 * 1024;
+const SMTP_READ_TIMEOUT: Duration = Duration::from_millis(250);
+const SMTP_SESSION_DEADLINE: Duration = Duration::from_secs(10);
 const HTTP_OK_BODY: &str = "Local Collaborator capture: the request was recorded.\n\
      This listener is loopback-only; no public callback service is involved.\n";
 
@@ -113,7 +123,8 @@ impl DnsInteraction {
     }
 }
 
-/// One SMTP conversation reported by the public interactsh server.
+/// One SMTP conversation, reported by the public interactsh server or
+/// captured by the loopback SMTP listener.
 #[derive(Clone, Debug, Default)]
 pub struct SmtpInteraction {
     pub from: String,
@@ -522,11 +533,111 @@ impl Default for DnsCapture {
     }
 }
 
+/// Loopback SMTP capture server (F-05, #1299). Stopped by default until
+/// explicitly started; it accepts every message and delivers none.
+pub struct SmtpCapture {
+    pub port: u16,
+    shared: Arc<CaptureShared>,
+    handle: Option<JoinHandle<()>>,
+    bound: Option<SocketAddr>,
+}
+
+impl SmtpCapture {
+    fn new(port: u16) -> Self {
+        Self {
+            port,
+            shared: Arc::new(CaptureShared::new(Arc::new(InteractionLog::new()))),
+            handle: None,
+            bound: None,
+        }
+    }
+
+    pub fn is_running(&self) -> bool {
+        self.shared.running.load(Ordering::SeqCst)
+    }
+
+    pub fn bound_addr(&self) -> Option<SocketAddr> {
+        self.bound
+    }
+
+    pub fn last_error(&self) -> Option<String> {
+        self.shared.last_error()
+    }
+
+    fn start(&mut self, log: Arc<InteractionLog>) -> Result<u16, ListenerError> {
+        self.stop();
+        self.shared = Arc::new(CaptureShared::new(log));
+        let fail = |shared: &CaptureShared, error: ListenerError| {
+            shared.set_error(error.to_string());
+            Err(error)
+        };
+        let requested = SocketAddr::from((Ipv4Addr::LOCALHOST, self.port));
+        let listener = match TcpListener::bind(requested) {
+            Ok(listener) => listener,
+            Err(error) => {
+                let message = format!("SMTP bind 127.0.0.1:{} failed: {error}", self.port);
+                return fail(&self.shared, ListenerError::Bind(message));
+            }
+        };
+        if let Err(error) = listener.set_nonblocking(true) {
+            let message = format!("SMTP listener could not become non-blocking: {error}");
+            return fail(&self.shared, ListenerError::Setup(message));
+        }
+        let local = match listener.local_addr() {
+            Ok(address) => address,
+            Err(error) => {
+                let message = format!("SMTP listener local address unavailable: {error}");
+                return fail(&self.shared, ListenerError::Setup(message));
+            }
+        };
+        self.port = local.port();
+        self.shared.clear_error();
+        self.shared.running.store(true, Ordering::SeqCst);
+        let shared = Arc::clone(&self.shared);
+        match webprobe_support::util::try_spawn_named("collab-smtp", move || {
+            smtp_loop(listener, shared)
+        }) {
+            Ok(handle) => {
+                self.handle = Some(handle);
+                self.bound = Some(local);
+                Ok(local.port())
+            }
+            Err(error) => {
+                self.shared.running.store(false, Ordering::SeqCst);
+                self.bound = None;
+                let message = format!("SMTP worker could not start: {error}");
+                fail(&self.shared, ListenerError::Thread(message))
+            }
+        }
+    }
+
+    fn stop(&mut self) {
+        self.shared.running.store(false, Ordering::SeqCst);
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        self.bound = None;
+    }
+}
+
+impl Drop for SmtpCapture {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+impl Default for SmtpCapture {
+    fn default() -> Self {
+        Self::new(DEFAULT_SMTP_PORT)
+    }
+}
+
 /// Top-level state for the local Collaborator alternative. The UI owns this
 /// value; listener threads hold `Arc` clones of their own capture state.
 pub struct CollaboratorState {
     pub http: HttpCapture,
     pub dns: DnsCapture,
+    pub smtp: SmtpCapture,
     log: Arc<InteractionLog>,
     payloads: Vec<Payload>,
     /// Selected interaction id, shown in the detail pane.
@@ -636,11 +747,14 @@ impl CollaboratorState {
         // chronological stream, like the Montoya client's interaction list.
         let mut http = HttpCapture::new(DEFAULT_HTTP_PORT);
         let mut dns = DnsCapture::new(DEFAULT_DNS_PORT);
+        let mut smtp = SmtpCapture::new(DEFAULT_SMTP_PORT);
         http.shared = Arc::new(CaptureShared::new(Arc::clone(&log)));
         dns.shared = Arc::new(CaptureShared::new(Arc::clone(&log)));
+        smtp.shared = Arc::new(CaptureShared::new(Arc::clone(&log)));
         Self {
             http,
             dns,
+            smtp,
             log,
             payloads: Vec::new(),
             selected: None,
@@ -689,9 +803,24 @@ impl CollaboratorState {
         self.dns.stop();
     }
 
+    pub fn start_smtp(&mut self) -> Result<u16, ListenerError> {
+        self.start_smtp_on(self.smtp.port)
+    }
+
+    pub fn start_smtp_on(&mut self, port: u16) -> Result<u16, ListenerError> {
+        self.smtp.port = port;
+        let log = Arc::clone(&self.log);
+        self.smtp.start(log)
+    }
+
+    pub fn stop_smtp(&mut self) {
+        self.smtp.stop();
+    }
+
     pub fn stop_all(&mut self) {
         self.stop_http();
         self.stop_dns();
+        self.stop_smtp();
         self.stop_remote();
     }
 
@@ -1236,64 +1365,75 @@ fn write_http_response(stream: &mut TcpStream, status: &str, body: &str) -> io::
     stream.flush()
 }
 
-fn http_loop(listener: TcpListener, shared: Arc<CaptureShared>) {
+/// Accepts loopback connections until the listener is stopped, handing
+/// each to `serve` on this thread (HTTP and SMTP capture).
+fn accept_loop(
+    listener: TcpListener,
+    shared: &CaptureShared,
+    protocol: &str,
+    mut serve: impl FnMut(TcpStream, SocketAddr),
+) {
     while shared.running.load(Ordering::Relaxed) {
         match listener.accept() {
-            Ok((mut stream, peer)) => {
-                let _ = stream.set_read_timeout(Some(HTTP_READ_TIMEOUT));
-                let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
-                let _ = stream.set_nodelay(true);
-                match read_http_request(&mut stream, &shared) {
-                    Ok(request) => {
-                        let token = token_from_path(&request.target)
-                            .or_else(|| request.header("host").and_then(token_from_host));
-                        shared.log.record(
-                            unix_secs(),
-                            peer.to_string(),
-                            token.clone(),
-                            InteractionDetail::Http(HttpInteraction {
-                                method: request.method,
-                                target: request.target,
-                                version: request.version,
-                                headers: request.headers,
-                                body: request.body,
-                            }),
-                        );
-                        // A known id gets its in-band marker back, so a target
-                        // that fetches the URL and returns the content is
-                        // seen in-band (Out-of-band resource load, burp.Zsrh).
-                        let body = match &token {
-                            Some(t) => format!("<html><body>{}</body></html>\n", inband_marker(t)),
-                            None => HTTP_OK_BODY.to_string(),
-                        };
-                        if let Err(error) = write_http_response(&mut stream, "200 OK", &body) {
-                            shared.set_error(format!("HTTP response to {peer} failed: {error}"));
-                        }
-                    }
-                    Err(error) => {
-                        shared.set_error(format!("HTTP request from {peer}: {error}"));
-                        let message = format!("Local Collaborator: {error}\n");
-                        if let Err(write_error) =
-                            write_http_response(&mut stream, "400 Bad Request", &message)
-                        {
-                            shared.set_error(format!(
-                                "HTTP error response to {peer} failed: {write_error}"
-                            ));
-                        }
-                    }
-                }
-            }
+            Ok((stream, peer)) => serve(stream, peer),
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 thread::sleep(HTTP_ACCEPT_SLEEP);
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
             Err(error) => {
-                shared.set_error(format!("HTTP accept failed: {error}"));
+                shared.set_error(format!("{protocol} accept failed: {error}"));
                 break;
             }
         }
     }
     shared.running.store(false, Ordering::SeqCst);
+}
+
+fn http_loop(listener: TcpListener, shared: Arc<CaptureShared>) {
+    accept_loop(listener, &shared, "HTTP", |mut stream, peer| {
+        let _ = stream.set_read_timeout(Some(HTTP_READ_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+        let _ = stream.set_nodelay(true);
+        match read_http_request(&mut stream, &shared) {
+            Ok(request) => {
+                let token = token_from_path(&request.target)
+                    .or_else(|| request.header("host").and_then(token_from_host));
+                shared.log.record(
+                    unix_secs(),
+                    peer.to_string(),
+                    token.clone(),
+                    InteractionDetail::Http(HttpInteraction {
+                        method: request.method,
+                        target: request.target,
+                        version: request.version,
+                        headers: request.headers,
+                        body: request.body,
+                    }),
+                );
+                // A known id gets its in-band marker back, so a target
+                // that fetches the URL and returns the content is
+                // seen in-band (Out-of-band resource load, burp.Zsrh).
+                let body = match &token {
+                    Some(t) => format!("<html><body>{}</body></html>\n", inband_marker(t)),
+                    None => HTTP_OK_BODY.to_string(),
+                };
+                if let Err(error) = write_http_response(&mut stream, "200 OK", &body) {
+                    shared.set_error(format!("HTTP response to {peer} failed: {error}"));
+                }
+            }
+            Err(error) => {
+                shared.set_error(format!("HTTP request from {peer}: {error}"));
+                let message = format!("Local Collaborator: {error}\n");
+                if let Err(write_error) =
+                    write_http_response(&mut stream, "400 Bad Request", &message)
+                {
+                    shared.set_error(format!(
+                        "HTTP error response to {peer} failed: {write_error}"
+                    ));
+                }
+            }
+        }
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -1540,6 +1680,171 @@ fn dns_loop(socket: UdpSocket, shared: Arc<CaptureShared>) {
         }
     }
     shared.running.store(false, Ordering::SeqCst);
+}
+
+// ---------------------------------------------------------------------------
+// SMTP listener
+// ---------------------------------------------------------------------------
+
+/// One message (or an envelope the client abandoned) seen by the SMTP
+/// listener.
+#[derive(Debug, Default, PartialEq)]
+struct SmtpMessage {
+    from: String,
+    rcpt: Vec<String>,
+    conversation: String,
+}
+
+/// The address inside `MAIL FROM:<a@b>` / `RCPT TO:<a@b>` (angle brackets
+/// optional, ESMTP parameters after them dropped).
+fn smtp_path(arg: &str) -> String {
+    let arg = arg.trim();
+    match (arg.find('<'), arg.find('>')) {
+        (Some(open), Some(close)) if open < close => arg[open + 1..close].trim().to_string(),
+        _ => arg.split_whitespace().next().unwrap_or("").to_string(),
+    }
+}
+
+/// The payload id of a message: the first label of a recipient's domain
+/// that looks like a generated id (`x@<id>.<server>`), else such a label
+/// anywhere in the message (a relay may rewrite the envelope).
+fn smtp_token(message: &SmtpMessage) -> Option<String> {
+    let from_rcpt = message.rcpt.iter().find_map(|addr| {
+        let domain = addr.rsplit_once('@').map(|(_, d)| d)?;
+        token_from_host(domain)
+    });
+    from_rcpt.or_else(|| {
+        message
+            .conversation
+            .split(|c: char| !(c.is_ascii_alphanumeric() || c == '.'))
+            .flat_map(|word| word.split('.'))
+            .find(|label| looks_like_token(label))
+            .map(str::to_ascii_lowercase)
+    })
+}
+
+/// Runs one SMTP session over `stream`, calling `deliver` for each message
+/// and for an envelope left open when the client goes. Bounded in line
+/// length, conversation size and time; never panics on hostile input.
+fn smtp_session<S: Read + Write>(
+    stream: &mut S,
+    running: &AtomicBool,
+    mut deliver: impl FnMut(SmtpMessage),
+) {
+    let started = Instant::now();
+    let mut message = SmtpMessage::default();
+    let mut in_data = false;
+    let mut pending: Vec<u8> = Vec::new();
+    let mut buf = [0u8; 2048];
+    let say = |stream: &mut S, line: &str| stream.write_all(line.as_bytes()).is_ok();
+    if !say(stream, "220 webprobe-collaborator ESMTP\r\n") {
+        return;
+    }
+    let note = |message: &mut SmtpMessage, line: &str| {
+        if message.conversation.len() + line.len() + 2 <= SMTP_CONVERSATION_MAX {
+            message.conversation.push_str(line);
+            message.conversation.push_str("\r\n");
+        }
+    };
+    let open = |m: &SmtpMessage| !m.from.is_empty() || !m.rcpt.is_empty();
+    'session: loop {
+        if !running.load(Ordering::Relaxed) || started.elapsed() > SMTP_SESSION_DEADLINE {
+            break;
+        }
+        // Serve every complete line already buffered before reading more.
+        // A bare LF ends a line too.
+        while let Some(end) = pending
+            .windows(2)
+            .position(|w| w == b"\r\n")
+            .or_else(|| pending.iter().position(|b| *b == b'\n'))
+        {
+            let crlf = pending.get(end..end + 2) == Some(b"\r\n");
+            let line = String::from_utf8_lossy(&pending[..end]).into_owned();
+            pending.drain(..end + if crlf { 2 } else { 1 });
+            note(&mut message, &line);
+            if in_data {
+                if line == "." {
+                    in_data = false;
+                    deliver(std::mem::take(&mut message));
+                    if !say(stream, "250 OK: message accepted\r\n") {
+                        return;
+                    }
+                }
+                continue;
+            }
+            let (verb, arg) = line.split_at(line.find(' ').unwrap_or(line.len()));
+            let verb = verb.to_ascii_uppercase();
+            let reply = match verb.as_str() {
+                "EHLO" | "HELO" => "250 webprobe-collaborator\r\n",
+                "MAIL" => {
+                    message.from = smtp_path(arg.trim_start().get(5..).unwrap_or(""));
+                    "250 OK\r\n"
+                }
+                "RCPT" => {
+                    message
+                        .rcpt
+                        .push(smtp_path(arg.trim_start().get(3..).unwrap_or("")));
+                    "250 OK\r\n"
+                }
+                "DATA" => {
+                    in_data = true;
+                    "354 End data with <CR><LF>.<CR><LF>\r\n"
+                }
+                "RSET" => {
+                    if open(&message) {
+                        deliver(std::mem::take(&mut message));
+                    }
+                    "250 OK\r\n"
+                }
+                "NOOP" => "250 OK\r\n",
+                "QUIT" => {
+                    let _ = say(stream, "221 Bye\r\n");
+                    break 'session;
+                }
+                _ => "502 Command not implemented\r\n",
+            };
+            if !say(stream, reply) {
+                break 'session;
+            }
+        }
+        if pending.len() > SMTP_LINE_MAX {
+            let _ = say(stream, "500 Line too long\r\n");
+            break;
+        }
+        match stream.read(&mut buf) {
+            Ok(0) => break,
+            Ok(n) => pending.extend_from_slice(&buf[..n]),
+            Err(error)
+                if error.kind() == io::ErrorKind::WouldBlock
+                    || error.kind() == io::ErrorKind::TimedOut
+                    || error.kind() == io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    if open(&message) {
+        deliver(message);
+    }
+}
+
+fn smtp_loop(listener: TcpListener, shared: Arc<CaptureShared>) {
+    accept_loop(listener, &shared, "SMTP", |mut stream, peer| {
+        let _ = stream.set_nonblocking(false);
+        let _ = stream.set_read_timeout(Some(SMTP_READ_TIMEOUT));
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+        let log = Arc::clone(&shared.log);
+        smtp_session(&mut stream, &shared.running, |message| {
+            let token = smtp_token(&message);
+            log.record(
+                unix_secs(),
+                peer.to_string(),
+                token,
+                InteractionDetail::Smtp(SmtpInteraction {
+                    from: message.from,
+                    conversation: message.conversation,
+                }),
+            );
+        });
+    });
 }
 
 // ---------------------------------------------------------------------------
@@ -1991,5 +2296,120 @@ mod tests {
             describe(&i),
             "The Collaborator server received a DNS lookup for the payload abc123. The request was received from IP address 10.0.0.5 at 1970-Jan-01 00:00:00.000 UTC."
         );
+    }
+
+    /// A scripted client for `smtp_session`: reads come from `input`,
+    /// replies collect in `output`.
+    struct Script {
+        input: std::io::Cursor<Vec<u8>>,
+        output: Vec<u8>,
+    }
+
+    impl Read for Script {
+        fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+            self.input.read(buf)
+        }
+    }
+
+    impl Write for Script {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.output.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    fn run_smtp(input: &[u8]) -> (Vec<SmtpMessage>, String) {
+        let mut script = Script {
+            input: std::io::Cursor::new(input.to_vec()),
+            output: Vec::new(),
+        };
+        let mut got = Vec::new();
+        smtp_session(&mut script, &AtomicBool::new(true), |m| got.push(m));
+        (got, String::from_utf8_lossy(&script.output).into_owned())
+    }
+
+    /// F-05 (#1299): one relayed message is one interaction, with the
+    /// envelope, the transcript and the payload id of the recipient domain.
+    #[test]
+    fn smtp_session_records_a_relayed_message_with_its_payload_id() {
+        let id = "0123456789abcdef01234567";
+        let (got, replies) = run_smtp(
+            format!(
+                "EHLO relay.test\r\nMAIL FROM:<app@target.test> SIZE=10\r\nRCPT TO:<x@{id}.collab.test>\r\nDATA\r\nSubject: hi\r\n\r\nbody\r\n.\r\nQUIT\r\n"
+            )
+            .as_bytes(),
+        );
+        assert_eq!(got.len(), 1, "{replies}");
+        assert_eq!(got[0].from, "app@target.test");
+        assert_eq!(got[0].rcpt, [format!("x@{id}.collab.test")]);
+        assert!(got[0].conversation.contains("Subject: hi"));
+        assert_eq!(smtp_token(&got[0]).as_deref(), Some(id));
+        let codes: Vec<&str> = replies.lines().map(|l| &l[..3]).collect();
+        assert_eq!(codes, ["220", "250", "250", "250", "354", "250", "221"]);
+    }
+
+    /// The id can also come from the message when the envelope does not
+    /// carry it; an envelope the client abandons still counts; unknown
+    /// verbs get 502; bare LF lines work; garbage never panics.
+    #[test]
+    fn smtp_session_edge_cases() {
+        let id = "fedcba9876543210fedcba98";
+        let (got, _) = run_smtp(
+            format!(
+                "HELO h\nMAIL FROM:<a@b>\nRCPT TO:<root@localhost>\nDATA\nBcc: x@{id}.oob.test\n.\n"
+            )
+            .as_bytes(),
+        );
+        assert_eq!(got.len(), 1);
+        assert_eq!(smtp_token(&got[0]).as_deref(), Some(id));
+        let (got, replies) = run_smtp(b"HELO h\r\nVRFY x\r\nMAIL FROM:<a@b>\r\n");
+        assert!(replies.contains("502 "), "{replies}");
+        assert_eq!(got.len(), 1, "abandoned envelope");
+        assert_eq!(smtp_token(&got[0]), None);
+        let (got, _) = run_smtp(b"EHLO h\r\nNOOP\r\nQUIT\r\n");
+        assert!(got.is_empty(), "no envelope, no interaction");
+        let (_, replies) = run_smtp(&vec![b'a'; SMTP_LINE_MAX + 10]);
+        assert!(replies.contains("500 Line too long"), "{replies}");
+        bolero::check!().for_each(|bytes: &[u8]| {
+            let _ = run_smtp(bytes);
+        });
+    }
+
+    /// The listener on a real loopback socket feeds the shared log, so the
+    /// interaction shows up beside HTTP and DNS ones, and stops on request.
+    #[test]
+    fn smtp_listener_records_into_the_shared_log() {
+        let mut state = CollaboratorState::new();
+        let port = state.start_smtp_on(0).expect("binds");
+        assert!(state.smtp.is_running());
+        let id = state.generate_payload().token;
+        let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut line = [0u8; 256];
+        let _ = client.read(&mut line).unwrap();
+        client
+            .write_all(
+                format!("HELO t\r\nMAIL FROM:<a@b>\r\nRCPT TO:<z@{id}.local>\r\nDATA\r\nhi\r\n.\r\nQUIT\r\n")
+                    .as_bytes(),
+            )
+            .unwrap();
+        let mut rest = Vec::new();
+        let _ = client.read_to_end(&mut rest);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while state.interaction_count() == 0 && Instant::now() < deadline {
+            thread::sleep(Duration::from_millis(20));
+        }
+        let all = state.interactions();
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].kind(), InteractionKind::Smtp);
+        assert_eq!(all[0].token.as_deref(), Some(id.as_str()));
+        assert!(all[0].headline().starts_with("MAIL FROM a@b"));
+        state.stop_all();
+        assert!(!state.smtp.is_running());
     }
 }

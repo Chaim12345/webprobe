@@ -42,7 +42,8 @@ All of this lives in one `ScanRun` (`scan_state/src/scan_run.rs`, `Shared::scan`
 2. **Stored input and host probes per task.** Each task gets its own stored-input store and attempt scope; nested batches inside one task still share.
 3. **a. Routing (no behaviour change).** The send context carries the task run; `spawn_engine` carries the send context. Tested: a scan started inside a task's run counts its progress there and leaves the default run alone.
    **b-1. Own run per task** (claim opens it; pause, resume and cancel act on it; kept until the task leaves the list).
-   **b-2. Concurrent runner.** Per-run busy claim, settings, error count and host-probe admission; `ScanRun::current_task`; the runner starts each audit task on its own thread. Crawl tasks still run alone (the crawler's state is not yet per task).
+   **b-2. Concurrent runner.** Per-run busy claim, settings, error count and host-probe admission; `ScanRun::current_task`; the runner starts each audit task on its own thread. Crawl tasks first still ran alone.
+   **b-3. Crawl tasks side by side.** The crawler's one piece of shared state was the application-login session: it is now kept per task (`crawl_login::LoginJar`, by task id), so one task's session cookie never reaches another task's site and one task ending does not end another's session. A starting task installs its queued settings and takes its own copy under one lock (`tasks::SettingsHandOff`), and an ending task clears its crawl-only settings under the same lock, so tasks starting together cannot swap settings. Tested: `two_logged_in_crawl_tasks_run_side_by_side_with_their_own_sessions`.
    **c. Enable client-side desync** (#1419) once #1429 is in.
    Former text of b: Claim and run tasks side by side. Dashboard cards read each task's own progress. Register `ClientSideDesync` (#1419) and check that `montoya_scanner_matches_burp` still matches Burp.
 

@@ -1725,15 +1725,33 @@ impl PointCheck for ReflectedXss {
             rec.send(cx, payload, new_req.as_bytes())
         };
         if let Some(hit) = webprobe_xss::run_xss_check(&ip.value, send) {
+            // #1185: Burp 2026.7.3 reported the text/plain + nosniff upload
+            // preview at Information, not High.
+            let unrendered = rec
+                .last(&hit.payload)
+                .and_then(|e| e.response)
+                .and_then(|r| unrendered_media_type(&r));
+            let (severity, note) = match &unrendered {
+                Some(mt) => (
+                    "info",
+                    format!(
+                        " However, the response states the content type {mt} with X-Content-Type-Options: nosniff, so modern browsers are unlikely to render it as markup."
+                    ),
+                ),
+                None => (
+                    reflected_xss_severity(&ip.kind),
+                    " A browser that renders the response as markup would run it; the response type may stop it from rendering.".to_string(),
+                ),
+            };
             cx.report(vec![
                 mk_point(
                     "Cross-site scripting (reflected)",
-                    reflected_xss_severity(&ip.kind),
+                    severity,
                     "Certain",
                     &cx.entry,
                     ip,
                     format!(
-                        "Payload {:?} was reflected unencoded in the response, in reflection context {}. A browser that renders the response as markup would run it; the response type may stop it from rendering.",
+                        "Payload {:?} was reflected unencoded in the response, in reflection context {}.{note}",
                         hit.payload, hit.context
                     ),
                 )

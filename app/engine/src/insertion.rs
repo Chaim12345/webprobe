@@ -195,6 +195,11 @@ fn sniff(s: &str) -> Sniff {
     }
 }
 
+/// `Zxb0.Zh` is JSON for this value (`Zrwg`'s JSON flag).
+pub(crate) fn value_is_json(s: &str) -> bool {
+    sniff(s) == Sniff::Json
+}
+
 /// burp.Zi5p.Zx: URL-encoded content: the text up to the first `&` is
 /// printable and has a non-empty name before an `=`, and so does the
 /// segment after that `&` (one `&` at least).

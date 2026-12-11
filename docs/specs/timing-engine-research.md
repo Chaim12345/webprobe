@@ -479,3 +479,14 @@ Three layers, none needing wall-clock waits longer than a few hundred millisecon
 - [I] Smuggling follow-up classes `Zsbm`, `Zsft`, `Ziux`, `Zw9n` and the CSD gadget matcher `Zg93.ZX` were identified, not fully read.
 - [O] Build mismatch (section 0): re-verify constants against 52685 before claiming exactness.
 - No Oracle time-based payload exists; do not invent one.
+
+## 7. Server-side JavaScript code injection (`Zg_v`), added 2026-12-11
+
+Ported after the owner lifted the no-timing rule. Sources: payload text read from Burp 2026.7.1's own classes (`Zm5i`, `Zesj`, `Zi8w`, `Zr4w`, `Zu7z` static strings), the selection and timing logic from `Ze6i`, `Zg_v`, `Zrrl`, `Zrwg`, and the Normal-speed payloads checked against the 52685 captures in `qa/burp-captures-2026-12-11/timing-spot-check/` (runs 1 to 4). [O]
+
+- Payloads, in order: `Zm5i` double-quoted, appended, Thorough only; `Zcvj` the value with a `"$where":"..."` member added before every `}` outside a string (`Zu7z`), JSON values only; `Zesj` unquoted, replacing an integer value; `Zi8w` single-quoted, appended, at Normal and up, and at Fast for a non-integer value; `Zr4w` `1);...//`, replacing a JSON value, Normal and up.
+- `Zrwg`: a value is JSON only when it is neither an integer nor date-like and `Zxb0.Zh` sniffs JSON.
+- `$$` is a new five-character canary (lowercase letters and digits) for every probe; `%%` is the delay in **milliseconds**. No encoding (`Zw9s.Ze(.., 0)`).
+- One attack of 20 s against the baseline, then 1, 3 or 6 pairs by accuracy of a 2 s control and a 22 s attack (`Zv`, `Zn`, `Zk`; timeout `ZQ` = 24 s). A lost pair moves on to the next payload.
+- Issue (`Zc8d`): High, Firm, evidence = the first attack. Detail `Zwux`: five contexts ("a double-quoted context", "a single-quoted context", "a JSON object in a MongoDB query", "an unquoted context", "a JSON object"), "The name/value pair ... was added to the JSON object in the ..." for the MongoDB case, noun "JavaScript code", and the canary-variable note.
+- [I] The 1/3/6 ladder is read from `Zg_v.Zo`'s switch over the accuracy ordinal; the other timing checks use 2/3/6.

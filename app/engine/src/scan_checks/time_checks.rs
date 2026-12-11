@@ -8,9 +8,11 @@ use crate::scan::timing::code::{code_time_detail, run_code_time_check};
 use crate::scan::timing::os::{os_time_detail, run_os_time_check};
 use crate::scan::timing::payload_html;
 use crate::scan::timing::smuggling::{
-    ATTACK_TIMEOUT, RawSend, SmuggleOutcome, run_smuggling_timeout,
+    ATTACK_TIMEOUT, H2Send, H2Sent, RawSend, SmuggleOutcome, h2_text, run_h2_smuggling_timeout,
+    run_smuggling_timeout,
 };
 use crate::scan::timing::sql::{point_speed, run_sql_time_check, timing_sentence};
+use crate::scan::timing::ssjs::{self, ValueKind, run_ssjs_check, ssjs_detail};
 use crate::scan::timing::{Outcome, Probe, Schedule, Sent, TimedSend, TimingConfig};
 use std::time::Duration;
 
@@ -211,6 +213,76 @@ impl PointCheck for CodeInjectionTime {
     }
 }
 
+/// Server-side JavaScript code injection (Burp `Zg_v`): busy-wait payloads
+/// chosen by the value's kind, confirmed by 2 s / 22 s pairs. Burp's ladder
+/// here is 1, 3 or 6 pairs by accuracy (the other timing checks use 2, 3, 6).
+pub struct ServerSideJsInjection;
+
+impl PointCheck for ServerSideJsInjection {
+    fn id(&self) -> &'static str {
+        "active.server-side-js-injection"
+    }
+    fn issue(&self) -> &'static str {
+        "Server-side JavaScript code injection"
+    }
+    /// burp.Zg_v.Zh: the server-side points SqlErrorInjection takes.
+    fn applies_to(&self, ip: &InsertionPoint) -> bool {
+        SqlErrorInjection.applies_to(ip)
+    }
+    fn server_side(&self) -> bool {
+        true
+    }
+    fn run(&self, cx: &ScanCtx, _st: &mut ScanState, pt: &mut PointRun) {
+        if cx.stopped() {
+            cx.progress();
+            return;
+        }
+        let ip = pt.ip;
+        let (speed, mut cfg) = timing_setup(cx, ip);
+        cfg.repeats = match cx.settings.accuracy {
+            webprobe_variations::Accuracy::MinimizeFalseNegatives => 1,
+            webprobe_variations::Accuracy::Normal => 3,
+            webprobe_variations::Accuracy::MinimizeFalsePositives => 6,
+        };
+        let kind = ValueKind::of(&ip.value, crate::scan::insertion::value_is_json);
+        let list = ssjs::payloads(&ip.value, speed, kind);
+        let mut sender = PointSender { cx, ip };
+        let mut canary = || crate::scan::active_checks::rnd_alnum(5);
+        if let Outcome::Hit(hit) = run_ssjs_check(
+            &mut sender,
+            &ip.value,
+            &list,
+            &ssjs::FIRST,
+            &ssjs::CONFIRM,
+            &cfg,
+            &mut canary,
+        ) {
+            let text = ssjs_detail(
+                hit.context,
+                &ip.describe_short(true),
+                &ip.describe_short(false),
+                &hit.text,
+                &timing_sentence(
+                    hit.sent.probe.elapsed_ms,
+                    hit.sent.probe.timed_out,
+                    cfg.baseline_ms,
+                    "JavaScript code",
+                ),
+                &hit.canary,
+            );
+            let mut i = mk(
+                "high",
+                "Server-side JavaScript code injection",
+                &cx.entry,
+                text,
+            );
+            i.confidence = "Firm".into();
+            cx.report(vec![i.with_evidence(vec![hit.sent.evidence])]);
+        }
+        cx.progress();
+    }
+}
+
 /// Sends a smuggling probe on a new HTTP/1 connection that is not pooled
 /// afterwards, so a hung back-end cannot poison a pooled connection.
 struct FreshH1<'a> {
@@ -243,6 +315,43 @@ impl RawSend for FreshH1<'_> {
     }
 }
 
+/// The response timeout of an H2_TE control: Burp uses the scan's default;
+/// a control that does not answer in this long counts as unanswered.
+const H2_CONTROL_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// Sends an H2_TE probe on a new HTTP/2 connection that is not pooled.
+struct FreshH2<'a> {
+    cx: &'a ScanCtx,
+}
+
+impl H2Send for FreshH2<'_> {
+    type Evidence = ScanEvidence;
+    fn send_h2(
+        &mut self,
+        req: &webprobe_h2::h2::H2Request,
+        timeout: Option<Duration>,
+    ) -> H2Sent<ScanEvidence> {
+        if self.cx.stopped() {
+            return H2Sent::Stopped;
+        }
+        crate::tasks::wait_while_paused(&self.cx.shared);
+        let got = crate::net::send_h2_probe(
+            &self.cx.shared,
+            &self.cx.host,
+            self.cx.port,
+            req,
+            timeout.unwrap_or(H2_CONTROL_TIMEOUT),
+        );
+        if got.not_h2 {
+            return H2Sent::NotH2;
+        }
+        let resp = got.response.unwrap_or_default();
+        let text = h2_text(req);
+        let ev = ScanEvidence::new(text.as_bytes(), (!resp.is_empty()).then_some(&resp[..]));
+        H2Sent::Answered(resp, ev)
+    }
+}
+
 /// HTTP request smuggling, Burp's TIMEOUT detection (`Zg3d`), once per
 /// host: medium severity, tentative confidence, as `Zpm3.TIMEOUT` rates it.
 /// Burp gives a TIMEOUT finding no extra detail beyond the issue background.
@@ -267,9 +376,12 @@ impl RequestCheck for RequestSmugglingTimeout {
         let mut sender = FreshH1 { cx };
         // The technique and variant are the issue's variant and flag in Burp;
         // the issue text does not name them.
-        if let SmuggleOutcome::Hit(hit) =
-            run_smuggling_timeout(&mut sender, &cx.req, ATTACK_TIMEOUT)
-        {
+        let mut outcome = run_smuggling_timeout(&mut sender, &cx.req, ATTACK_TIMEOUT);
+        // H2_TE (#1300): only over TLS, to a host that negotiates HTTP/2.
+        if matches!(outcome, SmuggleOutcome::Miss) && cx.entry.https {
+            outcome = run_h2_smuggling_timeout(&mut FreshH2 { cx }, &cx.req, ATTACK_TIMEOUT);
+        }
+        if let SmuggleOutcome::Hit(hit) = outcome {
             let mut i = mk("medium", "HTTP request smuggling", &cx.entry, String::new());
             i.confidence = "Tentative".into();
             cx.report(vec![i.with_evidence(vec![hit.control, hit.attack])]);
@@ -330,9 +442,11 @@ impl crate::scan::timing::client_desync::PairSend for DesyncSender<'_> {
 /// without a body: high severity; firm when a gadget's response came back
 /// to the smuggled request, tentative otherwise.
 ///
-/// Not registered in `interface.rs` yet (#1428): its 62 s pause pass holds
-/// WebProbe's one-at-a-time task queue, where Burp runs the next audit
-/// alongside it.
+/// Registered last in `REQUEST_CHECKS`, and run beside the rest of its audit
+/// (`beside`): Burp sends the pair about 2 s into the audit and its other
+/// checks go on during the 62 s pause (golden montoya-scanner). Run inline,
+/// the pause left an audit sending nothing for over 30 s, so the scanner
+/// corpus extension saw it as finished before its own checks had run.
 pub struct ClientSideDesync;
 
 impl RequestCheck for ClientSideDesync {
@@ -344,6 +458,9 @@ impl RequestCheck for ClientSideDesync {
     }
     fn scope(&self) -> Scope {
         Scope::Host
+    }
+    fn beside(&self) -> bool {
+        true
     }
     fn run(&self, cx: &ScanCtx) {
         use crate::scan::timing::client_desync::{

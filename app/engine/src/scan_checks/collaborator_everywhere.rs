@@ -444,12 +444,42 @@ fn audit_passive_on_base(cx: &ScanCtx) {
     crate::scan::add_passive_issues_owned(&cx.shared, issues, Some(id));
 }
 
+/// Runs `audit` (the audit's phases) while the checks that run beside it
+/// ([`RequestCheck::beside`]) run on their own thread, with the caller's
+/// send context; returns once both are done.
+pub fn with_beside_checks<R>(cx: &ScanCtx, audit: impl FnOnce() -> R) -> R {
+    let config = crate::scan_config::run_config(&cx.shared).lock().clone();
+    let beside: Vec<&dyn RequestCheck> = REQUEST_CHECKS
+        .iter()
+        .copied()
+        .filter(|c| c.beside() && config.check_enabled(c.id()) && cx.runs(c.issue()))
+        .collect();
+    if beside.is_empty() {
+        return audit();
+    }
+    let context = crate::net::SendContext::capture();
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let _worker = webprobe_support::util::enter_worker("scan-beside");
+            let _context = context.install();
+            for check in beside {
+                if cx.stopped() {
+                    break;
+                }
+                check.run(cx);
+            }
+        });
+        audit()
+    })
+}
+
 /// The request phase: every request-level check once, honouring groups.
+/// Checks that run beside the audit are left to [`with_beside_checks`].
 pub fn run_request_checks(cx: &ScanCtx) {
     let mut open: Vec<(&'static str, bool)> = Vec::new();
     let config = crate::scan_config::run_config(&cx.shared).lock().clone();
     for check in REQUEST_CHECKS {
-        if !config.check_enabled(check.id()) || !cx.runs(check.issue()) {
+        if check.beside() || !config.check_enabled(check.id()) || !cx.runs(check.issue()) {
             continue;
         }
         if let Some(g) = check.group() {

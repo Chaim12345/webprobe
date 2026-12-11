@@ -554,7 +554,14 @@ pub fn send_tls_inner(
         && !force_h2
         && !custom_sni
     {
-        match send_h3(shared, &policy, host, port, &req, sink.as_deref_mut()) {
+        match send_h3(
+            shared,
+            &policy,
+            (host, port),
+            keep_h2,
+            &req,
+            sink.as_deref_mut(),
+        ) {
             H3Send::Answered(answered) => return Ok(answered),
             H3Send::Failed(error) => return Err(error),
             H3Send::Fallback => {}
@@ -828,6 +835,11 @@ use webprobe_support::hist::Timing;
 /// protocol the exchange used, and its timing where it was measured.
 pub type Answered = (Vec<u8>, &'static str, Option<Timing>);
 
+crate::net::tool_slot!(
+    /// The open HTTP/3 connections kept between sends (F-27 slice 3).
+    H3Pool(webprobe_h3::Pool)
+);
+
 /// What [`send_h3`] did with a request.
 enum H3Send {
     /// Answered over HTTP/3.
@@ -846,8 +858,8 @@ enum H3Send {
 fn send_h3(
     shared: &Shared,
     policy: &EffectiveTlsPolicy,
-    host: &str,
-    port: u16,
+    (host, port): (&str, u16),
+    reuse: bool,
     req: &[u8],
     sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
 ) -> H3Send {
@@ -864,15 +876,35 @@ fn send_h3(
         return H3Send::Fallback;
     }
     let tls = policy.config_with_choice(None);
-    let resp = match webprobe_h3::send(
-        &endpoint.host,
-        endpoint.port,
-        host,
-        req,
-        &tls,
-        Duration::from_millis(READ_TIMEOUT_MS),
-    ) {
-        Ok(resp) => resp,
+    let deadline = Duration::from_millis(READ_TIMEOUT_MS);
+    // F-27 slice 3: QUIC connections are pooled as HTTP/2 ones are, under
+    // the same reuse choice (the project's keep-alive, or the sender's own).
+    let sent = if reuse {
+        let pool: H3Pool = shared.tool_state.get_or_insert();
+        let tls_key = policy.key_identity().to_string();
+        let to = webprobe_h3::Target {
+            host: &endpoint.host,
+            port: endpoint.port,
+            server_name: host,
+            tls_key: &tls_key,
+        };
+        pool.send_timed(&to, req, &tls, deadline)
+    } else {
+        webprobe_h3::send_timed(&endpoint.host, endpoint.port, host, req, &tls, deadline)
+    };
+    let (resp, timing) = match sent {
+        // F-27 slice 3: timings for HTTP/3 sends. As on HTTP/1, they run
+        // from the request leaving (after the QUIC handshake), and the send
+        // time is when it left: now, less the time to the response's end.
+        Ok(t) => (
+            t.raw,
+            Some(Timing {
+                sent_ms: webprobe_support::util::now_millis()
+                    .saturating_sub(u64::try_from(t.to_end.as_millis()).unwrap_or(u64::MAX)),
+                start_nanos: Some(nanos(t.to_first_byte)),
+                end_nanos: Some(nanos(t.to_end)),
+            }),
+        ),
         Err(e) => {
             shared.egress.alt_svc.forget(&origin);
             if e.may_have_reached_origin() {
@@ -882,7 +914,7 @@ fn send_h3(
         }
     };
     let Some(sink) = sink else {
-        return H3Send::Answered((resp, "HTTP/3", None));
+        return H3Send::Answered((resp, "HTTP/3", timing));
     };
     // The head as a sink reads it: no framing header. The whole response is
     // in hand, so streaming is one write.
@@ -900,13 +932,13 @@ fn send_h3(
             .into_bytes()
     };
     H3Send::Answered(match sink.head(&bare) {
-        webprobe_support::streaming::BodyMode::Buffer => (resp, "HTTP/3", None),
-        webprobe_support::streaming::BodyMode::HeadOnly => (bare, "HTTP/3", None),
+        webprobe_support::streaming::BodyMode::Buffer => (resp, "HTTP/3", timing),
+        webprobe_support::streaming::BodyMode::HeadOnly => (bare, "HTTP/3", timing),
         webprobe_support::streaming::BodyMode::Stream => {
             let ok = sink.wire(&resp).is_ok();
             sink.payload(&resp[end..]);
             sink.end(ok);
-            (bare, "HTTP/3", None)
+            (bare, "HTTP/3", timing)
         }
     })
 }
@@ -957,6 +989,89 @@ pub struct PairExchange {
     pub second: Option<Vec<u8>>,
     pub second_sent: Vec<u8>,
     pub not_sent: Option<String>,
+}
+
+/// What [`send_h2_probe`] got.
+#[derive(Debug, Default)]
+pub struct H2Probe {
+    /// The normalized response, or None when none came back in time.
+    pub response: Option<Vec<u8>>,
+    /// Why nothing was sent (out of scope, no connection).
+    pub not_sent: Option<String>,
+    /// The server did not agree to HTTP/2 (ALPN), so nothing was sent.
+    pub not_h2: bool,
+}
+
+/// HTTP request smuggling over HTTP/2 (#1300, Burp `H2_TE`): one request on
+/// a new TLS connection that must negotiate `h2`, its headers sent as given
+/// (`H2Request::verbatim`), with `timeout` for the response. The connection
+/// is never pooled. Out-of-scope requests are refused (#831).
+pub fn send_h2_probe(
+    shared: &Shared,
+    host: &str,
+    port: u16,
+    req: &webprobe_h2::h2::H2Request,
+    timeout: Duration,
+) -> H2Probe {
+    let not_sent = |why: String| H2Probe {
+        not_sent: Some(why),
+        ..H2Probe::default()
+    };
+    let line = format!(
+        "{} {} HTTP/1.1\r\nHost: {}\r\n\r\n",
+        req.method, req.path, req.authority
+    );
+    if let Some(dropped) =
+        super::out_of_scope::refuse_out_of_scope(shared, true, host, port, line.as_bytes())
+    {
+        return not_sent(dropped.error.unwrap_or_default());
+    }
+    #[cfg(test)]
+    if let Err(e) = scanner_send_admission(shared) {
+        return not_sent(e.to_string());
+    }
+    let ctx = SendContext {
+        http2: Some(Http2Choice {
+            want_h2: Some(true),
+            strip_connection: false,
+            force_h2: false,
+            reuse: ConnReuse {
+                h1: Some(false),
+                h2: Some(false),
+            },
+        }),
+        response_timeout_ms: Some((timeout.as_millis() as u64).max(1)),
+        ..SendContext::capture()
+    };
+    let config = shared.upstream_for(host);
+    shared.conn.opened.fetch_add(1, Ordering::SeqCst);
+    let policy = EffectiveTlsPolicy::capture(shared, host);
+    let mut stream = match new_tls_conn(&policy, &config, &ctx, host, port) {
+        Ok(stream) => stream,
+        Err(e) => return not_sent(e.to_string()),
+    };
+    let alpn_h2 = match &mut stream {
+        UpstreamConn::Tls(tls) => {
+            let _ = tls.conn.complete_io(&mut tls.sock);
+            tls.conn.alpn_protocol() == Some(b"h2".as_slice())
+        }
+        UpstreamConn::Plain(_) => false,
+    };
+    if !alpn_h2 {
+        return H2Probe {
+            not_h2: true,
+            ..H2Probe::default()
+        };
+    }
+    let _in_flight = super::send_abort::register(shared, &ctx, &stream);
+    let Ok(io) = SendConn::for_send(&mut stream, &ctx) else {
+        return not_sent("response timeout not applied".into());
+    };
+    let mut conn = webprobe_h2::h2::Conn::new(io);
+    H2Probe {
+        response: conn.exchange(req, None).ok().filter(|r| !r.is_empty()),
+        ..H2Probe::default()
+    }
 }
 
 /// Client-side desync (#1419, Burp `Zhao`): two HTTP/1.1 requests on one

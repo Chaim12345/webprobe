@@ -31,6 +31,8 @@ pub struct ScanOps {
     pub crawl_only: fn(&Arc<Shared>, &[String]),
     pub start_active_scan: StartActiveScan,
     pub pooled_oob: fn(&Shared, &[u8]) -> OobSlots,
+    /// SMTP header injection pairs for a plain audit (F-05, #1299).
+    pub pooled_smtp: fn(&Shared, &[u8]) -> Vec<SmtpOob>,
     /// Open the stored-input batch for one task (dropped as the task ends).
     pub open_stored_batch: fn(&Arc<Shared>) -> Box<dyn Any>,
     /// Before an audit item is scanned: true to scan it, false when the
@@ -463,6 +465,13 @@ pub fn wait_while_paused(shared: &Shared) {
 }
 
 crate::net::tool_slot!(
+    /// Held while a starting task installs its queued settings and takes its
+    /// own copy of them, and while an ending one clears its crawl-only
+    /// settings (#1428).
+    SettingsHandOff(webprobe_support::sync::Mutex<()>)
+);
+
+crate::net::tool_slot!(
     /// Set once the runner thread has been started for this `Shared`.
     RunnerStarted(AtomicBool)
 );
@@ -499,10 +508,6 @@ pub fn ensure_runner(shared: &Arc<Shared>) {
     .expect("scan task runner thread");
 }
 
-fn is_crawl(kind: &TaskKind) -> bool {
-    matches!(kind, TaskKind::Crawl { .. } | TaskKind::CrawlAudit { .. })
-}
-
 /// Take the next queued task for the runner: the lock that finds it also
 /// marks it running and points the scan state at it, so a pause that lands
 /// after the pick cannot be overwritten by the start (#673). `None` while the
@@ -510,15 +515,11 @@ fn is_crawl(kind: &TaskKind) -> bool {
 fn claim_next(shared: &Shared) -> Option<(u64, TaskKind)> {
     let claimed = {
         let mut tasks = shared.tasks.lock();
-        // #1428: audits run side by side, as in Burp (the resource pool
-        // bounds their requests). A crawl still runs alone: the crawler's
-        // state is not yet per task.
+        // #1428: tasks run side by side, as in Burp (the resource pool
+        // bounds their requests); crawls too, each with its own login
+        // session and settings.
         let active = shared.scan.active_tasks();
-        let crawl_running = tasks
-            .iter()
-            .any(|t| active.contains(&t.id) && is_crawl(&t.kind));
         if shared.scan.engine_paused.load(Ordering::SeqCst)
-            || crawl_running
             || (active.is_empty() && shared.scan.is_busy())
         {
             None
@@ -528,7 +529,6 @@ fn claim_next(shared: &Shared) -> Option<(u64, TaskKind)> {
                 // Agent tasks are claimed by the dedicated agent worker,
                 // never by the scan runner (F-22 D1, design 5.1).
                 .find(|t| t.state == TaskState::Queued && !matches!(t.kind, TaskKind::Agent(_)))
-                .filter(|t| !is_crawl(&t.kind) || active.is_empty())
                 .map(|t| {
                     // #1428: the task's own run (stop and pause clear),
                     // open before the id points at it.
@@ -571,6 +571,11 @@ fn wait_idle(shared: &Shared) {
 fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     // #875: the settings it was queued with, before anything is sent; a
     // task cancelled between the claim and here leaves the settings alone.
+    // #1428: with tasks starting side by side, installing a task's settings
+    // and taking its own copy of them is one step, so another task's install
+    // (or the clean-up below) cannot land between them.
+    let hand_off: SettingsHandOff = shared.tool_state.get_or_insert();
+    let held = hand_off.lock();
     if let Some(settings) = take_queued_settings(shared, id)
         && state_of(shared, id).is_some_and(TaskState::is_open)
     {
@@ -590,6 +595,7 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     }
     crate::scan_config::begin_run(shared);
     let _run = RunGuard(shared);
+    drop(held);
     let issues_before = shared.issues.lock().len();
     // The failed sends counted on the task's own run are its own (#661).
     let errors = || errors_of_run(shared, id);
@@ -629,10 +635,12 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
                 break;
             }
             let (oob, smtp) = prepared.unwrap_or_else(|| {
-                (
-                    scan_ops().map_or_else(Vec::new, |ops| (ops.pooled_oob)(shared, &e.req_raw)),
-                    Vec::new(),
-                )
+                scan_ops().map_or_else(Default::default, |ops| {
+                    (
+                        (ops.pooled_oob)(shared, &e.req_raw),
+                        (ops.pooled_smtp)(shared, &e.req_raw),
+                    )
+                })
             });
             // start_active_scan marks the scanner busy before it returns,
             // so waiting for idle cannot miss the scan it just started.
@@ -663,6 +671,7 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     // #1027, #1154: excluded URL prefixes and login credentials belong to
     // this scan only.
     {
+        let _held = hand_off.lock();
         let slot = crate::scan_config::shared_config(shared);
         let mut live = slot.lock();
         live.crawl.exclude.clear();
@@ -687,6 +696,7 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
 mod tests {
     use super::*;
     use std::io::{Read, Write};
+    use webprobe_support::sync::Mutex;
 
     /// #1313: a task enqueued paused is listed paused from the start, so
     /// the runner can never claim it between the enqueue and a separate
@@ -872,6 +882,149 @@ mod tests {
         }
         assert!(wait_for(&shared, a, TaskState::Cancelled, 5));
         assert!(wait_for(&shared, b, TaskState::Cancelled, 5));
+    }
+
+    /// A site with a login form for `user`: a good login sets `sid=<sid>`,
+    /// the pages behind it need that cookie. Each answer is slow enough that
+    /// two crawls overlap. Every request's Cookie header is logged.
+    fn login_site(user: &'static str, sid: &'static str) -> (u16, Arc<Mutex<Vec<String>>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cookies = Arc::new(Mutex::new(Vec::new()));
+        let log = cookies.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { continue };
+                let log = log.clone();
+                std::thread::spawn(move || {
+                    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut got = Vec::new();
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n) = s.read(&mut buf) {
+                        if n == 0 {
+                            break;
+                        }
+                        got.extend_from_slice(&buf[..n]);
+                        let text = String::from_utf8_lossy(&got).into_owned();
+                        if let Some(h) = text.find("\r\n\r\n") {
+                            let len = text[..h]
+                                .lines()
+                                .find_map(|l| {
+                                    l.to_ascii_lowercase()
+                                        .strip_prefix("content-length:")
+                                        .and_then(|v| v.trim().parse::<usize>().ok())
+                                })
+                                .unwrap_or(0);
+                            if got.len() >= h + 4 + len {
+                                break;
+                            }
+                        }
+                    }
+                    let req = String::from_utf8_lossy(&got).into_owned();
+                    let target = req
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or_default()
+                        .to_string();
+                    let cookie = req
+                        .lines()
+                        .find(|l| l.to_ascii_lowercase().starts_with("cookie:"))
+                        .unwrap_or_default()
+                        .to_string();
+                    log.lock().push(cookie.clone());
+                    let logged_in = cookie.contains(&format!("sid={sid}"));
+                    std::thread::sleep(Duration::from_millis(60));
+                    let page = |body: &str| {
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                    };
+                    let found = |to: &str, cookie: &str| {
+                        format!(
+                            "HTTP/1.1 302 Found\r\nLocation: {to}\r\n{cookie}Content-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                    };
+                    let resp = match target.as_str() {
+                        "/" => page("<html><body><a href=\"/login\">Log in</a></body></html>"),
+                        "/login" => page(
+                            "<html><body><form method=\"post\" action=\"/session\">\
+                             <input type=\"text\" name=\"username\">\
+                             <input type=\"password\" name=\"password\">\
+                             </form></body></html>",
+                        ),
+                        "/session" if req.ends_with(&format!("username={user}&password=pw")) => {
+                            found("/account", &format!("Set-Cookie: sid={sid}; Path=/\r\n"))
+                        }
+                        "/account" | "/account/settings" if logged_in => page(
+                            "<html><body><a href=\"/account/settings\">settings</a></body></html>",
+                        ),
+                        "/account" | "/account/settings" => found("/login", ""),
+                        _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                            .to_string(),
+                    };
+                    let _ = s.write_all(resp.as_bytes());
+                });
+            }
+        });
+        (port, cookies)
+    }
+
+    /// #1428: crawl tasks run side by side as audits do, each logged in with
+    /// its own credentials and session: neither task's session cookie
+    /// reaches the other's site (cookies are not kept apart by port), and
+    /// one task ending does not end the other's session.
+    #[test]
+    fn two_logged_in_crawl_tasks_run_side_by_side_with_their_own_sessions() {
+        crate::scan::register_task_ops();
+        let shared = Shared::in_memory();
+        let (port_a, cookies_a) = login_site("alice", "aaa");
+        let (port_b, cookies_b) = login_site("bob", "bbb");
+        let login = |user: &str| {
+            let slot = crate::scan_config::shared_config(&shared);
+            let mut c = slot.lock();
+            c.crawl.engine = "none".into();
+            c.crawl.login = Some(crate::crawl_login::LoginCredentials {
+                username: user.into(),
+                password: "pw".into(),
+            });
+        };
+        login("alice");
+        let settings_a = TaskScanSettings::current(&shared);
+        login("bob");
+        let settings_b = TaskScanSettings::current(&shared);
+        let crawl = |port: u16| TaskKind::Crawl {
+            urls: vec![format!("http://127.0.0.1:{port}/")],
+        };
+        let a = enqueue_with(&shared, "a", crawl(port_a), settings_a);
+        let b = enqueue_with(&shared, "b", crawl(port_b), settings_b);
+        let t0 = std::time::Instant::now();
+        let mut together = false;
+        while t0.elapsed() < Duration::from_secs(60) && !together {
+            together = state_of(&shared, a) == Some(TaskState::Running)
+                && state_of(&shared, b) == Some(TaskState::Running);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(together, "both crawl tasks were running at the same time");
+        assert!(wait_for(&shared, a, TaskState::Finished, 120));
+        assert!(wait_for(&shared, b, TaskState::Finished, 120));
+        let items = shared.crawl.items.snapshot();
+        for (port, sid) in [(port_a, "sid=aaa"), (port_b, "sid=bbb")] {
+            let settings = items
+                .iter()
+                .find(|e| e.port == port && e.path == "/account/settings")
+                .unwrap_or_else(|| panic!("the page behind the login on {port} was not reached"));
+            assert_eq!(settings.status, "200");
+            assert!(String::from_utf8_lossy(&settings.req_raw).contains(sid));
+        }
+        assert!(
+            !cookies_b.lock().iter().any(|c| c.contains("sid=aaa")),
+            "task a's session never reached task b's site"
+        );
+        assert!(
+            !cookies_a.lock().iter().any(|c| c.contains("sid=bbb")),
+            "task b's session never reached task a's site"
+        );
     }
 
     #[test]
