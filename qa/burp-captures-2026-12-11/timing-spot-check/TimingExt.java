@@ -19,7 +19,10 @@ public class TimingExt implements BurpExtension {
                 // An earlier run may have left the task engine paused.
                 api.burpSuite().taskExecutionEngine().setState(burp.api.montoya.burpsuite.TaskExecutionEngine.TaskExecutionEngineState.RUNNING);
                 HttpService svc = HttpService.httpService("127.0.0.1", 18790, false);
-                HttpRequest rq = HttpRequest.httpRequest(svc, "GET /item?id=1 HTTP/1.1\r\nHost: 127.0.0.1:18790\r\n\r\n");
+                // The target path and query, from /var/tmp/tmg/target when present.
+                String target = "/item?id=1";
+                try { target = java.nio.file.Files.readString(java.nio.file.Path.of("/var/tmp/tmg/target")).trim(); } catch (Exception e) { }
+                HttpRequest rq = HttpRequest.httpRequest(svc, "GET " + target + " HTTP/1.1\r\nHost: 127.0.0.1:18790\r\n\r\n");
                 Audit a = api.scanner().startAudit(AuditConfiguration.auditConfiguration(BuiltInAuditConfiguration.LEGACY_ACTIVE_AUDIT_CHECKS));
                 a.addRequest(rq);
                 long end = System.currentTimeMillis() + 1500_000L;

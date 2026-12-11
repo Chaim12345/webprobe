@@ -77,8 +77,17 @@ pub struct CodePayload {
 }
 
 impl CodePayload {
+    /// As the SQL payloads (`Zuwd` / `Zuwg`): an unquoted payload only on
+    /// an integer or date-like value, the rest only on any other value.
+    /// Burp 52685 sends `eval(...)` to `id=1` and `'+eval(...)+'` to
+    /// `q=abc` and to the path filename `item`, never the other way round
+    /// (`qa/burp-captures-2026-12-11/timing-spot-check/`, runs 1 and 6).
     pub fn applies(&self, value: &str) -> bool {
-        self.quote == Quote::Unquoted || !super::sql::value_is_integer(value)
+        if self.quote == Quote::Unquoted {
+            super::sql::value_is_integer(value) || super::sql::value_is_date_like(value)
+        } else {
+            !super::sql::value_is_integer(value)
+        }
     }
     fn prefix<'a>(&self, value: &'a str) -> &'a str {
         if self.quote == Quote::Unquoted {
