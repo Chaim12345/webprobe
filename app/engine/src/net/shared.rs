@@ -29,8 +29,6 @@ pub struct Shared {
     pub scan: Arc<webprobe_scan_state::scan_run::ScanRun>,
     /// Collaborator ids: the payload pool, registered ids and matching.
     pub oob: webprobe_collab::oob::OobState,
-    /// Stored input pairing of the current scan run (D-10).
-    pub stored: webprobe_stored::stored::StoredInputs,
     /// Repeater: send in flight, its generation, status line, tab ids.
     pub rep: webprobe_repeater_run::repeater_run::RepeaterRun,
     /// The scan task queue (`tasks.rs`).
@@ -148,7 +146,6 @@ impl Shared {
             issues: Mutex::new(Vec::new()),
             scan: Default::default(),
             oob: Default::default(),
-            stored: Default::default(),
             rep: Default::default(),
             tasks: Mutex::new(Vec::new()),
 
@@ -172,10 +169,9 @@ impl Shared {
         // A Collaborator payload belongs to the scan that embedded it, so a
         // late interaction's finding is that scan's (#1105 review).
         let scan = shared.scan.clone();
-        shared.oob.set_owner_source(move || {
-            scan.is_busy()
-                .then(|| scan.running_task.load(Ordering::SeqCst))
-        });
+        shared
+            .oob
+            .set_owner_source(move || scan.is_busy().then(|| scan.current_task()));
         shared
     }
 
@@ -275,6 +271,18 @@ impl Shared {
     }
 
     pub fn push_history(&self, e: HistEntry) {
+        // Alt-Svc is honoured only from secure origins (RFC 7838 §2.1).
+        if e.https
+            && let Some(value) = e
+                .resp_raw
+                .as_deref()
+                .and_then(webprobe_support::alt_svc::header_of_response)
+        {
+            let origin = format!("https://{}:{}", e.host, e.port);
+            self.egress
+                .alt_svc
+                .record(&origin, &value, std::time::Instant::now());
+        }
         self.history.push(e);
         self.conn.messages.fetch_add(1, Ordering::SeqCst);
         self.wake();

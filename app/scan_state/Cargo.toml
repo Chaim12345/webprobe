@@ -12,4 +12,5 @@ workspace = true
 [dependencies]
 webprobe-js-static = { path = "../js_static" }
 webprobe-support = { path = "../support" }
+webprobe-stored = { path = "../stored" }
 time.workspace = true

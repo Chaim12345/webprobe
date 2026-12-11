@@ -2726,8 +2726,8 @@ fn scan_configuration_switches_checks_and_insertion_types_off() {
             std::thread::sleep(std::time::Duration::from_millis(50));
         }
         assert_eq!(
-            shared.scan.total.load(Ordering::SeqCst),
-            shared.scan.done.load(Ordering::SeqCst),
+            shared.scan.run().total.load(Ordering::SeqCst),
+            shared.scan.run().done.load(Ordering::SeqCst),
             "progress settles at the end"
         );
         let mut names: Vec<String> = shared
@@ -4167,6 +4167,19 @@ fn run_task(shared: &std::sync::Arc<Shared>, entries: Vec<HistEntry>) {
     panic!("task did not finish");
 }
 
+/// The run of the newest task (#1428): a task keeps its run, stored-input
+/// store included, until it is removed from the list.
+fn last_task(shared: &Shared) -> std::sync::Arc<webprobe_scan_state::scan_run::TaskRun> {
+    let id = shared
+        .tasks
+        .lock()
+        .iter()
+        .map(|t| t.id)
+        .max()
+        .expect("a task");
+    shared.scan.task_run(id).expect("the task's run is kept")
+}
+
 fn issues_named(shared: &Shared, name: &str) -> Vec<ScanIssue> {
     shared
         .issues
@@ -4192,7 +4205,7 @@ fn stored_input_pairs_across_items_and_stage_a4_finds_stored_xss() {
             guestbook_entry(port, "GET", "/list", ""),
         ],
     );
-    let pairs = shared.stored.pairs();
+    let pairs = last_task(&shared).stored.pairs();
     assert!(
         pairs.iter().any(|p| p.point.name == "c"
             && p.item.url().ends_with("/comment")
@@ -4232,8 +4245,8 @@ fn stored_input_pairs_across_items_and_stage_a4_finds_stored_xss() {
     assert!(x.detail.contains("\"GET /list HTTP/1.1\""), "{}", x.detail);
     // The stage's requests were counted (progress settles at the end).
     assert_eq!(
-        shared.scan.total.load(Ordering::SeqCst),
-        shared.scan.done.load(Ordering::SeqCst)
+        shared.scan.run().total.load(Ordering::SeqCst),
+        shared.scan.run().done.load(Ordering::SeqCst)
     );
 }
 
@@ -4252,7 +4265,7 @@ fn stored_input_pairs_when_the_retrieval_item_is_audited_first() {
             guestbook_entry(port, "POST", "/comment", "c=hi"),
         ],
     );
-    let pairs = shared.stored.pairs();
+    let pairs = last_task(&shared).stored.pairs();
     assert!(
         pairs.iter().any(|p| p.point.name == "c"
             && p.item.url().ends_with("/comment")
@@ -4281,8 +4294,8 @@ fn stored_input_pairs_when_the_retrieval_item_is_audited_first() {
         "stored XSS from stage A4"
     );
     assert_eq!(
-        shared.scan.total.load(Ordering::SeqCst),
-        shared.scan.done.load(Ordering::SeqCst)
+        shared.scan.run().total.load(Ordering::SeqCst),
+        shared.scan.run().done.load(Ordering::SeqCst)
     );
 }
 
@@ -4301,7 +4314,7 @@ fn stored_input_pairs_through_a_page_that_shows_only_the_newest_entries() {
             guestbook_entry(port, "GET", "/recent", ""),
         ],
     );
-    let pairs = shared.stored.pairs();
+    let pairs = last_task(&shared).stored.pairs();
     assert!(
         pairs.iter().any(|p| p.point.name == "c"
             && p.item.url().ends_with("/comment")
@@ -4330,8 +4343,8 @@ fn stored_input_pairs_through_a_page_that_shows_only_the_newest_entries() {
 fn a_batch_without_stored_input_sends_no_extra_requests() {
     let (port, hits) = guestbook(false);
     let shared = Shared::new();
-    shared.stored.open_batch();
-    shared.stored.add_item({
+    shared.scan.run().stored.open_batch();
+    shared.scan.run().stored.add_item({
         let entry = guestbook_entry(port, "GET", "/list", "");
         webprobe_stored::stored::Item {
             req: String::from_utf8_lossy(&entry.req_raw).into_owned(),
@@ -4665,7 +4678,7 @@ fn a_post_can_be_the_retrieval_request_and_own_reflection_is_not_stored() {
             guestbook_entry(port, "POST", "/search", "q=shoes"),
         ],
     );
-    let pairs = shared.stored.pairs();
+    let pairs = last_task(&shared).stored.pairs();
     assert!(
         pairs
             .iter()
@@ -4701,7 +4714,7 @@ fn nothing_is_recorded_without_a_returned_token_and_scans_do_not_share_the_store
     let shared = Shared::new();
     // GET /list?x=1 stores nothing and echoes nothing.
     run_task(&shared, vec![guestbook_entry(port, "GET", "/list?x=1", "")]);
-    assert!(shared.stored.pairs().is_empty());
+    assert!(last_task(&shared).stored.pairs().is_empty());
     assert!(issues_named(&shared, "Input returned in response (stored)").is_empty());
     // A scan that finds a pair, then one that cannot: the second sees
     // none of the first's pairs (the store is cleared at its start).
@@ -4712,7 +4725,7 @@ fn nothing_is_recorded_without_a_returned_token_and_scans_do_not_share_the_store
             guestbook_entry(port, "GET", "/list", ""),
         ],
     );
-    assert!(!shared.stored.pairs().is_empty());
+    assert!(!last_task(&shared).stored.pairs().is_empty());
     let e = guestbook_entry(port, "GET", "/nothing?y=2", "");
     start_active_scan(shared.clone(), e, &[], &[]);
     assert!(
@@ -4721,7 +4734,7 @@ fn nothing_is_recorded_without_a_returned_token_and_scans_do_not_share_the_store
             .wait_idle(Some(std::time::Duration::from_secs(120)))
     );
     assert!(
-        shared.stored.pairs().is_empty(),
+        shared.scan.run().stored.pairs().is_empty(),
         "a new scan clears the store"
     );
 }
@@ -4738,10 +4751,11 @@ fn stop_ends_the_stored_stage() {
             guestbook_entry(port, "GET", "/list", ""),
         ],
     );
-    assert!(!shared.stored.pairs().is_empty());
+    assert!(!last_task(&shared).stored.pairs().is_empty());
     // Run the stage again with a stop raised after a few of its requests.
     let before = hits.load(Ordering::SeqCst);
-    let (sh, h) = (shared.clone(), hits.clone());
+    let (task, h) = (last_task(&shared), hits.clone());
+    let _in_task = net::enter_task_run(task.clone());
     let stopper = std::thread::spawn(move || {
         let t0 = std::time::Instant::now();
         while h.load(Ordering::SeqCst) < before + 3
@@ -4749,11 +4763,11 @@ fn stop_ends_the_stored_stage() {
         {
             std::thread::sleep(std::time::Duration::from_millis(1));
         }
-        sh.scan.stop.store(true, Ordering::SeqCst);
+        task.stop.store(true, Ordering::SeqCst);
         // Requests already counted when the stop was raised.
         h.load(Ordering::SeqCst)
     });
-    shared.scan.stop.store(false, Ordering::SeqCst);
+    shared.scan.run().stop.store(false, Ordering::SeqCst);
     checks::run_stored_stage(&shared, 0);
     let at_stop = stopper.join().unwrap();
     let after = hits.load(Ordering::SeqCst) - at_stop;
@@ -5493,7 +5507,7 @@ fn crawl_and_audit_runs_after_a_cancelled_scan_left_the_stop_flag_set() {
         }
     });
     let shared = Arc::new(net::Shared::in_memory());
-    shared.scan.stop.store(true, Ordering::SeqCst);
+    shared.scan.run().stop.store(true, Ordering::SeqCst);
     crawl_and_audit(
         &shared,
         &[format!("http://127.0.0.1:{port}/page?id=1")],
@@ -5812,5 +5826,81 @@ fn a_second_crawl_and_audit_of_the_same_start_url_audits_again() {
     assert!(
         second * 2 >= first,
         "the second run sent {second} requests, the first {first}"
+    );
+}
+
+/// #1428: a scan started inside a task's run works for that run. Its
+/// progress lands on the task's run, the scan threads see it through the
+/// send context, and the default run is left alone.
+#[test]
+fn a_scan_started_in_a_task_run_counts_on_that_run() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 16384];
+            let _ = s.read(&mut buf);
+            let body = "<html><body>ok</body></html>";
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let shared = net::Shared::in_memory();
+    let task = shared.scan.open_task_run(99);
+    let req = format!("GET /p?q=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let entry = HistEntry {
+        item_uuid: None,
+        id: 1,
+        ts: 0,
+        method: "GET".into(),
+        host: "127.0.0.1".into(),
+        port,
+        https: false,
+        path: "/p?q=1".into(),
+        status: "200".into(),
+        resp_len: 0,
+        req_raw: req.into_bytes().into(),
+        resp_raw: None,
+        note: None,
+        highlight: None,
+        audited: false,
+        params: true,
+        edited: false,
+        orig_req: None,
+        orig_resp: None,
+        extension: String::new(),
+        title: String::new(),
+        cookies: String::new(),
+        listener_port: 0,
+        ip: String::new(),
+        diffs: 0,
+        timing: None,
+    };
+    {
+        let _in_task = net::enter_task_run(task.clone());
+        assert!(std::sync::Arc::ptr_eq(&shared.scan.run(), &task));
+        start_active_scan(shared.clone(), entry, &[], &[]);
+    }
+    assert!(task.is_busy(), "the scan holds the task's run");
+    assert!(!shared.scan.default_run().is_busy(), "not the default run");
+    assert!(
+        task.wait_idle(Some(std::time::Duration::from_secs(90))),
+        "scan did not finish"
+    );
+    assert!(!shared.scan.is_busy());
+    assert!(
+        task.done.load(Ordering::SeqCst) > 0,
+        "the scan's progress is counted on the task's run"
+    );
+    assert_eq!(
+        shared.scan.default_run().done.load(Ordering::SeqCst),
+        0,
+        "the default run is untouched"
     );
 }

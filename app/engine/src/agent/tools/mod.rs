@@ -5,6 +5,8 @@
 
 pub mod findings;
 pub mod history;
+pub mod intruder;
+pub mod scanner;
 pub mod send;
 
 /// What a tool run produced.
@@ -17,6 +19,10 @@ pub struct ToolResult {
     pub context: String,
     /// History exchange ids this run touched.
     pub history: Vec<u64>,
+    /// For a tool that sends several requests (`intruder.attack`): how
+    /// many reached the wire and count against the sends budget. None
+    /// for the others (`agent.send_one` counts by its result).
+    pub sends: Option<u32>,
 }
 
 impl ToolResult {
@@ -25,6 +31,7 @@ impl ToolResult {
             result: "ok".into(),
             context,
             history,
+            sends: None,
         }
     }
 }

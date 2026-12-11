@@ -72,6 +72,9 @@ f26 = ["webprobe-core/f26"]
 # Unit tests in this crate build webprobe-core without cfg(test); this feature
 # makes its Shared::new() use an in-memory CA, never the user's real one.
 webprobe-core = { path = "core", features = ["test-ca"] }
+# The F-25 headless test hashes the committed sample guest artifact into its
+# extension.toml; already a workspace dependency, nothing new.
+sha2.workspace = true
 
 [patch.crates-io]
 egui-mcp-client = { path = "../vendor/egui-mcp-client" }
@@ -111,6 +114,7 @@ members = [
     "ext_process",
     "glenv",
     "h2",
+    "h3up",
     "inspector",
     "intruder",
     "js_static",
