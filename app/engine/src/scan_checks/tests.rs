@@ -4849,3 +4849,272 @@ fn os_command_output_is_found_and_an_echo_is_not() {
     let ignore = |value: &str| Some((value.as_bytes().to_vec(), page("ok")));
     assert!(os_cmd_output_hit("localhost", ignore).is_none());
 }
+
+/// How the HTTP/2 front-end of [`h2_downgrade_lab`] writes a request out
+/// as HTTP/1.1 for its Transfer-Encoding back-end.
+#[derive(Clone, Copy, PartialEq)]
+enum Downgrade {
+    /// Every header as given: `transfer-encoding` reaches the back-end.
+    PassTe,
+    /// `transfer-encoding` dropped, other values written raw: a CRLF in a
+    /// value still smuggles one in.
+    StripTe,
+    /// A `transfer-encoding` header or a CR/LF in a value is refused (400).
+    Strict,
+}
+
+/// A TLS lab with an HTTP/2 front-end that downgrades to HTTP/1.1 per
+/// `mode`, and a back-end, simulated inline, that honours
+/// Transfer-Encoding: an unfinished chunk makes it wait (no answer); any
+/// complete request gets 200. HTTP/1.1 requests (no h2 preface) get 200 at
+/// once, so the HTTP/1 permutations never hang here.
+fn h2_downgrade_lab(mode: Downgrade) -> u16 {
+    use std::io::{Read, Write};
+    use webprobe_h2::h2::*;
+    let config = crate::net::Shared::in_memory()
+        .mitm
+        .server_config_with_alpn("localhost", vec![b"h2".to_vec(), b"http/1.1".to_vec()])
+        .unwrap();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let config = config.clone();
+            std::thread::spawn(move || {
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(30)));
+                let conn = rustls::ServerConnection::new(config).unwrap();
+                let mut tls = rustls::StreamOwned::new(conn, s);
+                if tls.conn.complete_io(&mut tls.sock).is_err() {
+                    return;
+                }
+                let mut head = vec![0u8; PREFACE.len()];
+                if tls.read_exact(&mut head).is_err() {
+                    return;
+                }
+                if head != PREFACE {
+                    let _ = tls.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    );
+                    let _ = tls.flush();
+                    return;
+                }
+                let mut out = Vec::new();
+                let _ = write_frame(&mut out, FRAME_SETTINGS, 0, 0, &[]);
+                let _ = tls.write_all(&out);
+                let _ = tls.flush();
+                let (mut buf, mut block, mut body) = (Vec::new(), Vec::new(), Vec::new());
+                let mut chunk = [0u8; 8192];
+                let mut fields: Option<Vec<(Vec<u8>, Vec<u8>)>> = None;
+                let mut ended = false;
+                while !ended {
+                    match parse_frame(&buf, 1 << 20) {
+                        Ok(Some((f, used))) => {
+                            buf.drain(..used);
+                            match f.ty {
+                                FRAME_SETTINGS if f.flags & FLAG_ACK == 0 => {
+                                    let mut ack = Vec::new();
+                                    let _ = write_frame(&mut ack, FRAME_SETTINGS, FLAG_ACK, 0, &[]);
+                                    let _ = tls.write_all(&ack);
+                                    let _ = tls.flush();
+                                }
+                                FRAME_HEADERS | FRAME_CONTINUATION => {
+                                    let frag = if f.ty == FRAME_HEADERS {
+                                        header_fragment(f.flags, &f.payload)
+                                            .unwrap_or_default()
+                                            .to_vec()
+                                    } else {
+                                        f.payload.clone()
+                                    };
+                                    block.extend_from_slice(&frag);
+                                    if f.flags & FLAG_END_HEADERS != 0 {
+                                        fields = hpack::Decoder::new().decode(&block).ok();
+                                    }
+                                    ended = f.flags & FLAG_END_STREAM != 0;
+                                }
+                                FRAME_DATA => {
+                                    body.extend_from_slice(
+                                        data_payload(f.flags, &f.payload).unwrap_or_default(),
+                                    );
+                                    ended = f.flags & FLAG_END_STREAM != 0;
+                                }
+                                _ => {}
+                            }
+                        }
+                        Ok(None) => match tls.read(&mut chunk) {
+                            Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+                            _ => return,
+                        },
+                        Err(_) => return,
+                    }
+                }
+                let Some(fields) = fields else { return };
+                // The downgrade.
+                let mut http1 = String::new();
+                let mut refused = false;
+                for (k, v) in &fields {
+                    let (k, v) = (String::from_utf8_lossy(k), String::from_utf8_lossy(v));
+                    if k.starts_with(':') {
+                        continue;
+                    }
+                    let crlf = v.contains('\r') || v.contains('\n');
+                    match mode {
+                        Downgrade::Strict if k == "transfer-encoding" || crlf => refused = true,
+                        Downgrade::StripTe if k == "transfer-encoding" => continue,
+                        _ => {}
+                    }
+                    http1.push_str(&format!("{k}: {v}\r\n"));
+                }
+                let te = http1.lines().any(|l| {
+                    l.to_ascii_lowercase()
+                        .starts_with("transfer-encoding: chunked")
+                });
+                let status = if refused {
+                    "400"
+                } else if te && !body.ends_with(b"\r\n0\r\n\r\n") {
+                    // The back-end waits for the rest of the chunk.
+                    let _ = tls.read(&mut chunk);
+                    return;
+                } else {
+                    "200"
+                };
+                let mut enc = hpack::Encoder::new();
+                let fields: Vec<(&[u8], &[u8])> = vec![
+                    (b":status".as_slice(), status.as_bytes()),
+                    (b"content-length".as_slice(), b"0".as_slice()),
+                ];
+                let resp = enc.encode(fields);
+                let mut out = Vec::new();
+                let _ = write_frame(
+                    &mut out,
+                    FRAME_HEADERS,
+                    FLAG_END_HEADERS | FLAG_END_STREAM,
+                    1,
+                    &resp,
+                );
+                let _ = tls.write_all(&out);
+                let _ = tls.flush();
+                let _ = tls.read(&mut chunk);
+            });
+        }
+    });
+    port
+}
+
+/// #1300: the H2_TE permutations over a real TLS + HTTP/2 connection
+/// (`net::send_h2_probe`), with short attack timeouts.
+fn h2_smuggling_against(
+    mode: Downgrade,
+) -> crate::scan::timing::smuggling::SmuggleOutcome<Vec<u8>> {
+    use crate::scan::timing::smuggling::{H2Send, H2Sent, run_h2_smuggling_timeout};
+    struct Sender {
+        shared: std::sync::Arc<crate::net::Shared>,
+        port: u16,
+    }
+    impl H2Send for Sender {
+        type Evidence = Vec<u8>;
+        fn send_h2(
+            &mut self,
+            req: &webprobe_h2::h2::H2Request,
+            timeout: Option<std::time::Duration>,
+        ) -> H2Sent<Vec<u8>> {
+            let got = crate::net::send_h2_probe(
+                &self.shared,
+                "127.0.0.1",
+                self.port,
+                req,
+                timeout.unwrap_or(std::time::Duration::from_secs(5)),
+            );
+            if got.not_h2 {
+                return H2Sent::NotH2;
+            }
+            let resp = got.response.unwrap_or_default();
+            H2Sent::Answered(resp.clone(), resp)
+        }
+    }
+    let port = h2_downgrade_lab(mode);
+    let req = format!("GET /item?id=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let mut s = Sender {
+        shared: crate::net::Shared::in_memory(),
+        port,
+    };
+    run_h2_smuggling_timeout(&mut s, &req, std::time::Duration::from_millis(400))
+}
+
+#[test]
+fn h2_te_smuggling_is_found_on_a_downgrading_front_end() {
+    use crate::scan::timing::smuggling::{SmuggleOutcome, Technique, Variant};
+    let SmuggleOutcome::Hit(hit) = h2_smuggling_against(Downgrade::PassTe) else {
+        panic!("expected a hit on a front-end that passes transfer-encoding")
+    };
+    assert_eq!(
+        (hit.technique, hit.variant),
+        (Technique::NoModification, Variant::H2Te)
+    );
+    let SmuggleOutcome::Hit(hit) = h2_smuggling_against(Downgrade::StripTe) else {
+        panic!("expected a hit through a CRLF in a header value")
+    };
+    assert_eq!(
+        (hit.technique, hit.variant),
+        (Technique::Http2CrlfBoogaloo, Variant::H2Te)
+    );
+    // A strict front-end answers every probe (400): nothing to report.
+    assert!(matches!(
+        h2_smuggling_against(Downgrade::Strict),
+        SmuggleOutcome::Miss
+    ));
+}
+
+/// The check as a scan runs it: the HTTP/1 permutations miss on this lab
+/// (it answers HTTP/1.1 at once), then H2_TE reports HTTP request
+/// smuggling, medium and tentative, with HTTP/2 evidence.
+#[test]
+fn request_smuggling_check_reports_h2_te_over_https() {
+    let port = h2_downgrade_lab(Downgrade::PassTe);
+    let shared = crate::net::Shared::in_memory();
+    let mut cfg = crate::scan_config::ScanConfig::default();
+    for (id, ..) in crate::scan::check_catalogue() {
+        if id != "active.request-smuggling-timeout" {
+            cfg.disabled_checks.insert(id.into());
+        }
+    }
+    *crate::scan_config::shared_config(&shared).lock() = cfg;
+    let mut e = crate::net::HistEntry {
+        method: "GET".into(),
+        host: "127.0.0.1".into(),
+        port,
+        path: "/item?id=1".into(),
+        https: true,
+        ..Default::default()
+    };
+    e.req_raw = format!("GET /item?id=1 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+        .into_bytes()
+        .into();
+    crate::scan::start_active_scan(shared.clone(), e, &[], &[]);
+    let t0 = std::time::Instant::now();
+    while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(180) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(!shared.scan.is_busy(), "scan did not finish");
+    let issues = shared.issues.lock();
+    let hit = issues
+        .iter()
+        .find(|i| i.name == "HTTP request smuggling")
+        .unwrap_or_else(|| {
+            panic!(
+                "no smuggling issue: {:?}",
+                issues.iter().map(|i| &i.name).collect::<Vec<_>>()
+            )
+        });
+    assert_eq!(
+        (hit.sev.as_str(), hit.confidence.as_str()),
+        ("medium", "Tentative")
+    );
+    let control = String::from_utf8_lossy(&hit.evidence[0].request).into_owned();
+    assert!(
+        control.contains(" HTTP/2\r\n")
+            && control
+                .to_ascii_lowercase()
+                .contains("transfer-encoding: chunked"),
+        "{control}"
+    );
+}

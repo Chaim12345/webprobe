@@ -209,6 +209,12 @@ pub struct H2Request {
     /// A Connection header to send anyway (Repeater with "Strip Connection
     /// header over HTTP/2" off); otherwise connection headers are dropped.
     pub connection: Option<String>,
+    /// Send `headers` as given (names lowercased), hop-by-hop ones and
+    /// values carrying CR or LF included: the scanner's HTTP/2 request
+    /// smuggling probes (Burp `H2_TE`) need a `transfer-encoding` header and
+    /// a value with CRLF in it, which RFC 9113 forbids. Host and
+    /// Content-Length are still taken from the request itself.
+    pub verbatim: bool,
 }
 
 /// Hop-by-hop headers that must not appear in HTTP/2 (RFC 9113 §8.2.2).
@@ -910,12 +916,12 @@ impl<S: Read + Write> Conn<S> {
             if lower.is_empty()
                 || lower == "host"
                 || lower == "content-length"
-                || is_connection_header(&lower)
+                || (!req.verbatim && is_connection_header(&lower))
             {
                 continue;
             }
             // `te` is the one connection header HTTP/2 allows, and only "trailers".
-            if lower == "te" && !v.eq_ignore_ascii_case("trailers") {
+            if !req.verbatim && lower == "te" && !v.eq_ignore_ascii_case("trailers") {
                 continue;
             }
             headers.push((lower.into_bytes(), v.as_bytes().to_vec()));
@@ -1518,6 +1524,7 @@ pub fn request_from_raw(raw: &[u8], scheme: &str) -> Option<H2Request> {
         headers,
         body,
         connection: None,
+        verbatim: false,
     })
 }
 
@@ -1554,6 +1561,7 @@ mod tests {
             headers: Vec::new(),
             body,
             connection: None,
+            verbatim: false,
         };
         let mut conn = Conn::new(Cursor::new(Vec::new()));
         let burst = conn.burst_frames(&[mk(vec![7u8; 40_000])]).unwrap();
@@ -1720,6 +1728,7 @@ mod tests {
             headers: vec![("User-Agent".into(), "probe".into())],
             body: Vec::new(),
             connection: None,
+            verbatim: false,
         }
     }
 
@@ -2029,6 +2038,7 @@ mod tests {
             headers: vec![],
             body,
             connection: None,
+            verbatim: false,
         };
         let resp = exchange(&mut tcp, &req, None).expect("flow-controlled upload");
         t.join().unwrap();
@@ -2065,6 +2075,7 @@ mod tests {
             headers: vec![("cookie".to_string(), big)],
             body: vec![],
             connection: None,
+            verbatim: false,
         };
         let mut conn = Conn::new(Sink(Vec::new()));
         let want = conn.encode_headers(&req);

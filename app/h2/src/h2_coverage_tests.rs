@@ -162,6 +162,7 @@ fn request() -> H2Request {
         headers: Vec::new(),
         body: b"hi\0".to_vec(),
         connection: None,
+        verbatim: false,
     }
 }
 
@@ -193,6 +194,39 @@ fn hpack_encoding_filters_hop_headers_and_recomputes_length() {
         (":path", "/upload?q=1"),
         ("te", "trailers"),
         ("x-trace", "yes"),
+        ("content-length", "3"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.as_bytes().to_vec(), v.as_bytes().to_vec()))
+    .collect();
+    assert_eq!(decoded, expected);
+}
+
+/// #1300 (Burp `H2_TE`): a verbatim request keeps transfer-encoding and a
+/// value carrying CRLF; Host and Content-Length still come from the request.
+#[test]
+fn hpack_verbatim_request_keeps_hop_headers_and_crlf_values() {
+    let mut req = request();
+    req.verbatim = true;
+    req.headers = [
+        ("Host", "wrong.test"),
+        ("Content-Length", "999"),
+        ("Transfer-Encoding", "chunked"),
+        ("X-Abcde", "x\r\nTransfer-Encoding: chunked"),
+        ("TE", "gzip"),
+    ]
+    .into_iter()
+    .map(|(k, v)| (k.into(), v.into()))
+    .collect();
+    let decoded = Decoder::new().decode(&request_block(&req)).unwrap();
+    let expected: Vec<(Vec<u8>, Vec<u8>)> = [
+        (":method", "POST"),
+        (":scheme", "https"),
+        (":authority", "example.test:8443"),
+        (":path", "/upload?q=1"),
+        ("transfer-encoding", "chunked"),
+        ("x-abcde", "x\r\nTransfer-Encoding: chunked"),
+        ("te", "gzip"),
         ("content-length", "3"),
     ]
     .into_iter()

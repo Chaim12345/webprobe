@@ -859,6 +859,89 @@ pub struct PairExchange {
     pub not_sent: Option<String>,
 }
 
+/// What [`send_h2_probe`] got.
+#[derive(Debug, Default)]
+pub struct H2Probe {
+    /// The normalized response, or None when none came back in time.
+    pub response: Option<Vec<u8>>,
+    /// Why nothing was sent (out of scope, no connection).
+    pub not_sent: Option<String>,
+    /// The server did not agree to HTTP/2 (ALPN), so nothing was sent.
+    pub not_h2: bool,
+}
+
+/// HTTP request smuggling over HTTP/2 (#1300, Burp `H2_TE`): one request on
+/// a new TLS connection that must negotiate `h2`, its headers sent as given
+/// (`H2Request::verbatim`), with `timeout` for the response. The connection
+/// is never pooled. Out-of-scope requests are refused (#831).
+pub fn send_h2_probe(
+    shared: &Shared,
+    host: &str,
+    port: u16,
+    req: &webprobe_h2::h2::H2Request,
+    timeout: Duration,
+) -> H2Probe {
+    let not_sent = |why: String| H2Probe {
+        not_sent: Some(why),
+        ..H2Probe::default()
+    };
+    let line = format!(
+        "{} {} HTTP/1.1\r\nHost: {}\r\n\r\n",
+        req.method, req.path, req.authority
+    );
+    if let Some(dropped) =
+        super::out_of_scope::refuse_out_of_scope(shared, true, host, port, line.as_bytes())
+    {
+        return not_sent(dropped.error.unwrap_or_default());
+    }
+    #[cfg(test)]
+    if let Err(e) = scanner_send_admission(shared) {
+        return not_sent(e.to_string());
+    }
+    let ctx = SendContext {
+        http2: Some(Http2Choice {
+            want_h2: Some(true),
+            strip_connection: false,
+            force_h2: false,
+            reuse: ConnReuse {
+                h1: Some(false),
+                h2: Some(false),
+            },
+        }),
+        response_timeout_ms: Some((timeout.as_millis() as u64).max(1)),
+        ..SendContext::capture()
+    };
+    let config = shared.upstream_for(host);
+    shared.conn.opened.fetch_add(1, Ordering::SeqCst);
+    let policy = EffectiveTlsPolicy::capture(shared, host);
+    let mut stream = match new_tls_conn(&policy, &config, &ctx, host, port) {
+        Ok(stream) => stream,
+        Err(e) => return not_sent(e.to_string()),
+    };
+    let alpn_h2 = match &mut stream {
+        UpstreamConn::Tls(tls) => {
+            let _ = tls.conn.complete_io(&mut tls.sock);
+            tls.conn.alpn_protocol() == Some(b"h2".as_slice())
+        }
+        UpstreamConn::Plain(_) => false,
+    };
+    if !alpn_h2 {
+        return H2Probe {
+            not_h2: true,
+            ..H2Probe::default()
+        };
+    }
+    let _in_flight = super::send_abort::register(shared, &ctx, &stream);
+    let Ok(io) = SendConn::for_send(&mut stream, &ctx) else {
+        return not_sent("response timeout not applied".into());
+    };
+    let mut conn = webprobe_h2::h2::Conn::new(io);
+    H2Probe {
+        response: conn.exchange(req, None).ok().filter(|r| !r.is_empty()),
+        ..H2Probe::default()
+    }
+}
+
 /// Client-side desync (#1419, Burp `Zhao`): two HTTP/1.1 requests on one
 /// new connection, each answered within `wait` before the next is written.
 /// The bytes go as given (no Connection or framing rewrite: the second
