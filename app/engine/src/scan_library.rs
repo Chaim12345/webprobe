@@ -651,6 +651,14 @@ pub const APPLIED: &[&str] = &[
     "crawler.error_handling.number_of_follow_up_passes",
     "crawler.error_handling.pause_task_requests_timed_out_count",
     "crawler.error_handling.pause_task_requests_timed_out_percentage",
+    "scanner.frequently_occurring_insertion_points.quick_scan_url_params",
+    "scanner.frequently_occurring_insertion_points.quick_scan_body_params",
+    "scanner.frequently_occurring_insertion_points.quick_scan_cookies",
+    "scanner.frequently_occurring_insertion_points.quick_scan_param_name",
+    "scanner.frequently_occurring_insertion_points.quick_scan_http_headers",
+    "scanner.frequently_occurring_insertion_points.quick_scan_entire_body",
+    "scanner.frequently_occurring_insertion_points.quick_scan_url_path_filename",
+    "scanner.frequently_occurring_insertion_points.quick_scan_url_path_folders",
 ];
 
 /// Settings decoded from a Burp tree: the scan configuration and the
@@ -727,6 +735,9 @@ pub fn tree_to_config(tree: &Value, base: &crate::scan_config::ScanConfig) -> Ap
     }
     if let Some(o) = get_path(tree, "crawler.error_handling") {
         c.crawl.errors = c.crawl.errors.from_tree(o);
+    }
+    if let Some(o) = get_path(tree, "scanner.frequently_occurring_insertion_points") {
+        c.frequent_points = c.frequent_points.from_tree(o);
     }
     if let Some(ignored) = get_path(tree, "scanner.ignored_insertion_points") {
         c.set_ignored_tree(ignored);
@@ -1082,6 +1093,22 @@ mod tests {
         assert_eq!(
             back.pointer("/crawler/error_handling"),
             tree.pointer("/crawler/error_handling")
+        );
+    }
+
+    /// "Audit coverage - maximum" turns every frequent-point type off.
+    #[test]
+    fn frequent_points_are_applied_and_written_back() {
+        let text = r#"{"scanner":{"frequently_occurring_insertion_points":{"quick_scan_body_params":false,"quick_scan_cookies":false,"quick_scan_entire_body":false,"quick_scan_http_headers":false,"quick_scan_param_name":false,"quick_scan_url_params":false,"quick_scan_url_path_filename":false,"quick_scan_url_path_folders":false}}}"#;
+        let c = cfg("fp", text);
+        assert!(not_applied(&[&c]).is_empty(), "{:?}", not_applied(&[&c]));
+        let tree: Value = serde_json::from_str(text).unwrap();
+        let got = tree_to_config(&tree, &crate::scan_config::ScanConfig::default()).config;
+        assert!(!got.frequent_points.cookies && !got.frequent_points.url_path_folders);
+        let back = crate::scan_config::config_to_tree(&got, 1, 1);
+        assert_eq!(
+            back.pointer("/scanner/frequently_occurring_insertion_points"),
+            tree.pointer("/scanner/frequently_occurring_insertion_points")
         );
     }
 

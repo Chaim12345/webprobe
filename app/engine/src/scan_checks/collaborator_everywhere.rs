@@ -332,7 +332,28 @@ pub fn run_point_checks(cx: &ScanCtx, points: &[InsertionPoint]) -> bool {
             // more than half of its own requests got no response.
             let mut failed_checks = 0u64;
             let mut point_failed = false;
-            for check in POINT_CHECKS {
+            // scanner.frequently_occurring_insertion_points: a frequent
+            // point whose lightweight audit shows no processing is done.
+            let frequent = config
+                .frequent_points
+                .covers(ip)
+                .then(|| frequent_key(cx, ip));
+            let quick_only = frequent
+                .as_deref()
+                .is_some_and(|k| is_frequent(cx, k) && !quick_scan_shows_processing(cx, idx, ip));
+            if quick_only {
+                cx.shared.event(
+                    webprobe_support::diagnostics::Level::Info,
+                    "scan.frequent_point",
+                    "Scanner: lightweight audit of a frequently occurring insertion point",
+                    &[webprobe_support::diagnostics::Field::Count(
+                        "insertion_point",
+                        idx as u64,
+                    )],
+                );
+            }
+            let issues_before = cx.shared.issues.lock().len();
+            for check in POINT_CHECKS.iter().filter(|_| !quick_only) {
                 if check_applies(*check, ip, &config) && cx.runs(check.issue()) {
                     let before = crate::net::scanner_sends();
                     check.run(cx, &mut st, &mut pt);
@@ -367,6 +388,10 @@ pub fn run_point_checks(cx: &ScanCtx, points: &[InsertionPoint]) -> bool {
                 }
             } else {
                 failed_points.store(0, std::sync::atomic::Ordering::SeqCst);
+            }
+            if let Some(key) = frequent.filter(|_| !quick_only && !point_failed) {
+                let raised = cx.shared.issues.lock().len() > issues_before;
+                record_full_audit(cx, key, raised);
             }
             let mut all = state.lock();
             all.stored_markers.extend(st.stored_markers.drain(seen.0..));

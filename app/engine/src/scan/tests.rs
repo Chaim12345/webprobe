@@ -6291,3 +6291,97 @@ fn a_target_that_stops_answering_fails_the_audit_item() {
         "probes with the limits {with_limits}, without {without}"
     );
 }
+
+/// `scanner.frequently_occurring_insertion_points`: the same cookie on
+/// every item, ignored by the server, gets its full audit only until it is
+/// frequent, then the lightweight one. A cookie the server reflects keeps
+/// getting its full audit, and with the setting off nothing is shortened.
+#[test]
+fn a_frequent_cookie_the_server_ignores_gets_the_lightweight_audit() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits = std::sync::Arc::new(AtomicU64::new(0));
+    let counter = hits.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            counter.fetch_add(1, Ordering::SeqCst);
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 16384];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).to_string();
+            // `echo` is reflected; `sid` and everything else are ignored.
+            let echo = head
+                .lines()
+                .find_map(|l| l.strip_prefix("Cookie: "))
+                .and_then(|c| c.split("; ").find_map(|kv| kv.strip_prefix("echo=")))
+                .unwrap_or("")
+                .replace(['<', '>', '"', '\''], "");
+            let body = format!("<html><body>page {echo}</body></html>");
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let run = |cookie: &str, on: bool| {
+        let shared = net::Shared::in_memory();
+        shared.scan_cfg.concurrency.store(1, Ordering::SeqCst);
+        // Only cookies, so the repeated headers do not count here.
+        crate::scan_config::shared_config(&shared)
+            .lock()
+            .frequent_points = crate::scan_config::FrequentPoints {
+            url_params: false,
+            body_params: false,
+            cookies: on,
+            param_name: false,
+            http_headers: false,
+            entire_body: false,
+            url_path_filename: false,
+            url_path_folders: false,
+        };
+        hits.store(0, Ordering::SeqCst);
+        for i in 0..6 {
+            let path = format!("/p{i}");
+            let req = format!(
+                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie}\r\n\r\n"
+            );
+            let entry = HistEntry {
+                id: i + 1,
+                method: "GET".into(),
+                host: "127.0.0.1".into(),
+                port,
+                path,
+                status: "200".into(),
+                req_raw: req.into_bytes().into(),
+                params: true,
+                ..Default::default()
+            };
+            start_active_scan(shared.clone(), entry, &[], &[]);
+            let t0 = std::time::Instant::now();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(120) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert!(!shared.scan.is_busy(), "scan did not finish");
+        }
+        let quick = shared
+            .events
+            .lock()
+            .iter()
+            .filter(|l| l.contains("scan.frequent_point"))
+            .count();
+        (quick, hits.load(Ordering::SeqCst))
+    };
+    let (quick, with) = run("sid=abc123", true);
+    // Items 1 to 3 audit it in full; 4 to 6 lightly.
+    assert_eq!(quick, 3, "lightweight audits");
+    let (quick, without) = run("sid=abc123", false);
+    assert_eq!(quick, 0);
+    assert!(with < without, "requests with {with}, without {without}");
+    let (quick, _) = run("echo=abc123", true);
+    assert_eq!(quick, 0, "a reflected cookie is always audited in full");
+}

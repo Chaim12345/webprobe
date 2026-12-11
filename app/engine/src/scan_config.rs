@@ -84,6 +84,10 @@ pub struct ProjectScanner {
     /// crawler.error_handling when not Burp's defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crawl_errors: Option<CrawlErrorHandling>,
+    /// scanner.frequently_occurring_insertion_points when not Burp's
+    /// defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequent_points: Option<FrequentPoints>,
 }
 
 /// `scanner.error_handling` ("Handling application errors during audit"):
@@ -162,6 +166,107 @@ impl AuditErrorHandling {
             || (self.pause_after_percent > 0
                 && done > 0
                 && failed * 100 >= self.pause_after_percent * done)
+    }
+}
+
+/// `scanner.frequently_occurring_insertion_points` ("Handling frequent
+/// insertion points"): per insertion-point type, whether a point that keeps
+/// coming back with the same value and has raised no issue gets a
+/// lightweight audit instead of a full one. On for every type by default;
+/// "Audit coverage - maximum" turns them all off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrequentPoints {
+    pub url_params: bool,
+    pub body_params: bool,
+    pub cookies: bool,
+    pub param_name: bool,
+    pub http_headers: bool,
+    pub entire_body: bool,
+    pub url_path_filename: bool,
+    pub url_path_folders: bool,
+}
+
+impl Default for FrequentPoints {
+    fn default() -> Self {
+        FrequentPoints {
+            url_params: true,
+            body_params: true,
+            cookies: true,
+            param_name: true,
+            http_headers: true,
+            entire_body: true,
+            url_path_filename: true,
+            url_path_folders: true,
+        }
+    }
+}
+
+impl FrequentPoints {
+    const KEYS: [&'static str; 8] = [
+        "quick_scan_url_params",
+        "quick_scan_body_params",
+        "quick_scan_cookies",
+        "quick_scan_param_name",
+        "quick_scan_http_headers",
+        "quick_scan_entire_body",
+        "quick_scan_url_path_filename",
+        "quick_scan_url_path_folders",
+    ];
+
+    fn slots(&mut self) -> [&mut bool; 8] {
+        [
+            &mut self.url_params,
+            &mut self.body_params,
+            &mut self.cookies,
+            &mut self.param_name,
+            &mut self.http_headers,
+            &mut self.entire_body,
+            &mut self.url_path_filename,
+            &mut self.url_path_folders,
+        ]
+    }
+
+    pub fn from_tree(mut self, v: &serde_json::Value) -> Self {
+        for (k, slot) in Self::KEYS.iter().zip(self.slots()) {
+            if let Some(b) = v.get(*k).and_then(serde_json::Value::as_bool) {
+                *slot = b;
+            }
+        }
+        self
+    }
+
+    pub fn to_tree(mut self) -> serde_json::Value {
+        let mut m = serde_json::Map::new();
+        for (k, slot) in Self::KEYS.iter().zip(self.slots()) {
+            m.insert((*k).into(), serde_json::json!(*slot));
+        }
+        serde_json::Value::Object(m)
+    }
+
+    /// Whether points of this kind get the lightweight audit once frequent.
+    /// A nested point (a value inside a Base64 or URL-encoded value) goes
+    /// by the point that carries it.
+    pub fn covers(self, ip: &webprobe_support::insertion::InsertionPoint) -> bool {
+        use webprobe_support::insertion::IpKind;
+        if let Some(parent) = &ip.parent {
+            return self.covers(parent);
+        }
+        match ip.kind {
+            IpKind::Query => self.url_params,
+            IpKind::Cookie => self.cookies,
+            IpKind::Header => self.http_headers,
+            IpKind::ParamName(_) => self.param_name,
+            IpKind::EntireBody => self.entire_body,
+            IpKind::PathFilename(_) => self.url_path_filename,
+            IpKind::PathFolder(_) => self.url_path_folders,
+            IpKind::Body
+            | IpKind::Json(_)
+            | IpKind::Multipart { .. }
+            | IpKind::XmlParam { .. }
+            | IpKind::XmlTag { .. }
+            | IpKind::XmlAttr { .. }
+            | IpKind::Base64 { .. } => self.body_params,
+        }
     }
 }
 
@@ -314,6 +419,7 @@ impl Default for ProjectScanner {
             crawl_timeouts: None,
             audit_errors: None,
             crawl_errors: None,
+            frequent_points: None,
         }
     }
 }
@@ -525,6 +631,8 @@ pub struct ScanConfig {
     pub audit_timeouts: TimeoutOverrides,
     /// scanner.error_handling.
     pub audit_errors: AuditErrorHandling,
+    /// scanner.frequently_occurring_insertion_points.
+    pub frequent_points: FrequentPoints,
 }
 
 /// Burp's crawl settings (CrawlDefaults.json): link depth, unique locations,
@@ -624,6 +732,7 @@ impl Default for ScanConfig {
             max_points: DEFAULT_MAX_POINTS,
             audit_timeouts: TimeoutOverrides::default(),
             audit_errors: AuditErrorHandling::default(),
+            frequent_points: FrequentPoints::default(),
         }
     }
 }
@@ -740,6 +849,7 @@ impl ScanConfig {
                 .clamp(1, MAX_POINTS_CEILING),
             audit_timeouts: s.audit_timeouts.unwrap_or_default(),
             audit_errors: s.audit_errors.unwrap_or_default(),
+            frequent_points: s.frequent_points.unwrap_or_default(),
         }
         .with_ignored(s.ignored_insertion_points.as_ref())
     }
@@ -772,6 +882,7 @@ impl ScanConfig {
         s.crawl_timeouts = Some(self.crawl.timeouts).filter(|t| t.is_set());
         s.audit_errors = Some(self.audit_errors).filter(|e| *e != AuditErrorHandling::default());
         s.crawl_errors = Some(self.crawl.errors).filter(|e| *e != CrawlErrorHandling::default());
+        s.frequent_points = Some(self.frequent_points).filter(|f| *f != FrequentPoints::default());
         s.issues_reported = self.issues.as_ref().and_then(|_| {
             webprobe_support::scan_filter::get_path(
                 &config_to_tree(self, 1, 1),
@@ -846,6 +957,7 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
             },
             "audit_project_option_overrides": c.audit_timeouts.to_tree(),
             "error_handling": c.audit_errors.to_tree(),
+            "frequently_occurring_insertion_points": c.frequent_points.to_tree(),
             "issues_reported": {
                 "scan_type_passive": f.types_on & webprobe_support::scan_filter::CAT_PASSIVE != 0,
                 "scan_type_light_active": f.types_on & webprobe_support::scan_filter::CAT_LIGHT != 0,
@@ -910,6 +1022,43 @@ mod tests {
         assert!(!pct.pauses(1000, 24, 100));
         assert!(pct.pauses(0, 25, 100));
         assert!(!pct.pauses(0, 0, 0));
+    }
+
+    /// Burp's `scanner.frequently_occurring_insertion_points` keys; every
+    /// type is on by default, and a nested point goes by its carrier.
+    #[test]
+    fn frequent_points_read_burps_keys_and_cover_by_type() {
+        use webprobe_support::insertion::{InsertionPoint, IpKind};
+        let d = FrequentPoints::default();
+        assert_eq!(FrequentPoints::default().from_tree(&d.to_tree()), d);
+        let f = d.from_tree(&serde_json::json!({
+            "quick_scan_cookies": false,
+            "quick_scan_url_params": false,
+        }));
+        let cookie = InsertionPoint::new(IpKind::Cookie, "sid", "1");
+        let query = InsertionPoint::new(IpKind::Query, "q", "1");
+        let header = InsertionPoint::new(IpKind::Header, "Referer", "x");
+        assert!(d.covers(&cookie) && d.covers(&query));
+        assert!(!f.covers(&cookie) && !f.covers(&query) && f.covers(&header));
+        let mut nested = InsertionPoint::new(IpKind::Json(vec!["a".into()]), "a", "1");
+        nested.parent = Some(Box::new(cookie));
+        assert!(!f.covers(&nested), "a value inside a cookie is a cookie");
+        let all_off = d.from_tree(&serde_json::json!({
+            "quick_scan_body_params": false, "quick_scan_cookies": false,
+            "quick_scan_entire_body": false, "quick_scan_http_headers": false,
+            "quick_scan_param_name": false, "quick_scan_url_params": false,
+            "quick_scan_url_path_filename": false, "quick_scan_url_path_folders": false,
+        }));
+        assert!(!all_off.covers(&header));
+        let mut s = ProjectScanner::default();
+        let c = ScanConfig {
+            frequent_points: all_off,
+            ..Default::default()
+        };
+        c.save_into(&mut s);
+        assert_eq!(ScanConfig::from_saved(&s).frequent_points, all_off);
+        ScanConfig::default().save_into(&mut s);
+        assert_eq!(s.frequent_points, None, "the default is not stored");
     }
 
     #[test]

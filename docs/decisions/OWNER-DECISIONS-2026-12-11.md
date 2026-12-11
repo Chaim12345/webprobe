@@ -78,7 +78,6 @@ Verified against a real interactsh-server 1.4.1 on loopback (`qa/collab-interact
 Still not applied after this slice, by key family (each a slice of its own):
 - `crawler.crawl_optimization.crawl_strategy` and the idle/navigation thresholds.
 - `scanner.modifying_parameter_locations.*`: moved-parameter insertion points; counted, never built.
-- `scanner.frequently_occurring_insertion_points.*`.
 - `scanner.javascript_analysis` dynamic analysis.
 - `crawler.live_passive_crawl.*`.
 - `audit_optimization.follow_redirections`, `maintain_session`, `consolidate_passive_issues`, `skip_ineffective_checks`: every built-in sets these to Burp's default `true`.
@@ -136,3 +135,28 @@ and `--config-file`. They are written back under Burp's key names.
 - A crawl or audit run with no task (the REST API's direct scans, headless
   `scan` without a queue) is not paused; skipping and follow-up passes still
   apply.
+
+The desktop scan configuration editor (Settings > Scanner and the
+configuration library) now has these settings, and the task timeout
+overrides.
+
+## Frequently occurring insertion points
+
+`scanner.frequently_occurring_insertion_points` is applied, every type on by
+default as in Burp ("Audit coverage - maximum" turns them all off). Burp's
+docs say only that it finds points "that occur frequently but do not
+generate any issues", audits them more lightly, and goes back to a full
+audit when the light one shows server-side processing. They give no
+threshold and no description of the light audit, so WebProbe chose:
+
+- Same point means the same task, origin, insertion point type, name and
+  base value. A value inside another value goes by the point that carries
+  it.
+- A point is frequent after 3 full audits in the task that raised no issue.
+  An issue during a point's audit marks it as never frequent. With points
+  audited side by side, an issue from another point can be credited to this
+  one; that only makes WebProbe audit more, never less.
+- The light audit is one request with a marker and `'"<` appended to the
+  value. A reflected marker, a different status, or a body length that
+  moves more than 10% (and 64 bytes) from the base response counts as
+  processing, and the point gets its full audit.
