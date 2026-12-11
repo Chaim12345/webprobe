@@ -6134,3 +6134,56 @@ fn smtp_header_injection_end_to_end_on_the_local_smtp_listener() {
     shared.oob.set_mail(false);
     assert!(pooled_smtp(&shared, format!("GET {path} HTTP/1.1\r\n\r\n").as_bytes()).is_empty());
 }
+
+/// #1303 (F-09): a scan run with the library's passive-only configuration
+/// (the issue selection of Burp's "Audit checks - passive") runs no active
+/// check: it sends at most one request per item (the base response, which
+/// these items do not carry), where a default scan of them sends hundreds,
+/// and reports no issue type the selection excludes.
+#[test]
+fn a_passive_only_library_config_runs_no_active_checks() {
+    let items = |port| {
+        vec![
+            guestbook_entry(port, "POST", "/comment", "c=hi"),
+            guestbook_entry(port, "GET", "/list", ""),
+        ]
+    };
+    let (port, hits) = guestbook(false);
+    let full = Shared::in_memory();
+    run_task(&full, items(port));
+    let default_hits = hits.swap(0, Ordering::SeqCst);
+
+    let shared = Shared::in_memory();
+    let passive = crate::scan_library::parse_config(
+        "Audit checks - passive",
+        r#"{"scanner":{"issues_reported":{"scan_type_intrusive_active":false,"scan_type_light_active":false,"scan_type_medium_active":false,"scan_type_passive":true,"scan_type_javascript_analysis":false,"select_individual_issues":false,"selected_issues":[]}}}"#
+            .as_bytes(),
+        false,
+    )
+    .expect("a valid configuration");
+    {
+        let slot = crate::scan_config::shared_config(&shared);
+        let mut live = slot.lock();
+        let applied = crate::scan_library::apply(&[&passive], &live, 1, 1);
+        *live = applied.config;
+    }
+    run_task(&shared, items(port));
+    let passive_hits = hits.load(Ordering::SeqCst);
+    assert!(default_hits > 50, "default scan requests: {default_hits}");
+    assert!(
+        passive_hits <= 2,
+        "passive-only sent {passive_hits} requests, the default scan {default_hits}"
+    );
+    let filter = crate::scan_config::shared_config(&shared)
+        .lock()
+        .issues
+        .clone()
+        .expect("the passive-only selection is installed");
+    for issue in shared.issues.lock().iter() {
+        assert!(
+            webprobe_support::scan_filter::filter_allows(&filter, &issue.name, false),
+            "an issue the passive-only selection excludes: {}",
+            issue.name
+        );
+    }
+}
