@@ -41,7 +41,10 @@ All of this lives in one `ScanRun` (`scan_state/src/scan_run.rs`, `Shared::scan`
 1. **Run handle, behaviour unchanged.** Add `TaskRun` and the thread-local; move stop, pause, progress, errors and settings behind it. The runner still runs one task. Every existing test must pass unchanged.
 2. **Stored input and host probes per task.** Each task gets its own stored-input store and attempt scope; nested batches inside one task still share.
 3. **a. Routing (no behaviour change).** The send context carries the task run; `spawn_engine` carries the send context. Tested: a scan started inside a task's run counts its progress there and leaves the default run alone.
-   **b. Concurrent runner.** Claim and run tasks side by side. Dashboard cards read each task's own progress. Register `ClientSideDesync` (#1419) and check that `montoya_scanner_matches_burp` still matches Burp.
+   **b-1. Own run per task** (claim opens it; pause, resume and cancel act on it; kept until the task leaves the list).
+   **b-2. Concurrent runner.** Per-run busy claim, settings, error count and host-probe admission; `ScanRun::current_task`; the runner starts each audit task on its own thread. Crawl tasks still run alone (the crawler's state is not yet per task).
+   **c. Enable client-side desync** (#1419) once #1429 is in.
+   Former text of b: Claim and run tasks side by side. Dashboard cards read each task's own progress. Register `ClientSideDesync` (#1419) and check that `montoya_scanner_matches_burp` still matches Burp.
 
 ## Open questions
 

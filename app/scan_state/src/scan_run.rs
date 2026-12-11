@@ -25,8 +25,11 @@ pub struct ScanRun {
     /// live proxy audit, a direct scan, and today every task, since the
     /// runner still runs one task at a time.
     default_run: Arc<TaskRun>,
-    /// The runs of the scan tasks that are running, by task id.
+    /// The runs of the scan tasks, by task id, kept until a task leaves
+    /// the list.
     runs: Mutex<std::collections::HashMap<u64, Arc<TaskRun>>>,
+    /// The tasks running now, oldest first (#1428: side by side).
+    active: Mutex<Vec<u64>>,
     /// The last active scan was started outside the task queue (the selftest
     /// hook, the headless runner); the Dashboard shows it as its own card.
     pub direct: AtomicBool,
@@ -178,6 +181,34 @@ impl ScanRun {
     /// Task `id`'s run while it is open.
     pub fn task_run(&self, id: u64) -> Option<Arc<TaskRun>> {
         self.runs.lock().get(&id).cloned()
+    }
+
+    /// Task `id` started running; it is also the `running_task` from now.
+    pub fn begin_task(&self, id: u64) {
+        let mut active = self.active.lock();
+        if !active.contains(&id) {
+            active.push(id);
+        }
+        self.running_task.store(id, Ordering::SeqCst);
+    }
+
+    /// Task `id` stopped running; `running_task` names the newest task
+    /// still running, or 0.
+    pub fn end_task(&self, id: u64) {
+        let mut active = self.active.lock();
+        active.retain(|t| *t != id);
+        self.running_task
+            .store(active.last().copied().unwrap_or(0), Ordering::SeqCst);
+    }
+
+    /// Task `id` is running now.
+    pub fn is_active(&self, id: u64) -> bool {
+        self.active.lock().contains(&id)
+    }
+
+    /// The tasks running now, oldest first.
+    pub fn active_tasks(&self) -> Vec<u64> {
+        self.active.lock().clone()
     }
 
     /// Forget every task's run (the task list was cleared).
