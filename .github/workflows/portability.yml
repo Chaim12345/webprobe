@@ -1,0 +1,56 @@
+name: Portability (Windows, macOS)
+
+# Review item GV-5: build and smoke test the workspace on the two desktop
+# platforms CI otherwise never compiles for. Not a required check yet: the
+# owner decides that once it has run green for a while.
+
+on:
+  pull_request:
+    paths:
+      - "app/**"
+      - ".github/workflows/portability.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: portability-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_BUILD_RUSTC: rustc
+  CARGO_BUILD_RUSTC_WRAPPER: ""
+  RUSTFLAGS: ""
+  CARGO_TERM_COLOR: always
+  # flagset 0.4.7 ships rust-toolchain.toml pinning rustc 1.65.
+  RUSTUP_TOOLCHAIN: stable
+
+jobs:
+  build:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest]
+    defaults:
+      run:
+        working-directory: app
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+          save-if: ${{ github.event_name != 'pull_request' }}
+      # Default features: `mcp` is a Linux QA feature (Unix sockets).
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo build --locked --bin webprobe-headless --bin webprobe
+      - name: Smoke - headless binary starts
+        run: cargo run --locked --bin webprobe-headless -- --version
+      - name: Smoke - support crate tests
+        run: cargo test --locked -p webprobe-support --lib
