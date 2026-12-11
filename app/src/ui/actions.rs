@@ -177,8 +177,9 @@ pub(crate) fn menu_action(ui: &mut Ui, label: &str) -> bool {
 /// Run the light active scan on one history entry (shared by the scanner
 /// button and the history context menu): one Collaborator payload per URL
 /// parameter for the OOB family, plus two per parameter for Burp's SMTP
-/// header injection check when a public Collaborator is active (Burp runs
-/// that check only with Collaborator enabled, burp.Zgcg).
+/// header injection check when a Collaborator server or the local SMTP
+/// listener is active (Burp runs that check only with Collaborator enabled,
+/// burp.Zgcg).
 pub(crate) fn run_active_scan_on(app: &mut App, e: &net::HistEntry) {
     let parts = util::parse_http(&e.req_raw);
     let names: Vec<String> = scan::query_params(&parts.path)
@@ -192,8 +193,13 @@ pub(crate) fn run_active_scan_on(app: &mut App, e: &net::HistEntry) {
             (name.clone(), payload.token, payload.dns_name)
         })
         .collect();
-    let remote = app.collab_state.lock().remote_server();
-    let smtp: Vec<scan::SmtpOob> = if remote.is_some() {
+    // Mail reaches a payload through a Collaborator server or the local
+    // SMTP listener (F-05, #1299).
+    let mail = {
+        let collab = app.collab_state.lock();
+        collab.remote_server().is_some() || collab.smtp.is_running()
+    };
+    let smtp: Vec<scan::SmtpOob> = if mail {
         names
             .iter()
             .map(|name| {

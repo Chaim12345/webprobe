@@ -554,6 +554,40 @@ pub fn pooled_oob(shared: &Shared, req_raw: &[u8]) -> Vec<(String, String, Strin
         .collect()
 }
 
+/// Burp's SMTP header injection pairs for a plain audit (F-05, #1299): two
+/// pooled payloads per URL parameter, as "Do active scan" mints them, when
+/// the pooled payloads can receive mail. Empty otherwise, or when the pool
+/// cannot cover every parameter.
+pub fn pooled_smtp(shared: &Shared, req_raw: &[u8]) -> Vec<SmtpOob> {
+    if !shared.oob.mail() {
+        return Vec::new();
+    }
+    let parts = util::parse_http(req_raw);
+    let names: Vec<String> = query_params(&parts.path)
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    if names.is_empty() {
+        return Vec::new();
+    }
+    shared.wake();
+    let ids = shared
+        .oob
+        .take(names.len() * 2, std::time::Duration::from_millis(1500));
+    if ids.len() < names.len() * 2 {
+        return Vec::new();
+    }
+    names
+        .into_iter()
+        .zip(ids.chunks(2))
+        .map(|(param, pair)| SmtpOob {
+            param,
+            simple: pair[0].clone(),
+            enclosed: pair[1].clone(),
+        })
+        .collect()
+}
+
 /// Stage A4 for a batch whose items are all audited: wait for the last
 /// item's scan, claim the scanner for the stage (stop, pause and progress
 /// work as in any scan) and run the stored checks over the batch's pairs.
@@ -1500,7 +1534,8 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
         add_passive_issues(shared, passive);
         records.update(e.id, |r| r.passive = Some(super::audit_record::Phase::Done));
         let oob = pooled_oob(shared, &e.req_raw);
-        start_active_scan_collecting(shared.clone(), e, &oob, &[], collect_gen);
+        let smtp = pooled_smtp(shared, &e.req_raw);
+        start_active_scan_collecting(shared.clone(), e, &oob, &smtp, collect_gen);
         // start_active_scan claims the scanner before it returns.
         shared.scan.wait_idle(None);
     }

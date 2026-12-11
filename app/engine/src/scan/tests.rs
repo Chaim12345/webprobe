@@ -6037,3 +6037,109 @@ fn reflected_xss_on_a_nosniff_plain_text_response_is_information() {
     assert_eq!(sev, "high", "{detail}");
     assert!(!detail.contains("nosniff"), "{detail}");
 }
+
+/// F-05 (#1299) end to end on loopback, through the plain-audit path
+/// (`scan --request`, `audit_requests`): the pooled payloads come from a
+/// local Collaborator whose SMTP listener runs, the audit gets Burp's SMTP
+/// pairs from the pool, a contact form relays the injected BCC to that
+/// listener, and matching the interactions raises SMTP header injection.
+#[test]
+fn smtp_header_injection_end_to_end_on_the_local_smtp_listener() {
+    use std::io::{Read, Write};
+    let mut collab = webprobe_collab::collaborator::CollaboratorState::new();
+    let smtp_port = collab.start_smtp_on(0).expect("SMTP listener");
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 16384];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).to_string();
+            let target = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+            let email = target
+                .split_once("email=")
+                .map(|(_, v)| {
+                    String::from_utf8_lossy(&pct_decode(v.split('&').next().unwrap_or("")))
+                        .into_owned()
+                })
+                .unwrap_or_default();
+            // The vulnerable mailer: header lines come from user input, and
+            // its relay is the local SMTP listener.
+            for line in email.split("\r\n") {
+                let Some(rcpt) = line.strip_prefix("BCC:") else {
+                    continue;
+                };
+                let Ok(mut m) = std::net::TcpStream::connect(("127.0.0.1", smtp_port)) else {
+                    continue;
+                };
+                let _ = m.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                let mut b = [0u8; 512];
+                let _ = m.read(&mut b);
+                for cmd in [
+                    "EHLO shop.test\r\n".to_string(),
+                    "MAIL FROM:<shop@shop.test>\r\n".into(),
+                    format!("RCPT TO:<{rcpt}>\r\n"),
+                    "DATA\r\n".into(),
+                    "Subject: hi\r\n\r\nthanks\r\n.\r\n".into(),
+                    "QUIT\r\n".into(),
+                ] {
+                    let _ = m.write_all(cmd.as_bytes());
+                    let _ = m.read(&mut b);
+                }
+            }
+            let body = "<html>thanks</html>";
+            let _ = s.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    let shared = net::Shared::in_memory();
+    shared.oob.set_supplier(true);
+    shared.oob.set_mail(true);
+    shared.oob.stock((0..80).map(|_| {
+        let p = collab.generate_payload();
+        (p.token, p.dns_name)
+    }));
+    let path = "/contact?email=a@b.c";
+    let mut e = entry(path, false, "");
+    e.host = "127.0.0.1".into();
+    e.port = port;
+    e.req_raw = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+        .into_bytes()
+        .into();
+    audit_requests(&shared, vec![e]);
+    let mut raised = Vec::new();
+    let t0 = std::time::Instant::now();
+    while t0.elapsed() < std::time::Duration::from_secs(10) {
+        raised.extend(shared.oob.match_new(&collab));
+        if raised.iter().any(|i| i.name == "SMTP header injection") {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    let kinds: Vec<_> = collab
+        .interactions()
+        .iter()
+        .map(|i| (i.kind().label(), i.token.clone()))
+        .collect();
+    collab.stop_all();
+    let issue = raised
+        .iter()
+        .find(|i| i.name == "SMTP header injection")
+        .unwrap_or_else(|| {
+            panic!(
+                "no SMTP header injection; raised {:?}; interactions {kinds:?}",
+                raised.iter().map(|i| &i.name).collect::<Vec<_>>()
+            )
+        });
+    assert!(issue.detail.contains("email"), "{}", issue.detail);
+    // Without mail, a plain audit plans no SMTP pairs.
+    shared.oob.set_mail(false);
+    assert!(pooled_smtp(&shared, format!("GET {path} HTTP/1.1\r\n\r\n").as_bytes()).is_empty());
+}

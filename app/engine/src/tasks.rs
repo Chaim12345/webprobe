@@ -31,6 +31,8 @@ pub struct ScanOps {
     pub crawl_only: fn(&Arc<Shared>, &[String]),
     pub start_active_scan: StartActiveScan,
     pub pooled_oob: fn(&Shared, &[u8]) -> OobSlots,
+    /// SMTP header injection pairs for a plain audit (F-05, #1299).
+    pub pooled_smtp: fn(&Shared, &[u8]) -> Vec<SmtpOob>,
     /// Open the stored-input batch for one task (dropped as the task ends).
     pub open_stored_batch: fn(&Arc<Shared>) -> Box<dyn Any>,
     /// Before an audit item is scanned: true to scan it, false when the
@@ -629,10 +631,12 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
                 break;
             }
             let (oob, smtp) = prepared.unwrap_or_else(|| {
-                (
-                    scan_ops().map_or_else(Vec::new, |ops| (ops.pooled_oob)(shared, &e.req_raw)),
-                    Vec::new(),
-                )
+                scan_ops().map_or_else(Default::default, |ops| {
+                    (
+                        (ops.pooled_oob)(shared, &e.req_raw),
+                        (ops.pooled_smtp)(shared, &e.req_raw),
+                    )
+                })
             });
             // start_active_scan marks the scanner busy before it returns,
             // so waiting for idle cannot miss the scan it just started.

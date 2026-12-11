@@ -62,6 +62,11 @@ fn listener_notes(ui: &mut Ui, protocol: &str) {
             ui,
             "Loopback-only HTTP capture. Sends the request to the local listener and records method, path, headers and body.",
         );
+    } else if protocol == "SMTP" {
+        hint(
+            ui,
+            "Loopback-only SMTP capture. Point a local mail relay at this port; every message is accepted, recorded with its payload id and never delivered. While it runs, active scans also try SMTP header injection.",
+        );
     } else {
         hint(
             ui,
@@ -160,7 +165,7 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
             }
             let server = crate::collaborator::server_label(
                 state.remote_server().as_deref(),
-                state.http.is_running() || state.dns.is_running(),
+                state.http.is_running() || state.dns.is_running() || state.smtp.is_running(),
             );
             ui.label(
                 RichText::new(format!("Collaborator server: {server}"))
@@ -556,6 +561,58 @@ pub(crate) fn settings_panel(
         );
         error_label(ui, state.dns.last_error());
         listener_notes(ui, "DNS");
+    });
+
+    ui.add_space(4.0);
+
+    // -------------------------- SMTP listener ------------------------
+    ui.group(|ui| {
+        ui.label(
+            RichText::new("SMTP listener")
+                .size(13.0)
+                .strong()
+                .color(theme::ink()),
+        );
+        let running = state.smtp.is_running();
+        let mut want_start = false;
+        let mut want_stop = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("port").size(12.0).color(theme::ink_dim()));
+            ui.add_enabled(
+                !running,
+                egui::DragValue::new(&mut state.smtp.port).range(1..=65535),
+            );
+            if running {
+                if ui.button("Stop SMTP").clicked() {
+                    want_stop = true;
+                }
+            } else if ui.button("Start SMTP").clicked() {
+                want_start = true;
+            }
+        });
+        if want_stop {
+            state.stop_smtp();
+        }
+        if want_start {
+            match state.start_smtp() {
+                Ok(_) => crate::feedback::toast(
+                    crate::feedback::Level::Success,
+                    "Collaborator SMTP listener started",
+                ),
+                Err(e) => crate::feedback::toast(
+                    crate::feedback::Level::Error,
+                    format!("Collaborator SMTP listener failed: {e}"),
+                ),
+            }
+        }
+        status_label(
+            ui,
+            state.smtp.is_running(),
+            "127.0.0.1",
+            state.smtp.bound_addr().map(|addr| addr.to_string()),
+        );
+        error_label(ui, state.smtp.last_error());
+        listener_notes(ui, "SMTP");
     });
 
     ui.add_space(6.0);

@@ -49,6 +49,10 @@ pub struct OobState {
     wanted: AtomicBool,
     /// A front end with a Collaborator keeps the pool stocked.
     supplier: AtomicBool,
+    /// The pooled payload domains receive mail: a Collaborator server, or
+    /// the local SMTP listener, is active (F-05, #1299). Burp runs SMTP
+    /// header injection only with Collaborator enabled (burp.Zgcg).
+    mail: AtomicBool,
     /// AR-06: signalled when the pool is stocked or the supplier or the
     /// request for payloads goes away, so `take` waits without polling.
     changed: (std::sync::Mutex<()>, std::sync::Condvar),
@@ -139,6 +143,15 @@ impl OobState {
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
         self.changed.1.notify_all();
+    }
+
+    /// Whether the pooled payloads can receive mail (set by the supplier).
+    pub fn set_mail(&self, on: bool) {
+        self.mail.store(on, Ordering::SeqCst);
+    }
+
+    pub fn mail(&self) -> bool {
+        self.supplier.load(Ordering::SeqCst) && self.mail.load(Ordering::SeqCst)
     }
 
     /// Ask (or stop asking) the supplier for payloads.
