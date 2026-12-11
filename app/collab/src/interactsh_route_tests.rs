@@ -311,7 +311,7 @@ fn poll_and_deregister_use_the_selected_route() {
     let session = Session {
         server: "127.0.0.1".into(),
         port: endpoint.port,
-        cid: random_lower_alnum(CID_LEN),
+        cid: random_from(XID_ALPHABET, CID_LEN),
         secret: random_uuid(),
         token: None,
         key: rsa::PrivateKey::new(&mut webprobe_support::tls::OsRandom, 1024).unwrap(),

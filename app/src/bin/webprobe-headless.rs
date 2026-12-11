@@ -970,7 +970,7 @@ fn proxy(mut args: Vec<String>) {
     apply_scope_lists(&shared, &scope_lists);
     apply_scan_configs(&shared, &scan_configs);
     let collab_pump = pick_collaborator(collaborator, &collab_args, opened.as_ref())
-        .map(|choice| start_collaborator(&shared, &choice));
+        .map(|choice| start_collaborator(&shared, &choice, collab_timing(opened.as_ref())));
     if api.enabled {
         // Burp serves the REST API from the running app; for the headless
         // binary that is the long-lived proxy mode. The key is never
@@ -1085,15 +1085,27 @@ fn proxy(mut args: Vec<String>) {
 /// AR-02: start the engine's Collaborator worker for `server`
 /// (`webprobe_core::collab_pump`). Exits the process when the server cannot
 /// be registered with.
+/// The poll interval and retention the opened project saves (#1308): the
+/// desktop app applies them to its Collaborator, so a headless run does too.
+fn collab_timing(opened: Option<&project::ProjectData>) -> webprobe_core::collab_pump::Timing {
+    opened
+        .map(|d| webprobe_core::collab_pump::Timing {
+            poll_secs: d.collaborator.poll_secs,
+            retention_secs: d.collaborator.retention_secs,
+        })
+        .unwrap_or_default()
+}
+
 fn start_collaborator(
     shared: &Arc<net::Shared>,
     choice: &CollabChoice,
+    timing: webprobe_core::collab_pump::Timing,
 ) -> webprobe_core::collab_pump::Pump {
     let server = &choice.server;
     if choice.restored {
         eprintln!("{}", egress_note(server));
     }
-    match webprobe_core::collab_pump::start_with_token(shared, server, &choice.token) {
+    match webprobe_core::collab_pump::start_configured(shared, server, &choice.token, timing) {
         Ok(pump) => {
             eprintln!("Collaborator payloads use {}", pump.domain);
             pump
@@ -1371,7 +1383,7 @@ fn scan_urls(mut args: Vec<String>) {
         eprintln!("{active_checks} Bambda active scan check(s) loaded");
     }
     let pump = pick_collaborator(collaborator, &collab_args, opened.as_ref())
-        .map(|choice| start_collaborator(&shared, &choice));
+        .map(|choice| start_collaborator(&shared, &choice, collab_timing(opened.as_ref())));
     let started = Instant::now();
     let mut sent = Vec::new();
     for (path, raw) in request_files.iter().zip(&requests) {
@@ -1937,6 +1949,23 @@ mod tests {
         for line in lines {
             assert!(decoder_ops::parse_op(line).is_some(), "{line}");
         }
+    }
+
+    /// #1308: a headless run polls and keeps interactions as the project
+    /// says, as the desktop app does with it.
+    #[test]
+    fn the_projects_collaborator_timing_reaches_a_headless_run() {
+        assert_eq!(collab_timing(None), Default::default());
+        let mut data = project::ProjectData::default();
+        data.collaborator.poll_secs = Some(30);
+        data.collaborator.retention_secs = Some(3600);
+        assert_eq!(
+            collab_timing(Some(&data)),
+            webprobe_core::collab_pump::Timing {
+                poll_secs: Some(30),
+                retention_secs: Some(3600),
+            }
+        );
     }
 
     fn collab_args(from_project: bool, env: Option<&str>, file: Option<&str>) -> CollabArgs {
