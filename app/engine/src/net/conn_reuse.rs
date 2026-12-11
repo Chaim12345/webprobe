@@ -554,7 +554,14 @@ pub fn send_tls_inner(
         && !force_h2
         && !custom_sni
     {
-        match send_h3(shared, &policy, host, port, &req, sink.as_deref_mut()) {
+        match send_h3(
+            shared,
+            &policy,
+            (host, port),
+            keep_h2,
+            &req,
+            sink.as_deref_mut(),
+        ) {
             H3Send::Answered(answered) => return Ok(answered),
             H3Send::Failed(error) => return Err(error),
             H3Send::Fallback => {}
@@ -828,6 +835,11 @@ use webprobe_support::hist::Timing;
 /// protocol the exchange used, and its timing where it was measured.
 pub type Answered = (Vec<u8>, &'static str, Option<Timing>);
 
+crate::net::tool_slot!(
+    /// The open HTTP/3 connections kept between sends (F-27 slice 3).
+    H3Pool(webprobe_h3::Pool)
+);
+
 /// What [`send_h3`] did with a request.
 enum H3Send {
     /// Answered over HTTP/3.
@@ -846,8 +858,8 @@ enum H3Send {
 fn send_h3(
     shared: &Shared,
     policy: &EffectiveTlsPolicy,
-    host: &str,
-    port: u16,
+    (host, port): (&str, u16),
+    reuse: bool,
     req: &[u8],
     sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
 ) -> H3Send {
@@ -864,14 +876,23 @@ fn send_h3(
         return H3Send::Fallback;
     }
     let tls = policy.config_with_choice(None);
-    let (resp, timing) = match webprobe_h3::send_timed(
-        &endpoint.host,
-        endpoint.port,
-        host,
-        req,
-        &tls,
-        Duration::from_millis(READ_TIMEOUT_MS),
-    ) {
+    let deadline = Duration::from_millis(READ_TIMEOUT_MS);
+    // F-27 slice 3: QUIC connections are pooled as HTTP/2 ones are, under
+    // the same reuse choice (the project's keep-alive, or the sender's own).
+    let sent = if reuse {
+        let pool: H3Pool = shared.tool_state.get_or_insert();
+        let tls_key = policy.key_identity().to_string();
+        let to = webprobe_h3::Target {
+            host: &endpoint.host,
+            port: endpoint.port,
+            server_name: host,
+            tls_key: &tls_key,
+        };
+        pool.send_timed(&to, req, &tls, deadline)
+    } else {
+        webprobe_h3::send_timed(&endpoint.host, endpoint.port, host, req, &tls, deadline)
+    };
+    let (resp, timing) = match sent {
         // F-27 slice 3: timings for HTTP/3 sends. As on HTTP/1, they run
         // from the request leaving (after the QUIC handshake), and the send
         // time is when it left: now, less the time to the response's end.

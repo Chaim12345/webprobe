@@ -7,6 +7,9 @@
 //! the scanner and Repeater read it like any other. QUIC comes from quinn and HTTP/3 from h3; nothing
 //! here frames QUIC or QPACK by hand. Every call has a deadline, and the
 //! caller falls back to TCP on any error.
+//!
+//! [`Pool`] keeps the connections open between sends (one per endpoint,
+//! TLS name and TLS policy), so a run of requests does one QUIC handshake.
 
 use std::net::{SocketAddr, ToSocketAddrs};
 use std::sync::Arc;
@@ -174,15 +177,8 @@ pub fn send_timed(
     deadline: Duration,
 ) -> Result<Timed, H3Error> {
     let req = parse_request(raw)?;
-    let addr: SocketAddr = (host, port)
-        .to_socket_addrs()
-        .map_err(|_| H3Error::Resolve(host.to_string()))?
-        .next()
-        .ok_or_else(|| H3Error::Resolve(host.to_string()))?;
-    let mut tls = tls.clone();
-    tls.alpn_protocols = vec![b"h3".to_vec()];
-    let quic = quinn::crypto::rustls::QuicClientConfig::try_from(Arc::new(tls))
-        .map_err(|e| H3Error::Quic(e.to_string()))?;
+    let addr = resolve(host, port)?;
+    let quic = quic_config(tls)?;
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -213,6 +209,41 @@ async fn exchange(
     req: Parsed,
     sent: &std::sync::atomic::AtomicBool,
 ) -> Result<Timed, H3Error> {
+    let open = connect(addr, server_name, quic).await?;
+    let mut sender = open.sender.clone();
+    let result = request(&mut sender, server_name, req, sent).await;
+    drop(sender);
+    open.close();
+    result
+}
+
+/// One open HTTP/3 connection: its QUIC endpoint and connection, the h3
+/// request sender, and the task driving the connection.
+struct Open {
+    endpoint: quinn::Endpoint,
+    quic: quinn::Connection,
+    sender: h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>,
+    drive: tokio::task::JoinHandle<()>,
+}
+
+impl Open {
+    /// Whether a new request may go on it: QUIC has not closed it (idle
+    /// timeout, GOAWAY, an error).
+    fn usable(&self) -> bool {
+        self.quic.close_reason().is_none() && !self.drive.is_finished()
+    }
+
+    fn close(self) {
+        self.drive.abort();
+        self.endpoint.close(0u32.into(), b"done");
+    }
+}
+
+async fn connect(
+    addr: SocketAddr,
+    server_name: &str,
+    quic: quinn::crypto::rustls::QuicClientConfig,
+) -> Result<Open, H3Error> {
     let q = |e: &dyn std::fmt::Display| H3Error::Quic(e.to_string());
     let h = |e: &dyn std::fmt::Display| H3Error::H3(e.to_string());
     let bind: SocketAddr = if addr.is_ipv4() {
@@ -227,10 +258,28 @@ async fn exchange(
         .await
         .map_err(|_| H3Error::Timeout)?
         .map_err(|e| q(&e))?;
-    let (mut driver, mut sender) = h3::client::new(h3_quinn::Connection::new(conn))
+    let quic = conn.clone();
+    let (mut driver, sender) = h3::client::new(h3_quinn::Connection::new(conn))
         .await
         .map_err(|e| h(&e))?;
-    let drive = tokio::spawn(async move { driver.wait_idle().await });
+    let drive = tokio::spawn(async move {
+        let _ = driver.wait_idle().await;
+    });
+    Ok(Open {
+        endpoint,
+        quic,
+        sender,
+        drive,
+    })
+}
+
+async fn request(
+    sender: &mut h3::client::SendRequest<h3_quinn::OpenStreams, Bytes>,
+    server_name: &str,
+    req: Parsed,
+    sent: &std::sync::atomic::AtomicBool,
+) -> Result<Timed, H3Error> {
+    let h = |e: &dyn std::fmt::Display| H3Error::H3(e.to_string());
     let authority = req.host.clone().unwrap_or_else(|| server_name.to_string());
     let uri = format!("https://{authority}{}", req.path);
     let mut builder = http::Request::builder().method(req.method).uri(uri);
@@ -265,15 +314,200 @@ async fn exchange(
         }
     }
     let to_end = sent_at.elapsed();
-    drop(stream);
-    drop(sender);
-    drive.abort();
-    endpoint.close(0u32.into(), b"done");
     Ok(Timed {
         raw: render_response(&head, &body),
         to_first_byte,
         to_end,
     })
+}
+
+/// Where a pooled send goes: the Alt-Svc endpoint `host:port`, the name
+/// presented in TLS and `:authority`, and `tls_key`, which names the TLS
+/// policy the client configuration was built from, so a send under another
+/// policy never shares a connection made under this one.
+#[derive(Clone, Copy, Debug)]
+pub struct Target<'a> {
+    pub host: &'a str,
+    pub port: u16,
+    pub server_name: &'a str,
+    pub tls_key: &'a str,
+}
+
+/// The most connections a [`Pool`] keeps open.
+pub const POOL_MAX: usize = 64;
+
+/// Open HTTP/3 connections kept between sends (F-27 slice 3: QUIC
+/// connection pooling), one per Alt-Svc endpoint, TLS name and TLS policy,
+/// as the HTTP/1 and HTTP/2 pools key theirs. A connection QUIC has closed
+/// (its idle timeout, the origin going away, an error) is replaced by a new
+/// one on the next send; one whose request failed is dropped. The pool owns
+/// one runtime with one worker, which drives the open connections between
+/// sends.
+#[derive(Default)]
+pub struct Pool {
+    rt: std::sync::OnceLock<std::io::Result<tokio::runtime::Runtime>>,
+    open: std::sync::Mutex<std::collections::HashMap<PoolKey, Arc<Open>>>,
+}
+
+type PoolKey = (SocketAddr, String, String);
+
+impl Pool {
+    fn runtime(&self) -> Result<&tokio::runtime::Runtime, H3Error> {
+        self.rt
+            .get_or_init(|| {
+                tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(1)
+                    .thread_name("h3-pool")
+                    .enable_all()
+                    .build()
+            })
+            .as_ref()
+            .map_err(|e| H3Error::Quic(e.to_string()))
+    }
+
+    /// How many connections are open in the pool now.
+    pub fn len(&self) -> usize {
+        let open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+        open.values().filter(|o| o.usable()).count()
+    }
+
+    /// Whether no connection is open in the pool.
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// [`send_timed`] on a pooled connection to `to`. When a reused
+    /// connection fails an idempotent request (GET, HEAD, OPTIONS, TRACE),
+    /// the request is sent once more on a new connection, as RFC 9110
+    /// §9.2.2 allows: QUIC may have lost the old one without telling us.
+    pub fn send_timed(
+        &self,
+        to: &Target<'_>,
+        raw: &[u8],
+        tls: &rustls::ClientConfig,
+        deadline: Duration,
+    ) -> Result<Timed, H3Error> {
+        let started = std::time::Instant::now();
+        match self.send_once(to, raw, tls, deadline) {
+            Err((reused, _))
+                if reused
+                    && parse_request(raw).is_ok_and(|r| {
+                        matches!(r.method.as_str(), "GET" | "HEAD" | "OPTIONS" | "TRACE")
+                    }) =>
+            {
+                let left = deadline.saturating_sub(started.elapsed());
+                self.send_once(to, raw, tls, left).map_err(|(_, e)| e)
+            }
+            other => other.map_err(|(_, e)| e),
+        }
+    }
+
+    /// One try; an error says whether it was on a reused connection.
+    fn send_once(
+        &self,
+        to: &Target<'_>,
+        raw: &[u8],
+        tls: &rustls::ClientConfig,
+        deadline: Duration,
+    ) -> Result<Timed, (bool, H3Error)> {
+        let Target {
+            host,
+            port,
+            server_name,
+            tls_key,
+        } = *to;
+        let fresh_err = |e| (false, e);
+        let req = parse_request(raw).map_err(fresh_err)?;
+        let addr = resolve(host, port).map_err(fresh_err)?;
+        let rt = self.runtime().map_err(fresh_err)?;
+        let key: PoolKey = (addr, server_name.to_string(), tls_key.to_string());
+        let pooled = {
+            let open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+            open.get(&key).filter(|o| o.usable()).cloned()
+        };
+        let started = std::time::Instant::now();
+        let reused = pooled.is_some();
+        let conn = match pooled {
+            Some(conn) => conn,
+            None => {
+                let quic = quic_config(tls).map_err(fresh_err)?;
+                let name = server_name.to_string();
+                let fresh = rt
+                    .block_on(async move {
+                        tokio::time::timeout(deadline, connect(addr, &name, quic))
+                            .await
+                            .map_err(|_| H3Error::Timeout)?
+                    })
+                    .map_err(fresh_err)?;
+                let fresh = Arc::new(fresh);
+                let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+                open.retain(|_, o| o.usable());
+                if open.len() >= POOL_MAX
+                    && let Some(evict) = open.keys().next().cloned()
+                {
+                    open.remove(&evict);
+                }
+                open.insert(key.clone(), fresh.clone());
+                fresh
+            }
+        };
+        let sent = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let flag = sent.clone();
+        let mut sender = conn.sender.clone();
+        let name = server_name.to_string();
+        let left = deadline.saturating_sub(started.elapsed());
+        let result = rt.block_on(async move {
+            tokio::time::timeout(left, request(&mut sender, &name, req, &flag))
+                .await
+                .map_err(|_| H3Error::Timeout)?
+        });
+        if result.is_err() {
+            let mut open = self.open.lock().unwrap_or_else(|e| e.into_inner());
+            if open.get(&key).is_some_and(|o| Arc::ptr_eq(o, &conn)) {
+                open.remove(&key);
+            }
+        }
+        match result {
+            Err(e) if sent.load(std::sync::atomic::Ordering::SeqCst) => {
+                Err((reused, H3Error::AfterSend(e.to_string())))
+            }
+            other => other.map_err(|e| (reused, e)),
+        }
+    }
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        let open = std::mem::take(&mut *self.open.lock().unwrap_or_else(|e| e.into_inner()));
+        for conn in open.into_values() {
+            if let Ok(conn) = Arc::try_unwrap(conn) {
+                conn.drive.abort();
+                conn.endpoint.close(0u32.into(), b"done");
+            }
+        }
+        // The runtime is dropped off any async context (Drop may run on a
+        // runtime thread only if a caller dropped the pool there).
+        if let Some(Ok(rt)) = self.rt.take() {
+            rt.shutdown_background();
+        }
+    }
+}
+
+fn resolve(host: &str, port: u16) -> Result<SocketAddr, H3Error> {
+    (host, port)
+        .to_socket_addrs()
+        .map_err(|_| H3Error::Resolve(host.to_string()))?
+        .next()
+        .ok_or_else(|| H3Error::Resolve(host.to_string()))
+}
+
+fn quic_config(
+    tls: &rustls::ClientConfig,
+) -> Result<quinn::crypto::rustls::QuicClientConfig, H3Error> {
+    let mut tls = tls.clone();
+    tls.alpn_protocols = vec![b"h3".to_vec()];
+    quinn::crypto::rustls::QuicClientConfig::try_from(Arc::new(tls))
+        .map_err(|e| H3Error::Quic(e.to_string()))
 }
 
 #[cfg(any(test, feature = "test-origin"))]

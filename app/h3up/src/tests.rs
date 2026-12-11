@@ -104,3 +104,63 @@ fn the_response_drops_framing_and_connection_headers() {
         b"HTTP/1.1 404\r\nx-kept: 1\r\nContent-Length: 4\r\n\r\ngone"
     );
 }
+
+const GET: &[u8] = b"GET /pooled HTTP/1.1\r\nHost: localhost\r\n\r\n";
+
+/// F-27 slice 3: sends to one endpoint share one QUIC connection.
+#[test]
+fn pooled_sends_reuse_one_quic_connection() {
+    let (port, roots, connections) = crate::test_origin::counting_origin();
+    let tls = client(roots);
+    let pool = Pool::default();
+    let to = Target {
+        host: "127.0.0.1",
+        port,
+        server_name: "localhost",
+        tls_key: "default",
+    };
+    for _ in 0..3 {
+        let out = pool
+            .send_timed(&to, GET, &tls, Duration::from_secs(10))
+            .expect("HTTP/3 exchange");
+        let text = String::from_utf8(out.raw).unwrap();
+        assert!(text.contains("x-echo-path: /pooled\r\n"), "{text}");
+        assert!(out.to_first_byte <= out.to_end);
+    }
+    assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 1);
+    assert_eq!(pool.len(), 1);
+    // Another TLS policy never shares the connection.
+    let other = Target {
+        tls_key: "other",
+        ..to
+    };
+    pool.send_timed(&other, GET, &tls, Duration::from_secs(10))
+        .expect("HTTP/3 exchange");
+    assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(pool.len(), 2);
+}
+
+/// A pooled connection the origin closed is replaced, not reused.
+#[test]
+fn a_closed_pooled_connection_is_replaced() {
+    let (port, roots, connections) = crate::test_origin::counting_origin();
+    let tls = client(roots);
+    let pool = Pool::default();
+    let to = Target {
+        host: "127.0.0.1",
+        port,
+        server_name: "localhost",
+        tls_key: "default",
+    };
+    pool.send_timed(&to, GET, &tls, Duration::from_secs(10))
+        .expect("first exchange");
+    // Close the pooled connection from our side, as an idle timeout would.
+    for conn in pool.open.lock().unwrap().values() {
+        conn.quic.close(0u32.into(), b"idle");
+    }
+    assert_eq!(pool.len(), 0);
+    pool.send_timed(&to, GET, &tls, Duration::from_secs(10))
+        .expect("second exchange on a new connection");
+    assert_eq!(connections.load(std::sync::atomic::Ordering::SeqCst), 2);
+    assert_eq!(pool.len(), 1);
+}
