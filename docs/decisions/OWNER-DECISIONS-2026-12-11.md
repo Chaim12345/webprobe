@@ -405,3 +405,23 @@ JAR as the Montoya JAR, or one in the Java library folder).
 Tested with jython-standalone 2.7.4: a Python proxy listener edits and drops
 requests and imports a module from the modules folder. Not tested: Autorize
 or another real Python BApp; Ruby (JRuby) is still unsupported.
+
+## API-only scan from a definition (roadmap review R-16, second half)
+
+WebProbe had no API-definition scan input. Burp's New scan > API-only scan
+takes OpenAPI, SOAP WSDL and Postman collections. Now:
+
+- `app/engine/src/api_defs.rs` turns an OpenAPI 3.x or Swagger 2.0 document
+  (JSON), a Postman collection v2.x, or a WSDL 1.1 SOAP service into one
+  request per operation. Values come from the definition's examples and
+  defaults, else a sample by type. An optional base URL replaces the
+  definition's server.
+- Desktop: New scan > Scan type "API-only scan" (definition file and base
+  URL); the baselines are fetched in the background and the operations are
+  queued as one audit task. Headless: `webprobe-headless scan
+  --api-definition FILE [--api-base URL]`, beside `--request`.
+- Not handled, each said in the error or the module docs: YAML (no YAML
+  parser in the tree; save as JSON), OpenAPI `allOf`/`oneOf` beyond the first
+  branch, WSDL 2.0, Postman scripts and auth helpers; Postman multipart bodies
+  are sent URL-encoded. Burp's own API scan request shapes were not compared.
+- The recorded-login half of R-16 is still open (needs Burp's recorder output).

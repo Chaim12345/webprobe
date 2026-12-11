@@ -5563,3 +5563,82 @@ fn reflected_dom_variants_of_other_families_against_a_live_lab() {
         );
     }
 }
+
+/// R-16: an API-only scan from a WSDL alone. The SOAP service's `symbol`
+/// field is injectable (an odd number of quotes gives a MySQL error); the
+/// definition's operations become audited requests and the issue is
+/// reported on that field, and the safe `days` field gets nothing.
+#[test]
+fn a_wsdl_alone_drives_an_audit_that_finds_sql_injection() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, _path, raw| {
+        let body = raw.split("\r\n\r\n").nth(1).unwrap_or("");
+        let symbol = body
+            .split("<symbol>")
+            .nth(1)
+            .and_then(|r| r.split("</symbol>").next())
+            .unwrap_or("");
+        let (status, text) = if symbol.matches('\'').count() % 2 == 1 {
+            (
+                "500 Internal Server Error",
+                "<soap:Fault>You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near ''' at line 1</soap:Fault>".to_string(),
+            )
+        } else {
+            ("200 OK", "<quote>42</quote>".to_string())
+        };
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+            text.len()
+        )
+    });
+    let wsdl = r#"<?xml version="1.0"?>
+<definitions targetNamespace="http://quote.test/ns" xmlns="http://schemas.xmlsoap.org/wsdl/"
+  xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" xmlns:tns="http://quote.test/ns"
+  xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <types><xsd:schema targetNamespace="http://quote.test/ns">
+    <xsd:element name="GetQuote"><xsd:complexType><xsd:sequence>
+      <xsd:element name="symbol" type="xsd:string"/><xsd:element name="days" type="xsd:int"/>
+    </xsd:sequence></xsd:complexType></xsd:element></xsd:schema></types>
+  <message name="In"><part name="parameters" element="tns:GetQuote"/></message>
+  <portType name="P"><operation name="GetQuote"><input message="tns:In"/></operation></portType>
+  <binding name="B" type="tns:P"><soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <operation name="GetQuote"><soap:operation soapAction="urn:GetQuote"/></operation></binding>
+  <service name="S"><port name="P" binding="tns:B"><soap:address location="http://quote.test/soap"/></port></service>
+</definitions>"#;
+    let reqs = crate::api_defs::requests(wsdl, Some(&format!("http://127.0.0.1:{port}"))).unwrap();
+    assert_eq!(reqs.len(), 1);
+    let shared = crate::net::Shared::in_memory();
+    let mut cfg = crate::scan_config::ScanConfig::default();
+    for (id, ..) in crate::scan::check_catalogue() {
+        if id != "active.sql-injection-error" {
+            cfg.disabled_checks.insert(id.into());
+        }
+    }
+    *crate::scan_config::shared_config(&shared).lock() = cfg;
+    let entries: Vec<_> = reqs
+        .iter()
+        .map(|r| crate::crawl::fetch_request(&shared, r.https, &r.raw).expect("baseline"))
+        .collect();
+    assert_eq!(
+        entries[0].status, "200",
+        "the generated envelope is accepted"
+    );
+    crate::scan::audit_requests(&shared, entries);
+    let issues = shared.issues.lock().clone();
+    let sqli: Vec<_> = issues
+        .iter()
+        .filter(|i| i.name == "SQL injection")
+        .collect();
+    assert!(
+        sqli.iter().any(|i| i.detail.contains("symbol")),
+        "SQL injection on symbol: {:?}",
+        issues
+            .iter()
+            .map(|i| (&i.name, &i.detail))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        !sqli.iter().any(|i| i.detail.contains("<b>days</b>")),
+        "nothing on days"
+    );
+}

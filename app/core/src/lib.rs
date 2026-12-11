@@ -14,6 +14,7 @@ pub use webprobe_bcheck::bcheck;
 pub mod bcheck_library;
 #[cfg(feature = "agent")]
 pub use webprobe_engine::agent;
+pub use webprobe_engine::api_defs;
 pub use webprobe_engine::audit_plan;
 pub use webprobe_engine::burp_config;
 pub use webprobe_engine::ca_export;

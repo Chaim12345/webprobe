@@ -835,11 +835,20 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                     ui.radio_value(&mut app.dash.new_scan_type, 0, "Crawl and audit");
                     ui.radio_value(&mut app.dash.new_scan_type, 2, "Crawl");
                     ui.radio_value(&mut app.dash.new_scan_type, 1, "Audit selected items");
+                    ui.radio_value(&mut app.dash.new_scan_type, 3, "API-only scan");
                 });
                 ui.add_space(4.0);
-                ui.label(RichText::new("URLs to scan").size(12.5).color(theme::ink_dim()));
-                // #1027: no example host, so nothing is scanned by accident.
-                ui.add(egui::TextEdit::multiline(&mut app.dash.new_scan_urls).desired_rows(4).desired_width(520.0));
+                let api_scan = app.dash.new_scan_type == 3;
+                if api_scan {
+                    ui.label(RichText::new("API definition (OpenAPI or Swagger JSON, Postman collection, SOAP WSDL)").size(12.5).color(theme::ink_dim()));
+                    crate::file_chooser::path_field(ui, "new_scan_api", &mut app.dash.new_scan_api_path, "/path/to/openapi.json", 520.0, crate::file_chooser::Mode::Open);
+                    ui.label(RichText::new("Base URL (optional; replaces the definition's server)").size(12.5).color(theme::ink_dim()));
+                    ui.add(egui::TextEdit::singleline(&mut app.dash.new_scan_api_base).hint_text("https://api.example.com/v1").desired_width(520.0));
+                } else {
+                    ui.label(RichText::new("URLs to scan").size(12.5).color(theme::ink_dim()));
+                    // #1027: no example host, so nothing is scanned by accident.
+                    ui.add(egui::TextEdit::multiline(&mut app.dash.new_scan_urls).desired_rows(4).desired_width(520.0));
+                }
                 ui.add_space(8.0);
                 // #1027: Burp's Protocol settings, HTTP & HTTPS by default.
                 ui.label(RichText::new("Protocol settings").strong().size(14.0));
@@ -897,9 +906,15 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                         if !applied.is_empty() {
                             app.shared.log(&format!("Scan configuration from library: {}", applied.join(", ")));
                         }
-                        start_url_scan(app, urls, &applied, settings);
-                        app.dash.new_scan_open = false;
-                        app.dash.task = crate::dash_view::DashCard::Direct;
+                        if api_scan {
+                            if start_api_scan(app, &applied, settings) {
+                                app.dash.new_scan_open = false;
+                            }
+                        } else {
+                            start_url_scan(app, urls, &applied, settings);
+                            app.dash.new_scan_open = false;
+                            app.dash.task = crate::dash_view::DashCard::Direct;
+                        }
                     }
                     if ui.button("Cancel").clicked() {
                         app.dash.new_scan_open = false;
@@ -1891,6 +1906,67 @@ fn card_row_matches(card: crate::dash_view::DashCard, rows: &TaskRows, e: &net::
 fn seed_matches(key: &str, seed: &str) -> bool {
     key.strip_prefix(seed.trim_end_matches('/'))
         .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
+}
+
+/// R-16, Burp's API-only scan: each operation of the definition becomes a
+/// request; their baselines are fetched off the UI thread and the whole set
+/// is queued as one audit task. False (with a toast) when the definition
+/// cannot be read.
+pub(crate) fn start_api_scan(
+    app: &mut App,
+    config: &[String],
+    settings: webprobe_core::tasks::TaskScanSettings,
+) -> bool {
+    use crate::feedback::{Level, toast};
+    let path = app.dash.new_scan_api_path.trim().to_string();
+    let base = app.dash.new_scan_api_base.trim().to_string();
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) => {
+            toast(Level::Error, format!("Could not read {path}: {e}"));
+            return false;
+        }
+    };
+    let reqs =
+        match webprobe_core::api_defs::requests(&text, (!base.is_empty()).then_some(base.as_str()))
+        {
+            Ok(r) => r,
+            Err(e) => {
+                toast(Level::Error, format!("{path}: {e}"));
+                return false;
+            }
+        };
+    let label = if config.is_empty() {
+        "Current scan settings".to_string()
+    } else {
+        config.join(", ")
+    };
+    let shared = app.shared.clone();
+    let file = std::path::Path::new(&path)
+        .file_name()
+        .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
+    webprobe_core::util::spawn_contained("api-scan", move || {
+        let mut entries = Vec::new();
+        for r in &reqs {
+            match webprobe_core::crawl::fetch_request(&shared, r.https, &r.raw) {
+                Ok(e) => entries.push(e),
+                Err(why) => shared.log(&format!("API scan of {file}: {}: {why}", r.name)),
+            }
+        }
+        let n = entries.len();
+        let id = crate::tasks::enqueue_with(
+            &shared,
+            format!("API scan of {file}"),
+            crate::tasks::TaskKind::Audit(entries),
+            settings,
+        );
+        crate::tasks::set_config_name(&shared, id, Some(label));
+        toast(
+            Level::Success,
+            format!("API scan of {file}: {n} operation(s) queued"),
+        );
+    });
+    true
 }
 
 /// `config` is the library configurations applied for this scan (empty: the

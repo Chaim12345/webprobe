@@ -5,6 +5,7 @@ pub mod ai;
 // `agent` feature; the default build compiles none of it.
 #[cfg(feature = "agent")]
 pub mod agent;
+pub mod api_defs;
 pub mod audit_plan;
 pub mod burp_config;
 pub mod ca_export;
