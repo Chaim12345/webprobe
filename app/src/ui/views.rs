@@ -1005,6 +1005,8 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
         cols.push(table::Column::new(applied.label.clone(), 160.0));
         cols.len() - 1
     });
+    // F-26: server-sequenced annotations when attached to a team server.
+    let team_rows = crate::team_ui::row_map(app);
     let full = ui.available_height();
     egui_extras::StripBuilder::new(ui)
         .size(egui_extras::Size::relative(0.45))
@@ -1033,15 +1035,21 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
                             ui.cursor().min,
                             egui::vec2(ui.available_width(), 19.0),
                         );
+                        // F-26: server-sequenced highlight when attached.
+                        let hl = if team_rows.is_active() {
+                            team_rows.highlight_of(e.item_uuid.as_deref())
+                        } else {
+                            e.highlight
+                        };
                         if sel == Some(e.id) {
                             ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
-                            highlight_strip(ui, rr, e.highlight);
-                        } else if let Some(k) = e.highlight {
+                            highlight_strip(ui, rr, hl);
+                        } else if let Some(k) = hl {
                             ui.painter().rect_filled(rr, 0.0, highlight_colours(k).0);
                         }
                         // A highlighted row uses the colour's own ink, as in
                         // Proxy history; a selected row keeps the selection's.
-                        let ink = match e.highlight {
+                        let ink = match hl {
                             Some(k) if sel != Some(e.id) => Some(highlight_colours(k).1),
                             _ => None,
                         };
@@ -1057,7 +1065,18 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
                                     (6, e.status.clone(), ink),
                                     (7, e.resp_len.to_string(), ink),
                                     (8, e.mime.clone(), ink),
-                                    (9, e.note.clone(), ink),
+                                    (
+                                        9,
+                                        if team_rows.is_active() {
+                                            team_rows
+                                                .note_of(e.item_uuid.as_deref())
+                                                .unwrap_or("")
+                                                .to_string()
+                                        } else {
+                                            e.note.clone()
+                                        },
+                                        ink,
+                                    ),
                                 ];
                                 if let Some(index) = bambda_column {
                                     cells.push((
@@ -1148,10 +1167,22 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
                     app.log.sel = pick;
                 }
                 if let Some((id, text)) = note_set {
-                    app.log.logger.annotate(id, |e| e.note = text);
+                    let uuid = app.log.logger.get(id).and_then(|e| e.item_uuid.clone());
+                    let handled = uuid
+                        .as_deref()
+                        .is_some_and(|uuid| crate::team_ui::add_note(app, uuid, &text));
+                    if !handled {
+                        app.log.logger.annotate(id, |e| e.note = text);
+                    }
                 }
                 if let Some((id, k)) = highlight_set {
-                    app.log.logger.annotate(id, |e| e.highlight = k);
+                    let uuid = app.log.logger.get(id).and_then(|e| e.item_uuid.clone());
+                    let handled = uuid
+                        .as_deref()
+                        .is_some_and(|uuid| crate::team_ui::set_highlight(app, uuid, k));
+                    if !handled {
+                        app.log.logger.annotate(id, |e| e.highlight = k);
+                    }
                 }
                 if let Some((id, cmd)) = menu {
                     app.log.sel = Some(id);

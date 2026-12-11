@@ -1,0 +1,27 @@
+[package]
+name = "webprobe-teamclient"
+# Never published: a private application, not a crates.io library.
+publish = false
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+webprobe-support = { path = "../support" }
+webprobe-teamserver = { path = "../teamserver" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror = "2"
+
+[dev-dependencies]
+# The acceptance test's fixture upload builds a real project document.
+webprobe-engine = { path = "../engine" }
+
+[features]
+# F-26 (#1317): the flag itself lives in support/engine; the client
+# forwards it so a workspace-wide `--features f26` build keeps one
+# meaning for the flag. No gated code of its own.
+f26 = ["webprobe-teamserver/f26"]

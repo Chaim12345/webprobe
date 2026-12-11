@@ -41,7 +41,7 @@ pub const SSE_QUEUE_DEPTH: usize = 256;
 const FRAME_HEAD: usize = 8; // u32 length + u32 checksum
 
 /// An operation as a client POSTs it.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case")]
 pub enum OpRequest {
     AddComment {
@@ -232,6 +232,24 @@ impl ProjectRuntime {
         let start = self.log.partition_point(|record| record.seq <= since);
         Some(self.log[start..].to_vec())
     }
+
+    /// A subscriber-free copy of the sequenced state: the seed for a
+    /// client that renders it while its feed thread owns the one live
+    /// session (R2). Attaching twice - once for the state and once for
+    /// the feed - loses every op sequenced between the two attaches, so
+    /// the desktop attaches once and splits this way.
+    pub fn state_clone(&self) -> Self {
+        ProjectRuntime {
+            seq: self.seq,
+            items: self.items.clone(),
+            annotations: self.annotations.clone(),
+            // op_ids points into the log (#1376 item 2), so the copy keeps
+            // the log with it.
+            log: self.log.clone(),
+            op_ids: self.op_ids.clone(),
+            subscribers: Vec::new(),
+        }
+    }
 }
 
 /// Fold one sequenced record into the state (replay and live commit share
@@ -244,12 +262,16 @@ fn fold(runtime: &mut ProjectRuntime, record: &OpRecord) {
             comment_uuid,
             body,
         } => {
-            runtime
-                .annotations
-                .entry(item_uuid.clone())
-                .or_default()
+            let annotation = runtime.annotations.entry(item_uuid.clone()).or_default();
+            // Idempotent: a client-side fold can see the same record
+            // twice (its own POST response, then the live feed), and
+            // comment_uuid identity makes the second a no-op.
+            if !annotation
                 .comments
-                .push(Comment {
+                .iter()
+                .any(|c| c.comment_uuid == *comment_uuid)
+            {
+                annotation.comments.push(Comment {
                     comment_uuid: comment_uuid.clone(),
                     author: record.user.clone(),
                     created_at: record.ts,
@@ -257,6 +279,7 @@ fn fold(runtime: &mut ProjectRuntime, record: &OpRecord) {
                     body: body.clone(),
                     deleted: false,
                 });
+            }
         }
         LogOp::EditComment {
             item_uuid,
@@ -794,6 +817,15 @@ mod tests {
                 highlight: None,
             },
         }
+    }
+
+    #[test]
+    fn folding_the_same_record_twice_changes_nothing() {
+        let mut runtime = runtime_with_item();
+        let record = apply_one(&mut runtime, Role::Annotator, "ana", &add("once"));
+        let before = runtime.annotations.clone();
+        commit(&mut runtime, &record);
+        assert_eq!(runtime.annotations, before);
     }
 
     #[test]

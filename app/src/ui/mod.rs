@@ -18,7 +18,7 @@ use crate::util;
 use eframe::egui::{self, RichText, Ui};
 use std::sync::atomic::Ordering;
 
-mod history;
+pub(crate) mod history;
 pub(crate) mod menus;
 pub(crate) use history::*;
 

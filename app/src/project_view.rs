@@ -23,6 +23,9 @@ pub struct ProjectView {
     /// it with the default session; a switch or a successful restore clears
     /// this.
     pub load_failed: bool,
+    /// F-26 team-server attach: Some while connected (design section 9).
+    /// The server holds the project then, so saving and autosave are off.
+    pub team: Option<team_ui::TeamState>,
 }
 
 impl Default for ProjectView {
@@ -36,6 +39,7 @@ impl Default for ProjectView {
             saved: false,
             config_client_certs: Vec::new(),
             load_failed: false,
+            team: None,
         }
     }
 }
