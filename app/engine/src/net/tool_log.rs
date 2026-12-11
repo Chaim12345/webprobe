@@ -71,6 +71,12 @@ pub struct Http2Choice {
     /// selected (Zb0u.Ze, burp.Zpf9.Zq), on a fresh TLS connection that is
     /// neither taken from nor returned to a pool (Zb0u.ZN false).
     pub force_h2: bool,
+    /// WebProbe's HTTP/3 entry in Repeater's protocol control (#1318): the
+    /// request goes over HTTP/3, to the origin's Alt-Svc endpoint when one
+    /// is known and else to the same host and port over UDP, whatever the
+    /// project's HTTP/3 switch says, and never falls back to TCP: a failure
+    /// is the send's error.
+    pub force_h3: bool,
     /// The sender's own connection reuse choice (Repeater's "Enable HTTP/1
     /// connection reuse" and "Enable HTTP/2 connection reuse"); unset means
     /// the project's HTTP/1 keep-alive setting decides.

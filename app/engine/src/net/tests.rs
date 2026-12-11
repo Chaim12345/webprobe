@@ -2192,6 +2192,7 @@ fn forced_http1_bypasses_the_pooled_h2_connection() {
             want_h2: want,
             strip_connection: true,
             force_h2: false,
+            force_h3: false,
             reuse: Default::default(),
         });
         let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
@@ -5065,6 +5066,7 @@ fn a_senders_own_reuse_choice_overrides_the_project_keep_alive() {
         want_h2: None,
         strip_connection: true,
         force_h2: false,
+        force_h3: false,
         reuse: ConnReuse {
             h1: Some(h1),
             h2: None,

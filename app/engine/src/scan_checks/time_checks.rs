@@ -300,6 +300,7 @@ impl RawSend for FreshH1<'_> {
                 want_h2: Some(false),
                 strip_connection: false,
                 force_h2: false,
+                force_h3: false,
                 reuse: crate::net::ConnReuse {
                     h1: Some(false),
                     h2: None,

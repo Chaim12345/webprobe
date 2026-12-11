@@ -3571,6 +3571,7 @@ mod response_timeout_tests {
             want_h2: want,
             strip_connection: false,
             force_h2: force,
+            force_h3: false,
             reuse: Default::default(),
         };
         let with = |timeout_ms, mode| SendOpts {

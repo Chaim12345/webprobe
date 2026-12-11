@@ -985,6 +985,7 @@ impl RequestCheck for HiddenHttp2 {
                     want_h2: Some(true),
                     strip_connection: true,
                     force_h2: true,
+                    force_h3: false,
                     reuse: Default::default(),
                 }),
                 ..crate::net::SendContext::capture()
