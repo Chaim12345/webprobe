@@ -31,6 +31,49 @@ thread_local! {
 
 thread_local! {
     static TOOL: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    /// The scan task run this thread works for (#1428), part of the send
+    /// context: [`SendContext::capture`] carries it to the threads a scan
+    /// starts.
+    static TASK_RUN: std::cell::RefCell<Option<TaskRunRef>> = const { std::cell::RefCell::new(None) };
+}
+
+/// A task run held by a send context: equal when it is the same run.
+#[derive(Clone)]
+pub struct TaskRunRef(pub Arc<webprobe_scan_state::scan_run::TaskRun>);
+
+impl PartialEq for TaskRunRef {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for TaskRunRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TaskRunRef")
+    }
+}
+
+/// The task run the calling thread works for, if any; registered as the
+/// scan state's run resolver.
+pub fn current_task_run() -> Option<Arc<webprobe_scan_state::scan_run::TaskRun>> {
+    TASK_RUN.with(|r| r.borrow().as_ref().map(|r| Arc::clone(&r.0)))
+}
+
+/// Work for `run` on this thread until the guard drops; the send context
+/// captured meanwhile carries it to the threads the work starts.
+pub fn enter_task_run(run: Arc<webprobe_scan_state::scan_run::TaskRun>) -> TaskRunScope {
+    webprobe_scan_state::scan_run::set_run_resolver(current_task_run);
+    TaskRunScope(TASK_RUN.with(|r| r.replace(Some(TaskRunRef(run)))))
+}
+
+/// Puts back the thread's previous task run when dropped.
+pub struct TaskRunScope(Option<TaskRunRef>);
+
+impl Drop for TaskRunScope {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        TASK_RUN.with(|r| *r.borrow_mut() = previous);
+    }
 }
 
 thread_local! {
@@ -112,8 +155,14 @@ mod wake_state;
 mod ws_state;
 pub use scan_settings::{DEFAULT_SCAN_CONCURRENCY, MAX_SCAN_CONCURRENCY, ScanSettings};
 mod crawl_state;
+mod match_replace_state;
 pub use crawl_state::CrawlState;
+mod event_log;
+pub use event_log::{
+    EVENT_LOG_MAX, EventRecord, EventType, classify_source, classify_type, event_log_rows,
+};
 pub use id_counters::IdCounters;
+pub use match_replace_state::MatchReplaceState;
 pub use wake_state::WakeState;
 mod session_state;
 pub use egress_state::EgressState;
@@ -207,7 +256,7 @@ pub fn scanner_send_admission(shared: &Shared) -> Result<(), scanner_io::BudgetE
                 .reserve(&[])
                 .map_err(|_| scanner_io::BudgetError::LedgerDenied)?;
         }
-        if !shared.scan.paused.load(Ordering::SeqCst) {
+        if !shared.scan.run().paused.load(Ordering::SeqCst) {
             return Ok(());
         }
         std::thread::sleep(Duration::from_millis(5));

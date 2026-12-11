@@ -65,6 +65,10 @@ pub struct OutcomeRecord {
     /// redaction-passed; full bodies remain in the history store.
     #[serde(default)]
     pub context: String,
+    /// Requests a multi-send tool (`intruder.attack`) put on the wire,
+    /// counted against the sends budget (#1388); absent for the others.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sends: Option<u32>,
 }
 
 /// One line of the journal, in loop order.
@@ -264,6 +268,7 @@ mod tests {
                 history: vec![1, 2],
                 detail: None,
                 context: "2 exchanges in scope".into(),
+                sends: None,
             },
         });
         journal.push(JournalEntry::Terminal {

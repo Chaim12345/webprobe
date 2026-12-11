@@ -20,6 +20,9 @@ pub struct Baseline {
     pub raw: Vec<u8>,
     /// The response body (after the header block), lossy UTF-8.
     pub body: String,
+    /// How long the baseline exchange took, in milliseconds: the reference
+    /// time-based checks compare a delayed response with.
+    pub elapsed_ms: u64,
 }
 
 /// Count one finished scan request. The planned total is an estimate (it
@@ -101,6 +104,7 @@ impl ScanCtx {
                 resp: None,
                 raw: Vec::new(),
                 body: String::new(),
+                elapsed_ms: 0,
             },
             oob,
             smtp,
@@ -115,7 +119,9 @@ impl ScanCtx {
         // timeout before the scan even started. It goes through `send`, so
         // its response is searched for stored input like every other one
         // (burp.Zuvm.Zq: the item's base request re-fetched).
+        let started = std::time::Instant::now();
         let resp = cx.send(cx.req.clone().as_bytes());
+        let elapsed_ms = started.elapsed().as_millis() as u64;
         let raw = resp.clone().unwrap_or_default();
         let body = resp
             .as_ref()
@@ -125,7 +131,12 @@ impl ScanCtx {
             })
             .unwrap_or_default();
         bump_progress(&cx.shared);
-        cx.baseline = Baseline { resp, raw, body };
+        cx.baseline = Baseline {
+            resp,
+            raw,
+            body,
+            elapsed_ms,
+        };
         cx
     }
 
@@ -139,7 +150,7 @@ impl ScanCtx {
         if crate::scan_lifecycle::captured().is_some_and(|c| c.validate(&self.shared).is_err()) {
             return true;
         }
-        self.shared.scan.stop.load(Ordering::SeqCst)
+        self.shared.scan.run().stop.load(Ordering::SeqCst)
     }
 
     /// One request to the scan target, plain or TLS. The scan's single
@@ -155,6 +166,34 @@ impl ScanCtx {
         self.exchange_with(raw, &crate::net::SendContext::capture())
     }
 
+    /// One time-based probe: `raw` with its own response timeout (HTTP/1;
+    /// HTTP/2 keeps the pool's wait), timed on the wall clock. A send that
+    /// got no response and waited out (nearly) the whole timeout is a
+    /// timeout, which Burp's timing engine counts separately.
+    pub fn exchange_timed(
+        &self,
+        raw: &[u8],
+        timeout: std::time::Duration,
+    ) -> (crate::net::Upstream, crate::scan::timing::Probe) {
+        let ctx = crate::net::SendContext {
+            response_timeout_ms: Some((timeout.as_millis() as u64).max(1)),
+            ..crate::net::SendContext::capture()
+        };
+        let started = std::time::Instant::now();
+        let up = self.exchange_with(raw, &ctx);
+        let elapsed = started.elapsed();
+        let timed_out = up.resp.is_none() && elapsed >= timeout.mul_f64(0.9);
+        let probe = crate::scan::timing::Probe {
+            elapsed_ms: if timed_out {
+                0
+            } else {
+                elapsed.as_millis() as u64
+            },
+            timed_out,
+        };
+        (up, probe)
+    }
+
     /// [`ScanCtx::exchange`] under an explicit context (a probe that needs
     /// its own SNI).
     pub fn exchange_with(&self, raw: &[u8], ctx: &crate::net::SendContext) -> crate::net::Upstream {
@@ -167,7 +206,7 @@ impl ScanCtx {
             raw,
         );
         if let Some(r) = &up.resp {
-            for pair in self.shared.stored.observe(self.item, raw, r) {
+            for pair in self.shared.scan.run().stored.observe(self.item, raw, r) {
                 if self.stored_report {
                     self.report(vec![stored_input_issue(&pair, raw, r)]);
                 }
@@ -244,6 +283,7 @@ impl ScanCtx {
     pub fn pace(&self, ms: u64) {
         self.shared
             .scan
+            .run()
             .stop
             .sleep(std::time::Duration::from_millis(ms));
     }

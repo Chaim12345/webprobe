@@ -102,6 +102,18 @@ jobs:
       # runner whatever the workspace run unifies, then assert every host
       # and engine test is in the binary so the job goes red instead of
       # silently skipping them (CTO ruling on the slice c PR).
+      # F-25 (#1316, design 6.8): build the sample guest with the pinned
+      # toolchain and require byte-equality with the committed artifact -
+      # the acceptance test pins the reviewed bytes by sha256, and this
+      # proves they come from the committed source.
+      - name: Sample Wasm guest builds byte-identical to the committed artifact
+        run: |
+          rustup target add wasm32-unknown-unknown
+          sh wasmext/examples/server-header/build-guest.sh
+          git diff --exit-code -- wasmext/examples/server-header/server-header.wasm || {
+            echo "committed server-header.wasm differs from a fresh build; rebuild with build-guest.sh and re-review"
+            exit 1
+          }
       - name: Wasmtime host tests (F-25, wasmext runtime feature)
         run: cargo test -p webprobe-wasmext --features runtime --locked
       - name: Wasmtime host tests are present, not silently skipped
@@ -128,10 +140,80 @@ jobs:
             engine::tests::tail_call_is_rejected \
             engine::tests::fuel_is_metered \
             engine::tests::plain_core_modules_still_compile \
+            artifact_hash_is_the_reviewed_one \
+            sample_registers_one_passive_check \
+            server_header_yields_one_issue \
+            no_server_header_no_issue \
+            header_split_across_read_chunks_is_found \
+            fuzz_manifest_bytes_never_panic \
+            fuzz_module_bytes_fail_closed \
+            fuzz_host_calls_with_arbitrary_args \
           ; do
-            echo "$listing" | grep -q "^${t}: test$" || { echo "MISSING wasmtime test: $t"; missing=1; }
+            grep -qxF -- "${t}: test" <<<"$listing" || { echo "MISSING wasmtime test: $t"; missing=1; }
           done
-          [ "$missing" -eq 0 ] && echo "all 19 wasmtime host/engine tests present in the test binary"
+          [ "$missing" -eq 0 ] && echo "all 27 wasmtime host/engine/sample/fuzz tests present in the test binaries"
+
+  # #1371 (part of #1314): the agent feature rotted unbuilt once already -
+  # #1358's TimingData broke agent/tools/send.rs and no job noticed. Per the
+  # F-25 ruling on #1348 (both feature variants in CI as a merge gate) this
+  # job is the executed runner for the feature-on variant; the workspace job
+  # above stays the feature-off default. It runs on every pull request,
+  # including the side-merge stream, and on every parity push, so a
+  # feature-on break fails the gate wherever it lands.
+  agent-feature:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false') }}
+    name: agent feature
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Record tested commit
+        run: git rev-parse HEAD
+      - name: Install desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes pkg-config libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl1-mesa-dev
+      - name: Install pinned Rust
+        run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+          shared-key: agent-feature
+          # Long-lived branches save the cache; pull requests restore the one
+          # their base branch saved (a PR-only cache cannot warm another PR).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Build and test the workspace with the agent feature
+        run: cargo test --workspace --features agent,test-ca --locked
+      # The same anti-skip guard as the wasmtime host tests above: every
+      # named test is cfg'd out without the `agent` feature, so a feature
+      # rename or a cfg change that emptied them goes red here instead of
+      # passing on nothing. `r#loop` is how rustc renders the raw module
+      # identifier in --list output.
+      - name: Agent and one-shot tests are present, not silently skipped
+        run: |
+          listing="$(cargo test --workspace --features agent,test-ca --locked -- --list)"
+          missing=0
+          for t in \
+            agent::tests::state_changes_route_agent_tasks_through_the_channel \
+            agent::tests::the_journal_path_is_per_task \
+            agent::tests::a_cancel_while_parked_journals_the_terminal_entry \
+            'agent::r#loop::tests::acceptance_scripted_task_files_a_tentative_finding' \
+            'agent::r#loop::tests::budget_exhaustion_stops_the_loop' \
+            'agent::r#loop::tests::an_out_of_scope_send_is_denied_before_any_network_activity' \
+            'agent::r#loop::tests::steering_reaches_the_next_context_and_pause_parks_between_turns' \
+            agent::tools::send::tests::a_cancel_mid_send_aborts_the_hung_read \
+            net::oneshot::tests::out_of_scope_is_rejected_before_any_network_activity \
+            net::oneshot::tests::a_lost_response_is_possibly_sent_and_never_retried \
+            net::oneshot::tests::a_repeated_call_id_returns_the_recorded_outcome \
+            agent_card::tests::denied_sends_do_not_count \
+            agent_card::tests::the_journal_cache_follows_the_file \
+          ; do
+            grep -qxF -- "${t}: test" <<<"$listing" || { echo "MISSING agent-feature test: $t"; missing=1; }
+          done
+          [ "$missing" -eq 0 ] && echo "all 13 agent/one-shot tests present in the test binaries"
 
   jvm-bridge:
     needs: changes

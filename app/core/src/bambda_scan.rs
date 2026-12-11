@@ -116,7 +116,7 @@ pub fn run_enabled(shared: &crate::net::Shared, entries: &[HistEntry]) -> usize 
         // A scan stopped while a (slow) compile runs publishes nothing
         // further: the compile is cancellable via the scan's stop flag,
         // and results are discarded if the stop landed meanwhile.
-        if shared.scan.stop.load(Ordering::SeqCst) {
+        if shared.scan.run().stop.load(Ordering::SeqCst) {
             break;
         }
         let program = match Program::compile_cancellable(
@@ -125,7 +125,7 @@ pub fn run_enabled(shared: &crate::net::Shared, entries: &[HistEntry]) -> usize 
             Kind::PassiveCheck,
             &check.source,
             Duration::from_secs(60),
-            shared.scan.stop.flag(),
+            shared.scan.run().stop.flag(),
         ) {
             Ok(program) => program,
             Err(Error::Cancelled) => break,
@@ -139,7 +139,7 @@ pub fn run_enabled(shared: &crate::net::Shared, entries: &[HistEntry]) -> usize 
         };
         match run_passive(&program, entries, Duration::from_secs(10)) {
             Ok(report) => {
-                if shared.scan.stop.load(Ordering::SeqCst) {
+                if shared.scan.run().stop.load(Ordering::SeqCst) {
                     break;
                 }
                 if report.row_errors > 0 {

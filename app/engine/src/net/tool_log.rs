@@ -52,7 +52,7 @@ pub fn tool_sink<'a>(
         shared,
         tool,
         url: request_url(host, port, https, request),
-        settings: shared.streaming.lock().clone(),
+        settings: shared.streaming().lock().clone(),
     })
 }
 
@@ -271,6 +271,8 @@ pub struct SendContext {
     /// session handling, the cookie jar or the Logger, but the extensions'
     /// HTTP handlers see it as the Extensions tool, as in Burp.
     pub(crate) extension_send: bool,
+    /// The scan task run the work belongs to (#1428).
+    pub(crate) task_run: Option<super::TaskRunRef>,
 }
 
 impl SendContext {
@@ -284,6 +286,7 @@ impl SendContext {
             listener_port: LISTENER_PORT.with(|p| p.get()),
             response_timeout_ms: None,
             extension_send: false,
+            task_run: super::TASK_RUN.with(|r| r.borrow().clone()),
         }
     }
 
@@ -298,6 +301,9 @@ impl SendContext {
             _listener_port: ListenerPortScope(
                 LISTENER_PORT.with(|p| p.replace(self.listener_port)),
             ),
+            _task_run: super::TaskRunScope(
+                super::TASK_RUN.with(|r| r.replace(self.task_run.clone())),
+            ),
         }
     }
 }
@@ -309,6 +315,7 @@ pub struct SendContextGuard {
     _sni: super::sni::SniScope,
     in_session: bool,
     _listener_port: ListenerPortScope,
+    _task_run: super::TaskRunScope,
 }
 
 /// Restores the thread's previous listener port when dropped.
@@ -348,6 +355,7 @@ pub fn log_tool_exchange(
         shared.scan.count_send();
         if up.resp.is_none() && up.error.is_some() {
             shared.scan.probe_errors.fetch_add(1, Ordering::SeqCst);
+            shared.scan.run().errors.fetch_add(1, Ordering::SeqCst);
         }
     }
     let first = request.split(|b| *b == b'\n').next().unwrap_or_default();

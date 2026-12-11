@@ -643,8 +643,8 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 let port = app.shared.listen.proxy_port.load(Ordering::SeqCst);
                 let (busy, done, scan_total) = (
                     app.shared.scan.is_busy(),
-                    app.shared.scan.done.load(Ordering::SeqCst),
-                    app.shared.scan.total.load(Ordering::SeqCst),
+                    app.shared.scan.run().done.load(Ordering::SeqCst),
+                    app.shared.scan.run().total.load(Ordering::SeqCst),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(8.0);

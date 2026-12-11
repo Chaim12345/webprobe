@@ -449,7 +449,15 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
         if ui.button("Delete issues").clicked() {
             let mut issues = app.shared.issues.lock();
             let ids = issues_in_branch(&issues, origin, branch);
+            let gone: Vec<_> = issues
+                .iter()
+                .filter(|i| ids.contains(&i.id))
+                .cloned()
+                .collect();
             issues.retain(|i| !ids.contains(&i.id));
+            drop(issues);
+            // #1336 item 5: Burp's Audit log records each deleted issue.
+            crate::scan::audit_log_note_deleted(&app.shared, &gone);
             crate::feedback::toast(
                 crate::feedback::Level::Success,
                 format!("Deleted {} issue(s)", ids.len()),

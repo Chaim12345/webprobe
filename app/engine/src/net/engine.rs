@@ -892,7 +892,7 @@ impl<'a, W: Write> ProxySink<'a, W> {
         ProxySink {
             client,
             url: url.to_string(),
-            settings: shared.streaming.lock().clone(),
+            settings: shared.streaming().lock().clone(),
             head: None,
             tee: None,
             wired: 0,
@@ -1010,7 +1010,7 @@ pub fn report_stream_skips(shared: &Shared, host: &str, url: &str, head: &[u8], 
             reasons.push("response interception");
         }
     }
-    if shared.mr_response.lock().iter().any(|r| r.enabled) {
+    if shared.mr.response.lock().iter().any(|r| r.enabled) {
         reasons.push("response match and replace rules");
     }
     if !shared.ext_hooks.lock().active_hooks().is_empty() {
@@ -1230,7 +1230,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     // #939: with "Only apply to in-scope items", out-of-scope traffic
     // passes both rule lists untouched.
     let mr_on = mr_applies(shared, &host, port, use_tls, &req_session);
-    let req_rules = shared.mr_request.lock().clone();
+    let req_rules = shared.mr.request.lock().clone();
     let mut req_out = if mr_on {
         req_rules.apply_in(
             &req_session,
@@ -1258,13 +1258,46 @@ pub fn upstream_and_deliver<S: ProxyIo>(
         split_stages: true,
         ..Default::default()
     };
-    if !shared.ext_handle_request(
+    let proxied = shared.ext_handle_request(
         &webprobe_support::ext::HttpService::new(&host, port, use_tls),
         &parts.method,
         &path_of(&parts),
         &mut req_out,
         &mut ann,
-    ) {
+    );
+    // #831, #1383: "Drop all out-of-scope requests", as Burp 2026.7.1 does
+    // it (qa/burp-captures-2026-12-09/scope-drop/): the proxy handlers see
+    // the request, then it is dropped. No HTTP handler runs, nothing goes
+    // upstream, the client gets the "No response received from remote
+    // server." page and Proxy history keeps the request without a
+    // response. A proxy handler's own answer does not reach the client.
+    if let Some(why) = super::out_of_scope_drop(shared, use_tls, &host, port, &req_out) {
+        let page = super::error_page::error_response(
+            super::error_page::NO_RESPONSE,
+            !parts.method.eq_ignore_ascii_case("HEAD"),
+        );
+        let _ = stream.write_all(&page);
+        let _ = stream.flush();
+        record(
+            shared,
+            &req_out,
+            None,
+            None,
+            default_port,
+            use_tls,
+            listener_port(shared),
+            was_edited,
+            &ann,
+            Originals {
+                req: original_request(&req, &req_out),
+                resp: None,
+                timing: None,
+            },
+        );
+        shared.log(&why);
+        return true;
+    }
+    if !proxied {
         // An HTTP handler's spoof: the browser gets the handler's response
         // byte for byte, nothing goes upstream, and no response rule, hook
         // or interception runs on it (Burp 2026.7,
@@ -1357,13 +1390,6 @@ pub fn upstream_and_deliver<S: ProxyIo>(
         shared.log("Request answered by an extension's HTTP handler");
         return true;
     }
-    // #831: "Drop all out-of-scope requests": nothing is sent and the
-    // browser's connection is closed (until what Burp answers is checked
-    // in live Burp); the event log says why.
-    if let Some(why) = super::out_of_scope_drop(shared, use_tls, &host, port, &req_out) {
-        shared.log(&why);
-        return true;
-    }
     let url = history_host(&HistEntry {
         host: host.clone(),
         port,
@@ -1451,7 +1477,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             // Rules, hooks and interception may edit what the client gets;
             // the incomplete record keeps the bytes as received.
             let received = incomplete_note.is_some().then(|| resp.clone());
-            let resp_rules = shared.mr_response.lock().clone();
+            let resp_rules = shared.mr.response.lock().clone();
             // The extension HTTP handlers see the response first; what they
             // make of it is the server's response for the proxy stage and
             // for history's original (golden montoya-http-handlers).

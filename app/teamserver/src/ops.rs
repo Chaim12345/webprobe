@@ -190,9 +190,15 @@ pub struct ProjectRuntime {
     pub seq: u64,
     pub items: BTreeSet<String>,
     pub annotations: BTreeMap<String, Annotation>,
+    /// The op log in memory, in seq order (#1376 item 1): the live feed's
+    /// backlog comes from here, not from a re-read of the log file.
+    /// Bounded by the op-log cap; compaction (slice 4) trims it with the
+    /// file.
+    pub log: Vec<OpRecord>,
     /// Idempotency index (R2): a retry returns the sequenced op instead of
-    /// applying twice. Bounded by the op-log cap for phase 1.
-    pub op_ids: HashMap<String, OpRecord>,
+    /// applying twice. It maps an op id to its seq in `log` (#1376 item 2),
+    /// so it holds no second copy of the records and shrinks with the log.
+    pub op_ids: HashMap<String, u64>,
     /// Live-feed subscribers (§9): each SSE connection holds a bounded
     /// queue; an overflow drops the subscriber, whose client reconnects
     /// with `since=` and replays (R2).
@@ -204,6 +210,27 @@ impl ProjectRuntime {
         let (tx, rx) = std::sync::mpsc::sync_channel(SSE_QUEUE_DEPTH);
         self.subscribers.push(tx);
         rx
+    }
+
+    /// The sequenced record an op id was committed as, for an idempotent
+    /// retry.
+    pub fn record_for_op_id(&self, op_id: &str) -> Option<&OpRecord> {
+        let seq = *self.op_ids.get(op_id)?;
+        self.log
+            .binary_search_by_key(&seq, |record| record.seq)
+            .ok()
+            .map(|index| &self.log[index])
+    }
+
+    /// Every op after `since`, or None when that range is no longer held
+    /// (compacted; the client resyncs from a snapshot).
+    pub fn backlog_since(&self, since: u64) -> Option<Vec<OpRecord>> {
+        let oldest = self.log.first().map(|record| record.seq).unwrap_or(1);
+        if since > 0 && since < oldest.saturating_sub(1) {
+            return None;
+        }
+        let start = self.log.partition_point(|record| record.seq <= since);
+        Some(self.log[start..].to_vec())
     }
 
     /// A subscriber-free copy of the sequenced state: the seed for a
@@ -289,7 +316,10 @@ fn fold(runtime: &mut ProjectRuntime, record: &OpRecord) {
                 .highlight = highlight.clone();
         }
     }
-    runtime.op_ids.insert(record.op_id.clone(), record.clone());
+    runtime.op_ids.insert(record.op_id.clone(), record.seq);
+    if runtime.log.last().is_none_or(|last| last.seq < record.seq) {
+        runtime.log.push(record.clone());
+    }
 }
 
 /// Load a project's runtime: the item identities from the stored snapshot
@@ -559,30 +589,6 @@ pub fn commit(runtime: &mut ProjectRuntime, record: &OpRecord) {
         .retain(|tx| tx.try_send(record.clone()).is_ok());
 }
 
-/// The ops a reconnecting client missed (§9): records with seq > since.
-/// `None` when the log no longer holds the gap (compaction, slice 4): the
-/// client must resync (re-pull snapshot and current seq) rather than
-/// apply a blind delta (R2).
-/// Read-only since= replay for the live feed: never truncates, so it is
-/// safe against concurrent appends (r2 finding 1); an append in flight is
-/// covered by the subscriber queue, not by this snapshot.
-pub fn ops_since(pdir: &Path, since: u64) -> Result<Option<Vec<OpRecord>>, StoreError> {
-    let path = pdir.join(OPS_LOG_FILE);
-    let bytes = match std::fs::read(&path) {
-        Ok(bytes) => bytes,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Some(Vec::new())),
-        Err(e) => return Err(crate::store::io("read", &path)(e)),
-    };
-    let (records, _) = parse_ops(&bytes);
-    let oldest = records.first().map(|r| r.seq).unwrap_or(1);
-    if since > 0 && since < oldest.saturating_sub(1) {
-        return Ok(None);
-    }
-    Ok(Some(
-        records.into_iter().filter(|r| r.seq > since).collect(),
-    ))
-}
-
 pub fn ops_log_path(pdir: &Path) -> PathBuf {
     pdir.join(OPS_LOG_FILE)
 }
@@ -768,9 +774,33 @@ mod tests {
         let request = add("once");
         let record = apply_one(&mut runtime, Role::Annotator, "ana", &request);
         // The caller checks the idempotency index before validating.
-        let replayed = runtime.op_ids.get(request.op_id()).expect("indexed");
+        let replayed = runtime.record_for_op_id(request.op_id()).expect("indexed");
         assert_eq!(*replayed, record);
         assert_eq!(runtime.annotations["item-1"].comments.len(), 1);
+    }
+
+    #[test]
+    fn the_backlog_and_retries_come_from_the_in_memory_log() {
+        let mut runtime = runtime_with_item();
+        let first = apply_one(&mut runtime, Role::Annotator, "ana", &add("one"));
+        let second = apply_one(&mut runtime, Role::Annotator, "ana", &add("two"));
+        assert_eq!(
+            runtime.backlog_since(0),
+            Some(vec![first.clone(), second.clone()])
+        );
+        assert_eq!(runtime.backlog_since(first.seq), Some(vec![second.clone()]));
+        assert_eq!(runtime.backlog_since(second.seq), Some(Vec::new()));
+        assert_eq!(runtime.record_for_op_id(&second.op_id), Some(&second));
+        assert_eq!(runtime.op_ids.len(), runtime.log.len());
+        // A log that starts after since + 1 no longer holds the gap: the
+        // client must resync.
+        let mut compacted = ProjectRuntime::default();
+        compacted.log.push(OpRecord {
+            seq: 5,
+            ..second.clone()
+        });
+        assert_eq!(compacted.backlog_since(2), None);
+        assert_eq!(compacted.backlog_since(4).map(|ops| ops.len()), Some(1));
     }
 
     fn highlight_record(seq: u64) -> OpRecord {

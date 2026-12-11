@@ -900,6 +900,15 @@ impl Accuracy {
             Accuracy::MinimizeFalsePositives => 10,
         }
     }
+    /// Control/attack pairs a time-based payload must pass (51467 `Zwj_.ZO`).
+    /// Not the same table as [`Accuracy::rounds`].
+    pub fn timing_repeats(self) -> usize {
+        match self {
+            Accuracy::MinimizeFalseNegatives => 2,
+            Accuracy::Normal => 3,
+            Accuracy::MinimizeFalsePositives => 6,
+        }
+    }
 }
 
 /// burp.Zmaq.Zq/ZP: the differential driver. `positive` and `negative`

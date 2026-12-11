@@ -1,5 +1,5 @@
 {
-  "covered": 172,
+  "covered": 178,
   "not_covered": {
     "Browser cross-site scripting filter disabled": {
       "note": "Burp build 52685 defines the type (text class Zwja) but no class raises it: nothing references Zcot.BROWSER_XSS_FILTER_DISABLED",
@@ -17,32 +17,8 @@
       "note": "Out of scope by the owner's decision of 2026-11-26 (issue #260): the sink it targets, WebSQL's executeSql, is gone from current Chromium, and no detection path was found in the inspected reference build (burp.Zeys, burp.Zcwh; docs/specs/R-13-static-js-analysis.research.md, sections 2.4 and 6). Reopen if static JavaScript analysis (S-04) shows Burp reports it.",
       "status": "excluded"
     },
-    "Client-side desync": {
-      "note": "Burp detects these by response timing only (Zg3d, Zhao); excluded by the owner's no-timing rule, roadmap F-06",
-      "status": "excluded"
-    },
-    "HTTP request smuggling": {
-      "note": "Burp detects these by response timing only (Zg3d, Zhao); excluded by the owner's no-timing rule, roadmap F-06",
-      "status": "excluded"
-    },
-    "Perl code injection": {
-      "note": "Timing only in build 52685: the only payloads for these types are the sleep() entries of burp.Zfhw (sleep(lc(%%)) for Perl, time.sleep(%%) for Python, sleep(%%.to_i) for Ruby, sleep(%%) for the unidentified type), driven by the timing engine burp.Zwj_. Excluded by the owner's no-timing rule",
-      "status": "excluded"
-    },
-    "Python code injection": {
-      "note": "Timing only in build 52685: the only payloads for these types are the sleep() entries of burp.Zfhw (sleep(lc(%%)) for Perl, time.sleep(%%) for Python, sleep(%%.to_i) for Ruby, sleep(%%) for the unidentified type), driven by the timing engine burp.Zwj_. Excluded by the owner's no-timing rule",
-      "status": "excluded"
-    },
-    "Ruby code injection": {
-      "note": "Timing only in build 52685: the only payloads for these types are the sleep() entries of burp.Zfhw (sleep(lc(%%)) for Perl, time.sleep(%%) for Python, sleep(%%.to_i) for Ruby, sleep(%%) for the unidentified type), driven by the timing engine burp.Zwj_. Excluded by the owner's no-timing rule",
-      "status": "excluded"
-    },
     "Server-side JavaScript code injection": {
       "note": "Timing only in build 52685: burp.Zg_v measures response delays (a Duration threshold, a stopwatch, 1, 3 or 6 rounds by accuracy). Excluded by the owner's no-timing rule",
-      "status": "excluded"
-    },
-    "Unidentified code injection": {
-      "note": "Timing only in build 52685: the only payloads for these types are the sleep() entries of burp.Zfhw (sleep(lc(%%)) for Perl, time.sleep(%%) for Python, sleep(%%.to_i) for Ruby, sleep(%%) for the unidentified type), driven by the timing engine burp.Zwj_. Excluded by the owner's no-timing rule",
       "status": "excluded"
     }
   },

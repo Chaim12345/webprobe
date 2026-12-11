@@ -832,6 +832,7 @@ fn dom_cancelled_dispatch_preserves_cross_family_cached_findings_without_egress(
             resp: Some(baseline.clone()),
             raw: baseline,
             body: "<script>void 0</script>".into(),
+            elapsed_ms: 0,
         },
         oob: vec![],
         smtp: vec![],
@@ -910,7 +911,7 @@ fn dom_cancelled_dispatch_preserves_cross_family_cached_findings_without_egress(
         }
     }
     *crate::scan_config::shared_config(&shared).lock() = config;
-    shared.scan.stop.store(true, Ordering::SeqCst);
+    shared.scan.run().stop.store(true, Ordering::SeqCst);
     run_request_checks(&cx);
     let issues = shared.issues.lock();
     for name in [
@@ -971,6 +972,7 @@ fn dom_cancelled_dispatch_preserves_pollution_and_other_families_without_egress(
             resp: Some(baseline.clone()),
             raw: baseline,
             body: "<script>void 0</script>".into(),
+            elapsed_ms: 0,
         },
         oob: vec![],
         smtp: vec![],
@@ -1026,7 +1028,7 @@ fn dom_cancelled_dispatch_preserves_pollution_and_other_families_without_egress(
         }
     }
     *crate::scan_config::shared_config(&shared).lock() = config;
-    shared.scan.stop.store(true, Ordering::SeqCst);
+    shared.scan.run().stop.store(true, Ordering::SeqCst);
     run_request_checks(&cx);
     let issues = shared.issues.lock();
     for name in [

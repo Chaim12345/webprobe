@@ -59,10 +59,10 @@ pub fn exchange_one_with(
                     std::time::Duration::from_millis(10)
                 }
             };
-            if shared.scan.stop.load(Ordering::SeqCst) {
+            if shared.scan.run().stop.load(Ordering::SeqCst) {
                 return net::Upstream::default();
             }
-            if !shared.scan.paused.load(Ordering::SeqCst) {
+            if !shared.scan.held() {
                 break;
             }
             std::thread::sleep(wait);

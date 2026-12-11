@@ -244,7 +244,8 @@ pub fn repeater_menu(app: &mut App, ui: &mut Ui) {
     ui.menu_button("Streaming response timeout", |ui| {
         // Burp's setting (Tools > Repeater > Streaming responses): seconds,
         // 0 turns the timeout off.
-        let mut streaming = app.shared.streaming.lock();
+        let streaming_slot = app.shared.streaming();
+        let mut streaming = streaming_slot.lock();
         let mut seconds = streaming.repeater_idle_ms / 1000;
         ui.horizontal(|ui| {
             ui.label("Streaming response timeout (seconds):");

@@ -16,6 +16,7 @@ pub fn issue_type_id(name: &str) -> u64 {
 pub fn mk(sev: &str, name: &str, e: &HistEntry, detail: impl Into<String>) -> ScanIssue {
     ScanIssue {
         base_url: None,
+        insertion_point: String::new(),
         id: 0, // assigned by add_issues
         sev: sev.to_string(),
         name: name.into(),
@@ -72,6 +73,7 @@ pub fn mk_point(
         format!("The {}: {}", ip.describe(), detail.into()),
     );
     i.confidence = confidence.into();
+    i.insertion_point = ip.describe_short(false);
     i
 }
 
@@ -141,10 +143,7 @@ pub fn clear_issue_owners(shared: &Shared) {
 
 pub fn add_issues(shared: &Shared, issues: Vec<ScanIssue>) {
     // Reported while a scan runs: that scan's finding.
-    let owner = shared
-        .scan
-        .is_busy()
-        .then(|| shared.scan.running_task.load(Ordering::SeqCst));
+    let owner = shared.scan.is_busy().then(|| shared.scan.current_task());
     add_issues_owned_by(shared, issues, owner);
 }
 
@@ -487,6 +486,7 @@ pub fn mk_manual_issue(
     }
     Some(ScanIssue {
         base_url: None,
+        insertion_point: String::new(),
         id: 0, // assigned by add_issues
         sev: sev.into(),
         name: form.name.clone(),

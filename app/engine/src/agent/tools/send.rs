@@ -55,9 +55,25 @@ pub fn send_one(
                 result: "rejected:bad_args".into(),
                 context: e.to_string(),
                 history: vec![],
+                sends: None,
             };
         }
     };
+    send_request(shared, ctx, https, host, port, request, call_id)
+}
+
+/// One request through the one-shot port under the task's scope: what
+/// `agent.send_one` runs once and `intruder.attack` runs per payload
+/// (#1388). `call_id` is the intent id: one id, one recorded outcome.
+pub fn send_request(
+    shared: &Shared,
+    ctx: &SendContext<'_>,
+    https: bool,
+    host: String,
+    port: u16,
+    request: Vec<u8>,
+    call_id: &str,
+) -> ToolResult {
     // The rails' scope gate, naming the task; the port re-runs its own
     // checkpoints (name, port, resolved addresses) at the wire.
     let path = path_of(&request).unwrap_or_else(|| "/".into());
@@ -72,6 +88,7 @@ pub fn send_one(
                 if https { "https" } else { "http" }
             ),
             history: vec![],
+            sends: None,
         };
     }
     // The intent id is the ToolCall's own id: one id, one recorded
@@ -120,13 +137,14 @@ pub fn send_one(
         result: certainty.into(),
         context,
         history: history.into_iter().collect(),
+        sends: None,
     }
 }
 
 /// Why `agent.send_one` args are not runnable. Typed; the model sees
 /// the display text.
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
-enum BadSendArgs {
+pub(super) enum BadSendArgs {
     #[error("send_one needs a host")]
     NoHost,
     #[error("send_one needs a port 1-65535")]
@@ -137,7 +155,9 @@ enum BadSendArgs {
     BadBase64(String),
 }
 
-fn parse_args(args: &serde_json::Value) -> Result<(bool, String, u16, Vec<u8>), BadSendArgs> {
+pub(super) fn parse_args(
+    args: &serde_json::Value,
+) -> Result<(bool, String, u16, Vec<u8>), BadSendArgs> {
     let https = args
         .get("https")
         .and_then(serde_json::Value::as_bool)
@@ -165,7 +185,7 @@ fn parse_args(args: &serde_json::Value) -> Result<(bool, String, u16, Vec<u8>), 
 
 /// The request path, for the rails' scope gate; the port validates the
 /// whole head itself.
-fn path_of(request: &[u8]) -> Option<String> {
+pub(super) fn path_of(request: &[u8]) -> Option<String> {
     let head_end = util::find_sub(request, b"\r\n")?;
     let line = String::from_utf8_lossy(&request[..head_end]);
     line.split(' ').nth(1).map(str::to_string)

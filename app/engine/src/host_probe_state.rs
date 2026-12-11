@@ -29,9 +29,30 @@ pub fn host_admission(shared: &Shared) -> HostAdmissionSlot {
 
 #[derive(Default)]
 pub struct HostAdmission(
-    pub Mutex<Admission>,
+    pub Mutex<Admissions>,
     #[cfg(test)] pub Mutex<Weak<crate::scan_lifecycle::Coordinator>>,
 );
+/// Each scan task's run has its own admission (#1428): Burp runs a
+/// task's per-host requests in each of two audits that overlap. The
+/// session claims are shared, so a host probe one task completed is not
+/// repeated by a later task (Burp 2026.7.1, `per-host-per-task` capture).
+#[derive(Default)]
+pub struct Admissions {
+    runs: HashMap<u64, Admission>,
+    pub session: Arc<SessionClaims>,
+}
+
+impl Admissions {
+    /// Run `run`'s admission (0: the default run).
+    pub fn of(&mut self, run: u64) -> &mut Admission {
+        let session = self.session.clone();
+        self.runs.entry(run).or_insert_with(|| Admission {
+            session,
+            ..Admission::default()
+        })
+    }
+}
+
 #[derive(Default)]
 pub struct Admission {
     batch: Option<Arc<AttemptScope>>,
@@ -109,11 +130,9 @@ impl AttemptScope {
         if key.len() > 1024 || attempted.len() >= MAX_KEYS {
             return Acquire::Capacity;
         }
-        if let Some(Claim::Pending(owner)) = session.get(&key)
-            && owner.upgrade().is_some()
-        {
-            return Acquire::Suppressed;
-        }
+        // A claim another scope holds and has not completed does not
+        // suppress this one: Burp runs the per-host requests in both of two
+        // audits that overlap (#1428). Within one scope `attempted` does.
         if !session.contains_key(&key) && session.len() >= MAX_KEYS {
             return Acquire::Capacity;
         }
@@ -152,7 +171,8 @@ pub struct AuditOwner {
 /// Admission and the scope/dedup pair are captured before the baseline.
 pub fn admit(shared: &Arc<Shared>) -> Option<(AuditOwner, Arc<AttemptScope>)> {
     let slot = host_admission(shared);
-    let mut admission = slot.0.lock();
+    let mut all = slot.0.lock();
+    let admission = all.of(shared.scan.current_task());
     let guard = webprobe_scan_state::scan_run::try_claim(&shared.scan)?;
     let scope = admission
         .batch
@@ -168,24 +188,30 @@ pub fn admit(shared: &Arc<Shared>) -> Option<(AuditOwner, Arc<AttemptScope>)> {
     ))
 }
 pub struct BatchOwner {
+    /// The run the batch was opened in (#1428).
+    run: u64,
     scope: Arc<AttemptScope>,
     closed: std::sync::atomic::AtomicBool,
 }
 pub fn open_batch(shared: &Arc<Shared>, fresh_crawl: bool) -> BatchOwner {
     let slot = host_admission(shared);
-    let mut admission = slot.0.lock();
+    let mut all = slot.0.lock();
+    let run = shared.scan.current_task();
+    let admission = all.of(run);
     if let Some(scope) = admission.batch.clone() {
         shared.log("Host probes incomplete/deferred: nested or overlapping batch shares the active attempt scope");
         if admission.batch_leases == usize::MAX {
             shared.log("Host probes incomplete/deferred: batch lease capacity exhausted; scope remains retained");
             admission.lease_overflow = true;
             return BatchOwner {
+                run,
                 scope,
                 closed: std::sync::atomic::AtomicBool::new(true),
             };
         }
         admission.batch_leases += 1;
         return BatchOwner {
+            run,
             scope,
             closed: std::sync::atomic::AtomicBool::new(false),
         };
@@ -195,7 +221,7 @@ pub fn open_batch(shared: &Arc<Shared>, fresh_crawl: bool) -> BatchOwner {
         active
     } else {
         if fresh_crawl {
-            *shared.scan_state.lock() = Arc::new(ScanDedup::default());
+            shared.reset_scan_dedup();
             // Completed session claims survive new crawls. Only run attempts reset.
         }
         AttemptScope::new(shared.scan_dedup(), admission.session.clone())
@@ -203,6 +229,7 @@ pub fn open_batch(shared: &Arc<Shared>, fresh_crawl: bool) -> BatchOwner {
     admission.batch = Some(scope.clone());
     admission.batch_leases = 1;
     BatchOwner {
+        run,
         scope,
         closed: std::sync::atomic::AtomicBool::new(false),
     }
@@ -212,7 +239,8 @@ pub fn close_batch(shared: &Shared, owner: &BatchOwner) {
         return;
     }
     let slot = host_admission(shared);
-    let mut admission = slot.0.lock();
+    let mut all = slot.0.lock();
+    let admission = all.of(owner.run);
     if admission
         .batch
         .as_ref()
@@ -359,12 +387,13 @@ mod more_tests {
     fn lease_overflow_pins_scope_instead_of_reopening() {
         let shared = Shared::new();
         let first = open_batch(&shared, false);
-        host_admission(&shared).0.lock().batch_leases = usize::MAX;
+        host_admission(&shared).0.lock().of(0).batch_leases = usize::MAX;
         let overflow = open_batch(&shared, false);
         close_batch(&shared, &overflow);
         close_batch(&shared, &first);
         let slot = host_admission(&shared);
-        let state = slot.0.lock();
+        let mut all = slot.0.lock();
+        let state = all.of(0);
         assert!(state.lease_overflow);
         assert!(
             state

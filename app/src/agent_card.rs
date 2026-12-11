@@ -57,7 +57,10 @@ fn budget_counts(journal: Option<&AgentJournal>) -> (u32, u32, u64) {
                 }
                 JournalEntry::ToolOutcome { id, outcome, .. } => {
                     bytes += outcome.context_bytes;
-                    if send_ids.contains(id.as_str())
+                    // #1388: a multi-send tool journals its own count.
+                    if let Some(n) = outcome.sends {
+                        sends += n;
+                    } else if send_ids.contains(id.as_str())
                         && agent::tools::counted_send_result(&outcome.result)
                     {
                         sends += 1;
@@ -261,6 +264,7 @@ mod tests {
                     history: vec![7],
                     detail: None,
                     context: String::new(),
+                    sends: None,
                 },
             },
             JournalEntry::Rejection {
@@ -330,6 +334,7 @@ mod tests {
                 history: vec![],
                 detail: None,
                 context: String::new(),
+                sends: None,
             },
         };
         j.push(call("a"));

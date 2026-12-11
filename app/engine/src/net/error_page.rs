@@ -34,6 +34,9 @@ pub(crate) fn error_response(message: &str, with_body: bool) -> Vec<u8> {
 
 /// What the client gets when an extension drops the request (Burp's words).
 pub(crate) const REQUEST_DROPPED: &str = "Request was dropped by Burp extension.";
+/// What the client gets for a request "Drop all out-of-scope requests"
+/// dropped (Burp 2026.7.1, qa/burp-captures-2026-12-09/scope-drop/).
+pub(crate) const NO_RESPONSE: &str = "No response received from remote server.";
 /// What the client gets when an extension drops the response.
 pub(crate) const RESPONSE_DROPPED: &str = "Response was dropped by Burp extension.";
 

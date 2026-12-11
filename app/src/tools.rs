@@ -1245,8 +1245,8 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 &app.rops.options_snapshot(),
             );
             {
-                let request = app.shared.mr_request.lock().clone();
-                let response = app.shared.mr_response.lock().clone();
+                let request = app.shared.mr.request.lock().clone();
+                let response = app.shared.mr.response.lock().clone();
                 webprobe_core::burp_config::add_match_replace_options(
                     &mut json,
                     request.rules(),
@@ -1391,10 +1391,10 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     if let Some((request, response)) =
                         webprobe_core::burp_config::match_replace_from_options(&json, &mut notes)
                     {
-                        *app.shared.mr_request.lock() = std::sync::Arc::new(
+                        *app.shared.mr.request.lock() = std::sync::Arc::new(
                             webprobe_core::rules::CompiledMrRules::new(request),
                         );
-                        *app.shared.mr_response.lock() = std::sync::Arc::new(
+                        *app.shared.mr.response.lock() = std::sync::Arc::new(
                             webprobe_core::rules::CompiledMrRules::new(response),
                         );
                     }
@@ -1793,7 +1793,7 @@ mod save_restore_tests {
                 replacement: "b".into(),
                 ..MrRule::new(MrScope::RequestBody)
             };
-            *app.shared.mr_request.lock() = std::sync::Arc::new(CompiledMrRules::new(vec![rule]));
+            *app.shared.mr.request.lock() = std::sync::Arc::new(CompiledMrRules::new(vec![rule]));
             save_project(&mut app, true).expect("project saves");
             let mut fresh = crate::App::new(net::Shared::in_memory());
             fresh.proj.path = app.proj.path.clone();
@@ -1801,7 +1801,8 @@ mod save_restore_tests {
             assert_eq!(fresh.intr.rules, rules, "processing rules saved");
             let scope = fresh
                 .shared
-                .mr_request
+                .mr
+                .request
                 .lock()
                 .rules()
                 .first()
@@ -3291,7 +3292,8 @@ mod save_restore_tests {
         app.target.site_filter.in_scope_only = true;
         app.target.site_filter.hide_unrequested = true;
         {
-            let mut org = app.shared.organizer.lock();
+            let organizer_slot = app.shared.organizer();
+            let mut org = organizer_slot.lock();
             let cid = org.add_collection("Later");
             let id = org.add("Saved", "", "GET /login HTTP/1.1\r\n\r\n", "", 1);
             if let Some(item) = org.items.iter_mut().find(|i| i.id == id) {
@@ -3345,7 +3347,7 @@ mod save_restore_tests {
         assert_eq!(fresh.org.sel, Some(1), "the saved item stays selected");
         let name = fresh
             .shared
-            .organizer
+            .organizer()
             .lock()
             .collections
             .iter()
@@ -3457,7 +3459,8 @@ mod save_restore_tests {
             let mut app = crate::App::new(net::Shared::in_memory());
             app.proj.path = p2;
             let (coll, kept, moved) = {
-                let mut org = app.shared.organizer.lock();
+                let organizer_slot = app.shared.organizer();
+                let mut org = organizer_slot.lock();
                 let coll = org.add_collection("Auth bugs");
                 org.set_collection_description(coll, "login flow notes");
                 let kept = org.add("Login", "auth flow", "POST /login HTTP/1.1", "200 OK", 10);
@@ -3469,7 +3472,8 @@ mod save_restore_tests {
             let mut fresh = crate::App::new(net::Shared::in_memory());
             fresh.proj.path = app.proj.path.clone();
             restore_project(&mut fresh, true);
-            let org = fresh.shared.organizer.lock();
+            let organizer_slot = fresh.shared.organizer();
+            let org = organizer_slot.lock();
             let _ = tx.send((
                 org.collections
                     .iter()
@@ -3509,7 +3513,8 @@ mod save_restore_tests {
             let mut app = crate::App::new(net::Shared::in_memory());
             app.proj.path = p2;
             let item_id = {
-                let mut org = app.shared.organizer.lock();
+                let organizer_slot = app.shared.organizer();
+                let mut org = organizer_slot.lock();
                 let coll = org.add_collection("Auth bugs");
                 let id = org.add("Login", "auth flow", "POST /login HTTP/1.1", "200 OK", 10);
                 org.move_item(id, coll);
@@ -3521,7 +3526,8 @@ mod save_restore_tests {
             let mut fresh = crate::App::new(net::Shared::in_memory());
             fresh.proj.path = app.proj.path.clone();
             restore_project(&mut fresh, true);
-            let org = fresh.shared.organizer.lock();
+            let organizer_slot = fresh.shared.organizer();
+            let org = organizer_slot.lock();
             let _ = tx.send(org.get(item_id).map(|i| {
                 (
                     i.collection,

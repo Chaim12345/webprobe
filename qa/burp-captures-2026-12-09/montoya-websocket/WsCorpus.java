@@ -16,7 +16,9 @@ import java.util.function.Supplier;
 /** Montoya WebSocket corpus (#635): a WebSocketCreatedHandler, proxy
  *  WebSocket creation and message handlers, and an extension-created
  *  WebSocket, against the echo server wssrv.py on 127.0.0.1:18778 (it
- *  answers a text message with "echo:" + text). A raw client sends frames
+ *  answers a text message with "echo:" + text; 127.0.0.1:18780 is the same
+ *  over TLS with a self-signed certificate, and /bad-accept answers the
+ *  handshake with a wrong Sec-WebSocket-Accept). A raw client sends frames
  *  through the proxy listener read from the project options. Needs a live
  *  MontoyaApi with an empty project. Run inside Burp and through
  *  WebProbe's bridge; the outputs must match line for line. */
@@ -194,6 +196,28 @@ public class WsCorpus {
             out.add("ws.after.io = " + e);
         }
         t("after.events", WsCorpus::drain);
+        // #1382: an extension's own sockets, with no handler registered but
+        // their own: wss:// to a server whose certificate is self-signed,
+        // and a 101 whose Sec-WebSocket-Accept is wrong, over ws:// and
+        // wss://. Burp checks neither.
+        for (String[] c : new String[][] { { "wss", "18780", "true", "/tls" }, { "badaccept", "18778", "false", "/bad-accept" },
+                { "wss.badaccept", "18780", "true", "/bad-accept" } }) {
+            ExtensionWebSocketCreation w = api.websockets().createWebSocket(
+                HttpService.httpService("127.0.0.1", Integer.parseInt(c[1]), Boolean.parseBoolean(c[2])), c[3]);
+            t(c[0] + ".status", w::status);
+            t(c[0] + ".upgrade", () -> w.upgradeResponse().map(r -> r.statusCode() + " " + r.headerValue("Upgrade")).orElse("none"));
+            w.webSocket().ifPresent(ws -> {
+                ws.registerMessageHandler(new ExtensionWebSocketMessageHandler() {
+                    public void textMessageReceived(TextMessage m) { events.add("ext.recv " + m.direction() + " " + m.payload()); }
+                    public void binaryMessageReceived(BinaryMessage m) { events.add("ext.recv.binary " + m.direction() + " " + m.payload().length()); }
+                    public void onClose() { events.add("ext.onClose"); }
+                });
+                ws.sendTextMessage("hello-" + c[0]);
+                t(c[0] + ".events", WsCorpus::drain);
+                ws.close();
+                t(c[0] + ".events.closed", WsCorpus::closes);
+            });
+        }
         pause(1000);
         List<ProxyWebSocketMessage> h = api.proxy().webSocketHistory();
         t("history.n", h::size);

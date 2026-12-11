@@ -24,6 +24,7 @@ use search_view::SearchView;
 #[cfg(feature = "agent")]
 mod agent_card;
 mod dash_view;
+mod event_log_view;
 use dash_view::DashView;
 mod hist_view;
 use hist_view::HistView;
@@ -129,31 +130,15 @@ pub type SiteCache = (Vec<net::HistEntry>, Vec<(String, String)>, Vec<bool>);
 pub struct App {
     pub bambdas: bambda_ui::State,
     pub shared: Arc<net::Shared>,
-    /// Proxied-message counter seen at the last frame: a change means live
-    /// traffic, which keeps the periodic repaint at the busy cadence so the
-    /// tail of a coalesced wake burst shows without waiting for the idle tick.
-    pub last_messages: usize,
     pub tab: ui::Tab,
-    pub proxy_sub: usize,
-    /// Whether the engine's wake-up calls point at this window yet.
-    pub waker_installed: bool,
-    /// UI automation hook. Live only in a build with the opt-in `mcp` feature
-    /// (QA/CI); a no-op in the default build, and idle during `cargo test`.
-    pub mcp: mcp_hook::Mcp,
     /// WebProbe AI (Burp AI slot).
     pub ai: ai::AiChat,
-    pub comparer_state: analysis::ComparerState,
     pub collab_state: collab_runtime::SharedCollaborator,
-    /// The session macro editor's name and request text.
-    pub macro_ed: sessions_ui::MacroEditor,
     /// Repeater/intercept/WebSockets state (E-02..E-06, P-06, B-09).
     pub rops: repeater_ops::State,
     /// Reporting, engagement tools, content discovery, crash recovery.
     pub eng: engagement::State,
     pub repeater: tool_state::RepeaterState,
-    /// Repeater tab groups (R-12): membership and colours, the create/edit
-    /// dialog and the group send in flight.
-    pub rep_grp: repeater_groups::RepGroupState,
     pub comparer: tool_state::ComparerState,
     pub decoder: tool_state::DecoderState,
     pub sequencer: tool_state::SequencerState,
@@ -399,7 +384,7 @@ fn settings_signature(app: &App) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     app.shared.scope.lock().cache_key().hash(&mut h);
-    format!("{:?}", *app.shared.streaming.lock()).hash(&mut h);
+    format!("{:?}", *app.shared.streaming().lock()).hash(&mut h);
     format!(
         "{:?}",
         webprobe_core::scan_config::http_options(&app.shared)
@@ -410,8 +395,8 @@ fn settings_signature(app: &App) -> u64 {
     // nothing else checkpoints them.
     format!("{:?}", app.shared.ws.rules.lock().rules()).hash(&mut h);
     // The HTTP rules and their scope flag sit on the same tab (#939).
-    format!("{:?}", app.shared.mr_request.lock().rules()).hash(&mut h);
-    format!("{:?}", app.shared.mr_response.lock().rules()).hash(&mut h);
+    format!("{:?}", app.shared.mr.request.lock().rules()).hash(&mut h);
+    format!("{:?}", app.shared.mr.response.lock().rules()).hash(&mut h);
     webprobe_core::net::mr_in_scope_only(&app.shared).hash(&mut h);
     {
         let oos = webprobe_core::net::out_of_scope_requests(&app.shared);
@@ -427,7 +412,7 @@ fn settings_signature(app: &App) -> u64 {
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        self.mcp.inject(ctx, raw_input);
+        self.diag.mcp.inject(ctx, raw_input);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
@@ -454,7 +439,7 @@ impl eframe::App for App {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
-        self.mcp.begin_frame();
+        self.diag.mcp.begin_frame();
         // SIGTERM / SIGINT: close through the normal path, so on_exit saves
         // the project and the next start shows no crash-recovery prompt.
         if TERMINATE.load(Ordering::SeqCst) {
@@ -491,7 +476,7 @@ impl eframe::App for App {
         self.shell.toasts.show(ctx);
         // After the UI: frame-time stats cover the whole build, highlights
         // draw on top.
-        self.mcp.frame(ctx);
+        self.diag.mcp.frame(ctx);
 
         // Poll background state (proxy traffic, scans, Repeater) five times a
         // second instead of redrawing flat out: continuous repaint under the
@@ -501,20 +486,20 @@ impl eframe::App for App {
         // a notice arrives (Shared::set_waker), so idle redraws are rare: once
         // a second for the clock and memory gauge, or five times a second
         // while a tool is working and its progress should move.
-        if !self.waker_installed {
+        if !self.diag.waker_installed {
             let c = ctx.clone();
             self.shared.set_waker(Arc::new(move || c.request_repaint()));
             let c = ctx.clone();
             notice::set_waker(Arc::new(move || c.request_repaint()));
-            self.waker_installed = true;
+            self.diag.waker_installed = true;
         }
         // Live proxy traffic counts as busy: Shared::wake coalesces bursts,
         // so the events at the tail of a burst rely on the periodic repaint;
         // the busy cadence (200 ms) shows them promptly instead of the idle
         // one (1 s).
-        let messages = self.shared.messages.load(Ordering::SeqCst);
-        let fresh_traffic = messages != self.last_messages;
-        self.last_messages = messages;
+        let messages = self.shared.conn.messages.load(Ordering::SeqCst);
+        let fresh_traffic = messages != self.diag.last_messages;
+        self.diag.last_messages = messages;
         let busy = self.shared.scan.is_busy()
             || self.shared.rep.is_busy()
             || crate::intruder_ui::is_running(self)
@@ -554,7 +539,7 @@ impl eframe::App for App {
                             out.len()
                         ));
                         // verify a request rule was applied if one was preloaded
-                        if !sh.mr_request.lock().is_empty() {
+                        if !sh.mr.request.lock().is_empty() {
                             std::thread::sleep(std::time::Duration::from_millis(500));
                             let hit = sh
                                 .history
@@ -717,31 +702,16 @@ impl App {
         App {
             bambdas: bambda_ui::State::default(),
             shared,
-            last_messages: 0,
             tab: ui::Tab::Dashboard,
-            proxy_sub: std::env::var("WEBPROBE_PROXY_SUB")
-                .ok()
-                .and_then(|v| v.trim().parse::<usize>().ok())
-                .map(|v| v.min(4))
-                // Burp opens Proxy on Intercept (#1204); a project that saved
-                // another sub-tab restores it in project_io.
-                .unwrap_or(0),
-            // QA hook: WEBPROBE_SELECT_ID=<id> preselects a row so the selected-row
-            // highlight can be inspected without a pointer.
-            waker_installed: false,
-            mcp: mcp_hook::Mcp::for_app(),
             // Proxy history opens newest-first, like Burp's HTTP history.
             ai: ai::AiChat::default(),
             // WEBPROBE_EXT_PAGE=<index> opens that Extensions sub-page at
             // start (scripted runs and screenshots, like WEBPROBE_TAB).
             // Burp starts with no Intruder request (its "To get started" state).
-            comparer_state: analysis::ComparerState::default(),
             collab_state,
-            macro_ed: Default::default(),
             rops: repeater_ops::State::default(),
             eng: engagement::State::default(),
             repeater: tool_state::RepeaterState::default(),
-            rep_grp: Default::default(),
             comparer: tool_state::ComparerState::default(),
             decoder: tool_state::DecoderState::default(),
             sequencer: tool_state::SequencerState::default(),
@@ -781,6 +751,28 @@ fn startup_settings_pane(value: &str) -> ui::SettingsPane {
 fn startup_chooser_allowed(autosave: bool, project_file: Option<&str>) -> bool {
     autosave && project_file.is_none()
 }
+
+/// `--help`, laid out as Burp 2026.7's (`burpsuite.jar --help`): Burp's
+/// flags in Burp's order with what each does in WebProbe, then WebProbe's
+/// own (F-11, #1305).
+pub(crate) const USAGE: &str = "Usage:
+--help                            Print this message
+--version                         Print version details
+--disable-extensions              Prevent loading of extensions on startup
+--diagnostics                     Print diagnostic information
+--use-defaults                    Start with default settings (the saved hotkeys are not read)
+--collaborator-server             Not supported: WebProbe does not run a Collaborator server
+--collaborator-config             Not supported: WebProbe does not run a Collaborator server
+--data-dir                        Specify data directory
+--project-file                    Open the specified project file
+--config-file                     Load the specified project configuration file(s); this option may be repeated to load multiple files
+--user-config-file                Load the specified user configuration file(s); this option may be repeated to load multiple files
+--auto-repair                     Accepted and ignored; WebProbe does not repair project files
+--unpause-spider-and-scanner      Accepted; WebProbe does not pause scans when it opens a project (each resumes as it was saved)
+--disable-auto-update             Accepted; WebProbe has no auto update
+--temporary-project               Start a temporary project: nothing is saved or restored
+--screenshot                      Draw about 120 frames without taking focus, save the window as the given PNG file and exit
+";
 
 fn main() {
     // #1191: Script-mode match and replace rules run through the sidecar.
@@ -848,6 +840,31 @@ fn main() {
                 i += 2;
             }
             "--unpause-spider-and-scanner" => i += 1,
+            // F-11: Burp's other flags. WebProbe has no updater, so there
+            // is nothing to suppress.
+            "--disable-auto-update" => i += 1,
+            "--use-defaults" => {
+                // Start with default settings: the user-level settings
+                // WebProbe keeps (the hotkeys file) are not read. The
+                // previous session's autosave is left alone, so nothing a
+                // later autosave writes can replace it.
+                // SAFETY: no worker threads exist yet; gl_env ran first.
+                unsafe { std::env::set_var("WEBPROBE_USE_DEFAULTS", "1") };
+                i += 1;
+            }
+            "--auto-repair" => {
+                eprintln!(
+                    "--auto-repair: accepted and ignored; WebProbe does not repair project files (a file that cannot be read is reported when it opens)"
+                );
+                i += 1;
+            }
+            "--collaborator-server" | "--collaborator-config" => {
+                eprintln!(
+                    "{}: WebProbe does not run a Collaborator server. Point WebProbe at a Burp Collaborator server or an interactsh server instead (Project options > Collaborator, or webprobe-headless --collaborator SERVER).",
+                    args[i]
+                );
+                std::process::exit(2);
+            }
             "--disable-extensions" => {
                 disable_extensions = true;
                 i += 1;
@@ -878,9 +895,7 @@ fn main() {
                 return;
             }
             "--help" => {
-                println!(
-                    "usage: webprobe [--project-file FILE] [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--disable-extensions] [--temporary-project] [--data-dir DIR] [--diagnostics] [--screenshot FILE]"
-                );
+                print!("{USAGE}");
                 return;
             }
             _ => i += 1,
@@ -1134,7 +1149,7 @@ fn main() {
         let m = parts.next().unwrap_or_default().to_string();
         let r = parts.next().unwrap_or_default().to_string();
         if !m.is_empty() {
-            let mut list = shared.mr_request.lock().rules().to_vec();
+            let mut list = shared.mr.request.lock().rules().to_vec();
             list.push(rules::MrRule {
                 enabled: true,
                 match_: m,
@@ -1144,7 +1159,7 @@ fn main() {
                 scope: rules::MrScope::RequestHeader,
                 script: None,
             });
-            *shared.mr_request.lock() =
+            *shared.mr.request.lock() =
                 std::sync::Arc::new(webprobe_core::rules::CompiledMrRules::new(list));
         }
     }
@@ -1328,14 +1343,14 @@ fn main() {
         let gid = app.shared.rep.new_tab_id();
         let members = order[..2].to_vec();
         webprobe_core::send_group::create_group(
-            &mut app.rep_grp.groups,
+            &mut app.repeater.groups.groups,
             &mut order,
             gid,
             "login",
             5,
             &members,
         );
-        app.rep_grp.dialog = Some(repeater_groups::GroupDialog {
+        app.repeater.groups.dialog = Some(repeater_groups::GroupDialog {
             group: Some(gid),
             tab: members[0],
             name: "login".into(),
@@ -1389,7 +1404,7 @@ mod tests {
     fn mcp_app_new_skips_hook_during_tests() {
         let app = App::new(net::Shared::in_memory());
         assert!(
-            !app.mcp.is_running(),
+            !app.diag.mcp.is_running(),
             "App::new under cfg(test) must not bind the egui-mcp socket"
         );
     }
@@ -1671,5 +1686,45 @@ mod layering_tests {
             });
             assert!(!found, "core/Cargo.toml must not depend on {gui}");
         }
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    /// F-11 (#1305): `--help` lists every flag Burp 2026.7's `--help`
+    /// lists, in Burp's order, and says what each does in WebProbe.
+    #[test]
+    fn help_lists_burps_flags_in_burps_order() {
+        let burp = [
+            "--help",
+            "--version",
+            "--disable-extensions",
+            "--diagnostics",
+            "--use-defaults",
+            "--collaborator-server",
+            "--collaborator-config",
+            "--data-dir",
+            "--project-file",
+            "--developer-extension-class-name",
+            "--config-file",
+            "--user-config-file",
+            "--auto-repair",
+            "--unpause-spider-and-scanner",
+            "--disable-auto-update",
+        ];
+        let flags: Vec<&str> = super::USAGE
+            .lines()
+            .filter_map(|l| l.split_whitespace().next())
+            .filter(|w| w.starts_with("--"))
+            .collect();
+        // Burp's flags appear in Burp's order (WebProbe's own follow).
+        let in_order: Vec<&str> = flags.iter().copied().filter(|f| burp.contains(f)).collect();
+        let expected: Vec<&str> = burp
+            .iter()
+            .copied()
+            .filter(|f| *f != "--developer-extension-class-name")
+            .collect();
+        assert_eq!(in_order, expected);
+        assert!(super::USAGE.starts_with("Usage:\n"));
     }
 }

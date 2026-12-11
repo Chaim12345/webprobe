@@ -762,11 +762,11 @@ mod tests {
         use std::sync::atomic::Ordering;
         let (mut app, dir) = session_with_traffic("switch-scan");
         let guard = webprobe_core::scan_run::try_claim(&app.shared.scan).expect("scanner free");
-        app.shared.scan.stop.store(false, Ordering::SeqCst);
+        app.shared.scan.run().stop.store(false, Ordering::SeqCst);
         let shared = app.shared.clone();
         let scan = webprobe_core::util::spawn_named("test-scan", move || {
             // A scan loop: ends when told to stop.
-            while !shared.scan.stop.load(Ordering::SeqCst) {
+            while !shared.scan.run().stop.load(Ordering::SeqCst) {
                 std::thread::yield_now();
             }
             drop(guard);

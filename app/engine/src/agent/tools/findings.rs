@@ -34,6 +34,7 @@ pub fn findings_write(
             result: "rejected:bad_args".into(),
             context: "findings.write needs name, severity, host and path".into(),
             history: vec![],
+            sends: None,
         };
     };
     if !SEVERITIES.contains(&severity) {
@@ -41,6 +42,7 @@ pub fn findings_write(
             result: "rejected:bad_args".into(),
             context: format!("severity {severity:?} is not high, medium, low or info"),
             history: vec![],
+            sends: None,
         };
     }
     let detail = get_str("detail").unwrap_or_default();
@@ -54,6 +56,7 @@ pub fn findings_write(
             result: "rejected:bad_args".into(),
             context: "findings.write needs at least one evidence exchange id".into(),
             history: vec![],
+            sends: None,
         };
     }
     if let Some(foreign) = evidence.iter().find(|id| !owns(**id)) {
@@ -63,6 +66,7 @@ pub fn findings_write(
                 "exchange #{foreign} is not in this task's journal; a finding's evidence must be this task's own"
             ),
             history: vec![],
+            sends: None,
         };
     }
     // The model's words are untrusted content: the detail goes through
@@ -82,6 +86,7 @@ pub fn findings_write(
         ts: webprobe_support::util::now_secs(),
         type_id: crate::scan::issue_type_id(name),
         base_url: None,
+        insertion_point: String::new(),
         evidence: evidence
             .iter()
             .filter_map(|id| {
@@ -99,5 +104,6 @@ pub fn findings_write(
             "finding filed: {name} ({severity}, Tentative) on {host}{path}, evidence {evidence:?}"
         ),
         history: evidence,
+        sends: None,
     }
 }

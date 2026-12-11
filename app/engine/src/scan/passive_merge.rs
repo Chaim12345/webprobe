@@ -64,9 +64,17 @@ pub fn add_passive_issues_owned(shared: &Shared, mut issues: Vec<ScanIssue>, own
     let mut incoming = 0;
     let mut added = Vec::new();
     let mut logged = Vec::new();
+    let mut folded = Vec::new();
+    let mut grown = Vec::new();
     for mut issue in issues {
-        if pervasive_merge(&mut iss, &issue) {
-            continue;
+        match pervasive_merge(&mut iss, &issue) {
+            Pervasive::No => {}
+            Pervasive::Kept => continue,
+            Pervasive::Folded { removed, into } => {
+                folded.extend(removed);
+                grown.push(*into);
+                continue;
+            }
         }
         issue.id = shared.ids.next_issue.fetch_add(1, Ordering::SeqCst);
         added.push(issue.id);
@@ -84,6 +92,11 @@ pub fn add_passive_issues_owned(shared: &Shared, mut issues: Vec<ScanIssue>, own
     // An issue merged into one already listed was not new and is not
     // recorded (Burp has no "consolidated" audit-log action).
     crate::scan::audit_log_note_found(shared, &logged, owner);
+    // #1336 item 5: an issue becoming pervasive folds its other locations
+    // into the first: Burp's "Issue deleted" for each folded one and
+    // "Evidence added" for the one they went into.
+    crate::scan::audit_log_note_deleted(shared, &folded);
+    crate::scan::audit_log_note_evidence(shared, &grown);
     if incoming > 0 {
         shared.event(
             webprobe_support::diagnostics::Level::Info,
@@ -139,17 +152,17 @@ pub fn common_path(a: &str, b: &str) -> String {
 /// At the 10th location the group's issues become one issue at the group
 /// path, its text ending in [`MULTIPLE_LOCATIONS`]; later locations add
 /// nothing. Returns true when `new` was absorbed (not to be added).
-pub fn pervasive_merge(iss: &mut Vec<ScanIssue>, new: &ScanIssue) -> bool {
+pub fn pervasive_merge(iss: &mut Vec<ScanIssue>, new: &ScanIssue) -> Pervasive {
     let same = |i: &ScanIssue| i.name == new.name && i.host == new.host && i.ident == new.ident;
     if iss
         .iter()
         .any(|i| same(i) && i.detail.ends_with(MULTIPLE_LOCATIONS))
     {
-        return true;
+        return Pervasive::Kept;
     }
     let members: Vec<usize> = (0..iss.len()).filter(|&k| same(&iss[k])).collect();
     if members.len() + 1 < PERVASIVE_AT {
-        return false;
+        return Pervasive::No;
     }
     let first = members[0];
     let mut rep = iss[first].clone();
@@ -163,11 +176,75 @@ pub fn pervasive_merge(iss: &mut Vec<ScanIssue>, new: &ScanIssue) -> bool {
     }
     rep.path = common_path(&rep.path, &new.path);
     rep.detail.push_str(MULTIPLE_LOCATIONS);
+    let mut removed = Vec::with_capacity(members.len() - 1);
     for &k in members[1..].iter().rev() {
-        iss.remove(k);
+        removed.push(iss.remove(k));
     }
-    iss[first] = rep;
-    true
+    removed.reverse();
+    iss[first] = rep.clone();
+    Pervasive::Folded {
+        removed,
+        into: Box::new(rep),
+    }
+}
+
+/// What [`pervasive_merge`] did with a new issue.
+pub enum Pervasive {
+    /// Not pervasive (yet): the issue is listed on its own.
+    No,
+    /// Already pervasive: the issue is kept out, the listed one unchanged.
+    Kept,
+    /// The issue made its type pervasive: the other locations were removed
+    /// and folded into the first (`into`, as it is now listed).
+    Folded {
+        removed: Vec<ScanIssue>,
+        into: Box<ScanIssue>,
+    },
+}
+
+#[cfg(test)]
+mod pervasive_tests {
+    use super::*;
+
+    #[test]
+    fn folding_into_a_pervasive_issue_is_logged_as_burp_logs_it() {
+        let shared = Shared::new();
+        let name = "Email addresses disclosed";
+        assert!(is_burp_issue(name));
+        let at = |path: String| ScanIssue {
+            name: name.into(),
+            host: "x.test".into(),
+            path,
+            ident: "a@x.test".into(),
+            ..Default::default()
+        };
+        for k in 0..PERVASIVE_AT - 1 {
+            add_passive_issues_owned(&shared, vec![at(format!("/d/p{k}"))], Some(5));
+        }
+        let rows = crate::scan::audit_log_rows(&shared);
+        assert_eq!(rows.len(), PERVASIVE_AT - 1);
+        assert!(rows.iter().all(|r| r.action.label() == "Issue found"));
+        // The tenth location makes the issue pervasive.
+        add_passive_issues_owned(&shared, vec![at("/d/last".into())], Some(5));
+        let listed = shared.issues.lock().clone();
+        assert_eq!(listed.len(), 1);
+        assert!(listed[0].detail.ends_with(MULTIPLE_LOCATIONS));
+        assert_eq!(listed[0].path, "/d");
+        let rows = crate::scan::audit_log_rows(&shared);
+        let new: Vec<_> = rows[PERVASIVE_AT - 1..]
+            .iter()
+            .map(|r| (r.action.label(), r.path.as_str(), r.task))
+            .collect();
+        let mut want: Vec<(&str, String, Option<u64>)> = (1..PERVASIVE_AT - 1)
+            .map(|k| ("Issue deleted", format!("/d/p{k}"), Some(5)))
+            .collect();
+        want.push(("Evidence added", "/d".into(), Some(5)));
+        let want: Vec<_> = want.iter().map(|(a, p, t)| (*a, p.as_str(), *t)).collect();
+        assert_eq!(new, want);
+        // An eleventh location is kept out silently (Burp keeps the existing).
+        add_passive_issues_owned(&shared, vec![at("/d/more".into())], Some(5));
+        assert_eq!(crate::scan::audit_log_rows(&shared).len(), rows.len());
+    }
 }
 
 #[cfg(test)]

@@ -63,7 +63,7 @@ pub fn before_scan(shared: &Shared, id: u64, entry: &HistEntry) -> Next {
             "Extension audit: no insertion point overlaps the ranges given, nothing was attacked",
             &[],
         );
-        shared.log(&format!("Extension audit task {id}: {note}"));
+        shared.log_for_task(id, &format!("Extension audit task {id}: {note}"));
         update(shared, id, |p| {
             p.points = 0;
             p.note = note;
@@ -82,10 +82,7 @@ pub fn restrict_running(
     req: &str,
     points: Vec<InsertionPoint>,
 ) -> Vec<InsertionPoint> {
-    let id = shared
-        .scan
-        .running_task
-        .load(std::sync::atomic::Ordering::SeqCst);
+    let id = shared.scan.current_task();
     match plan_of(shared, id) {
         Some(crate::audit_plan::AuditPlan {
             ranges: Some(ranges),

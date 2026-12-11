@@ -30,6 +30,10 @@ use crate::theme;
 pub(crate) struct Message {
     request: Vec<u8>,
     pub(crate) response: Option<Vec<u8>>,
+    /// The part of the request selected in the editor the menu came from,
+    /// as byte ranges into `request`: it becomes the evidence's highlight
+    /// (#1334).
+    pub(crate) request_marks: Vec<(usize, usize)>,
 }
 
 /// "Create an issue" (burp.Zgwg).
@@ -145,6 +149,7 @@ impl State {
             .map(|(request, response)| Message {
                 request: request.to_vec(),
                 response: response.map(<[u8]>::to_vec),
+                request_marks: Vec::new(),
             })
             .collect();
         match pick {
@@ -164,6 +169,20 @@ impl State {
             }
         }
         true
+    }
+
+    /// #1334: the open dialog's single message gets `marks` as the part of
+    /// its request the user selected. Nothing changes for a multi-message
+    /// dialog (no editor selection spans several rows).
+    pub(crate) fn set_request_marks(&mut self, marks: &[(usize, usize)]) {
+        let messages = match (self.create.as_mut(), self.add.as_mut()) {
+            (Some(d), _) => &mut d.messages,
+            (None, Some(d)) => &mut d.messages,
+            (None, None) => return,
+        };
+        if let [m] = messages.as_mut_slice() {
+            m.request_marks = marks.to_vec();
+        }
     }
 
     /// Test hook: the text typed into the Add dialog's search box.
@@ -211,6 +230,21 @@ pub fn open_for_entry(
             "The request has no request line target",
         );
     }
+}
+
+/// `open_for_entry` with the part of the request the user selected in the
+/// editor, as byte ranges into `request`: the evidence keeps them as its
+/// highlight (#1334).
+pub fn open_for_entry_marked(
+    app: &mut crate::App,
+    pick: Pick,
+    e: &crate::net::HistEntry,
+    request: &[u8],
+    response: Option<&[u8]>,
+    request_marks: &[(usize, usize)],
+) {
+    open_for_entry(app, pick, e, request, response);
+    app.eng.manual_issue.set_request_marks(request_marks);
 }
 
 /// Open `pick` on a multi-row history selection (#1333): `messages` are the
@@ -386,7 +420,12 @@ fn create_window(app: &mut crate::App, ctx: &egui::Context) {
                 .iter()
                 .map(|m| (m.request.as_slice(), m.response.as_deref()))
                 .collect();
-            if let Some(issue) = scan::mk_manual_issue_multi(&d.form, &messages) {
+            if let Some(mut issue) = scan::mk_manual_issue_multi(&d.form, &messages) {
+                // #1334: each message's editor selection is its evidence's
+                // highlight (one evidence entry per message, in order).
+                for (ev, m) in issue.evidence.iter_mut().zip(&d.messages) {
+                    *ev = ev.clone().marked(&m.request_marks, &[]);
+                }
                 scan::add_issues(&app.shared, vec![issue]);
                 crate::feedback::toast(
                     crate::feedback::Level::Success,
@@ -578,7 +617,14 @@ fn add_window(app: &mut crate::App, ctx: &egui::Context) {
                 .map(|i| {
                     d.messages
                         .iter()
-                        .filter(|m| scan::add_manual_evidence(i, &m.request, m.response.as_deref()))
+                        .filter(|m| {
+                            let added =
+                                scan::add_manual_evidence(i, &m.request, m.response.as_deref());
+                            if added && let Some(ev) = i.evidence.last_mut() {
+                                *ev = ev.clone().marked(&m.request_marks, &[]);
+                            }
+                            added
+                        })
                         .count()
                 })
                 .unwrap_or(0);
@@ -596,5 +642,49 @@ fn add_window(app: &mut crate::App, ctx: &egui::Context) {
         }
     } else if close || !open {
         app.eng.manual_issue.add = None;
+    }
+}
+
+#[cfg(test)]
+mod mark_tests {
+    use super::*;
+
+    /// #1334: the editor selection lands on the single message of the open
+    /// dialog, Create or Add; a multi-row dialog is left without highlights.
+    #[test]
+    fn the_editor_selection_reaches_the_dialog_message() {
+        let req = b"GET /x HTTP/1.1\r\nHost: a\r\n\r\n";
+        let mut st = State::default();
+        assert!(st.open(
+            Pick::Create,
+            "a",
+            80,
+            false,
+            req,
+            Some(b"HTTP/1.1 200 OK\r\n\r\n")
+        ));
+        st.set_request_marks(&[(4, 6)]);
+        assert_eq!(
+            st.create.as_ref().unwrap().messages[0].request_marks,
+            [(4, 6)]
+        );
+
+        let mut st = State::default();
+        assert!(st.open(Pick::AddTo, "a", 80, false, req, None));
+        st.set_request_marks(&[(0, 3)]);
+        assert_eq!(st.add.as_ref().unwrap().messages[0].request_marks, [(0, 3)]);
+
+        let mut st = State::default();
+        let two: [(&[u8], Option<&[u8]>); 2] = [(req, None), (req, None)];
+        assert!(st.open_multi(Pick::Create, "a", 80, false, &two));
+        st.set_request_marks(&[(0, 3)]);
+        assert!(
+            st.create
+                .as_ref()
+                .unwrap()
+                .messages
+                .iter()
+                .all(|m| m.request_marks.is_empty())
+        );
     }
 }

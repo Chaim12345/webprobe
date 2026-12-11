@@ -56,6 +56,11 @@ pub struct PaneState {
     pub case_sensitive: bool,
     /// Last text selection in an editable pane, as char indices.
     pub sel: Option<(usize, usize)>,
+    /// #1398: highlight ranges to paint, as byte ranges into the message
+    /// the pane shows (a manual issue's evidence highlights). The caller
+    /// sets them for each message; painted only where the shown lines are
+    /// the message's own bytes.
+    pub marks: Vec<(usize, usize)>,
     /// "URL-encode as you type" (E-06): typed key characters are encoded.
     pub live_url_encode: bool,
     /// Pasted line breaks follow the HTTP message's CRLF (UAT-06); off for
@@ -80,6 +85,7 @@ impl Default for PaneState {
             jump: false,
             case_sensitive: false,
             sel: None,
+            marks: Vec::new(),
             live_url_encode: false,
             crlf_paste: true,
             focused: false,
@@ -563,6 +569,62 @@ pub fn match_ranges_cs(hay: &str, needle: &str, case_sensitive: bool) -> Vec<(us
     out
 }
 
+/// #1398: where byte ranges of a message fall in the lines a pane shows,
+/// as ranges into each line. Each line is found at its place in the
+/// message (lines are separated by CRLF or LF); when a line is not the
+/// message's own bytes there (a Pretty rewrite, a charset conversion) the
+/// answer is None and nothing is painted, so a highlight can never land in
+/// the wrong place. Ranges are cut to whole characters.
+pub(crate) fn mark_line_ranges(
+    bytes: &[u8],
+    lines: &[(LineKind, String)],
+    marks: &[(usize, usize)],
+) -> Option<Vec<Vec<(usize, usize)>>> {
+    let mut cursor = 0usize;
+    let mut out = Vec::with_capacity(lines.len());
+    for (_, line) in lines {
+        if !bytes.get(cursor..)?.starts_with(line.as_bytes()) {
+            return None;
+        }
+        let (start, end) = (cursor, cursor + line.len());
+        let mut here = Vec::new();
+        for &(a, b) in marks {
+            let (s, e) = (a.max(start), b.min(end));
+            if s < e {
+                let (mut s, mut e) = (s - start, e - start);
+                while s < line.len() && !line.is_char_boundary(s) {
+                    s += 1;
+                }
+                while e > s && !line.is_char_boundary(e) {
+                    e -= 1;
+                }
+                if s < e {
+                    here.push((s, e));
+                }
+            }
+        }
+        out.push(here);
+        cursor = end;
+        let rest = &bytes[cursor..];
+        if rest.starts_with(b"\r\n") {
+            cursor += 2;
+        } else if rest.starts_with(b"\n") {
+            cursor += 1;
+        }
+    }
+    Some(out)
+}
+
+/// The background of a highlighted part of a message (#1398): the payload
+/// position colour the Intruder editor uses.
+fn mark_bg() -> Color32 {
+    if theme::appearance().0 == theme::Palette::Light {
+        c(0xFFD9C7)
+    } else {
+        c(0x6B3A22)
+    }
+}
+
 fn line_job(
     kind: LineKind,
     line: &str,
@@ -570,6 +632,20 @@ fn line_job(
     search: &str,
     wrap_w: Option<f32>,
     cs: bool,
+) -> LayoutJob {
+    line_job_marked(kind, line, font, search, wrap_w, cs, &[])
+}
+
+/// `line_job` with highlight ranges (byte ranges into `line`, #1398)
+/// painted under the text; a search hit wins where both fall.
+fn line_job_marked(
+    kind: LineKind,
+    line: &str,
+    font: &FontId,
+    search: &str,
+    wrap_w: Option<f32>,
+    cs: bool,
+    marks: &[(usize, usize)],
 ) -> LayoutJob {
     let ec = theme::editor_colours();
     // Colour spans as (start, end, colour).
@@ -591,9 +667,9 @@ fn line_job(
         cuts.push(*s);
         cuts.push(*e);
     }
-    for (s, e) in &hits {
-        cuts.push(*s);
-        cuts.push(*e);
+    for (s, e) in hits.iter().chain(marks) {
+        cuts.push((*s).min(line.len()));
+        cuts.push((*e).min(line.len()));
     }
     cuts.sort_unstable();
     cuts.dedup();
@@ -612,7 +688,11 @@ fn line_job(
             .map(|x| x.2)
             .unwrap_or(ec.text);
         let hit = hits.iter().any(|(s, e)| a >= *s && a < *e);
+        let marked = marks.iter().any(|(s, e)| a >= *s && a < *e);
         let mut fmt = TextFormat::simple(font.clone(), colour);
+        if marked && !hit {
+            fmt.background = mark_bg();
+        }
         if hit {
             fmt.background = ec.search_highlight;
             if theme::appearance().0 == theme::Palette::Light {
@@ -926,6 +1006,13 @@ pub fn message_pane_ex(
                     v => {
                         ui.spacing_mut().item_spacing.y = 0.0;
                         let lines = cached_lines(st, bytes, v == 0);
+                        // #1398: the message's highlight ranges, per line;
+                        // none when the shown lines are not its own bytes.
+                        let line_marks = if st.marks.is_empty() {
+                            None
+                        } else {
+                            mark_line_ranges(bytes, &lines, &st.marks)
+                        };
                         let ec = theme::editor_colours();
                         let gutter = crate::widgets::gutter_width(lines.len());
                         let text_w = (ui.available_width() - gutter - 8.0).max(80.0);
@@ -939,13 +1026,20 @@ pub fn message_pane_ex(
                             let has_cur =
                                 here > 0 && st.cur >= highlights && st.cur < highlights + here;
                             highlights += here;
-                            let job = line_job(
+                            let no_marks = Vec::new();
+                            let marks = if st.show_np {
+                                &no_marks
+                            } else {
+                                line_marks.as_ref().and_then(|m| m.get(n)).unwrap_or(&no_marks)
+                            };
+                            let job = line_job_marked(
                                 *kind,
                                 &shown,
                                 &font,
                                 &st.search,
                                 st.wrap.then_some(text_w),
                                 st.case_sensitive,
+                                marks,
                             );
                             let galley = ui.painter().layout_job(job);
                             let row_h = galley.size().y.max(14.0) + 1.0;
@@ -1680,6 +1774,58 @@ pub(crate) fn sub_tabs(ui: &mut Ui, labels: &[&str], current: usize) -> Option<u
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #1398: evidence highlight ranges land on the right lines of the Raw
+    /// view, a range over a line break is split across both lines, and a
+    /// view whose lines are not the message's bytes paints nothing.
+    #[test]
+    fn highlight_ranges_map_onto_the_raw_lines_or_not_at_all() {
+        let msg = b"POST /login HTTP/1.1\r\nHost: a\r\n\r\nuser=bob&pass=x";
+        let lines = message_lines(msg, false);
+        // "user=bob" in the body; "1.1\r\nHost" over the line break.
+        let per_line = mark_line_ranges(msg, &lines, &[(33, 41), (17, 26)]).unwrap();
+        assert_eq!(per_line[0], [(17, 20)]);
+        assert_eq!(per_line[1], [(0, 4)]);
+        assert!(per_line[2].is_empty());
+        assert_eq!(per_line[3], [(0, 8)]);
+        // A rewritten view (pretty JSON) is not the stored bytes: no paint.
+        let json = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"a\":1}";
+        let pretty = message_lines(json, true);
+        if pretty.iter().any(|(_, l)| l.contains("\"a\": 1")) {
+            assert!(mark_line_ranges(json, &pretty, &[(0, 4)]).is_none());
+        }
+    }
+
+    /// #1398: a highlighted range gets the highlight background in the
+    /// line's layout; the rest of the line does not.
+    #[test]
+    fn a_highlighted_range_is_painted_in_the_line_layout() {
+        let font = FontId::monospace(12.0);
+        let job = line_job_marked(
+            LineKind::Body,
+            "user=bob&pass=x",
+            &font,
+            "",
+            None,
+            false,
+            &[(0, 8)],
+        );
+        let painted: Vec<(&str, bool)> = job
+            .sections
+            .iter()
+            .map(|s| {
+                (
+                    &job.text[s.byte_range.start.0..s.byte_range.end.0],
+                    s.format.background == mark_bg(),
+                )
+            })
+            .collect();
+        assert!(painted.contains(&("user=bob", true)), "{painted:?}");
+        assert!(
+            painted.iter().any(|(t, bg)| t.contains("pass") && !bg),
+            "{painted:?}"
+        );
+    }
 
     /// Second review, finding 9: lines are built once per message and view,
     /// and a different message of the same length is not served stale.

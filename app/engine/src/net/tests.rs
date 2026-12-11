@@ -388,6 +388,128 @@ fn assert_dropped_in_history(shared: &Shared, count: usize) {
     assert!(entries.iter().all(|e| e.resp_raw.is_none()));
 }
 
+/// An HTTP handler (the stage after the proxy handlers) that answers
+/// every request with its own response.
+struct SpoofAll;
+impl crate::ext_host::ProxyHooks for SpoofAll {
+    fn extension_name(&self) -> &str {
+        "Spoof regression"
+    }
+    fn handle_request_received(
+        &self,
+        _: &crate::ext_host::HttpService,
+        _: &str,
+        _: &str,
+        _: &mut Vec<u8>,
+    ) -> crate::ext_host::ProxyAction {
+        crate::ext_host::ProxyAction::Continue
+    }
+    fn handle_http_request(
+        &self,
+        _tool: &str,
+        _svc: &crate::ext_host::HttpService,
+        _req: &mut Vec<u8>,
+        ann: &mut webprobe_support::ext::Annotations,
+    ) -> crate::ext_host::ProxyAction {
+        ann.spoofed_response =
+            Some(b"HTTP/1.1 299 Spoofed\r\nContent-Length: 4\r\n\r\nfake".to_vec());
+        crate::ext_host::ProxyAction::Drop
+    }
+}
+
+/// #831, #1383: with "Drop all out-of-scope requests" on, an out-of-scope
+/// request is answered as Burp 2026.7.1 answers it
+/// (qa/burp-captures-2026-12-09/scope-drop/): Burp's "No response received
+/// from remote server." page, the request in Proxy history without a
+/// response, the origin not contacted and the event log saying why. An
+/// extension's answer (a proxy handler's drop page, an HTTP handler's
+/// spoof) never reaches the client for it, and the HTTP handler does not
+/// run. An in-scope request still gets the handler's answer.
+#[test]
+fn out_of_scope_drop_comes_before_an_extensions_early_answer() {
+    for what in ["proxy handler drop", "HTTP handler spoof"] {
+        let shared = Shared::in_memory();
+        let hooks: Arc<dyn webprobe_support::ext::ProxyHooks> = if what.starts_with("proxy") {
+            Arc::new(DropRequest)
+        } else {
+            Arc::new(SpoofAll)
+        };
+        crate::ext_host::with_host(&shared, |host| {
+            host.extensions.push(crate::ext_host::LoadedExtension {
+                enabled: true,
+                hooks,
+                source: None,
+                launch: Default::default(),
+            });
+        });
+        let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+        origin.set_nonblocking(true).unwrap();
+        let port = origin.local_addr().unwrap().port();
+        *shared.scope.lock() =
+            ScopeRules::new(vec![ScopeRule::include("http://127.0.0.1/in", false)]);
+        super::set_out_of_scope_requests(
+            &shared,
+            super::OutOfScopeRequests {
+                drop_all: true,
+                ..Default::default()
+            },
+        );
+        let exchange = |path: &str| {
+            let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = proxy.local_addr().unwrap();
+            let proxy_shared = shared.clone();
+            let worker = std::thread::spawn(move || {
+                let (stream, _) = proxy.accept().unwrap();
+                handle_conn(proxy_shared, stream);
+            });
+            let mut client = TcpStream::connect(address).unwrap();
+            client
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            write!(
+                client,
+                "GET http://127.0.0.1:{port}{path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+            )
+            .unwrap();
+            let mut response = Vec::new();
+            let _ = client.read_to_end(&mut response);
+            worker.join().unwrap();
+            response
+        };
+        let out = exchange("/out");
+        let text = String::from_utf8_lossy(&out);
+        assert!(
+            text.starts_with("HTTP/1.1 200 OK\r\nConnection: close\r\n")
+                && text.contains(
+                    "<p>No&#32;response&#32;received&#32;from&#32;remote&#32;server&#46;</p>"
+                ),
+            "{what}: the out-of-scope request did not get Burp's page: {text}"
+        );
+        assert!(
+            shared.events.lock().iter().any(|l| l
+                .contains("Dropped out-of-scope request to http://127.0.0.1:")
+                && l.contains("/out")),
+            "{what}: the event log does not say why"
+        );
+        let rows = shared.history.snapshot();
+        assert!(
+            rows.len() == 1 && rows[0].resp_raw.is_none(),
+            "{what}: Proxy history keeps the dropped request, without a response"
+        );
+        // In scope, the handler's answer is served as before.
+        let inside = exchange("/in/a");
+        assert!(
+            inside.starts_with(b"HTTP/1.1 "),
+            "{what}: the in-scope request lost the handler's answer"
+        );
+        assert_eq!(
+            origin.accept().unwrap_err().kind(),
+            std::io::ErrorKind::WouldBlock,
+            "{what}: the origin was contacted"
+        );
+    }
+}
+
 #[test]
 fn extension_drop_returns_html_without_contacting_origin() {
     for method in ["GET", "POST"] {
@@ -2835,8 +2957,7 @@ fn resolve_ip_uses_cache_and_handles_empty_host() {
         "",
         "empty host resolves to nothing"
     );
-    shared
-        .ip_cache
+    super::types::ip_cache(&shared)
         .lock()
         .insert("cached.example".into(), "203.0.113.7".into());
     assert_eq!(
@@ -4782,7 +4903,7 @@ fn inherited_net_refused_h2_retry_retains_old_cancelled_context_after_reset() {
         cancellation.cancel();
         drop(old);
         let _new = co.open().unwrap();
-        sh.scan.stop.store(false, Ordering::SeqCst);
+        sh.scan.run().stop.store(false, Ordering::SeqCst);
         tls.write_all(&[0, 0, 4, 3, 0, 0, 0, 0, 1, 0, 0, 0, 7])
             .unwrap();
         tls.flush().unwrap();
@@ -5331,8 +5452,8 @@ fn match_and_replace_keeps_the_original_messages_in_history() {
     let plain = run(&shared, "before");
     assert!(plain.orig_req.is_none() && plain.orig_resp.is_none() && !plain.edited);
 
-    *shared.mr_request.lock() = Arc::new(CompiledMrRules::new(vec![req_rule]));
-    *shared.mr_response.lock() = Arc::new(CompiledMrRules::new(vec![resp_rule]));
+    *shared.mr.request.lock() = Arc::new(CompiledMrRules::new(vec![req_rule]));
+    *shared.mr.response.lock() = Arc::new(CompiledMrRules::new(vec![resp_rule]));
     let edits_before_second = shared.history.edits();
     let e = run(&shared, "before");
     let text = |b: &webprobe_support::body::Body| String::from_utf8_lossy(b).into_owned();
@@ -5368,7 +5489,7 @@ fn an_incomplete_changed_response_keeps_the_received_bytes_as_the_evidence() {
     let mut rule = MrRule::new(MrScope::ResponseBody);
     rule.match_ = "server".into();
     rule.replacement = "rule".into();
-    *shared.mr_response.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
+    *shared.mr.response.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
     let upstream = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let uport = upstream.local_addr().unwrap().port();
     std::thread::spawn(move || {
@@ -5526,7 +5647,7 @@ fn ws_handshake_response_passes_response_rules_and_hooks() {
     let mut rule = MrRule::new(MrScope::ResponseHeader);
     rule.match_ = "X-Origin: before".into();
     rule.replacement = "X-Origin: after".into();
-    *shared.mr_response.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
+    *shared.mr.response.lock() = Arc::new(CompiledMrRules::new(vec![rule]));
     let (origin_port, origin) = ws_handshake_origin();
     let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
     let proxy_port = proxy.local_addr().unwrap().port();
@@ -5644,4 +5765,128 @@ fn exchange_times_the_first_and_last_byte_of_the_response() {
         "start {start} ms, end {end} ms"
     );
     assert!(timing.sent_ms >= before && timing.sent_ms <= before + 1000);
+}
+
+/// F-27 slice 2: a GraphQL subscription over graphql-transport-ws, carried
+/// by the proxy end to end. Every message lands in WebSockets history
+/// unchanged, and each decodes as its envelope, with the subscribe, its
+/// result and its completion sharing the operation id.
+#[test]
+fn a_graphql_subscription_passes_through_the_proxy_and_decodes_from_history() {
+    use webprobe_support::graphql_ws::decode;
+    let shared = Shared::in_memory();
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin_port = origin.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        let (mut s, _) = origin.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        let _ = read_request_head(&mut s);
+        s.write_all(b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: x\r\nSec-WebSocket-Protocol: graphql-transport-ws\r\n\r\n").unwrap();
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        let mut got = Vec::new();
+        while got.len() < 2 {
+            if let Some((_, _, p, used)) = parse_ws_frame(&buf) {
+                got.push(String::from_utf8(p).unwrap());
+                buf.drain(..used);
+                continue;
+            }
+            let n = s.read(&mut chunk).unwrap();
+            assert!(n > 0, "client frames never arrived");
+            buf.extend_from_slice(&chunk[..n]);
+        }
+        for reply in [
+            r#"{"type":"connection_ack"}"#,
+            r#"{"id":"7","type":"next","payload":{"data":{"onMsg":"hi"}}}"#,
+            r#"{"id":"7","type":"complete"}"#,
+        ] {
+            s.write_all(&build_ws_frame(0x81, reply.as_bytes(), false))
+                .unwrap();
+        }
+        got
+    });
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_port = proxy.local_addr().unwrap().port();
+    let sh = shared.clone();
+    std::thread::spawn(move || {
+        let (s, _) = proxy.accept().unwrap();
+        handle_conn(sh, s);
+    });
+    let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(
+        client,
+        "GET http://127.0.0.1:{origin_port}/graphql HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\nSec-WebSocket-Protocol: graphql-transport-ws\r\n\r\n"
+    )
+    .unwrap();
+    let head = read_response_head(&mut client).unwrap();
+    assert!(
+        String::from_utf8_lossy(&head).starts_with("HTTP/1.1 101"),
+        "{head:?}"
+    );
+    let init = r#"{"type":"connection_init","payload":{}}"#;
+    let subscribe = r#"{"id":"7","type":"subscribe","payload":{"query":"subscription OnMsg { onMsg }","operationName":"OnMsg"}}"#;
+    let mut out = build_ws_frame(0x81, init.as_bytes(), true);
+    out.extend_from_slice(&build_ws_frame(0x81, subscribe.as_bytes(), true));
+    client.write_all(&out).unwrap();
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let mut replies = Vec::new();
+    while replies.len() < 3 {
+        if let Some((_, _, p, used)) = parse_ws_frame(&buf) {
+            replies.push(String::from_utf8(p).unwrap());
+            buf.drain(..used);
+            continue;
+        }
+        let n = client.read(&mut chunk).unwrap();
+        assert!(n > 0, "server messages never arrived");
+        buf.extend_from_slice(&chunk[..n]);
+    }
+    assert_eq!(
+        server.join().unwrap(),
+        vec![init.to_string(), subscribe.to_string()]
+    );
+    assert_eq!(
+        replies[1],
+        r#"{"id":"7","type":"next","payload":{"data":{"onMsg":"hi"}}}"#
+    );
+    // History is written as frames pass; give the last one a moment.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let frames = loop {
+        let f: Vec<String> = shared.ws.history.with_rows(|r| {
+            r.iter()
+                .filter(|e| e.direction != "handshake")
+                .map(|e| e.text().into_owned())
+                .collect()
+        });
+        if f.len() >= 5 || Instant::now() > deadline {
+            break f;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    };
+    assert_eq!(frames.len(), 5, "{frames:?}");
+    let decoded: Vec<_> = frames
+        .iter()
+        .map(|t| decode(t).unwrap_or_else(|| panic!("not a GraphQL envelope: {t}")))
+        .collect();
+    let kinds: Vec<&str> = decoded.iter().map(|m| m.kind.as_str()).collect();
+    assert_eq!(
+        kinds,
+        [
+            "connection_init",
+            "subscribe",
+            "connection_ack",
+            "next",
+            "complete"
+        ]
+    );
+    let stream: Vec<&str> = decoded
+        .iter()
+        .filter(|m| m.id.as_deref() == Some("7"))
+        .map(|m| m.kind.as_str())
+        .collect();
+    assert_eq!(stream, ["subscribe", "next", "complete"]);
+    assert_eq!(decoded[1].operation_name.as_deref(), Some("OnMsg"));
 }

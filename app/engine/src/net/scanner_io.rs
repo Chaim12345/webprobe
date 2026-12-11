@@ -67,11 +67,11 @@ pub fn supported(
         || shared.upstream_for(host).kind != webprobe_upstream::upstream::UpstreamKind::None
         || shared.conn.h2c_upgrade.load(Ordering::SeqCst)
         || ctx.http2.is_some_and(|c| c.want_h2 == Some(true))
-        || !shared.streaming.lock().urls.is_empty()
+        || !shared.streaming().lock().urls.is_empty()
         || !shared.session.cookie_jar.lock().cookies.is_empty()
         || !shared.session.rules.lock().is_empty()
-        || !shared.mr_request.lock().is_empty()
-        || !shared.mr_response.lock().is_empty()
+        || !shared.mr.request.lock().is_empty()
+        || !shared.mr.response.lock().is_empty()
         || !shared.ext_hooks.lock().as_any_mut().is::<NoExtHooks>()
     {
         return Err(BudgetError::Unsupported);
@@ -834,7 +834,7 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
         let mut config = limits();
         config.duration = Duration::from_millis(30);
-        shared.scan.paused.store(true, Ordering::SeqCst);
+        shared.scan.run().paused.store(true, Ordering::SeqCst);
         assert_eq!(
             finish(&shared, config, |p| {
                 assert!(

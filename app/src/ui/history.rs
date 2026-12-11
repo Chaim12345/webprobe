@@ -456,7 +456,8 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
                     .as_ref()
                     .map(|r| String::from_utf8_lossy(r).into_owned())
                     .unwrap_or_default();
-                let mut org = app.shared.organizer.lock();
+                let organizer_slot = app.shared.organizer();
+                let mut org = organizer_slot.lock();
                 let id = org.add_with_service(
                     &format!("{} {}", e.method, e.path),
                     "",
