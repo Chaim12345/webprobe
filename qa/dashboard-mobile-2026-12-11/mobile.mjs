@@ -1,0 +1,44 @@
+import { spawn } from 'node:child_process';
+import { writeFileSync } from 'node:fs';
+const [url, out] = process.argv.slice(2);
+const port = 9333;
+const chrome = spawn('/usr/local/bin/google-chrome', ['--headless=new', '--no-sandbox', '--disable-gpu', `--remote-debugging-port=${port}`, '--user-data-dir=/var/tmp/f28m/chrome', 'about:blank'], { stdio: 'ignore' });
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let ws, id = 0; const pending = new Map(); const errors = [];
+try {
+  let target;
+  for (let i = 0; i < 50 && !target; i++) { await sleep(200); try { target = (await (await fetch(`http://127.0.0.1:${port}/json`)).json()).find(t => t.type === 'page'); } catch {} }
+  ws = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise(r => ws.onopen = r);
+  ws.onmessage = e => { const m = JSON.parse(e.data); if (m.id && pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); } else if (m.method === 'Runtime.consoleAPICalled' && m.params.type === 'error') errors.push(JSON.stringify(m.params.args)); else if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails.text); };
+  const send = (method, params = {}) => new Promise(r => { const i = ++id; pending.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+  const ev = async expr => (await send('Runtime.evaluate', { expression: expr, returnByValue: true, awaitPromise: true })).result?.result?.value;
+  const until = async (expr, ms = 20000) => { const t = Date.now() + ms; while (Date.now() < t) { if (await ev(expr)) return true; await sleep(200); } return false; };
+  const shot = async (name, full) => { let p = {}; if (full) { const h = await ev('document.documentElement.scrollHeight'); p = { captureBeyondViewport: true, clip: { x: 0, y: 0, width: 390, height: h, scale: 1 } }; } const r = await send('Page.captureScreenshot', p); writeFileSync(`${out}/${name}`, Buffer.from(r.result.data, 'base64')); };
+  await send('Runtime.enable'); await send('Page.enable');
+  await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 3, mobile: true });
+  await send('Emulation.setTouchEmulationEnabled', { enabled: true });
+  await send('Emulation.setUserAgentOverride', { userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148' });
+  await send('Page.navigate', { url });
+  const res = {};
+  res.list_loaded = await until("document.querySelectorAll('li.issue').length > 0");
+  res.note = await ev("document.getElementById('snapshot-note').innerText");
+  res.issues = await ev("[...document.querySelectorAll('li.issue')].map(e => e.innerText.replace(/\\s+/g,' '))");
+  res.inner_width = await ev('window.innerWidth');
+  res.list_overflow_px = await ev('document.documentElement.scrollWidth - window.innerWidth');
+  await shot('01-mobile-list.png', true);
+  await ev("document.querySelector('li.issue').click()");
+  res.detail_loaded = await until("!document.getElementById('detail').hidden && document.querySelectorAll('#detail pre').length > 0");
+  res.list_hidden_in_detail = await ev("document.getElementById('issues').hidden || getComputedStyle(document.getElementById('issues')).display === 'none'");
+  res.detail_heading = await ev("document.querySelector('#detail-body h2')?.innerText");
+  res.evidence_blocks = await ev("document.querySelectorAll('#detail pre').length");
+  res.detail_overflow_px = await ev('document.documentElement.scrollWidth - window.innerWidth');
+  res.pre_client_scroll_widths = await ev("[...document.querySelectorAll('#detail pre')].map(e => [e.clientWidth, e.scrollWidth])");
+  res.back_button = await ev("(r => [Math.round(r.width), Math.round(r.height)])(document.getElementById('back').getBoundingClientRect())");
+  await shot('02-mobile-detail.png', false);
+  await shot('03-mobile-detail-full.png', true);
+  await ev("document.getElementById('back').click()");
+  res.back_returns_to_list = await until("!document.getElementById('issues').hidden && document.querySelectorAll('li.issue').length > 0", 5000);
+  res.console_errors = errors;
+  console.log(JSON.stringify(res, null, 1));
+} finally { try { ws?.close(); } catch {} chrome.kill('SIGKILL'); }

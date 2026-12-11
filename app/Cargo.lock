@@ -6924,6 +6924,7 @@ dependencies = [
  "webprobe-core",
  "webprobe-glenv",
  "webprobe-report",
+ "webprobe-teamclient",
 ]
 
 [[package]]
@@ -7118,6 +7119,7 @@ dependencies = [
  "webprobe-core",
  "webprobe-crawl",
  "webprobe-h2",
+ "webprobe-h3",
  "webprobe-intruder",
  "webprobe-js-static",
  "webprobe-primitives",
@@ -7336,6 +7338,18 @@ dependencies = [
  "whirlpool",
  "x509-parser 0.16.0",
  "zeroize",
+]
+
+[[package]]
+name = "webprobe-teamclient"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "webprobe-engine",
+ "webprobe-support",
+ "webprobe-teamserver",
 ]
 
 [[package]]

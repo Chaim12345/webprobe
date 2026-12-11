@@ -254,10 +254,9 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
     }
 }
 
-/// Burp's row highlight colours (ui.highlight.N.background in LightTheme.json).
-pub(crate) const HIGHLIGHT_NAMES: [&str; 9] = [
-    "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Pink", "Magenta", "Gray",
-];
+/// The highlight colour names live in team_ui (the module-cycle rule, ADR
+/// 0002); re-exported so the view code here keeps its short path.
+pub(crate) use crate::team_ui::HIGHLIGHT_NAMES;
 
 pub(crate) const HIGHLIGHT_CMDS: [&str; 9] = [
     "hl_0", "hl_1", "hl_2", "hl_3", "hl_4", "hl_5", "hl_6", "hl_7", "hl_8",
@@ -520,10 +519,20 @@ pub(crate) fn bulk_history_command(app: &mut App, entries: &[net::HistEntry], cm
                 .iter()
                 .position(|c| *c == hl)
                 .map(|k| k as u8);
-            app.shared
-                .history
-                .update_where(|h| ids.contains(&h.id), |h| h.highlight = k);
-            app.hist.cache_key.clear();
+            if app.proj.team.is_some() {
+                // One op per row (phase 1 has no bulk op); the feed replaces
+                // the local copies with the server state on the next poll.
+                for e in entries {
+                    if let Some(uuid) = e.item_uuid.as_deref() {
+                        crate::team_ui::set_highlight(app, uuid, k);
+                    }
+                }
+            } else {
+                app.shared
+                    .history
+                    .update_where(|h| ids.contains(&h.id), |h| h.highlight = k);
+                app.hist.cache_key.clear();
+            }
         }
         _ => {}
     }
@@ -792,6 +801,8 @@ fn proxy_history_with_browser_launcher(
     let bambda_cells = &app.bambdas.tables.history;
     let mut show_all_history = false;
     let mut open_proxy_browser = false;
+    // F-26: server-sequenced annotations when attached to a team server.
+    let team_rows = crate::team_ui::row_map(app);
     table::table_body_with_empty(
         ui,
         "proxy_history",
@@ -805,10 +816,16 @@ fn proxy_history_with_browser_launcher(
                 ui.cursor().min,
                 egui::vec2(ui.available_width(), row_height),
             );
+            // F-26: server-sequenced highlight when attached.
+            let hl = if team_rows.is_active() {
+                team_rows.highlight_of(e.item_uuid.as_deref())
+            } else {
+                e.highlight
+            };
             match history_row_background(
                 e.id,
                 selected == Some(e.id) || multi.ids.contains(&e.id),
-                e.highlight,
+                hl,
                 ui.rect_contains_pointer(row_rect),
             ) {
                 HistoryRowBackground::Selected => {
@@ -876,7 +893,18 @@ fn proxy_history_with_browser_launcher(
                         ),
                         (9, e.extension.clone(), ink),
                         (10, e.title.clone(), ink),
-                        (11, e.note.clone().unwrap_or_default(), ink),
+                        (
+                            11,
+                            if team_rows.is_active() {
+                                team_rows
+                                    .note_of(e.item_uuid.as_deref())
+                                    .unwrap_or("")
+                                    .to_string()
+                            } else {
+                                e.note.clone().unwrap_or_default()
+                            },
+                            ink,
+                        ),
                         (12, tick(e.https), ink),
                         (13, e.ip.clone(), ink),
                         (14, e.cookies.clone(), ink),
@@ -1269,8 +1297,14 @@ fn proxy_history_with_browser_launcher(
                     .iter()
                     .position(|c| *c == cmd)
                     .map(|k| k as u8);
-                app.shared.history.update(e.id, |h| h.highlight = k);
-                app.hist.cache_key.clear();
+                let handled = e
+                    .item_uuid
+                    .as_deref()
+                    .is_some_and(|uuid| crate::team_ui::set_highlight(app, uuid, k));
+                if !handled {
+                    app.shared.history.update(e.id, |h| h.highlight = k);
+                    app.hist.cache_key.clear();
+                }
             }
             "delete" => {
                 app.shared.history.retain(|h| h.id != e.id);

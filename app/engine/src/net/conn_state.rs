@@ -21,6 +21,10 @@ pub struct ConnState {
     /// Monotonic counter of proxied messages, for the status bar's activity
     /// read (was `Shared::messages`; #1309).
     pub messages: AtomicUsize,
+    /// F-27 slice 3: send HTTPS requests over HTTP/3 to origins that
+    /// advertised it in Alt-Svc. Off by default: Burp has no HTTP/3
+    /// (WEBPROBE_H3=1 turns it on at start).
+    pub http3: AtomicBool,
 }
 
 impl Default for ConnState {
@@ -36,6 +40,11 @@ impl Default for ConnState {
             pool_hits: AtomicUsize::new(0),
             keep_alive: AtomicBool::new(false),
             messages: AtomicUsize::new(0),
+            http3: AtomicBool::new(
+                std::env::var("WEBPROBE_H3")
+                    .map(|v| v == "1")
+                    .unwrap_or(false),
+            ),
         }
     }
 }

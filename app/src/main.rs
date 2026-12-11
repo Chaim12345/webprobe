@@ -104,6 +104,7 @@ use webprobe_core::sync;
 use webprobe_core::tasks;
 mod tab_order;
 mod table;
+mod team_ui;
 mod theme;
 use webprobe_core::tls;
 mod tool_state;
@@ -334,7 +335,9 @@ pub(crate) fn autosave_enabled() -> bool {
 /// use yet, and a file that failed to load keeps its contents, so neither
 /// writes.
 fn should_save_on_exit(autosave: bool, app: &App) -> bool {
-    autosave && !app.proj.chooser.open && !app.proj.load_failed
+    // Attached to a team server, the server holds the project: there is
+    // nothing local to save on exit.
+    autosave && !app.proj.chooser.open && !app.proj.load_failed && app.proj.team.is_none()
 }
 
 /// Autosave once a minute when the project changed. While the project file
@@ -345,6 +348,8 @@ fn should_save_on_exit(autosave: bool, app: &App) -> bool {
 fn tick_minute_autosave(app: &mut App) {
     if autosave_enabled()
         && !app.proj.load_failed
+        // Attached to a team server, the server holds the project.
+        && app.proj.team.is_none()
         && app.proj.autosave_at.elapsed() >= std::time::Duration::from_secs(60)
     {
         app.proj.autosave_at = std::time::Instant::now();
@@ -445,6 +450,9 @@ impl eframe::App for App {
         webprobe_core::ext_calls::set_open_project(&self.shared, &self.proj.path);
         // Autosave once a minute when the project changed.
         tick_minute_autosave(self);
+        if team_ui::poll(self) {
+            ctx.request_repaint();
+        }
         project_io::drain_save_results(self);
         tools::drain_tool_sends(self);
         intruder_ui::poll_preparing(self);
