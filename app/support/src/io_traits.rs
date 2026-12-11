@@ -110,6 +110,8 @@ pub fn wait_readable(sockets: &[&TcpStream], timeout: Duration) {
             Err(_) => {}
         }
     }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    let _ = sockets;
     fallback_pause(timeout);
 }
 
