@@ -516,3 +516,11 @@ Source of truth: the CEO's decision comment on issue #1317 of
    that bundle to a chosen file.
 5. Hardening: TLS-required-when-exposed, caps, retention, hash-chain
    tamper evidence with an explicit trust anchor (§7).
+   *Parked (2026-12-11, roadmap review G-8 / tasks.json GV-8):* slice 5 is
+   not started. Burp has no team server, so this is beyond parity, and the
+   review asks for beyond-Burp work to wait until the parity tasks
+   (review R-1 to R-11) are done. Until then the server stays
+   loopback-only and refuses a non-loopback bind (§8), which makes it a
+   single-host tool: clients on other hosts are not supported. Resume
+   with TLS (rustls, already in the tree) and a Host check against the
+   configured name in place of the loopback-only Host rule.

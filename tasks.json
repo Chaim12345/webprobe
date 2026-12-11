@@ -9,8 +9,8 @@
     "p2": 37,
     "by_status": {
       "done": 150,
-      "rejected": 2,
-      "todo": 14
+      "rejected": 3,
+      "todo": 13
     }
   },
   "tasks": [
@@ -1849,7 +1849,8 @@
       "title": "Team server TLS, or park it",
       "acceptance": "Two clients converge over TLS, or the park is recorded.",
       "effort": "M",
-      "status": "todo"
+      "status": "rejected",
+      "notes": "Parked 2026-12-11: beyond Burp parity; recorded in docs/specs/F-26-collaboration-server-design.md section 13 slice 5. The server stays loopback-only."
     }
   ],
   "order_note": "2026-11-18 (user): core features before deferrable extension work. Order after R-05/R-06: R-07, R-09, R-10, R-11, R-12, R-17, R-15, R-13, R-18, R-19, D-12, R-01 remainder; then the deferred extension items R-20, R-14, R-16."

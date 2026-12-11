@@ -142,7 +142,7 @@ Smallest high-value first within each list. "External" says what is needed beyon
 | G-5 | Build and smoke test on Windows and macOS | Section 3.10 | CI jobs that build the workspace and run the core lib tests on both; list what fails. | Two green (or explicitly allowed-to-fail, with a filed list) jobs. | M | hosted runners |
 | G-6 (done in PR #1452) | Decide `.burp` | Section 3.11 | Either a distinct extension with `.burp` still opened for old files, or a clear error and a documented import path from Burp's XML/JSON exports. | Opening a real Burp project gives an actionable message; the choice is in the decisions folder. | S | owner decision |
 | G-7 (done in PR #1452) | Montoya M5 burn-down table (#635) | Java in the sidecar went from 5,201 to 12,640 lines while the goal is "stubs only" | One table per interface: owner (Rust / Java), lines, golden corpus, done. | The table is in `MONTOYA-COVERAGE.md` and the Java line count is tracked by `arch-gate.py` so it only goes down. | S | none |
-| G-8 | Team server TLS, or park it | Loopback-only makes F-26 a demo | Slice 5 (TLS, non-loopback bind) or an explicit "parked" note in the design doc. | Two clients on two hosts converge over TLS, or the park is recorded. | M | none |
+| G-8 (parked, see F-26 design §13) | Team server TLS, or park it | Loopback-only makes F-26 a demo | Slice 5 (TLS, non-loopback bind) or an explicit "parked" note in the design doc. | Two clients on two hosts converge over TLS, or the park is recorded. | M | none |
 
 ## 5. Risks and process notes
 
