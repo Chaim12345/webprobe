@@ -238,8 +238,13 @@ pub struct IssueFilter {
     /// The scan_type_* switches as CAT_* bits.
     pub types_on: u8,
     /// With select_individual_issues: each listed type id and whether it
-    /// is enabled (unlisted types are off).
+    /// is enabled.
     pub selected: Option<std::collections::BTreeMap<u32, bool>>,
+    /// `scan_only_selected_issues`: types the selection does not list are
+    /// off. Without it the list only overrides listed types and the rest
+    /// follow the scan-type switches, as Burp 2026.11.3's "Audit checks -
+    /// all except time-based detection methods" needs (it lists 9 types).
+    pub only_selected: bool,
     /// With an individual selection: detection methods turned off for a
     /// type (`selected_issues[].detection_methods`, Burp's names such as
     /// "Time delays").
@@ -285,6 +290,10 @@ impl IssueFilter {
                 })
                 .unwrap_or_default()
         });
+        let only_selected = individual
+            && get_path(tree, "scanner.issues_reported.scan_only_selected_issues")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
         let mut methods_off = std::collections::BTreeSet::new();
         if individual
             && let Some(items) =
@@ -311,14 +320,27 @@ impl IssueFilter {
         let f = IssueFilter {
             types_on,
             selected,
+            only_selected,
             methods_off,
         };
         (f != IssueFilter {
             types_on: CAT_PASSIVE | CAT_ACTIVE | CAT_JAVASCRIPT,
             selected: None,
+            only_selected: false,
             methods_off: Default::default(),
         })
         .then_some(f)
+    }
+
+    /// What the individual selection says about type `id`: listed types
+    /// as listed, unlisted ones off under `only_selected`; None when the
+    /// scan-type switches decide.
+    pub fn selected_override(&self, id: u32) -> Option<bool> {
+        let sel = self.selected.as_ref()?;
+        match sel.get(&id) {
+            Some(on) => Some(*on),
+            None => self.only_selected.then_some(false),
+        }
     }
 
     /// Whether issue type `id` is on. Without an individual selection this
@@ -327,8 +349,8 @@ impl IssueFilter {
     /// type is off when JavaScript analysis is. A type Burp does not
     /// categorise (`categories` None) counts as `fallback`.
     pub fn allows_type(&self, id: u32, fallback: u8) -> bool {
-        if let Some(sel) = &self.selected {
-            return sel.get(&id).copied().unwrap_or(false);
+        if let Some(on) = self.selected_override(id) {
+            return on;
         }
         let cats = issue_categories(id).unwrap_or(fallback);
         let off = !self.types_on & (CAT_PASSIVE | CAT_ACTIVE);
@@ -352,11 +374,11 @@ pub fn method_allows(f: &IssueFilter, name: &str, method: &str) -> bool {
 /// filter. `active` says which kind of check asks, for issue types Burp does
 /// not have (WebProbe's own checks): active ones run while any active
 /// scan type is on, passive ones while passive is; an individual
-/// selection never includes them.
+/// selection with `only_selected` never includes them.
 pub fn filter_allows(f: &IssueFilter, name: &str, active: bool) -> bool {
     let id = crate::issues::issue_type_id(name) as u32;
     if id == 0 {
-        return f.selected.is_none()
+        return (f.selected.is_none() || !f.only_selected)
             && f.types_on & if active { CAT_ACTIVE } else { CAT_PASSIVE } != 0;
     }
     f.allows_type(id, if active { CAT_ACTIVE } else { CAT_PASSIVE })

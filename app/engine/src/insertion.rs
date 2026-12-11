@@ -561,19 +561,32 @@ struct JsonLeaf {
 
 /// The JSON values of `text` in request order (Burp's parser keeps the
 /// order it reads; serde_json's map sorts keys): strings, numbers and
-/// booleans, not null; the first five elements of an array; at most
+/// booleans, not null; the first `array_limit` elements of an array
+/// ([`JSON_ARRAY_ELEMENTS`] unless a configuration asks for all); at most
 /// [`crate::scan_config::MAX_POINTS_CEILING`] values. The scan's own cap
 /// (`max_insertion_points_per_base_request`) is applied as points are
 /// accepted, so a configuration that raises it reaches later values.
 /// Empty unless `text` is valid JSON.
-fn json_leaves(text: &str) -> Vec<JsonLeaf> {
+fn json_leaves(text: &str, array_limit: usize) -> Vec<JsonLeaf> {
     if serde_json::from_str::<serde::de::IgnoredAny>(text).is_err() {
         return Vec::new();
     }
     let b = text.as_bytes();
     let mut out = Vec::new();
-    json_value(text, b, 0, &mut Vec::new(), true, &mut out);
+    json_value(text, b, 0, &mut Vec::new(), true, array_limit, &mut out);
     out
+}
+
+/// Burp's default: points for the first five elements of a JSON array.
+const JSON_ARRAY_ELEMENTS: usize = 5;
+
+/// The array elements a configuration gives points to.
+fn array_limit(config: &ScanConfig) -> usize {
+    if config.all_array_elements {
+        usize::MAX
+    } else {
+        JSON_ARRAY_ELEMENTS
+    }
 }
 
 fn json_ws(b: &[u8], mut i: usize) -> usize {
@@ -604,6 +617,7 @@ fn json_value(
     i: usize,
     path: &mut Vec<String>,
     record: bool,
+    array_limit: usize,
     out: &mut Vec<JsonLeaf>,
 ) -> Option<usize> {
     let mut i = json_ws(b, i);
@@ -623,7 +637,7 @@ fn json_value(
                     return None;
                 }
                 path.push(key);
-                i = json_value(text, b, i + 1, path, record, out)?;
+                i = json_value(text, b, i + 1, path, record, array_limit, out)?;
                 path.pop();
                 i = json_ws(b, i);
                 match *b.get(i)? {
@@ -642,7 +656,15 @@ fn json_value(
                     return Some(i + 1);
                 }
                 path.push(idx.to_string());
-                i = json_value(text, b, i, path, record && idx < 5, out)?;
+                i = json_value(
+                    text,
+                    b,
+                    i,
+                    path,
+                    record && idx < array_limit,
+                    array_limit,
+                    out,
+                )?;
                 path.pop();
                 idx += 1;
                 i = json_ws(b, i);
@@ -696,8 +718,12 @@ fn json_leaf_value(text: &str, l: &JsonLeaf) -> String {
 }
 
 /// JSON values of `text` as points (nested under `parent` when given).
-fn json_points(text: &str, parent: Option<&InsertionPoint>) -> Vec<InsertionPoint> {
-    json_leaves(text)
+fn json_points(
+    text: &str,
+    parent: Option<&InsertionPoint>,
+    array_limit: usize,
+) -> Vec<InsertionPoint> {
+    json_leaves(text, array_limit)
         .into_iter()
         .map(|l| {
             let name = l.path.last().cloned().unwrap_or_default();
@@ -715,7 +741,10 @@ fn json_points(text: &str, parent: Option<&InsertionPoint>) -> Vec<InsertionPoin
 /// A string keeps its quotes; a number or boolean becomes a quoted string
 /// (burp.Zuq.Zm / lambda$buildNestedInsertionPoint$4).
 fn json_splice(text: &str, path: &[String], value: &str) -> String {
-    match json_leaves(text).into_iter().find(|l| l.path == path) {
+    match json_leaves(text, usize::MAX)
+        .into_iter()
+        .find(|l| l.path == path)
+    {
         Some(l) if l.string => format!("{}{value}{}", &text[..l.start + 1], &text[l.end - 1..]),
         Some(l) => format!("{}\"{value}\"{}", &text[..l.start], &text[l.end..]),
         None => text.to_string(),
@@ -802,11 +831,11 @@ fn base64_decoded(s: &str, url: bool) -> Option<String> {
 
 /// The points one level inside `node`'s value (burp.Zuq.Za over
 /// Zuq.ZP's content type: XML, JSON, else URL-encoded per Zi5p).
-fn nested_children(node: &InsertionPoint) -> Vec<InsertionPoint> {
+fn nested_children(node: &InsertionPoint, array_limit: usize) -> Vec<InsertionPoint> {
     let content = node.nested_content();
     match sniff(&content) {
         Sniff::Xml => xml_points(&content, Some(node)),
-        Sniff::Json => json_points(&content, Some(node)),
+        Sniff::Json => json_points(&content, Some(node), array_limit),
         Sniff::None if looks_url_encoded(&content) => content
             .split('&')
             .filter(|kv| !kv.is_empty())
@@ -835,7 +864,7 @@ fn nested_points(base: &InsertionPoint, sink: &mut Sink) {
         if made >= MAX_NESTED_PER_POINT {
             continue;
         }
-        let children = nested_children(&node);
+        let children = nested_children(&node, array_limit(sink.config));
         if !children.is_empty() {
             made += children.len();
             stack.extend(children.into_iter().rev());
@@ -908,7 +937,7 @@ fn build_points(req: &str, sink: &mut Sink) {
                     &body[p.content.0..p.content.1],
                 ))
             }),
-        BodyKind::Json => json_points(body, None)
+        BodyKind::Json => json_points(body, None, array_limit(sink.config))
             .into_iter()
             .all(|p| sink.offer_base(p)),
         BodyKind::Xml => xml_points_each(body, None, &mut |p| sink.offer_base(p)),
@@ -2162,6 +2191,27 @@ mod tests {
         assert_eq!(pts[1].name, "Referer");
         assert!(slots.contains(&"#1:ext".to_string()), "{slots:?}");
     }
+    /// Burp 2026.11's create_insertion_points_for_all_array_elements: off,
+    /// the first five elements of an array get points; on, all of them,
+    /// and a payload lands in a late element.
+    #[test]
+    fn all_array_elements_gives_points_past_the_fifth() {
+        let req = "POST /j HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\n\r\n{\"a\":[1,2,3,4,5,6,7,8]}";
+        let json = |c: &ScanConfig| {
+            audit_points(req, c)
+                .into_iter()
+                .filter(|p| matches!(p.kind, IpKind::Json(_)))
+                .collect::<Vec<_>>()
+        };
+        let mut c = ScanConfig::default();
+        assert_eq!(json(&c).len(), 5);
+        c.all_array_elements = true;
+        let pts = json(&c);
+        assert_eq!(pts.len(), 8);
+        let r = inject_payload(req, &pts[7], "x'");
+        assert_eq!(body_of(&r), "{\"a\":[1,2,3,4,5,6,7,\"x'\"]}");
+    }
+
     #[test]
     fn json_points_keep_request_order_and_injection_keeps_the_body() {
         let body = "{ \"z\": \"a\",\n  \"b\": [1, true, null, \"s\"], \"m\": {\"y\": 2.5, \"x\": \"\\u00e9\"} }";

@@ -1702,7 +1702,8 @@
       "acceptance": "A table of API differences; corpus tests pass against 2026.11.3 captures.",
       "effort": "M",
       "status": "todo",
-      "notes": "Needs Burp 2026.11.3 and its API jar."
+      "evidence": "API table done: the 2026.11.3 jar (build 55239, SHA-256 matches the release page) has the same 282 Montoya classes and identical javap signatures as montoya-api 2026.7; docs/decisions/OWNER-DECISIONS-2026-12-11.md, \"Burp 2026.11.3 jar\". Its built-in configurations exposed two fixes (individual-selection overrides, all array elements).",
+      "notes": "Corpus half open: running Burp 2026.11.3 here needs the owner to accept its licence agreement."
     },
     {
       "id": "RV-11",

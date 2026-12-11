@@ -70,7 +70,7 @@ Not ported for now. The 2026.11 and 2026.11.3 release notes list no new scan che
 
 ## #1303: Burp's built-in scan configurations
 
-Burp Community's jar (build 47134) ships the same `resources/BuiltInConfigs/`. All 29 load in WebProbe from that jar (`builtins_load_from_the_local_burp_install` with `WEBPROBE_BURP_APP_JAR`). Applying each through `webprobe-headless --config-file` works, and lists the Burp keys WebProbe does not apply.
+Burp Community's jar (build 47134, an older build: its browser is Chromium 146) ships the same `resources/BuiltInConfigs/`. The real 2026.11.3 jar (build 55239) was checked later; see "Burp 2026.11.3 jar" below. All 29 load in WebProbe from that jar (`builtins_load_from_the_local_burp_install` with `WEBPROBE_BURP_APP_JAR`). Applying each through `webprobe-headless --config-file` works, and lists the Burp keys WebProbe does not apply.
 
 ## #610 / #1308: Collaborator
 
@@ -446,3 +446,15 @@ takes OpenAPI, SOAP WSDL and Postman collections. Now:
 - **Start-up note:** `webprobe-headless scan` prints `note: …` naming the missing file and the download step when the check is on and has no repository, so an empty result is not mistaken for a clean one. The desktop app already shows the same note beside the check in the scan configuration.
 - **Version text:** for `jquery-1.8.1.min.js` the reported version is `1.8.1.min`, because the `§§version§§` placeholder is Burp's own pattern (`[0-9][0-9.a-z_\\-]+`, greedy). The version comparison still flags it. Kept as Burp's behaviour; not verified against Burp's output for that file name.
 - **Checked:** on an empty `HOME`, a headless scan of a page loading `jquery-1.8.1.min.js` reported no issue and printed the note; after the one `curl` it reported "Vulnerable JavaScript dependency". The engine test `real_repository_loads_when_given` now also asserts the jQuery rows when `WEBPROBE_RETIREJS` is set.
+
+## Burp 2026.11.3 jar: Montoya API and built-in configurations (review RV-10)
+
+`burpsuite_desktop_v2026.11.3.jar` (build 55239, Chromium 158) was downloaded from PortSwigger's release page with `product=desktop` and matches the SHA-256 published there (`2284d733…c1caec2`). The "community" download used before served build 47134 (Chromium 146), which is older than 2026.7.
+
+- **Montoya API:** the jar's `burp/api/montoya` has the same 282 classes as `montoya-api-2026.7` (the newest on Maven Central), and `javap` gives identical signatures for every public class. There is no API difference to port; WebProbe's Montoya corpus already targets 2026.7.
+- **Built-in configurations:** 4 of 29 differ from build 47134.
+  - "Audit checks - BChecks only", "critical issues only" and "extensions only" now set `scan_only_selected_issues: true` and list only the types they run, instead of listing every type with an `enabled` flag.
+  - "Audit checks - all except time-based detection methods" lists 9 types without that key, and every other type stays on. WebProbe used to treat every unlisted type as off, so this config turned off almost every check (in both builds). Fixed: unlisted types are off only under `scan_only_selected_issues`; otherwise they follow the scan-type switches. WebProbe writes the key back when it saves a configuration, and a selection made in its own UI sets it.
+  - "Audit coverage - maximum" adds `misc_insertion_point_options.create_insertion_points_for_all_array_elements: true` (Burp's default: false). Burp does not document it; WebProbe reads it as lifting its existing limit of five points per JSON array, which is the only per-array limit WebProbe has. It is applied in scans, saved with the project, and offered in the desktop scan configuration.
+- `builtins_load_from_the_local_burp_install` now also applies both selection shapes; it passes against the 2026.11.3 jar.
+

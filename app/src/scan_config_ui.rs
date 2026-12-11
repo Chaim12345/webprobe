@@ -111,6 +111,11 @@ pub(crate) fn scan_config_editor(
                 config.disabled_insertion.insert(key.to_string());
             }
         }
+        ui.checkbox(
+            &mut config.all_array_elements,
+            "Create insertion points for all array elements",
+        )
+        .on_hover_text("Off: only the first five elements of a JSON array are attacked.");
     });
     ui.add_space(8.0);
     section(ui, "Audit optimization");
@@ -386,6 +391,7 @@ fn issues_reported_editor(ui: &mut Ui, config: &mut crate::scan_config::ScanConf
     let mut f = config.issues.clone().unwrap_or(IssueFilter {
         types_on: ALL,
         selected: None,
+        only_selected: false,
         methods_off: Default::default(),
     });
     let mut individual = f.selected.is_some();
@@ -394,9 +400,20 @@ fn issues_reported_editor(ui: &mut Ui, config: &mut crate::scan_config::ScanConf
         .changed()
     {
         f.selected = individual.then(Default::default);
+        // A selection made here starts empty and lists every type it runs.
+        f.only_selected = individual;
     }
     if let Some(sel) = &mut f.selected {
-        if sel.is_empty() {
+        if !f.only_selected {
+            ui.label(
+                RichText::new(
+                    "Types not listed follow the scan types (Burp's \"scan only selected issues\" is off).",
+                )
+                .size(12.0)
+                .color(theme::ink()),
+            );
+        }
+        if sel.is_empty() && f.only_selected {
             ui.label(
                 RichText::new(
                     "No issue types selected: an audit with this selection reports nothing.",
@@ -445,6 +462,7 @@ fn issues_reported_editor(ui: &mut Ui, config: &mut crate::scan_config::ScanConf
         != IssueFilter {
             types_on: ALL,
             selected: None,
+            only_selected: false,
             methods_off: Default::default(),
         })
     .then_some(f);

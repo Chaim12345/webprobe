@@ -72,6 +72,9 @@ pub struct ProjectScanner {
     /// #1303: max_insertion_points_per_base_request when not Burp's 30.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub max_insertion_points: Option<usize>,
+    /// Burp 2026.11's create_insertion_points_for_all_array_elements, when on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_array_elements: bool,
     /// scanner.audit_project_option_overrides when it overrides anything.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub audit_timeouts: Option<TimeoutOverrides>,
@@ -520,6 +523,7 @@ impl Default for ProjectScanner {
             bchecks: Vec::new(),
             ignored_insertion_points: None,
             max_insertion_points: None,
+            all_array_elements: false,
             audit_timeouts: None,
             crawl_timeouts: None,
             audit_errors: None,
@@ -739,6 +743,10 @@ pub struct ScanConfig {
     pub skip_server_side: Option<Vec<webprobe_support::insertion::ParamRule>>,
     /// #1303: max_insertion_points_per_base_request (Burp's default 30).
     pub max_points: usize,
+    /// misc_insertion_point_options.create_insertion_points_for_all_array_elements
+    /// (Burp 2026.11, off by default): every element of a JSON array gets
+    /// points, not only the first five.
+    pub all_array_elements: bool,
     /// scanner.audit_project_option_overrides: the audit's own timeouts.
     pub audit_timeouts: TimeoutOverrides,
     /// scanner.error_handling.
@@ -914,6 +922,7 @@ impl Default for ScanConfig {
             skip_all: None,
             skip_server_side: None,
             max_points: DEFAULT_MAX_POINTS,
+            all_array_elements: false,
             audit_timeouts: TimeoutOverrides::default(),
             audit_errors: AuditErrorHandling::default(),
             frequent_points: FrequentPoints::default(),
@@ -1046,6 +1055,7 @@ impl ScanConfig {
                 .max_insertion_points
                 .unwrap_or(DEFAULT_MAX_POINTS)
                 .clamp(1, MAX_POINTS_CEILING),
+            all_array_elements: s.all_array_elements,
             audit_timeouts: s.audit_timeouts.unwrap_or_default(),
             audit_errors: s.audit_errors.unwrap_or_default(),
             frequent_points: s.frequent_points.unwrap_or_default(),
@@ -1083,6 +1093,7 @@ impl ScanConfig {
         s.bchecks = self.bchecks.clone();
         s.ignored_insertion_points = self.ignored_tree();
         s.max_insertion_points = Some(self.max_points).filter(|n| *n != DEFAULT_MAX_POINTS);
+        s.all_array_elements = self.all_array_elements;
         s.audit_timeouts = Some(self.audit_timeouts).filter(|t| t.is_set());
         s.crawl_timeouts = Some(self.crawl.timeouts).filter(|t| t.is_set());
         s.audit_errors = Some(self.audit_errors).filter(|e| *e != AuditErrorHandling::default());
@@ -1137,6 +1148,7 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
                 | webprobe_support::scan_filter::CAT_ACTIVE
                 | webprobe_support::scan_filter::CAT_JAVASCRIPT,
             selected: None,
+            only_selected: false,
             methods_off: Default::default(),
         });
     let mut ipt = serde_json::Map::new();
@@ -1196,6 +1208,7 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
                 "scan_type_intrusive_active": f.types_on & webprobe_support::scan_filter::CAT_INTRUSIVE != 0,
                 "scan_type_javascript_analysis": f.types_on & webprobe_support::scan_filter::CAT_JAVASCRIPT != 0,
                 "select_individual_issues": f.selected.is_some(),
+                "scan_only_selected_issues": f.only_selected,
                 "selected_issues": selected,
             },
             "javascript_analysis": {
@@ -1208,6 +1221,7 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
             "misc_insertion_point_options": {
                 "use_nested_insertion_points": c.insertion_enabled(NESTED_KEY),
                 "max_insertion_points_per_base_request": c.max_points,
+                "create_insertion_points_for_all_array_elements": c.all_array_elements,
             },
         },
     });

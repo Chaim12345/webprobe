@@ -178,6 +178,10 @@ const TYPED: &[(&str, Kind)] = &[
         Kind::Int,
     ),
     (
+        "scanner.misc_insertion_point_options.create_insertion_points_for_all_array_elements",
+        Kind::Bool,
+    ),
+    (
         "scanner.ignored_insertion_points.skip_all_tests_for_parameters",
         Kind::List,
     ),
@@ -637,6 +641,7 @@ pub const APPLIED: &[&str] = &[
     "scanner.insertion_point_types.insert_url_path_filename",
     "scanner.misc_insertion_point_options.use_nested_insertion_points",
     "scanner.misc_insertion_point_options.max_insertion_points_per_base_request",
+    "scanner.misc_insertion_point_options.create_insertion_points_for_all_array_elements",
     "scanner.ignored_insertion_points.skip_all_tests_for_parameters",
     "scanner.ignored_insertion_points.skip_server_side_injection_for_parameters",
     "scanner.audit_project_option_overrides.connect_timeout",
@@ -750,6 +755,11 @@ pub fn tree_to_config(tree: &Value, base: &crate::scan_config::ScanConfig) -> Ap
         int("scanner.misc_insertion_point_options.max_insertion_points_per_base_request")
     {
         c.max_points = (v as usize).clamp(1, crate::scan_config::MAX_POINTS_CEILING);
+    }
+    if let Some(on) =
+        flag("scanner.misc_insertion_point_options.create_insertion_points_for_all_array_elements")
+    {
+        c.all_array_elements = on;
     }
     if let Some(o) = get_path(tree, "scanner.audit_project_option_overrides") {
         c.audit_timeouts = crate::scan_config::TimeoutOverrides::from_tree(o);
@@ -1326,6 +1336,52 @@ mod tests {
         );
     }
 
+    /// Burp 2026.11.3's two shapes of an individual selection. "Audit
+    /// checks - all except time-based detection methods" lists 9 types to
+    /// override and every other type stays on; "Audit checks - critical
+    /// issues only" sets `scan_only_selected_issues` and lists the 14 it
+    /// runs, so every other type is off.
+    #[test]
+    fn a_selection_without_scan_only_selected_overrides_listed_types_only() {
+        let base = crate::scan_config::ScanConfig::default();
+        let overrides: Value = serde_json::from_str(
+            r#"{"scanner":{"issues_reported":{"select_individual_issues":true,"selected_issues":[
+            {"type_index":"0x00100200","enabled":true,"detection_methods":[{"name":"Time delays","enabled":false}]},
+            {"type_index":"0x00101000","enabled":false,"detection_methods":[]}
+        ]}}}"#,
+        )
+        .unwrap();
+        let got = tree_to_config(&overrides, &base).config;
+        assert!(got.issue_allowed("SQL injection", true));
+        assert!(!got.method_allowed("SQL injection", "Time delays"));
+        assert!(got.issue_allowed("Cross-site scripting (reflected)", true));
+        assert!(got.issue_allowed("Strict transport security not enforced", false));
+        assert!(!got.issue_allowed("Unidentified code injection", true));
+        // WebProbe's own checks (no Burp type) still run.
+        assert!(got.issue_allowed("No such Burp issue type", true));
+        // Written back and read again, the reading is kept.
+        let back = crate::scan_config::config_to_tree(&got, 1, 1);
+        assert_eq!(
+            get_path(&back, "scanner.issues_reported.scan_only_selected_issues"),
+            Some(&Value::Bool(false))
+        );
+        assert_eq!(tree_to_config(&back, &base).config.issues, got.issues);
+
+        let only: Value = serde_json::from_str(
+            r#"{"scanner":{"issues_reported":{"select_individual_issues":true,"scan_only_selected_issues":true,"selected_issues":[
+            {"type_index":"0x00100200","enabled":true,"detection_methods":[]}
+        ]}}}"#,
+        )
+        .unwrap();
+        let got = tree_to_config(&only, &base).config;
+        assert!(got.issue_allowed("SQL injection", true));
+        assert!(!got.issue_allowed("Cross-site scripting (reflected)", true));
+        assert!(!got.issue_allowed("Strict transport security not enforced", false));
+        assert!(!got.issue_allowed("No such Burp issue type", true));
+        let back = crate::scan_config::config_to_tree(&got, 1, 1);
+        assert_eq!(tree_to_config(&back, &base).config.issues, got.issues);
+    }
+
     #[test]
     fn dynamic_analysis_settings_are_applied_and_written_back() {
         let text = r#"{"scanner":{"javascript_analysis":{"use_dynamic_analysis":false,"max_dynamic_time_per_item":600}}}"#;
@@ -1513,6 +1569,23 @@ mod tests {
                 .is_some()),
                 "{label}: application preferences missing"
             );
+            // Both shapes of an individual selection apply as Burp means
+            // them: overrides only, or only the listed types.
+            let applied = |name: &str| {
+                let c = report
+                    .configs
+                    .iter()
+                    .find(|c| c.name == name)
+                    .unwrap_or_else(|| panic!("{label}: {name} missing"));
+                tree_to_config(&c.tree, &crate::scan_config::ScanConfig::default()).config
+            };
+            let no_time = applied("Audit checks - all except time-based detection methods");
+            assert!(no_time.issue_allowed("Cross-site scripting (reflected)", true));
+            assert!(no_time.issue_allowed("SQL injection", true));
+            assert!(!no_time.method_allowed("SQL injection", "Time delays"));
+            let critical = applied("Audit checks - critical issues only");
+            assert!(critical.issue_allowed("SQL injection", true));
+            assert!(!critical.issue_allowed("Strict transport security not enforced", false));
             eprintln!("BURP_APP_SMOKE_EXECUTED: {label}");
         }
     }
