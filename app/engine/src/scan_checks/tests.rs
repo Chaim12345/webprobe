@@ -457,6 +457,7 @@ fn registry_order_is_pinned() {
             ("active.web-cache-poisoning", Scope::Request, None),
             ("active.web-cache-deception", Scope::Request, None),
             ("active.client-side-desync", Scope::Host, None),
+            ("active.grpc-sql-injection", Scope::Request, None),
         ]
     );
     let mut ids: Vec<&str> = points

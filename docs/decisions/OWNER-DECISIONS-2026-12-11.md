@@ -62,3 +62,15 @@ This is scheduled as its own slice and not folded into other work.
 ## #1306: Academy tab
 
 The Web Security Academy tab is a PortSwigger service (sign-in to their site), so it is not copied, for the same reason as #1036. With this, F-12's acceptance is met except for Collaborator (#610).
+
+## #1446 part 2: request-line probe (`Expect: notright` / `Tzansfer-Encoding: x`)
+
+Not ported for now. The 2026.11 and 2026.11.3 release notes list no new scan check, Burp's own strings are encrypted in the jar, and the saved capture shows only the requests, not which check sends them or what it reports. Porting it from a guess would invent an issue Burp may not raise. It is picked up again when a Burp 2026.11.3 capture against a server that answers `Expect: notright` with 417 (or `Transfer-Encoding: x` with 501) shows the issue Burp reports.
+
+## #1303: Burp's built-in scan configurations
+
+Burp Community's jar (build 47134) ships the same `resources/BuiltInConfigs/`. All 29 load in WebProbe from that jar (`builtins_load_from_the_local_burp_install` with `WEBPROBE_BURP_APP_JAR`). Applying each through `webprobe-headless --config-file` works, and lists the Burp keys WebProbe does not apply.
+
+## #610 / #1308: Collaborator
+
+Verified against a real interactsh-server 1.4.1 on loopback (`qa/collab-interactsh-2026-12-11/`). That run found and fixed WebProbe's payload-id alphabet. Burp's private-server `interactionRetention` maps to interactsh's `-eviction`; `docs/COLLABORATOR-PRIVATE-SERVER.md` is the deploy doc. Public deployment with real DNS delegation is left for whoever owns a domain for it.

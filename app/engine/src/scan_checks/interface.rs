@@ -168,6 +168,8 @@ pub static REQUEST_CHECKS: &[&dyn RequestCheck] = &[
     &cache::WebCacheDeception,
     // #1419: last, so no existing check changes its place in the order.
     &ClientSideDesync,
+    // #1318: a WebProbe extra (Burp has no gRPC insertion points).
+    &GrpcSqlInjection,
 ];
 
 /// Whether `check` audits `ip` under `config`: the point type suits it,

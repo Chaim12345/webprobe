@@ -41,13 +41,17 @@ own:
 ```sh
 interactsh-server -d oast.example.com -ip 203.0.113.10 \
   -cert /etc/oast/chain.pem -privkey /etc/oast/key.pem \
-  -t "$(cat /etc/oast/token)" -eviction 7
+  -t "$(cat /etc/oast/token)" -eviction 14
 ```
 
 - `-t` requires a token from clients. Generate one (`openssl rand -hex 24`)
   and keep it out of project files.
 - `-eviction N` is the server-side retention: interactions not polled within
   N days are dropped.
+  This is the counterpart of Burp's private Collaborator `interactionRetention`
+  (Burp 2026.11): Burp's default is 14 days, so `-eviction 14` matches it, and
+  `-no-eviction` matches `"unlimited"`. As with Burp, the server may still drop
+  interactions under memory pressure.
 
 If the certificate is from a private CA, the WebProbe machine must trust it:
 set `WEBPROBE_EXTRA_CA=/path/to/ca.pem` in the environment WebProbe starts
