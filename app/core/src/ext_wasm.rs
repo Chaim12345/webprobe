@@ -76,7 +76,13 @@ impl WasmExtension {
                         name: issue.name,
                         host: msg.service.host.clone(),
                         path: request_path(&msg.request),
-                        detail: issue.detail,
+                        // Attributed like a Montoya extension's issue, so the
+                        // scan keeps it (Burp shows the same line).
+                        detail: format!(
+                            "{}<p>Reported by the extension {}.</p>",
+                            issue.detail,
+                            webprobe_support::util::html_encode(&self.name)
+                        ),
                         confidence: issue.confidence,
                         ts: now_unix(),
                         // Evidence is the shared bounded exchange copy the
@@ -267,7 +273,13 @@ mod tests {
         assert_eq!(issue.name, "Wasm sample: test check");
         assert_eq!(issue.sev, "low");
         assert_eq!(issue.confidence, "Certain");
-        assert_eq!(issue.detail, "proof detail");
+        assert!(
+            issue
+                .detail
+                .starts_with("proof detail<p>Reported by the extension "),
+            "{}",
+            issue.detail
+        );
         assert_eq!(issue.host, "example.test");
         assert_eq!(issue.path, "/p");
         assert!(issue.ts > 0);

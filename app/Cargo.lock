@@ -6778,6 +6778,7 @@ dependencies = [
  "regex",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "signal-hook",
  "sysinfo",
  "time",
@@ -7247,6 +7248,7 @@ dependencies = [
 name = "webprobe-wasmext"
 version = "0.1.0"
 dependencies = [
+ "bolero",
  "serde",
  "sha2 0.10.9",
  "tempfile",
