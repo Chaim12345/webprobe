@@ -243,6 +243,9 @@ impl ProjectRuntime {
             seq: self.seq,
             items: self.items.clone(),
             annotations: self.annotations.clone(),
+            // op_ids points into the log (#1376 item 2), so the copy keeps
+            // the log with it.
+            log: self.log.clone(),
             op_ids: self.op_ids.clone(),
             subscribers: Vec::new(),
         }
