@@ -934,8 +934,9 @@ mod tests {
 
         let listener = http::bind("127.0.0.1:0".parse().expect("addr"), &dir).expect("bind");
         let address = listener.local_addr().expect("addr").to_string();
+        let server = Arc::clone(&state);
         webprobe_support::util::spawn_named("teamclient-resync-serve", move || {
-            http::accept_loop(listener, state);
+            http::accept_loop(listener, server);
         });
 
         // A comment exists at seq 1; the desktop attaches after it, so
@@ -977,6 +978,15 @@ mod tests {
         other
             .set_highlight("item-a", Some("blue"))
             .expect("seq 3 restarts the log");
+        // The live feed's backlog comes from the in-memory log (#1376), so
+        // the compaction drops seq 1 and 2 there too.
+        state
+            .projects
+            .lock()
+            .get_mut(&id)
+            .expect("loaded")
+            .log
+            .retain(|record| record.seq >= 3);
 
         // The desktop's feed reconnects with since=1: the range is
         // compacted, the server answers resync, the UI state is
