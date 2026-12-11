@@ -657,6 +657,7 @@ pub const APPLIED: &[&str] = &[
     "crawler.live_passive_crawl.add_urls_in_scope",
     "crawler.live_passive_crawl.add_same_domain",
     "crawler.live_passive_crawl.add_all_urls",
+    "crawler.live_passive_crawl.add_form_submissions",
     "scanner.modifying_parameter_locations.url_to_body",
     "scanner.modifying_parameter_locations.url_to_cookie",
     "scanner.modifying_parameter_locations.body_to_url",

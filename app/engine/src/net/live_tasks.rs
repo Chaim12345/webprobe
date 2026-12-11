@@ -58,6 +58,11 @@ pub struct LiveCrawlOptions {
     pub add_urls_in_scope: bool,
     pub add_same_domain: bool,
     pub add_all_urls: bool,
+    /// Add the submissions of the response's GET forms (off by default, as
+    /// in Burp): the action with the fields' page values as the query. A
+    /// form's bare action is a link already. They pass the same domain and
+    /// scope filter as links.
+    pub add_form_submissions: bool,
 }
 
 impl Default for LiveCrawlOptions {
@@ -68,6 +73,7 @@ impl Default for LiveCrawlOptions {
             add_urls_in_scope: true,
             add_same_domain: true,
             add_all_urls: false,
+            add_form_submissions: false,
         }
     }
 }
@@ -82,6 +88,7 @@ impl LiveCrawlOptions {
             ("add_urls_in_scope", &mut self.add_urls_in_scope),
             ("add_same_domain", &mut self.add_same_domain),
             ("add_all_urls", &mut self.add_all_urls),
+            ("add_form_submissions", &mut self.add_form_submissions),
         ] {
             if let Some(b) = flag(k) {
                 *slot = b;
@@ -98,6 +105,7 @@ impl LiveCrawlOptions {
             add_urls_in_scope: self.add_urls_in_scope || o.add_urls_in_scope,
             add_same_domain: self.add_same_domain || o.add_same_domain,
             add_all_urls: self.add_all_urls || o.add_all_urls,
+            add_form_submissions: self.add_form_submissions || o.add_form_submissions,
         }
     }
 
@@ -110,11 +118,88 @@ impl LiveCrawlOptions {
         item_host: &str,
         in_scope: impl Fn(&str) -> bool,
     ) -> bool {
-        self.add_links
-            && (self.add_all_urls
-                || (self.add_same_domain && host.eq_ignore_ascii_case(item_host))
-                || (self.add_urls_in_scope && in_scope(url)))
+        self.add_links && self.wanted(url, host, item_host, in_scope)
     }
+
+    /// Whether a form target at `url` is added.
+    pub fn adds_form(
+        self,
+        url: &str,
+        host: &str,
+        item_host: &str,
+        in_scope: impl Fn(&str) -> bool,
+    ) -> bool {
+        self.add_form_submissions && self.wanted(url, host, item_host, in_scope)
+    }
+
+    fn wanted(
+        self,
+        url: &str,
+        host: &str,
+        item_host: &str,
+        in_scope: impl Fn(&str) -> bool,
+    ) -> bool {
+        self.add_all_urls
+            || (self.add_same_domain && host.eq_ignore_ascii_case(item_host))
+            || (self.add_urls_in_scope && in_scope(url))
+    }
+}
+
+/// The submissions of the GET forms in `resp`, the page at `page_url`, as
+/// (origin, host, path): the action with the fields' page values as the
+/// query. (A form's bare action is already one of the page's links.)
+pub fn form_targets(page_url: &str, resp: &[u8]) -> Vec<(String, String, String)> {
+    let parts = util::parse_http(resp);
+    let ct = util::get_header(&parts.headers, "Content-Type")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !ct.contains("html") {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&resp[parts.head_len.min(resp.len())..]);
+    let low = text.to_ascii_lowercase();
+    let enc = |s: &str| -> String {
+        s.bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    (b as char).to_string()
+                }
+                b' ' => "+".into(),
+                _ => format!("%{b:02X}"),
+            })
+            .collect()
+    };
+    let mut out = Vec::new();
+    for f in webprobe_support::html_forms::forms(&text, &low) {
+        let abs = webprobe_support::html_forms::resolve_action(page_url, &f.action);
+        let abs = abs.split('#').next().unwrap_or("").to_string();
+        let Some(bits) = url_bits(&abs) else { continue };
+        let default = if bits.scheme == "https" { 443 } else { 80 };
+        let origin = if bits.port == default {
+            format!("{}://{}", bits.scheme, bits.host)
+        } else {
+            format!("{}://{}:{}", bits.scheme, bits.host, bits.port)
+        };
+        if f.method_post || f.fields.is_empty() {
+            continue;
+        }
+        let query: Vec<String> = f
+            .fields
+            .iter()
+            .zip(&f.values)
+            .map(|(n, v)| format!("{}={}", enc(n), enc(v.as_deref().unwrap_or(""))))
+            .collect();
+        let path = format!(
+            "{}?{}",
+            bits.path.split('?').next().unwrap_or("/"),
+            query.join("&")
+        );
+        let t = (origin, bits.host.to_string(), path);
+        if !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    out
 }
 
 /// Links in `resp` to other origins, as (origin, path): absolute http(s)
@@ -506,9 +591,19 @@ pub fn observe(shared: &Shared, tool: &str, e: &HistEntry, ctx: &SendContext) {
                 found.push((o, host, p));
             }
         }
+        let forms = if opts.add_form_submissions {
+            form_targets(&url, resp)
+        } else {
+            Vec::new()
+        };
         let mut links = shared.crawl.links.lock();
         for (o, host, path) in found {
             if opts.adds_link(&format!("{o}{path}"), &host, &e.host, in_scope) {
+                links.insert((o, path));
+            }
+        }
+        for (o, host, path) in forms {
+            if opts.adds_form(&format!("{o}{path}"), &host, &e.host, in_scope) {
                 links.insert((o, path));
             }
         }
@@ -752,6 +847,58 @@ mod tests {
             ..Default::default()
         });
         assert!(!item);
+    }
+
+    /// `crawler.live_passive_crawl.add_form_submissions`: a GET form's
+    /// submission with its page values is added only when it is on (the
+    /// bare actions are links); another domain's form only with all URLs.
+    #[test]
+    fn live_crawl_adds_form_targets_when_asked() {
+        crate::scan::register_scan_hooks();
+        let page = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<form action=\"search\"><input name=\"q\" value=\"a b\"><input name=\"cat\"></form><form method=\"post\" action=\"/login?next=1\"><input name=\"u\"></form><form action=\"http://other.test/x\"><input name=\"z\"></form>";
+        let run = |crawl: LiveCrawlOptions| {
+            let shared = Shared::in_memory();
+            shared.scan_cfg.enabled.store(true, Ordering::SeqCst);
+            live_tasks(&shared).add(LiveTask {
+                crawl,
+                ..task(LiveKind::PassiveCrawl, LiveUrlScope::Everything)
+            });
+            observe_exchange(
+                &shared,
+                &SendContext::capture(),
+                "Repeater",
+                "lab.test",
+                80,
+                false,
+                b"GET /app/page HTTP/1.1\r\nHost: lab.test\r\n\r\n",
+                page,
+            );
+            let mut links: Vec<String> = shared
+                .crawl
+                .links
+                .lock()
+                .iter()
+                .map(|(o, p)| format!("{o}{p}"))
+                .collect();
+            links.sort();
+            links
+        };
+        let links = ["http://lab.test/app/search", "http://lab.test/login?next=1"];
+        assert_eq!(run(LiveCrawlOptions::default()), links);
+        let on = LiveCrawlOptions::default()
+            .from_tree(&serde_json::json!({"add_form_submissions": true}));
+        assert_eq!(
+            run(on),
+            [links[0], "http://lab.test/app/search?q=a+b&cat=", links[1]]
+        );
+        let all = run(LiveCrawlOptions {
+            add_all_urls: true,
+            ..on
+        });
+        assert!(
+            all.contains(&"http://other.test/x?z=".to_string()),
+            "{all:?}"
+        );
     }
 
     /// #1028 review: a custom prefix matches at URL boundaries.

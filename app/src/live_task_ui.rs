@@ -329,6 +329,10 @@ fn crawl_options(app: &mut App, ui: &mut Ui) {
             ui.checkbox(&mut o.add_all_urls, "All URLs");
         });
     });
+    ui.checkbox(
+        &mut o.add_form_submissions,
+        "Add the targets of forms in its response",
+    );
     hint(
         ui,
         "Proxy items are in the history, which the site map shows, whatever is chosen here. The task sends no requests of its own.",

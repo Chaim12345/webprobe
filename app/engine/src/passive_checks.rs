@@ -478,38 +478,7 @@ pub fn page_url(e: &HistEntry) -> String {
     }
 }
 
-pub fn resolve(base: &str, action: &str) -> String {
-    let a = action.trim();
-    if a.is_empty() {
-        return base.to_string();
-    }
-    if a.starts_with('#') {
-        return base.split('#').next().unwrap_or(base).to_string();
-    }
-    if a.starts_with('?') {
-        return format!("{}{a}", base.split(['?', '#']).next().unwrap_or(base));
-    }
-    if a.contains("://") {
-        return a.to_string();
-    }
-    let (origin, path) = match base
-        .split_once("://")
-        .and_then(|(s, r)| r.find('/').map(|i| (format!("{s}://{}", &r[..i]), &r[i..])))
-    {
-        Some((o, p)) => (o, p.to_string()),
-        None => (base.to_string(), "/".to_string()),
-    };
-    if let Some(rest) = a.strip_prefix("//") {
-        let scheme = base.split("://").next().unwrap_or("http");
-        return format!("{scheme}://{rest}");
-    }
-    if a.starts_with('/') {
-        return format!("{origin}{a}");
-    }
-    let path = path.split(['?', '#']).next().unwrap_or("/");
-    let dir = &path[..path.rfind('/').map(|i| i + 1).unwrap_or(0)];
-    format!("{origin}{}{a}", if dir.is_empty() { "/" } else { dir })
-}
+pub use webprobe_support::html_forms::resolve_action as resolve;
 
 /// burp.Zum_ (PRIVATE_KEY_DISCLOSED): Certain, Info.
 pub const CH_PRIVATE_KEY: CheckDef = CheckDef {

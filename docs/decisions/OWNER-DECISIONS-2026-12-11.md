@@ -79,7 +79,7 @@ Still not applied after this slice, by key family (each a slice of its own):
 - `crawler.crawl_optimization.crawl_strategy` and the idle/navigation thresholds.
 - `scanner.javascript_analysis.request_missing_dependencies` and `fetch_out_of_scope_resources`: WebProbe's DOM probe fetches only same-origin resources on purpose (an egress blockade), so these stay off.
 - `crawler.crawl_optimization.crawl_strategy`, `dom_idle_threshold`, `network_idle_threshold`, `await_navigation_timeout`: Burp's documentation describes only "Fastest" (request pages directly, no state reset, which WebProbe's browser crawl already does). It gives no units or defaults for the thresholds, so they are not guessed at.
-- `crawler.live_passive_crawl.add_form_submissions`, `scope_type` other than suite, `custom_scope`: WebProbe has no static form parser, and the custom scope format is not in any built-in.
+- `crawler.live_passive_crawl.scope_type` other than suite and `custom_scope`: the custom scope format is not in any built-in. A live task's own URL scope (Everything, suite scope or custom prefixes) is chosen in the task.
 - `scanner.audit_optimization.maintain_session`: WebProbe has no crawl-path session replay to turn on or off.
 
 ## #609 / #763: baseline re-scan
@@ -235,4 +235,14 @@ Decision: Collaborator payloads are not allocated for the moved requests,
 so out-of-band checks run only on the original locations. Burp's
 allocation for them is not documented; extending it would double the
 Collaborator traffic per item for a rarely used option.
+
+## Live passive crawl form submissions
+
+`crawler.live_passive_crawl.add_form_submissions` is applied. Off by
+default, as in Burp. When on, each GET form on a response adds its
+submission (the action, with the fields' values from the page as the query)
+to the site map, under the same domain and scope filter as links. A form's
+bare action, including a POST form's, is already added as a link. The task
+still sends nothing: a POST submission is not made up from a passive view.
+The checkbox is in the live task's crawl settings.
 
