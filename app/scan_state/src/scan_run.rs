@@ -1,6 +1,7 @@
 //! The active scanner's run state (N-07): one scan at a time, claimed and
 //! released only through [`ScanGuard`], with idle waits that block on a
-//! condition variable instead of polling.
+//! condition variable instead of polling. Stop, pause and progress belong
+//! to a [`TaskRun`] (#1428), so tasks can later run side by side.
 
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar};
@@ -19,19 +20,20 @@ pub struct DomScanRecord {
 
 #[derive(Default)]
 pub struct ScanRun {
-    busy: Mutex<bool>,
     pub dom_outcomes: Mutex<Vec<DomScanRecord>>,
-    idle: Condvar,
-    /// Stop the running scan at the next check. A cancel token (AR-06):
-    /// setting it wakes every wait the scan is in. Arc so cancellable
-    /// sub-operations can share it; `flag()` hands out the bare flag to a
-    /// compile that only polls one.
-    pub stop: Arc<webprobe_support::cancel::CancelToken>,
-    /// Scanner requests wait while this is set (a paused task).
-    pub paused: AtomicBool,
-    /// Progress: requests planned and done.
-    pub total: AtomicUsize,
-    pub done: AtomicUsize,
+    /// The run used by code that is not inside a task's run (#1428): the
+    /// live proxy audit, a direct scan, and today every task, since the
+    /// runner still runs one task at a time.
+    default_run: Arc<TaskRun>,
+    /// The runs of the scan tasks, by task id, kept until a task leaves
+    /// the list.
+    runs: Mutex<std::collections::HashMap<u64, Arc<TaskRun>>>,
+    /// The tasks running now, oldest first (#1428: side by side).
+    active: Mutex<Vec<u64>>,
+    /// Task execution is paused (#1433): no scanner request of any task
+    /// starts and no queued task is claimed until it is resumed. Requests
+    /// already in flight finish, as in Burp.
+    pub engine_paused: AtomicBool,
     /// The last active scan was started outside the task queue (the selftest
     /// hook, the headless runner); the Dashboard shows it as its own card.
     pub direct: AtomicBool,
@@ -42,9 +44,6 @@ pub struct ScanRun {
     /// part counted while it ran (#661). A request a stop or cancel cut
     /// short has no error and is not counted.
     pub probe_errors: AtomicUsize,
-    /// `probe_errors` as it stood when the running task started, so the
-    /// task's count can be read while it runs.
-    pub task_errors_base: AtomicUsize,
     /// Scanner requests sent, by the task that was running (Burp's
     /// `Audit.requestCount()`).
     task_sends: Mutex<std::collections::HashMap<u64, usize>>,
@@ -59,13 +58,187 @@ pub struct ScanRun {
     next_collect_gen: AtomicU64,
 }
 
+/// What belongs to one scan task's run (#1428): its stop token, pause flag
+/// and progress. Scan code reaches it through [`ScanRun::run`].
+#[derive(Default)]
+pub struct TaskRun {
+    /// The scan task this run belongs to, 0 for the default run.
+    pub id: u64,
+    /// Stop the run at the next check. A cancel token (AR-06): setting it
+    /// wakes every wait the scan is in. Arc so cancellable sub-operations can
+    /// share it; `flag()` hands out the bare flag to a compile that only
+    /// polls one.
+    pub stop: Arc<webprobe_support::cancel::CancelToken>,
+    /// Scanner requests wait while this is set (a paused task).
+    pub paused: AtomicBool,
+    /// Progress: requests planned and done.
+    pub total: AtomicUsize,
+    pub done: AtomicUsize,
+    /// The stored-input store (pass A4): what this run submitted, to be
+    /// looked for in later responses of the same run.
+    pub stored: webprobe_stored::stored::StoredInputs,
+    /// Scanner requests of this run that got no response (#661).
+    pub errors: AtomicUsize,
+    /// A scan holds this run (one scan per run at a time).
+    busy: Mutex<bool>,
+    idle: Condvar,
+}
+
+impl TaskRun {
+    pub fn is_busy(&self) -> bool {
+        *self.busy.lock()
+    }
+
+    /// Block until no scan holds this run, or until `timeout` passes.
+    pub fn wait_idle(&self, timeout: Option<Duration>) -> bool {
+        let deadline = timeout.map(|t| Instant::now() + t);
+        let mut busy = self.busy.lock();
+        while *busy {
+            match deadline {
+                None => busy = self.idle.wait(busy).unwrap_or_else(|p| p.into_inner()),
+                Some(d) => {
+                    let left = d.saturating_duration_since(Instant::now());
+                    if left.is_zero() {
+                        return false;
+                    }
+                    busy = self
+                        .idle
+                        .wait_timeout(busy, left)
+                        .unwrap_or_else(|p| p.into_inner())
+                        .0;
+                }
+            }
+        }
+        true
+    }
+
+    fn claim(&self) -> bool {
+        let mut busy = self.busy.lock();
+        if *busy {
+            return false;
+        }
+        *busy = true;
+        true
+    }
+
+    fn release(&self) {
+        // The planned total assumes every check runs; settle it at the end.
+        self.total
+            .store(self.done.load(Ordering::SeqCst), Ordering::SeqCst);
+        *self.busy.lock() = false;
+        self.idle.notify_all();
+    }
+}
+
 /// Bound on one task's collected issues.
 const MAX_COLLECTED: usize = 10_000;
 
+/// Finds the run the calling thread works for (#1428). The engine registers
+/// one that reads its send context, which every scan thread installs.
+pub type RunResolver = fn() -> Option<Arc<TaskRun>>;
+
+static RESOLVER: std::sync::OnceLock<RunResolver> = std::sync::OnceLock::new();
+
+/// Register the resolver; the first registration wins.
+pub fn set_run_resolver(resolver: RunResolver) {
+    let _ = RESOLVER.set(resolver);
+}
+
 impl ScanRun {
+    /// The run scan code works for: the one the calling thread's send
+    /// context names; else the running task's run (tasks run one at a time
+    /// for now, so a Stop or a progress read from the UI reaches it); else
+    /// the default run.
+    pub fn run(&self) -> Arc<TaskRun> {
+        if let Some(run) = RESOLVER.get().and_then(|resolve| resolve()) {
+            return run;
+        }
+        let id = self.running_task.load(Ordering::SeqCst);
+        if id != 0
+            && let Some(run) = self.task_run(id)
+        {
+            return run;
+        }
+        Arc::clone(&self.default_run)
+    }
+
+    /// The scan task the calling thread works for: its send context's task
+    /// run, else the running task; 0 when none (#1428). With tasks side by
+    /// side, the first answer is the one that tells them apart.
+    pub fn current_task(&self) -> u64 {
+        match RESOLVER.get().and_then(|resolve| resolve()) {
+            Some(run) if run.id != 0 => run.id,
+            _ => self.running_task.load(Ordering::SeqCst),
+        }
+    }
+
+    /// Give task `id` a fresh run of its own, replacing any earlier one.
+    pub fn open_task_run(&self, id: u64) -> Arc<TaskRun> {
+        let run = Arc::new(TaskRun {
+            id,
+            ..TaskRun::default()
+        });
+        self.runs.lock().insert(id, Arc::clone(&run));
+        run
+    }
+
+    /// Task `id`'s run while it is open.
+    pub fn task_run(&self, id: u64) -> Option<Arc<TaskRun>> {
+        self.runs.lock().get(&id).cloned()
+    }
+
+    /// Scanner requests of the calling thread's run must wait: task
+    /// execution is paused, or the run's own task is.
+    pub fn held(&self) -> bool {
+        self.engine_paused.load(Ordering::SeqCst) || self.run().paused.load(Ordering::SeqCst)
+    }
+
+    /// Task `id` started running; it is also the `running_task` from now.
+    pub fn begin_task(&self, id: u64) {
+        let mut active = self.active.lock();
+        if !active.contains(&id) {
+            active.push(id);
+        }
+        self.running_task.store(id, Ordering::SeqCst);
+    }
+
+    /// Task `id` stopped running; `running_task` names the newest task
+    /// still running, or 0.
+    pub fn end_task(&self, id: u64) {
+        let mut active = self.active.lock();
+        active.retain(|t| *t != id);
+        self.running_task
+            .store(active.last().copied().unwrap_or(0), Ordering::SeqCst);
+    }
+
+    /// Task `id` is running now.
+    pub fn is_active(&self, id: u64) -> bool {
+        self.active.lock().contains(&id)
+    }
+
+    /// The tasks running now, oldest first.
+    pub fn active_tasks(&self) -> Vec<u64> {
+        self.active.lock().clone()
+    }
+
+    /// Forget every task's run (the task list was cleared).
+    pub fn close_all_task_runs(&self) {
+        self.runs.lock().clear();
+    }
+
+    /// Task `id` ended: forget its run.
+    pub fn close_task_run(&self, id: u64) {
+        self.runs.lock().remove(&id);
+    }
+
+    /// The default run, whatever the calling thread works for.
+    pub fn default_run(&self) -> Arc<TaskRun> {
+        Arc::clone(&self.default_run)
+    }
+
     /// One Scanner request sent: counted for the task that is running.
     pub fn count_send(&self) {
-        let id = self.running_task.load(Ordering::SeqCst);
+        let id = self.current_task();
         if id != 0 {
             *self.task_sends.lock().entry(id).or_default() += 1;
         }
@@ -86,8 +259,9 @@ impl ScanRun {
 
     /// One more unit of work finished; the total never trails the done count.
     pub fn bump_progress(&self) {
-        let done = self.done.fetch_add(1, Ordering::SeqCst) + 1;
-        self.total.fetch_max(done, Ordering::SeqCst);
+        let run = self.run();
+        let done = run.done.fetch_add(1, Ordering::SeqCst) + 1;
+        run.total.fetch_max(done, Ordering::SeqCst);
     }
 
     /// Start collecting one scan's issues and return its generation.
@@ -152,8 +326,10 @@ impl ScanRun {
             records.push(record);
         }
     }
+
+    /// A scan runs in any run: the default run or a task's.
     pub fn is_busy(&self) -> bool {
-        *self.busy.lock()
+        self.default_run.is_busy() || self.runs.lock().values().any(|r| r.is_busy())
     }
 
     /// Clear a stop left over from a cancelled scan. Cancelling sets the
@@ -164,69 +340,38 @@ impl ScanRun {
     /// theirs.
     pub fn clear_stale_stop(&self) {
         if self.running_task.load(Ordering::SeqCst) == 0 && !self.is_busy() {
-            self.stop.store(false, Ordering::SeqCst);
+            self.run().stop.store(false, Ordering::SeqCst);
         }
     }
 
-    /// Block until no scan runs, or until `timeout` passes. True when idle.
+    /// Block until no scan holds the calling thread's run, or until
+    /// `timeout` passes. True when idle.
     pub fn wait_idle(&self, timeout: Option<Duration>) -> bool {
-        let deadline = timeout.map(|t| Instant::now() + t);
-        let mut busy = self.busy.lock();
-        while *busy {
-            match deadline {
-                None => busy = self.idle.wait(busy).unwrap_or_else(|p| p.into_inner()),
-                Some(d) => {
-                    let left = d.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
-                        return false;
-                    }
-                    busy = self
-                        .idle
-                        .wait_timeout(busy, left)
-                        .unwrap_or_else(|p| p.into_inner())
-                        .0;
-                }
-            }
-        }
-        true
-    }
-
-    fn claim(&self) -> bool {
-        let mut busy = self.busy.lock();
-        if *busy {
-            return false;
-        }
-        *busy = true;
-        self.dom_outcomes.lock().clear();
-        true
-    }
-
-    fn release(&self) {
-        // The planned total assumes every check runs; settle it at the end.
-        self.total
-            .store(self.done.load(Ordering::SeqCst), Ordering::SeqCst);
-        *self.busy.lock() = false;
-        self.idle.notify_all();
+        self.run().wait_idle(timeout)
     }
 }
 
-/// Holds the scanner; dropping it (however the scan ends, a panic included)
-/// releases it and wakes everyone waiting for idle.
+/// Holds a run's scanner; dropping it (however the scan ends, a panic
+/// included) releases it and wakes everyone waiting for idle.
 pub struct ScanGuard {
-    scan: Arc<ScanRun>,
+    run: Arc<TaskRun>,
 }
 
 impl Drop for ScanGuard {
     fn drop(&mut self) {
-        self.scan.release();
+        self.run.release();
     }
 }
 
-/// Claim the scanner, or `None` when a scan is already running.
+/// Claim the scanner of the calling thread's run (#1428: each task's run
+/// has its own), or `None` when a scan already holds it.
 pub fn try_claim(scan: &Arc<ScanRun>) -> Option<ScanGuard> {
-    scan.claim().then(|| ScanGuard {
-        scan: Arc::clone(scan),
-    })
+    let run = scan.run();
+    if !run.claim() {
+        return None;
+    }
+    scan.dom_outcomes.lock().clear();
+    Some(ScanGuard { run })
 }
 
 #[cfg(test)]
@@ -246,10 +391,10 @@ mod tests {
         let s2 = Arc::clone(&scan);
         let waiter = std::thread::spawn(move || s2.wait_idle(Some(Duration::from_secs(10))));
         std::thread::sleep(Duration::from_millis(50));
-        scan.done.store(7, Ordering::SeqCst);
+        scan.run().done.store(7, Ordering::SeqCst);
         drop(g);
         assert!(waiter.join().unwrap(), "waiter woken by the release");
-        assert_eq!(scan.total.load(Ordering::SeqCst), 7, "total settled");
+        assert_eq!(scan.run().total.load(Ordering::SeqCst), 7, "total settled");
         // Released by a panic too.
         let s3 = Arc::clone(&scan);
         let _ = std::thread::spawn(move || {
@@ -258,6 +403,28 @@ mod tests {
         })
         .join();
         assert!(!scan.is_busy());
+    }
+}
+
+#[cfg(test)]
+mod task_run_tests {
+    use super::*;
+
+    /// With no send context naming a run, the running task's run is used;
+    /// once the task's run closes, the default run is back.
+    #[test]
+    fn the_running_task_run_is_used_until_it_closes() {
+        let scan = ScanRun::default();
+        let run = scan.open_task_run(7);
+        assert!(
+            Arc::ptr_eq(&scan.run(), &scan.default_run()),
+            "no task running"
+        );
+        scan.running_task.store(7, Ordering::SeqCst);
+        assert!(Arc::ptr_eq(&scan.run(), &run));
+        assert_eq!(scan.run().id, 7);
+        scan.close_task_run(7);
+        assert!(Arc::ptr_eq(&scan.run(), &scan.default_run()));
     }
 }
 
@@ -275,11 +442,11 @@ mod stale_stop_tests {
             let scan = Arc::clone(&scan);
             std::thread::spawn(move || {
                 let t0 = std::time::Instant::now();
-                (scan.stop.sleep(Duration::from_secs(30)), t0.elapsed())
+                (scan.run().stop.sleep(Duration::from_secs(30)), t0.elapsed())
             })
         };
         std::thread::sleep(Duration::from_millis(50));
-        scan.stop.store(true, Ordering::SeqCst);
+        scan.run().stop.store(true, Ordering::SeqCst);
         let (stopped, waited) = waiter.join().unwrap();
         assert!(stopped, "the wait reports the stop");
         assert!(waited < Duration::from_secs(5), "woken by the stop");
@@ -290,21 +457,21 @@ mod stale_stop_tests {
     #[test]
     fn a_stale_stop_is_cleared_only_when_nothing_is_running() {
         let scan = Arc::new(ScanRun::default());
-        scan.stop.store(true, Ordering::SeqCst);
+        scan.run().stop.store(true, Ordering::SeqCst);
         scan.clear_stale_stop();
-        assert!(!scan.stop.load(Ordering::SeqCst), "stale: cleared");
+        assert!(!scan.run().stop.load(Ordering::SeqCst), "stale: cleared");
 
-        scan.stop.store(true, Ordering::SeqCst);
+        scan.run().stop.store(true, Ordering::SeqCst);
         scan.running_task.store(4, Ordering::SeqCst);
         scan.clear_stale_stop();
-        assert!(scan.stop.load(Ordering::SeqCst), "a task is running");
+        assert!(scan.run().stop.load(Ordering::SeqCst), "a task is running");
         scan.running_task.store(0, Ordering::SeqCst);
 
         let guard = try_claim(&scan).unwrap();
         scan.clear_stale_stop();
-        assert!(scan.stop.load(Ordering::SeqCst), "a scan is running");
+        assert!(scan.run().stop.load(Ordering::SeqCst), "a scan is running");
         drop(guard);
         scan.clear_stale_stop();
-        assert!(!scan.stop.load(Ordering::SeqCst));
+        assert!(!scan.run().stop.load(Ordering::SeqCst));
     }
 }

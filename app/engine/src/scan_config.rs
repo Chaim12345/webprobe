@@ -117,9 +117,9 @@ pub fn shared_config(
 
 /// #1120: the scanner settings of the scan task running now, its own copy:
 /// an edit made in Settings or the configuration editor while it runs goes
-/// to the shared settings (for later tasks) and does not reach it. Tasks run
-/// one at a time, so one slot holds it. The resource pool (concurrency) is
-/// not in it: as in Burp, that can change while a task runs.
+/// to the shared settings (for later tasks) and does not reach it. Each
+/// running task has its own, by task id (#1428). The resource pool
+/// (concurrency) is not in it: as in Burp, that can change while a task runs.
 #[derive(Clone)]
 pub struct RunSettings {
     pub config: std::sync::Arc<webprobe_support::sync::Mutex<ScanConfig>>,
@@ -129,13 +129,17 @@ pub struct RunSettings {
 }
 
 crate::net::tool_slot!(
-    /// The running task's [`RunSettings`], if a task is running.
-    RunningSettings(webprobe_support::sync::Mutex<Option<RunSettings>>)
+    /// The running tasks' [`RunSettings`], by task id.
+    RunningSettings(webprobe_support::sync::Mutex<std::collections::HashMap<u64, RunSettings>>)
 );
 
 fn running(shared: &crate::net::Shared) -> Option<RunSettings> {
+    let id = shared.scan.current_task();
+    if id == 0 {
+        return None;
+    }
     let slot: RunningSettings = shared.tool_state.get_or_insert();
-    slot.lock().clone()
+    slot.lock().get(&id).cloned()
 }
 
 /// Freeze the settings in force now as the running task's own, until
@@ -151,13 +155,13 @@ pub fn begin_run(shared: &crate::net::Shared) {
         extra_checks: shared.scan_cfg.extra_checks.load(Ordering::SeqCst),
     };
     let slot: RunningSettings = shared.tool_state.get_or_insert();
-    *slot.lock() = Some(run);
+    slot.lock().insert(shared.scan.current_task(), run);
 }
 
 /// The running task ended: scans read the shared settings again.
 pub fn end_run(shared: &crate::net::Shared) {
     let slot: RunningSettings = shared.tool_state.get_or_insert();
-    *slot.lock() = None;
+    slot.lock().remove(&shared.scan.current_task());
 }
 
 /// The scan configuration a scan reads: the running task's own copy, else
@@ -686,6 +690,8 @@ mod concurrency_setting_tests {
         };
         use std::sync::atomic::Ordering;
         let shared = crate::net::Shared::in_memory();
+        // #1428: a task's settings belong to its run.
+        let _in_task = crate::net::enter_task_run(shared.scan.open_task_run(5));
         shared.scan_cfg.speed.store(0, Ordering::SeqCst);
         shared.scan_cfg.accuracy.store(0, Ordering::SeqCst);
         shared.scan_cfg.extra_checks.store(false, Ordering::SeqCst);

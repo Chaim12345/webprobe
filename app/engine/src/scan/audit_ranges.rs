@@ -82,10 +82,7 @@ pub fn restrict_running(
     req: &str,
     points: Vec<InsertionPoint>,
 ) -> Vec<InsertionPoint> {
-    let id = shared
-        .scan
-        .running_task
-        .load(std::sync::atomic::Ordering::SeqCst);
+    let id = shared.scan.current_task();
     match plan_of(shared, id) {
         Some(crate::audit_plan::AuditPlan {
             ranges: Some(ranges),

@@ -416,3 +416,88 @@ fn combined_api_jar(
     );
     combined
 }
+
+/// F-25 slice d (design 7 row 3): the committed sample Wasm guest runs
+/// headless. Installed via the data dir's extensions.json (the path a
+/// desktop install takes, #1339's tolerant load), then `scan
+/// --installed-extensions` reports the guest's Server-header issue.
+#[test]
+fn an_installed_wasm_extension_reports_headless() {
+    use sha2::Digest as _;
+    let data = scratch("wasm");
+    let ext = data.join("sample-ext");
+    std::fs::create_dir_all(&ext).unwrap();
+    let artifact = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("wasmext/examples/server-header/server-header.wasm");
+    let module = std::fs::read(&artifact).expect("committed sample guest artifact");
+    std::fs::write(ext.join("server-header.wasm"), &module).unwrap();
+    std::fs::write(
+        ext.join("extension.toml"),
+        format!(
+            "version = 1\nname = \"sample\"\nmodule = \"server-header.wasm\"\nsha256 = \"{sha}\"\ngrants = [\"log\"]\n",
+            sha = sha2::Sha256::digest(&module)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        data.join("extensions.json"),
+        serde_json::json!([{
+            "kind": "wasm",
+            "source": ext.join("extension.toml").display().to_string(),
+            "enabled": true
+        }])
+        .to_string(),
+    )
+    .unwrap();
+
+    // An origin that discloses its Server header.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for mut s in listener.incoming().flatten() {
+            let mut buf = [0u8; 8192];
+            let _ = std::io::Read::read(&mut s, &mut buf);
+            let body = b"ok";
+            let _ = std::io::Write::write_all(
+                &mut s,
+                format!(
+                    "HTTP/1.1 200 OK\r\nServer: fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    String::from_utf8_lossy(body)
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    let req = data.join("req.txt");
+    std::fs::write(
+        &req,
+        format!("GET /x HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"),
+    )
+    .unwrap();
+
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_webprobe-headless"));
+    let out = cmd
+        .args([
+            "scan",
+            "--request",
+            &req.display().to_string(),
+            "--installed-extensions",
+        ])
+        .env("WEBPROBE_DATA_DIR", &data)
+        .env("WEBPROBE_CONFIG_DIR", &data)
+        .env_remove("WEBPROBE_EXT_JAR")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run webprobe-headless");
+    let err = String::from_utf8_lossy(&out.stderr);
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        stdout.contains("Wasm sample: Server header disclosure"),
+        "the guest's issue reaches the headless output: {stdout}\n{err}"
+    );
+    let _ = std::fs::remove_dir_all(&data);
+}

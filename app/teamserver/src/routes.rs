@@ -236,7 +236,7 @@ fn post_op(request: &IncomingRequest, state: &ServerState, id: &str, account: &s
     // demoted to viewer since, or the op would now be rejected (r2
     // finding 5). It applies nothing new, and a member can read the feed
     // anyway, so answering it discloses nothing.
-    if let Some(record) = runtime.op_ids.get(op.op_id()) {
+    if let Some(record) = runtime.record_for_op_id(op.op_id()) {
         return Response::json(200, json!({"op": record, "idempotent_replay": true}));
     }
 

@@ -3331,7 +3331,23 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
         } else if st.ws_hex || (e.is_binary() && std::str::from_utf8(&e.payload).is_err()) {
             util::hex_view(&e.payload, 65536)
         } else {
-            e.text().into_owned()
+            let text = e.text();
+            let mut shown = ws_payload_text(&text);
+            // F-27 slice 2b: the other messages of this subscription, on the
+            // same connection and with the same operation id.
+            if let Some(op) = webprobe_core::graphql_ws::decode(&text).and_then(|m| m.id) {
+                let stream = history.with_rows(|rows| {
+                    rows.iter()
+                        .filter(|r| r.socket == e.socket && r.direction != "handshake")
+                        .filter(|r| !r.is_binary() && r.payload.len() <= WS_STREAM_SCAN_LEN)
+                        .map(|r| (r.id, r.direction.clone(), r.text().into_owned()))
+                        .collect::<Vec<_>>()
+                });
+                if let Some(s) = ws_stream_text(&stream, &op, e.id) {
+                    shown.push_str(&s);
+                }
+            }
+            shown
         };
         egui::ScrollArea::both()
             .id_salt("ws_hist_payload")
@@ -3348,6 +3364,69 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                 );
             });
     }
+}
+
+/// A text message as the WebSocket history pane shows it: a GraphQL
+/// subscription envelope (F-27 slice 2) reads as its operation or result,
+/// with the raw frame below; any other message as it is.
+pub fn ws_payload_text(text: &str) -> String {
+    match webprobe_core::graphql_ws::decode(text) {
+        Some(message) => format!(
+            "{}\n# Raw message\n{text}",
+            webprobe_core::graphql_ws::render(&message)
+        ),
+        None => text.to_string(),
+    }
+}
+
+/// One WebSocket Repeater history line's preview: hex for a binary message,
+/// else the first 200 bytes on one line. A GraphQL subscription message
+/// (F-27 slice 2c) leads with its summary, as "[GraphQL operation: ...]".
+pub fn ws_repeater_preview(opcode: &str, payload: &[u8]) -> String {
+    if opcode == "binary" {
+        return util::hex_encode(&payload[..payload.len().min(48)]);
+    }
+    let raw = String::from_utf8_lossy(&payload[..payload.len().min(200)]).replace('\n', " ");
+    let decoded = std::str::from_utf8(payload)
+        .ok()
+        .and_then(webprobe_core::graphql_ws::decode);
+    match decoded {
+        Some(m) => format!("[{}] {raw}", m.summary()),
+        None => raw,
+    }
+}
+
+/// The largest message the stream listing decodes; larger ones are skipped.
+const WS_STREAM_SCAN_LEN: usize = 64 * 1024;
+/// The most messages the stream listing names.
+const WS_STREAM_MAX: usize = 200;
+
+/// The messages of one GraphQL subscription stream (F-27 slice 2b): those
+/// of the connection whose envelope carries operation id `op`, in history
+/// order, as "# Stream" lines. `None` when the selected message is alone.
+pub fn ws_stream_text(rows: &[(u64, String, String)], op: &str, selected: u64) -> Option<String> {
+    let members: Vec<String> = rows
+        .iter()
+        .filter_map(|(id, direction, text)| {
+            let m = webprobe_core::graphql_ws::decode(text)?;
+            (m.id.as_deref() == Some(op)).then(|| {
+                let mark = if *id == selected { " (selected)" } else { "" };
+                format!("#{id} {direction} {}{mark}", m.kind)
+            })
+        })
+        .collect();
+    if members.len() < 2 {
+        return None;
+    }
+    let mut out = format!("\n# Stream (id {op}): {} messages\n", members.len());
+    for line in members.iter().take(WS_STREAM_MAX) {
+        out.push_str(line);
+        out.push('\n');
+    }
+    if members.len() > WS_STREAM_MAX {
+        out.push_str(&format!("... {} more\n", members.len() - WS_STREAM_MAX));
+    }
+    Some(out)
 }
 
 /// Proxy > WebSockets history > "Send to Repeater": a WebSocket Repeater
@@ -3578,12 +3657,7 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
                     } else {
                         "\u{2190} server"
                     };
-                    let preview = if m.opcode == "binary" {
-                        util::hex_encode(&m.payload[..m.payload.len().min(48)])
-                    } else {
-                        String::from_utf8_lossy(&m.payload[..m.payload.len().min(200)])
-                            .replace('\n', " ")
-                    };
+                    let preview = ws_repeater_preview(&m.opcode, &m.payload);
                     ui.label(
                         RichText::new(format!(
                             "{arrow}  {}  {} B  {preview}",
@@ -4712,6 +4786,61 @@ mod tests {
             back.repeaters[0].response.as_deref(),
             Some("HTTP/1.1 200 OK\r\n\r\n")
         );
+    }
+
+    #[test]
+    fn a_graphql_subscription_message_reads_as_its_operation_with_the_raw_frame() {
+        let raw = r#"{"id":"1","type":"subscribe","payload":{"query":"subscription { tick }"}}"#;
+        let text = ws_payload_text(raw);
+        assert!(
+            text.starts_with("GraphQL operation: subscribe (id 1)\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("# Operation\nsubscription { tick }\n"),
+            "{text}"
+        );
+        assert!(text.ends_with(&format!("# Raw message\n{raw}")), "{text}");
+        assert_eq!(ws_payload_text("plain chat"), "plain chat");
+    }
+
+    #[test]
+    fn a_subscription_message_lists_its_stream_by_operation_id() {
+        let row = |id: u64, dir: &str, text: &str| (id, dir.to_string(), text.to_string());
+        let rows = vec![
+            row(1, "outgoing", r#"{"type":"connection_init"}"#),
+            row(
+                2,
+                "outgoing",
+                r#"{"id":"1","type":"subscribe","payload":{"query":"subscription { m }"}}"#,
+            ),
+            row(
+                3,
+                "outgoing",
+                r#"{"id":"2","type":"subscribe","payload":{"query":"subscription { n }"}}"#,
+            ),
+            row(
+                4,
+                "incoming",
+                r#"{"id":"1","type":"next","payload":{"data":{"m":1}}}"#,
+            ),
+            row(5, "incoming", "plain chat"),
+            row(6, "incoming", r#"{"id":"1","type":"complete"}"#),
+        ];
+        let s = ws_stream_text(&rows, "1", 4).expect("stream of three");
+        assert!(s.contains("# Stream (id 1): 3 messages"), "{s}");
+        assert!(s.contains("#2 outgoing subscribe\n"), "{s}");
+        assert!(s.contains("#4 incoming next (selected)\n"), "{s}");
+        assert!(s.contains("#6 incoming complete\n"), "{s}");
+        assert!(!s.contains("#3"), "another stream is not listed: {s}");
+        // The Repeater history line leads with the summary; others are as before.
+        let p = ws_repeater_preview("text", rows[1].2.as_bytes());
+        assert!(p.starts_with("[GraphQL operation: subscribe"), "{p}");
+        assert!(p.ends_with(r#""subscription { m }"}}"#), "{p}");
+        assert_eq!(ws_repeater_preview("text", b"plain\nchat"), "plain chat");
+        assert_eq!(ws_repeater_preview("binary", &[0xde, 0xad]), "dead");
+        // A stream of one message gets no listing.
+        assert_eq!(ws_stream_text(&rows, "2", 3), None);
     }
 
     #[test]

@@ -253,6 +253,7 @@ pub fn scan_list<'a, S: TimedSend>(
     Outcome::Miss
 }
 
+pub mod client_desync;
 pub mod code;
 pub mod os;
 pub mod smuggling;

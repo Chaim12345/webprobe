@@ -15,10 +15,18 @@ use webprobe_support::util::spawn_named;
 use crate::ServerState;
 use crate::ops;
 use crate::routes::{self, IncomingRequest, Response};
-use crate::store::{self, MAX_UPLOAD_BYTES};
+use crate::store::MAX_UPLOAD_BYTES;
 
 /// Following the REST API's `MAX_API_CLIENTS` (design §6).
 pub const MAX_CLIENTS: usize = 32;
+/// Live feeds open at once (#1376 item 3). A feed holds its client slot for
+/// as long as it is open, so feeds get their own lower cap: half the
+/// client slots always stay free for ordinary requests.
+pub const MAX_FEEDS: usize = MAX_CLIENTS / 2;
+const _: () = assert!(
+    MAX_FEEDS < MAX_CLIENTS,
+    "feeds must leave client slots free"
+);
 const MAX_HEAD_BYTES: usize = 64 * 1024;
 const READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
@@ -79,7 +87,7 @@ pub fn accept_loop(listener: TcpListener, state: Arc<ServerState>) {
     for stream in listener.incoming().flatten() {
         // Bound the number of client threads so unauthenticated sockets
         // cannot exhaust them (the REST API's client-slot pattern).
-        if !acquire_client_slot(&active) {
+        if !acquire_slot(&active, MAX_CLIENTS) {
             drop(stream);
             continue;
         }
@@ -91,10 +99,11 @@ pub fn accept_loop(listener: TcpListener, state: Arc<ServerState>) {
     }
 }
 
-fn acquire_client_slot(active: &Arc<AtomicUsize>) -> bool {
+/// Take one of `max` slots counted by `active`, or false when all are taken.
+fn acquire_slot(active: &AtomicUsize, max: usize) -> bool {
     let mut count = active.load(Ordering::Acquire);
     loop {
-        if count >= MAX_CLIENTS {
+        if count >= max {
             return false;
         }
         match active.compare_exchange_weak(count, count + 1, Ordering::AcqRel, Ordering::Acquire) {
@@ -267,45 +276,53 @@ fn respond(stream: &mut TcpStream, response: &Response) {
 /// idle feed as dead; well under the connection's write timeout.
 const SSE_KEEPALIVE: std::time::Duration = std::time::Duration::from_secs(25);
 
-/// Serve the feed (§9): subscribe under a short lock, replay every op
-/// after `since` from the log WITHOUT the lock, then stream live ops
-/// until the client disconnects or falls more than SSE_QUEUE_DEPTH ops
-/// behind. Commits broadcast under the same lock, so every op committed
-/// after the subscribe lands in the queue in seq order, and the unlocked
-/// read (r2 finding 1: a whole-log read under the global lock stalled
-/// every project's commits) can only duplicate into the queue, which
-/// pump dedups.
+/// A held live-feed slot, released when the feed ends.
+struct FeedSlot<'a>(&'a AtomicUsize);
+
+impl Drop for FeedSlot<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// Serve the feed (§9): under one short lock, subscribe and copy every op
+/// after `since` from the in-memory log (#1376 item 1), then stream live
+/// ops until the client disconnects or falls more than SSE_QUEUE_DEPTH
+/// ops behind. Commits broadcast under the same lock, so the copy and the
+/// queue meet exactly at the subscribe: nothing is missed and nothing is
+/// sent twice. The copy is a memory clone bounded by the op-log cap, not
+/// the disk read that r2 finding 1 moved out of the lock.
 fn serve_event_stream(mut stream: TcpStream, state: &ServerState, id: &str, since: u64) {
     use std::io::Write;
-    let pdir = store::projects_dir(&state.data_dir).join(id);
+    if !acquire_slot(&state.feeds, MAX_FEEDS) {
+        let response = Response::json_error(
+            503,
+            &format!("this server already serves {MAX_FEEDS} live feeds; retry later"),
+        );
+        respond(&mut stream, &response);
+        return;
+    }
+    let _slot = FeedSlot(&state.feeds);
     if let Err(response) = routes::ensure_runtime(state, id) {
         respond(&mut stream, &response);
         return;
     }
-    let receiver = {
+    let (receiver, backlog) = {
         let mut registry = state.projects.lock();
         let runtime = registry.get_mut(id).expect("loaded above");
-        runtime.subscribe()
+        (runtime.subscribe(), runtime.backlog_since(since))
     };
     let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\
                 Cache-Control: no-store\r\nConnection: close\r\n\r\n";
-    let records = match ops::ops_since(&pdir, since) {
-        Ok(Some(records)) => records,
+    let Some(records) = backlog else {
         // Slice 4's compaction can drop a requested range; the client
         // must resync from a fresh snapshot (R2, contract in place).
-        Ok(None) => {
-            if stream.write_all(head.as_bytes()).is_ok() {
-                let _ = stream.write_all(
-                    b"event: resync\ndata: {\"reason\":\"the requested range was compacted\"}\n\n",
-                );
-            }
-            return;
+        if stream.write_all(head.as_bytes()).is_ok() {
+            let _ = stream.write_all(
+                b"event: resync\ndata: {\"reason\":\"the requested range was compacted\"}\n\n",
+            );
         }
-        Err(e) => {
-            let response = Response::json_error(500, &format!("the op log could not be read: {e}"));
-            respond(&mut stream, &response);
-            return;
-        }
+        return;
     };
     if stream.write_all(head.as_bytes()).is_err() {
         return;
@@ -400,6 +417,46 @@ mod tests {
         client.read_to_string(&mut body).expect("read");
         assert!(body.contains("\"seq\":3"), "{body}");
         assert!(!body.contains("\"seq\":2"), "{body}");
+    }
+
+    #[test]
+    fn feeds_have_their_own_cap_below_the_client_cap() {
+        let feeds = AtomicUsize::new(0);
+        for _ in 0..MAX_FEEDS {
+            assert!(acquire_slot(&feeds, MAX_FEEDS));
+        }
+        assert!(!acquire_slot(&feeds, MAX_FEEDS), "past the cap");
+        drop(FeedSlot(&feeds));
+        assert!(
+            acquire_slot(&feeds, MAX_FEEDS),
+            "a closed feed frees its slot"
+        );
+    }
+
+    #[test]
+    fn a_feed_past_the_cap_is_refused_with_503() {
+        let state = Arc::new(ServerState::new(crate::test_dir("feed-cap")));
+        state.feeds.store(MAX_FEEDS, Ordering::SeqCst);
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+        let addr = listener.local_addr().expect("addr");
+        let server = Arc::clone(&state);
+        let worker = spawn_named("teamserver-feed-cap-test", move || {
+            let (stream, _) = listener.accept().expect("accept");
+            serve_event_stream(stream, &server, "no-such-project", 0);
+        });
+        let mut client = TcpStream::connect(addr).expect("connect");
+        client
+            .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .expect("timeout");
+        let mut body = String::new();
+        client.read_to_string(&mut body).expect("read");
+        worker.join().expect("worker");
+        assert!(body.starts_with("HTTP/1.1 503"), "{body}");
+        assert_eq!(
+            state.feeds.load(Ordering::SeqCst),
+            MAX_FEEDS,
+            "a refused feed takes no slot"
+        );
     }
 
     #[test]

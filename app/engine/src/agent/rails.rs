@@ -85,6 +85,10 @@ pub enum Tool {
     ExchangeRead,
     SendOne,
     FindingsWrite,
+    /// #1388: a Sniper attack, each request one counted send.
+    IntruderAttack,
+    /// #1388: the passive checks over one exchange; sends nothing.
+    ScannerPassive,
 }
 
 impl Tool {
@@ -94,6 +98,8 @@ impl Tool {
             Tool::ExchangeRead => "proxy.exchange_read",
             Tool::SendOne => "agent.send_one",
             Tool::FindingsWrite => "findings.write",
+            Tool::IntruderAttack => "intruder.attack",
+            Tool::ScannerPassive => "scanner.passive",
         }
     }
 
@@ -104,6 +110,8 @@ impl Tool {
             "proxy.exchange_read" => Some(Tool::ExchangeRead),
             "agent.send_one" => Some(Tool::SendOne),
             "findings.write" => Some(Tool::FindingsWrite),
+            "intruder.attack" => Some(Tool::IntruderAttack),
+            "scanner.passive" => Some(Tool::ScannerPassive),
             _ => None,
         }
     }
@@ -145,7 +153,7 @@ pub fn check_call(call: &ToolCall, usage: &BudgetUse, budgets: &Budgets) -> Resu
         return Err(Denial::Budget(BudgetKind::ResponseBytes));
     }
     let tool = Tool::from_name(&call.tool).ok_or_else(|| Denial::UnknownTool(call.tool.clone()))?;
-    if tool == Tool::SendOne && usage.sends >= budgets.max_sends {
+    if matches!(tool, Tool::SendOne | Tool::IntruderAttack) && usage.sends >= budgets.max_sends {
         return Err(Denial::Budget(BudgetKind::Sends));
     }
     Ok(tool)
@@ -193,7 +201,7 @@ mod tests {
             Ok(Tool::HistoryList)
         );
         assert!(matches!(
-            check_call(&call("intruder.attack"), &usage, &budgets),
+            check_call(&call("intruder.run_everything"), &usage, &budgets),
             Err(Denial::UnknownTool(_))
         ));
         usage.turns = 32;
@@ -207,7 +215,15 @@ mod tests {
             check_call(&call("agent.send_one"), &usage, &budgets),
             Err(Denial::Budget(BudgetKind::Sends))
         );
+        assert_eq!(
+            check_call(&call("intruder.attack"), &usage, &budgets),
+            Err(Denial::Budget(BudgetKind::Sends))
+        );
         // A spent send budget does not stop the read-only tools.
+        assert_eq!(
+            check_call(&call("scanner.passive"), &usage, &budgets),
+            Ok(Tool::ScannerPassive)
+        );
         assert_eq!(
             check_call(&call("proxy.history_list"), &usage, &budgets),
             Ok(Tool::HistoryList)

@@ -455,7 +455,7 @@ pub fn crawl_expanding_in(
     let skipped_before = memory.skipped;
     while let Some((path, depth)) = queue.pop_front() {
         // Maximum crawl time / request count (R-11).
-        if shared.scan.stop.load(Ordering::SeqCst) || limits.exhausted(started, out.len()) {
+        if shared.scan.run().stop.load(Ordering::SeqCst) || limits.exhausted(started, out.len()) {
             complete = false;
             break;
         }
@@ -486,7 +486,11 @@ pub fn crawl_expanding_in(
         }
         out.push(e);
         // The pause between pages ends at once on a stop (AR-06).
-        shared.scan.stop.sleep(std::time::Duration::from_millis(10));
+        shared
+            .scan
+            .run()
+            .stop
+            .sleep(std::time::Duration::from_millis(10));
     }
     // A crawl that filled its location limit may have dropped links.
     if complete && seen.len() < limits.max_locations {
@@ -1194,7 +1198,7 @@ impl DomRoute {
         let req = &event["request"];
         let url = req["url"].as_str().unwrap_or("");
         let method = req["method"].as_str().unwrap_or("");
-        if self.shared.scan.stop.load(Ordering::SeqCst)
+        if self.shared.scan.run().stop.load(Ordering::SeqCst)
             || self.sent >= DOM_MAX_REQUESTS_PER_PROBE
             || !same_origin(url, &self.origin)
             || !matches!(method, "GET" | "HEAD")
@@ -1285,7 +1289,7 @@ impl DomRoute {
         }
         raw.push_str("\r\n");
         crate::tasks::wait_while_paused(&self.shared);
-        if self.shared.scan.stop.load(Ordering::SeqCst) {
+        if self.shared.scan.run().stop.load(Ordering::SeqCst) {
             return blocked();
         }
         self.sent += 1;
@@ -1873,7 +1877,7 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> Result<Vec<SeenRe
         let mut form_keys: BTreeSet<String> = BTreeSet::new();
         let mut clicked: BTreeSet<String> = BTreeSet::new();
         while let Some((url, depth)) = queue.pop_front() {
-            if shared.scan.stop.load(Ordering::SeqCst)
+            if shared.scan.run().stop.load(Ordering::SeqCst)
                 || pages >= limits.max_locations
                 || limits.exhausted(started, pages)
             {
@@ -1978,7 +1982,7 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> Result<Vec<SeenRe
             let sigs: Vec<String> = eval_json(&mut cdp, CLICKABLES_JS).unwrap_or_default();
             let mut done = 0;
             for (idx, sig) in sigs.iter().enumerate() {
-                if done >= MAX_CLICKS_PER_PAGE || shared.scan.stop.load(Ordering::SeqCst) {
+                if done >= MAX_CLICKS_PER_PAGE || shared.scan.run().stop.load(Ordering::SeqCst) {
                     break;
                 }
                 if !clicked.insert(sig.clone()) {
@@ -3139,7 +3143,7 @@ fn dom_probe_with_binary(
     }
     let stop = shared.clone();
     let _permit = budget
-        .acquire_browser(&move || stop.scan.stop.load(Ordering::SeqCst))
+        .acquire_browser(&move || stop.scan.run().stop.load(Ordering::SeqCst))
         .ok_or(DomProbeError::StoppedWaitingForBrowser)?;
     let bin = binary.map_err(DomProbeError::Binary)?;
     let rest = url.split_once("://").map(|x| x.1).unwrap_or(url);
@@ -3205,7 +3209,7 @@ fn dom_probe_with_binary(
     let result = (|| {
         let mut ws_url = None;
         for _ in 0..75 {
-            if shared.scan.stop.load(Ordering::SeqCst) {
+            if shared.scan.run().stop.load(Ordering::SeqCst) {
                 return Err(DomProbeError::Stopped);
             }
             if let Some(list) = http_get_local(dport, "/json/list") {
@@ -3250,7 +3254,7 @@ fn dom_probe_with_binary(
             "Page.addScriptToEvaluateOnNewDocument",
             serde_json::json!({"source": dom_instrument_js(url, canary, stored)}),
         )?;
-        if shared.scan.stop.load(Ordering::SeqCst) {
+        if shared.scan.run().stop.load(Ordering::SeqCst) {
             return Err(DomProbeError::StoppedBeforeStored);
         }
         // Count an optional stored submission against the same per-probe
@@ -3261,7 +3265,7 @@ fn dom_probe_with_binary(
             stored,
             submit,
         )?;
-        if shared.scan.stop.load(Ordering::SeqCst) {
+        if shared.scan.run().stop.load(Ordering::SeqCst) {
             return Err(DomProbeError::StoppedBeforeNavigation);
         }
         let base = url.split('#').next().unwrap_or(url);
@@ -3283,11 +3287,11 @@ fn dom_probe_with_binary(
         let mut hits = Vec::<DomHit>::new();
         let mut evaluation_failed = false;
         for _ in 0..25 {
-            if shared.scan.stop.load(Ordering::SeqCst) {
+            if shared.scan.run().stop.load(Ordering::SeqCst) {
                 break;
             }
             cdp.pump(100);
-            if shared.scan.stop.load(Ordering::SeqCst) {
+            if shared.scan.run().stop.load(Ordering::SeqCst) {
                 break;
             }
             match eval_json::<Vec<DomHit>>(&mut cdp, "JSON.stringify(window.__wpDomHits || [])") {
@@ -3312,7 +3316,7 @@ fn dom_probe_with_binary(
                 }
             }
         }
-        let cancelled = shared.scan.stop.load(Ordering::SeqCst);
+        let cancelled = shared.scan.run().stop.load(Ordering::SeqCst);
         let response = cdp
             .dom_route
             .as_ref()
@@ -3401,7 +3405,7 @@ mod dom_route_tests {
                 }
             }
             if mode == "cancelled" {
-                shared.scan.stop.store(true, Ordering::SeqCst);
+                shared.scan.run().stop.store(true, Ordering::SeqCst);
             }
             let calls = AtomicUsize::new(0);
             let binary = if mode == "missing" {
@@ -3452,7 +3456,7 @@ mod dom_route_tests {
             false,
             "stored",
             || {
-                shared.scan.stop.store(true, Ordering::SeqCst);
+                shared.scan.run().stop.store(true, Ordering::SeqCst);
                 Ok(())
             },
         );
@@ -3644,7 +3648,7 @@ mod dom_route_tests {
                 }
                 write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
             }
-            stop.scan.stop.store(true, Ordering::SeqCst);
+            stop.scan.run().stop.store(true, Ordering::SeqCst);
         })
     }
 

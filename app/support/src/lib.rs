@@ -3,6 +3,7 @@
 //! HTTP utilities, MIME, bodies, TLS, passive-check support and the
 //! poison-tolerant sync wrappers.
 
+pub mod alt_svc;
 pub mod body;
 pub mod cancel;
 pub mod charset;
@@ -12,6 +13,7 @@ pub mod diagnostics;
 pub mod dns;
 pub mod ext;
 pub mod grpc;
+pub mod graphql_ws;
 pub mod haraka;
 mod haraka_tables;
 pub mod hash_list;

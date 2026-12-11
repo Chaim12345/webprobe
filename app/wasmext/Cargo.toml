@@ -37,6 +37,9 @@ wasmtime = { version = "48.0.11", optional = true, default-features = false, fea
 
 [dev-dependencies]
 tempfile = "3"
+# Fuzz targets (design 8): module bytes and host-call arguments. Already a
+# core dev-dependency, so no new third-party dependency.
+bolero = "0.13"
 # The host tests build their modules from WAT so no committed binary or
 # guest toolchain is needed (the CI-built sample guest is slice d, design
 # §6.8).
