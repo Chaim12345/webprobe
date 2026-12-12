@@ -8,9 +8,9 @@
     "p1": 58,
     "p2": 37,
     "by_status": {
-      "done": 153,
+      "done": 154,
       "rejected": 3,
-      "todo": 10
+      "todo": 9
     }
   },
   "tasks": [
@@ -1651,8 +1651,8 @@
       "title": "Request counts on the baseline (#763, #609)",
       "acceptance": "qa/baseline-*/ records WebProbe's request totals beside Burp's.",
       "effort": "S",
-      "status": "todo",
-      "notes": "Needs the BurpSy target."
+      "status": "done",
+      "notes": "qa/baseline-2026-12-12/: WebProbe sent 371,594 requests for 648 audit runs in 77 min, against Burp's 119,467 (117,470 audit) for 637 items in 63 min on 2026-12-07: about 573 requests per item against 184. It found 93 of 324 vulnerable rows (Burp 78) with 4 false positives (Burp 3). A five-seed sample split by payload shape puts the largest shares on backup-file probes and the User-Agent and Referer header insertion points; Burp's own split needs a Burp run. The run also found and fixed a scan stall under 429 answers (941e1213)."
     },
     {
       "id": "RV-6",

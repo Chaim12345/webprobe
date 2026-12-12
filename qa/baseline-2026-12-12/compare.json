@@ -1,0 +1,410 @@
+{
+ "rows_vulnerable": 324,
+ "rows_safe": 329,
+ "rows_vulnerable_get_seeded": 270,
+ "burp": {
+  "found": 0,
+  "false_positive": 0,
+  "issues": 0,
+  "metrics": {}
+ },
+ "webprobe": {
+  "found": 93,
+  "false_positive": 4,
+  "issues": 490
+ },
+ "burp_only": [],
+ "webprobe_only": [
+  [
+   "/",
+   "HTTP TRACE method is enabled"
+  ],
+  [
+   "/account",
+   "Cross-site scripting (reflected)"
+  ],
+  [
+   "/an/bad-charset",
+   "HTML uses unrecognized charset"
+  ],
+  [
+   "/an/cookie-no-httponly",
+   "Cookie without HttpOnly flag set"
+  ],
+  [
+   "/an/cross-domain-script",
+   "Cross-domain script include"
+  ],
+  [
+   "/an/csp/allowlisted",
+   "Content security policy: allowlisted script resources"
+  ],
+  [
+   "/an/csp/malformed",
+   "Content security policy: malformed syntax"
+  ],
+  [
+   "/an/csp/untrusted-script",
+   "Content security policy: allows untrusted script execution"
+  ],
+  [
+   "/an/csp/untrusted-style",
+   "Content security policy: allows untrusted style execution"
+  ],
+  [
+   "/an/disclosure/cc",
+   "Credit card numbers disclosed"
+  ],
+  [
+   "/an/disclosure/email",
+   "Email addresses disclosed"
+  ],
+  [
+   "/an/disclosure/private-ip",
+   "Private IP addresses disclosed"
+  ],
+  [
+   "/an/disclosure/source",
+   "Source code disclosure"
+  ],
+  [
+   "/an/disclosure/ssn",
+   "Social security numbers disclosed"
+  ],
+  [
+   "/api/data",
+   "Cross-origin resource sharing: arbitrary origin trusted"
+  ],
+  [
+   "/clientaccesspolicy.xml",
+   "Silverlight cross-domain policy"
+  ],
+  [
+   "/comment",
+   "Input returned in response (stored)"
+  ],
+  [
+   "/crlf/r/home",
+   "HTTP response header injection"
+  ],
+  [
+   "/crlf/ref",
+   "HTTP response header injection"
+  ],
+  [
+   "/crossdomain.xml",
+   "Flash cross-domain policy"
+  ],
+  [
+   "/directory",
+   "LDAP injection"
+  ],
+  [
+   "/directory/login",
+   "LDAP injection"
+  ],
+  [
+   "/dm/docdomain",
+   "Document domain manipulation (DOM-based)"
+  ],
+  [
+   "/dm/dos",
+   "Denial of service (DOM-based)"
+  ],
+  [
+   "/dm/json",
+   "Client-side JSON injection (DOM-based)"
+  ],
+  [
+   "/dm/link",
+   "Link manipulation (DOM-based)"
+  ],
+  [
+   "/dm/proto",
+   "Client-side prototype pollution"
+  ],
+  [
+   "/dm/prssi",
+   "Path-relative style sheet import"
+  ],
+  [
+   "/dm/template-bind",
+   "Client-side template injection"
+  ],
+  [
+   "/dm/template-reflected",
+   "Client-side template injection"
+  ],
+  [
+   "/dm/webmsg",
+   "HTML5 web message manipulation (DOM-based)"
+  ],
+  [
+   "/dm/websocket",
+   "WebSocket URL poisoning (DOM-based)"
+  ],
+  [
+   "/dm/xpath",
+   "Client-side XPath injection (DOM-based)"
+  ],
+  [
+   "/dom/cookie",
+   "Cookie manipulation (DOM-based)"
+  ],
+  [
+   "/dom/eval",
+   "JavaScript injection (DOM-based)"
+  ],
+  [
+   "/dom/innerhtml",
+   "Cross-site scripting (DOM-based)"
+  ],
+  [
+   "/dom/storage",
+   "HTML5 storage manipulation (DOM-based)"
+  ],
+  [
+   "/echo",
+   "HTTP response header injection"
+  ],
+  [
+   "/fn/reflect/checkout",
+   "Form action hijacking (reflected)"
+  ],
+  [
+   "/fn/reflect/theme",
+   "CSS injection (reflected)"
+  ],
+  [
+   "/fn/reflect/widget",
+   "Client-side HTTP parameter pollution (reflected)"
+  ],
+  [
+   "/fr/documents",
+   "File path manipulation"
+  ],
+  [
+   "/frag/comments",
+   "Cross-site scripting (stored)"
+  ],
+  [
+   "/frag/img",
+   "Cross-site scripting (reflected)"
+  ],
+  [
+   "/graphql",
+   "GraphQL endpoint discovered"
+  ],
+  [
+   "/greet",
+   "Server-side template injection"
+  ],
+  [
+   "/hd/cache-poison",
+   "Web cache poisoning"
+  ],
+  [
+   "/hd/dup-cookie",
+   "Duplicate cookies set"
+  ],
+  [
+   "/ij/books",
+   "SQL injection"
+  ],
+  [
+   "/ij/dberr/clickhouse/accounts",
+   "SQL injection"
+  ],
+  [
+   "/ij/dberr/firebird/accounts",
+   "SQL injection"
+  ],
+  [
+   "/ij/dberr/h2/accounts",
+   "SQL injection"
+  ],
+  [
+   "/ij/dberr/hsqldb/accounts",
+   "SQL injection"
+  ],
+  [
+   "/ij/dberr/snowflake/accounts",
+   "SQL injection"
+  ],
+  [
+   "/ij/dberr/sqlite/accounts",
+   "SQL injection"
+  ],
+  [
+   "/ij/dyn/catalog",
+   "SQL injection"
+  ],
+  [
+   "/ij/dyn/members",
+   "SQL injection"
+  ],
+  [
+   "/ij/net/hosts",
+   "SQL injection"
+  ],
+  [
+   "/ij/sqli/union-echo",
+   "SQL injection"
+  ],
+  [
+   "/ij/stacked/mysql/items",
+   "SQL injection"
+  ],
+  [
+   "/ij/stacked/single/items",
+   "SQL injection"
+  ],
+  [
+   "/ij/union/cars",
+   "SQL injection"
+  ],
+  [
+   "/ij/union/cars-noorder",
+   "SQL injection"
+  ],
+  [
+   "/ij/union/staff",
+   "SQL injection"
+  ],
+  [
+   "/ij/xss/decode/url",
+   "Cross-site scripting (reflected)"
+  ],
+  [
+   "/login",
+   "SQL injection"
+  ],
+  [
+   "/nullbyte/comments",
+   "Cross-site scripting (stored)"
+  ],
+  [
+   "/ping",
+   "OS command injection"
+  ],
+  [
+   "/products",
+   "SQL injection"
+  ],
+  [
+   "/profile",
+   "Link manipulation (reflected)"
+  ],
+  [
+   "/px/getpw",
+   "Password submitted using GET method"
+  ],
+  [
+   "/px/longredirect",
+   "Long redirection response"
+  ],
+  [
+   "/px/referer",
+   "Cross-domain Referer leakage"
+  ],
+  [
+   "/px/xdomain",
+   "Cross-domain POST"
+  ],
+  [
+   "/redirect",
+   "Open redirection (reflected)"
+  ],
+  [
+   "/redirect/origin",
+   "Open redirection (reflected)"
+  ],
+  [
+   "/rf/article",
+   "Referer-dependent response"
+  ],
+  [
+   "/rf/backup/notes.txt",
+   "Backup file"
+  ],
+  [
+   "/rf/catalogue",
+   "User agent-dependent response"
+  ],
+  [
+   "/rf/greeting",
+   "Input returned in response (reflected)"
+  ],
+  [
+   "/rm/api-docs",
+   "OpenAPI definition found (passive scan check)"
+  ],
+  [
+   "/rm/catalog",
+   "Cross-origin resource sharing"
+  ],
+  [
+   "/rm/upload",
+   "File upload functionality"
+  ],
+  [
+   "/robots.txt",
+   "Robots.txt file"
+  ],
+  [
+   "/search",
+   "Cross-site scripting (reflected)"
+  ],
+  [
+   "/search/xpath",
+   "XPath injection"
+  ],
+  [
+   "/st/bookmark",
+   "Link manipulation (stored)"
+  ],
+  [
+   "/st/feedback",
+   "Input returned in response (stored)"
+  ],
+  [
+   "/st/form",
+   "Form action hijacking (stored)"
+  ],
+  [
+   "/st/note",
+   "Cross-site scripting (stored)"
+  ],
+  [
+   "/st/theme",
+   "CSS injection (stored)"
+  ],
+  [
+   "/st/widget",
+   "Client-side HTTP parameter pollution (stored)"
+  ],
+  [
+   "/swagger.json",
+   "OpenAPI definition found (active scan check)"
+  ]
+ ],
+ "burp_false_positives": [],
+ "webprobe_false_positives": [
+  [
+   "/dm/safe/domdata",
+   "DOM data manipulation (DOM-based)"
+  ],
+  [
+   "/ij/net/ping",
+   "SQL injection"
+  ],
+  [
+   "/safe/frag/img/inert",
+   "Cross-site scripting (reflected)"
+  ],
+  [
+   "/wsip/safe/echo-headers",
+   "Spoofable client IP address"
+  ]
+ ]
+}
