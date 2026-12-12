@@ -6923,6 +6923,109 @@ fn a_frequent_cookie_raising_an_mk_built_issue_keeps_its_full_audit() {
     assert!(points.iter().all(|(_, p)| p == "q cookie"), "{points:?}");
 }
 
+/// JWT attacks: a forged token is accepted only when it gets the original
+/// token's response. `/safe` rejects a forged "none" or "jwk" token with an
+/// "unsupported algorithm" 401 that differs from the control's "signature
+/// mismatch" 401; that difference alone once raised both issues.
+#[test]
+fn a_jwt_rejected_with_a_different_message_is_not_accepted() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::Ordering;
+    const HS256: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
+    const ALICE: &str = "eyJzdWIiOiJhbGljZSJ9";
+    const SIG: &str = "c2lnbmF0dXJlLWJ5dGVzLWhlcmU";
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 16384];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).to_string();
+            let path = head.split(' ').nth(1).unwrap_or("").to_string();
+            let token = head
+                .lines()
+                .find_map(|l| l.strip_prefix("Authorization: Bearer "))
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let parts: Vec<&str> = token.split('.').collect();
+            let (status, body) = if parts.len() != 3 {
+                ("401 Unauthorized", "no bearer token")
+            } else if path == "/vuln" {
+                // Never checks the header or the signature.
+                if parts[1] == ALICE {
+                    ("200 OK", "Welcome, alice")
+                } else {
+                    ("401 Unauthorized", "signature mismatch")
+                }
+            } else if parts[0] != HS256 {
+                ("401 Unauthorized", "unsupported algorithm")
+            } else if parts[1] == ALICE && parts[2] == SIG {
+                ("200 OK", "Welcome, alice")
+            } else {
+                ("401 Unauthorized", "signature mismatch")
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let shared = net::Shared::in_memory();
+    shared.scan_cfg.concurrency.store(1, Ordering::SeqCst);
+    {
+        let cfg_slot = crate::scan_config::shared_config(&shared);
+        let mut cfg = cfg_slot.lock();
+        for (id, ..) in crate::scan::check_catalogue() {
+            if !id.starts_with("active.jwt") {
+                cfg.disabled_checks.insert(id.into());
+            }
+        }
+    }
+    for (i, path) in ["/vuln", "/safe"].into_iter().enumerate() {
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {HS256}.{ALICE}.{SIG}\r\n\r\n"
+        );
+        let entry = HistEntry {
+            id: i as u64 + 1,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: path.into(),
+            status: "200".into(),
+            req_raw: req.into_bytes().into(),
+            ..Default::default()
+        };
+        start_active_scan(shared.clone(), entry, &[], &[]);
+        let t0 = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(120) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!shared.scan.is_busy(), "scan did not finish");
+    }
+    let found: Vec<(String, String)> = shared
+        .issues
+        .lock()
+        .iter()
+        .filter(|i| i.name.starts_with("JWT"))
+        .map(|i| (i.path.clone(), i.name.clone()))
+        .collect();
+    assert!(
+        found.iter().all(|(p, _)| p == "/vuln"),
+        "issues on the safe endpoint: {found:?}"
+    );
+    for name in ["JWT signature not verified", "JWT none algorithm supported"] {
+        assert!(
+            found.iter().any(|(p, n)| p == "/vuln" && n == name),
+            "{name} missing: {found:?}"
+        );
+    }
+}
+
 /// scanner.audit_optimization.skip_ineffective_checks: file path traversal
 /// is not tried on a base value holding a character no file name holds,
 /// and is when the setting is off.

@@ -199,17 +199,37 @@ impl PointCheck for JwtAttacks {
         let rounds = cx.settings.accuracy.rounds();
         let accepted = |attack: &str| -> bool {
             let mut c = webprobe_variations::Comparator::new(&base, &control_fp);
+            // The forged token must also get the original's response: a
+            // rejection that merely differs from the control's rejection
+            // (an "unsupported algorithm" 401 beside a "signature
+            // mismatch" 401) is not acceptance.
+            let mut like_original: Option<webprobe_variations::Comparator> = None;
             for _ in 0..rounds {
                 let Some(a) = send(attack) else { return false };
-                c.add_a(&webprobe_variations::fingerprint(&a));
+                let a_fp = webprobe_variations::fingerprint(&a);
+                c.add_a(&a_fp);
                 if !c.distinguishable() {
                     return false;
                 }
                 let Some(o) = send(&token.raw) else {
                     return false;
                 };
-                c.add_a(&webprobe_variations::fingerprint(&o));
+                let o_fp = webprobe_variations::fingerprint(&o);
+                c.add_a(&o_fp);
                 if !c.distinguishable() {
+                    return false;
+                }
+                let lo = match like_original.as_mut() {
+                    Some(lo) => {
+                        lo.add_b(&a_fp);
+                        lo
+                    }
+                    None => {
+                        like_original.insert(webprobe_variations::Comparator::new(&base, &a_fp))
+                    }
+                };
+                lo.add_a(&o_fp);
+                if lo.distinguishable() {
                     return false;
                 }
             }
