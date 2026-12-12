@@ -302,3 +302,11 @@ Not found alone:
 - `/ij/dialect/{mysql,mysql-filtered,oracle,sqlite,db2,h2,hsqldb}/*`: answered identically whatever happens, so only time tells, and the target simulates each engine strictly (catalog, schema, the engine's own delay primitive). WebProbe's MySQL payload `(select*from(select(sleep(n)))a)` gets no delay from it. Burp's time-based list (`Zelh`, ported unchanged) holds MySQL, MSSQL and PostgreSQL payloads only; there is none for Oracle, SQLite, H2, HSQLDB or DB2, and no heavy-query fallback.
 - `/ij/xss/decode/{html,backslash,overlong,invalid}`: the server strips `<` and `>` and then decodes HTML entities, `\xHH`, overlong UTF-8 or unvalidated three-byte UTF-8. Burp's reflected-XSS chain (`Zcyd`, ported unchanged) sends each payload raw, `%xx`-encoded and NUL-prefixed only, so none of these decodings is exercised. (`/ij/xss/decode/url` is found, through the `%xx` form.)
 - `/cx/banner/view`: the value lands in a JSON response that a page script inserts with `innerHTML`; a JSON response is not markup, so this is DOM-based and needs the browser-driven DOM analysis.
+
+## More rows, re-scanned one URL at a time (build `bdbea7a7`)
+
+- Database connection string disclosed, `/api/debug`: the response holds `mysql://user:password@host/db`. Burp's rule (`Zbjg`, ported) parses ADO/ODBC `key=value;` strings (`Server=...;Database=...;Pwd=...`) and has no URI form, so neither scanner reports it.
+- SSI injection, `/include`: the page processes only `<!--#if expr="..." -->` blocks; Burp's probe (`Zexx`, ported) is `#set` plus `#echo`, which the page leaves untouched.
+- SSI injection, `/esi`: the page processes only `<!--esi ...-->` comments. WebProbe has no ESI probe, and nothing here shows whether Burp has one; added to the questions for the Burp session (#1455).
+- Spoofable client IP address, `/wsip/whoami`: the page trusts `X-Real-IP`; Burp's check (ported) toggles only `X-Forwarded-For`, which the page ignores. `/an/spoofable-ip` answers `ok` with or without the header, so there is no difference to measure.
+- Unidentified code injection, `/note`: reported as Server-side template injection (an expression in template delimiters is evaluated), the more specific type.
