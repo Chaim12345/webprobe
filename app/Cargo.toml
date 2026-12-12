@@ -129,6 +129,7 @@ members = [
     "report",
     "rt",
     "scan_state",
+    "sdk",
     "session",
     "setup_page",
     "stored",

@@ -321,6 +321,10 @@ fn handle(
         }
         #[cfg(feature = "agent")]
         ("POST", ["v0.1", "tools", "call"]) => tools_call(&mut stream, shared, &request.body),
+        #[cfg(feature = "agent")]
+        ("GET", ["v0.1", "openapi.json"]) => {
+            respond(&mut stream, 200, "OK", crate::openapi::document("/"))
+        }
         ("GET", ["v0.1", "dashboard"]) => dashboard_shell(&mut stream),
         ("GET", ["v0.1", "dashboard", "data"]) => dashboard_data(&mut stream, shared, state),
         ("GET", ["v0.1", "dashboard", "issue", id]) => dashboard_issue(&mut stream, shared, id),

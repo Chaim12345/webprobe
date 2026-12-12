@@ -1,0 +1,13 @@
+[package]
+name = "webprobe-sdk"
+# Never published: a client for the WebProbe REST API.
+publish = false
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json = { workspace = true }

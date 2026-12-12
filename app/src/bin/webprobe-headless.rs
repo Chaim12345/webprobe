@@ -100,7 +100,7 @@ use webprobe_core::decoder_ops;
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]\n  webprobe-headless tools\n  webprobe-headless tool NAME [JSON] [--origins URL]... [--project NAME]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]\n  webprobe-headless tools\n  webprobe-headless tool NAME [JSON] [--origins URL]... [--project NAME]\n  webprobe-headless api [--port N] [--key KEY] [--insecure]\n  webprobe-headless openapi [--server URL]\n  webprobe-headless mcp\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -1709,6 +1709,55 @@ fn tool_cmd(mut args: Vec<String>) {
     println!("{result}");
 }
 
+/// Serve the REST API without the proxy or the desktop UI.
+fn api_cmd(mut args: Vec<String>) {
+    let port: u16 = take_opt(&mut args, "--port")
+        .map(|p| p.parse().unwrap_or_else(|_| usage()))
+        .unwrap_or(8080);
+    let key = take_opt(&mut args, "--key").unwrap_or_default();
+    let insecure = take_flag(&mut args, "--insecure");
+    let api = webprobe_core::burp_config::ApiConfig {
+        enabled: true,
+        port,
+        keys: if key.is_empty() {
+            Vec::new()
+        } else {
+            vec![key]
+        },
+        insecure_mode: insecure,
+        ..Default::default()
+    };
+    let shared = net::Shared::new();
+    let defs = report::KnowledgeBase::discover().rest_api_definitions();
+    match rest_api::start(&shared, &api, defs) {
+        Ok(address) => {
+            eprintln!("REST API listening on {address}");
+            loop {
+                std::thread::park();
+            }
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(feature = "agent")]
+fn openapi_cmd(mut args: Vec<String>) {
+    let server = take_opt(&mut args, "--server").unwrap_or_else(|| "/".into());
+    println!("{}", webprobe_core::openapi::document(&server));
+}
+
+#[cfg(feature = "agent")]
+fn mcp_cmd() {
+    let shared = net::Shared::in_memory();
+    if let Err(e) = webprobe_core::mcp_server::serve_stdio(&shared) {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
+}
+
 fn main() {
     // #1191: Script-mode match and replace rules run through the sidecar.
     webprobe_core::mr_script::install();
@@ -1757,6 +1806,11 @@ fn main() {
         "tools" => tools_cmd(),
         #[cfg(feature = "agent")]
         "tool" => tool_cmd(args),
+        "api" => api_cmd(args),
+        #[cfg(feature = "agent")]
+        "openapi" => openapi_cmd(args),
+        #[cfg(feature = "agent")]
+        "mcp" => mcp_cmd(),
         _ => usage(),
     }
 }
