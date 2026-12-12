@@ -40,6 +40,19 @@ def webprobe():
         name = (i.findtext('name') or '').strip()
         path = (i.findtext('path') or i.findtext('location') or '/').strip()
         out.add((p(path), name))
+        # FOLDED=1: an issue folded by the pervasive rule (Burp's Zwgx:
+        # one issue at the common path once a type turns up at 10
+        # locations) also credits each location in its evidence.
+        detail = i.findtext('issueDetail') or ''
+        if os.environ.get('FOLDED') == '1' and 'found in multiple locations' in detail:
+            for rr in i.iter('request'):
+                raw = rr.text or ''
+                if rr.get('base64') == 'true':
+                    import base64
+                    raw = base64.b64decode(raw).decode('latin-1')
+                parts = raw.split(' ', 2)
+                if len(parts) >= 2 and parts[1].startswith('/'):
+                    out.add((p(parts[1]), name))
     return out
 
 b, metrics = burp(); w = webprobe()

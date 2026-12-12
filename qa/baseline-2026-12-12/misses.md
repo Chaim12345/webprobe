@@ -278,3 +278,15 @@
 - Cross-origin resource sharing: all subdomains trusted, `/hd/cors-subs`: the endpoint sends a literal `Access-Control-Allow-Origin: https://*.evil.example`, which no browser honours and which no submitted subdomain origin is reflected into; Burp's check works from reflected origins, so it has nothing to report.
 - Browser cross-site scripting filter disabled, `/an/xss-filter-disabled`: Burp's own type table marks this type with the same legacy flag pair as "Password field with autocomplete enabled" (`Zcot.java:677,681`), and Burp 2026.7.3 did not report it on the 2026-12-07 baseline.
 - NoSQL injection (13 rows): not a Burp issue type, so not a parity gap.
+
+## Passive rows, re-scanned one URL at a time (build `bdbea7a7`)
+
+Found when scanned alone: `/px/autocomplete` (password field with autocomplete), `/px/cleartext` (cleartext submission of password). In the full run their issues were folded at `/` by the pervasive rule; `compare.py` now takes `FOLDED=1` to credit the locations a folded issue keeps as evidence (run 4: 104 -> 106), but a folded issue keeps only a sample of its locations.
+
+Not reported, by Burp's own rules:
+- Frameable response, `/an/frameable` and `/an/frameable/any-ancestor`: Burp's `Zm7y.ZL` needs at least one URL-bearing element on the page; both pages have none.
+- Password value set in cookie (`/px/pwdcookie`) and Password returned in URL query string (`/px/pwdquery`): Burp's `Zcn0` tracks passwords submitted through a form with a password field; these pages never have one, so there is no password to look for.
+- Content type is not specified, `/px/noct`: the response carries `Content-Type:` with an empty value, not a missing header.
+- Strict transport security, cacheable HTTPS response, mixed content, TLS cookie without secure flag: HTTPS-only rows; run 4 scanned plain HTTP.
+
+Not yet explained: `/px/multict` (Multiple content types specified), `/px/override` (Request URL override), `/an/session` (Session token in URL).
