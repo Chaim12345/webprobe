@@ -289,4 +289,7 @@ Not reported, by Burp's own rules:
 - Content type is not specified, `/px/noct`: the response carries `Content-Type:` with an empty value, not a missing header.
 - Strict transport security, cacheable HTTPS response, mixed content, TLS cookie without secure flag: HTTPS-only rows; run 4 scanned plain HTTP.
 
-Not yet explained: `/px/multict` (Multiple content types specified), `/px/override` (Request URL override), `/an/session` (Session token in URL).
+- Multiple content types specified, `/px/multict`: one header `Content-Type: text/html, application/json`; Burp's `Zmlg.Zg` splits a value only at `;`, so one header states one media type.
+- Session token in URL, `/an/session?sid=...`: Burp's `session_like` rule matches names containing `sess`, `token` or `nonce`, or `cfid`/`cftoken`; `sid` is none of them.
+
+Not yet explained: `/px/override` (Request URL override).
