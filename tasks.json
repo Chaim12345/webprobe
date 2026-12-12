@@ -10,7 +10,7 @@
     "by_status": {
       "done": 154,
       "rejected": 3,
-      "todo": 9
+      "todo": 11
     }
   },
   "tasks": [
@@ -1652,7 +1652,8 @@
       "acceptance": "qa/baseline-*/ records WebProbe's request totals beside Burp's.",
       "effort": "S",
       "status": "done",
-      "notes": "qa/baseline-2026-12-12/: WebProbe sent 371,594 requests for 648 audit runs in 77 min, against Burp's 119,467 (117,470 audit) for 637 items in 63 min on 2026-12-07: about 573 requests per item against 184. It found 93 of 324 vulnerable rows (Burp 78) with 4 false positives (Burp 3). A five-seed sample split by payload shape puts the largest shares on backup-file probes and the User-Agent and Referer header insertion points; Burp's own split needs a Burp run. The run also found and fixed a scan stall under 429 answers (941e1213)."
+      "evidence": "qa/baseline-2026-12-12/README.md (totals, scoring, sample split), compare.md, misses.md (triage of every missed row), sample-breakdown.md; f1db9f0c.",
+      "notes": "Burp's figures are from the 2026-12-07 run of Burp 2026.7.3 without DOM analysis or a Collaborator; Burp was not run again. qa/baseline-2026-12-12/: WebProbe sent 371,594 requests for 648 audit runs in 77 min, against Burp's 119,467 (117,470 audit) for 637 items in 63 min on 2026-12-07: about 573 requests per item against 184. It found 93 of 324 vulnerable rows (Burp 78) with 4 false positives (Burp 3). A five-seed sample split by payload shape puts the largest shares on backup-file probes and the User-Agent and Referer header insertion points; Burp's own split needs a Burp run. The run also found and fixed a scan stall under 429 answers (941e1213)."
     },
     {
       "id": "RV-6",
@@ -1715,7 +1716,7 @@
       "acceptance": "Found / missed / false-positive table per app and tool.",
       "effort": "L",
       "status": "todo",
-      "notes": "Needs container images and Burp."
+      "notes": "Not Docker: DVWA's source is at /home/user/digininja/dvwa and php and mariadb are installed, but starting DVWA under php -S in this session was refused by the session's permission check (2026-12-12), and Juice Shop would be the same; the owner can allow it. The Burp column needs a Burp run."
     },
     {
       "id": "RV-12",
@@ -1770,6 +1771,26 @@
       "status": "todo",
       "evidence": "API inputs done: engine/src/api_defs.rs, a_wsdl_alone_drives_an_audit_that_finds_sql_injection; PR #1452 section 45.",
       "notes": "Recorded-login half open: needs Burp's recorder output."
+    },
+    {
+      "id": "RV-17",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Requests per audited item towards Burp's (RV-5 follow-up)",
+      "acceptance": "A full-run per-family table of WebProbe's requests on the BurpSy seeds; each change to a family's count pinned by a test; the Burp split beside it once a Burp run exists.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "qa/baseline-2026-12-12: about 573 requests per item against Burp's 184. Start with the base-request repeats and the backup-file probes."
+    },
+    {
+      "id": "RV-18",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "BurpSy rows both scanners miss (RV-5 follow-up)",
+      "acceptance": "Each GET-reachable miss in qa/baseline-2026-12-12/misses.md is explained (Burp also misses it on a 2026.11.3 run, or a WebProbe fix with a test).",
+      "effort": "L",
+      "status": "todo",
+      "notes": "101 GET-reachable misses. Per issue type WebProbe finds at least as many rows as Burp 2026.7.3 did on 2026-12-07, except the jQuery row (needs a RetireJS repository), so these are not gaps against that Burp run; whether Burp 2026.11.3 with DOM analysis finds them needs a Burp run."
     },
     {
       "id": "GV-1",

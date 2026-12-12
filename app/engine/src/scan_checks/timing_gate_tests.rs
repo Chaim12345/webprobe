@@ -45,7 +45,7 @@ fn server() -> (u16, Log) {
     (port, log)
 }
 
-fn ctx(shared: &Arc<crate::net::Shared>, port: u16) -> ScanCtx {
+pub(super) fn ctx(shared: &Arc<crate::net::Shared>, port: u16) -> ScanCtx {
     let raw = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     ScanCtx {
         shared: shared.clone(),

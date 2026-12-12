@@ -1,0 +1,273 @@
+# BurpSy rows WebProbe did not find
+
+324 vulnerable rows, 93 found, 231 missed.
+
+| class | missed rows |
+|---|---:|
+| GET-reachable | 101 |
+| not-burp | 56 |
+| non-GET | 52 |
+| dormant | 13 |
+| https-only | 5 |
+| collaborator | 2 |
+| excluded | 1 |
+| retirejs | 1 |
+
+## By issue type (types with a miss)
+
+| issue type | rows | missed | missed by class |
+|---|---:|---:|---|
+| SQL injection | 28 | 10 | GET-reachable 9, non-GET 1 |
+| Cross-site scripting (reflected) | 12 | 8 | GET-reachable 7, non-GET 1 |
+| Cookie prefix requirements not met | 7 | 7 | not-burp 7 |
+| JWT signature not verified | 7 | 7 | GET-reachable 7 |
+| Broken access control | 5 | 5 | non-GET 3, GET-reachable 2 |
+| Insecure deserialization | 5 | 5 | not-burp 5 |
+| Insecure direct object reference | 5 | 5 | not-burp 5 |
+| NoSQL injection | 5 | 5 | not-burp 4, non-GET 1 |
+| Username enumeration | 4 | 4 | non-GET 4 |
+| Host header injection | 3 | 3 | not-burp 3 |
+| JWT credential insufficiently protected | 3 | 3 | not-burp 3 |
+| LLM prompt injection | 3 | 3 | not-burp 2, non-GET 1 |
+| Password hash with insufficient computational effort | 3 | 3 | non-GET 2, not-burp 1 |
+| Predictable session token | 3 | 3 | non-GET 3 |
+| Server-side parameter pollution (query string) | 3 | 3 | not-burp 2, non-GET 1 |
+| Session cookie without SameSite protection | 3 | 3 | not-burp 3 |
+| Access control bypass via spoofed client IP header | 2 | 2 | not-burp 2 |
+| Authentication attempts not rate limited | 2 | 2 | non-GET 2 |
+| Client-side template injection | 4 | 2 | GET-reachable 2 |
+| Cross-site WebSocket hijacking | 2 | 2 | not-burp 2 |
+| Cross-site scripting (stored) | 5 | 2 | non-GET 2 |
+| File path traversal | 2 | 2 | GET-reachable 1, non-GET 1 |
+| Frameable response (potential Clickjacking) | 2 | 2 | GET-reachable 2 |
+| JWT algorithm confusion | 2 | 2 | not-burp 2 |
+| JWT expired token accepted | 2 | 2 | not-burp 2 |
+| Out-of-band resource load (HTTP) | 2 | 2 | collaborator 2 |
+| Password reset token leaked via Referer | 2 | 2 | non-GET 2 |
+| Privilege escalation via forged client-side state | 2 | 2 | not-burp 2 |
+| SSI injection | 2 | 2 | GET-reachable 2 |
+| Server-side parameter pollution (structured data) | 2 | 2 | non-GET 2 |
+| Session token in URL | 2 | 2 | GET-reachable 2 |
+| Spoofable client IP address | 2 | 2 | GET-reachable 2 |
+| Subdomain takeover | 2 | 2 | not-burp 2 |
+| Weak hash algorithm applied to input | 2 | 2 | not-burp 2 |
+| Web cache poisoning | 3 | 2 | GET-reachable 2 |
+| XML external entity injection | 2 | 2 | non-GET 2 |
+| ASP.NET ViewState without MAC enabled | 1 | 1 | GET-reachable 1 |
+| ASP.NET debugging enabled | 1 | 1 | GET-reachable 1 |
+| ASP.NET tracing enabled | 1 | 1 | GET-reachable 1 |
+| Ajax request header manipulation (DOM-based) | 1 | 1 | GET-reachable 1 |
+| Ajax request header manipulation (reflected DOM-based) | 1 | 1 | GET-reachable 1 |
+| Ajax request header manipulation (stored DOM-based) | 1 | 1 | dormant 1 |
+| Base64-encoded data in parameter | 1 | 1 | GET-reachable 1 |
+| Block cipher in ECB mode applied to input | 1 | 1 | not-burp 1 |
+| Browser cross-site scripting filter disabled | 1 | 1 | excluded 1 |
+| Cacheable HTTPS response | 1 | 1 | https-only 1 |
+| Cleartext submission of password | 1 | 1 | GET-reachable 1 |
+| Client-side JSON injection (reflected DOM-based) | 1 | 1 | GET-reachable 1 |
+| Client-side JSON injection (stored DOM-based) | 1 | 1 | dormant 1 |
+| Client-side XPath injection (reflected DOM-based) | 1 | 1 | GET-reachable 1 |
+| Client-side XPath injection (stored DOM-based) | 1 | 1 | dormant 1 |
+| Content security policy: allows clickjacking | 1 | 1 | GET-reachable 1 |
+| Content security policy: allows form hijacking | 1 | 1 | GET-reachable 1 |
+| Content security policy: not enforced | 1 | 1 | GET-reachable 1 |
+| Content type incorrectly stated | 1 | 1 | GET-reachable 1 |
+| Content type is not specified | 1 | 1 | GET-reachable 1 |
+| Cookie manipulation (reflected DOM-based) | 1 | 1 | GET-reachable 1 |
+| Cookie manipulation (stored DOM-based) | 1 | 1 | dormant 1 |
+| Cross-origin resource sharing: all subdomains trusted | 1 | 1 | GET-reachable 1 |
+| Cross-origin resource sharing: unencrypted origin trusted | 1 | 1 | GET-reachable 1 |
+| Cross-site request forgery | 1 | 1 | non-GET 1 |
+| Cross-site scripting (reflected DOM-based) | 1 | 1 | GET-reachable 1 |
+| Cross-site scripting (stored DOM-based) | 1 | 1 | dormant 1 |
+| DOM data manipulation (DOM-based) | 1 | 1 | GET-reachable 1 |
+| DOM data manipulation (stored DOM-based) | 1 | 1 | dormant 1 |
+| Database connection string disclosed | 1 | 1 | GET-reachable 1 |
+| Denial of service (reflected DOM-based) | 1 | 1 | GET-reachable 1 |
+| Denial of service (stored DOM-based) | 1 | 1 | dormant 1 |
+| Directory listing | 1 | 1 | GET-reachable 1 |
+| Document domain manipulation (reflected DOM-based) | 1 | 1 | GET-reachable 1 |
+| Document domain manipulation (stored DOM-based) | 1 | 1 | dormant 1 |
+| Expression Language injection | 1 | 1 | GET-reachable 1 |
+| File path manipulation | 2 | 1 | GET-reachable 1 |
+| File upload functionality | 2 | 1 | non-GET 1 |
+| GraphQL content type not validated | 1 | 1 | non-GET 1 |
+| GraphQL debug information disclosed | 1 | 1 | non-GET 1 |
+| GraphQL endpoint found | 1 | 1 | non-GET 1 |
+| GraphQL introspection enabled | 1 | 1 | non-GET 1 |
+| GraphQL query batching enabled | 1 | 1 | non-GET 1 |
+| GraphQL query depth not limited | 1 | 1 | non-GET 1 |
+| GraphQL suggestions enabled | 1 | 1 | non-GET 1 |
+| HTML does not specify charset | 1 | 1 | GET-reachable 1 |
+| HTML5 storage manipulation (reflected DOM-based) | 1 | 1 | GET-reachable 1 |
+| HTML5 storage manipulation (stored DOM-based) | 1 | 1 | dormant 1 |
+| HTML5 web message manipulation (stored DOM-based) | 1 | 1 | dormant 1 |
+| HTTP PUT method is enabled | 1 | 1 | GET-reachable 1 |
+| HTTP response header injection | 4 | 1 | GET-reachable 1 |
+| JWT arbitrary jku header supported | 1 | 1 | GET-reachable 1 |
+| JWT arbitrary x5u header supported | 1 | 1 | GET-reachable 1 |
+| JWT none algorithm supported | 1 | 1 | GET-reachable 1 |
+| JWT private key disclosed | 1 | 1 | GET-reachable 1 |
+| JWT self-signed JWK header supported | 1 | 1 | GET-reachable 1 |
+| JWT signature truncated at null byte | 1 | 1 | not-burp 1 |
+| JWT weak HMAC secret | 1 | 1 | GET-reachable 1 |
+| JavaScript injection (reflected DOM-based) | 1 | 1 | GET-reachable 1 |
+| JavaScript injection (stored DOM-based) | 1 | 1 | dormant 1 |
+| Json Web Key Set disclosed | 1 | 1 | GET-reachable 1 |
+| Link manipulation (reflected DOM-based) | 1 | 1 | GET-reachable 1 |
+| Link manipulation (stored DOM-based) | 1 | 1 | dormant 1 |
+| Mixed content | 1 | 1 | https-only 1 |
+| Multiple content types specified | 1 | 1 | GET-reachable 1 |
+| OAuth PKCE absent or downgraded | 1 | 1 | not-burp 1 |
+| OAuth implicit flow | 1 | 1 | not-burp 1 |
+| OAuth redirect_uri validation bypass | 1 | 1 | not-burp 1 |
+| OAuth state parameter missing | 1 | 1 | not-burp 1 |
+| Open redirection (DOM-based) | 1 | 1 | GET-reachable 1 |
+| Open redirection (reflected DOM-based) | 1 | 1 | GET-reachable 1 |
+| Open redirection (stored) | 1 | 1 | GET-reachable 1 |
+| PHP code injection | 1 | 1 | GET-reachable 1 |
+| Password field with autocomplete enabled | 1 | 1 | GET-reachable 1 |
+| Password reset link over unencrypted HTTP | 1 | 1 | non-GET 1 |
+| Password reset poisoning | 1 | 1 | non-GET 1 |
+| Password reset requests not rate limited | 1 | 1 | non-GET 1 |
+| Password reset token disclosed in response | 1 | 1 | non-GET 1 |
+| Password reset token with insufficient entropy | 1 | 1 | non-GET 1 |
+| Password reset token without expiry | 1 | 1 | non-GET 1 |
+| Password returned in URL query string | 1 | 1 | GET-reachable 1 |
+| Password returned in later response | 1 | 1 | GET-reachable 1 |
+| Password stored in plaintext | 1 | 1 | non-GET 1 |
+| Password value set in cookie | 1 | 1 | GET-reachable 1 |
+| Perl code injection | 1 | 1 | GET-reachable 1 |
+| Predictable password reset token | 1 | 1 | non-GET 1 |
+| Private key disclosed | 1 | 1 | GET-reachable 1 |
+| Python code injection | 1 | 1 | GET-reachable 1 |
+| Race condition (single-packet) | 1 | 1 | non-GET 1 |
+| React Server Components remote code execution (React2Shell) | 1 | 1 | GET-reachable 1 |
+| Request URL override | 1 | 1 | GET-reachable 1 |
+| Reusable password reset token | 1 | 1 | non-GET 1 |
+| Ruby code injection | 1 | 1 | GET-reachable 1 |
+| SMTP header injection | 1 | 1 | GET-reachable 1 |
+| SQL injection (second order) | 1 | 1 | GET-reachable 1 |
+| SQL statement in request parameter | 1 | 1 | non-GET 1 |
+| Serialized object in HTTP message | 1 | 1 | GET-reachable 1 |
+| Server-side JavaScript code injection | 1 | 1 | GET-reachable 1 |
+| Server-side parameter pollution (REST path) | 1 | 1 | not-burp 1 |
+| Server-side prototype pollution | 1 | 1 | non-GET 1 |
+| Session fixation | 1 | 1 | non-GET 1 |
+| Session not invalidated after logout | 1 | 1 | non-GET 1 |
+| Strict transport security not enforced | 1 | 1 | https-only 1 |
+| Suspicious input transformation (reflected) | 1 | 1 | GET-reachable 1 |
+| Suspicious input transformation (stored) | 1 | 1 | GET-reachable 1 |
+| TLS cookie without secure flag set | 1 | 1 | https-only 1 |
+| Unencrypted communications | 1 | 1 | https-only 1 |
+| Unidentified code injection | 1 | 1 | GET-reachable 1 |
+| Vulnerable JavaScript dependency | 1 | 1 | retirejs 1 |
+| Web cache deception | 1 | 1 | GET-reachable 1 |
+| WebSocket URL poisoning (reflected DOM-based) | 1 | 1 | GET-reachable 1 |
+| WebSocket URL poisoning (stored DOM-based) | 1 | 1 | dormant 1 |
+| XML entity expansion | 1 | 1 | non-GET 1 |
+| XML injection | 1 | 1 | GET-reachable 1 |
+
+## GET-reachable misses
+
+- ASP.NET ViewState without MAC enabled: `/an/viewstate`
+- ASP.NET debugging enabled: `/rf/aspnet`
+- ASP.NET tracing enabled: `/rf/aspnet/trace`
+- Ajax request header manipulation (DOM-based): `/dm/ajax`
+- Ajax request header manipulation (reflected DOM-based): `/dm/ajax-reflected`
+- Base64-encoded data in parameter: `/an/b64-param?token=Lm9Np0Qr1St2Uv3Wx4Yz5Ab6Cd7Ef8Gh`
+- Broken access control: `/api/admin/users`
+- Broken access control: `/fn/access/admin`
+- Cleartext submission of password: `/px/cleartext`
+- Client-side JSON injection (reflected DOM-based): `/dm/json-reflected`
+- Client-side XPath injection (reflected DOM-based): `/dm/xpath-reflected`
+- Client-side template injection: `/dm/template`
+- Client-side template injection: `/dm/template-mustache?q=guest`
+- Content security policy: allows clickjacking: `/hd/csp-click`
+- Content security policy: allows form hijacking: `/an/csp/form-hijack`
+- Content security policy: not enforced: `/hd/csp-none`
+- Content type incorrectly stated: `/an/wrong-content-type`
+- Content type is not specified: `/px/noct`
+- Cookie manipulation (reflected DOM-based): `/dm/cookie-reflected`
+- Cross-origin resource sharing: all subdomains trusted: `/hd/cors-subs`
+- Cross-origin resource sharing: unencrypted origin trusted: `/hd/cors-unenc`
+- Cross-site scripting (reflected DOM-based): `/dm/xss-reflected`
+- Cross-site scripting (reflected): `/cx/banner/view?banner=hello`
+- Cross-site scripting (reflected): `/ij/xss/decode/backslash?term=seed`
+- Cross-site scripting (reflected): `/ij/xss/decode/html?term=seed`
+- Cross-site scripting (reflected): `/ij/xss/decode/invalid?term=seed`
+- Cross-site scripting (reflected): `/ij/xss/decode/overlong?term=seed`
+- Cross-site scripting (reflected): `/nullbyte/gallery?src=owl.jpg`
+- Cross-site scripting (reflected): `/nullbyte/img?src=owl.jpg`
+- DOM data manipulation (DOM-based): `/dm/domdata`
+- Database connection string disclosed: `/api/debug`
+- Denial of service (reflected DOM-based): `/dm/dos-reflected`
+- Directory listing: `/an/disclosure/dir`
+- Document domain manipulation (reflected DOM-based): `/dm/docdomain-reflected`
+- Expression Language injection: `/ij/rewards?formula=seed`
+- File path manipulation: `/ij/attachments?resource=seed`
+- File path traversal: `/download?doc=report.txt`
+- Frameable response (potential Clickjacking): `/an/frameable`
+- Frameable response (potential Clickjacking): `/an/frameable/any-ancestor`
+- HTML does not specify charset: `/an/no-charset`
+- HTML5 storage manipulation (reflected DOM-based): `/dm/storage-reflected`
+- HTTP PUT method is enabled: `/burpsy-put-probe/seed.txt`
+- HTTP response header injection: `/crlf/unicode?msg=seed`
+- JWT arbitrary jku header supported: `/fn/jwt/jku`
+- JWT arbitrary x5u header supported: `/fn/jwt/x5u`
+- JWT none algorithm supported: `/jw/none`
+- JWT private key disclosed: `/rm/jwks.json`
+- JWT self-signed JWK header supported: `/jw/jwk`
+- JWT signature not verified: `/jw/anysig`
+- JWT signature not verified: `/jw/confusion/anyhs`
+- JWT signature not verified: `/jw/empty`
+- JWT signature not verified: `/jw/kid`
+- JWT signature not verified: `/jw/kidsql`
+- JWT signature not verified: `/jw/nosig`
+- JWT signature not verified: `/rm/jwt`
+- JWT weak HMAC secret: `/nt/session`
+- JavaScript injection (reflected DOM-based): `/dm/js-reflected`
+- Json Web Key Set disclosed: `/an/disclosure/jwks`
+- Link manipulation (reflected DOM-based): `/dm/link-reflected`
+- Multiple content types specified: `/px/multict`
+- Open redirection (DOM-based): `/dom/redirect`
+- Open redirection (reflected DOM-based): `/dm/redirect-reflected`
+- Open redirection (stored): `/st/bookmark?destination=seed`
+- PHP code injection: `/ij/scripts/php?snippet=seed`
+- Password field with autocomplete enabled: `/px/autocomplete`
+- Password returned in URL query string: `/px/pwdquery?password=hunter2`
+- Password returned in later response: `/st/account/password?password=seed`
+- Password value set in cookie: `/px/pwdcookie`
+- Perl code injection: `/ij/scripts/perl?snippet=seed`
+- Private key disclosed: `/an/disclosure/key`
+- Python code injection: `/ij/scripts/python?snippet=seed`
+- React Server Components remote code execution (React2Shell): `/rm/react2shell`
+- Request URL override: `/px/override`
+- Ruby code injection: `/ij/scripts/ruby?snippet=seed`
+- SMTP header injection: `/mail/contact?subject=hello`
+- SQL injection: `/ij/dialect/db2/ledger?sort=amount`
+- SQL injection: `/ij/dialect/h2/cars?id=1`
+- SQL injection: `/ij/dialect/hsqldb/parts?code=seed`
+- SQL injection: `/ij/dialect/mysql-filtered/orders?id=7`
+- SQL injection: `/ij/dialect/mysql/orders?id=7`
+- SQL injection: `/ij/dialect/oracle/staff?name=seed`
+- SQL injection: `/ij/dialect/sqlite/notes?id=7`
+- SQL injection: `/ij/jobs?queue=seed`
+- SQL injection: `/ij/vehicles?id=1`
+- SQL injection (second order): `/st/support/ticket?subject=seed`
+- SSI injection: `/esi?tpl=seed`
+- SSI injection: `/include?tpl=seed`
+- Serialized object in HTTP message: `/an/serialized`
+- Server-side JavaScript code injection: `/ij/scripts/node?snippet=seed`
+- Session token in URL: `/an/session?sid=abc123def456`
+- Session token in URL: `/jw/url?t=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbGljZSJ9.dKYqiXCmVJ4GTgbZKkh_9KX2AFGidJRjQrwyh7GyhEE`
+- Spoofable client IP address: `/an/spoofable-ip`
+- Spoofable client IP address: `/wsip/whoami`
+- Suspicious input transformation (reflected): `/fn/reflect/mask?preview=quokka1234`
+- Suspicious input transformation (stored): `/st/profile/nickname?nickname=seed`
+- Unidentified code injection: `/note?note=seed`
+- Web cache deception: `/hd/cache-decept`
+- Web cache poisoning: `/hd/cache-poison-cookie`
+- Web cache poisoning: `/hd/cache-poison-route/notice?msg=hello`
+- WebSocket URL poisoning (reflected DOM-based): `/dm/websocket-reflected`
+- XML injection: `/ij/catalog?item=seed`

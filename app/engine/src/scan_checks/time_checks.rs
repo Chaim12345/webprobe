@@ -343,6 +343,9 @@ impl H2Send for FreshH2<'_> {
         // The resource pool's limit, delay and back-off hold for these
         // probes too.
         let _permit = crate::resource_pool::scan_permits(&self.cx.shared).acquire(&self.cx.shared);
+        if self.cx.stopped() {
+            return H2Sent::Stopped;
+        }
         let got = crate::net::send_h2_probe(
             &self.cx.shared,
             &self.cx.host,
@@ -354,6 +357,7 @@ impl H2Send for FreshH2<'_> {
             return H2Sent::NotH2;
         }
         let resp = got.response.unwrap_or_default();
+        crate::resource_pool::pool_state(&self.cx.shared).observe(&resp);
         let text = h2_text(req);
         let ev = ScanEvidence::new(text.as_bytes(), (!resp.is_empty()).then_some(&resp[..]));
         H2Sent::Answered(resp, ev)
@@ -420,6 +424,9 @@ impl crate::scan::timing::client_desync::PairSend for DesyncSender<'_> {
         // The pair shares one connection, so it takes one place in the
         // resource pool, like any other scan request.
         let _permit = crate::resource_pool::scan_permits(&self.cx.shared).acquire(&self.cx.shared);
+        if self.cx.stopped() {
+            return None;
+        }
         let up = crate::net::send_pair(
             &self.cx.shared,
             self.cx.entry.https,
@@ -429,6 +436,12 @@ impl crate::scan::timing::client_desync::PairSend for DesyncSender<'_> {
             second.as_bytes(),
             wait,
         );
+        // Both answers count towards automatic throttling, as any other
+        // scan answer does.
+        let pool = crate::resource_pool::pool_state(&self.cx.shared);
+        for resp in [&up.first, &up.second].into_iter().flatten() {
+            pool.observe(resp);
+        }
         Some(match (up.first, up.second) {
             (None, _) => Pair::FirstFailed,
             (Some(_), None) => Pair::SecondFailed,
@@ -521,5 +534,71 @@ impl RequestCheck for ClientSideDesync {
             cx.report(vec![i.with_evidence(vec![hit.e1, hit.e2])]);
         }
         cx.progress();
+    }
+}
+
+#[cfg(test)]
+mod pool_tests {
+    use super::DesyncSender;
+    use crate::scan::timing::client_desync::PairSend;
+    use std::io::{Read, Write};
+    use std::sync::Arc;
+    use std::time::{Duration, Instant};
+
+    /// A loopback server that answers every request on a connection with
+    /// `status`, keeping the connection open.
+    fn server(status: &'static str) -> u16 {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { break };
+                let _ = s.set_nonblocking(false);
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    while let Ok(n) = s.read(&mut buf) {
+                        if n == 0 {
+                            break;
+                        }
+                        let answer = format!("HTTP/1.1 {status}\r\nContent-Length: 2\r\n\r\nok");
+                        if s.write_all(answer.as_bytes()).is_err() {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        port
+    }
+
+    /// How long the next scan request waits for its start after one
+    /// desync pair answered with `status`.
+    fn wait_after_pair(status: &'static str) -> Duration {
+        let port = server(status);
+        let shared = Arc::new(crate::net::Shared::in_memory());
+        let cx = super::super::timing_gate_tests::ctx(&shared, port);
+        let req = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let got = DesyncSender { cx: &cx }.pair(&req, &req, Duration::from_secs(2));
+        assert!(
+            matches!(
+                got,
+                Some(crate::scan::timing::client_desync::Pair::Answered { .. })
+            ),
+            "both requests of the pair are answered"
+        );
+        let start = Instant::now();
+        let _permit = crate::resource_pool::scan_permits(&shared).acquire(&shared);
+        start.elapsed()
+    }
+
+    #[test]
+    fn a_429_to_a_desync_pair_throttles_the_next_scan_request() {
+        let waited = wait_after_pair("429 Too Many Requests");
+        assert!(
+            waited >= crate::resource_pool::THROTTLE_DELAY - Duration::from_millis(200),
+            "waited {waited:?}"
+        );
+        let waited = wait_after_pair("200 OK");
+        assert!(waited < Duration::from_millis(500), "waited {waited:?}");
     }
 }

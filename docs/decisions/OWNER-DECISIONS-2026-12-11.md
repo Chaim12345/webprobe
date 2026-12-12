@@ -93,6 +93,13 @@ positive Burp's run could not show: DOM data manipulation through
 Burp's published sink list for that issue, the severity is Information, and
 dropping it would also drop the true positives through the same sink.
 
+RV-5 re-run (`qa/baseline-2026-12-12`, 2026-12-12): a new reflected XSS on
+`/safe/frag/img/inert`. The page reflects the parameter into
+`<template><img src=...>` in a `text/plain` response without
+`X-Content-Type-Options: nosniff`. Decision: keep it. Burp 2026.7.3 reported
+the same issue on that path on 2026-12-07, and #762 keeps a sniffable
+`text/plain` reflection at High; #1185 lowers only a nosniff one.
+
 ## Project connection timeouts and the scan/crawl overrides
 
 Settings > Network > Connections > Timeouts is now a project setting, as in
@@ -402,6 +409,13 @@ crawler and five other senders still sent directly. They now go through
 (a crawl and six audit sends at limit 2: at most 2 open) and
 `a_crawl_honours_the_pools_delay_and_back_off` cover it; both fail with
 the crawl's direct send put back.
+
+Second correction, after the third Fable review: HTTP/2 smuggling probes
+and client-side desync pairs took a place in the pool but their answers
+did not feed automatic throttling, and they did not check for a stop after
+waiting; a Bambda active check's test run sent outside the pool. All three
+are fixed; `scan::checks::time_checks::pool_tests::a_429_to_a_desync_pair_throttles_the_next_scan_request`
+fails with the pair's answers not observed.
 
 Evidence: `resource_pool::tests` (Burp's exported defaults round-trip
 byte for byte; every key round-trips; bad values are named and leave the

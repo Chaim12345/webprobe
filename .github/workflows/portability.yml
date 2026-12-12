@@ -1,8 +1,8 @@
 name: Portability (Windows, macOS)
 
 # Review item GV-5: build and smoke test the workspace on the two desktop
-# platforms CI otherwise never compiles for. Not a required check yet: the
-# owner decides that once it has run green for a while.
+# platforms CI otherwise never compiles for. Every step fails the job on a
+# failure; making the job a required check is the owner's decision.
 
 on:
   pull_request:
@@ -54,9 +54,8 @@ jobs:
         run: cargo run --locked --bin webprobe-headless -- --version
       - name: Smoke - support crate tests
         run: cargo test --locked -p webprobe-support --lib
-      # Review follow-up: the engine's own tests on both platforms. Not yet
-      # blocking: failures are listed in the job summary and the ledger
-      # (GV-5) until they are fixed or marked platform-specific.
+      # Review follow-up: the engine's own tests on both platforms. Blocking
+      # since aa090d29; the summary step below lists any failures (GV-5).
       - name: Engine tests
         id: engine
         run: |

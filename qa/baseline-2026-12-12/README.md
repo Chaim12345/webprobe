@@ -33,6 +33,11 @@ path, so its request total can stand beside Burp's.
 WebProbe audits about as many items as Burp but sends about three times as
 many requests per item.
 
+The Burp column is not like for like: it is Burp 2026.7.3, run five days
+earlier without DOM analysis or a Collaborator, against today's WebProbe. A
+Burp 2026.11.3 run with the same settings would be needed to compare the
+found and false-positive counts directly.
+
 ## Findings against the 2026-12-07 baseline
 
 From `compare.md` / `compare.json` (`compare.py` with `ALLOW_MISSING=1`, the
@@ -46,8 +51,33 @@ Burp side taken from the 2026-12-07 `compare.json`):
 - False positives: Burp's three (`/ij/net/ping` SQL injection,
   `/safe/frag/img/inert` reflected XSS, `/wsip/safe/echo-headers` spoofable
   client IP) plus `/dm/safe/domdata` DOM data manipulation, which WebProbe
-  already reported on 2026-12-07. `/safe/frag/img/inert` is new for WebProbe
-  and matches Burp.
+  already reported on 2026-12-07. `/safe/frag/img/inert` is new for WebProbe.
+  The page reflects the parameter into `<template><img src=...>` in a
+  `text/plain` response without `X-Content-Type-Options: nosniff`. Burp
+  2026.7.3 reported the same issue there on 2026-12-07, and #762 keeps a
+  sniffable `text/plain` reflection at High (the #1185 change lowers only a
+  nosniff one). It is kept, as a match with Burp
+  (docs/decisions/OWNER-DECISIONS-2026-12-11.md).
+
+## The rows WebProbe misses
+
+`triage.py` puts each of the 231 missed rows in a class (`misses.md`):
+
+| class | missed rows |
+|---|---:|
+| GET-reachable: a check exists and the row is a GET | 101 |
+| BurpSy's own issue name, not a Burp issue type | 56 |
+| not a GET, so the GET seed list never sends it | 52 |
+| stored DOM types, off by default by decision | 13 |
+| raised only about HTTPS; the target serves HTTP | 5 |
+| needs a Collaborator | 2 |
+| excluded by decision | 1 |
+| needs a RetireJS repository | 1 |
+
+Per issue type, WebProbe now finds at least as many rows as Burp did on
+2026-12-07, except the jQuery row. So the 101 GET-reachable misses were
+missed by that Burp run too; they are recorded as task RV-18, not as parity
+gaps.
 
 ## Where the requests go
 
@@ -73,7 +103,9 @@ families:
 | 160 | 3.5% | XPath injection |
 | 146 | 3.2% | Path traversal and file read |
 
-No single check explains the factor of three. The largest shares are the
+In this sample no single check explains the factor of three; the sample is
+five seeds, with families inferred from payload shape, so it is not
+evidence about the whole run (task RV-17 covers a full-run split). The largest shares are the
 backup-file probes (about 75 per audited item) and the whole active check set
 run again on the User-Agent and Referer headers (about 53 requests each per
 item).
