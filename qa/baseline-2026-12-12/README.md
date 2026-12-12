@@ -157,6 +157,7 @@ frequent insertion point rule:
 | Requests | 371,594 | 282,508 (-24%) |
 | Requests per audited item | about 573 | about 436 |
 | Issues reported | 508 | 508 |
+| Distinct (path, issue) pairs | 490 | 490 |
 | Lightweight audits of frequent points | 25 | 1,870 |
 | Referer + User-Agent header point requests | 69,662 | 22,268 |
 | Vulnerable rows found | 93 | 92 |
@@ -167,11 +168,12 @@ instead as "Link manipulation (stored)" on the same path: the target keeps
 one stored value, and which stored check's payload the retrieval sees depends
 on timing. Scanning `/st/form` and `/st/forms` alone, three runs with each
 build found "Form action hijacking (stored)" every time, so this is a race
-between the stored checks under load, not a loss from the fix. It is
+between the stored checks under load. It is not shown to be caused by the
+fix, which changes the timing; the race itself is a bug (task RV-19). It is
 recorded in task RV-17.
 
-Burp's figure is still about 184 per item, so WebProbe sends about 2.4 times
-as many. The largest family is now the backup-file probes (21.6%), and the
+Burp's figure is still about 184 per item (Burp 2026.7.3 without DOM
+analysis or a Collaborator), so WebProbe sends roughly 2.4 times as many. The largest family is now the backup-file probes (21.6%), and the
 whole-run split against Burp still needs a Burp run.
 
 ## What this does not show

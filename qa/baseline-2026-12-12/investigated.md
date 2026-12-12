@@ -24,6 +24,7 @@ Causes are from the target's answers, not from its source.
 | Reflected XSS `/nullbyte/img` | Reflects only when the value ends in an image name; after `%00` the rest lands in an unquoted attribute, with `<` `>` encoded. | Needs a null-byte extension bypass with an attribute payload (`owl.jpg%00 onerror=...`). | payload |
 | Reflected XSS `/nullbyte/gallery` | As above, in an HTML page. | As above. | payload |
 
-None of the 16 is a bug in an existing check's logic. Eight need payloads
+From the target's answers (not from tracing the checks), none of the 16
+points to a bug in an existing check's logic. Eight need payloads
 Burp's checks do not send; one is not a reflection in markup; the seven
 dialect rows most likely need a Collaborator, which this run did not have.
