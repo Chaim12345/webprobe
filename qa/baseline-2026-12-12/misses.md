@@ -271,3 +271,10 @@
 - Web cache poisoning: `/hd/cache-poison-route/notice`
 - WebSocket URL poisoning (reflected DOM-based): `/dm/websocket-reflected`
 - XML injection: `/ij/catalog`
+
+## Burp issue types with no WebProbe hit in run 4, checked one by one
+
+- Cross-origin resource sharing: unencrypted origin trusted, `/hd/cors-unenc`: the endpoint reflects every origin, so it is reported as the broader "arbitrary origin trusted" (and the generic CORS issue), as Burp's ordering does.
+- Cross-origin resource sharing: all subdomains trusted, `/hd/cors-subs`: the endpoint sends a literal `Access-Control-Allow-Origin: https://*.evil.example`, which no browser honours and which no submitted subdomain origin is reflected into; Burp's check works from reflected origins, so it has nothing to report.
+- Browser cross-site scripting filter disabled, `/an/xss-filter-disabled`: Burp's own type table marks this type with the same legacy flag pair as "Password field with autocomplete enabled" (`Zcot.java:677,681`), and Burp 2026.7.3 did not report it on the 2026-12-07 baseline.
+- NoSQL injection (13 rows): not a Burp issue type, so not a parity gap.
