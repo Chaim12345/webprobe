@@ -57,9 +57,8 @@ jobs:
       # Review follow-up: the engine's own tests on both platforms. Not yet
       # blocking: failures are listed in the job summary and the ledger
       # (GV-5) until they are fixed or marked platform-specific.
-      - name: Engine tests (reported, not blocking yet)
+      - name: Engine tests
         id: engine
-        continue-on-error: true
         run: |
           set -o pipefail
           cargo test --locked -p webprobe-engine --lib -- --test-threads=4 2>&1 | tee engine-tests.log
