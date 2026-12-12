@@ -16,12 +16,15 @@ RULES = [
     ('Path traversal and file read', r"\.\./|\.\.\\|win\.ini|etc/passwd|boot\.ini|file:"),
     ('LDAP injection', r"objectClass"),
     ('XPath injection', r"true\(\)|false\(\)|count\(/|name\(/"),
-    ('SQL injection (boolean and error)', r"' ?(or|and) |\" ?(or|and) | (or|and) \d+=\d+|'\s*$|'=|\d+'|''|--|/\*"),
+    ('SQL injection (boolean and error)', r"\(select (abs|sba)\(1\)\)|' ?(or|and) |\" ?(or|and) | (or|and) \d+=\d+|'\s*$|'=|\d+'|''|--|/\*"),
     ('Template and expression injection', r"\$\{|\{\{|#\{|<%|%\{\d+\*\d+\}|\[\[\d+\*\d+\]\]|\d+\*\d+"),
     ('XSS and reflection markers', r"<|>|&#|javascript:|onerror|alert\("),
-    ('Backup and hidden file probes', r"(\.bak|\.old|_old|old|\.orig|\.tar|\.zip|\.gz|\.bz2|\.xz|\.7z|\.jar|\.war|\.ear|\.exe|\.cbz|\.rar|\.1|~| - Copy( \(\d\))?|\(copy\)|\(\d(nd|rd|th) copy\)|\(2nd copy\)|_backup|_bak|\.backup|\.save|\.swp|\.tmp|\.txt)(\?|$)|Copy (\(\d\) )?of |/(old|bak|backup)_|[a-z]bak$|_bak$"),
+    ('Backup and hidden file probes', r"(\.bak|\.old|_old|old|\.orig|\.tar|\.zip|\.gz|\.bz2|\.xz|\.7z|\.jar|\.war|\.ear|\.exe|\.cbz|\.rar|\.1|~| - Copy( \(\d\))?|\(copy\)|\(\d(nd|rd|th) copy\)|\(2nd copy\)|_backup|_bak|\.backup|\.save|\.swp|\.tmp|\.txt)(\?|$)|Copy (\(\d\) )?of |/(old|bak|backup)_|[a-z]bak$|_bak$|\.(ar|lzma|wim|a|ear)$|inc$|\((another|third|\w+) copy\)$"),
     ('Web cache deception and path confusion', r"\.css(\?|$)|#|\.js(\?|$)"),
     ('Added or renamed parameters', r"[?&][a-z0-9]{8,12}=1|[?&]1=1"),
+    ('External URL probes (redirect, link, SSRF)', r"https?://[a-z0-9-]+\.example"),
+    ('Quote probes in the path', r"['\"](/|$|\?)"),
+    ('Random value or path segment (reflection, discovery)', r"[a-z0-9]{10,}"),
 ]
 
 heads = [l.rstrip('\n').split('\x1f') for l in open(sys.argv[1], encoding='latin-1')]

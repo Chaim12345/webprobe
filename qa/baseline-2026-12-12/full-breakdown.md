@@ -4,11 +4,11 @@ All 371,576 requests of a second run of the 586 seeds (same build, 2026-12-12T04
 
 | requests | share | family |
 |---:|---:|---|
-| 64709 | 17.4% | Other (discovery, random paths, crawl) |
-| 48772 | 13.1% | Backup and hidden file probes |
+| 59712 | 16.1% | Backup and hidden file probes |
+| 38425 | 10.3% | SQL injection (boolean and error) |
 | 35176 | 9.5% | Header insertion point: Referer |
 | 34486 | 9.3% | Header insertion point: User-Agent |
-| 33845 | 9.1% | SQL injection (boolean and error) |
+| 32483 | 8.7% | Random value or path segment (reflection, discovery) |
 | 31204 | 8.4% | Time-based SQL and code injection |
 | 24226 | 6.5% | Template and expression injection |
 | 20037 | 5.4% | XPath injection |
@@ -17,8 +17,11 @@ All 371,576 requests of a second run of the 586 seeds (same build, 2026-12-12T04
 | 9555 | 2.6% | LDAP injection |
 | 9472 | 2.5% | OS command injection |
 | 9402 | 2.5% | Added or renamed parameters |
+| 8124 | 2.2% | Other (discovery, random paths, crawl) |
 | 6410 | 1.7% | XSS and reflection markers |
-| 6224 | 1.7% | Web cache deception and path confusion |
+| 6192 | 1.7% | Web cache deception and path confusion |
+| 4615 | 1.2% | Quote probes in the path |
+| 3999 | 1.1% | External URL probes (redirect, link, SSRF) |
 | 1796 | 0.5% | Several headers changed (browser-like crawl request) |
 | 1295 | 0.3% | Header insertion point: Origin |
 | 1070 | 0.3% | Header insertion point: Content-Length |

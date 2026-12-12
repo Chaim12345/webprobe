@@ -3,9 +3,9 @@
   "generated": "2026-11-18",
   "source": "TASKS.md",
   "summary": {
-    "total": 166,
+    "total": 168,
     "p0": 71,
-    "p1": 58,
+    "p1": 60,
     "p2": 37,
     "by_status": {
       "done": 154,
@@ -1780,17 +1780,17 @@
       "acceptance": "A full-run per-family table of WebProbe's requests on the BurpSy seeds; each change to a family's count pinned by a test; the Burp split beside it once a Burp run exists.",
       "effort": "M",
       "status": "todo",
-      "notes": "qa/baseline-2026-12-12: about 573 requests per item against Burp's 184. The full-run per-family table is in full-breakdown.md (backup-file probes 13%, Referer and User-Agent header points 9% each, base repeats 4%). Base-request repeats: web cache deception confirmed the base twice for each of its 8 paths (16 identical sends per GET item); now twice in all, pinned by deception_repeats_the_baseline_once_for_all_paths. A traced single-item scan now repeats the base 6 times per item (scan start 1, cache deception 2, Referer/User-Agent dependence 3). Backup-file probes follow Burp's own suffix lists (burp.Zem7 / Zebr, read from the loaded classes) and run once per path, so they are left as they are until a Burp split shows a difference."
+      "notes": "qa/baseline-2026-12-12: about 573 requests per item against Burp's 184. The full-run per-family table is in full-breakdown.md (backup-file probes 13%, Referer and User-Agent header points 9% each, base repeats 4%). Base-request repeats: web cache deception confirmed the base twice for each of its 8 paths (16 identical sends per GET item); now twice in all, pinned by deception_repeats_the_baseline_once_for_all_paths. One traced single-item scan now repeats the base 6 times (it was 20) (scan start 1, cache deception 2, Referer/User-Agent dependence 3). Backup-file probes follow Burp's own suffix lists (burp.Zem7 / Zebr, read from the loaded classes) and run once per path. That shows the payload set matches Burp; whether Burp sends them for every audited path is not verified, so they are left as they are until a Burp split shows a difference."
     },
     {
       "id": "RV-18",
       "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
-      "priority": "P2",
+      "priority": "P1",
       "title": "BurpSy rows both scanners miss (RV-5 follow-up)",
       "acceptance": "Each GET-reachable miss in qa/baseline-2026-12-12/misses.md is explained (Burp also misses it on a 2026.11.3 run, or a WebProbe fix with a test).",
       "effort": "L",
       "status": "todo",
-      "notes": "101 GET-reachable misses. Per issue type WebProbe finds at least as many rows as Burp 2026.7.3 did on 2026-12-07, except the jQuery row (needs a RetireJS repository), so these are not gaps against that Burp run; whether Burp 2026.11.3 with DOM analysis finds them needs a Burp run."
+      "notes": "misses.md classes the 231 misses by rule, not by investigation; the 52 non-GET rows may include forms the crawler should have submitted. 101 are GET rows with a check: detection gaps whatever Burp does. Per issue type WebProbe finds at least as many rows as Burp 2026.7.3 did on 2026-12-07 (run without DOM analysis or a Collaborator), except the jQuery row. The 16 SQL injection and reflected XSS rows are investigated in misses.md."
     },
     {
       "id": "GV-1",

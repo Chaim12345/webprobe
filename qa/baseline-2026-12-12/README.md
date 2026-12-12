@@ -89,23 +89,28 @@ families are inferred, not reported by the scanner. The ten largest:
 
 | requests | share | family |
 |---:|---:|---|
-| 64,709 | 17.4% | Other: discovery, random paths, crawl |
-| 48,772 | 13.1% | Backup and hidden file probes |
+| 59,712 | 16.1% | Backup and hidden file probes |
+| 38,425 | 10.3% | SQL injection (boolean and error) |
 | 35,176 | 9.5% | Header insertion point: Referer |
 | 34,486 | 9.3% | Header insertion point: User-Agent |
-| 33,845 | 9.1% | SQL injection (boolean and error) |
+| 32,483 | 8.7% | Random value or path segment (reflection, discovery) |
 | 31,204 | 8.4% | Time-based SQL and code injection |
 | 24,226 | 6.5% | Template and expression injection |
 | 20,037 | 5.4% | XPath injection |
 | 17,278 | 4.6% | Path traversal and file read |
 | 15,874 | 4.3% | Repeat of the base request |
 
-The whole run agrees with the sample below: the largest single families
-are the backup-file probes (about 75 per audit run, from Burp's own
-suffix lists, once per path) and the active checks run again on the
-Referer and User-Agent headers. About 14 of the base-request repeats per
+Only 8,124 requests (2.2%) fit no rule. The largest families are the
+backup-file probes (about 92 per audit run; the suffixes are Burp's own,
+but whether Burp sends them for every audited path is not verified) and
+the active checks run again on the Referer and User-Agent headers. The
+five-seed sample below differs in detail (base repeats 6.8% there, 4.3%
+here). About 14 of the base-request repeats per
 GET item came from web cache deception re-confirming the base for each of
-its eight paths; `fa888c4f` makes that two in all (task RV-17).
+its eight paths; `fa888c4f` makes that two in all (task RV-17). The
+Referer and User-Agent points were meant to be cut by the frequent
+insertion point rule, which fired only 25 times in 648 items: any issue
+anywhere in the scan counted as the point's own. `1ce6e1cd` fixes that.
 
 ### The five-seed sample
 
