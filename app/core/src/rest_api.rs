@@ -2052,6 +2052,7 @@ mod tests {
             http2_enabled: false,
             host_scope: crate::host_probe_state::experimental_scope(&shared),
             collect_gen,
+            point: String::new(),
         }
     }
 }

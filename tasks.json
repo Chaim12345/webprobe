@@ -8,9 +8,9 @@
     "p1": 63,
     "p2": 39,
     "by_status": {
-      "done": 154,
+      "done": 155,
       "rejected": 3,
-      "todo": 16
+      "todo": 15
     }
   },
   "tasks": [
@@ -1819,8 +1819,8 @@
       "title": "Frequent points: issues without an insertion point name",
       "acceptance": "End-to-end tests: a point that raises an issue is never treated as frequent, including an issue with an empty insertion_point (BCheck, default issues).",
       "effort": "S",
-      "status": "todo",
-      "notes": "raised_at_point (1ce6e1cd) matches the insertion_point string only."
+      "status": "done",
+      "notes": "raised_at_point (1ce6e1cd) matches the insertion_point string only. Root cause: almost no point check set insertion_point (only gRPC), so a point that raised an issue still counted as clean. Fixed: each point audit runs on a copy of ScanCtx naming the point, and ScanCtx::report gives that name to issues that name none (also fills the Dashboard audit log Insertion point column). Tests: frequent_points unit test; a_frequent_cookie_the_server_ignores_gets_the_lightweight_audit asserts each reflection issue names the echo cookie. Engine lib suite 1290 passed. 5-seed BurpSy sample: 21 lightweight audits and 26 issues, unchanged. An earlier attempt that counted unnamed issues by evidence dropped lightweight audits to 0 and was dropped."
     },
     {
       "id": "RV-22",

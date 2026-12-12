@@ -13,6 +13,7 @@ pub struct Settings {
 }
 
 /// The base request's own response, fetched once before any check runs.
+#[derive(Clone)]
 pub struct Baseline {
     /// The response, None when the target did not answer.
     pub resp: Option<Vec<u8>>,
@@ -36,6 +37,7 @@ pub fn bump_progress(shared: &Shared) {
 }
 
 /// Everything a check needs about the scan, shared by all checks.
+#[derive(Clone)]
 pub struct ScanCtx {
     pub shared: Arc<Shared>,
     pub entry: HistEntry,
@@ -64,6 +66,13 @@ pub struct ScanCtx {
     /// scan belongs to a REST API task; 0 for every other scan. `report`
     /// forwards it so another scan's issues cannot join the API collection.
     pub collect_gen: u64,
+    /// The short name of the insertion point being audited ("" outside a
+    /// point audit). [`ScanCtx::report`] gives it to issues that name no
+    /// point, so the Dashboard's Insertion point column is filled and the
+    /// frequent-point bookkeeping sees which point raised an issue (RV-21:
+    /// point checks never set the field, so a point that raised issues
+    /// still counted as clean).
+    pub point: String,
 }
 
 impl ScanCtx {
@@ -113,6 +122,7 @@ impl ScanCtx {
             http2_enabled,
             host_scope,
             collect_gen,
+            point: String::new(),
         };
         // The baseline request runs here, not on the caller's (UI) thread: a
         // slow or dead target used to freeze the window for the full read
@@ -315,6 +325,11 @@ impl ScanCtx {
     /// "WebProbe extra checks" is on, the same rule as passive issues, so the
     /// default issue list is the one Burp would produce.
     pub fn report(&self, mut issues: Vec<ScanIssue>) {
+        if !self.point.is_empty() {
+            for i in issues.iter_mut().filter(|i| i.insertion_point.is_empty()) {
+                i.insertion_point = self.point.clone();
+            }
+        }
         if !crate::scan_config::run_extra_checks(&self.shared) {
             issues.retain(|i| is_burp_issue(&i.name));
         }

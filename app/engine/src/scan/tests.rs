@@ -6689,16 +6689,31 @@ fn a_frequent_cookie_the_server_ignores_gets_the_lightweight_audit() {
             .iter()
             .filter(|l| l.contains("scan.frequent_point"))
             .count();
-        (quick, hits.load(Ordering::SeqCst))
+        // RV-21: the points named by the reflection issues.
+        let points: Vec<String> = shared
+            .issues
+            .lock()
+            .iter()
+            .filter(|i| i.name == "Input returned in response (reflected)")
+            .map(|i| i.insertion_point.clone())
+            .collect();
+        (quick, hits.load(Ordering::SeqCst), points)
     };
-    let (quick, with) = run("sid=abc123", true);
+    let (quick, with, _) = run("sid=abc123", true);
     // Items 1 to 3 audit it in full; 4 to 6 lightly.
     assert_eq!(quick, 3, "lightweight audits");
-    let (quick, without) = run("sid=abc123", false);
+    let (quick, without, _) = run("sid=abc123", false);
     assert_eq!(quick, 0);
     assert!(with < without, "requests with {with}, without {without}");
-    let (quick, _) = run("echo=abc123", true);
+    let (quick, _, points) = run("echo=abc123", true);
     assert_eq!(quick, 0, "a reflected cookie is always audited in full");
+    // Each item's reflection issue names the cookie it came from (RV-21),
+    // which is what marks the point as raised.
+    assert_eq!(points.len(), 6, "one reflection issue per item: {points:?}");
+    assert!(
+        points.iter().all(|p| p == "echo cookie"),
+        "points: {points:?}"
+    );
 }
 
 /// scanner.audit_optimization.skip_ineffective_checks: file path traversal

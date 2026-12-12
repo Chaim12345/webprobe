@@ -133,4 +133,46 @@ mod tests {
         assert!(!raised_at_point(&issues, 1, "a", "/x", "q parameter"));
         assert!(!raised_at_point(&issues, 0, "b", "/x", "q parameter"));
     }
+
+    /// RV-21: point checks build their issues without a point name; an
+    /// issue reported while a point is audited gets that point's name, so
+    /// the audit counts as raised. Outside a point audit nothing is added.
+    #[test]
+    fn an_issue_reported_during_a_point_audit_names_the_point() {
+        let shared = std::sync::Arc::new(crate::net::Shared::in_memory());
+        let cx = super::super::timing_gate_tests::ctx(&shared, 9);
+        let mk = || ScanIssue {
+            name: "Input returned in response (reflected)".into(),
+            host: "127.0.0.1".into(),
+            path: "/".into(),
+            ..Default::default()
+        };
+        cx.report(vec![mk()]);
+        let point_cx = super::super::ScanCtx {
+            point: "q parameter".into(),
+            ..cx.clone()
+        };
+        point_cx.report(vec![mk()]);
+        let mut named = mk();
+        named.insertion_point = "gRPC field a".into();
+        point_cx.report(vec![named]);
+        cx.report(vec![mk()]);
+        let issues = shared.issues.lock();
+        let points: Vec<&str> = issues.iter().map(|i| i.insertion_point.as_str()).collect();
+        assert_eq!(points, ["", "q parameter", "gRPC field a", ""]);
+        assert!(raised_at_point(
+            &issues,
+            1,
+            "127.0.0.1",
+            "/?q=1",
+            "q parameter"
+        ));
+        assert!(!raised_at_point(
+            &issues,
+            3,
+            "127.0.0.1",
+            "/",
+            "q parameter"
+        ));
+    }
 }

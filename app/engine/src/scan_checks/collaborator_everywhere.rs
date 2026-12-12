@@ -353,10 +353,14 @@ pub fn run_point_checks(cx: &ScanCtx, points: &[InsertionPoint]) -> bool {
                 );
             }
             let issues_before = cx.shared.issues.lock().len();
+            let point_cx = ScanCtx {
+                point: ip.describe_short(false),
+                ..cx.clone()
+            };
             for check in POINT_CHECKS.iter().filter(|_| !quick_only) {
                 if check_applies(*check, ip, &config) && cx.runs_check(check.id(), check.issue()) {
                     let before = crate::net::scanner_sends();
-                    check.run(cx, &mut st, &mut pt);
+                    check.run(&point_cx, &mut st, &mut pt);
                     let after = crate::net::scanner_sends();
                     let (sent, bad) = (after.0 - before.0, after.1 - before.1);
                     if sent > 0 {
