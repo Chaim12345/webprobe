@@ -8,9 +8,9 @@
     "p1": 63,
     "p2": 39,
     "by_status": {
-      "done": 158,
+      "done": 159,
       "rejected": 3,
-      "todo": 12
+      "todo": 11
     }
   },
   "tasks": [
@@ -1839,8 +1839,8 @@
       "title": "Dialect SQL rows with a loopback Collaborator",
       "acceptance": "The seven /ij/dialect rows are scanned with the private loopback Collaborator; the inferred cause is replaced by a result.",
       "effort": "S",
-      "status": "todo",
-      "notes": "qa/baseline-2026-12-12/investigated.md."
+      "status": "done",
+      "notes": "qa/baseline-2026-12-12/investigated.md. Result: the rows are time-based, not out-of-band (BurpSy source vulnapp_sqli_dialects.go), so no Collaborator run was needed. The simulator delays only for a <n> <= (<expression>) condition with the engine's own delay primitive; Burp's MySQL time payloads, which WebProbe sends, answered in under 1 ms there (they sleep on real MySQL), and Burp's decoded list has time payloads only for MySQL, MSSQL and PostgreSQL. Burp 2026.7.3 missed all seven. Decision: not a WebProbe gap."
     },
     {
       "id": "GV-1",
