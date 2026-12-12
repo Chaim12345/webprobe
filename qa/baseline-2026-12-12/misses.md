@@ -300,4 +300,5 @@ Found alone and in run 4 as well (the list took every row under these paths, not
 
 Not found alone:
 - `/ij/dialect/{mysql,mysql-filtered,oracle,sqlite,db2,h2,hsqldb}/*`: answered identically whatever happens, so only time tells, and the target simulates each engine strictly (catalog, schema, the engine's own delay primitive). WebProbe's MySQL payload `(select*from(select(sleep(n)))a)` gets no delay from it. Burp's time-based list (`Zelh`, ported unchanged) holds MySQL, MSSQL and PostgreSQL payloads only; there is none for Oracle, SQLite, H2, HSQLDB or DB2, and no heavy-query fallback.
-- `/ij/xss/decode/{html,backslash,overlong,invalid}`, `/cx/banner/view`: open.
+- `/ij/xss/decode/{html,backslash,overlong,invalid}`: the server strips `<` and `>` and then decodes HTML entities, `\xHH`, overlong UTF-8 or unvalidated three-byte UTF-8. Burp's reflected-XSS chain (`Zcyd`, ported unchanged) sends each payload raw, `%xx`-encoded and NUL-prefixed only, so none of these decodings is exercised. (`/ij/xss/decode/url` is found, through the `%xx` form.)
+- `/cx/banner/view`: the value lands in a JSON response that a page script inserts with `innerHTML`; a JSON response is not markup, so this is DOM-based and needs the browser-driven DOM analysis.
