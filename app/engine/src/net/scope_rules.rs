@@ -688,6 +688,11 @@ impl ScopeRules {
         !self.narrows() || self.in_scope(url)
     }
 
+    /// The simple scope list, for the API/MCP/CLI surfaces.
+    pub fn entries(&self) -> &[ScopeRule] {
+        &self.rules
+    }
+
     /// An enabled include rule exists in the list that decides.
     pub fn has_includes(&self) -> bool {
         if self.advanced_mode {
