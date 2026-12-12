@@ -1609,7 +1609,7 @@
       "effort": "S",
       "status": "done",
       "completed": "2026-12-11",
-      "evidence": "scripts/issue-coverage.py DORMANT; PR #1452 section 35."
+      "evidence": "scripts/issue-coverage.py DORMANT; PR #1452 section 35. It reports 15 dormant where the review counted 16: the 16th stored DOM type, Client-side SQL injection (stored DOM-based), is already excluded by the owner decision of 2026-11-26 (#260), so it is not counted twice."
     },
     {
       "id": "RV-2",
@@ -1705,7 +1705,7 @@
       "acceptance": "A table of API differences; corpus tests pass against 2026.11.3 captures.",
       "effort": "M",
       "status": "todo",
-      "evidence": "API table done: the 2026.11.3 jar (build 55239, SHA-256 matches the release page) has the same 282 Montoya classes and identical javap signatures as montoya-api 2026.7; docs/decisions/OWNER-DECISIONS-2026-12-11.md, \"Burp 2026.11.3 jar\". Its built-in configurations exposed two fixes (individual-selection overrides, all array elements).",
+      "evidence": "Half done: the API table. The corpus half (golden captures from Burp 2026.11.3) is not started. API table: the 2026.11.3 jar (build 55239, SHA-256 matches the release page) has the same 282 Montoya classes and identical javap signatures as montoya-api 2026.7; docs/decisions/OWNER-DECISIONS-2026-12-11.md, \"Burp 2026.11.3 jar\". Its built-in configurations exposed two fixes (individual-selection overrides, all array elements).",
       "notes": "Corpus half open: running Burp 2026.11.3 here needs the owner to accept its licence agreement."
     },
     {
@@ -1780,7 +1780,7 @@
       "acceptance": "A full-run per-family table of WebProbe's requests on the BurpSy seeds; each change to a family's count pinned by a test; the Burp split beside it once a Burp run exists.",
       "effort": "M",
       "status": "todo",
-      "notes": "qa/baseline-2026-12-12: about 573 requests per item against Burp's 184. Base-request repeats: web cache deception confirmed the base twice for each of its 8 paths (16 identical sends per GET item); now twice in all, pinned by deception_repeats_the_baseline_once_for_all_paths. A traced single-item scan now repeats the base 6 times per item (scan start 1, cache deception 2, Referer/User-Agent dependence 3). Backup-file probes still to look at."
+      "notes": "qa/baseline-2026-12-12: about 573 requests per item against Burp's 184. Base-request repeats: web cache deception confirmed the base twice for each of its 8 paths (16 identical sends per GET item); now twice in all, pinned by deception_repeats_the_baseline_once_for_all_paths. A traced single-item scan now repeats the base 6 times per item (scan start 1, cache deception 2, Referer/User-Agent dependence 3). Backup-file probes follow Burp's own suffix lists (burp.Zem7 / Zebr, read from the loaded classes) and run once per path, so they are left as they are until a Burp split shows a difference."
     },
     {
       "id": "RV-18",
