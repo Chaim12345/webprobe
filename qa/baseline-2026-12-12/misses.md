@@ -252,7 +252,7 @@
 - SQL injection: `/ij/dialect/mysql/orders`
 - SQL injection: `/ij/dialect/oracle/staff`
 - SQL injection: `/ij/dialect/sqlite/notes`
-- SQL injection: `/ij/jobs`
+- SQL injection: `/ij/jobs` (`'||pg_sleep(n)--` is sent and does sleep, but the target caps every sleep at 5 s; Burp's `Zp0x` rule needs at least 75% of the 20 s asked for)
 - SQL injection: `/ij/vehicles`
 - SQL injection (second order): `/st/support/ticket`
 - SSI injection: `/esi`
