@@ -139,7 +139,7 @@ mod tests {
     /// the audit counts as raised. Outside a point audit nothing is added.
     #[test]
     fn an_issue_reported_during_a_point_audit_names_the_point() {
-        let shared = std::sync::Arc::new(crate::net::Shared::in_memory());
+        let shared = crate::net::Shared::in_memory();
         let cx = super::super::timing_gate_tests::ctx(&shared, 9);
         let mk = || ScanIssue {
             name: "Input returned in response (reflected)".into(),

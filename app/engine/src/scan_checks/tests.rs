@@ -4974,6 +4974,77 @@ fn a_server_that_echoes_the_path_has_no_backup_file() {
     );
 }
 
+/// RV-20: the backup-file check's request count per audited path, pinned.
+/// One request per backup name (52 for a .php file) when the server
+/// answers 404; a server that answers 200 to every name gets the random
+/// control name beside each (Burp's control), 104 in all. The check runs
+/// once per host and path (Burp's per-URL burp.Zbdu): the same path with
+/// another query string sends nothing more.
+#[test]
+fn backup_file_requests_per_path_are_pinned() {
+    use std::sync::{Arc, Mutex};
+    let count = |ok: bool| {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = seen.clone();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = lab_serve(l, move |_method, path, _raw| {
+            log.lock().unwrap().push(path.to_string());
+            let base = path.starts_with("/files/index.php?");
+            let status = if base || ok {
+                "200 OK"
+            } else {
+                "404 Not Found"
+            };
+            let body = "<html><body>same page</body></html>";
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        });
+        let shared = crate::net::Shared::in_memory();
+        let mut cfg = crate::scan_config::ScanConfig::default();
+        for (id, ..) in crate::scan::check_catalogue() {
+            if id != "active.backup-file" {
+                cfg.disabled_checks.insert(id.into());
+            }
+        }
+        *crate::scan_config::shared_config(&shared).lock() = cfg;
+        let mut sent = Vec::new();
+        for query in ["?a=1", "?b=2"] {
+            let path = format!("/files/index.php{query}");
+            let mut e = crate::net::HistEntry {
+                method: "GET".into(),
+                host: "127.0.0.1".into(),
+                port,
+                path: path.clone(),
+                ..Default::default()
+            };
+            e.req_raw = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                .into_bytes()
+                .into();
+            seen.lock().unwrap().clear();
+            crate::scan::start_active_scan(shared.clone(), e, &[], &[]);
+            let t0 = std::time::Instant::now();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(60) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert!(!shared.scan.is_busy(), "scan did not finish");
+            sent.push(
+                seen.lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|p| !p.starts_with("/files/index.php?"))
+                    .count(),
+            );
+        }
+        sent
+    };
+    assert_eq!(super::backup_pairs("index", "x", ".php").len(), 52);
+    assert_eq!(count(false), [52, 0], "404 server");
+    assert_eq!(count(true), [104, 0], "server answering 200 to every name");
+}
+
 /// Command injection with the output returned: a server that runs the value
 /// in a shell is found from its response alone; one that only echoes the
 /// value, or ignores it, is not. The scan sends these payloads only when

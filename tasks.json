@@ -8,9 +8,9 @@
     "p1": 63,
     "p2": 39,
     "by_status": {
-      "done": 155,
+      "done": 156,
       "rejected": 3,
-      "todo": 15
+      "todo": 14
     }
   },
   "tasks": [
@@ -1809,8 +1809,8 @@
       "title": "Backup-file probes per audited path",
       "acceptance": "Backup probes are not repeated for paths that share a directory or file name; a test pins the count.",
       "effort": "S",
-      "status": "todo",
-      "notes": "61,030 requests (21.6%, about 94 per item) after the RV-17 fixes; the suffixes are Burp's, the per-path repetition is not verified against Burp."
+      "status": "done",
+      "notes": "61,030 requests (21.6%, about 94 per item) after the RV-17 fixes; the suffixes are Burp's, the per-path repetition is not verified against Burp. Done as a decision (docs/decisions/OWNER-DECISIONS-2026-12-11.md, RV-20): probes run once per host and path, as Burp's per-URL burp.Zbdu; another query string sends nothing. backup_file_requests_per_path_are_pinned pins 52 requests on a 404 server and 104 on a server answering 200 to every name (control per candidate). Open: whether Burp stops early on a catch-all server needs a Burp run."
     },
     {
       "id": "RV-21",

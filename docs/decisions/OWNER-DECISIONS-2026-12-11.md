@@ -527,3 +527,9 @@ takes OpenAPI, SOAP WSDL and Postman collections. Now:
   - "Audit coverage - maximum" adds `misc_insertion_point_options.create_insertion_points_for_all_array_elements: true` (Burp's default: false). Burp does not document it; WebProbe reads it as lifting its existing limit of five points per JSON array, which is the only per-array limit WebProbe has. It is applied in scans, saved with the project, and offered in the desktop scan configuration.
 - `builtins_load_from_the_local_burp_install` now also applies both selection shapes; it passes against the 2026.11.3 jar.
 
+
+## Backup-file probes per audited path (review RV-20)
+
+- **Decision:** the backup-file check keeps running once per host and path, as Burp's per-URL check (burp.Zbdu) does. Another query string on the same path sends nothing more. Paths that share a file name in another directory, or a directory with another file, are different URLs, so they get their own probes, as in Burp.
+- **Counts, pinned by `backup_file_requests_per_path_are_pinned`:** 52 requests for a `.php` file on a server that answers 404; 104 on one that answers 200 to every name, because each candidate below 400 gets Burp's control (the same mutation of a random name).
+- **Why BurpSy costs about 94 per item:** demo-target answers most backup names below 400, so most candidates also get a control. Whether Burp skips the remaining names once a server answers every name alike was not checked against Burp; that needs a Burp run on a catch-all server.
