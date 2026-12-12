@@ -327,10 +327,12 @@ fn real_delays_find_python_and_perl_and_a_safe_page_is_a_miss() {
         (hit.payload.lang, hit.payload.quote),
         (Lang::Python, Quote::Single)
     );
+    // A delay that outlasts the probe's timeout counts too, as in Burp:
+    // macOS's coarser timers make the 200 ms sleep run past it there.
     assert!(
-        hit.sent.probe.elapsed_ms >= 200,
-        "{}",
-        hit.sent.probe.elapsed_ms
+        hit.sent.probe.timed_out || hit.sent.probe.elapsed_ms >= 200,
+        "{:?}",
+        hit.sent.probe
     );
 
     let Outcome::Hit(hit) = lab_check(|q| {

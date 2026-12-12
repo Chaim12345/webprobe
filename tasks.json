@@ -1823,7 +1823,7 @@
       "effort": "M",
       "status": "done",
       "completed": "2026-12-11",
-      "evidence": "portability.yml windows-latest and macos-latest both green on bbd09e13 (clippy -D warnings, build of both binaries, --version smoke, webprobe-support tests); fixes in d0583d7c",
+      "evidence": "portability.yml windows-latest and macos-latest both green on bbd09e13 (clippy -D warnings, build of both binaries, --version smoke, webprobe-support tests); fixes in d0583d7c. Engine library tests added on both OSes (reported, not blocking) at 450165d6: first run on 02910028 had 11 failures on macOS and 9 on Windows. Fixed: test servers whose accepted sockets inherited the listener's non-blocking mode (BSD/macOS and Windows, not Linux), two timing tests that rejected a delay recorded as a timeout, and the pkcs12 test hard-coding /usr/bin/openssl. Product fix from the same cause: the private Collaborator HTTP listener now sets accepted sockets blocking. Open: the pkcs12 test on macOS (LibreSSL archive rejected as key/cert mismatch); it now names the openssl version when it fails.",
       "notes": "Windows: clippy --workspace --all-targets -D warnings clean for x86_64-pc-windows-gnu (cross-checked locally; fixes in a3892083/121efb53). With --all-features only the vendored egui-mcp-client (Linux QA feature) fails. macOS cannot be cross-checked here (ring needs an Apple SDK). .github/workflows/portability.yml adds the two hosted jobs; green on bbd09e13. The smoke is thin: it runs only the support crate tests, not the engine suite."
     },
     {

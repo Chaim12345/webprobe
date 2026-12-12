@@ -122,6 +122,9 @@ impl Origin {
                 assert!(Instant::now() < deadline, "origin fixture timed out");
                 match listener.accept() {
                     Ok((tcp, _)) => {
+                        // macOS hands the accepted socket the listener's
+                        // non-blocking mode; the timeouts need it blocking.
+                        tcp.set_nonblocking(false).unwrap();
                         tcp.set_read_timeout(Some(Duration::from_millis(800)))
                             .unwrap();
                         tcp.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
