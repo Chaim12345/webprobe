@@ -9,8 +9,8 @@
     "p2": 42,
     "by_status": {
       "done": 161,
-      "rejected": 3,
-      "todo": 13
+      "rejected": 4,
+      "todo": 12
     }
   },
   "tasks": [
@@ -1879,8 +1879,8 @@
       "title": "RV-22 payloads as WebProbe extra checks",
       "acceptance": "Decide whether the eight RV-22 payloads and signatures go into --extra-checks (off by default); if yes, each with a loopback test.",
       "effort": "S",
-      "status": "todo",
-      "notes": "Sixth Fable review. Beyond Burp; default scans unchanged either way."
+      "status": "rejected",
+      "notes": "Sixth Fable review. Beyond Burp; default scans unchanged either way. Decided 2026-12-12: not now. The roadmap review advises parking beyond-Burp work while parity gaps remain, and RV-24 (a Burp 2026.11.3 pass over these URLs) may turn some of them into parity work with Burp's own payload. Reopen after RV-24 or at the owner's request."
     },
     {
       "id": "GV-1",
