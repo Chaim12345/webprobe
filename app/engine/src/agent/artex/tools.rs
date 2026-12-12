@@ -27,7 +27,7 @@ pub struct ToolOutcome {
 }
 
 impl ToolOutcome {
-    fn ok(content: String) -> Self {
+    pub(super) fn ok(content: String) -> Self {
         Self {
             content,
             is_error: false,
@@ -36,7 +36,7 @@ impl ToolOutcome {
         }
     }
 
-    fn err(content: String) -> Self {
+    pub(super) fn err(content: String) -> Self {
         Self {
             content,
             is_error: true,
@@ -49,7 +49,7 @@ impl ToolOutcome {
 /// Everything a tool may touch. The session owns it and passes one mutable
 /// borrow per call; the model never sees the host context.
 pub struct ToolCtx<'a> {
-    pub shared: &'a Shared,
+    pub shared: &'a Arc<Shared>,
     pub graph: &'a mut Graph,
     pub task: u64,
     pub project: &'a str,
@@ -416,6 +416,7 @@ pub fn catalog_specs() -> Vec<ToolSpec> {
     specs.extend(worker_specs());
     specs.extend(main_specs());
     specs.extend(proxy_specs());
+    specs.extend(super::ops::specs());
     specs.sort_by(|a, b| a.name.cmp(&b.name));
     specs.dedup_by(|a, b| a.name == b.name);
     specs
@@ -436,7 +437,7 @@ fn parents(args: &serde_json::Value) -> Vec<u64> {
         .unwrap_or_default()
 }
 
-fn from_wp(result: wp::ToolResult, count_send: bool) -> ToolOutcome {
+pub(super) fn from_wp(result: wp::ToolResult, count_send: bool) -> ToolOutcome {
     let sends = if count_send {
         result
             .sends
@@ -453,7 +454,7 @@ fn from_wp(result: wp::ToolResult, count_send: bool) -> ToolOutcome {
     }
 }
 
-fn send_context<'a>(ctx: &'a ToolCtx<'_>) -> wp::send::SendContext<'a> {
+pub(super) fn send_context<'a>(ctx: &'a ToolCtx<'_>) -> wp::send::SendContext<'a> {
     wp::send::SendContext {
         task: ctx.task,
         project: ctx.project,
@@ -469,6 +470,9 @@ fn send_context<'a>(ctx: &'a ToolCtx<'_>) -> wp::send::SendContext<'a> {
 
 /// Execute one native tool call.
 pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
+    if let Some(outcome) = super::ops::execute(ctx, call) {
+        return outcome;
+    }
     match call.name.as_str() {
         "graph_overview" => ToolOutcome::ok(ctx.graph.overview().to_string()),
         "list_facts" => {

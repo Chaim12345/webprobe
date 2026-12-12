@@ -25,14 +25,14 @@ pub struct Coordinator<'a> {
     pub intents: MemoryIntentLog,
     pub touched: BTreeSet<u64>,
     pub model: &'a dyn Model,
-    pub shared: &'a Shared,
+    pub shared: &'a Arc<Shared>,
     pub project: String,
 }
 
 impl<'a> Coordinator<'a> {
     pub fn new(
         model: &'a dyn Model,
-        shared: &'a Shared,
+        shared: &'a Arc<Shared>,
         task: u64,
         goal: impl Into<String>,
         project: impl Into<String>,
@@ -193,7 +193,7 @@ impl<'a> Coordinator<'a> {
 /// terminal state and return the outcome plus the persisted graph JSON.
 pub fn run_task(
     model: &dyn Model,
-    shared: &Shared,
+    shared: &Arc<Shared>,
     task: u64,
     goal: &str,
     project: &str,

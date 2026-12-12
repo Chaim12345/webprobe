@@ -3,6 +3,7 @@
 //! agent, so no capability is gated to the desktop UI.
 
 use std::io::{self, BufRead, Write};
+use std::sync::Arc;
 
 use serde_json::{Value, json};
 
@@ -10,7 +11,7 @@ use crate::net::Shared;
 
 /// Serve MCP requests from stdin until EOF. One JSON-RPC 2.0 message per
 /// line; responses go to stdout.
-pub fn serve_stdio(shared: &Shared) -> io::Result<()> {
+pub fn serve_stdio(shared: &Arc<Shared>) -> io::Result<()> {
     let stdin = io::stdin();
     let mut stdout = io::stdout();
     for line in stdin.lock().lines() {
@@ -31,7 +32,7 @@ pub fn serve_stdio(shared: &Shared) -> io::Result<()> {
 }
 
 /// One JSON-RPC message in, one response out. Notifications return `None`.
-pub fn handle(shared: &Shared, request: &Value) -> Option<Value> {
+pub fn handle(shared: &Arc<Shared>, request: &Value) -> Option<Value> {
     let id = request.get("id").cloned();
     let method = request.get("method")?.as_str()?;
     if method.starts_with("notifications/") {
@@ -69,7 +70,7 @@ pub fn handle(shared: &Shared, request: &Value) -> Option<Value> {
 }
 
 fn call_tool(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     params: Option<&Value>,
 ) -> Result<Value, (i64, &'static str, String)> {
     let params = params.cloned().unwrap_or_else(|| json!({}));

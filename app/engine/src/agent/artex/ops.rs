@@ -1,0 +1,675 @@
+//! Lifecycle and utility tools: scan/crawl tasks, interception, project
+//! files, Decoder, Repeater tabs, scope and suite settings. They share the
+//! same [`ToolCtx`] rails as the probe tools, so scope, budgets and
+//! cancellation apply here too.
+
+use std::sync::atomic::Ordering;
+
+use serde_json::{Value, json};
+
+use crate::net::{InterceptKind, RepTab, ScopeRule};
+use crate::tasks::{self, TaskKind};
+
+use super::model::{ToolCall, ToolSpec};
+use super::tools::{ToolCtx, ToolOutcome};
+
+fn schema(properties: Value, required: &[&str]) -> Value {
+    json!({"type": "object", "properties": properties, "required": required})
+}
+
+fn str_prop(description: &str) -> Value {
+    json!({"type": "string", "description": description})
+}
+
+fn int_prop(description: &str) -> Value {
+    json!({"type": "integer", "description": description})
+}
+
+fn bool_prop(description: &str) -> Value {
+    json!({"type": "boolean", "description": description})
+}
+
+fn arr_prop(description: &str, item: &str) -> Value {
+    json!({"type": "array", "items": {"type": item}, "description": description})
+}
+
+/// Every lifecycle and utility tool.
+pub fn specs() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec::new(
+            "scan_start",
+            "Queue an active scan. Pass history_ids to audit captured requests, or urls to fetch and crawl them first (audit_only audits just those URLs). Returns the task id.",
+            schema(
+                json!({
+                    "urls": arr_prop("start URLs to crawl and audit", "string"),
+                    "history_ids": arr_prop("history rows to audit", "integer"),
+                    "audit_only": bool_prop("with urls, audit them without crawling (default false)"),
+                    "name": str_prop("task name"),
+                }),
+                &[],
+            ),
+        ),
+        ToolSpec::new(
+            "crawl_start",
+            "Queue a crawl (site-map discovery, no auditing) from one or more URLs. Returns the task id.",
+            schema(
+                json!({
+                    "urls": arr_prop("start URLs", "string"),
+                    "name": str_prop("task name"),
+                }),
+                &["urls"],
+            ),
+        ),
+        ToolSpec::new(
+            "scan_status",
+            "One task's progress by id, or every task when no id is given.",
+            schema(json!({"id": int_prop("task id")}), &[]),
+        ),
+        ToolSpec::new(
+            "scan_pause",
+            "Pause a queued or running task.",
+            schema(json!({"id": int_prop("task id")}), &["id"]),
+        ),
+        ToolSpec::new(
+            "scan_resume",
+            "Resume a paused task.",
+            schema(json!({"id": int_prop("task id")}), &["id"]),
+        ),
+        ToolSpec::new(
+            "scan_cancel",
+            "Cancel a task and stop its work.",
+            schema(json!({"id": int_prop("task id")}), &["id"]),
+        ),
+        ToolSpec::new(
+            "scan_remove",
+            "Remove a finished, cancelled or queued task from the list.",
+            schema(json!({"id": int_prop("task id")}), &["id"]),
+        ),
+        ToolSpec::new(
+            "proxy_status",
+            "Whether the proxy listener is running, its port, whether interception is on and how many items are held.",
+            schema(json!({}), &[]),
+        ),
+        ToolSpec::new(
+            "intercept_set",
+            "Turn request/response interception on or off.",
+            schema(json!({"on": bool_prop("true to hold traffic")}), &["on"]),
+        ),
+        ToolSpec::new(
+            "intercept_list",
+            "Held intercept items: id, host, port, kind, method, URL and size.",
+            schema(json!({}), &[]),
+        ),
+        ToolSpec::new(
+            "intercept_release",
+            "Forward or drop held items. With id, one item (optionally with an edited message); without id, all held items.",
+            schema(
+                json!({
+                    "id": int_prop("held item id; omit to release all"),
+                    "drop": bool_prop("drop instead of forwarding"),
+                    "edited": str_prop("replacement message bytes"),
+                }),
+                &[],
+            ),
+        ),
+        ToolSpec::new(
+            "project_save",
+            "Save the current history, issues, site map, websockets and audit log to a project file.",
+            schema(json!({"path": str_prop("project file path")}), &["path"]),
+        ),
+        ToolSpec::new(
+            "project_open",
+            "Load a project file's history, issues, site map, websockets, audit log and settings into this session.",
+            schema(json!({"path": str_prop("project file path")}), &["path"]),
+        ),
+        ToolSpec::new(
+            "decode",
+            "Run Decoder operations (comma-separated, e.g. base64-decode,url-decode) over input.",
+            schema(
+                json!({
+                    "ops": str_prop("comma-separated operation names"),
+                    "input": str_prop("input text"),
+                }),
+                &["ops", "input"],
+            ),
+        ),
+        ToolSpec::new(
+            "encode",
+            "Run Decoder encode operations (comma-separated, e.g. base64-encode,url-encode) over input.",
+            schema(
+                json!({
+                    "ops": str_prop("comma-separated operation names"),
+                    "input": str_prop("input text"),
+                }),
+                &["ops", "input"],
+            ),
+        ),
+        ToolSpec::new(
+            "repeater_create",
+            "Create a Repeater tab with a raw request. Returns the tab id.",
+            schema(
+                json!({
+                    "name": str_prop("tab name"),
+                    "host": str_prop("target host"),
+                    "port": int_prop("target port"),
+                    "https": bool_prop("use TLS"),
+                    "request": str_prop("raw request bytes"),
+                }),
+                &["host", "port", "request"],
+            ),
+        ),
+        ToolSpec::new(
+            "repeater_send",
+            "Send a raw request through the one-shot port under task scope, optionally from an existing Repeater tab. Records history.",
+            schema(
+                json!({
+                    "id": int_prop("Repeater tab id to send; host/port/request default to the tab"),
+                    "host": str_prop("target host"),
+                    "port": int_prop("target port"),
+                    "https": bool_prop("use TLS"),
+                    "request": str_prop("raw request bytes"),
+                }),
+                &[],
+            ),
+        ),
+        ToolSpec::new(
+            "repeater_delete",
+            "Delete a Repeater tab by id.",
+            schema(json!({"id": int_prop("tab id")}), &["id"]),
+        ),
+        ToolSpec::new(
+            "scope_add",
+            "Add a Target scope rule.",
+            schema(
+                json!({
+                    "pattern": str_prop("host, URL or regex"),
+                    "include": bool_prop("include (true) or exclude (false)"),
+                    "regex": bool_prop("pattern is a regular expression"),
+                    "enabled": bool_prop("rule is enabled (default true)"),
+                }),
+                &["pattern"],
+            ),
+        ),
+        ToolSpec::new(
+            "scope_remove",
+            "Remove every scope rule whose pattern matches exactly.",
+            schema(json!({"pattern": str_prop("rule pattern")}), &["pattern"]),
+        ),
+        ToolSpec::new(
+            "settings_get",
+            "Current scan speed, accuracy, extra checks, concurrency, proxy port and interception state.",
+            schema(json!({}), &[]),
+        ),
+        ToolSpec::new(
+            "settings_set",
+            "Set scan speed (0-2), accuracy (0-2), extra checks and concurrency.",
+            schema(
+                json!({
+                    "speed": int_prop("0 fast, 1 normal, 2 thorough"),
+                    "accuracy": int_prop("0 minimise false negatives, 1 normal, 2 minimise false positives"),
+                    "extra_checks": bool_prop("run WebProbe-only passive checks"),
+                    "concurrency": int_prop("insertion points audited at once"),
+                }),
+                &[],
+            ),
+        ),
+    ]
+}
+
+/// Handle one of [`specs`]' tools; `None` means another module owns the name.
+pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
+    let args = &call.args;
+    Some(match call.name.as_str() {
+        "scan_start" => scan_start(ctx, args),
+        "crawl_start" => crawl_start(ctx, args),
+        "scan_status" => scan_status(ctx, args),
+        "scan_pause" => task_control(ctx, args, "pause"),
+        "scan_resume" => task_control(ctx, args, "resume"),
+        "scan_cancel" => task_control(ctx, args, "cancel"),
+        "scan_remove" => task_control(ctx, args, "remove"),
+        "proxy_status" => proxy_status(ctx),
+        "intercept_set" => intercept_set(ctx, args),
+        "intercept_list" => intercept_list(ctx),
+        "intercept_release" => intercept_release(ctx, args),
+        "project_save" => project_save(ctx, args),
+        "project_open" => project_open(ctx, args),
+        "decode" | "encode" => decode(ctx, args),
+        "repeater_create" => repeater_create(ctx, args),
+        "repeater_send" => repeater_send(ctx, call),
+        "repeater_delete" => repeater_delete(ctx, args),
+        "scope_add" => scope_add(ctx, args),
+        "scope_remove" => scope_remove(ctx, args),
+        "settings_get" => settings_get(ctx),
+        "settings_set" => settings_set(ctx, args),
+        _ => return None,
+    })
+}
+
+fn as_u64(value: Option<&Value>) -> Option<u64> {
+    value.and_then(Value::as_u64)
+}
+
+fn as_str(value: Option<&Value>) -> Option<&str> {
+    value.and_then(Value::as_str)
+}
+
+fn string_list(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn id_list(value: Option<&Value>) -> Vec<u64> {
+    value
+        .and_then(Value::as_array)
+        .map(|rows| rows.iter().filter_map(Value::as_u64).collect())
+        .unwrap_or_default()
+}
+
+fn scan_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let name = as_str(args.get("name")).unwrap_or("api scan");
+    let history_ids = id_list(args.get("history_ids"));
+    let urls = string_list(args.get("urls"));
+    let kind = if !history_ids.is_empty() {
+        let mut entries = Vec::with_capacity(history_ids.len());
+        for id in history_ids {
+            let Some(entry) = ctx.shared.history.get(id) else {
+                return ToolOutcome::err(format!("history id {id} does not exist"));
+            };
+            entries.push(entry);
+        }
+        TaskKind::Audit(entries)
+    } else if !urls.is_empty() {
+        TaskKind::CrawlAudit {
+            urls,
+            audit_only: args
+                .get("audit_only")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
+        }
+    } else {
+        return ToolOutcome::err("scan_start needs history_ids or urls".into());
+    };
+    let kind_label = kind.label();
+    let id = tasks::enqueue(ctx.shared, name, kind);
+    ToolOutcome::ok(json!({"task_id": id, "name": name, "kind": kind_label}).to_string())
+}
+
+fn crawl_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let urls = string_list(args.get("urls"));
+    if urls.is_empty() {
+        return ToolOutcome::err("crawl_start needs urls".into());
+    }
+    let name = as_str(args.get("name")).unwrap_or("api crawl");
+    let id = tasks::enqueue(ctx.shared, name, TaskKind::Crawl { urls });
+    ToolOutcome::ok(json!({"task_id": id, "name": name, "kind": "crawl"}).to_string())
+}
+
+fn task_json(task: &webprobe_support::tasks::ScanTask) -> Value {
+    json!({
+        "id": task.id,
+        "name": task.name,
+        "kind": task.kind.label(),
+        "state": task.state.label(),
+        "done": task.done,
+        "total": task.total,
+        "issues_found": task.issues_found,
+        "errors": task.errors,
+        "config_name": task.config_name,
+        "created": task.created,
+        "finished": task.finished,
+    })
+}
+
+fn scan_status(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let tasks = ctx.shared.tasks.lock();
+    if let Some(id) = as_u64(args.get("id")) {
+        match tasks.iter().find(|task| task.id == id) {
+            Some(task) => ToolOutcome::ok(task_json(task).to_string()),
+            None => ToolOutcome::err(format!("task {id} does not exist")),
+        }
+    } else {
+        let rows: Vec<Value> = tasks.iter().map(task_json).collect();
+        ToolOutcome::ok(json!({"total": rows.len(), "tasks": rows}).to_string())
+    }
+}
+
+fn task_control(ctx: &mut ToolCtx<'_>, args: &Value, action: &str) -> ToolOutcome {
+    let Some(id) = as_u64(args.get("id")) else {
+        return ToolOutcome::err(format!("scan_{action} needs an integer id"));
+    };
+    if !ctx.shared.tasks.lock().iter().any(|task| task.id == id) {
+        return ToolOutcome::err(format!("task {id} does not exist"));
+    }
+    match action {
+        "pause" => tasks::pause(ctx.shared.as_ref(), id),
+        "resume" => tasks::resume(ctx.shared.as_ref(), id),
+        "cancel" => tasks::cancel(ctx.shared.as_ref(), id),
+        "remove" => tasks::remove(ctx.shared.as_ref(), id),
+        _ => unreachable!(),
+    }
+    let state = ctx
+        .shared
+        .tasks
+        .lock()
+        .iter()
+        .find(|task| task.id == id)
+        .map(|task| task.state.label().to_string())
+        .unwrap_or_else(|| "removed".into());
+    ToolOutcome::ok(json!({"id": id, "action": action, "state": state}).to_string())
+}
+
+fn proxy_status(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
+    ToolOutcome::ok(
+        json!({
+            "running": ctx.shared.listen.running.load(Ordering::SeqCst),
+            "port": ctx.shared.listen.proxy_port.load(Ordering::SeqCst),
+            "intercept": ctx.shared.intercept.on.load(Ordering::SeqCst),
+            "queued": ctx.shared.intercept.queue.lock().len(),
+        })
+        .to_string(),
+    )
+}
+
+fn intercept_set(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let Some(on) = args.get("on").and_then(Value::as_bool) else {
+        return ToolOutcome::err("intercept_set needs a boolean on".into());
+    };
+    let queued = crate::net::set_intercept(ctx.shared.as_ref(), on);
+    ToolOutcome::ok(json!({"on": on, "queued": queued}).to_string())
+}
+
+fn intercept_list(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
+    let queue = ctx.shared.intercept.queue.lock();
+    let rows: Vec<Value> = queue
+        .iter()
+        .map(|item| {
+            let kind = match item.kind {
+                InterceptKind::Request { .. } => "request",
+                InterceptKind::Response { .. } => "response",
+                InterceptKind::WebSocket { .. } => "websocket",
+            };
+            json!({
+                "id": item.id,
+                "host": item.host,
+                "port": item.port,
+                "kind": kind,
+                "method": item.method,
+                "url": item.url,
+                "ts": item.ts,
+                "bytes": item.edited.len(),
+            })
+        })
+        .collect();
+    ToolOutcome::ok(json!({"total": rows.len(), "items": rows}).to_string())
+}
+
+fn intercept_release(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let drop = args.get("drop").and_then(Value::as_bool).unwrap_or(false);
+    let edited = as_str(args.get("edited")).map(str::to_string);
+    match as_u64(args.get("id")) {
+        Some(id) => {
+            let released = crate::net::intercept_release(ctx.shared.as_ref(), id, drop, edited);
+            if released {
+                ToolOutcome::ok(json!({"id": id, "released": 1, "dropped": drop}).to_string())
+            } else {
+                ToolOutcome::err(format!("intercept item {id} is not held"))
+            }
+        }
+        None => {
+            let released = crate::net::intercept_release_all(ctx.shared.as_ref(), drop);
+            ToolOutcome::ok(json!({"released": released, "dropped": drop}).to_string())
+        }
+    }
+}
+
+fn project_save(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let Some(path) = as_str(args.get("path")) else {
+        return ToolOutcome::err("project_save needs a path".into());
+    };
+    let data = crate::project::capture_engine(ctx.shared.as_ref());
+    match crate::project::save(std::path::Path::new(path), &data) {
+        Ok(()) => ToolOutcome::ok(json!({"saved": path}).to_string()),
+        Err(e) => ToolOutcome::err(format!("project_save: {e}")),
+    }
+}
+
+fn project_open(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let Some(path) = as_str(args.get("path")) else {
+        return ToolOutcome::err("project_open needs a path".into());
+    };
+    match crate::project::load(std::path::Path::new(path)) {
+        Ok(data) => {
+            let _ = crate::project::apply_engine_settings(ctx.shared.as_ref(), &data);
+            crate::project::apply_engine_content(ctx.shared.as_ref(), &data);
+            ToolOutcome::ok(
+                json!({
+                    "opened": path,
+                    "history": ctx.shared.history.len(),
+                    "issues": ctx.shared.issues.lock().len(),
+                })
+                .to_string(),
+            )
+        }
+        Err(e) => ToolOutcome::err(format!("project_open: {e}")),
+    }
+}
+
+fn decode(_ct: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let Some(spec) = as_str(args.get("ops")) else {
+        return ToolOutcome::err("decode needs ops".into());
+    };
+    let Some(input) = as_str(args.get("input")) else {
+        return ToolOutcome::err("decode needs input".into());
+    };
+    let mut ops = Vec::new();
+    for name in spec.split(',').map(str::trim).filter(|s| !s.is_empty()) {
+        match webprobe_codec::decoder_ops::parse_op(name) {
+            Some(op) => ops.push(op),
+            None => return ToolOutcome::err(format!("unknown operation '{name}'")),
+        }
+    }
+    if ops.is_empty() {
+        return ToolOutcome::err("decode needs at least one operation".into());
+    }
+    match webprobe_codec::decoder_ops::pipeline(input, &ops) {
+        Ok(result) => ToolOutcome::ok(json!({"result": result}).to_string()),
+        Err(e) => ToolOutcome::err(e),
+    }
+}
+
+fn repeater_create(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let Some(host) = as_str(args.get("host")) else {
+        return ToolOutcome::err("repeater_create needs a host".into());
+    };
+    let Some(port) = as_u64(args.get("port")).and_then(|p| u16::try_from(p).ok()) else {
+        return ToolOutcome::err("repeater_create needs a port 1-65535".into());
+    };
+    let Some(request) = as_str(args.get("request")) else {
+        return ToolOutcome::err("repeater_create needs a request".into());
+    };
+    let name = as_str(args.get("name"))
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("{host}:{port}"));
+    let mut tabs = ctx.shared.repeaters.lock();
+    let id = tabs.iter().map(|tab| tab.id).max().unwrap_or(0) + 1;
+    tabs.push(RepTab {
+        id,
+        name: name.clone(),
+        host: host.to_string(),
+        port,
+        https: args.get("https").and_then(Value::as_bool).unwrap_or(false),
+        request: request.to_string(),
+        response: None,
+        result_line: String::new(),
+        history: Vec::new(),
+        hist_pos: 0,
+        response_sources: Vec::new(),
+        ws: None,
+    });
+    ToolOutcome::ok(json!({"id": id, "name": name}).to_string())
+}
+
+fn repeater_send(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
+    let args = &call.args;
+    let (tab_id, https, host, port, request) = match as_u64(args.get("id")) {
+        Some(id) => {
+            let tabs = ctx.shared.repeaters.lock();
+            let Some(tab) = tabs.iter().find(|tab| tab.id == id) else {
+                return ToolOutcome::err(format!("repeater tab {id} does not exist"));
+            };
+            (
+                Some(id),
+                args.get("https")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(tab.https),
+                as_str(args.get("host"))
+                    .map(str::to_string)
+                    .unwrap_or_else(|| tab.host.clone()),
+                as_u64(args.get("port"))
+                    .and_then(|p| u16::try_from(p).ok())
+                    .unwrap_or(tab.port),
+                as_str(args.get("request"))
+                    .map(str::to_string)
+                    .unwrap_or_else(|| tab.request.clone()),
+            )
+        }
+        None => {
+            let Some(host) = as_str(args.get("host")).map(str::to_string) else {
+                return ToolOutcome::err("repeater_send needs a tab id or a host".into());
+            };
+            let Some(port) = as_u64(args.get("port")).and_then(|p| u16::try_from(p).ok()) else {
+                return ToolOutcome::err("repeater_send needs a port 1-65535".into());
+            };
+            let Some(request) = as_str(args.get("request")).map(str::to_string) else {
+                return ToolOutcome::err("repeater_send needs a request".into());
+            };
+            (
+                None,
+                args.get("https").and_then(Value::as_bool).unwrap_or(false),
+                host,
+                port,
+                request,
+            )
+        }
+    };
+    let send_args = json!({
+        "https": https,
+        "host": host,
+        "port": port,
+        "request_b64": webprobe_support::util::b64_encode(request.as_bytes()),
+    });
+    let send_ctx = super::tools::send_context(ctx);
+    let outcome = super::tools::from_wp(
+        crate::agent::tools::send::send_one(ctx.shared.as_ref(), &send_ctx, &send_args, &call.id),
+        true,
+    );
+    if let Some(id) = tab_id {
+        let mut tabs = ctx.shared.repeaters.lock();
+        if let Some(tab) = tabs.iter_mut().find(|tab| tab.id == id) {
+            tab.request = request;
+            tab.result_line = outcome
+                .history
+                .first()
+                .map(|history| format!("history #{history}"))
+                .unwrap_or_default();
+        }
+    }
+    ToolOutcome::ok(
+        json!({
+            "ok": !outcome.is_error,
+            "history_id": outcome.history.first(),
+            "sends": outcome.sends,
+            "detail": outcome.content,
+        })
+        .to_string(),
+    )
+}
+
+fn repeater_delete(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let Some(id) = as_u64(args.get("id")) else {
+        return ToolOutcome::err("repeater_delete needs an id".into());
+    };
+    let mut tabs = ctx.shared.repeaters.lock();
+    let before = tabs.len();
+    tabs.retain(|tab| tab.id != id);
+    if tabs.len() == before {
+        ToolOutcome::err(format!("repeater tab {id} does not exist"))
+    } else {
+        ToolOutcome::ok(json!({"deleted": id}).to_string())
+    }
+}
+
+fn scope_add(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let Some(pattern) = as_str(args.get("pattern")) else {
+        return ToolOutcome::err("scope_add needs a pattern".into());
+    };
+    let rule = ScopeRule {
+        enabled: args.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+        include: args.get("include").and_then(Value::as_bool).unwrap_or(true),
+        pattern: pattern.to_string(),
+        is_regex: args.get("regex").and_then(Value::as_bool).unwrap_or(false),
+    };
+    ctx.shared.scope.lock().push(rule);
+    ToolOutcome::ok(json!({"added": pattern}).to_string())
+}
+
+fn scope_remove(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let Some(pattern) = as_str(args.get("pattern")) else {
+        return ToolOutcome::err("scope_remove needs a pattern".into());
+    };
+    let mut scope = ctx.shared.scope.lock();
+    let before = scope.len();
+    scope.retain(|rule| rule.pattern != pattern);
+    let removed = before - scope.len();
+    ToolOutcome::ok(json!({"removed": removed, "pattern": pattern}).to_string())
+}
+
+fn settings_get(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
+    ToolOutcome::ok(
+        json!({
+            "speed": ctx.shared.scan_cfg.speed.load(Ordering::SeqCst),
+            "accuracy": ctx.shared.scan_cfg.accuracy.load(Ordering::SeqCst),
+            "extra_checks": ctx.shared.scan_cfg.extra_checks.load(Ordering::SeqCst),
+            "concurrency": ctx.shared.scan_cfg.concurrency(),
+            "proxy_port": ctx.shared.listen.proxy_port.load(Ordering::SeqCst),
+            "proxy_running": ctx.shared.listen.running.load(Ordering::SeqCst),
+            "intercept": ctx.shared.intercept.on.load(Ordering::SeqCst),
+        })
+        .to_string(),
+    )
+}
+
+fn settings_set(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    if let Some(speed) = as_u64(args.get("speed")) {
+        ctx.shared
+            .scan_cfg
+            .speed
+            .store(speed.min(2) as u8, Ordering::SeqCst);
+    }
+    if let Some(accuracy) = as_u64(args.get("accuracy")) {
+        ctx.shared
+            .scan_cfg
+            .accuracy
+            .store(accuracy.min(2) as u8, Ordering::SeqCst);
+    }
+    if let Some(extra) = args.get("extra_checks").and_then(Value::as_bool) {
+        ctx.shared
+            .scan_cfg
+            .extra_checks
+            .store(extra, Ordering::SeqCst);
+    }
+    if let Some(concurrency) = as_u64(args.get("concurrency")) {
+        ctx.shared
+            .scan_cfg
+            .concurrency
+            .store(concurrency.max(1) as usize, Ordering::SeqCst);
+    }
+    settings_get(ctx)
+}

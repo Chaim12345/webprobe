@@ -17,6 +17,7 @@ pub mod catalog;
 pub mod coordinator;
 pub mod graph;
 pub mod model;
+pub mod ops;
 pub mod roles;
 pub mod session;
 pub mod tools;

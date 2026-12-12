@@ -38,7 +38,7 @@ pub fn list() -> Value {
 /// Invoke one tool by name. This is the single dispatch path behind the
 /// REST endpoint, the MCP server and the CLI.
 pub fn call(
-    shared: &Shared,
+    shared: &Arc<Shared>,
     task: u64,
     project: &str,
     goal: &str,
