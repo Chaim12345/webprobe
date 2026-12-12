@@ -767,18 +767,29 @@ fn g11_body_context(body: &str, pos: usize) -> G11Context {
         }
         let gt_scan = &body[i..];
         let mut gt = b.len();
-        // A tag's '>' can hide inside a quoted attribute value.
+        // A tag's '>' can hide inside a quoted attribute value. As in the
+        // HTML tokenizer, a quote opens a value only right after '=' (and
+        // whitespace); anywhere else it is an ordinary character, so a
+        // stray quote in a stored value does not swallow later tags
+        // (RV-19: a link manipulation reported in place of form action
+        // hijacking on a page listing stored values).
         let mut q: Option<u8> = None;
+        let mut after_eq = false;
         for (off, ch) in gt_scan.bytes().enumerate().skip(1) {
             match (q, ch) {
-                (None, b'"') => q = Some(b'"'),
-                (None, b'\'') => q = Some(b'\''),
                 (Some(qc), c) if c == qc => q = None,
+                (Some(_), _) => {}
+                (None, b'"' | b'\'') if after_eq => {
+                    q = Some(ch);
+                    after_eq = false;
+                }
                 (None, b'>') => {
                     gt = i + off;
                     break;
                 }
-                _ => {}
+                (None, b'=') => after_eq = true,
+                (None, c) if c.is_ascii_whitespace() => {}
+                (None, _) => after_eq = false,
             }
         }
         if gt == b.len() {

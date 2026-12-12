@@ -6889,3 +6889,36 @@ fn code_injection_languages_have_the_time_based_check() {
         "PHP, Perl, Ruby, Python"
     );
 }
+
+/// RV-19: a page listing stored values, one an earlier probe with a stray
+/// quote. In HTML a quote opens a value only after `=`, so the stray quote
+/// must not hide the later form's action: the newest probe is still a form
+/// action (form action hijacking), not a link (link manipulation).
+#[test]
+fn a_stray_quote_in_an_earlier_stored_value_keeps_later_form_actions() {
+    let probe = "https://qwertyui.example/asdfgh";
+    for earlier in [
+        "seed\"",
+        "seed'",
+        "a\" b\"c",
+        "x\"><y z=\"",
+        "seed\"><img src=x onerror=alert(1)>",
+        // The stored values ahead of the probe on BurpSy /st/forms when
+        // the loaded run reported link manipulation instead.
+        "seed\" and false() and \"x\"=\"y",
+    ] {
+        let page = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<!DOCTYPE html><html><body><h1>Saved</h1><form action=\"{earlier}\" method=\"POST\"><input name=\"answer\"><button>Submit</button></form><form action=\"{probe}\" method=\"POST\"><input name=\"answer\"><button>Submit</button></form></body></html>"
+        );
+        let contexts = g11_contexts(page.as_bytes(), probe);
+        assert!(
+            contexts.iter().any(g11_form_action_match),
+            "after {earlier:?}: {contexts:?}"
+        );
+        assert_eq!(
+            g11_link_stored_hit(page.as_bytes(), probe),
+            None,
+            "after {earlier:?}"
+        );
+    }
+}

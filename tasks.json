@@ -8,9 +8,9 @@
     "p1": 63,
     "p2": 39,
     "by_status": {
-      "done": 157,
+      "done": 158,
       "rejected": 3,
-      "todo": 13
+      "todo": 12
     }
   },
   "tasks": [
@@ -1799,8 +1799,8 @@
       "title": "Stored checks race on one stored value",
       "acceptance": "A test with two stored checks sharing one stored value under concurrency reports the right issue every time.",
       "effort": "M",
-      "status": "todo",
-      "notes": "On BurpSy /st/form, a loaded full run reported Link manipulation (stored) instead of Form action hijacking (stored); six isolated runs found the latter. qa/baseline-2026-12-12/README.md."
+      "status": "done",
+      "notes": "On BurpSy /st/form, a loaded full run reported Link manipulation (stored) instead of Form action hijacking (stored); six isolated runs found the latter. qa/baseline-2026-12-12/README.md. Cause: not a thread race. /st/forms lists every stored value; other checks store values with stray double quotes (seed\", seed\" and false() and \"x\"=\"y), and the G.11 context parser opened a quoted value at any quote, so whether the newest form parsed depended on how many stray quotes came first. Then the form-action check saw no form context and the link check (crawl link extraction) reported it. Fixed in g11_body_context: a quote opens a value only right after =, as in the HTML tokenizer. The captured /st/forms page from the loaded run now gives a form action context and no link hit (old parser: [Other] and a link). Test a_stray_quote_in_an_earlier_stored_value_keeps_later_form_actions; engine lib suite 1292 passed. Not rerun: the full 586-seed BurpSy run."
     },
     {
       "id": "RV-20",
