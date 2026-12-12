@@ -8,9 +8,9 @@
     "p1": 64,
     "p2": 42,
     "by_status": {
-      "done": 161,
+      "done": 162,
       "rejected": 4,
-      "todo": 12
+      "todo": 11
     }
   },
   "tasks": [
@@ -1641,8 +1641,8 @@
       "title": "Close and re-scope the stale issues",
       "acceptance": "Open-issue list matches the review's section 2.",
       "effort": "S",
-      "status": "todo",
-      "notes": "GitHub issue #1453 (tracking #1462). Waiting for the owner's OK to close issues."
+      "status": "done",
+      "notes": "GitHub issue #1453 (tracking #1462). Done 2026-12-12 with the owner's OK: closed #1428, #1316, #1315, #1314, #1296, #610, #262, #1318, #1317, #1301, #1446, #1300, #763 and #1307 (duplicate of #628), each with its evidence; follow-ups #1463 to #1468; re-scope comments on #1308, #1295, #1299, #633, #1303, #1313, #1306."
     },
     {
       "id": "RV-5",
@@ -1759,7 +1759,7 @@
       "acceptance": "The pair fixture yields Burp's stronger issue.",
       "effort": "M",
       "status": "todo",
-      "notes": "GitHub issue #1300 (tracking #1462). Needs a Burp capture."
+      "notes": "GitHub issue #1464 (split from #1300) (tracking #1462). Needs a Burp capture."
     },
     {
       "id": "RV-16",
