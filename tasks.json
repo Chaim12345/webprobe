@@ -8,9 +8,9 @@
     "p1": 63,
     "p2": 39,
     "by_status": {
-      "done": 156,
+      "done": 157,
       "rejected": 3,
-      "todo": 14
+      "todo": 13
     }
   },
   "tasks": [
@@ -1829,8 +1829,8 @@
       "title": "The eight payload/signature misses as checks",
       "acceptance": "Each of the 8 rows in qa/baseline-2026-12-12/investigated.md marked payload or signature is found, or recorded as a decision; start with the PostgreSQL 'invalid input syntax' signature and the entity-decoded XSS row.",
       "effort": "M",
-      "status": "todo",
-      "notes": "Beyond what Burp 2026.7.3 found on 2026-12-07."
+      "status": "done",
+      "notes": "Beyond what Burp 2026.7.3 found on 2026-12-07. Done as a decision (docs/decisions/OWNER-DECISIONS-2026-12-11.md, RV-22): no new default payloads or signatures, since Burp 2026.7.3 missed all eight on the same target; candidates for extra checks. Open: a Burp 2026.11.3 run on the eight URLs."
     },
     {
       "id": "RV-23",
