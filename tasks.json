@@ -1642,7 +1642,7 @@
       "acceptance": "Open-issue list matches the review's section 2.",
       "effort": "S",
       "status": "todo",
-      "notes": "Waiting for the owner's OK to close issues."
+      "notes": "GitHub issue #1453 (tracking #1462). Waiting for the owner's OK to close issues."
     },
     {
       "id": "RV-5",
@@ -1685,7 +1685,7 @@
       "acceptance": "A capture pair and a table of differences.",
       "effort": "M",
       "status": "todo",
-      "notes": "Needs both Burp builds on the QA host."
+      "notes": "GitHub issue #1454 (tracking #1462). Needs both Burp builds on the QA host."
     },
     {
       "id": "RV-9",
@@ -1695,7 +1695,7 @@
       "acceptance": "Per behaviour: a capture and WebProbe matched or the difference recorded.",
       "effort": "M",
       "status": "todo",
-      "notes": "Needs Burp 2026.11.3 on the QA host."
+      "notes": "GitHub issue #1455 (tracking #1462). Needs Burp 2026.11.3 on the QA host."
     },
     {
       "id": "RV-10",
@@ -1706,7 +1706,7 @@
       "effort": "M",
       "status": "todo",
       "evidence": "Half done: the API table. The corpus half (golden captures from Burp 2026.11.3) is not started. API table: the 2026.11.3 jar (build 55239, SHA-256 matches the release page) has the same 282 Montoya classes and identical javap signatures as montoya-api 2026.7; docs/decisions/OWNER-DECISIONS-2026-12-11.md, \"Burp 2026.11.3 jar\". Its built-in configurations exposed two fixes (individual-selection overrides, all array elements).",
-      "notes": "Corpus half open: running Burp 2026.11.3 here needs the owner to accept its licence agreement."
+      "notes": "GitHub issue #1456 (tracking #1462). Corpus half open: running Burp 2026.11.3 here needs the owner to accept its licence agreement."
     },
     {
       "id": "RV-11",
@@ -1716,7 +1716,7 @@
       "acceptance": "Found / missed / false-positive table per app and tool.",
       "effort": "L",
       "status": "todo",
-      "notes": "Not Docker: DVWA's source is at /home/user/digininja/dvwa and php and mariadb are installed, but starting DVWA under php -S in this session was refused by the session's permission check (2026-12-12), and Juice Shop would be the same; the owner can allow it. The Burp column needs a Burp run."
+      "notes": "GitHub issue #609 (tracking #1462). Not Docker: DVWA's source is at /home/user/digininja/dvwa and php and mariadb are installed, but starting DVWA under php -S in this session was refused by the session's permission check (2026-12-12), and Juice Shop would be the same; the owner can allow it. The Burp column needs a Burp run."
     },
     {
       "id": "RV-12",
@@ -1749,7 +1749,7 @@
       "acceptance": "A dated score sheet per tab with workflow rows.",
       "effort": "M",
       "status": "todo",
-      "notes": "Needs Burp 2026.11.3 and a QA display."
+      "notes": "GitHub issue #1306 (tracking #1462). Needs Burp 2026.11.3 and a QA display."
     },
     {
       "id": "RV-15",
@@ -1759,7 +1759,7 @@
       "acceptance": "The pair fixture yields Burp's stronger issue.",
       "effort": "M",
       "status": "todo",
-      "notes": "Needs a Burp capture."
+      "notes": "GitHub issue #1300 (tracking #1462). Needs a Burp capture."
     },
     {
       "id": "RV-16",
@@ -1770,7 +1770,7 @@
       "effort": "L",
       "status": "todo",
       "evidence": "API inputs done: engine/src/api_defs.rs, a_wsdl_alone_drives_an_audit_that_finds_sql_injection; PR #1452 section 45.",
-      "notes": "Recorded-login half open: needs Burp's recorder output."
+      "notes": "GitHub issue #1457 (tracking #1462). Recorded-login half open: needs Burp's recorder output."
     },
     {
       "id": "RV-17",
@@ -1780,7 +1780,7 @@
       "acceptance": "A full-run per-family table of WebProbe's requests on the BurpSy seeds; each change to a family's count pinned by a test; the Burp split beside it once a Burp run exists.",
       "effort": "M",
       "status": "todo",
-      "notes": "2026-12-12 later: backup-file probes on a catch-all server send one random name instead of a control per name (52+1 instead of 104 per path on BurpSy; see the RV-20 decision). Not yet re-measured over the full run. After 1ce6e1cd (frequent insertion points counted per point) and fa888c4f (cache deception base once), the full run sends 282,508 requests (-24%, about 436 per item against Burp's 184) with the same 508 issues; 92 rows found against 93, the one lost being a stored-check race on /st/form (found in 6 of 6 isolated runs with either build). Still open: that stored-check race under load, and the Burp split. Before: qa/baseline-2026-12-12: about 573 requests per item against Burp's 184. The full-run per-family table is in full-breakdown.md (backup-file probes 13%, Referer and User-Agent header points 9% each, base repeats 4%). Base-request repeats: web cache deception confirmed the base twice for each of its 8 paths (16 identical sends per GET item); now twice in all, pinned by deception_repeats_the_baseline_once_for_all_paths. One traced single-item scan now repeats the base 6 times (it was 20) (scan start 1, cache deception 2, Referer/User-Agent dependence 3). Backup-file probes follow Burp's own suffix lists (burp.Zem7 / Zebr, read from the loaded classes) and run once per path. That shows the payload set matches Burp; whether Burp sends them for every audited path is not verified, so they are left as they are until a Burp split shows a difference."
+      "notes": "GitHub issue #1458 (tracking #1462). 2026-12-12 later: backup-file probes on a catch-all server send one random name instead of a control per name (52+1 instead of 104 per path on BurpSy; see the RV-20 decision). Not yet re-measured over the full run. After 1ce6e1cd (frequent insertion points counted per point) and fa888c4f (cache deception base once), the full run sends 282,508 requests (-24%, about 436 per item against Burp's 184) with the same 508 issues; 92 rows found against 93, the one lost being a stored-check race on /st/form (found in 6 of 6 isolated runs with either build). Still open: that stored-check race under load, and the Burp split. Before: qa/baseline-2026-12-12: about 573 requests per item against Burp's 184. The full-run per-family table is in full-breakdown.md (backup-file probes 13%, Referer and User-Agent header points 9% each, base repeats 4%). Base-request repeats: web cache deception confirmed the base twice for each of its 8 paths (16 identical sends per GET item); now twice in all, pinned by deception_repeats_the_baseline_once_for_all_paths. One traced single-item scan now repeats the base 6 times (it was 20) (scan start 1, cache deception 2, Referer/User-Agent dependence 3). Backup-file probes follow Burp's own suffix lists (burp.Zem7 / Zebr, read from the loaded classes) and run once per path. That shows the payload set matches Burp; whether Burp sends them for every audited path is not verified, so they are left as they are until a Burp split shows a difference."
     },
     {
       "id": "RV-18",
@@ -1790,7 +1790,7 @@
       "acceptance": "Each GET-reachable miss in qa/baseline-2026-12-12/misses.md is explained (Burp also misses it on a 2026.11.3 run, or a WebProbe fix with a test).",
       "effort": "L",
       "status": "todo",
-      "notes": "misses.md classes the 231 misses by rule, not by investigation; the 52 non-GET rows may include forms the crawler should have submitted. 101 are GET rows with a check: detection gaps whatever Burp does. Per issue type WebProbe finds at least as many rows as Burp 2026.7.3 did on 2026-12-07 (run without DOM analysis or a Collaborator), except the jQuery row. The 16 SQL injection and reflected XSS rows are investigated one by one in qa/baseline-2026-12-12/investigated.md: no logic bug in an existing check; 8 need payloads or error signatures the checks lack, 7 most likely need a Collaborator, 1 is not a reflection in markup. The other 85 are not yet investigated; the 8 payload/signature rows are RV-22 and the dialect rows RV-23."
+      "notes": "GitHub issue #1459 (tracking #1462). misses.md classes the 231 misses by rule, not by investigation; the 52 non-GET rows may include forms the crawler should have submitted. 101 are GET rows with a check: detection gaps whatever Burp does. Per issue type WebProbe finds at least as many rows as Burp 2026.7.3 did on 2026-12-07 (run without DOM analysis or a Collaborator), except the jQuery row. The 16 SQL injection and reflected XSS rows are investigated one by one in qa/baseline-2026-12-12/investigated.md: no logic bug in an existing check; 8 need payloads or error signatures the checks lack, 7 most likely need a Collaborator, 1 is not a reflection in markup. The other 85 are not yet investigated; the 8 payload/signature rows are RV-22 and the dialect rows RV-23."
     },
     {
       "id": "RV-19",
@@ -1850,7 +1850,7 @@
       "acceptance": "Burp 2026.11.3 scans the eight RV-22 URLs and the seven /ij/dialect rows; each decision in OWNER-DECISIONS (RV-22) and investigated.md (RV-23) is confirmed or reopened with the payload Burp sent.",
       "effort": "S",
       "status": "todo",
-      "notes": "Sixth Fable review. Fold into the Burp 2026.11.3 sitting (RV-8/RV-9); needs its licence accepted."
+      "notes": "GitHub issue #1460 (tracking #1462). Sixth Fable review. Fold into the Burp 2026.11.3 sitting (RV-8/RV-9); needs its licence accepted."
     },
     {
       "id": "RV-25",
@@ -1890,7 +1890,7 @@
       "acceptance": "No PR over about 1,500 lines.",
       "effort": "S",
       "status": "todo",
-      "notes": "Waiting for the owner's OK."
+      "notes": "GitHub issue #1461 (tracking #1462). Waiting for the owner's OK."
     },
     {
       "id": "GV-2",
