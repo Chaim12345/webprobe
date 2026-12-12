@@ -145,7 +145,7 @@ families:
 A sample of five seeds first gave the same picture at small scale (about
 455 requests per audit run, deterministic across two runs).
 
-## After the RV-17 fixes
+## After the RV-17 fixes (measured before RV-21)
 
 The 586 seeds once more (`full-breakdown-after.md`, `compare-after.md`), with
 a build of `1ce6e1cd`. That build confirms web cache deception's base
@@ -176,6 +176,25 @@ the fix.
 Burp's figure is still about 184 per item (Burp 2026.7.3 without DOM
 analysis or a Collaborator), so WebProbe sends roughly 2.4 times as many. The largest family is now the backup-file probes (21.6%), and the
 whole-run split against Burp still needs a Burp run.
+
+## Full run on `4a25ac60` (after RV-19, RV-20 and RV-21)
+
+The same 586 seeds with crawling, 09:03 to 10:21 UTC on 2026-12-12
+(`compare-run3.md`, `full-breakdown-run3.md`):
+
+| | before RV-21 (`1ce6e1cd`) | `4a25ac60` |
+|---|---:|---:|
+| Requests | 282,508 | 251,581 (-11%) |
+| Requests per audited item | about 436 | about 388 |
+| Issues reported | 508 | 508 |
+| Distinct (path, issue) pairs | 490 | 490 |
+| Lightweight audits of frequent points | 1,870 | 1,867 |
+| Vulnerable rows found | 92 | 93 |
+| False positives | 4 | 4 |
+
+`/st/form` "Form action hijacking (stored)" is found again (RV-19). The four
+false positives are the same rows as before. Burp's figure is still about
+184 per item, so WebProbe now sends about 2.1 times as many.
 
 ## What this does not show
 
