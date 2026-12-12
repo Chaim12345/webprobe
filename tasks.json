@@ -1790,7 +1790,7 @@
       "acceptance": "Each GET-reachable miss in qa/baseline-2026-12-12/misses.md is explained (Burp also misses it on a 2026.11.3 run, or a WebProbe fix with a test).",
       "effort": "L",
       "status": "todo",
-      "notes": "misses.md classes the 231 misses by rule, not by investigation; the 52 non-GET rows may include forms the crawler should have submitted. 101 are GET rows with a check: detection gaps whatever Burp does. Per issue type WebProbe finds at least as many rows as Burp 2026.7.3 did on 2026-12-07 (run without DOM analysis or a Collaborator), except the jQuery row. The 16 SQL injection and reflected XSS rows are investigated in misses.md."
+      "notes": "misses.md classes the 231 misses by rule, not by investigation; the 52 non-GET rows may include forms the crawler should have submitted. 101 are GET rows with a check: detection gaps whatever Burp does. Per issue type WebProbe finds at least as many rows as Burp 2026.7.3 did on 2026-12-07 (run without DOM analysis or a Collaborator), except the jQuery row. The 16 SQL injection and reflected XSS rows are investigated one by one in qa/baseline-2026-12-12/investigated.md: no logic bug in an existing check; 8 need payloads or error signatures the checks lack, 7 most likely need a Collaborator, 1 is not a reflection in markup. The other 85 are not yet investigated."
     },
     {
       "id": "GV-1",

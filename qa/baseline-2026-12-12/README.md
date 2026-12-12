@@ -74,10 +74,16 @@ Burp side taken from the 2026-12-07 `compare.json`):
 | excluded by decision | 1 |
 | needs a RetireJS repository | 1 |
 
-Per issue type, WebProbe now finds at least as many rows as Burp did on
-2026-12-07, except the jQuery row. So the 101 GET-reachable misses were
-missed by that Burp run too; they are recorded as task RV-18, not as parity
-gaps.
+The classes are assigned by rule (`triage.py`), not by investigation; the
+52 non-GET rows may include forms the crawler should have submitted. Per
+issue type, WebProbe now finds at least as many rows as Burp 2026.7.3 did
+on 2026-12-07 (run without DOM analysis or a Collaborator), except the
+jQuery row. That does not make the 101 GET-reachable misses less of a gap:
+each is a row with a check that did not fire (task RV-18). The 16 SQL
+injection and reflected XSS rows among them are investigated one by one
+in `investigated.md`: none is a logic bug in an existing check; eight
+need payloads or error signatures the checks do not have, seven most likely need a
+Collaborator, one is not a reflection in markup.
 
 ## Where the requests go
 
