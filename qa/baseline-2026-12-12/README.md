@@ -164,13 +164,14 @@ frequent insertion point rule:
 | False positives | 4 | 4 |
 
 The one row lost is `/st/form` "Form action hijacking (stored)". It was found
-instead as "Link manipulation (stored)" on the same path: the target keeps
-one stored value, and which stored check's payload the retrieval sees depends
-on timing. Scanning `/st/form` and `/st/forms` alone, three runs with each
-build found "Form action hijacking (stored)" every time, so this is a race
-between the stored checks under load. It is not shown to be caused by the
-fix, which changes the timing; the race itself is a bug (task RV-19). It is
-recorded in task RV-17.
+instead as "Link manipulation (stored)" on the same path. Cause (task RV-19,
+fixed in `75834462`): `/st/forms` lists every stored value as a form action,
+and other checks store values with stray double quotes. WebProbe's context
+parser opened a quoted value at any quote, so whether the newest form parsed
+depended on how many stray quotes came before it, which depends on timing.
+On the page captured from this run, the fixed parser finds the form action
+and the link check reports nothing. The full run has not been repeated with
+the fix.
 
 Burp's figure is still about 184 per item (Burp 2026.7.3 without DOM
 analysis or a Collaborator), so WebProbe sends roughly 2.4 times as many. The largest family is now the backup-file probes (21.6%), and the

@@ -4974,10 +4974,41 @@ fn a_server_that_echoes_the_path_has_no_backup_file() {
     );
 }
 
+/// A real backup copy on a server that answers every other name with one
+/// page is still found once the per-name controls are skipped (RV-20).
+#[test]
+fn a_backup_copy_on_a_catch_all_server_is_found() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, path, _raw| {
+        let body = if path == "/files/index.php.bak" {
+            "<?php $db_password = 'x'; // the source ?>".to_string()
+        } else {
+            "<html><body>welcome to the site</body></html>".to_string()
+        };
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    let req = format!("GET /files/index.php HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let got = lab_scan(
+        port,
+        &["active.backup-file"],
+        "GET",
+        "/files/index.php",
+        req,
+    );
+    assert!(
+        got.iter().any(|(issue, _, _)| issue == "Backup file"),
+        "{got:?}"
+    );
+}
+
 /// RV-20: the backup-file check's request count per audited path, pinned.
 /// One request per backup name (52 for a .php file) when the server
-/// answers 404; a server that answers 200 to every name gets the random
-/// control name beside each (Burp's control), 104 in all. The check runs
+/// answers 404. A server that answers 200 with one page for every name
+/// gets one random name beside them, 53 in all: a candidate that cannot be
+/// told from that page gets no control of its own. The check runs
 /// once per host and path (Burp's per-URL burp.Zbdu): the same path with
 /// another query string sends nothing more.
 #[test]
@@ -5042,7 +5073,7 @@ fn backup_file_requests_per_path_are_pinned() {
     };
     assert_eq!(super::backup_pairs("index", "x", ".php").len(), 52);
     assert_eq!(count(false), [52, 0], "404 server");
-    assert_eq!(count(true), [104, 0], "server answering 200 to every name");
+    assert_eq!(count(true), [53, 0], "server answering 200 to every name");
 }
 
 /// Command injection with the output returned: a server that runs the value

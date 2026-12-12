@@ -531,8 +531,8 @@ takes OpenAPI, SOAP WSDL and Postman collections. Now:
 ## Backup-file probes per audited path (review RV-20)
 
 - **Decision:** the backup-file check keeps running once per host and path, as Burp's per-URL check (burp.Zbdu) does. Another query string on the same path sends nothing more. Paths that share a file name in another directory, or a directory with another file, are different URLs, so they get their own probes, as in Burp.
-- **Counts, pinned by `backup_file_requests_per_path_are_pinned`:** 52 requests for a `.php` file on a server that answers 404; 104 on one that answers 200 to every name, because each candidate below 400 gets Burp's control (the same mutation of a random name).
-- **Why BurpSy costs about 94 per item:** demo-target answers most backup names below 400, so most candidates also get a control. Whether Burp skips the remaining names once a server answers every name alike was not checked against Burp; that needs a Burp run on a catch-all server.
+- **Catch-all servers:** BurpSy's demo-target answers every unknown path with the same 200 page, so each of the 52 names also got Burp's control (the same mutation of a random name): about 94 requests per item there, against Burp's 184 per item for its whole audit. WebProbe now fetches one random name in the directory the first time a candidate answers below 400. A candidate that cannot be told from that page gets no control of its own, since it could not have been reported. The order is WebProbe's, not traced in Burp.
+- **Counts, pinned by `backup_file_requests_per_path_are_pinned`:** 52 requests for a `.php` file on a server that answers 404; 53 on one that answers every name with one page. `a_backup_copy_on_a_catch_all_server_is_found` keeps a real copy on such a server found, and on BurpSy the vulnerable backup row is still found and its safe twin is not.
 
 ## The eight payload and signature misses on BurpSy (review RV-22)
 
