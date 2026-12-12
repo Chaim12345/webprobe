@@ -134,7 +134,7 @@ mod tests {
         assert!(!raised_at_point(&issues, 0, "b", "/x", "q parameter"));
     }
 
-    /// RV-21: point checks build their issues without a point name; an
+    /// RV-21: some point checks build their issues without a point name; an
     /// issue reported while a point is audited gets that point's name, so
     /// the audit counts as raised. Outside a point audit nothing is added.
     #[test]

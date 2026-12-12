@@ -8,9 +8,9 @@
     "p1": 64,
     "p2": 42,
     "by_status": {
-      "done": 160,
+      "done": 161,
       "rejected": 3,
-      "todo": 14
+      "todo": 13
     }
   },
   "tasks": [
@@ -1820,7 +1820,7 @@
       "acceptance": "End-to-end tests: a point that raises an issue is never treated as frequent, including an issue with an empty insertion_point (BCheck, default issues).",
       "effort": "S",
       "status": "done",
-      "notes": "raised_at_point (1ce6e1cd) matches the insertion_point string only. Root cause: almost no point check set insertion_point (only gRPC), so a point that raised an issue still counted as clean. Fixed: each point audit runs on a copy of ScanCtx naming the point, and ScanCtx::report gives that name to issues that name none (also fills the Dashboard audit log Insertion point column). Tests: frequent_points unit test; a_frequent_cookie_the_server_ignores_gets_the_lightweight_audit asserts each reflection issue names the echo cookie. Engine lib suite 1290 passed. 5-seed BurpSy sample: 21 lightweight audits and 26 issues, unchanged. An earlier attempt that counted unnamed issues by evidence dropped lightweight audits to 0 and was dropped."
+      "notes": "raised_at_point (1ce6e1cd) matches the insertion_point string only. Root cause (corrected by the sixth review follow-up): the ten point checks that build their issue with mk instead of mk_point left insertion_point empty, so a point that raised one of their issues still counted as clean. They include Input returned in response (reflected), SQL injection (error-based), the time-based SQL, OS command, code and server-side JavaScript injection checks, Suspicious input transformation and External service interaction. The time-based ones matter most: the lightweight audit's probe cannot see their effect. Checks using mk_point (SSTI, XSS and others) were named already. Fixed: each point audit runs on a copy of ScanCtx naming the point, and ScanCtx::report gives that name to issues that name none (also fills the Dashboard audit log Insertion point column). Tests: frequent_points unit test; a_frequent_cookie_the_server_ignores_gets_the_lightweight_audit asserts each reflection issue names the echo cookie. Engine lib suite 1290 passed. 5-seed BurpSy sample: 21 lightweight audits and 26 issues, unchanged. An earlier attempt that counted unnamed issues by evidence dropped lightweight audits to 0 and was dropped."
     },
     {
       "id": "RV-22",
@@ -1869,8 +1869,8 @@
       "title": "End-to-end: a point that raises an issue stays fully audited",
       "acceptance": "An end-to-end test: a repeated point that raises an issue on early items is fully audited on later items, where the lightweight audit alone would show no processing.",
       "effort": "S",
-      "status": "todo",
-      "notes": "Sixth Fable review. The cookie test covers the clean side, and unit tests cover raised_at_point and the report stamping."
+      "status": "done",
+      "notes": "Sixth Fable review. The cookie test covers the clean side, and unit tests cover raised_at_point and the report stamping. Done: a_frequent_cookie_that_raises_an_issue_keeps_its_full_audit (a tpl cookie the server evaluates only as a template expression: 6 SSTI issues, 0 lightweight audits). SSTI names its point through mk_point, so this test does not separate the RV-21 stamping fix; a time-based check would, but takes minutes per item. The stamping is covered by an_issue_reported_during_a_point_audit_names_the_point."
     },
     {
       "id": "RV-27",

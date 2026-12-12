@@ -6716,6 +6716,112 @@ fn a_frequent_cookie_the_server_ignores_gets_the_lightweight_audit() {
     );
 }
 
+/// RV-26: a repeated cookie that raises an issue on every item is never
+/// treated as frequent. The server evaluates template expressions in the
+/// `tpl` cookie and otherwise ignores it, so the lightweight audit's probe
+/// alone shows no processing: had the raised items counted as clean, items
+/// 4 to 6 would get only the lightweight audit and no issue.
+#[test]
+fn a_frequent_cookie_that_raises_an_issue_keeps_its_full_audit() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::Ordering;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let re = regex::Regex::new(r"[{%#\[$]{1,2}(\d+)\*'?(\d+)'?[}%#\]]{1,2}").unwrap();
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 16384];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).to_string();
+            let tpl = head
+                .lines()
+                .find_map(|l| l.strip_prefix("Cookie: "))
+                .and_then(|c| c.split("; ").find_map(|kv| kv.strip_prefix("tpl=")))
+                .unwrap_or("")
+                .to_string();
+            let tpl = util::url_decode(&tpl);
+            // Only a template expression changes the page.
+            let body = if re.is_match(&tpl) {
+                let mut out = tpl.clone();
+                for c in re.captures_iter(&tpl) {
+                    let (x, y): (i64, i64) = (c[1].parse().unwrap(), c[2].parse().unwrap());
+                    out = out.replace(&c[0], &(x * y).to_string());
+                }
+                format!("<html><body>hello {out}</body></html>")
+            } else {
+                "<html><body>hello</body></html>".to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let shared = net::Shared::in_memory();
+    shared.scan_cfg.concurrency.store(1, Ordering::SeqCst);
+    {
+        let cfg_slot = crate::scan_config::shared_config(&shared);
+        let mut cfg = cfg_slot.lock();
+        for (id, ..) in crate::scan::check_catalogue() {
+            if id != "active.server-side-template-injection" {
+                cfg.disabled_checks.insert(id.into());
+            }
+        }
+        cfg.frequent_points = crate::scan_config::FrequentPoints {
+            url_params: false,
+            body_params: false,
+            cookies: true,
+            param_name: false,
+            http_headers: false,
+            entire_body: false,
+            url_path_filename: false,
+            url_path_folders: false,
+        };
+    }
+    for i in 0..6 {
+        let path = format!("/p{i}");
+        let req =
+            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: tpl=abc123\r\n\r\n");
+        let entry = HistEntry {
+            id: i + 1,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path,
+            status: "200".into(),
+            req_raw: req.into_bytes().into(),
+            params: true,
+            ..Default::default()
+        };
+        start_active_scan(shared.clone(), entry, &[], &[]);
+        let t0 = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(120) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!shared.scan.is_busy(), "scan did not finish");
+    }
+    let quick = shared
+        .events
+        .lock()
+        .iter()
+        .filter(|l| l.contains("scan.frequent_point"))
+        .count();
+    let points: Vec<(String, String)> = shared
+        .issues
+        .lock()
+        .iter()
+        .filter(|i| i.name == "Server-side template injection")
+        .map(|i| (i.path.clone(), i.insertion_point.clone()))
+        .collect();
+    assert_eq!(quick, 0, "lightweight audits; issues {points:?}");
+    assert_eq!(points.len(), 6, "one issue per item: {points:?}");
+    assert!(points.iter().all(|(_, p)| p == "tpl cookie"), "{points:?}");
+}
+
 /// scanner.audit_optimization.skip_ineffective_checks: file path traversal
 /// is not tried on a base value holding a character no file name holds,
 /// and is when the setting is off.

@@ -72,8 +72,9 @@ pub struct ScanCtx {
     /// point audit). [`ScanCtx::report`] gives it to issues that name no
     /// point, so the Dashboard's Insertion point column is filled and the
     /// frequent-point bookkeeping sees which point raised an issue (RV-21:
-    /// point checks never set the field, so a point that raised issues
-    /// still counted as clean).
+    /// point checks that build their issue with `mk` rather than
+    /// `mk_point`, the time-based injection checks among them, left it
+    /// empty, so a point that raised one of their issues counted as clean).
     pub point: String,
 }
 
