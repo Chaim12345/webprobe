@@ -205,8 +205,8 @@
 - Directory listing: `/an/disclosure/dir`
 - Document domain manipulation (reflected DOM-based): `/dm/docdomain-reflected`
 - Expression Language injection: `/ij/rewards`
-- File path manipulation: `/ij/attachments`
-- File path traversal: `/download`
+- File path manipulation: `/ij/attachments` (the seed value `seed` names no file, so same-file paths like `./seed` and bogus paths both answer "attachment not found"; Burp's `Zsl1` comparison has nothing to tell apart)
+- File path traversal: `/download` (by Burp's rule: the target also returns `/etc/passwd` for the `passwdX` negative control, and Burp's check `Zp3a.ZV` drops a hit whose control shows file content; Burp 2026.7.3 missed it too)
 - Frameable response (potential Clickjacking): `/an/frameable`
 - Frameable response (potential Clickjacking): `/an/frameable/any-ancestor`
 - HTML does not specify charset: `/an/no-charset`
