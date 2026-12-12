@@ -1566,6 +1566,10 @@ pub fn dispatch(
                 &mut all,
                 &crate::net::out_of_scope_requests(shared),
             );
+            crate::burp_config::add_request_intercept_rules(
+                &mut all,
+                shared.intercept.rules.lock().rules(),
+            );
             crate::burp_config::add_ws_intercept_options(
                 &mut all,
                 shared.ws.intercept_client.load(Ordering::SeqCst),
@@ -1696,6 +1700,15 @@ pub fn dispatch(
                 }
                 None => String::new(),
             };
+            let intercept_rules_line = match crate::burp_config::request_intercept_rules_from_options(&tree, &mut notes) {
+                Some(rules) => {
+                    let n = rules.len();
+                    *shared.intercept.rules.lock() =
+                        webprobe_support::intercept_rules::CompiledInterceptRules::new(rules);
+                    format!(", {n} request interception rule(s)")
+                }
+                None => String::new(),
+            };
             let ws_rules_line = match crate::burp_config::ws_rules_from_options(&tree, &mut notes) {
                 Some(rules) => {
                     let n = rules.len();
@@ -1775,7 +1788,7 @@ pub fn dispatch(
                 crate::ext_host::scope_changed(shared);
             }
             let applied = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
-            shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}{streaming_line}{mr_line}{ws_rules_line}{oos_line}{ws_line}{switch_line}){applied}", if http.http2_enabled { "on" } else { "off" }));
+            shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}{streaming_line}{mr_line}{ws_rules_line}{intercept_rules_line}{oos_line}{ws_line}{switch_line}){applied}", if http.http2_enabled { "on" } else { "off" }));
             Ok(Value::Null)
         }
         // burpSuite().exportUserOptionsAsJson(paths...): the modelled REST
