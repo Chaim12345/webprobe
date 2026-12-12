@@ -820,7 +820,27 @@ mod tests {
                 .output()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .unwrap_or_default();
-            panic!("{e} (archive made by {version})")
+            // Which half of the archive differs from the files it was
+            // made from, so one CI run pins the cause down.
+            let archive = std::fs::read(p12).unwrap_or_default();
+            let unpacked = webprobe_support::tls::pkcs12_to_pem(&archive, "secret");
+            let files = (
+                std::fs::read_to_string(cert).unwrap_or_default(),
+                std::fs::read_to_string(key).unwrap_or_default(),
+            );
+            let pair_loads = webprobe_support::tls::client_identity(&files.0, &files.1).is_ok();
+            let squash = |t: &str| t.split_whitespace().collect::<String>();
+            let detail = match &unpacked {
+                Ok((c, k)) => format!(
+                    "certs in archive {}, first cert as file {}, key as file {}, key head {:?}",
+                    c.matches("BEGIN CERTIFICATE").count(),
+                    squash(c).contains(&squash(&files.0)),
+                    squash(k) == squash(&files.1),
+                    files.1.lines().next().unwrap_or_default()
+                ),
+                Err(e) => format!("unpack failed: {e}"),
+            };
+            panic!("{e} (archive made by {version}; files' own pair loads {pair_loads}; {detail})")
         });
         assert_eq!(rule.host_pattern, "mtls.test");
         assert!(rule.cert_pem.contains("BEGIN CERTIFICATE"));
