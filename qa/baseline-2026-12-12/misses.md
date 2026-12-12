@@ -293,3 +293,11 @@ Not reported, by Burp's own rules:
 - Session token in URL, `/an/session?sid=...`: Burp's `session_like` rule matches names containing `sess`, `token` or `nonce`, or `cfid`/`cftoken`; `sid` is none of them.
 
 - Request URL override, `/px/override`: the row expects a report because the captured request carries `X-Original-URL`, but the server ignores the header (200 with the same page with or without it). Burp's `Zegi` issue comes only from override probes that change the response, so there is nothing for it to see.
+
+## SQL injection and reflected XSS rows, re-scanned one URL at a time (build `bdbea7a7`)
+
+Found alone (missed in the full run only): `/ij/xss/decode/url`, the six `/ij/dberr/*/accounts` rows, `/ij/dyn/catalog`, `/ij/dyn/members`, `/ij/union/cars`, `/ij/union/cars-noorder`, `/ij/union/staff`, `/ij/sqli/union-echo`, `/ij/stacked/mysql/items`, `/ij/stacked/single/items` (15 rows). Why the full run lost them is open; the lightweight audit of frequent points is the first suspect.
+
+Not found alone:
+- `/ij/dialect/{mysql,mysql-filtered,oracle,sqlite,db2,h2,hsqldb}/*`: answered identically whatever happens, so only time tells, and the target simulates each engine strictly (catalog, schema, the engine's own delay primitive). WebProbe's MySQL payload `(select*from(select(sleep(n)))a)` gets no delay from it. Burp's time-based list (`Zelh`, ported unchanged) holds MySQL, MSSQL and PostgreSQL payloads only; there is none for Oracle, SQLite, H2, HSQLDB or DB2, and no heavy-query fallback.
+- `/ij/xss/decode/{html,backslash,overlong,invalid}`, `/cx/banner/view`: open.
