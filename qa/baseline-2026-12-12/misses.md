@@ -204,7 +204,7 @@
 - Denial of service (reflected DOM-based): `/dm/dos-reflected`
 - Directory listing: `/an/disclosure/dir`
 - Document domain manipulation (reflected DOM-based): `/dm/docdomain-reflected`
-- Expression Language injection: `/ij/rewards`
+- Expression Language injection: `/ij/rewards` (the target only evaluates arithmetic such as `${7*7}`; Burp's `Zbhh` probe is `${"z<a>z".toString().replace(...)}`, which only a real Java EL engine evaluates)
 - File path manipulation: `/ij/attachments` (the seed value `seed` names no file, so same-file paths like `./seed` and bogus paths both answer "attachment not found"; Burp's `Zsl1` comparison has nothing to tell apart)
 - File path traversal: `/download` (by Burp's rule: the target also returns `/etc/passwd` for the `passwdX` negative control, and Burp's check `Zp3a.ZV` drops a hit whose control shows file content; Burp 2026.7.3 missed it too)
 - Frameable response (potential Clickjacking): `/an/frameable`
