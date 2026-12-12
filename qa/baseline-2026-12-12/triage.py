@@ -81,5 +81,7 @@ for name, (tot, mis, cls) in sorted(by_name.items(), key=lambda x: (-x[1][1], x[
 out += ["", "## GET-reachable misses", ""]
 for (path, name), r in sorted(miss.items(), key=lambda x: (x[0][1], x[0][0])):
     if klass(r) == "GET-reachable":
-        out.append(f"- {name}: `{r['path']}`")
+        # The path only: some rows' query strings carry the target's demo
+        # tokens and credentials, which are not committed.
+        out.append(f"- {name}: `{path}`")
 print("\n".join(out))

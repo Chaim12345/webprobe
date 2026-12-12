@@ -175,14 +175,14 @@
 - ASP.NET tracing enabled: `/rf/aspnet/trace`
 - Ajax request header manipulation (DOM-based): `/dm/ajax`
 - Ajax request header manipulation (reflected DOM-based): `/dm/ajax-reflected`
-- Base64-encoded data in parameter: `/an/b64-param?token=Lm9Np0Qr1St2Uv3Wx4Yz5Ab6Cd7Ef8Gh`
+- Base64-encoded data in parameter: `/an/b64-param`
 - Broken access control: `/api/admin/users`
 - Broken access control: `/fn/access/admin`
 - Cleartext submission of password: `/px/cleartext`
 - Client-side JSON injection (reflected DOM-based): `/dm/json-reflected`
 - Client-side XPath injection (reflected DOM-based): `/dm/xpath-reflected`
 - Client-side template injection: `/dm/template`
-- Client-side template injection: `/dm/template-mustache?q=guest`
+- Client-side template injection: `/dm/template-mustache`
 - Content security policy: allows clickjacking: `/hd/csp-click`
 - Content security policy: allows form hijacking: `/an/csp/form-hijack`
 - Content security policy: not enforced: `/hd/csp-none`
@@ -192,27 +192,27 @@
 - Cross-origin resource sharing: all subdomains trusted: `/hd/cors-subs`
 - Cross-origin resource sharing: unencrypted origin trusted: `/hd/cors-unenc`
 - Cross-site scripting (reflected DOM-based): `/dm/xss-reflected`
-- Cross-site scripting (reflected): `/cx/banner/view?banner=hello`
-- Cross-site scripting (reflected): `/ij/xss/decode/backslash?term=seed`
-- Cross-site scripting (reflected): `/ij/xss/decode/html?term=seed`
-- Cross-site scripting (reflected): `/ij/xss/decode/invalid?term=seed`
-- Cross-site scripting (reflected): `/ij/xss/decode/overlong?term=seed`
-- Cross-site scripting (reflected): `/nullbyte/gallery?src=owl.jpg`
-- Cross-site scripting (reflected): `/nullbyte/img?src=owl.jpg`
+- Cross-site scripting (reflected): `/cx/banner/view`
+- Cross-site scripting (reflected): `/ij/xss/decode/backslash`
+- Cross-site scripting (reflected): `/ij/xss/decode/html`
+- Cross-site scripting (reflected): `/ij/xss/decode/invalid`
+- Cross-site scripting (reflected): `/ij/xss/decode/overlong`
+- Cross-site scripting (reflected): `/nullbyte/gallery`
+- Cross-site scripting (reflected): `/nullbyte/img`
 - DOM data manipulation (DOM-based): `/dm/domdata`
 - Database connection string disclosed: `/api/debug`
 - Denial of service (reflected DOM-based): `/dm/dos-reflected`
 - Directory listing: `/an/disclosure/dir`
 - Document domain manipulation (reflected DOM-based): `/dm/docdomain-reflected`
-- Expression Language injection: `/ij/rewards?formula=seed`
-- File path manipulation: `/ij/attachments?resource=seed`
-- File path traversal: `/download?doc=report.txt`
+- Expression Language injection: `/ij/rewards`
+- File path manipulation: `/ij/attachments`
+- File path traversal: `/download`
 - Frameable response (potential Clickjacking): `/an/frameable`
 - Frameable response (potential Clickjacking): `/an/frameable/any-ancestor`
 - HTML does not specify charset: `/an/no-charset`
 - HTML5 storage manipulation (reflected DOM-based): `/dm/storage-reflected`
 - HTTP PUT method is enabled: `/burpsy-put-probe/seed.txt`
-- HTTP response header injection: `/crlf/unicode?msg=seed`
+- HTTP response header injection: `/crlf/unicode`
 - JWT arbitrary jku header supported: `/fn/jwt/jku`
 - JWT arbitrary x5u header supported: `/fn/jwt/x5u`
 - JWT none algorithm supported: `/jw/none`
@@ -232,42 +232,42 @@
 - Multiple content types specified: `/px/multict`
 - Open redirection (DOM-based): `/dom/redirect`
 - Open redirection (reflected DOM-based): `/dm/redirect-reflected`
-- Open redirection (stored): `/st/bookmark?destination=seed`
-- PHP code injection: `/ij/scripts/php?snippet=seed`
+- Open redirection (stored): `/st/bookmark`
+- PHP code injection: `/ij/scripts/php`
 - Password field with autocomplete enabled: `/px/autocomplete`
-- Password returned in URL query string: `/px/pwdquery?password=hunter2`
-- Password returned in later response: `/st/account/password?password=seed`
+- Password returned in URL query string: `/px/pwdquery`
+- Password returned in later response: `/st/account/password`
 - Password value set in cookie: `/px/pwdcookie`
-- Perl code injection: `/ij/scripts/perl?snippet=seed`
+- Perl code injection: `/ij/scripts/perl`
 - Private key disclosed: `/an/disclosure/key`
-- Python code injection: `/ij/scripts/python?snippet=seed`
+- Python code injection: `/ij/scripts/python`
 - React Server Components remote code execution (React2Shell): `/rm/react2shell`
 - Request URL override: `/px/override`
-- Ruby code injection: `/ij/scripts/ruby?snippet=seed`
-- SMTP header injection: `/mail/contact?subject=hello`
-- SQL injection: `/ij/dialect/db2/ledger?sort=amount`
-- SQL injection: `/ij/dialect/h2/cars?id=1`
-- SQL injection: `/ij/dialect/hsqldb/parts?code=seed`
-- SQL injection: `/ij/dialect/mysql-filtered/orders?id=7`
-- SQL injection: `/ij/dialect/mysql/orders?id=7`
-- SQL injection: `/ij/dialect/oracle/staff?name=seed`
-- SQL injection: `/ij/dialect/sqlite/notes?id=7`
-- SQL injection: `/ij/jobs?queue=seed`
-- SQL injection: `/ij/vehicles?id=1`
-- SQL injection (second order): `/st/support/ticket?subject=seed`
-- SSI injection: `/esi?tpl=seed`
-- SSI injection: `/include?tpl=seed`
+- Ruby code injection: `/ij/scripts/ruby`
+- SMTP header injection: `/mail/contact`
+- SQL injection: `/ij/dialect/db2/ledger`
+- SQL injection: `/ij/dialect/h2/cars`
+- SQL injection: `/ij/dialect/hsqldb/parts`
+- SQL injection: `/ij/dialect/mysql-filtered/orders`
+- SQL injection: `/ij/dialect/mysql/orders`
+- SQL injection: `/ij/dialect/oracle/staff`
+- SQL injection: `/ij/dialect/sqlite/notes`
+- SQL injection: `/ij/jobs`
+- SQL injection: `/ij/vehicles`
+- SQL injection (second order): `/st/support/ticket`
+- SSI injection: `/esi`
+- SSI injection: `/include`
 - Serialized object in HTTP message: `/an/serialized`
-- Server-side JavaScript code injection: `/ij/scripts/node?snippet=seed`
-- Session token in URL: `/an/session?sid=abc123def456`
-- Session token in URL: `/jw/url?t=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbGljZSJ9.dKYqiXCmVJ4GTgbZKkh_9KX2AFGidJRjQrwyh7GyhEE`
+- Server-side JavaScript code injection: `/ij/scripts/node`
+- Session token in URL: `/an/session`
+- Session token in URL: `/jw/url`
 - Spoofable client IP address: `/an/spoofable-ip`
 - Spoofable client IP address: `/wsip/whoami`
-- Suspicious input transformation (reflected): `/fn/reflect/mask?preview=quokka1234`
-- Suspicious input transformation (stored): `/st/profile/nickname?nickname=seed`
-- Unidentified code injection: `/note?note=seed`
+- Suspicious input transformation (reflected): `/fn/reflect/mask`
+- Suspicious input transformation (stored): `/st/profile/nickname`
+- Unidentified code injection: `/note`
 - Web cache deception: `/hd/cache-decept`
 - Web cache poisoning: `/hd/cache-poison-cookie`
-- Web cache poisoning: `/hd/cache-poison-route/notice?msg=hello`
+- Web cache poisoning: `/hd/cache-poison-route/notice`
 - WebSocket URL poisoning (reflected DOM-based): `/dm/websocket-reflected`
-- XML injection: `/ij/catalog?item=seed`
+- XML injection: `/ij/catalog`
