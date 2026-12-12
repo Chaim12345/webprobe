@@ -145,6 +145,35 @@ families:
 A sample of five seeds first gave the same picture at small scale (about
 455 requests per audit run, deterministic across two runs).
 
+## After the RV-17 fixes
+
+The 586 seeds once more (`full-breakdown-after.md`, `compare-after.md`), with
+a build of `1ce6e1cd`. That build confirms web cache deception's base
+response once, not per path, and counts only a point's own issues for the
+frequent insertion point rule:
+
+| | before (counted run) | after |
+|---|---:|---:|
+| Requests | 371,594 | 282,508 (-24%) |
+| Requests per audited item | about 573 | about 436 |
+| Issues reported | 508 | 508 |
+| Lightweight audits of frequent points | 25 | 1,870 |
+| Referer + User-Agent header point requests | 69,662 | 22,268 |
+| Vulnerable rows found | 93 | 92 |
+| False positives | 4 | 4 |
+
+The one row lost is `/st/form` "Form action hijacking (stored)". It was found
+instead as "Link manipulation (stored)" on the same path: the target keeps
+one stored value, and which stored check's payload the retrieval sees depends
+on timing. Scanning `/st/form` and `/st/forms` alone, three runs with each
+build found "Form action hijacking (stored)" every time, so this is a race
+between the stored checks under load, not a loss from the fix. It is
+recorded in task RV-17.
+
+Burp's figure is still about 184 per item, so WebProbe sends about 2.4 times
+as many. The largest family is now the backup-file probes (21.6%), and the
+whole-run split against Burp still needs a Burp run.
+
 ## What this does not show
 
 - Burp's own split by check: the 2026-12-07 run recorded only Burp's totals.
