@@ -96,6 +96,16 @@ pub fn perform(
     key: &str,
     body: String,
 ) -> Result<String, AiError> {
+    parse_reply(&perform_raw(shared, endpoint, key, body)?)
+}
+
+/// POST a chat-completions body and return the 2xx response body text.
+pub fn perform_raw(
+    shared: &Shared,
+    endpoint: &str,
+    key: &str,
+    body: String,
+) -> Result<String, AiError> {
     let https = endpoint.starts_with("https://");
     let rest = endpoint.split_once("://").map(|x| x.1).unwrap_or(endpoint);
     let (authority, base) = match rest.find('/') {
@@ -151,5 +161,5 @@ pub fn perform(
                 .unwrap_or_else(|| text.chars().take(300).collect()),
         });
     }
-    parse_reply(&text)
+    Ok(text)
 }

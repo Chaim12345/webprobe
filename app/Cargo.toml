@@ -48,6 +48,11 @@ tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"], optiona
 name = "webprobe-headless"
 path = "src/bin/webprobe-headless.rs"
 
+[[bin]]
+name = "webprobe-mcp"
+path = "src/bin/webprobe-mcp.rs"
+required-features = ["agent"]
+
 [features]
 # F-25: the Wasm extension sandbox, on by default (CEO ruling on #1348).
 # CI builds with and without it as a merge gate.

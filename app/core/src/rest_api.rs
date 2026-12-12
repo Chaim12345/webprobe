@@ -315,6 +315,12 @@ fn handle(
         ("GET", ["v0.1", "knowledge_base", "issue_definitions"]) => {
             respond(&mut stream, 200, "OK", issue_definitions(defs))
         }
+        #[cfg(feature = "agent")]
+        ("GET", ["v0.1", "tools"]) => {
+            respond(&mut stream, 200, "OK", crate::agent::artex::catalog::list())
+        }
+        #[cfg(feature = "agent")]
+        ("POST", ["v0.1", "tools", "call"]) => tools_call(&mut stream, shared, &request.body),
         ("GET", ["v0.1", "dashboard"]) => dashboard_shell(&mut stream),
         ("GET", ["v0.1", "dashboard", "data"]) => dashboard_data(&mut stream, shared, state),
         ("GET", ["v0.1", "dashboard", "issue", id]) => dashboard_issue(&mut stream, shared, id),
@@ -325,6 +331,52 @@ fn handle(
             json!({"error": "unknown endpoint"}),
         ),
     }
+}
+
+/// POST /v0.1/tools/call: invoke one catalog tool. This is the same
+/// dispatch the native agent, the MCP server and the CLI use, so a
+/// capability is never gated to the desktop UI.
+#[cfg(feature = "agent")]
+fn tools_call(stream: &mut std::net::TcpStream, shared: &Arc<net::Shared>, body: &[u8]) {
+    let Ok(value) = serde_json::from_slice::<Value>(body) else {
+        return respond(
+            stream,
+            400,
+            "Bad Request",
+            json!({"error": "body must be JSON"}),
+        );
+    };
+    let Some(name) = value.get("tool").and_then(Value::as_str) else {
+        return respond(
+            stream,
+            400,
+            "Bad Request",
+            json!({"error": "tool is required"}),
+        );
+    };
+    let args = value.get("args").cloned().unwrap_or_else(|| json!({}));
+    let origins: Vec<String> = value
+        .get("origins")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let task = value.get("task").and_then(Value::as_u64).unwrap_or(0);
+    let project = value
+        .get("project")
+        .and_then(Value::as_str)
+        .unwrap_or("api");
+    let goal = value
+        .get("goal")
+        .and_then(Value::as_str)
+        .unwrap_or("api tool call");
+    let result =
+        crate::agent::artex::catalog::call(shared, task, project, goal, &origins, name, args);
+    respond(stream, 200, "OK", result);
 }
 
 /// The key is a path prefix (Burp's API style). Returns the path without
@@ -1334,6 +1386,34 @@ mod tests {
         // two responses never share a nonce
         let (_, head2, _) = raw_request(port, "GET", &format!("/{key}/v0.1/dashboard"));
         assert!(!head2.contains(nonce));
+    }
+
+    /// The tool catalog is reachable over the REST API, the same dispatch
+    /// the native agent, MCP and CLI use.
+    #[cfg(feature = "agent")]
+    #[test]
+    fn tools_routes_list_and_call_the_catalog() {
+        let api = keyed_api();
+        let (_shared, port) = start_test_server(&api);
+        let key = api.keys[0].clone();
+        let (code, body) = request(port, "GET", &format!("/{key}/v0.1/tools"), None);
+        assert_eq!(code, 200);
+        assert!(
+            body["tools"]
+                .as_array()
+                .expect("tools array")
+                .iter()
+                .any(|tool| tool["name"] == "project_info")
+        );
+        let (code, body) = request(
+            port,
+            "POST",
+            &format!("/{key}/v0.1/tools/call"),
+            Some(r#"{"tool":"project_info","args":{}}"#),
+        );
+        assert_eq!(code, 200);
+        assert_eq!(body["ok"], true);
+        assert_eq!(body["tool"], "project_info");
     }
 
     /// F-28: the snapshot lists scans and issues, severity-then-recency,

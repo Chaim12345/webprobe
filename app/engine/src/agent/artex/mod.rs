@@ -1,0 +1,25 @@
+//! Native ARTEX-style agent: the Go ARTEX planner/worker architecture on
+//! norma's native-tool-calling loop, adopted and customised for WebProbe.
+//!
+//! Three roles share one exploration graph:
+//! - the **planner** is woken when the graph changes, reads the overview,
+//!   judges the goals and emits 0..N intents (it never probes itself);
+//! - a **worker** claims one intent, probes with WebProbe's scope-checked
+//!   tools, writes facts/findings back and stops;
+//! - the **main agent** is the human interface: it answers questions and
+//!   steers with hints, goals, constraints and direct intents.
+//!
+//! The graph is project-local JSON; assets are WebProbe proxy history;
+//! network steps reuse `agent.send_one`, `intruder.attack` and
+//! `scanner.passive` under the task's `ScopeRules`.
+
+pub mod catalog;
+pub mod coordinator;
+pub mod graph;
+pub mod model;
+pub mod roles;
+pub mod session;
+pub mod tools;
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,901 @@
+//! The ARTEX role tools, customised for WebProbe. Graph tools operate on
+//! the shared exploration graph; the probe tools reuse the existing
+//! scope-checked `agent::tools` implementations.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::time::Instant;
+
+use serde_json::json;
+
+use crate::agent::tools as wp;
+use crate::net::ScopeRules;
+use crate::net::Shared;
+use crate::net::oneshot::{MemoryIntentLog, StepBudget};
+
+use super::graph::{Graph, NodeState};
+use super::model::{ToolCall, ToolSpec};
+
+/// What one tool run produced.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToolOutcome {
+    pub content: String,
+    pub is_error: bool,
+    pub sends: u32,
+    pub history: Vec<u64>,
+}
+
+impl ToolOutcome {
+    fn ok(content: String) -> Self {
+        Self {
+            content,
+            is_error: false,
+            sends: 0,
+            history: Vec::new(),
+        }
+    }
+
+    fn err(content: String) -> Self {
+        Self {
+            content,
+            is_error: true,
+            sends: 0,
+            history: Vec::new(),
+        }
+    }
+}
+
+/// Everything a tool may touch. The session owns it and passes one mutable
+/// borrow per call; the model never sees the host context.
+pub struct ToolCtx<'a> {
+    pub shared: &'a Shared,
+    pub graph: &'a mut Graph,
+    pub task: u64,
+    pub project: &'a str,
+    pub scope: &'a ScopeRules,
+    pub cancel: &'a Arc<AtomicBool>,
+    pub deadline: Instant,
+    pub max_response_bytes: usize,
+    pub sends_left: u32,
+    pub intents: &'a MemoryIntentLog,
+    pub touched: &'a mut BTreeSet<u64>,
+    pub intent: Option<u64>,
+}
+
+fn schema(properties: serde_json::Value, required: &[&str]) -> serde_json::Value {
+    json!({
+        "type": "object",
+        "properties": properties,
+        "required": required,
+    })
+}
+
+fn str_prop(description: &str) -> serde_json::Value {
+    json!({ "type": "string", "description": description })
+}
+
+fn int_prop(description: &str) -> serde_json::Value {
+    json!({ "type": "integer", "description": description })
+}
+
+fn arr_prop(description: &str, item: &str) -> serde_json::Value {
+    json!({ "type": "array", "items": { "type": item }, "description": description })
+}
+
+/// Planner tools: read the graph, judge goals, emit intents.
+pub fn planner_specs() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec::new(
+            "graph_overview",
+            "The whole task situation: goals and states, open/running/done intents, recent facts and findings.",
+            schema(json!({}), &[]),
+        ),
+        ToolSpec::new(
+            "list_facts",
+            "Facts recorded by workers, newest first.",
+            schema(
+                json!({ "q": str_prop("substring filter"), "limit": int_prop("max rows, default 20") }),
+                &[],
+            ),
+        ),
+        ToolSpec::new(
+            "list_findings",
+            "All confirmed findings in this task.",
+            schema(json!({}), &[]),
+        ),
+        ToolSpec::new(
+            "node_detail",
+            "Full detail and evidence for one graph node.",
+            schema(json!({ "id": int_prop("node id") }), &["id"]),
+        ),
+        ToolSpec::new(
+            "add_intent",
+            "Emit one exploration intent (a direction, not a finished test). Batch the highest-value directions in one call.",
+            schema(
+                json!({
+                    "summary": str_prop("one sentence: target + what to test + why"),
+                    "parents": arr_prop("upstream node ids this intent derives from", "integer"),
+                    "priority": int_prop("0-10, higher first"),
+                }),
+                &["summary"],
+            ),
+        ),
+        ToolSpec::new(
+            "prove_goal",
+            "Mark one goal met, citing the evidence node id.",
+            schema(
+                json!({
+                    "goal_id": int_prop("goal node id"),
+                    "evidence": str_prop("evidence node id or summary"),
+                    "reason": str_prop("why the goal is met"),
+                }),
+                &["goal_id", "evidence", "reason"],
+            ),
+        ),
+        ToolSpec::new(
+            "add_hint",
+            "Record a strategic hint for the planner.",
+            schema(json!({ "text": str_prop("the hint") }), &["text"]),
+        ),
+        ToolSpec::new(
+            "set_goals",
+            "Add goals the task must reach.",
+            schema(
+                json!({ "goals": arr_prop("goal texts", "string") }),
+                &["goals"],
+            ),
+        ),
+        ToolSpec::new(
+            "set_constraints",
+            "Record an operation constraint (allow or deny).",
+            schema(
+                json!({ "kind": str_prop("allow or deny"), "text": str_prop("the constraint") }),
+                &["kind", "text"],
+            ),
+        ),
+    ]
+}
+
+/// Worker tools: probe inside scope and write facts/findings back.
+pub fn worker_specs() -> Vec<ToolSpec> {
+    let mut specs = vec![
+        ToolSpec::new(
+            "history_list",
+            "Proxy history rows in task scope, newest first, metadata only.",
+            schema(json!({ "page": int_prop("page, default 0") }), &[]),
+        ),
+        ToolSpec::new(
+            "exchange_read",
+            "Read one proxy exchange by id (bounded, redacted).",
+            schema(json!({ "id": int_prop("history id") }), &["id"]),
+        ),
+        ToolSpec::new(
+            "send_one",
+            "Send one exact HTTP request to an in-scope host. request_b64 is base64 of the exact request bytes.",
+            schema(
+                json!({
+                    "https": json!({ "type": "boolean" }),
+                    "host": str_prop("target host"),
+                    "port": int_prop("target port"),
+                    "request_b64": str_prop("base64 of the exact request bytes"),
+                }),
+                &["host", "port", "request_b64"],
+            ),
+        ),
+        ToolSpec::new(
+            "scanner_passive",
+            "Run the passive checks over one exchange; sends nothing.",
+            schema(json!({ "id": int_prop("history id") }), &["id"]),
+        ),
+        ToolSpec::new(
+            "intruder_attack",
+            "Run a small payload attack against one template; each request counts against the send budget.",
+            schema(
+                json!({
+                    "https": json!({ "type": "boolean" }),
+                    "host": str_prop("target host"),
+                    "port": int_prop("target port"),
+                    "request_b64": str_prop("base64 template with section marks around the payload"),
+                    "payloads": arr_prop("payload strings", "string"),
+                    "grep": str_prop("optional response substring"),
+                }),
+                &["host", "port", "request_b64", "payloads"],
+            ),
+        ),
+        ToolSpec::new(
+            "record_fact",
+            "Write one exploration fact back to the graph (summary + detail + confidence + evidence).",
+            schema(
+                json!({
+                    "intent_id": int_prop("intent node id; defaults to this worker's intent"),
+                    "summary": str_prop("one-sentence conclusion"),
+                    "detail": str_prop("supporting detail"),
+                    "confidence": str_prop("observed or inferred"),
+                    "evidence": str_prop("command + the line that proves it"),
+                }),
+                &["summary"],
+            ),
+        ),
+        ToolSpec::new(
+            "report_finding",
+            "Record a confirmed vulnerability with reproducible evidence.",
+            schema(
+                json!({
+                    "intent_id": int_prop("intent node id"),
+                    "name": str_prop("finding name"),
+                    "severity": str_prop("high, medium, low or info"),
+                    "detail": str_prop("what was triggered and why it matters"),
+                    "evidence": str_prop("request/response or command output"),
+                }),
+                &["name", "severity", "detail", "evidence"],
+            ),
+        ),
+        ToolSpec::new(
+            "findings_write",
+            "Write one issue into WebProbe's Issues list, citing history exchange ids this task touched.",
+            schema(
+                json!({
+                    "name": str_prop("finding name"),
+                    "severity": str_prop("high, medium, low or info"),
+                    "detail": str_prop("detail"),
+                    "host": str_prop("host"),
+                    "path": str_prop("path"),
+                    "evidence": arr_prop("history exchange ids", "integer"),
+                }),
+                &["name", "severity", "host", "path", "evidence"],
+            ),
+        ),
+        ToolSpec::new(
+            "add_hint",
+            "Record a strategic hint for the planner.",
+            schema(json!({ "text": str_prop("the hint") }), &["text"]),
+        ),
+    ];
+    specs.sort_by(|a, b| a.name.cmp(&b.name));
+    specs
+}
+
+/// Main-agent tools: answer the human and steer the system.
+pub fn main_specs() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec::new(
+            "graph_overview",
+            "The whole task situation.",
+            schema(json!({}), &[]),
+        ),
+        ToolSpec::new(
+            "list_facts",
+            "Facts recorded by workers.",
+            schema(
+                json!({ "q": str_prop("filter"), "limit": int_prop("max rows") }),
+                &[],
+            ),
+        ),
+        ToolSpec::new(
+            "list_findings",
+            "Confirmed findings.",
+            schema(json!({}), &[]),
+        ),
+        ToolSpec::new(
+            "list_assets",
+            "Hosts seen in proxy history and their request counts.",
+            schema(json!({}), &[]),
+        ),
+        ToolSpec::new(
+            "get_worker_output",
+            "The last result a worker wrote for one intent.",
+            schema(
+                json!({ "intent_id": int_prop("intent node id") }),
+                &["intent_id"],
+            ),
+        ),
+        ToolSpec::new(
+            "add_hint",
+            "Record a strategic hint for the planner.",
+            schema(json!({ "text": str_prop("the hint") }), &["text"]),
+        ),
+        ToolSpec::new(
+            "add_intent",
+            "Inject one high-priority intent directly into the frontier.",
+            schema(
+                json!({
+                    "summary": str_prop("one sentence"),
+                    "parents": arr_prop("upstream node ids", "integer"),
+                    "priority": int_prop("8-10 for a direct human intent"),
+                }),
+                &["summary"],
+            ),
+        ),
+        ToolSpec::new(
+            "set_goals",
+            "Add goals the task must reach.",
+            schema(
+                json!({ "goals": arr_prop("goal texts", "string") }),
+                &["goals"],
+            ),
+        ),
+        ToolSpec::new(
+            "set_constraints",
+            "Record an operation constraint.",
+            schema(
+                json!({ "kind": str_prop("allow or deny"), "text": str_prop("the constraint") }),
+                &["kind", "text"],
+            ),
+        ),
+    ]
+}
+
+/// Write-back tools available in the settlement round after a budget hit.
+pub fn settle_specs() -> Vec<ToolSpec> {
+    let mut specs = worker_specs();
+    specs.retain(|s| {
+        matches!(
+            s.name.as_str(),
+            "record_fact" | "report_finding" | "findings_write" | "add_intent" | "prove_goal"
+        )
+    });
+    specs.push(ToolSpec::new(
+        "prove_goal",
+        "Mark one goal met, citing evidence.",
+        schema(
+            json!({
+                "goal_id": int_prop("goal node id"),
+                "evidence": str_prop("evidence node id or summary"),
+                "reason": str_prop("why the goal is met"),
+            }),
+            &["goal_id", "evidence", "reason"],
+        ),
+    ));
+    specs
+}
+
+/// Cross-cutting read tools shared by the agent and the external
+/// API/MCP/CLI surfaces.
+pub fn proxy_specs() -> Vec<ToolSpec> {
+    vec![
+        ToolSpec::new(
+            "history_search",
+            "Search request and response text across proxy history in task scope.",
+            schema(
+                json!({
+                    "q": str_prop("case-insensitive substring"),
+                    "limit": int_prop("max rows, default 20"),
+                }),
+                &["q"],
+            ),
+        ),
+        ToolSpec::new(
+            "sitemap",
+            "Unique host and path entries seen in proxy history.",
+            schema(json!({ "limit": int_prop("max rows, default 200") }), &[]),
+        ),
+        ToolSpec::new(
+            "issues_list",
+            "Issues currently in WebProbe's Issues list.",
+            schema(json!({}), &[]),
+        ),
+        ToolSpec::new(
+            "repeater_list",
+            "Open Repeater tabs and their targets.",
+            schema(json!({}), &[]),
+        ),
+        ToolSpec::new(
+            "tasks_list",
+            "Scan, crawl and agent tasks with progress.",
+            schema(json!({}), &[]),
+        ),
+        ToolSpec::new(
+            "project_info",
+            "Project name, task id and counts of history, issues, repeaters and tasks.",
+            schema(json!({}), &[]),
+        ),
+        ToolSpec::new(
+            "scope_list",
+            "The task scope snapshot.",
+            schema(json!({}), &[]),
+        ),
+        ToolSpec::new(
+            "compare",
+            "Compare two history exchanges by status, length and body bytes.",
+            schema(
+                json!({
+                    "a": int_prop("first history id"),
+                    "b": int_prop("second history id"),
+                }),
+                &["a", "b"],
+            ),
+        ),
+    ]
+}
+
+/// The whole tool catalog, deduplicated by name, for the agent and every
+/// external surface (REST, MCP, CLI).
+pub fn catalog_specs() -> Vec<ToolSpec> {
+    let mut specs = planner_specs();
+    specs.extend(worker_specs());
+    specs.extend(main_specs());
+    specs.extend(proxy_specs());
+    specs.sort_by(|a, b| a.name.cmp(&b.name));
+    specs.dedup_by(|a, b| a.name == b.name);
+    specs
+}
+
+fn as_u64(value: Option<&serde_json::Value>) -> Option<u64> {
+    value.and_then(serde_json::Value::as_u64)
+}
+
+fn as_str(value: Option<&serde_json::Value>) -> Option<&str> {
+    value.and_then(serde_json::Value::as_str)
+}
+
+fn parents(args: &serde_json::Value) -> Vec<u64> {
+    args.get("parents")
+        .and_then(serde_json::Value::as_array)
+        .map(|a| a.iter().filter_map(serde_json::Value::as_u64).collect())
+        .unwrap_or_default()
+}
+
+fn from_wp(result: wp::ToolResult, count_send: bool) -> ToolOutcome {
+    let sends = if count_send {
+        result
+            .sends
+            .unwrap_or_else(|| u32::from(wp::counted_send_result(&result.result)))
+    } else {
+        0
+    };
+    let is_error = result.result.starts_with("denied:") || result.result.starts_with("rejected:");
+    ToolOutcome {
+        content: result.context,
+        is_error,
+        sends,
+        history: result.history,
+    }
+}
+
+fn send_context<'a>(ctx: &'a ToolCtx<'_>) -> wp::send::SendContext<'a> {
+    wp::send::SendContext {
+        task: ctx.task,
+        project: ctx.project,
+        scope: ctx.scope,
+        cancel: ctx.cancel,
+        deadline: ctx.deadline,
+        budget: StepBudget {
+            max_response_bytes: ctx.max_response_bytes,
+        },
+        log: ctx.intents,
+    }
+}
+
+/// Execute one native tool call.
+pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
+    match call.name.as_str() {
+        "graph_overview" => ToolOutcome::ok(ctx.graph.overview().to_string()),
+        "list_facts" => {
+            let q = as_str(call.args.get("q")).map(str::to_ascii_lowercase);
+            let limit = as_u64(call.args.get("limit")).unwrap_or(20) as usize;
+            let mut rows: Vec<_> = ctx
+                .graph
+                .nodes
+                .values()
+                .filter(|n| n.kind == super::graph::NodeKind::Fact)
+                .filter(|n| {
+                    q.as_deref()
+                        .is_none_or(|q| n.title.to_ascii_lowercase().contains(q))
+                })
+                .collect();
+            rows.sort_by_key(|n| std::cmp::Reverse(n.id));
+            let body: Vec<_> = rows
+                .iter()
+                .take(limit)
+                .map(|n| {
+                    json!({
+                        "id": n.id,
+                        "summary": n.title,
+                        "confidence": n.confidence,
+                        "from_intent": n.parents.first(),
+                    })
+                })
+                .collect();
+            ToolOutcome::ok(json!({ "total": rows.len(), "facts": body }).to_string())
+        }
+        "list_findings" => {
+            let rows: Vec<_> = ctx
+                .graph
+                .nodes
+                .values()
+                .filter(|n| n.kind == super::graph::NodeKind::Finding)
+                .map(|n| {
+                    json!({
+                        "id": n.id,
+                        "name": n.title,
+                        "detail": n.body,
+                        "evidence": n.evidence,
+                    })
+                })
+                .collect();
+            ToolOutcome::ok(json!({ "total": rows.len(), "findings": rows }).to_string())
+        }
+        "node_detail" => {
+            let Some(id) = as_u64(call.args.get("id")) else {
+                return ToolOutcome::err("node_detail needs an integer id".into());
+            };
+            match ctx.graph.nodes.get(&id) {
+                Some(node) => ToolOutcome::ok(
+                    json!({
+                        "id": node.id,
+                        "kind": node.kind.as_str(),
+                        "state": node.state.as_str(),
+                        "summary": node.title,
+                        "body": node.body,
+                        "parents": node.parents,
+                        "yields": node.yields,
+                        "confidence": node.confidence,
+                        "evidence": node.evidence,
+                    })
+                    .to_string(),
+                ),
+                None => ToolOutcome::err(format!("node #{id} does not exist")),
+            }
+        }
+        "add_intent" => {
+            let Some(summary) = as_str(call.args.get("summary")) else {
+                return ToolOutcome::err("add_intent needs a summary".into());
+            };
+            let priority = as_u64(call.args.get("priority")).unwrap_or(5) as u8;
+            let id = ctx
+                .graph
+                .add_intent(summary.to_string(), parents(&call.args), priority);
+            ToolOutcome::ok(json!({ "intent_id": id, "summary": summary }).to_string())
+        }
+        "prove_goal" => {
+            let Some(goal) = as_u64(call.args.get("goal_id")) else {
+                return ToolOutcome::err("prove_goal needs a goal_id".into());
+            };
+            let evidence = as_str(call.args.get("evidence")).unwrap_or("").to_string();
+            let reason = as_str(call.args.get("reason")).unwrap_or("").to_string();
+            if ctx.graph.prove_goal(goal, evidence, reason) {
+                ToolOutcome::ok(json!({ "goal_id": goal, "met": true }).to_string())
+            } else {
+                ToolOutcome::err(format!("node #{goal} is not a goal"))
+            }
+        }
+        "record_fact" => {
+            let Some(summary) = as_str(call.args.get("summary")) else {
+                return ToolOutcome::err("record_fact needs a summary".into());
+            };
+            let intent = as_u64(call.args.get("intent_id"))
+                .or(ctx.intent)
+                .unwrap_or(0);
+            let id = ctx.graph.add_fact(
+                intent,
+                summary.to_string(),
+                as_str(call.args.get("detail")).unwrap_or("").to_string(),
+                as_str(call.args.get("confidence"))
+                    .unwrap_or("observed")
+                    .to_string(),
+                as_str(call.args.get("evidence")).unwrap_or("").to_string(),
+            );
+            ToolOutcome::ok(json!({ "fact_id": id }).to_string())
+        }
+        "report_finding" => {
+            let Some(name) = as_str(call.args.get("name")) else {
+                return ToolOutcome::err("report_finding needs a name".into());
+            };
+            let intent = as_u64(call.args.get("intent_id"))
+                .or(ctx.intent)
+                .unwrap_or(0);
+            let id = ctx.graph.add_finding(
+                intent,
+                name.to_string(),
+                as_str(call.args.get("detail")).unwrap_or("").to_string(),
+                as_str(call.args.get("evidence")).unwrap_or("").to_string(),
+            );
+            ToolOutcome::ok(json!({ "finding_id": id }).to_string())
+        }
+        "add_hint" => {
+            let Some(text) = as_str(call.args.get("text")) else {
+                return ToolOutcome::err("add_hint needs text".into());
+            };
+            ctx.graph.add_hint(text.to_string());
+            ToolOutcome::ok(json!({ "hint": text }).to_string())
+        }
+        "set_goals" => {
+            let goals: Vec<String> = call
+                .args
+                .get("goals")
+                .and_then(serde_json::Value::as_array)
+                .map(|a| {
+                    a.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::to_string)
+                        .collect()
+                })
+                .unwrap_or_default();
+            let ids: Vec<u64> = goals.into_iter().map(|g| ctx.graph.add_goal(g)).collect();
+            ToolOutcome::ok(json!({ "goal_ids": ids }).to_string())
+        }
+        "set_constraints" => {
+            let Some(text) = as_str(call.args.get("text")) else {
+                return ToolOutcome::err("set_constraints needs text".into());
+            };
+            let kind = as_str(call.args.get("kind")).unwrap_or("deny");
+            ctx.graph.add_constraint(kind.to_string(), text.to_string());
+            ToolOutcome::ok(json!({ "kind": kind, "text": text }).to_string())
+        }
+        "get_worker_output" => {
+            let Some(id) = as_u64(call.args.get("intent_id")) else {
+                return ToolOutcome::err("get_worker_output needs intent_id".into());
+            };
+            let rows: Vec<_> = ctx
+                .graph
+                .activities
+                .iter()
+                .filter(|a| a.intent == Some(id))
+                .map(|a| json!({ "kind": a.kind, "tool": a.tool, "summary": a.summary }))
+                .collect();
+            ToolOutcome::ok(json!({ "intent_id": id, "activity": rows }).to_string())
+        }
+        "list_assets" => {
+            let mut counts: std::collections::BTreeMap<(String, u16), u64> =
+                std::collections::BTreeMap::new();
+            for row in ctx.shared.history.snapshot() {
+                if ctx.scope.has_includes()
+                    && ctx
+                        .scope
+                        .in_scope_exchange(row.https, &row.host, row.port, &row.path)
+                {
+                    *counts.entry((row.host.clone(), row.port)).or_insert(0) += 1;
+                }
+            }
+            let assets: Vec<_> = counts
+                .into_iter()
+                .map(|((host, port), requests)| json!({ "host": host, "port": port, "requests": requests }))
+                .collect();
+            ToolOutcome::ok(json!({ "assets": assets }).to_string())
+        }
+        "history_list" => from_wp(
+            wp::history::history_list(ctx.shared, ctx.scope, &call.args),
+            false,
+        ),
+        "exchange_read" => from_wp(
+            wp::history::exchange_read(ctx.shared, ctx.scope, &call.args),
+            false,
+        ),
+        "scanner_passive" => from_wp(
+            wp::scanner::passive(ctx.shared, ctx.scope, &call.args),
+            false,
+        ),
+        "send_one" => {
+            let ct = send_context(ctx);
+            from_wp(
+                wp::send::send_one(ctx.shared, &ct, &call.args, &call.id),
+                true,
+            )
+        }
+        "intruder_attack" => {
+            let ct = send_context(ctx);
+            from_wp(
+                wp::intruder::attack(ctx.shared, &ct, &call.args, &call.id, ctx.sends_left),
+                false,
+            )
+        }
+        "findings_write" => {
+            let touched = ctx.touched.clone();
+            from_wp(
+                wp::findings::findings_write(ctx.shared, ctx.task, &call.args, move |id| {
+                    touched.contains(&id)
+                }),
+                false,
+            )
+        }
+        "history_search" => {
+            let q = as_str(call.args.get("q"))
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let limit = as_u64(call.args.get("limit")).unwrap_or(20) as usize;
+            let mut hits = Vec::new();
+            for row in ctx.shared.history.snapshot() {
+                if ctx.scope.has_includes()
+                    && !ctx
+                        .scope
+                        .in_scope_exchange(row.https, &row.host, row.port, &row.path)
+                {
+                    continue;
+                }
+                let request = String::from_utf8_lossy(&row.req_raw[..]).to_ascii_lowercase();
+                let response = row
+                    .resp_raw
+                    .as_deref()
+                    .map(|b| String::from_utf8_lossy(b).to_ascii_lowercase())
+                    .unwrap_or_default();
+                if request.contains(&q) || response.contains(&q) {
+                    hits.push(json!({
+                        "id": row.id,
+                        "method": row.method,
+                        "host": row.host,
+                        "port": row.port,
+                        "path": row.path,
+                        "status": row.status,
+                    }));
+                    if hits.len() >= limit {
+                        break;
+                    }
+                }
+            }
+            ToolOutcome::ok(json!({ "query": q, "hits": hits }).to_string())
+        }
+        "sitemap" => {
+            let limit = as_u64(call.args.get("limit")).unwrap_or(200) as usize;
+            let mut map: std::collections::BTreeMap<(String, u16, String), (u64, String)> =
+                std::collections::BTreeMap::new();
+            for row in ctx.shared.history.snapshot() {
+                if ctx.scope.has_includes()
+                    && !ctx
+                        .scope
+                        .in_scope_exchange(row.https, &row.host, row.port, &row.path)
+                {
+                    continue;
+                }
+                let entry = map
+                    .entry((row.host.clone(), row.port, row.path.clone()))
+                    .or_insert((0, row.method.clone()));
+                entry.0 += 1;
+            }
+            let entries: Vec<_> = map
+                .into_iter()
+                .take(limit)
+                .map(|((host, port, path), (requests, method))| {
+                    json!({
+                        "host": host,
+                        "port": port,
+                        "path": path,
+                        "method": method,
+                        "requests": requests,
+                    })
+                })
+                .collect();
+            ToolOutcome::ok(json!({ "entries": entries }).to_string())
+        }
+        "issues_list" => {
+            let issues = ctx.shared.issues.lock();
+            let rows: Vec<_> = issues
+                .iter()
+                .map(|issue| {
+                    json!({
+                        "id": issue.id,
+                        "severity": issue.sev,
+                        "name": issue.name,
+                        "host": issue.host,
+                        "path": issue.path,
+                        "confidence": issue.confidence,
+                        "false_positive": issue.false_positive,
+                    })
+                })
+                .collect();
+            ToolOutcome::ok(json!({ "total": rows.len(), "issues": rows }).to_string())
+        }
+        "repeater_list" => {
+            let tabs = ctx.shared.repeaters.lock();
+            let rows: Vec<_> = tabs
+                .iter()
+                .map(|tab| {
+                    json!({
+                        "id": tab.id,
+                        "name": tab.name,
+                        "host": tab.host,
+                        "port": tab.port,
+                        "https": tab.https,
+                    })
+                })
+                .collect();
+            ToolOutcome::ok(json!({ "total": rows.len(), "repeaters": rows }).to_string())
+        }
+        "tasks_list" => {
+            let tasks = ctx.shared.tasks.lock();
+            let rows: Vec<_> = tasks
+                .iter()
+                .map(|task| {
+                    json!({
+                        "id": task.id,
+                        "name": task.name,
+                        "kind": task.kind.label(),
+                        "state": task.state.label(),
+                        "done": task.done,
+                        "total": task.total,
+                        "issues_found": task.issues_found,
+                    })
+                })
+                .collect();
+            ToolOutcome::ok(json!({ "total": rows.len(), "tasks": rows }).to_string())
+        }
+        "project_info" => {
+            let issues = ctx.shared.issues.lock().len();
+            let repeaters = ctx.shared.repeaters.lock().len();
+            let tasks = ctx.shared.tasks.lock().len();
+            ToolOutcome::ok(
+                json!({
+                    "task": ctx.task,
+                    "project": ctx.project,
+                    "history": ctx.shared.history.len(),
+                    "issues": issues,
+                    "repeaters": repeaters,
+                    "tasks": tasks,
+                })
+                .to_string(),
+            )
+        }
+        "scope_list" => {
+            let rules: Vec<_> = ctx
+                .scope
+                .entries()
+                .iter()
+                .map(|rule| {
+                    json!({
+                        "enabled": rule.enabled,
+                        "include": rule.include,
+                        "pattern": rule.pattern,
+                        "regex": rule.is_regex,
+                    })
+                })
+                .collect();
+            ToolOutcome::ok(
+                json!({ "has_includes": ctx.scope.has_includes(), "rules": rules }).to_string(),
+            )
+        }
+        "compare" => {
+            let (Some(a), Some(b)) = (as_u64(call.args.get("a")), as_u64(call.args.get("b")))
+            else {
+                return ToolOutcome::err("compare needs integer a and b history ids".into());
+            };
+            let (Some(first), Some(second)) =
+                (ctx.shared.history.get(a), ctx.shared.history.get(b))
+            else {
+                return ToolOutcome::err(format!("history ids {a} and {b} must both exist"));
+            };
+            let left = first.resp_raw.as_deref().unwrap_or(&[]);
+            let right = second.resp_raw.as_deref().unwrap_or(&[]);
+            let same = left == right;
+            let diff = if same {
+                serde_json::Value::Null
+            } else {
+                first_difference(left, right)
+            };
+            ToolOutcome::ok(
+                json!({
+                    "a": a,
+                    "b": b,
+                    "status_a": first.status,
+                    "status_b": second.status,
+                    "len_a": left.len(),
+                    "len_b": right.len(),
+                    "same_body": same,
+                    "first_diff": diff,
+                })
+                .to_string(),
+            )
+        }
+        other => ToolOutcome::err(format!("unknown tool {other}")),
+    }
+}
+
+fn first_difference(a: &[u8], b: &[u8]) -> serde_json::Value {
+    let offset = a
+        .iter()
+        .zip(b)
+        .position(|(x, y)| x != y)
+        .unwrap_or(a.len().min(b.len()));
+    let start = offset.saturating_sub(24);
+    json!({
+        "offset": offset,
+        "a": String::from_utf8_lossy(&a[start..(offset + 24).min(a.len())]),
+        "b": String::from_utf8_lossy(&b[start..(offset + 24).min(b.len())]),
+    })
+}
+
+/// Mark an intent's terminal state from the session's terminal reason.
+pub fn finish(graph: &mut Graph, intent: Option<u64>, state: NodeState) {
+    if let Some(id) = intent {
+        graph.finish_intent(id, state);
+    }
+}
