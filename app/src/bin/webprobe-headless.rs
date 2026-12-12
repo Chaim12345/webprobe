@@ -127,6 +127,16 @@ fn leftover_problem(args: &[String], wants_urls: bool) -> Option<String> {
     }
 }
 
+/// `scan`'s leftover arguments are URLs, beside or instead of `--request`,
+/// `--api-definition` and `--burp-items` inputs: only an unknown option, or
+/// no URL when there is no other input, is a problem.
+fn scan_leftover_problem(args: &[String], no_other_input: bool) -> Option<String> {
+    if let Some(flag) = args.iter().find(|a| a.starts_with("--")) {
+        return Some(format!("unknown option '{flag}'"));
+    }
+    (no_other_input && args.is_empty()).then(|| "no URL to scan".into())
+}
+
 /// Burp puts its flags before the command word; accept that order too by
 /// rotating `proxy` / `scan` to the front.
 fn burp_command_first(args: &mut Vec<String>) {
@@ -1408,7 +1418,7 @@ fn scan_urls(mut args: Vec<String>) {
     let export_ca_dir = take_opt(&mut args, "--export-ca");
     let scope_lists = take_scope_lists(&mut args);
     let extensions = take_extension_args(&mut args, |k| std::env::var(k).ok());
-    if let Some(problem) = leftover_problem(
+    if let Some(problem) = scan_leftover_problem(
         &args,
         request_files.is_empty() && api_files.is_empty() && burp_item_files.is_empty(),
     ) {
@@ -2283,6 +2293,22 @@ mod tests {
         assert_eq!(
             leftover_problem(&strings(&["extra"]), false).as_deref(),
             Some("unexpected argument 'extra'")
+        );
+    }
+
+    #[test]
+    fn scan_takes_urls_beside_request_files() {
+        let url = strings(&["http://a.test/"]);
+        assert_eq!(scan_leftover_problem(&url, false), None);
+        assert_eq!(scan_leftover_problem(&url, true), None);
+        assert_eq!(scan_leftover_problem(&[], false), None);
+        assert_eq!(
+            scan_leftover_problem(&[], true).as_deref(),
+            Some("no URL to scan")
+        );
+        assert_eq!(
+            scan_leftover_problem(&strings(&["http://a.test/", "--bogus"]), false).as_deref(),
+            Some("unknown option '--bogus'")
         );
     }
 

@@ -275,3 +275,13 @@ the other 35, the non-JWT misses are:
   Burp's rule as decompiled (remove cookie, Authorization and X-* headers,
   report when nothing changes); Burp's session-material gating (`Zbwz`) is
   not ported, so whether Burp reports these is part of #1455.
+
+### Passive rows folded into pervasive issues
+
+Several GET-reachable passive rows (for example `/an/no-charset` "HTML does
+not specify charset") count as missed although WebProbe raises them: after
+an issue type is found at 10 locations on a host, Burp's pervasive handling
+(`burp.Zwgx`, ported in `passive_merge.rs`) folds them into one issue at the
+locations' common path, here `/`. Burp folds the same way, so these are a
+limit of the per-path scoring in `compare.py`, not parity gaps. Scanned
+alone, `/an/no-charset` is reported at its own path.
