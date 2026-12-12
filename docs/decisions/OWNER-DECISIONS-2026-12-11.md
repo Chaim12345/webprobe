@@ -378,10 +378,16 @@ config file's limit.
 Inferred, not measured against Burp (no Burp run here):
 - **Random variation:** each delay is between half and one and a half times
   the set value.
-- **Back-off length:** the first back-off is 1 second and each further
-  matching answer doubles it, up to 32 seconds. An answer that does not
-  match resets it. Burp's documentation names the setting but not the
-  timings.
+- **Throttle length:** each matching answer holds the pool's next start
+  back by 1 second, and the delay never grows. Burp's documentation calls
+  the setting "automatic throttling" and says only that it "adds a short
+  delay between requests" (Tasks settings and the Intruder resource pool
+  page); it gives no length, growth, cap or Retry-After handling. A first
+  version doubled the delay on each matching answer up to 32 seconds; the
+  RV-5 BurpSy run showed that one deliberately rate-limited page
+  (`/wsip/safe/ratelimit`) then slowed the whole scan to about one request
+  every 30 seconds, which the documentation's "short delay" does not
+  describe, so it was replaced.
 - **What waits:** a request held back by a delay or back-off does not hold
   a place in the pool while it waits.
 
@@ -399,7 +405,7 @@ the crawl's direct send put back.
 
 Evidence: `resource_pool::tests` (Burp's exported defaults round-trip
 byte for byte; every key round-trips; bad values are named and leave the
-setting unchanged; back-off doubles and resets);
+setting unchanged; throttling adds a short fixed delay that never grows);
 `scan_send::pool_tests::the_pools_delay_spaces_the_requests`,
 `a_429_holds_the_next_request_back`, `a_pool_without_a_limit_lets_every_send_go`;
 `webprobe-headless` `a_config_files_resource_pool_is_applied`.

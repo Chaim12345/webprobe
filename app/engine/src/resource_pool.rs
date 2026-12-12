@@ -13,10 +13,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use std::time::{Duration, Instant};
 
-/// First back-off after a matching status, doubled on each further one.
-pub const BACKOFF_FIRST: Duration = Duration::from_secs(1);
-/// Longest single back-off.
-pub const BACKOFF_MAX: Duration = Duration::from_secs(32);
+/// The short delay Burp's automatic throttling adds after an answer with
+/// a throttling status. Burp documents it only as "a short delay between
+/// requests", with no growth or cap, so it is fixed: a page that answers
+/// every request with 429 slows the pool to about one request a second,
+/// never less.
+pub const THROTTLE_DELAY: Duration = Duration::from_secs(1);
 
 /// The default resource pool's settings other than the request limit.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -91,11 +93,8 @@ impl PoolOptions {
 pub struct PoolClock {
     /// Earliest start of the next request (delay between requests).
     pub next_start: Option<Instant>,
-    /// No request starts before this (automatic back-off).
+    /// No request starts before this (automatic throttling).
     pub backoff_until: Option<Instant>,
-    /// The last back-off's length; zero after an answer that does not
-    /// back off.
-    pub backoff_step: Duration,
 }
 
 impl PoolClock {
@@ -116,14 +115,7 @@ impl PoolClock {
     /// Record an answer's status.
     pub fn observe(&mut self, now: Instant, status: u16, options: &PoolOptions) {
         if options.backs_off_on(status) {
-            self.backoff_step = if self.backoff_step.is_zero() {
-                BACKOFF_FIRST
-            } else {
-                (self.backoff_step * 2).min(BACKOFF_MAX)
-            };
-            self.backoff_until = Some(now + self.backoff_step);
-        } else {
-            self.backoff_step = Duration::ZERO;
+            self.backoff_until = Some(now + THROTTLE_DELAY);
         }
     }
 }
@@ -601,18 +593,22 @@ mod tests {
     }
 
     #[test]
-    fn back_off_doubles_to_its_cap_and_resets_on_a_good_answer() {
+    fn throttling_adds_a_short_fixed_delay_that_never_grows() {
         let opts = PoolOptions::default();
         let t = Instant::now();
         let mut c = PoolClock::default();
         c.observe(t, 429, &opts);
-        assert_eq!(c.take_start(t, None), BACKOFF_FIRST);
+        assert_eq!(c.take_start(t, None), THROTTLE_DELAY);
+        // Ten more in a row: still one short delay from the last, not a
+        // growing back-off (a rate-limited page must not stall a scan).
         for _ in 0..10 {
             c.observe(t, 429, &opts);
         }
-        assert_eq!(c.backoff_step, BACKOFF_MAX);
-        c.observe(t, 200, &opts);
-        assert_eq!(c.backoff_step, Duration::ZERO);
+        assert_eq!(c.take_start(t, None), THROTTLE_DELAY);
+        let later = t + THROTTLE_DELAY;
+        assert_eq!(c.take_start(later, None), Duration::ZERO);
+        c.observe(later, 200, &opts);
+        assert_eq!(c.take_start(later, None), Duration::ZERO);
         // 503 backs off only when switched on; auto_backoff off stops all.
         let mut c = PoolClock::default();
         c.observe(t, 503, &opts);

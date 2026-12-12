@@ -868,7 +868,7 @@ fn resource_pool(app: &mut App, ui: &mut Ui) {
             });
             note(
                 ui,
-                "The first back-off is 1 second; each further one doubles it, up to 32 seconds.",
+                "Each matching answer adds a short delay (1 second) before the next request.",
             );
         });
     });
