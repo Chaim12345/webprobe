@@ -477,19 +477,6 @@ fn jar_files(jar: &Path, prefix: &str) -> Result<Vec<(String, Vec<u8>)>, Resourc
     )
 }
 
-/// One entry of a jar by its full name, at most `max` bytes unpacked. None
-/// when the jar has no such entry; an unreadable or malformed jar is an
-/// error, not an absence. An entry over the limit comes back as an error
-/// text in place of its bytes, as for [`jar_files`].
-pub(crate) fn jar_entry(
-    jar: &Path,
-    entry: &str,
-    max: usize,
-) -> Result<Option<Vec<u8>>, ResourceError> {
-    let found = jar_read(jar, |name| (name == entry).then(|| entry.to_string()), max)?;
-    Ok(found.into_iter().next().map(|(_, bytes)| bytes))
-}
-
 /// The entries of a jar (zip) that `wanted_as` names, each read up to `max`
 /// bytes: reads the central directory and only those entries (stored or
 /// deflated).

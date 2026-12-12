@@ -285,3 +285,14 @@ an issue type is found at 10 locations on a host, Burp's pervasive handling
 locations' common path, here `/`. Burp folds the same way, so these are a
 limit of the per-path scoring in `compare.py`, not parity gaps. Scanned
 alone, `/an/no-charset` is reported at its own path.
+
+### Rows only Burp found on 2026-12-07
+
+Of the 13 rows Burp found and WebProbe did not in the 2026-12-07 baseline,
+12 are found by the `4a25ac60` full run. The last,
+`/nt/static/jquery-1.6.1.js` "Vulnerable JavaScript dependency", was missed
+because WebProbe read its retire.js repository only from a Burp jar or a
+user file. WebProbe now embeds the open-source retire.js repository
+(Apache-2.0, `app/engine/data/retirejs/`) as its default, and no longer
+reads Burp's copy from the jar. With no Burp jar configured, a scan of that
+URL reports the vulnerable dependency.
