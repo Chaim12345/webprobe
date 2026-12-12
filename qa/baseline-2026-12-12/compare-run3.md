@@ -1,4 +1,6 @@
-# Baseline 2026-12-07: Burp 52685 and WebProbe on BurpSy demo-target
+# WebProbe-only run 3 (build 4a25ac60) on BurpSy demo-target
+
+Scored with the 2026-12-07 manifest; the Burp columns are empty because Burp was not run here.
 
 Manifest: 324 vulnerable rows (270 reachable from the GET seed list), 329 safe rows.
 
