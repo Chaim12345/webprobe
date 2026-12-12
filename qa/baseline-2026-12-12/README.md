@@ -213,3 +213,18 @@ probes with 429. The resource pool's automatic back-off (then 1 s doubling to
 Burp documents the setting as automatic throttling that "adds a short delay
 between requests", so it is now a fixed 1 second per matching answer
 (`941e1213`). The run above used the fixed build.
+
+## Rows that need request headers or a body (RV-18, #1459)
+
+190 BurpSy endpoints (89 vulnerable rows) need their own request headers
+(for example a Bearer JWT) or a request body; the GET seed list never sent
+them, so neither scanner could reach them. Scanning those 190 raw requests
+(`webprobe-headless scan --request`, build `4a25ac60`) found 9 of the 89
+rows (the GET run found 2 of them) with 1 false positive
+(`/ij/safe/upload/preview`, reflected XSS). None of the JWT rows was found:
+WebProbe did not make an `Authorization` header an insertion point, so its
+JWT check never saw the token. Fixed afterwards: an `Authorization` header
+that carries a JWT is now a header insertion point (test
+`an_authorization_header_with_a_jwt_is_an_insertion_point`). The re-scan
+of the JWT rows with that fix is pending. The request files hold demo
+tokens and are not committed.

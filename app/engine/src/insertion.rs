@@ -964,10 +964,16 @@ fn build_points(req: &str, sink: &mut Sink) {
             }
         }
     }
-    // X-* headers present in the request.
+    // X-* headers present in the request, and an Authorization header that
+    // carries a JWT (Burp's JSON Web Token insertion points, which its
+    // active JWT check audits; R-09).
     for (k, v) in &parts.headers {
-        if k.len() > 2
-            && k.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("x-"))
+        let x_header = k.len() > 2 && k.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("x-"));
+        let jwt_auth = k.eq_ignore_ascii_case("Authorization") && {
+            let t = v.trim();
+            webprobe_support::jwt::Jwt::parse(t.strip_prefix("Bearer ").unwrap_or(t)).is_some()
+        };
+        if (x_header || jwt_auth)
             && !sink.offer_base(InsertionPoint::new(IpKind::Header, k.clone(), v.clone()))
         {
             return;
@@ -1462,6 +1468,32 @@ mod tests {
         assert!(
             !sent.as_bytes().contains(&0u8),
             "no raw NUL byte on the wire"
+        );
+    }
+
+    #[test]
+    fn an_authorization_header_with_a_jwt_is_an_insertion_point() {
+        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbGljZSJ9.dKYqiXCmVJ4GTgbZKkh_9KX2AFGidJRjQrwyh7GyhEE";
+        let req =
+            format!("GET /jw/none HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer {jwt}\r\n\r\n");
+        let pts = insertion_points(&req);
+        let p = pts
+            .iter()
+            .find(|p| p.name == "Authorization")
+            .expect("JWT Authorization header point");
+        assert_eq!(p.kind.point_type(), PointType::Header);
+        assert!({
+            use checks::PointCheck as _;
+            checks::JwtAttacks.applies_to(p)
+        });
+        let r = inject_payload(&req, p, "Bearer x.y.z");
+        assert!(r.contains("Authorization: Bearer x.y.z\r\n"), "{r}");
+        // Basic credentials are not a point.
+        let basic = "GET / HTTP/1.1\r\nHost: h\r\nAuthorization: Basic YTpi\r\n\r\n";
+        assert!(
+            !insertion_points(basic)
+                .iter()
+                .any(|p| p.name == "Authorization")
         );
     }
 
