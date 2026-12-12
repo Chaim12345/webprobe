@@ -1165,11 +1165,7 @@ fn missing_scripts(
             continue;
         }
         let raw = get_request_like(&request, &path).into_bytes();
-        let up = if e.https {
-            net::send_tls_raw(shared, &e.host, e.port, &raw)
-        } else {
-            net::send_raw(shared, &e.host, e.port, &raw)
-        };
+        let up = crate::resource_pool::pooled_exchange(shared, e.https, &e.host, e.port, &raw);
         let Some(resp) = up.resp else { continue };
         let status = util::parse_http(&resp).status;
         out.push(HistEntry {

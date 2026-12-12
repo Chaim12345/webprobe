@@ -340,6 +340,9 @@ impl H2Send for FreshH2<'_> {
             return H2Sent::Stopped;
         }
         crate::tasks::wait_while_paused(&self.cx.shared);
+        // The resource pool's limit, delay and back-off hold for these
+        // probes too.
+        let _permit = crate::resource_pool::scan_permits(&self.cx.shared).acquire(&self.cx.shared);
         let got = crate::net::send_h2_probe(
             &self.cx.shared,
             &self.cx.host,

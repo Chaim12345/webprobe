@@ -368,11 +368,8 @@ pub fn queue_marked_audit(
         // active one compares against it. Burp fetches it the same way.
         (_, Some(r)) => Some(r),
         (_, None) => {
-            let up = if https {
-                crate::net::send_tls_raw(shared, host, port, &entry.req_raw)
-            } else {
-                crate::net::send_raw(shared, host, port, &entry.req_raw)
-            };
+            let up =
+                crate::resource_pool::pooled_exchange(shared, https, host, port, &entry.req_raw);
             Some(up.resp.ok_or_else(|| {
                 MarkedAuditError::NoResponse(up.error.unwrap_or_else(|| "no answer".into()))
             })?)

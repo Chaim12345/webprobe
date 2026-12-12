@@ -149,11 +149,7 @@ fn fetch_raw(
     raw: Vec<u8>,
     id: u64,
 ) -> HistEntry {
-    let up = if https {
-        net::send_tls_raw(shared, host, port, &raw)
-    } else {
-        net::send_raw(shared, host, port, &raw)
-    };
+    let up = crate::resource_pool::pooled_exchange(shared, https, host, port, &raw);
     // #1154: a logged-in crawl keeps the cookies the site sets.
     if let Some(r) = &up.resp {
         crate::crawl_login::remember(shared, host, path, r);
@@ -934,6 +930,139 @@ mod tests {
                 .any(|p| p.to_ascii_lowercase().starts_with("/admin")
                     || p.eq_ignore_ascii_case("/logout")),
             "an excluded path reached the origin: {seen:?}"
+        );
+    }
+
+    /// A site of `/` linking to /p0../p11, answering after `delay_ms`;
+    /// the first request gets `first` as its status. It counts the
+    /// requests open at once (and the most), and when each arrived.
+    type Arrivals = Arc<webprobe_support::sync::Mutex<Vec<std::time::Instant>>>;
+
+    fn pool_site(
+        first: &'static str,
+        delay_ms: u64,
+    ) -> (u16, Arc<std::sync::atomic::AtomicUsize>, Arrivals) {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let open = Arc::new(AtomicUsize::new(0));
+        let most = Arc::new(AtomicUsize::new(0));
+        let times = Arc::new(webprobe_support::sync::Mutex::new(Vec::new()));
+        let (m, t) = (most.clone(), times.clone());
+        std::thread::spawn(move || {
+            for s in listener.incoming().flatten() {
+                let (open, most, times) = (open.clone(), m.clone(), t.clone());
+                std::thread::spawn(move || {
+                    let mut s = s;
+                    let mut buf = [0u8; 2048];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let nth = {
+                        let mut l = times.lock();
+                        l.push(std::time::Instant::now());
+                        l.len()
+                    };
+                    let now = open.fetch_add(1, Ordering::SeqCst) + 1;
+                    most.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                    open.fetch_sub(1, Ordering::SeqCst);
+                    let path = String::from_utf8_lossy(&buf[..n])
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or("/")
+                        .to_string();
+                    let body = if path == "/" {
+                        (0..12)
+                            .map(|i| format!("<a href=\"/p{i}\">{i}</a>"))
+                            .collect()
+                    } else {
+                        "end".to_string()
+                    };
+                    let status = if nth == 1 { first } else { "200 OK" };
+                    let _ = s.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+                });
+            }
+        });
+        (port, most, times)
+    }
+
+    fn pool_crawl_config(shared: &Shared) {
+        let cfg_slot = crate::scan_config::shared_config(shared);
+        cfg_slot.lock().crawl = crate::scan_config::CrawlLimits {
+            max_depth: 2,
+            max_locations: 100,
+            robots: false,
+            sitemap: false,
+            ..Default::default()
+        };
+    }
+
+    /// Review R-6: a crawl's requests share the resource pool with the
+    /// audits'. A crawl and six audit sends at once, at a limit of 2, never
+    /// have more than 2 open at the target.
+    #[test]
+    fn a_crawl_shares_the_resource_pool_with_audits() {
+        use std::sync::atomic::Ordering;
+        let (port, most, times) = pool_site("200 OK", 120);
+        let shared = Shared::in_memory();
+        pool_crawl_config(&shared);
+        shared.scan_cfg.concurrency.store(2, Ordering::SeqCst);
+        let req =
+            format!("GET /p0 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+        std::thread::scope(|scope| {
+            let crawler =
+                scope.spawn(|| crawl_expanding(&shared, &format!("http://127.0.0.1:{port}/")).0);
+            for _ in 0..6 {
+                let (shared, req) = (&shared, &req);
+                scope.spawn(move || {
+                    crate::scan_send::send_one(shared, false, "127.0.0.1", port, req.as_bytes())
+                });
+            }
+            let items = crawler.join().unwrap();
+            assert!(items.len() >= 10, "the crawl ran: {}", items.len());
+        });
+        assert!(times.lock().len() >= 16);
+        assert!(
+            most.load(Ordering::SeqCst) <= 2,
+            "at most the pool's limit open: {}",
+            most.load(Ordering::SeqCst)
+        );
+    }
+
+    /// A crawl honours the pool's delay between requests and backs off
+    /// after a 429.
+    #[test]
+    fn a_crawl_honours_the_pools_delay_and_back_off() {
+        let gaps = |first: &'static str, options: crate::resource_pool::PoolOptions| {
+            let (port, _most, times) = pool_site(first, 0);
+            let shared = Shared::in_memory();
+            pool_crawl_config(&shared);
+            crate::resource_pool::pool_state(&shared).set_options(options);
+            crawl_expanding(&shared, &format!("http://127.0.0.1:{port}/"));
+            let t = times.lock().clone();
+            t.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>()
+        };
+        let delayed = gaps(
+            "200 OK",
+            crate::resource_pool::PoolOptions {
+                throttle_interval_enabled: true,
+                throttle_interval_millis: 150,
+                ..Default::default()
+            },
+        );
+        assert!(delayed.len() >= 3);
+        assert!(
+            delayed
+                .iter()
+                .all(|g| *g >= std::time::Duration::from_millis(130)),
+            "{delayed:?}"
+        );
+        let backed = gaps("429 Too Many Requests", Default::default());
+        assert!(
+            backed
+                .first()
+                .is_some_and(|g| *g >= std::time::Duration::from_millis(900)),
+            "{backed:?}"
         );
     }
 

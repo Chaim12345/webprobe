@@ -349,8 +349,12 @@ default resource pool) caps every scan and crawl request in flight at
 once, across all tasks, as Burp's default resource pool is shared by the
 tasks that use it. Before, the limit applied per audit item, so eight
 concurrent tasks could put about eight times Burp's load on a target. The
-pool sits in the scanner's single send path (`scan_send::exchange_one_with`),
-so it holds for the desktop app, `webprobe-headless proxy` and
+pool sits in the scanner's send path (`scan_send::exchange_one_with`)
+and, since the second review, in `resource_pool::pooled_exchange`, which
+the crawler's fetches, crawl logins, fetched scripts, a marked audit's base
+request and BCheck test sends use; HTTP/2 smuggling probes take a place
+too. It does not cover a browser-driven crawl's own page loads (Chromium
+or Lightpanda fetch those themselves). It holds for the desktop app, `webprobe-headless proxy` and
 `webprobe-headless scan` alike; a changed limit applies to requests not
 yet started, and a stopped scan never waits for a place. Burp's named,
 per-task resource pools are not modelled: every task uses the one pool.
@@ -384,6 +388,14 @@ Inferred, not measured against Burp (no Burp run here):
 Not modelled: named custom pools. A config's `custom_resource_pools` is
 kept and exported again unchanged, but every task uses the default pool,
 and a non-empty list is reported as not applied.
+
+Correction after the second Fable review: the first version of this
+entry said every scan and crawl request passes through the pool; the
+crawler and five other senders still sent directly. They now go through
+`pooled_exchange`, and `crawl::tests::a_crawl_shares_the_resource_pool_with_audits`
+(a crawl and six audit sends at limit 2: at most 2 open) and
+`a_crawl_honours_the_pools_delay_and_back_off` cover it; both fail with
+the crawl's direct send put back.
 
 Evidence: `resource_pool::tests` (Burp's exported defaults round-trip
 byte for byte; every key round-trips; bad values are named and leave the

@@ -72,106 +72,12 @@ pub fn exchange_one_with(
     }
     #[cfg(not(test))]
     crate::tasks::wait_while_paused(shared);
-    let _permit = scan_permits(shared).acquire(shared);
-    let up = if https {
-        net::send_tls_raw_with(shared, ctx, host, port, raw, None)
-    } else {
-        net::send_raw_with(shared, ctx, host, port, raw, None)
-    };
-    if let Some(resp) = &up.resp {
-        crate::resource_pool::pool_state(shared).observe(resp);
-    }
-    up
+    crate::resource_pool::pooled_with(shared, ctx, https, host, port, raw)
 }
 
-/// Burp's resource pool for the Scanner: at most
-/// `scan_cfg.concurrency()` scan requests are in flight at once, across
-/// every scan and crawl task (one pool, as Burp's default resource pool is
-/// shared by the tasks that use it). The limit is read on every wait, so a
-/// change applies to requests not yet started.
-#[derive(Default)]
-pub struct ScanPermits {
-    in_flight: std::sync::Mutex<usize>,
-    freed: std::sync::Condvar,
-}
-
-crate::net::tool_slot!(
-    /// [`ScanPermits`] as a tool-state slot of `Shared`.
-    pub ScanPermitsSlot(ScanPermits)
-);
-
-/// The scan request pool of `shared`.
-pub fn scan_permits(shared: &Shared) -> ScanPermitsSlot {
-    shared.tool_state.get_or_insert()
-}
-
-/// One request's place in the pool, given back on drop.
-pub struct ScanPermit {
-    pool: ScanPermitsSlot,
-}
-
-impl ScanPermits {
-    /// Requests in flight now.
-    pub fn in_flight(&self) -> usize {
-        *self.in_flight.lock().unwrap_or_else(|e| e.into_inner())
-    }
-}
-
-impl ScanPermitsSlot {
-    /// Wait for a place under the current limit. A stopped scan does not
-    /// wait (its send is about to be refused or cut short anyway), so a
-    /// stop never hangs behind a full pool.
-    pub fn acquire(&self, shared: &Shared) -> ScanPermit {
-        let stopped = || {
-            shared
-                .scan
-                .run()
-                .stop
-                .load(std::sync::atomic::Ordering::SeqCst)
-        };
-        // The delay between requests and any back-off come first: a start
-        // that must wait does not hold a place in the pool meanwhile.
-        let state = crate::resource_pool::pool_state(shared);
-        let options = state.options();
-        state.wait_for_start(&options, stopped);
-        let mut n = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
-        loop {
-            let limit = if options.concurrent_request_limit_enabled {
-                shared.scan_cfg.concurrency()
-            } else {
-                crate::net::MAX_SCAN_CONCURRENCY
-            };
-            if *n < limit
-                || shared
-                    .scan
-                    .run()
-                    .stop
-                    .load(std::sync::atomic::Ordering::SeqCst)
-            {
-                *n += 1;
-                return ScanPermit { pool: self.clone() };
-            }
-            n = self
-                .freed
-                .wait_timeout(n, std::time::Duration::from_millis(100))
-                .unwrap_or_else(|e| e.into_inner())
-                .0;
-        }
-    }
-}
-
-impl Drop for ScanPermit {
-    fn drop(&mut self) {
-        let mut n = self
-            .pool
-            .in_flight
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
-        *n = n.saturating_sub(1);
-        drop(n);
-        self.pool.freed.notify_one();
-    }
-}
+pub use crate::resource_pool::{
+    ScanPermit, ScanPermits, ScanPermitsSlot, pooled_exchange, scan_permits,
+};
 
 /// The origin-form path of `url` when it points at the scanned origin:
 /// absolute same-origin URLs, root-relative paths, and paths relative to

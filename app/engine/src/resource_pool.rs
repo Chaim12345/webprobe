@@ -393,6 +393,140 @@ pub fn apply_to(shared: &crate::net::Shared, json: &Value, notes: &mut Vec<Strin
     true
 }
 
+/// One request to a scan or crawl target through the resource pool: it
+/// waits for a place under the limit and for any delay or back-off, and
+/// its answer's status feeds the back-off. Every Scanner and crawler send
+/// that is not an audit check's (crawl fetches, crawl logins, fetched
+/// scripts, a marked audit's base request, BCheck test sends) goes
+/// through here, so a crawl shares the pool with the audits. It does not
+/// wait for paused task execution: these callers pause where they did
+/// before (a BCheck test from the Extensions tab never waits on it).
+pub fn pooled_exchange(
+    shared: &crate::net::Shared,
+    https: bool,
+    host: &str,
+    port: u16,
+    raw: &[u8],
+) -> crate::net::Upstream {
+    pooled_with(
+        shared,
+        &crate::net::SendContext::capture(),
+        https,
+        host,
+        port,
+        raw,
+    )
+}
+
+pub(crate) fn pooled_with(
+    shared: &crate::net::Shared,
+    ctx: &crate::net::SendContext,
+    https: bool,
+    host: &str,
+    port: u16,
+    raw: &[u8],
+) -> crate::net::Upstream {
+    let _permit = scan_permits(shared).acquire(shared);
+    let up = if https {
+        crate::net::send_tls_raw_with(shared, ctx, host, port, raw, None)
+    } else {
+        crate::net::send_raw_with(shared, ctx, host, port, raw, None)
+    };
+    if let Some(resp) = &up.resp {
+        pool_state(shared).observe(resp);
+    }
+    up
+}
+
+/// Burp's resource pool for the Scanner: at most
+/// `scan_cfg.concurrency()` scan requests are in flight at once, across
+/// every scan and crawl task (one pool, as Burp's default resource pool is
+/// shared by the tasks that use it). The limit is read on every wait, so a
+/// change applies to requests not yet started.
+#[derive(Default)]
+pub struct ScanPermits {
+    in_flight: std::sync::Mutex<usize>,
+    freed: std::sync::Condvar,
+}
+
+crate::net::tool_slot!(
+    /// [`ScanPermits`] as a tool-state slot of `Shared`.
+    pub ScanPermitsSlot(ScanPermits)
+);
+
+/// The scan request pool of `shared`.
+pub fn scan_permits(shared: &crate::net::Shared) -> ScanPermitsSlot {
+    shared.tool_state.get_or_insert()
+}
+
+/// One request's place in the pool, given back on drop.
+pub struct ScanPermit {
+    pool: ScanPermitsSlot,
+}
+
+impl ScanPermits {
+    /// Requests in flight now.
+    pub fn in_flight(&self) -> usize {
+        *self.in_flight.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl ScanPermitsSlot {
+    /// Wait for a place under the current limit. A stopped scan does not
+    /// wait (its send is about to be refused or cut short anyway), so a
+    /// stop never hangs behind a full pool.
+    pub fn acquire(&self, shared: &crate::net::Shared) -> ScanPermit {
+        let stopped = || {
+            shared
+                .scan
+                .run()
+                .stop
+                .load(std::sync::atomic::Ordering::SeqCst)
+        };
+        // The delay between requests and any back-off come first: a start
+        // that must wait does not hold a place in the pool meanwhile.
+        let state = pool_state(shared);
+        let options = state.options();
+        state.wait_for_start(&options, stopped);
+        let mut n = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            let limit = if options.concurrent_request_limit_enabled {
+                shared.scan_cfg.concurrency()
+            } else {
+                crate::net::MAX_SCAN_CONCURRENCY
+            };
+            if *n < limit
+                || shared
+                    .scan
+                    .run()
+                    .stop
+                    .load(std::sync::atomic::Ordering::SeqCst)
+            {
+                *n += 1;
+                return ScanPermit { pool: self.clone() };
+            }
+            n = self
+                .freed
+                .wait_timeout(n, std::time::Duration::from_millis(100))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+}
+
+impl Drop for ScanPermit {
+    fn drop(&mut self) {
+        let mut n = self
+            .pool
+            .in_flight
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *n = n.saturating_sub(1);
+        drop(n);
+        self.pool.freed.notify_one();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
