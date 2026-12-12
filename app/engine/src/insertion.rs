@@ -924,10 +924,9 @@ fn build_points(req: &str, sink: &mut Sink) {
         }
     }
     let more = match &kind {
-        BodyKind::Multipart(boundary) => multipart_parts(body, boundary)
-            .into_iter()
-            .enumerate()
-            .all(|(index, p)| {
+        BodyKind::Multipart(boundary) => {
+            let parts = multipart_parts(body, boundary);
+            parts.iter().enumerate().all(|(index, p)| {
                 sink.offer_base(InsertionPoint::new(
                     IpKind::Multipart {
                         index,
@@ -936,7 +935,18 @@ fn build_points(req: &str, sink: &mut Sink) {
                     p.name.clone(),
                     &body[p.content.0..p.content.1],
                 ))
-            }),
+            }) && parts.iter().enumerate().all(|(index, p)| {
+                // A file part's filename attribute (Montoya
+                // PARAM_MULTIPART_ATTR, "the name of an uploaded file").
+                p.filename.as_ref().is_none_or(|f| {
+                    sink.offer_base(InsertionPoint::new(
+                        IpKind::MultipartFilename { index },
+                        p.name.clone(),
+                        f.clone(),
+                    ))
+                })
+            })
+        }
         BodyKind::Json => json_points(body, None, array_limit(sink.config))
             .into_iter()
             .all(|p| sink.offer_base(p)),
@@ -1117,6 +1127,7 @@ fn place_in_content(content: &str, ip: &InsertionPoint, value: &str) -> String {
         // The builder never nests these kinds.
         IpKind::Body
         | IpKind::Multipart { .. }
+        | IpKind::MultipartFilename { .. }
         | IpKind::Cookie
         | IpKind::Header
         | IpKind::PathFolder(_)
@@ -1144,6 +1155,7 @@ fn compose_into_parent(req: &str, parent: &InsertionPoint, content: &str) -> Str
         // parent encodes its whole content.
         IpKind::Json(_) => inject(req, parent, &json_escape(content)),
         IpKind::Multipart { .. } | IpKind::Base64 { .. } => inject(req, parent, content),
+        IpKind::MultipartFilename { .. } => inject(req, parent, &multipart_name_escape(content)),
         // Not parents in Burp's builder (no nested pass over them).
         IpKind::PathFolder(_)
         | IpKind::PathFilename(_)
@@ -1170,6 +1182,7 @@ pub fn inject_payload(req: &str, ip: &InsertionPoint, payload: &str) -> String {
             IpKind::XmlAttr { .. } => xml_attr_escape(payload),
             IpKind::Json(_) => json_escape(payload),
             IpKind::Base64 { .. } => payload.to_string(),
+            IpKind::MultipartFilename { .. } => multipart_name_escape(payload),
             IpKind::Body
             | IpKind::Multipart { .. }
             | IpKind::Cookie
@@ -1194,7 +1207,9 @@ pub fn inject_payload(req: &str, ip: &InsertionPoint, payload: &str) -> String {
             inject(req, ip, &xml_text_escape(payload))
         }
         IpKind::XmlAttr { .. } => inject(req, ip, &xml_attr_escape(payload)),
-        IpKind::ParamName(NameSite::Multipart) => inject(req, ip, &multipart_name_escape(payload)),
+        IpKind::ParamName(NameSite::Multipart) | IpKind::MultipartFilename { .. } => {
+            inject(req, ip, &multipart_name_escape(payload))
+        }
         IpKind::ParamName(NameSite::Url | NameSite::Body | NameSite::PhpPathInfo) => {
             inject(req, ip, &encode_url_param(payload))
         }
@@ -1330,7 +1345,9 @@ fn encode_payload_bytes(kind: &IpKind, payload: &[u8]) -> Vec<u8> {
         IpKind::Json(_) => escape_text(json_escape),
         IpKind::XmlParam { .. } | IpKind::XmlTag { .. } => escape_text(xml_text_escape),
         IpKind::XmlAttr { .. } => escape_text(xml_attr_escape),
-        IpKind::ParamName(NameSite::Multipart) => escape_text(multipart_name_escape),
+        IpKind::ParamName(NameSite::Multipart) | IpKind::MultipartFilename { .. } => {
+            escape_text(multipart_name_escape)
+        }
         IpKind::Multipart { .. } | IpKind::EntireBody | IpKind::Base64 { .. } => payload.to_vec(),
     }
 }
@@ -1365,6 +1382,17 @@ pub fn inject(req: &str, ip: &InsertionPoint, value: &str) -> String {
         IpKind::Json(path) => with_body(req, &json_splice(body, path, encoded)),
         // Multipart content is sent raw, like a browser would.
         IpKind::Multipart { index, .. } => with_multipart_part(req, *index, encoded, None, None),
+        // The part's content is kept; only its filename attribute changes.
+        IpKind::MultipartFilename { index } => {
+            let ct = util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
+            let content = multipart_boundary(&ct)
+                .and_then(|b| multipart_parts(body, &b).into_iter().nth(*index))
+                .map(|p| body[p.content.0..p.content.1].to_string());
+            match content {
+                Some(c) => with_multipart_part(req, *index, &c, Some(encoded), None),
+                None => req.to_string(),
+            }
+        }
         IpKind::Cookie => with_cookie(req, &ip.name, &cookie_value(encoded)),
         IpKind::Header => String::from_utf8_lossy(&webprobe_support::util::replace_or_add_header(
             req.as_bytes(),
@@ -1468,6 +1496,32 @@ mod tests {
         assert!(
             !sent.as_bytes().contains(&0u8),
             "no raw NUL byte on the wire"
+        );
+    }
+
+    #[test]
+    fn an_uploaded_files_name_is_an_insertion_point() {
+        let body = "--B\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"notes.txt\"\r\nContent-Type: text/plain\r\n\r\nhello\r\n--B--\r\n";
+        let req = format!(
+            "POST /fu/upload HTTP/1.1\r\nHost: h\r\nContent-Type: multipart/form-data; boundary=B\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let pts = insertion_points(&req);
+        let p = pts
+            .iter()
+            .find(|p| matches!(p.kind, IpKind::MultipartFilename { .. }))
+            .expect("filename point");
+        assert_eq!(p.value, "notes.txt");
+        assert_eq!(p.kind.point_type().montoya_type(), "PARAM_MULTIPART_ATTR");
+        let r = inject_payload(&req, p, "../x\".html");
+        assert!(r.contains(r#"filename="../x\".html""#), "{r}");
+        assert!(r.contains("\r\n\r\nhello\r\n--B--"), "content kept: {r}");
+        // A plain field has no filename point.
+        let plain = req.replace("; filename=\"notes.txt\"", "");
+        assert!(
+            !insertion_points(&plain)
+                .iter()
+                .any(|p| matches!(p.kind, IpKind::MultipartFilename { .. }))
         );
     }
 

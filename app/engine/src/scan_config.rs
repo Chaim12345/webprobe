@@ -322,6 +322,7 @@ impl FrequentPoints {
             IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::XmlParam { .. }
             | IpKind::XmlTag { .. }
             | IpKind::XmlAttr { .. }

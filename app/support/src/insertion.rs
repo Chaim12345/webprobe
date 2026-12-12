@@ -18,6 +18,11 @@ pub enum IpKind {
         index: usize,
         filename: Option<String>,
     },
+    /// The filename attribute of multipart/form-data part `index`
+    /// (Montoya PARAM_MULTIPART_ATTR): the point's value is the filename.
+    MultipartFilename {
+        index: usize,
+    },
     /// A cookie in the Cookie header (Zg6r.COOKIE).
     Cookie,
     /// A request header value (Zbg8.HEADER); added when absent (Referer).
@@ -92,6 +97,7 @@ pub enum PointType {
     EntireBody,
     Base64,
     Base64Url,
+    MultipartAttr,
 }
 
 impl PointType {
@@ -117,6 +123,7 @@ impl PointType {
             PointType::Header => "HEADER",
             PointType::EntireBody => "ENTIRE_BODY",
             PointType::Base64 | PointType::Base64Url => "EXTENSION_PROVIDED",
+            PointType::MultipartAttr => "PARAM_MULTIPART_ATTR",
         }
     }
 }
@@ -128,6 +135,7 @@ impl IpKind {
             IpKind::Body => PointType::BodyParamUrlEncoded,
             IpKind::Json(_) => PointType::JsonParam,
             IpKind::Multipart { .. } => PointType::BodyParamMultipart,
+            IpKind::MultipartFilename { .. } => PointType::MultipartAttr,
             IpKind::Cookie => PointType::Cookie,
             IpKind::Header => PointType::Header,
             IpKind::PathFolder(_) => PointType::PathFolder,
@@ -294,6 +302,13 @@ pub fn point_label(t: PointType, name: &str, value_form: bool, bold: bool) -> St
         .into(),
         PointType::Base64 => "Base64-decoded value".into(),
         PointType::Base64Url => "Base64Url-decoded value".into(),
+        PointType::MultipartAttr => {
+            if value_form {
+                format!("filename of the {n} multipart parameter")
+            } else {
+                format!("{n} multipart parameter filename")
+            }
+        }
     }
 }
 
@@ -610,6 +625,7 @@ pub fn insertion_type(kind: &IpKind) -> Option<&'static InsertionType> {
         IpKind::Body
         | IpKind::Json(_)
         | IpKind::Multipart { .. }
+        | IpKind::MultipartFilename { .. }
         | IpKind::XmlParam { .. }
         | IpKind::XmlTag { .. }
         | IpKind::XmlAttr { .. } => "body",
@@ -660,6 +676,10 @@ mod tests {
                     filename: None,
                 },
                 "PARAM_BODY",
+            ),
+            (
+                IpKind::MultipartFilename { index: 0 },
+                "PARAM_MULTIPART_ATTR",
             ),
             (IpKind::Cookie, "PARAM_COOKIE"),
             (IpKind::Header, "HEADER"),

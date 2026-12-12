@@ -27,6 +27,7 @@ impl PointCheck for ExternalInteraction {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::PathFilename(_)
             | IpKind::EntireBody
@@ -139,6 +140,7 @@ impl PointCheck for JwtAttacks {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::Header
             | IpKind::PathFilename(_)
@@ -389,6 +391,7 @@ impl PointCheck for ExpressionLanguageInjection {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::Header
             | IpKind::PathFolder(_)
@@ -1251,6 +1254,7 @@ pub fn transformation_request(
             }
             IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::EntireBody
             | IpKind::XmlParam { .. }
             | IpKind::XmlTag { .. }
@@ -1298,6 +1302,7 @@ impl PointCheck for SuspiciousInputTransformation {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::Header
             | IpKind::PathFolder(_)

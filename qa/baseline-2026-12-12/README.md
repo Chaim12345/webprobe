@@ -257,8 +257,15 @@ the other 35, the non-JWT misses are:
   point; whether Burp 2026.11.3 has one is not established (needs a Burp
   run, #1455).
 - `/fu/upload` path traversal and stored XSS, and file upload
-  functionality: the issue is in the multipart filename; needs a check of
-  how Burp treats the filename attribute (#1455).
+  functionality: the issue is in the multipart filename. WebProbe had no
+  filename insertion point; Burp's Montoya API defines one
+  (`PARAM_MULTIPART_ATTR`, "such as the name of an uploaded file"), so a
+  file part's filename attribute is now a point (test
+  `an_uploaded_files_name_is_an_insertion_point`). Re-scanning the 14
+  `/fu/` requests now reports the filename copied into the response on
+  four upload paths. The traversal row writes a file rather than reading
+  one, and the stored XSS row is served from the stored location, so
+  neither is found from the upload request alone.
 - Broken access control on `/api/admin/*` and `/api/users/2`: those
   requests are POSTs, and WebProbe replays only GET for this check (POST
   could repeat side effects). Burp's method rule is not established.
