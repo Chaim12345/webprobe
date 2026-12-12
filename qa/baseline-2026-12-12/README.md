@@ -232,6 +232,13 @@ instead of the row's "signature not verified". The RS256 rows (`/jw/jwk`,
 `/jw/confusion`) cannot be judged from this harness: their tokens came from
 a separate process that generated its own RSA keys, so the target answers
 "invalid token" to the original request, and an attack can only be reported
-when the original is accepted (Burp's control logic too). Those rows need
-tokens minted by the running target. The request files hold demo
+when the original is accepted (Burp's control logic too). With the target's
+own sample token from `/jw/keyring` (signed by a key it accepts),
+`/jw/jwk` "JWT self-signed JWK header supported" is found and its safe twin
+`/jw/safe/rs` is not. The algorithm-confusion and expired-token rows
+(`/jw/confusion`, `/jw/confusion/der`, `/jw/expired`, `/jw/expiry`) name
+issue types Burp's knowledge base does not have (its JWT types are signature
+not verified, none algorithm, self-signed JWK, jku, x5u, weak HMAC secret,
+private key disclosed), so Burp cannot report them either; they are not
+parity gaps. The request files hold demo
 tokens and are not committed.
