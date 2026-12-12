@@ -1409,56 +1409,60 @@ mod tests {
         );
     }
 
+    /// One DER element at the start of `der`: (tag, whole element, contents).
+    fn der_take(der: &[u8]) -> (u8, &[u8], &[u8]) {
+        let tag = der[0];
+        let (len, head) = match der[1] {
+            n if n < 0x80 => (n as usize, 2),
+            0x81 => (der[2] as usize, 3),
+            0x82 => (((der[2] as usize) << 8) | der[3] as usize, 4),
+            n => panic!("length form {n:#x}"),
+        };
+        (tag, &der[..head + len], &der[head..head + len])
+    }
+
+    /// A DER element with `tag` around `contents`.
+    fn der_wrap(tag: u8, contents: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        match contents.len() {
+            n if n < 0x80 => out.push(n as u8),
+            n if n < 0x100 => out.extend([0x81, n as u8]),
+            n => out.extend([0x82, (n >> 8) as u8, n as u8]),
+        }
+        out.extend_from_slice(contents);
+        out
+    }
+
     /// An X.509 v1 certificate, which rustls cannot read but a server may
     /// still accept: macOS's LibreSSL makes one with `openssl req -x509`.
-    /// Its own key loads; another key is still refused (GV-5).
+    /// Its own key loads; another key is still refused (GV-5). The v1 form
+    /// is made here from a v3 one by dropping its version and extensions:
+    /// neither check reads the signature, and openssl versions disagree on
+    /// whether `x509 -req` writes v1.
     #[test]
     fn a_v1_certificate_loads_with_its_own_key_and_refuses_another() {
-        let dir = std::env::temp_dir().join(format!("wp-v1cert-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let openssl = if std::path::Path::new("/usr/bin/openssl").exists() {
-            "/usr/bin/openssl"
-        } else {
-            "openssl"
-        };
-        let run = |args: &[&str]| {
-            let out = std::process::Command::new(openssl)
-                .current_dir(&dir)
-                .args(args)
-                .output()
-                .expect("run openssl");
-            assert!(
-                out.status.success(),
-                "openssl {args:?}: {}",
-                String::from_utf8_lossy(&out.stderr)
-            );
-        };
-        run(&[
-            "req",
-            "-new",
-            "-newkey",
-            "rsa:2048",
-            "-nodes",
-            "-keyout",
-            "key.pem",
-            "-out",
-            "req.csr",
-            "-subj",
-            "/CN=client.test",
-        ]);
-        // `x509 -req` with no extensions writes a version 1 certificate.
-        run(&[
-            "x509", "-req", "-in", "req.csr", "-signkey", "key.pem", "-out", "cert.pem", "-days",
-            "1",
-        ]);
-        let cert = std::fs::read_to_string(dir.join("cert.pem")).unwrap();
-        let key = std::fs::read_to_string(dir.join("key.pem")).unwrap();
-        let _ = std::fs::remove_dir_all(&dir);
         use rustls::pki_types::pem::PemObject;
-        let der = rustls::pki_types::CertificateDer::from_pem_slice(cert.as_bytes()).unwrap();
-        let (_, parsed) = x509_parser::parse_x509_certificate(der.as_ref()).unwrap();
+        let (v3, key) = client_pair();
+        let v3 = rustls::pki_types::CertificateDer::from_pem_slice(v3.as_bytes()).unwrap();
+        let (_, _, cert) = der_take(v3.as_ref());
+        let (_, tbs_whole, tbs) = der_take(cert);
+        let rest = &cert[tbs_whole.len()..];
+        let mut fields = Vec::new();
+        let mut at = tbs;
+        while !at.is_empty() {
+            let (tag, whole, _) = der_take(at);
+            // [0] version and [3] extensions go; the rest stays in order.
+            if tag != 0xa0 && tag != 0xa3 {
+                fields.extend_from_slice(whole);
+            }
+            at = &at[whole.len()..];
+        }
+        let mut body = der_wrap(0x30, &fields);
+        body.extend_from_slice(rest);
+        let v1 = der_wrap(0x30, &body);
+        let (_, parsed) = x509_parser::parse_x509_certificate(&v1).unwrap();
         assert_eq!(parsed.version().0, 0, "a version 1 certificate");
+        let cert = super::pem_armor(&v1, "CERTIFICATE");
         super::client_identity(&cert, &key).expect("its own key loads");
         let (_, other_key) = client_pair();
         let err = super::client_identity(&cert, &other_key).unwrap_err();
