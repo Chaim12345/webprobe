@@ -172,15 +172,16 @@ pub fn worker_specs() -> Vec<ToolSpec> {
         ),
         ToolSpec::new(
             "send_one",
-            "Send one exact HTTP request to an in-scope host. request_b64 is base64 of the exact request bytes.",
+            "Send one exact HTTP request to an in-scope host. Pass the request as \"request\" (plain text, preferred) or \"request_b64\" (base64). Every line must end with CRLF; a bare LF inside \"request\" is fixed for you.",
             schema(
                 json!({
                     "https": json!({ "type": "boolean" }),
                     "host": str_prop("target host"),
                     "port": int_prop("target port"),
-                    "request_b64": str_prop("base64 of the exact request bytes"),
+                    "request": str_prop("the exact request as text, e.g. \"GET /path HTTP/1.1\\r\\nHost: example.com\\r\\n\\r\\n\""),
+                    "request_b64": str_prop("base64 of the exact request bytes, when you cannot write it as text"),
                 }),
-                &["host", "port", "request_b64"],
+                &["host", "port"],
             ),
         ),
         ToolSpec::new(
@@ -196,11 +197,12 @@ pub fn worker_specs() -> Vec<ToolSpec> {
                     "https": json!({ "type": "boolean" }),
                     "host": str_prop("target host"),
                     "port": int_prop("target port"),
-                    "request_b64": str_prop("base64 template with section marks around the payload"),
+                    "request": str_prop("the template as text, with section marks around each payload position"),
+                    "request_b64": str_prop("base64 of the template, when you cannot write it as text"),
                     "payloads": arr_prop("payload strings", "string"),
                     "grep": str_prop("optional response substring"),
                 }),
-                &["host", "port", "request_b64", "payloads"],
+                &["host", "port", "payloads"],
             ),
         ),
         ToolSpec::new(
