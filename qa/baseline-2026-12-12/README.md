@@ -225,6 +225,13 @@ rows (the GET run found 2 of them) with 1 false positive
 WebProbe did not make an `Authorization` header an insertion point, so its
 JWT check never saw the token. Fixed afterwards: an `Authorization` header
 that carries a JWT is now a header insertion point (test
-`an_authorization_header_with_a_jwt_is_an_insertion_point`). The re-scan
-of the JWT rows with that fix is pending. The request files hold demo
+`an_authorization_header_with_a_jwt_is_an_insertion_point`). Re-scan of the 42 `/jw/` requests with the
+fix: `/jw/none` (none algorithm) and `/jw/anysig` (signature not verified)
+are found; `/jw/nosig` is reported as "JWT none algorithm supported"
+instead of the row's "signature not verified". The RS256 rows (`/jw/jwk`,
+`/jw/confusion`) cannot be judged from this harness: their tokens came from
+a separate process that generated its own RSA keys, so the target answers
+"invalid token" to the original request, and an attack can only be reported
+when the original is accepted (Burp's control logic too). Those rows need
+tokens minted by the running target. The request files hold demo
 tokens and are not committed.
