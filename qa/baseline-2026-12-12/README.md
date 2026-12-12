@@ -81,7 +81,35 @@ gaps.
 
 ## Where the requests go
 
-The relay counts only totals, so a sample of five seeds (`/search?q=seed`,
+The 586 seeds were scanned a second time with the same build, through
+`log_relay.py`, which records every request head: 371,576 requests and
+508 issues, against 371,594 and 508 in the counted run. `breakdown.py`
+groups them by the shape of the request (`full-breakdown.md`); the
+families are inferred, not reported by the scanner. The ten largest:
+
+| requests | share | family |
+|---:|---:|---|
+| 64,709 | 17.4% | Other: discovery, random paths, crawl |
+| 48,772 | 13.1% | Backup and hidden file probes |
+| 35,176 | 9.5% | Header insertion point: Referer |
+| 34,486 | 9.3% | Header insertion point: User-Agent |
+| 33,845 | 9.1% | SQL injection (boolean and error) |
+| 31,204 | 8.4% | Time-based SQL and code injection |
+| 24,226 | 6.5% | Template and expression injection |
+| 20,037 | 5.4% | XPath injection |
+| 17,278 | 4.6% | Path traversal and file read |
+| 15,874 | 4.3% | Repeat of the base request |
+
+The whole run agrees with the sample below: the largest single families
+are the backup-file probes (about 75 per audit run, from Burp's own
+suffix lists, once per path) and the active checks run again on the
+Referer and User-Agent headers. About 14 of the base-request repeats per
+GET item came from web cache deception re-confirming the base for each of
+its eight paths; `fa888c4f` makes that two in all (task RV-17).
+
+### The five-seed sample
+
+Before the full logged run, a sample of five seeds (`/search?q=seed`,
 `/products?sort_col=seed`, `/greet?greeting=seed`, `/api/data`,
 `/an/frameable`; 10 audit runs after the crawl) was scanned again through
 `log_relay.py`, which records every request head. `breakdown.py` groups them
@@ -103,17 +131,13 @@ families:
 | 160 | 3.5% | XPath injection |
 | 146 | 3.2% | Path traversal and file read |
 
-In this sample no single check explains the factor of three; the sample is
-five seeds, with families inferred from payload shape, so it is not
-evidence about the whole run (task RV-17 covers a full-run split). The largest shares are the
-backup-file probes (about 75 per audited item) and the whole active check set
-run again on the User-Agent and Referer headers (about 53 requests each per
-item).
+A sample of five seeds first gave the same picture at small scale (about
+455 requests per audit run, deterministic across two runs).
 
 ## What this does not show
 
 - Burp's own split by check: the 2026-12-07 run recorded only Burp's totals.
-  A Burp run of the same five seeds through `log_relay.py` would give the
+  A Burp run of the same seeds through `log_relay.py` would give the
   comparison family by family; it needs a Burp installation (review RV-8 /
   RV-9).
 - Whether the gap is in the number of insertion points or in requests per
