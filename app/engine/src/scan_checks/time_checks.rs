@@ -417,6 +417,9 @@ impl crate::scan::timing::client_desync::PairSend for DesyncSender<'_> {
             return None;
         }
         crate::tasks::wait_while_paused(&self.cx.shared);
+        // The pair shares one connection, so it takes one place in the
+        // resource pool, like any other scan request.
+        let _permit = crate::resource_pool::scan_permits(&self.cx.shared).acquire(&self.cx.shared);
         let up = crate::net::send_pair(
             &self.cx.shared,
             self.cx.entry.https,

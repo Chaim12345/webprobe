@@ -1082,13 +1082,16 @@ mod tests {
         // Let all eight run against the pool for a while.
         std::thread::sleep(Duration::from_secs(4));
         let counts = *per_task.lock();
+        // Read before the cancel: a cancel cuts every scanner send short at
+        // once, so the server's threads still count sockets the client has
+        // already closed and given back to the pool.
+        let most = most.load(Ordering::SeqCst);
         for id in &ids {
             cancel(&shared, *id);
         }
         for id in &ids {
             assert!(wait_for(&shared, *id, TaskState::Cancelled, 10));
         }
-        let most = most.load(Ordering::SeqCst);
         assert!(most <= 10, "at most 10 on the wire, saw {most}");
         assert!(most >= 8, "the pool was used, not run one by one: {most}");
         let total: usize = counts.iter().sum();

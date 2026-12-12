@@ -427,6 +427,17 @@ pub(crate) fn pooled_with(
     raw: &[u8],
 ) -> crate::net::Upstream {
     let _permit = scan_permits(shared).acquire(shared);
+    // A stopped scan is let past a full pool so its stop never hangs; it
+    // must not then send, or a cancel would put requests on the wire over
+    // the pool's limit.
+    if shared
+        .scan
+        .run()
+        .stop
+        .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return crate::net::Upstream::default();
+    }
     let up = if https {
         crate::net::send_tls_raw_with(shared, ctx, host, port, raw, None)
     } else {
