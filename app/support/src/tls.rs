@@ -903,6 +903,9 @@ pub fn private_key_public_half(pem: &str) -> Option<Vec<u8>> {
     signing.public_key().map(|spki| spki.as_ref().to_vec())
 }
 
+/// [`client_identity`]'s refusal of a key that is another certificate's.
+const KEY_MISMATCH: &str = "private key: it does not belong to the certificate";
+
 pub fn client_identity(
     cert_pem: &str,
     key_pem: &str,
@@ -939,9 +942,27 @@ pub fn client_identity(
         .key_provider
         .load_private_key(key.clone_key())
         .map_err(|e| format!("private key: {e}"))?;
+    let key_spki = signing.public_key().map(|spki| spki.as_ref().to_vec());
     match rustls::sign::CertifiedKey::new(chain.clone(), signing).keys_match() {
         Ok(()) | Err(rustls::Error::InconsistentKeys(rustls::InconsistentKeys::Unknown)) => {}
-        Err(_) => return Err("private key: it does not belong to the certificate".into()),
+        Err(rustls::Error::InconsistentKeys(rustls::InconsistentKeys::KeyMismatch)) => {
+            return Err(KEY_MISMATCH.into());
+        }
+        // rustls could not read the certificate itself, as with the X.509
+        // v1 certificate macOS's LibreSSL makes with `req -x509`; that is
+        // no sign of a wrong key. The public halves are compared from a
+        // plain X.509 parse instead, and a certificate even that cannot
+        // read is left to the handshake.
+        Err(_) => {
+            let cert_spki = x509_parser::parse_x509_certificate(chain[0].as_ref())
+                .ok()
+                .map(|(_, cert)| cert.tbs_certificate.subject_pki.raw.to_vec());
+            if let (Some(cert_spki), Some(key_spki)) = (cert_spki, key_spki)
+                && cert_spki != key_spki
+            {
+                return Err(KEY_MISMATCH.into());
+            }
+        }
     }
     Ok((chain, key))
 }
@@ -1386,6 +1407,62 @@ mod tests {
                 .unwrap_err()
                 .starts_with("private key")
         );
+    }
+
+    /// An X.509 v1 certificate, which rustls cannot read but a server may
+    /// still accept: macOS's LibreSSL makes one with `openssl req -x509`.
+    /// Its own key loads; another key is still refused (GV-5).
+    #[test]
+    fn a_v1_certificate_loads_with_its_own_key_and_refuses_another() {
+        let dir = std::env::temp_dir().join(format!("wp-v1cert-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let openssl = if std::path::Path::new("/usr/bin/openssl").exists() {
+            "/usr/bin/openssl"
+        } else {
+            "openssl"
+        };
+        let run = |args: &[&str]| {
+            let out = std::process::Command::new(openssl)
+                .current_dir(&dir)
+                .args(args)
+                .output()
+                .expect("run openssl");
+            assert!(
+                out.status.success(),
+                "openssl {args:?}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        run(&[
+            "req",
+            "-new",
+            "-newkey",
+            "rsa:2048",
+            "-nodes",
+            "-keyout",
+            "key.pem",
+            "-out",
+            "req.csr",
+            "-subj",
+            "/CN=client.test",
+        ]);
+        // `x509 -req` with no extensions writes a version 1 certificate.
+        run(&[
+            "x509", "-req", "-in", "req.csr", "-signkey", "key.pem", "-out", "cert.pem", "-days",
+            "1",
+        ]);
+        let cert = std::fs::read_to_string(dir.join("cert.pem")).unwrap();
+        let key = std::fs::read_to_string(dir.join("key.pem")).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        use rustls::pki_types::pem::PemObject;
+        let der = rustls::pki_types::CertificateDer::from_pem_slice(cert.as_bytes()).unwrap();
+        let (_, parsed) = x509_parser::parse_x509_certificate(der.as_ref()).unwrap();
+        assert_eq!(parsed.version().0, 0, "a version 1 certificate");
+        super::client_identity(&cert, &key).expect("its own key loads");
+        let (_, other_key) = client_pair();
+        let err = super::client_identity(&cert, &other_key).unwrap_err();
+        assert!(err.contains("does not belong"), "{err}");
     }
 
     /// Review of #1096: a key that parses but is another certificate's is

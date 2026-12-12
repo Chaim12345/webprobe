@@ -820,47 +820,7 @@ mod tests {
                 .output()
                 .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
                 .unwrap_or_default();
-            // Which half of the archive differs from the files it was
-            // made from, so one CI run pins the cause down.
-            let archive = std::fs::read(p12).unwrap_or_default();
-            let unpacked = webprobe_support::tls::pkcs12_to_pem(&archive, "secret");
-            let files = (
-                std::fs::read_to_string(cert).unwrap_or_default(),
-                std::fs::read_to_string(key).unwrap_or_default(),
-            );
-            let pair_loads = webprobe_support::tls::client_identity(&files.0, &files.1).is_ok();
-            let squash = |t: &str| t.split_whitespace().collect::<String>();
-            let detail = match &unpacked {
-                Ok((c, k)) => format!(
-                    "certs in archive {}, first cert as file {}, key as file {}, key head {:?}",
-                    c.matches("BEGIN CERTIFICATE").count(),
-                    squash(c).contains(&squash(&files.0)),
-                    squash(k) == squash(&files.1),
-                    files.1.lines().next().unwrap_or_default()
-                ),
-                Err(e) => format!("unpack failed: {e}"),
-            };
-            // openssl's own view of the two public halves, and ours of the
-            // key's: tells a key that really is another from one we misread.
-            let tool = |args: &[&str]| {
-                std::process::Command::new(openssl_bin())
-                    .args(args)
-                    .output()
-                    .map(|o| squash(&String::from_utf8_lossy(&o.stdout)))
-                    .unwrap_or_default()
-            };
-            let cert_pub = tool(&["x509", "-pubkey", "-noout", "-in", cert]);
-            let key_pub = tool(&["pkey", "-pubout", "-in", key]);
-            let ours = webprobe_support::tls::private_key_public_half(&files.1)
-                .map(|d| webprobe_support::util::b64_encode(&d))
-                .unwrap_or_default();
-            panic!(
-                "{e} (archive made by {version}; files' own pair loads {pair_loads}; {detail}; \
-                 openssl: cert and key public halves equal {}; our key half in openssl's cert \
-                 half {}; cert half {cert_pub:?}; ours {ours:?})",
-                cert_pub == key_pub,
-                !ours.is_empty() && cert_pub.contains(&ours)
-            )
+            panic!("{e} (archive made by {version})")
         });
         assert_eq!(rule.host_pattern, "mtls.test");
         assert!(rule.cert_pem.contains("BEGIN CERTIFICATE"));
