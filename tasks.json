@@ -1780,7 +1780,7 @@
       "acceptance": "A full-run per-family table of WebProbe's requests on the BurpSy seeds; each change to a family's count pinned by a test; the Burp split beside it once a Burp run exists.",
       "effort": "M",
       "status": "todo",
-      "notes": "qa/baseline-2026-12-12: about 573 requests per item against Burp's 184. Start with the base-request repeats and the backup-file probes."
+      "notes": "qa/baseline-2026-12-12: about 573 requests per item against Burp's 184. Base-request repeats: web cache deception confirmed the base twice for each of its 8 paths (16 identical sends per GET item); now twice in all, pinned by deception_repeats_the_baseline_once_for_all_paths. A traced single-item scan now repeats the base 6 times per item (scan start 1, cache deception 2, Referer/User-Agent dependence 3). Backup-file probes still to look at."
     },
     {
       "id": "RV-18",
