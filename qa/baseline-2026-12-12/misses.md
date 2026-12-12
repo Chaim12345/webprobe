@@ -287,7 +287,7 @@ Not reported, by Burp's own rules:
 - Frameable response, `/an/frameable` and `/an/frameable/any-ancestor`: Burp's `Zm7y.ZL` needs at least one URL-bearing element on the page; both pages have none.
 - Password value set in cookie (`/px/pwdcookie`) and Password returned in URL query string (`/px/pwdquery`): Burp's `Zcn0` tracks passwords submitted through a form with a password field; these pages never have one, so there is no password to look for.
 - Content type is not specified, `/px/noct`: the response carries `Content-Type:` with an empty value, not a missing header.
-- Strict transport security, cacheable HTTPS response, mixed content, TLS cookie without secure flag: HTTPS-only rows; run 4 scanned plain HTTP.
+- HTTPS-only rows, scanned through a loopback TLS relay in front of the target (build `bdbea7a7`): Strict transport security not enforced (`/px/hsts`), Mixed content (`/px/mixed`) and TLS cookie without secure flag set (`/an/cookie-no-secure`) are found. Cacheable HTTPS response (`/px/cacheable`) is not: WebProbe's rule reports only responses that set a cookie or mention `password`, `"token"` or `api_key`, and `/px/cacheable` is a plain page with no `Cache-Control`. That rule cites no Burp class and Burp's strings are obfuscated in the jar, so whether Burp reports every cacheable HTTPS response is a question for the Burp session (#1455).
 
 - Multiple content types specified, `/px/multict`: one header `Content-Type: text/html, application/json`; Burp's `Zmlg.Zg` splits a value only at `;`, so one header states one media type.
 - Session token in URL, `/an/session?sid=...`: Burp's `session_like` rule matches names containing `sess`, `token` or `nonce`, or `cfid`/`cftoken`; `sid` is none of them.
