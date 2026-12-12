@@ -50,7 +50,9 @@ pub struct ScanCtx {
     /// The base request's Host header ("" when absent).
     pub host_hdr: String,
     pub settings: Settings,
-    pub baseline: Baseline,
+    /// Shared, so the per-point copies of the context (RV-21) do not copy
+    /// the base response.
+    pub baseline: Arc<Baseline>,
     /// Collaborator payloads (slot, id, payload), see `oob_slots`.
     pub oob: Vec<(String, String, String)>,
     /// Collaborator ids for the SMTP header injection check.
@@ -109,12 +111,12 @@ impl ScanCtx {
             port,
             host_hdr,
             settings,
-            baseline: Baseline {
+            baseline: Arc::new(Baseline {
                 resp: None,
                 raw: Vec::new(),
                 body: String::new(),
                 elapsed_ms: 0,
-            },
+            }),
             oob,
             smtp,
             item,
@@ -141,12 +143,12 @@ impl ScanCtx {
             })
             .unwrap_or_default();
         bump_progress(&cx.shared);
-        cx.baseline = Baseline {
+        cx.baseline = Arc::new(Baseline {
             resp,
             raw,
             body,
             elapsed_ms,
-        };
+        });
         cx
     }
 

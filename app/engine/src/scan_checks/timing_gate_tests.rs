@@ -66,12 +66,12 @@ pub(super) fn ctx(shared: &Arc<crate::net::Shared>, port: u16) -> ScanCtx {
             accuracy: webprobe_variations::Accuracy::from_u8(0),
         },
         host_scope: crate::host_probe_state::experimental_scope(shared),
-        baseline: Baseline {
+        baseline: Arc::new(Baseline {
             resp: None,
             raw: Vec::new(),
             body: String::new(),
             elapsed_ms: 0,
-        },
+        }),
         oob: vec![],
         smtp: vec![],
         item: 0,
@@ -154,12 +154,12 @@ fn dynamic_analysis_off_runs_no_dom_probe() {
         crate::scan_config::shared_config(&shared).lock().dynamic_js = off;
         let mut cx = ctx(&shared, 9);
         let page = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<script>document.write(location.hash)</script>";
-        cx.baseline = Baseline {
+        cx.baseline = Arc::new(Baseline {
             resp: Some(page.as_bytes().to_vec()),
             raw: page.as_bytes().to_vec(),
             body: "<script>document.write(location.hash)</script>".into(),
             elapsed_ms: 0,
-        };
+        });
         let out = dom_analysis_hits(&cx);
         assert!(out.hits.is_empty());
         assert!(

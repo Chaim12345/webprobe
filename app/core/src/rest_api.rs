@@ -2039,12 +2039,12 @@ mod tests {
                 speed: crate::scan::ScanSpeed::from_u8(0),
                 accuracy: crate::variations::Accuracy::from_u8(0),
             },
-            baseline: crate::scan::checks::Baseline {
+            baseline: std::sync::Arc::new(crate::scan::checks::Baseline {
                 resp: None,
                 raw: Vec::new(),
                 body: String::new(),
                 elapsed_ms: 0,
-            },
+            }),
             oob: Vec::new(),
             smtp: Vec::new(),
             item: 0,

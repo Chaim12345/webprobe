@@ -878,12 +878,12 @@ fn dom_cancelled_dispatch_preserves_cross_family_cached_findings_without_egress(
             accuracy: webprobe_variations::Accuracy::from_u8(0),
         },
         host_scope: crate::host_probe_state::experimental_scope(&shared),
-        baseline: Baseline {
+        baseline: std::sync::Arc::new(Baseline {
             resp: Some(baseline.clone()),
             raw: baseline,
             body: "<script>void 0</script>".into(),
             elapsed_ms: 0,
-        },
+        }),
         oob: vec![],
         smtp: vec![],
         item: 0,
@@ -1019,12 +1019,12 @@ fn dom_cancelled_dispatch_preserves_pollution_and_other_families_without_egress(
             accuracy: webprobe_variations::Accuracy::from_u8(0),
         },
         host_scope: crate::host_probe_state::experimental_scope(&shared),
-        baseline: Baseline {
+        baseline: std::sync::Arc::new(Baseline {
             resp: Some(baseline.clone()),
             raw: baseline,
             body: "<script>void 0</script>".into(),
             elapsed_ms: 0,
-        },
+        }),
         oob: vec![],
         smtp: vec![],
         item: 0,

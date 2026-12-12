@@ -6922,3 +6922,17 @@ fn a_stray_quote_in_an_earlier_stored_value_keeps_later_form_actions() {
         );
     }
 }
+
+/// An earlier stored value with an unclosed quoted attribute (`"><x a='`)
+/// swallows the markup up to the next matching quote, as a browser's
+/// tokenizer does; the probe after it is then not seen as a form action.
+/// Pinned so the behaviour is deliberate (sixth review of RV-19).
+#[test]
+fn an_unclosed_quoted_attribute_in_an_earlier_value_hides_later_forms() {
+    let probe = "https://qwertyui.example/asdfgh";
+    let page = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html><body><form action=\"seed\"><x a='\" method=\"POST\"></form><form action='{probe}' method='POST'></form></body></html>"
+    );
+    let contexts = g11_contexts(page.as_bytes(), probe);
+    assert!(!contexts.iter().any(g11_form_action_match), "{contexts:?}");
+}
