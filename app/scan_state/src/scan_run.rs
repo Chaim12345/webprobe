@@ -81,6 +81,10 @@ pub struct TaskRun {
     pub stored: webprobe_stored::stored::StoredInputs,
     /// Scanner requests of this run that got no response (#661).
     pub errors: AtomicUsize,
+    /// The last audit item this run finished failed
+    /// (`scanner.error_handling`): its insertion points were cut short by
+    /// requests that got no response.
+    pub item_failed: AtomicBool,
     /// A scan holds this run (one scan per run at a time).
     busy: Mutex<bool>,
     idle: Condvar,
@@ -249,6 +253,13 @@ impl ScanRun {
     /// Scanner requests sent while task `id` ran.
     pub fn sends_of(&self, id: u64) -> usize {
         self.task_sends.lock().get(&id).copied().unwrap_or(0)
+    }
+
+    /// Set task `id`'s send count (a reopened project's ended task).
+    pub fn set_sends(&self, id: u64, sends: usize) {
+        if id != 0 && sends != 0 {
+            self.task_sends.lock().insert(id, sends);
+        }
     }
 
     /// Forget the send counts of tasks that are gone.

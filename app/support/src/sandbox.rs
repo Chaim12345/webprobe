@@ -10,7 +10,9 @@
 //! disabled) and on other systems the child starts unconfined. `supported`
 //! tells which.
 
-use std::path::{Path, PathBuf};
+#[cfg(target_os = "linux")]
+use std::path::Path;
+use std::path::PathBuf;
 
 /// True when this kernel enforces Landlock rules.
 pub fn supported() -> bool {

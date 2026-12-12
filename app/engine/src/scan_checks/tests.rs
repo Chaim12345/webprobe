@@ -457,6 +457,7 @@ fn registry_order_is_pinned() {
             ("active.web-cache-poisoning", Scope::Request, None),
             ("active.web-cache-deception", Scope::Request, None),
             ("active.client-side-desync", Scope::Host, None),
+            ("active.grpc-sql-injection", Scope::Request, None),
         ]
     );
     let mut ids: Vec<&str> = points
@@ -1147,6 +1148,7 @@ fn hidden_http2_is_not_reported_for_status_zero() {
             want_h2: Some(true),
             strip_connection: true,
             force_h2: true,
+            force_h3: false,
             reuse: Default::default(),
         });
         crate::net::send_tls_raw(&shared, "127.0.0.1", port, req.as_bytes())
@@ -1189,6 +1191,7 @@ fn forced_http2_send_is_not_pooled() {
             want_h2: Some(true),
             strip_connection: true,
             force_h2: true,
+            force_h3: false,
             reuse: Default::default(),
         });
         let up = crate::net::send_tls_raw(&shared, "127.0.0.1", port, req.as_bytes());
@@ -1264,6 +1267,18 @@ fn lab_scan(
     path: &str,
     req_raw: String,
 ) -> Vec<(String, String, String)> {
+    lab_scan_with(port, keep, method, path, req_raw, |_| {})
+}
+
+/// [`lab_scan`] with a change to the scan configuration.
+fn lab_scan_with(
+    port: u16,
+    keep: &[&str],
+    method: &str,
+    path: &str,
+    req_raw: String,
+    tweak: impl FnOnce(&mut crate::scan_config::ScanConfig),
+) -> Vec<(String, String, String)> {
     let shared = crate::net::Shared::new();
     let mut cfg = crate::scan_config::ScanConfig::default();
     for (id, ..) in crate::scan::check_catalogue() {
@@ -1271,6 +1286,7 @@ fn lab_scan(
             cfg.disabled_checks.insert(id.into());
         }
     }
+    tweak(&mut cfg);
     *crate::scan_config::shared_config(&shared).lock() = cfg;
     let mut e = crate::net::HistEntry {
         method: method.into(),
@@ -2352,6 +2368,116 @@ fn r10_graphql_checks_against_a_live_lab() {
     );
 }
 
+/// F-02 (#1296) acceptance: all five GraphQL issue types against a
+/// permissive lab, and none of the three misconfigurations against a
+/// hardened one (introspection off, no field suggestions, JSON only).
+#[test]
+fn f02_graphql_pack_all_five_and_nothing_on_a_hardened_server() {
+    fn reply(ct: &str, status: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {ct}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    }
+    let gql = |hardened: bool| {
+        move |_method: &str, path: &str, raw: &str| {
+            let json = raw
+                .split_once("\r\n\r\n")
+                .map(|(h, _)| {
+                    h.to_ascii_lowercase()
+                        .contains("content-type: application/json")
+                })
+                .unwrap_or(false);
+            if !path.starts_with("/graphql") {
+                return reply("text/html", "404 Not Found", "<html>none</html>");
+            }
+            if hardened && !json {
+                return reply(
+                    "application/json",
+                    "415 Unsupported Media Type",
+                    r#"{"errors":[{"message":"Unsupported content type"}]}"#,
+                );
+            }
+            let body = if raw.contains("__schema") {
+                if hardened {
+                    r#"{"errors":[{"message":"GraphQL introspection is not allowed"}]}"#
+                } else {
+                    r#"{"data":{"__schema":{"queryType":{"name":"Query"},"mutationType":null,"types":[]}}}"#
+                }
+            } else if raw.contains("query{__type}") || raw.contains("query%7B__type%7D") {
+                if hardened {
+                    r#"{"errors":[{"message":"Validation error"}]}"#
+                } else {
+                    r#"{"errors":[{"message":"Field '__type' must have a selection of subfields. Did you mean '__type { ... }'?"}]}"#
+                }
+            } else if raw.contains("__typename") {
+                r#"{"data":{"__typename":"Query"}}"#
+            } else {
+                r#"{"data":{"user":{"name":"alice"}}}"#
+            };
+            reply("application/json", "200 OK", body)
+        }
+    };
+    let checks = [
+        "active.graphql-endpoint-discovered",
+        "active.graphql-introspection",
+        "active.graphql-suggestions",
+        "active.graphql-content-type",
+    ];
+    let scan = |hardened: bool| {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = lab_serve(l, gql(hardened));
+        let host = format!("127.0.0.1:{port}");
+        let req = format!(
+            "POST /graphql HTTP/1.1\r\nHost: {host}\r\nContent-Type: application/json\r\nContent-Length: 32\r\n\r\n{{\"query\":\"query{{ user {{ name }} }}\"}}"
+        );
+        let mut got: Vec<String> = lab_scan(port, &checks, "POST", "/graphql", req.clone())
+            .into_iter()
+            .map(|(n, ..)| n)
+            .collect();
+        // The passive type, on the item's own exchange.
+        let resp = reply(
+            "application/json",
+            "200 OK",
+            r#"{"data":{"user":{"name":"alice"}}}"#,
+        );
+        let e = crate::net::HistEntry {
+            method: "POST".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: "/graphql".into(),
+            req_raw: req.into_bytes().into(),
+            resp_raw: Some(resp.into_bytes().into()),
+            ..Default::default()
+        };
+        got.extend(
+            crate::scan::passive_checks::run_passive(&e, &|id| {
+                id == "passive.graphql-endpoint-found"
+            })
+            .into_iter()
+            .map(|i| i.name),
+        );
+        got.sort();
+        got.dedup();
+        got
+    };
+    assert_eq!(
+        scan(false),
+        [
+            "GraphQL content type not validated",
+            "GraphQL endpoint discovered",
+            "GraphQL endpoint found",
+            "GraphQL introspection enabled",
+            "GraphQL suggestions enabled",
+        ]
+    );
+    assert_eq!(
+        scan(true),
+        ["GraphQL endpoint discovered", "GraphQL endpoint found"],
+        "a hardened server is still a GraphQL endpoint, and nothing more"
+    );
+}
+
 /// F-02 (#1296): the per-host discovery finds a GraphQL endpoint at one of
 /// Burp's common paths from a request to another page.
 #[test]
@@ -2941,6 +3067,44 @@ fn r10_el_and_xpath_against_a_live_lab() {
     );
 }
 
+/// F-01 (#1295) false side of the EL and XPath lab: a page that shows
+/// the value as sent (the EL expression unevaluated, quotes and all) and
+/// never errors raises neither issue.
+#[test]
+fn el_and_xpath_are_not_reported_on_a_page_that_only_echoes() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, target, _raw| {
+        let v = target
+            .split_once('?')
+            .and_then(|(_, q)| q.split('&').find_map(|kv| kv.strip_prefix("name=")))
+            .unwrap_or("")
+            .to_string();
+        let v = util::url_decode(&v.replace('+', " "));
+        let body = format!("<html><body>profile of {v} (xpath lookup ok)</body></html>");
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    let host = format!("127.0.0.1:{port}");
+    let req = format!("GET /profile?name=x HTTP/1.1\r\nHost: {host}\r\n\r\n");
+    let got = lab_scan(
+        port,
+        &[
+            "active.expression-language-injection",
+            "active.xpath-injection",
+        ],
+        "GET",
+        "/profile?name=x",
+        req,
+    );
+    assert!(
+        !got.iter()
+            .any(|(n, ..)| n == "Expression Language injection" || n == "XPath injection"),
+        "{got:?}"
+    );
+}
+
 #[test]
 fn collaborator_everywhere_builds_burps_request_set() {
     let collab = |slot: &str| Some(format!("{slot}.oast.test"));
@@ -3475,10 +3639,9 @@ fn dom_xss_reflected_variant_against_a_live_lab() {
 /// plain or reflected ones (Tentative, like every non-location.hash
 /// provenance). Skipped when no Chromium is available.
 ///
-/// Ignored: stored-DOM submissions are disabled by default (`dom.rs` sets
-/// `tok_st` empty) because submitting authenticated payloads can mutate
-/// server-side state. Re-enable together with the opt-in stored submission.
-#[ignore = "stored DOM submission is disabled by default (state-mutating)"]
+/// The stored submission is opt-in (`stored_dom`, roadmap review R-7): with
+/// it off, the same lab reports no stored variant and the page is never
+/// requested with a stored token.
 #[test]
 fn dom_xss_stored_variant_against_a_live_lab() {
     if crate::crawl::chromium_binary().is_none() {
@@ -3508,12 +3671,24 @@ fn dom_xss_stored_variant_against_a_live_lab() {
         )
     });
     let host = format!("127.0.0.1:{port}");
-    let got = lab_scan(
+    let off = lab_scan(
         port,
         &["active.dom-xss"],
         "GET",
         "/storexss",
         format!("GET /storexss HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(
+        !off.iter().any(|(n, ..)| n.contains("(stored DOM-based)")),
+        "off by default: {off:?}"
+    );
+    let got = lab_scan_with(
+        port,
+        &["active.dom-xss"],
+        "GET",
+        "/storexss",
+        format!("GET /storexss HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+        |c| c.stored_dom = true,
     );
     assert!(
         got.iter()
@@ -4002,9 +4177,7 @@ function parseqs(s) { var cfg = {}; s.replace(/^[?#]/, '').split('&').forEach(fu
 /// both families, including separate hash/query pollution and stored DOM
 /// evidence. No overwrite-detection claim.
 ///
-/// Ignored: the stored half requires the state-mutating stored submission,
-/// which is disabled by default (`dom.rs` sets `tok_st` empty).
-#[ignore = "stored DOM submission is disabled by default (state-mutating)"]
+/// The stored half needs the opt-in stored submission (`stored_dom`).
 #[test]
 fn dom_pollution_stored_exclusion_and_combined_budget_against_a_live_lab() {
     if crate::crawl::chromium_binary().is_none() {
@@ -4066,7 +4239,10 @@ fn dom_pollution_stored_exclusion_and_combined_budget_against_a_live_lab() {
     ] {
         wire.lock().clear();
         let shared = crate::net::Shared::new();
-        let mut config = crate::scan_config::ScanConfig::default();
+        let mut config = crate::scan_config::ScanConfig {
+            stored_dom: true,
+            ..Default::default()
+        };
         for (id, ..) in crate::scan::check_catalogue() {
             if !["active.dom-prototype-pollution", "active.dom-xss"].contains(&id) {
                 config.disabled_checks.insert(id.into());
@@ -4102,11 +4278,14 @@ fn dom_pollution_stored_exclusion_and_combined_budget_against_a_live_lab() {
             .iter()
             .filter(|i| i.name == "Cross-site scripting (stored DOM-based)")
             .collect();
+        // The scan's own baseline GET of the bare route, then the DOM
+        // operation: the stored submission and the navigation (the probe's
+        // budget counts the submission, so /ppcap stops at its cap).
         let requests = wire.lock();
         let expected = if route == "/ppcap" {
             1 + crate::crawl::DOM_MAX_REQUESTS_PER_PROBE
         } else {
-            2
+            3
         };
         assert_eq!(
             requests.len(),
@@ -4896,6 +5075,108 @@ fn a_server_that_echoes_the_path_has_no_backup_file() {
     );
 }
 
+/// A real backup copy on a server that answers every other name with one
+/// page is still found once the per-name controls are skipped (RV-20).
+#[test]
+fn a_backup_copy_on_a_catch_all_server_is_found() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, path, _raw| {
+        let body = if path == "/files/index.php.bak" {
+            "<?php $db_password = 'x'; // the source ?>".to_string()
+        } else {
+            "<html><body>welcome to the site</body></html>".to_string()
+        };
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    let req = format!("GET /files/index.php HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let got = lab_scan(
+        port,
+        &["active.backup-file"],
+        "GET",
+        "/files/index.php",
+        req,
+    );
+    assert!(
+        got.iter().any(|(issue, _, _)| issue == "Backup file"),
+        "{got:?}"
+    );
+}
+
+/// RV-20: the backup-file check's request count per audited path, pinned.
+/// One request per backup name (52 for a .php file) when the server
+/// answers 404. A server that answers 200 with one page for every name
+/// gets one random name beside them, 53 in all: a candidate that cannot be
+/// told from that page gets no control of its own. The check runs
+/// once per host and path (Burp's per-URL burp.Zbdu): the same path with
+/// another query string sends nothing more.
+#[test]
+fn backup_file_requests_per_path_are_pinned() {
+    use std::sync::{Arc, Mutex};
+    let count = |ok: bool| {
+        let seen: Arc<Mutex<Vec<String>>> = Arc::default();
+        let log = seen.clone();
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = lab_serve(l, move |_method, path, _raw| {
+            log.lock().unwrap().push(path.to_string());
+            let base = path.starts_with("/files/index.php?");
+            let status = if base || ok {
+                "200 OK"
+            } else {
+                "404 Not Found"
+            };
+            let body = "<html><body>same page</body></html>";
+            format!(
+                "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            )
+        });
+        let shared = crate::net::Shared::in_memory();
+        let mut cfg = crate::scan_config::ScanConfig::default();
+        for (id, ..) in crate::scan::check_catalogue() {
+            if id != "active.backup-file" {
+                cfg.disabled_checks.insert(id.into());
+            }
+        }
+        *crate::scan_config::shared_config(&shared).lock() = cfg;
+        let mut sent = Vec::new();
+        for query in ["?a=1", "?b=2"] {
+            let path = format!("/files/index.php{query}");
+            let mut e = crate::net::HistEntry {
+                method: "GET".into(),
+                host: "127.0.0.1".into(),
+                port,
+                path: path.clone(),
+                ..Default::default()
+            };
+            e.req_raw = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+                .into_bytes()
+                .into();
+            seen.lock().unwrap().clear();
+            crate::scan::start_active_scan(shared.clone(), e, &[], &[]);
+            let t0 = std::time::Instant::now();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(60) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert!(!shared.scan.is_busy(), "scan did not finish");
+            sent.push(
+                seen.lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|p| !p.starts_with("/files/index.php?"))
+                    .count(),
+            );
+        }
+        sent
+    };
+    assert_eq!(super::backup_pairs("index", "x", ".php").len(), 52);
+    assert_eq!(count(false), [52, 0], "404 server");
+    assert_eq!(count(true), [53, 0], "server answering 200 to every name");
+}
+
 /// Command injection with the output returned: a server that runs the value
 /// in a shell is found from its response alone; one that only echoes the
 /// value, or ignores it, is not. The scan sends these payloads only when
@@ -5217,5 +5498,419 @@ fn request_smuggling_check_reports_h2_te_over_https() {
                 .to_ascii_lowercase()
                 .contains("transfer-encoding: chunked"),
         "{control}"
+    );
+}
+
+/// A gRPC lab over TLS + HTTP/2 (one stream per connection), like
+/// `qa/grpc-scan-2026-12-11/grpclab.go`: `POST /shop.Orders/Find` takes a
+/// message whose field 1 goes into a query (an odd number of quotes is
+/// MySQL's syntax error, sent trailers-only in a percent-encoded
+/// `grpc-message`) and whose field 2 is handled safely.
+fn grpc_sql_lab() -> u16 {
+    grpc_sql_lab_with(None)
+}
+
+/// The same lab. With `drop_confirms`, the first request whose field 1
+/// ends in two quotes gets no answer (the connection is closed after the
+/// request is read), and every such request is counted there.
+fn grpc_sql_lab_with(drop_confirms: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>) -> u16 {
+    use std::io::{Read, Write};
+    use webprobe_h2::h2::*;
+    let config = crate::net::Shared::in_memory()
+        .mitm
+        .server_config_with_alpn("localhost", vec![b"h2".to_vec()])
+        .unwrap();
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming().flatten() {
+            let config = config.clone();
+            let drop_confirms = drop_confirms.clone();
+            std::thread::spawn(move || {
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(30)));
+                let conn = rustls::ServerConnection::new(config).unwrap();
+                let mut tls = rustls::StreamOwned::new(conn, s);
+                if tls.conn.complete_io(&mut tls.sock).is_err() {
+                    return;
+                }
+                let mut head = vec![0u8; PREFACE.len()];
+                if tls.read_exact(&mut head).is_err() || head != PREFACE {
+                    return;
+                }
+                let mut out = Vec::new();
+                let _ = write_frame(&mut out, FRAME_SETTINGS, 0, 0, &[]);
+                let _ = tls.write_all(&out);
+                let _ = tls.flush();
+                let (mut buf, mut body) = (Vec::new(), Vec::new());
+                let mut chunk = [0u8; 8192];
+                let mut sid = 1;
+                let mut ended = false;
+                while !ended {
+                    match parse_frame(&buf, 1 << 20) {
+                        Ok(Some((f, used))) => {
+                            buf.drain(..used);
+                            match f.ty {
+                                FRAME_SETTINGS if f.flags & FLAG_ACK == 0 => {
+                                    let mut ack = Vec::new();
+                                    let _ = write_frame(&mut ack, FRAME_SETTINGS, FLAG_ACK, 0, &[]);
+                                    let _ = tls.write_all(&ack);
+                                    let _ = tls.flush();
+                                }
+                                FRAME_HEADERS | FRAME_CONTINUATION => {
+                                    sid = f.stream;
+                                    ended = f.flags & FLAG_END_STREAM != 0;
+                                }
+                                FRAME_DATA => {
+                                    body.extend_from_slice(
+                                        data_payload(f.flags, &f.payload).unwrap_or_default(),
+                                    );
+                                    ended = f.flags & FLAG_END_STREAM != 0;
+                                }
+                                _ => {}
+                            }
+                        }
+                        Ok(None) => match tls.read(&mut chunk) {
+                            Ok(n) if n > 0 => buf.extend_from_slice(&chunk[..n]),
+                            _ => return,
+                        },
+                        Err(_) => return,
+                    }
+                }
+                let fields = if body.len() > 5 {
+                    webprobe_support::grpc::text_fields(&body[5..])
+                } else {
+                    Vec::new()
+                };
+                let field1 = fields
+                    .iter()
+                    .find(|f| f.name == "1")
+                    .map(|f| f.value.clone())
+                    .unwrap_or_default();
+                if let Some(seen) = &drop_confirms
+                    && field1.ends_with("''")
+                    && seen.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0
+                {
+                    return;
+                }
+                let mut enc = hpack::Encoder::new();
+                let mut out = Vec::new();
+                if field1.matches('\'').count() % 2 == 1 {
+                    let message = "You%20have%20an%20error%20in%20your%20SQL%20syntax%3B%20check%20the%20manual%20that%20corresponds%20to%20your%20MySQL%20server%20version";
+                    let block = enc.encode(vec![
+                        (b":status".as_slice(), b"200".as_slice()),
+                        (b"content-type".as_slice(), b"application/grpc".as_slice()),
+                        (b"grpc-status".as_slice(), b"2".as_slice()),
+                        (b"grpc-message".as_slice(), message.as_bytes()),
+                    ]);
+                    let _ = write_frame(
+                        &mut out,
+                        FRAME_HEADERS,
+                        FLAG_END_HEADERS | FLAG_END_STREAM,
+                        sid,
+                        &block,
+                    );
+                } else {
+                    let head = enc.encode(vec![
+                        (b":status".as_slice(), b"200".as_slice()),
+                        (b"content-type".as_slice(), b"application/grpc".as_slice()),
+                    ]);
+                    let _ = write_frame(&mut out, FRAME_HEADERS, FLAG_END_HEADERS, sid, &head);
+                    let mut reply = vec![0x0a, 2];
+                    reply.extend_from_slice(b"ok");
+                    let _ = write_frame(
+                        &mut out,
+                        FRAME_DATA,
+                        0,
+                        sid,
+                        &webprobe_support::grpc::frame_message(&reply),
+                    );
+                    let trailers = enc.encode(vec![(b"grpc-status".as_slice(), b"0".as_slice())]);
+                    let _ = write_frame(
+                        &mut out,
+                        FRAME_HEADERS,
+                        FLAG_END_HEADERS | FLAG_END_STREAM,
+                        sid,
+                        &trailers,
+                    );
+                }
+                let _ = tls.write_all(&out);
+                let _ = tls.flush();
+                let _ = tls.read(&mut chunk);
+            });
+        }
+    });
+    port
+}
+
+/// #1318 "scanned": an active scan of a gRPC request through the scan
+/// engine, against a real TLS + HTTP/2 gRPC server, reports SQL injection
+/// on field 1 only (Firm: two quotes clear the error), with extra checks
+/// on; with them off, no gRPC probe is sent and nothing is reported.
+#[test]
+fn a_grpc_request_is_scanned_end_to_end_against_a_grpc_server() {
+    let port = grpc_sql_lab();
+    let scan = |extra: bool| {
+        let shared = crate::net::Shared::in_memory();
+        shared
+            .scan_cfg
+            .extra_checks
+            .store(extra, std::sync::atomic::Ordering::SeqCst);
+        let mut cfg = crate::scan_config::ScanConfig::default();
+        for (id, ..) in crate::scan::check_catalogue() {
+            if id != "active.grpc-sql-injection" {
+                cfg.disabled_checks.insert(id.into());
+            }
+        }
+        *crate::scan_config::shared_config(&shared).lock() = cfg;
+        let mut msg = vec![0x0a, 5];
+        msg.extend_from_slice(b"alice");
+        msg.extend_from_slice(&[0x12, 4]);
+        msg.extend_from_slice(b"note");
+        let body = webprobe_support::grpc::frame_message(&msg);
+        let mut raw = format!(
+            "POST /shop.Orders/Find HTTP/2\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/grpc\r\nTE: trailers\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        raw.extend_from_slice(&body);
+        let mut e = crate::net::HistEntry {
+            method: "POST".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: "/shop.Orders/Find".into(),
+            https: true,
+            ..Default::default()
+        };
+        e.req_raw = raw.into();
+        crate::scan::start_active_scan(shared.clone(), e, &[], &[]);
+        let t0 = std::time::Instant::now();
+        while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(120) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(!shared.scan.is_busy(), "scan did not finish");
+        shared.issues.lock().clone()
+    };
+    let on = scan(true);
+    let sqli: Vec<_> = on.iter().filter(|i| i.name == "SQL injection").collect();
+    assert_eq!(
+        sqli.len(),
+        1,
+        "{:?}",
+        on.iter().map(|i| &i.name).collect::<Vec<_>>()
+    );
+    assert_eq!(sqli[0].insertion_point, "gRPC field 1");
+    assert_eq!(
+        (sqli[0].sev.as_str(), sqli[0].confidence.as_str()),
+        ("high", "Firm")
+    );
+    let off = scan(false);
+    assert!(
+        off.iter().all(|i| i.name != "SQL injection"),
+        "no gRPC probes without extra checks"
+    );
+}
+
+/// The confirming send (two quotes) that gets no answer is sent once more,
+/// so a dropped connection does not lower the finding to Tentative.
+#[test]
+fn a_grpc_confirm_without_an_answer_is_sent_again() {
+    let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let port = grpc_sql_lab_with(Some(seen.clone()));
+    let shared = crate::net::Shared::in_memory();
+    shared
+        .scan_cfg
+        .extra_checks
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let mut cfg = crate::scan_config::ScanConfig::default();
+    for (id, ..) in crate::scan::check_catalogue() {
+        if id != "active.grpc-sql-injection" {
+            cfg.disabled_checks.insert(id.into());
+        }
+    }
+    *crate::scan_config::shared_config(&shared).lock() = cfg;
+    let mut msg = vec![0x0a, 5];
+    msg.extend_from_slice(b"alice");
+    let body = webprobe_support::grpc::frame_message(&msg);
+    let mut raw = format!(
+        "POST /shop.Orders/Find HTTP/2\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/grpc\r\nTE: trailers\r\nContent-Length: {}\r\n\r\n",
+        body.len()
+    )
+    .into_bytes();
+    raw.extend_from_slice(&body);
+    let mut e = crate::net::HistEntry {
+        method: "POST".into(),
+        host: "127.0.0.1".into(),
+        port,
+        path: "/shop.Orders/Find".into(),
+        https: true,
+        ..Default::default()
+    };
+    e.req_raw = raw.into();
+    crate::scan::start_active_scan(shared.clone(), e, &[], &[]);
+    let t0 = std::time::Instant::now();
+    while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(120) {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    assert!(!shared.scan.is_busy(), "scan did not finish");
+    let issues = shared.issues.lock().clone();
+    let sqli: Vec<_> = issues
+        .iter()
+        .filter(|i| i.name == "SQL injection")
+        .collect();
+    assert_eq!(sqli.len(), 1);
+    assert_eq!(sqli[0].confidence, "Firm");
+    assert!(
+        seen.load(std::sync::atomic::Ordering::SeqCst) >= 2,
+        "the unanswered confirm was not sent again"
+    );
+}
+
+/// #1301: the reflected DOM variant beyond XSS. Each page embeds the
+/// request's query in a JavaScript string literal and passes it to its
+/// family's sink, so the source is the response, not location: each is
+/// reported under its "(reflected DOM-based)" name, with the family's
+/// severity and the conservative Tentative confidence, and never as the
+/// plain variant. Skipped when no Chromium is available.
+#[test]
+fn reflected_dom_variants_of_other_families_against_a_live_lab() {
+    if crate::crawl::chromium_binary().is_none() {
+        return;
+    }
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, path, _raw| {
+        let q = path.split('?').nth(1).unwrap_or("");
+        let sink = if path.starts_with("/r-js") {
+            "eval(t);"
+        } else if path.starts_with("/r-redir") {
+            "window.open(t);"
+        } else if path.starts_with("/r-cookie") {
+            "document.cookie = 'x=' + t;"
+        } else {
+            ""
+        };
+        let body = format!("<html><body><script>var t = '{q}'; {sink}</script></body></html>");
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    let host = format!("127.0.0.1:{port}");
+    for (page, id, family, sev) in [
+        (
+            "/r-js",
+            "active.dom-javascript-injection",
+            "JavaScript injection",
+            "high",
+        ),
+        (
+            "/r-redir",
+            "active.dom-open-redirection",
+            "Open redirection",
+            "low",
+        ),
+        (
+            "/r-cookie",
+            "active.dom-cookie-manipulation",
+            "Cookie manipulation",
+            "low",
+        ),
+    ] {
+        let got = lab_scan(
+            port,
+            &[id],
+            "GET",
+            page,
+            format!("GET {page} HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+        );
+        let reflected = format!("{family} (reflected DOM-based)");
+        assert!(
+            got.iter()
+                .any(|(n, s, c)| *n == reflected && s == sev && c == "Tentative"),
+            "{reflected}: {got:?}"
+        );
+        let plain = format!("{family} (DOM-based)");
+        assert!(
+            !got.iter().any(|(n, ..)| *n == plain),
+            "not the plain variant: {got:?}"
+        );
+    }
+}
+
+/// R-16: an API-only scan from a WSDL alone. The SOAP service's `symbol`
+/// field is injectable (an odd number of quotes gives a MySQL error); the
+/// definition's operations become audited requests and the issue is
+/// reported on that field, and the safe `days` field gets nothing.
+#[test]
+fn a_wsdl_alone_drives_an_audit_that_finds_sql_injection() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, _path, raw| {
+        let body = raw.split("\r\n\r\n").nth(1).unwrap_or("");
+        let symbol = body
+            .split("<symbol>")
+            .nth(1)
+            .and_then(|r| r.split("</symbol>").next())
+            .unwrap_or("");
+        let (status, text) = if symbol.matches('\'').count() % 2 == 1 {
+            (
+                "500 Internal Server Error",
+                "<soap:Fault>You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near ''' at line 1</soap:Fault>".to_string(),
+            )
+        } else {
+            ("200 OK", "<quote>42</quote>".to_string())
+        };
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: text/xml\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+            text.len()
+        )
+    });
+    let wsdl = r#"<?xml version="1.0"?>
+<definitions targetNamespace="http://quote.test/ns" xmlns="http://schemas.xmlsoap.org/wsdl/"
+  xmlns:soap="http://schemas.xmlsoap.org/wsdl/soap/" xmlns:tns="http://quote.test/ns"
+  xmlns:xsd="http://www.w3.org/2001/XMLSchema">
+  <types><xsd:schema targetNamespace="http://quote.test/ns">
+    <xsd:element name="GetQuote"><xsd:complexType><xsd:sequence>
+      <xsd:element name="symbol" type="xsd:string"/><xsd:element name="days" type="xsd:int"/>
+    </xsd:sequence></xsd:complexType></xsd:element></xsd:schema></types>
+  <message name="In"><part name="parameters" element="tns:GetQuote"/></message>
+  <portType name="P"><operation name="GetQuote"><input message="tns:In"/></operation></portType>
+  <binding name="B" type="tns:P"><soap:binding style="document" transport="http://schemas.xmlsoap.org/soap/http"/>
+    <operation name="GetQuote"><soap:operation soapAction="urn:GetQuote"/></operation></binding>
+  <service name="S"><port name="P" binding="tns:B"><soap:address location="http://quote.test/soap"/></port></service>
+</definitions>"#;
+    let reqs = crate::api_defs::requests(wsdl, Some(&format!("http://127.0.0.1:{port}"))).unwrap();
+    assert_eq!(reqs.len(), 1);
+    let shared = crate::net::Shared::in_memory();
+    let mut cfg = crate::scan_config::ScanConfig::default();
+    for (id, ..) in crate::scan::check_catalogue() {
+        if id != "active.sql-injection-error" {
+            cfg.disabled_checks.insert(id.into());
+        }
+    }
+    *crate::scan_config::shared_config(&shared).lock() = cfg;
+    let entries: Vec<_> = reqs
+        .iter()
+        .map(|r| crate::crawl::fetch_request(&shared, r.https, &r.raw).expect("baseline"))
+        .collect();
+    assert_eq!(
+        entries[0].status, "200",
+        "the generated envelope is accepted"
+    );
+    crate::scan::audit_requests(&shared, entries);
+    let issues = shared.issues.lock().clone();
+    let sqli: Vec<_> = issues
+        .iter()
+        .filter(|i| i.name == "SQL injection")
+        .collect();
+    assert!(
+        sqli.iter().any(|i| i.detail.contains("symbol")),
+        "SQL injection on symbol: {:?}",
+        issues
+            .iter()
+            .map(|i| (&i.name, &i.detail))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        !sqli.iter().any(|i| i.detail.contains("<b>days</b>")),
+        "nothing on days"
     );
 }

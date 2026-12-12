@@ -107,6 +107,7 @@ check("struct fields are counted at the moved root", base["metrics"]["shared_fie
 check("unchanged tree passes", gate(app).returncode == 0)
 
 check("the test CA metric starts at zero", base["metrics"]["test_ca_default_shared"] == 0)
+check("no sidecar counts zero Java lines", base["metrics"]["sidecar_java_lines"] == 0)
 
 ca_test = os.path.join(app, "src", "ui", "tests.rs")
 os.makedirs(os.path.dirname(ca_test), exist_ok=True)

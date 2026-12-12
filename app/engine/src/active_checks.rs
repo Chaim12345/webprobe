@@ -478,6 +478,7 @@ pub fn xml_oob_applies(kind: &IpKind, value: &str) -> bool {
         | IpKind::Body
         | IpKind::Json(_)
         | IpKind::Multipart { .. }
+        | IpKind::MultipartFilename { .. }
         | IpKind::Cookie
         | IpKind::PathFolder(_)
         | IpKind::PathFilename(_)

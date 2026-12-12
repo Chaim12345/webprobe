@@ -191,8 +191,42 @@ pub fn check_catalogue() -> Vec<(&'static str, &'static str, &'static str)> {
 
 /// Issues a check reports besides its own `issue()` (one check, several
 /// Burp issue types).
-pub const SECONDARY_ISSUES: &[(&str, &str)] =
-    &[("active.web-cache-poisoning", "Request URL override")];
+pub const SECONDARY_ISSUES: &[(&str, &str)] = &[
+    ("active.web-cache-poisoning", "Request URL override"),
+    // The time-based code injection check names the language it proved.
+    ("active.code-injection-time", "PHP code injection"),
+    ("active.code-injection-time", "Perl code injection"),
+    ("active.code-injection-time", "Ruby code injection"),
+    ("active.code-injection-time", "Python code injection"),
+];
+
+/// Burp's detection method names for checks that are one method of an
+/// issue type (`selected_issues[].detection_methods`).
+pub const CHECK_METHODS: &[(&str, &str)] = &[
+    ("active.os-command-injection", "Burp Collaborator"),
+    ("active.os-command-injection-time", "Time delays"),
+    ("active.sql-injection-error", "Error messages"),
+    ("active.sql-injection-boolean", "Boolean conditions"),
+    ("active.sql-injection-time", "Time delays"),
+    ("active.php-code-injection", "String echo"),
+    ("active.code-injection-time", "Time delays"),
+];
+
+/// The detection method check `id` is, when it is one.
+pub fn check_method(id: &str) -> Option<&'static str> {
+    CHECK_METHODS
+        .iter()
+        .find(|(c, _)| *c == id)
+        .map(|(_, m)| *m)
+}
+
+/// The other issue types check `id` may report ([`SECONDARY_ISSUES`]).
+pub fn secondary_issues(id: &str) -> impl Iterator<Item = &'static str> + '_ {
+    SECONDARY_ISSUES
+        .iter()
+        .filter(move |(check, _)| *check == id)
+        .map(|(_, issue)| *issue)
+}
 
 /// R-11's issue table: the WebProbe check ids that report Burp issue type
 /// `type_id` (from [`check_catalogue`] and [`SECONDARY_ISSUES`]). Empty
@@ -201,6 +235,11 @@ pub const SECONDARY_ISSUES: &[(&str, &str)] =
 /// check reports (app startup; unregistered keeps selections).
 pub fn register_type_checks() {
     webprobe_support::scan_filter::register_type_checks(|id| !checks_for_issue_type(id).is_empty());
+    webprobe_support::scan_filter::register_method_checks(|id, m| {
+        checks_for_issue_type(id)
+            .iter()
+            .any(|c| check_method(c) == Some(m))
+    });
 }
 
 pub fn checks_for_issue_type(type_id: u32) -> Vec<&'static str> {

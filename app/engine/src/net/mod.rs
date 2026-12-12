@@ -35,6 +35,54 @@ thread_local! {
     /// context: [`SendContext::capture`] carries it to the threads a scan
     /// starts.
     static TASK_RUN: std::cell::RefCell<Option<TaskRunRef>> = const { std::cell::RefCell::new(None) };
+    /// A scan or crawl task's own (connect, normal) timeouts in ms
+    /// (`*_project_option_overrides`), part of the send context too.
+    static TASK_TIMEOUTS: std::cell::Cell<(Option<u64>, Option<u64>)> = const { std::cell::Cell::new((None, None)) };
+    /// Scanner requests this thread sent, and those that got no response
+    /// (a timeout or a connection failure): how an audit check tells it
+    /// failed (`scanner.error_handling`).
+    static SCANNER_SENDS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// This thread's Scanner requests so far: (sent, failed).
+pub fn scanner_sends() -> (u64, u64) {
+    SCANNER_SENDS.with(|c| c.get())
+}
+
+pub(crate) fn count_scanner_send(failed: bool) {
+    SCANNER_SENDS.with(|c| {
+        let (sent, bad) = c.get();
+        c.set((sent + 1, bad + u64::from(failed)));
+    });
+}
+
+/// The calling thread's task timeouts (connect, normal; ms), None where
+/// the project's apply.
+pub fn task_timeouts() -> (Option<u64>, Option<u64>) {
+    TASK_TIMEOUTS.with(|t| t.get())
+}
+
+/// While alive, this thread's sends use a scan or crawl task's own connect
+/// and normal timeouts (`scanner.audit_project_option_overrides`,
+/// `crawler.crawl_project_option_overrides`); None keeps the project's.
+/// [`SendContext::capture`] carries them to the task's worker threads.
+pub struct TaskTimeouts {
+    before: (Option<u64>, Option<u64>),
+}
+
+impl TaskTimeouts {
+    pub fn enter(connect_ms: Option<u64>, normal_ms: Option<u64>) -> Self {
+        // The transport reads them through support's timeout accessors.
+        webprobe_support::dns::set_task_source(task_timeouts);
+        let before = TASK_TIMEOUTS.with(|t| t.replace((connect_ms, normal_ms)));
+        TaskTimeouts { before }
+    }
+}
+
+impl Drop for TaskTimeouts {
+    fn drop(&mut self) {
+        TASK_TIMEOUTS.with(|t| t.set(self.before));
+    }
 }
 
 /// A task run held by a send context: equal when it is the same run.
@@ -214,6 +262,8 @@ mod read_request_tests;
 #[cfg(test)]
 mod read_response_head_tests;
 
+#[cfg(test)]
+mod timeouts_tests;
 #[cfg(test)]
 mod wake_tests;
 

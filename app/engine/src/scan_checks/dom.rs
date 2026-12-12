@@ -153,10 +153,30 @@ impl RequestCheck for DomPrototypePollution {
     }
 }
 
+/// The audited page's GET with `path_query`, carrying the audited request's
+/// safe headers (its session), for the stored-variant submission.
+fn authed_get(cx: &ScanCtx, path_query: &str) -> Vec<u8> {
+    let mut raw = format!("GET {path_query} HTTP/1.1\r\nHost: {}\r\n", cx.host_hdr);
+    let connection = cx
+        .parts
+        .headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("connection"))
+        .map(|(_, v)| v.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    for (k, v) in &cx.parts.headers {
+        if crate::crawl::dom_safe_header(k, v, &connection) {
+            raw.push_str(&format!("{k}: {v}\r\n"));
+        }
+    }
+    raw.push_str("Connection: close\r\nAccept-Encoding: identity\r\n\r\n");
+    raw.into_bytes()
+}
+
 /// Only self-delimited complete final responses acknowledge a submission.
 /// The transport's Option<Vec<u8>> does not prove clean EOF, so an EOF-
 /// delimited response is conservatively unknown, never replayed.
-#[cfg(test)]
 fn dom_submission_acknowledged(response: &[u8]) -> bool {
     crate::crawl::dom_complete_final_response(response)
 }
@@ -200,6 +220,14 @@ fn dom_submission_requires_complete_final_response_head() {
 /// per HIT (see dom_family_check!), so the tokens must be cached with
 /// the hits.
 pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutcome {
+    // scanner.javascript_analysis.use_dynamic_analysis
+    if !crate::scan_config::run_config(&cx.shared)
+        .lock()
+        .dynamic_js
+        .runs()
+    {
+        return Default::default();
+    }
     // Only GET history can be navigated faithfully as a browser GET.
     if !matches!(cx.req.split_whitespace().next(), Some("GET")) {
         return Default::default();
@@ -282,10 +310,22 @@ pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutco
         // request's session, and an application may persist the value (logs,
         // search history, comments). The token is a random inert string and
         // the check runs only as part of the active scan.
-        // Stored DOM variants are disabled by default: submitting authenticated
-        // payloads can mutate server-side state. Keep the instrumentation token
-        // empty so no stored-token provenance is attributed during passive DOM analysis.
-        let tok_st = String::new();
+        // Stored DOM variants are off unless the scan configuration turns
+        // them on (`stored_dom`, roadmap review R-7): submitting payloads in
+        // the audited session can change server-side state. Off, the token
+        // is empty and no request is sent.
+        let stored_on = crate::scan_config::run_config(&cx.shared).lock().stored_dom;
+        let tok_st = if stored_on {
+            format!("wp{}", rnd_letters(10))
+        } else {
+            String::new()
+        };
+        let submit = if stored_on {
+            let sep0 = if path.contains('?') { "&" } else { "?" };
+            authed_get(cx, &format!("{path}{sep0}__proto__[{tok_st}]={tok_st}"))
+        } else {
+            Vec::new()
+        };
         let probe = crate::crawl::dom_analysis_probe(
             &cx.shared,
             &probe_url,
@@ -300,9 +340,19 @@ pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutco
                 if cx.stopped() {
                     return Err("scan stopped before stored submission".into());
                 }
-                // Stored-variant submission is intentionally disabled. No
-                // authenticated state-changing request is sent by default.
-                Ok(())
+                // Only called with a non-empty token (stored_dom on).
+                let response = cx.send(&submit);
+                if response
+                    .as_ref()
+                    .is_some_and(|r| dom_submission_acknowledged(r))
+                {
+                    Ok(())
+                } else {
+                    Err(
+                        "stored submission outcome unknown; not retried; DOM operation stopped"
+                            .into(),
+                    )
+                }
             },
         );
         if let Err(e) = &probe {
@@ -828,18 +878,19 @@ fn dom_cancelled_dispatch_preserves_cross_family_cached_findings_without_egress(
             accuracy: webprobe_variations::Accuracy::from_u8(0),
         },
         host_scope: crate::host_probe_state::experimental_scope(&shared),
-        baseline: Baseline {
+        baseline: std::sync::Arc::new(Baseline {
             resp: Some(baseline.clone()),
             raw: baseline,
             body: "<script>void 0</script>".into(),
             elapsed_ms: 0,
-        },
+        }),
         oob: vec![],
         smtp: vec![],
         item: 0,
         stored_report: false,
         http2_enabled: true,
         collect_gen: 0,
+        point: String::new(),
     };
     let url = format!("http://127.0.0.1:{port}/cached");
     let hits = ["document.write", "document.cookie"]
@@ -968,18 +1019,19 @@ fn dom_cancelled_dispatch_preserves_pollution_and_other_families_without_egress(
             accuracy: webprobe_variations::Accuracy::from_u8(0),
         },
         host_scope: crate::host_probe_state::experimental_scope(&shared),
-        baseline: Baseline {
+        baseline: std::sync::Arc::new(Baseline {
             resp: Some(baseline.clone()),
             raw: baseline,
             body: "<script>void 0</script>".into(),
             elapsed_ms: 0,
-        },
+        }),
         oob: vec![],
         smtp: vec![],
         item: 0,
         stored_report: false,
         http2_enabled: true,
         collect_gen: 0,
+        point: String::new(),
     };
     let url = format!("http://127.0.0.1:{port}/cached");
     let hits = ["document.write", "document.cookie", "Object.prototype"]

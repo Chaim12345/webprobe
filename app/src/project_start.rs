@@ -381,6 +381,70 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                             .color(crate::theme::c(theme::BAD)),
                     );
                 }
+                // F-26 section 7: who changed what, from the server's
+                // audit log.
+                ui.add_space(4.0);
+                ui.label(RichText::new("Audit log").strong());
+                let mut load = false;
+                let mut export = false;
+                if let Some(team) = app.proj.team.as_mut() {
+                    ui.horizontal(|ui| {
+                        ui.label("User");
+                        ui.add(
+                            egui::TextEdit::singleline(&mut team.audit_user).desired_width(120.0),
+                        );
+                        load = ui.button("Load").clicked();
+                    });
+                    ui.horizontal(|ui| {
+                        crate::file_chooser::path_field(
+                            ui,
+                            "team_export",
+                            &mut team.export_path,
+                            "project-with-audit.json",
+                            260.0,
+                            crate::file_chooser::Mode::Save,
+                        );
+                        export = ui
+                            .button("Export with audit log")
+                            .on_hover_text("Admins only: the project plus its full audit log")
+                            .clicked();
+                    });
+                    if !team.audit_error.is_empty() {
+                        ui.label(
+                            RichText::new(&team.audit_error)
+                                .size(12.0)
+                                .color(crate::theme::c(theme::BAD)),
+                        );
+                    }
+                    egui::ScrollArea::vertical()
+                        .id_salt("team_audit")
+                        .max_height(160.0)
+                        .show(ui, |ui| {
+                            egui::Grid::new("team_audit_rows")
+                                .striped(true)
+                                .show(ui, |ui| {
+                                    for h in ["#", "User", "Operation", "Item", "Value"] {
+                                        ui.label(RichText::new(h).strong());
+                                    }
+                                    ui.end_row();
+                                    for row in &team.audit_rows {
+                                        for cell in row {
+                                            ui.label(cell);
+                                        }
+                                        ui.end_row();
+                                    }
+                                });
+                        });
+                }
+                if load {
+                    action = Some(Box::new(|app| {
+                        crate::team_ui::load_audit(app);
+                        Ok(())
+                    }));
+                }
+                if export {
+                    action = Some(Box::new(crate::team_ui::export_with_audit));
+                }
             } else {
                 let clean = crate::team_ui::session_is_clean(app);
                 ui.horizontal(|ui| {
@@ -892,7 +956,7 @@ mod tests {
     /// state: a paused scan reopens paused, and a scan that was waiting does
     /// not come back paused.
     #[test]
-    fn a_restart_restores_the_selected_tab_and_paused_tasks() {
+    fn a_restart_opens_on_dashboard_and_restores_paused_tasks() {
         let dir = std::env::temp_dir().join(format!("wp-restart-restore-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -931,13 +995,15 @@ mod tests {
         crate::project_io::save_project(&mut first, false).unwrap();
 
         let mut second = App::new(net::Shared::in_memory());
-        second.tab = crate::nav::Tab::Dashboard;
+        second.tab = crate::nav::Tab::Proxy;
         second.proj.path = file.display().to_string();
         crate::project_io::restore_project(&mut second, true);
         assert!(!second.proj.load_failed, "{}", second.proj.status);
+        // #1313: as in Burp 2026.11.3, a reopened project opens on Dashboard,
+        // whatever tab was selected when it was saved.
         assert!(
-            second.tab == crate::nav::Tab::Repeater,
-            "the selected tab comes back"
+            second.tab == crate::nav::Tab::Dashboard,
+            "a reopened project opens on Dashboard"
         );
         let state_of = |name: &str| {
             second
@@ -976,6 +1042,43 @@ mod tests {
             .shared
             .scan
             .wait_idle(Some(std::time::Duration::from_secs(10)));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #1313: the desktop app opens every project with task execution
+    /// paused, as Burp 2026.11.3 does at every start; a project saved while
+    /// paused keeps its live audit switched on, and resuming runs both.
+    #[test]
+    fn a_project_opened_by_the_desktop_app_starts_paused() {
+        use std::sync::atomic::Ordering;
+        let dir = std::env::temp_dir().join(format!("wp-open-paused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("p.json");
+        let mut first = App::new(net::Shared::in_memory());
+        first.proj.path = file.display().to_string();
+        crate::tasks::set_task_execution_paused(&first.shared, true);
+        crate::project_io::save_project(&mut first, false).unwrap();
+
+        // Headless and tests: opening a project changes nothing.
+        let mut plain = App::new(net::Shared::in_memory());
+        plain.proj.path = file.display().to_string();
+        crate::project_io::restore_project(&mut plain, true);
+        assert!(!crate::tasks::engine_paused(&plain.shared));
+        assert!(
+            plain.shared.scan_cfg.enabled.load(Ordering::SeqCst),
+            "saved while paused, the live audit is still on"
+        );
+
+        let mut desktop = App::new(net::Shared::in_memory());
+        crate::tasks::set_pause_on_open(&desktop.shared, true);
+        desktop.proj.path = file.display().to_string();
+        crate::project_io::restore_project(&mut desktop, true);
+        assert!(crate::tasks::engine_paused(&desktop.shared));
+        assert!(!desktop.shared.scan_cfg.enabled.load(Ordering::SeqCst));
+        crate::tasks::set_task_execution_paused(&desktop.shared, false);
+        assert!(!crate::tasks::engine_paused(&desktop.shared));
+        assert!(desktop.shared.scan_cfg.enabled.load(Ordering::SeqCst));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

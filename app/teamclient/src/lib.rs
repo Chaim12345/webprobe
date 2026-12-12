@@ -184,6 +184,29 @@ impl TeamClient {
         Ok(value["projects"].clone())
     }
 
+    /// `GET /v1/team/projects/{id}/audit` (design section 7): a page of the
+    /// project's audit records. `query` is the query string without the
+    /// `?` (filters `user`, `op`, `item`; paging `after`, `limit`).
+    pub fn audit(&self, project_id: &str, query: &str) -> Result<serde_json::Value, ClientError> {
+        let path = if query.is_empty() {
+            format!("/v1/team/projects/{project_id}/audit")
+        } else {
+            format!("/v1/team/projects/{project_id}/audit?{query}")
+        };
+        self.call_json("GET", &path, &[])
+    }
+
+    /// `GET /v1/team/projects/{id}/export?include=audit` (admins): the
+    /// export bundle, the stored snapshot plus the full audit log, so a
+    /// leaving project takes its history with it (design section 7).
+    pub fn export_with_audit(&self, project_id: &str) -> Result<serde_json::Value, ClientError> {
+        self.call_json(
+            "GET",
+            &format!("/v1/team/projects/{project_id}/export?include=audit"),
+            &[],
+        )
+    }
+
     /// One annotation op, sequenced by the server (R2). The returned
     /// record is the state to render; a retried op_id returns the
     /// sequenced op instead of applying twice.
@@ -703,7 +726,7 @@ mod tests {
         assert_eq!(ana_state.seq(), TOTAL_OPS);
         assert_eq!(boaz_state.seq(), TOTAL_OPS);
         assert_eq!(ana_state.annotations(), boaz_state.annotations());
-        let server = TeamClient::new(address, ana.as_str())
+        let server = TeamClient::new(address.clone(), ana.as_str())
             .attach(&id)
             .expect("server read");
         assert_eq!(server.annotations(), ana_state.annotations());
@@ -723,15 +746,14 @@ mod tests {
         ));
 
         // Audit: who changed what, with before/after values and a
-        // monotonic, gap-free sequence (section 10.1.2). The read
-        // endpoint lands in slice 4; the file name mirrors the server's
-        // pub(crate) AUDIT_FILE.
-        let audit = std::fs::read_to_string(store::projects_dir(&dir).join(&id).join("audit.log"))
+        // monotonic, gap-free sequence (section 10.1.2), read over the wire
+        // from the audit endpoint (slice 4) by the other member.
+        let page = TeamClient::new(address.clone(), boaz.as_str())
+            .audit(&id, "limit=500")
             .expect("audit");
-        let records: Vec<serde_json::Value> = audit
-            .lines()
-            .map(|line| serde_json::from_str(line).expect("json"))
-            .collect();
+        assert!(page["next"].is_null(), "one page holds it all");
+        let records: Vec<serde_json::Value> = page["records"].as_array().expect("records").clone();
+        let audit = page.to_string();
         for (index, record) in records.iter().enumerate() {
             assert_eq!(record["seq"], (index + 1) as u64, "gap-free audit sequence");
         }
@@ -768,6 +790,20 @@ mod tests {
         let before = highlights[1]["old"].as_str().expect("the before value");
         assert!(matches!(before, "red" | "blue"));
         assert_ne!(before, highlights[1]["new"].as_str().expect("new"));
+
+        // The export bundle carries the same log, plus the export's own
+        // record; only the admin (the uploader) may take it.
+        let bundle = TeamClient::new(address.clone(), ana.as_str())
+            .export_with_audit(&id)
+            .expect("export bundle");
+        let exported = bundle["audit"].as_array().expect("audit");
+        assert_eq!(exported.len(), records.len() + 1);
+        assert_eq!(exported.last().expect("last")["op"], "export");
+        assert!(bundle["project"].as_str().is_some_and(|p| !p.is_empty()));
+        match TeamClient::new(address, boaz.as_str()).export_with_audit(&id) {
+            Err(ClientError::Http { status: 403, .. }) => {}
+            other => panic!("a member who is not admin exports: {other:?}"),
+        }
     }
 
     /// Regression for the desktop-attach review: the desktop first wired

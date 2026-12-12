@@ -58,10 +58,12 @@ fn a_forced_http2_choice_does_not_reach_session_sends() {
         want_h2: Some(true),
         strip_connection: true,
         force_h2: true,
+        force_h3: false,
         reuse: Default::default(),
     };
     let pinned = Http2Choice {
         force_h2: false,
+        force_h3: false,
         ..forced
     };
     let _f = http2_scope(forced);
@@ -77,12 +79,14 @@ fn http2_scopes_nest_and_restore_on_drop() {
         want_h2: Some(true),
         strip_connection: false,
         force_h2: false,
+        force_h3: false,
         reuse: Default::default(),
     };
     let inner = Http2Choice {
         want_h2: Some(false),
         strip_connection: true,
         force_h2: false,
+        force_h3: false,
         reuse: Default::default(),
     };
     {
@@ -333,6 +337,7 @@ fn a_captured_send_context_is_installed_on_a_worker_and_restored() {
         want_h2: Some(true),
         strip_connection: false,
         force_h2: false,
+        force_h3: false,
         reuse: Default::default(),
     };
     let _tool = tool_scope("Scanner");
@@ -361,4 +366,24 @@ fn a_captured_send_context_is_installed_on_a_worker_and_restored() {
     // The capturing thread is untouched.
     assert_eq!(SendContext::capture(), captured);
     LISTENER_PORT.with(|p| p.set(prev_listener_port));
+}
+
+/// A Scanner send carries the scan task that was running, so the task's
+/// own Logger on the Dashboard shows only its rows; other tools carry none.
+#[test]
+fn a_scanner_exchange_records_its_task() {
+    use std::sync::atomic::Ordering;
+    let shared = Shared::in_memory();
+    let req = b"GET / HTTP/1.1\r\n\r\n";
+    shared.scan.running_task.store(7, Ordering::SeqCst);
+    for tool in ["Scanner", "Intruder"] {
+        let mut ctx = SendContext::capture();
+        ctx.tool = Some(tool);
+        log_tool_exchange(&shared, &ctx, "h", 80, false, req, &up(None));
+    }
+    shared.scan.running_task.store(0, Ordering::SeqCst);
+    let log = shared.ui_events.tool_exchanges();
+    assert_eq!((log[0].tool, log[0].task), ("Scanner", 7));
+    assert_eq!((log[1].tool, log[1].task), ("Intruder", 0));
+    assert_eq!(shared.scan.sends_of(7), 1);
 }

@@ -55,7 +55,7 @@
 //!         (`hash:SHA-384`). `decode --list` prints every name. A step that
 //!         fails exits 1 and names the step; nothing is printed to stdout.
 //!
-//!     webprobe-headless scan [URL...] [--request FILE]... [--https] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--scan-concurrency N]
+//!     webprobe-headless scan [URL...] [--request FILE]... [--https] [--api-definition FILE]... [--api-base URL] [--burp-items FILE]... [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--scan-concurrency N]
 //!                           [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]
 //!         Audit the given URLs (crawl first with --crawl) and print each
 //!         issue this run found as one JSON object per line. Issues already
@@ -84,7 +84,8 @@
 //! subcommand: --config-file FILE (project options JSON, repeatable,
 //! last wins), --user-config-file FILE (user options JSON, repeatable),
 //! --project-file FILE (alias of --project), --unpause-spider-and-scanner
-//! (accepted for parity; the headless binary never starts paused),
+//! (`proxy` opening an existing project starts with task execution paused,
+//! as Burp does, unless it is given; `scan` never starts paused),
 //! --data-dir DIR, --diagnostics, --version, --help.
 //!
 //! Only point it at hosts you are authorised to test.
@@ -100,7 +101,7 @@ use webprobe_core::decoder_ops;
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--static-js] [--static-js-seconds N] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--stored-dom] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--api-definition FILE]... [--api-base URL] [--burp-items FILE]... [--static-js] [--static-js-seconds N] [--stored-dom] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -124,6 +125,16 @@ fn leftover_problem(args: &[String], wants_urls: bool) -> Option<String> {
         (false, Some(extra)) => Some(format!("unexpected argument '{extra}'")),
         _ => None,
     }
+}
+
+/// `scan`'s leftover arguments are URLs, beside or instead of `--request`,
+/// `--api-definition` and `--burp-items` inputs: only an unknown option, or
+/// no URL when there is no other input, is a problem.
+fn scan_leftover_problem(args: &[String], no_other_input: bool) -> Option<String> {
+    if let Some(flag) = args.iter().find(|a| a.starts_with("--")) {
+        return Some(format!("unknown option '{flag}'"));
+    }
+    (no_other_input && args.is_empty()).then(|| "no URL to scan".into())
 }
 
 /// Burp puts its flags before the command word; accept that order too by
@@ -185,7 +196,11 @@ fn take_burp_flags(args: &mut Vec<String>) -> BurpFlags {
 /// file order; a file that cannot be used notes itself and is skipped.
 /// A --config-file's `target.scope` and its out-of-scope request handling
 /// (#831), each from the last file that has one.
-type ConfigScope = (Option<net::ScopeRules>, Option<net::OutOfScopeRequests>);
+type ConfigScope = (
+    Option<net::ScopeRules>,
+    Option<net::OutOfScopeRequests>,
+    Option<webprobe_core::dns::Timeouts>,
+);
 
 fn load_burp_configs(
     flags: &BurpFlags,
@@ -206,6 +221,8 @@ fn load_burp_configs(
     let mut scope = None;
     // `connections.out_of_scope_requests` likewise (#831).
     let mut out_of_scope = None;
+    // `connections.timeouts` likewise.
+    let mut timeouts = None;
     let read = |path: &str| -> String {
         std::fs::read_to_string(path).unwrap_or_else(|e| {
             eprintln!("cannot read {path}: {e}");
@@ -225,6 +242,9 @@ fn load_burp_configs(
         }
         if let Some(o) = burp_config::out_of_scope_from_options(&json, &mut notes) {
             out_of_scope = Some(o);
+        }
+        if let Some(t) = burp_config::timeouts_from_options(&json, &mut notes) {
+            timeouts = Some(t);
         }
         for n in notes {
             eprintln!("{f}: {n}");
@@ -271,7 +291,7 @@ fn load_burp_configs(
         api,
         configs,
         client_certs,
-        (scope, out_of_scope),
+        (scope, out_of_scope, timeouts),
     )
 }
 
@@ -285,6 +305,13 @@ fn apply_scan_configs(shared: &net::Shared, configs: &[scan_library::LibraryConf
     let refs: Vec<&scan_library::LibraryConfig> = configs.iter().collect();
     for line in scan_library::not_applied_options_import(&refs) {
         eprintln!("not applied by WebProbe: {line}");
+    }
+    for c in configs {
+        let mut notes = Vec::new();
+        webprobe_core::resource_pool::apply_to(shared, &c.tree, &mut notes);
+        for n in notes {
+            eprintln!("{}: {n}", c.name);
+        }
     }
     let slot = scan_config::shared_config(shared);
     let base = slot.lock().clone();
@@ -408,6 +435,8 @@ fn take_opt(args: &mut Vec<String>, name: &str) -> Option<String> {
 struct StaticJsOptions {
     on: bool,
     seconds: Option<u64>,
+    /// `--stored-dom`: the stored DOM-based variants (roadmap review R-7).
+    stored_dom: bool,
 }
 
 impl StaticJsOptions {
@@ -419,6 +448,9 @@ impl StaticJsOptions {
         }
         if let Some(seconds) = self.seconds {
             config.static_js_seconds = seconds;
+        }
+        if self.stored_dom {
+            config.stored_dom = true;
         }
     }
 }
@@ -432,7 +464,38 @@ fn take_static_js(args: &mut Vec<String>) -> StaticJsOptions {
             webprobe_core::scan_config::MAX_STATIC_JS_SECONDS
         )),
     });
-    StaticJsOptions { on, seconds }
+    let stored_dom = take_flag(args, "--stored-dom");
+    StaticJsOptions {
+        on,
+        seconds,
+        stored_dom,
+    }
+}
+
+/// The requests of each `--api-definition` file, with the file they came
+/// from. A file that cannot be read or parsed ends the run with the reason.
+fn api_definition_requests(
+    files: &[String],
+    base: Option<&str>,
+) -> Vec<(String, webprobe_core::api_defs::ApiRequest)> {
+    let mut out = Vec::new();
+    for path in files {
+        let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
+            eprintln!("could not read {path}: {e}");
+            std::process::exit(1);
+        });
+        match webprobe_core::api_defs::requests(&text, base) {
+            Ok(reqs) => {
+                eprintln!("{path}: {} operation(s) to audit", reqs.len());
+                out.extend(reqs.into_iter().map(|r| (path.clone(), r)));
+            }
+            Err(e) => {
+                eprintln!("{path}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    out
 }
 
 /// Consume both project aliases in their original order, including repeats.
@@ -864,10 +927,23 @@ impl BambdaPrint {
     }
 }
 
+/// #1313: whether `proxy` starts with task execution paused: when it opened
+/// an existing project and `--unpause-spider-and-scanner` was not given, as
+/// Burp documents the flag. `scan` never starts paused: it runs its scan.
+fn proxy_starts_paused(opened_existing: bool, unpause: bool) -> bool {
+    opened_existing && !unpause
+}
+
 fn proxy(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
-    let (listener, http, api, scan_configs, config_certs, (config_scope, config_oos)) =
-        load_burp_configs(&flags);
+    let (
+        listener,
+        http,
+        api,
+        scan_configs,
+        config_certs,
+        (config_scope, config_oos, config_timeouts),
+    ) = load_burp_configs(&flags);
     // Without a --config-file the headless default stays 8090; with one,
     // the config's listener port applies and an explicit --port beats it.
     let default_port = if flags.config_files.is_empty() {
@@ -911,6 +987,14 @@ fn proxy(mut args: Vec<String>) {
     // The project's settings first; options given on the command line win.
     let mut cert_load = None;
     let opened = open_project_with(&shared, project_file.as_deref(), &mut cert_load);
+    // #1313: Burp pauses the scanner when it opens an existing project,
+    // unless --unpause-spider-and-scanner is given (R-15 research notes).
+    if proxy_starts_paused(opened.is_some(), flags.unpause_spider_and_scanner) {
+        webprobe_core::tasks::set_task_execution_paused(&shared, true);
+        eprintln!(
+            "task execution is paused: an existing project was opened (--unpause-spider-and-scanner runs it)"
+        );
+    }
     // Upstream and SOCKS proxies from --user-config-file, over the project's.
     for f in &flags.user_config_files {
         if let Some(json) = std::fs::read_to_string(f)
@@ -933,9 +1017,6 @@ fn proxy(mut args: Vec<String>) {
     if let Some(dir) = export_ca_dir.as_deref() {
         export_ca(&shared, dir);
     }
-    if let Some(n) = scan_concurrency {
-        shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
-    }
     static_js.apply(&shared);
     webprobe_core::scan_config::apply_http_options(&shared, &http);
     // A --config-file's target.scope replaces the project's scope.
@@ -946,6 +1027,10 @@ fn proxy(mut args: Vec<String>) {
     if let Some(oos) = config_oos.clone() {
         net::set_out_of_scope_requests(&shared, oos);
     }
+    // And its connection timeouts.
+    if let Some(t) = config_timeouts {
+        webprobe_core::dns::set_project_timeouts(t);
+    }
     // #1007: the user's enabled library BChecks run here too.
     webprobe_core::bcheck_library::install(
         &shared,
@@ -953,8 +1038,12 @@ fn proxy(mut args: Vec<String>) {
     );
     apply_scope_lists(&shared, &scope_lists);
     apply_scan_configs(&shared, &scan_configs);
+    // After the config files' resource pool, so the flag wins.
+    if let Some(n) = scan_concurrency {
+        shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
+    }
     let collab_pump = pick_collaborator(collaborator, &collab_args, opened.as_ref())
-        .map(|choice| start_collaborator(&shared, &choice));
+        .map(|choice| start_collaborator(&shared, &choice, collab_timing(opened.as_ref())));
     if api.enabled {
         // Burp serves the REST API from the running app; for the headless
         // binary that is the long-lived proxy mode. The key is never
@@ -1069,15 +1158,27 @@ fn proxy(mut args: Vec<String>) {
 /// AR-02: start the engine's Collaborator worker for `server`
 /// (`webprobe_core::collab_pump`). Exits the process when the server cannot
 /// be registered with.
+/// The poll interval and retention the opened project saves (#1308): the
+/// desktop app applies them to its Collaborator, so a headless run does too.
+fn collab_timing(opened: Option<&project::ProjectData>) -> webprobe_core::collab_pump::Timing {
+    opened
+        .map(|d| webprobe_core::collab_pump::Timing {
+            poll_secs: d.collaborator.poll_secs,
+            retention_secs: d.collaborator.retention_secs,
+        })
+        .unwrap_or_default()
+}
+
 fn start_collaborator(
     shared: &Arc<net::Shared>,
     choice: &CollabChoice,
+    timing: webprobe_core::collab_pump::Timing,
 ) -> webprobe_core::collab_pump::Pump {
     let server = &choice.server;
     if choice.restored {
         eprintln!("{}", egress_note(server));
     }
-    match webprobe_core::collab_pump::start_with_token(shared, server, &choice.token) {
+    match webprobe_core::collab_pump::start_configured(shared, server, &choice.token, timing) {
         Ok(pump) => {
             eprintln!("Collaborator payloads use {}", pump.domain);
             pump
@@ -1230,10 +1331,29 @@ fn pick_collaborator(
     }
 }
 
+/// Says at scan start when the vulnerable-JavaScript check is on but has no
+/// retire.js repository (roadmap review G-4): without it the check reports
+/// nothing, which would otherwise look like a clean result.
+fn vulnerable_js_note(shared: &net::Shared) {
+    let id = scan::retirejs::CH_VULNERABLE_JS.id;
+    if !scan_config::run_config(shared).lock().check_enabled(id) {
+        return;
+    }
+    if let Some(note) = scan::check_note(id) {
+        eprintln!("note: {note}");
+    }
+}
+
 fn scan_urls(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
-    let (_listener, http, _api, scan_configs, config_certs, (config_scope, config_oos)) =
-        load_burp_configs(&flags);
+    let (
+        _listener,
+        http,
+        _api,
+        scan_configs,
+        config_certs,
+        (config_scope, config_oos, config_timeouts),
+    ) = load_burp_configs(&flags);
     let crawl = take_flag(&mut args, "--crawl");
     let report_file = take_opt(&mut args, "--report");
     // Roadmap F-20: JUnit XML beside --report's formats, and a severity
@@ -1263,6 +1383,9 @@ fn scan_urls(mut args: Vec<String>) {
     let project_file = take_opt(&mut args, "--project");
     // S-04: static JavaScript analysis (off unless asked for).
     let static_js = take_static_js(&mut args);
+    // Settings > Scanner > "WebProbe extra checks" (checks Burp does not
+    // have, such as gRPC field injection), off unless asked for.
+    let extra_checks = take_flag(&mut args, "--extra-checks");
     let speed = match take_opt(&mut args, "--speed").as_deref() {
         None => None,
         Some("normal") => Some(1),
@@ -1278,13 +1401,45 @@ fn scan_urls(mut args: Vec<String>) {
         request_files.push(path);
     }
     let request_https = take_flag(&mut args, "--https");
+    // R-16: Burp's API-only scan. Each operation of an OpenAPI / Swagger
+    // JSON, Postman collection or WSDL becomes a request to audit;
+    // --api-base replaces the definition's server URL.
+    let mut api_files = Vec::new();
+    while let Some(path) = take_opt(&mut args, "--api-definition") {
+        api_files.push(path);
+    }
+    let api_base = take_opt(&mut args, "--api-base");
+    // G-6: items Burp saved as XML (Save items) are audited as they are.
+    let mut burp_item_files = Vec::new();
+    while let Some(path) = take_opt(&mut args, "--burp-items") {
+        burp_item_files.push(path);
+    }
     let client_certs = take_client_certs(&mut args);
     let export_ca_dir = take_opt(&mut args, "--export-ca");
     let scope_lists = take_scope_lists(&mut args);
     let extensions = take_extension_args(&mut args, |k| std::env::var(k).ok());
-    if let Some(problem) = leftover_problem(&args, request_files.is_empty()) {
+    if let Some(problem) = scan_leftover_problem(
+        &args,
+        request_files.is_empty() && api_files.is_empty() && burp_item_files.is_empty(),
+    ) {
         usage_because(&problem);
     }
+    let api_requests = api_definition_requests(&api_files, api_base.as_deref());
+    let burp_items: Vec<webprobe_core::net::HistEntry> = burp_item_files
+        .iter()
+        .flat_map(|path| {
+            let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
+                eprintln!("could not read {path}: {e}");
+                std::process::exit(1);
+            });
+            let items = webprobe_core::burp_items::parse(&text).unwrap_or_else(|e| {
+                eprintln!("{path}: {e}");
+                std::process::exit(1);
+            });
+            eprintln!("{path}: {} item(s) to audit", items.len());
+            items
+        })
+        .collect();
     let requests: Vec<Vec<u8>> = request_files
         .iter()
         .map(|path| {
@@ -1320,11 +1475,11 @@ fn scan_urls(mut args: Vec<String>) {
     if let Some(dir) = export_ca_dir.as_deref() {
         export_ca(&shared, dir);
     }
-    if let Some(n) = scan_concurrency {
-        shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
-    }
     if let Some(speed) = speed {
         shared.scan_cfg.speed.store(speed, Ordering::SeqCst);
+    }
+    if extra_checks {
+        shared.scan_cfg.extra_checks.store(true, Ordering::SeqCst);
     }
     // A --config-file's http.http2.enable_http2 gates Hidden HTTP/2 here
     // too, not only in proxy mode.
@@ -1337,6 +1492,10 @@ fn scan_urls(mut args: Vec<String>) {
     if let Some(oos) = config_oos.clone() {
         net::set_out_of_scope_requests(&shared, oos);
     }
+    // And its connection timeouts.
+    if let Some(t) = config_timeouts {
+        webprobe_core::dns::set_project_timeouts(t);
+    }
     // #1007: the user's enabled library BChecks run here too.
     webprobe_core::bcheck_library::install(
         &shared,
@@ -1344,6 +1503,10 @@ fn scan_urls(mut args: Vec<String>) {
     );
     apply_scope_lists(&shared, &scope_lists);
     apply_scan_configs(&shared, &scan_configs);
+    // After the config files' resource pool, so the flag wins.
+    if let Some(n) = scan_concurrency {
+        shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
+    }
     static_js.apply(&shared);
     // The run's settings, scope and certificates are all in place: extensions
     // start now, so their own start-up requests see them.
@@ -1355,7 +1518,7 @@ fn scan_urls(mut args: Vec<String>) {
         eprintln!("{active_checks} Bambda active scan check(s) loaded");
     }
     let pump = pick_collaborator(collaborator, &collab_args, opened.as_ref())
-        .map(|choice| start_collaborator(&shared, &choice));
+        .map(|choice| start_collaborator(&shared, &choice, collab_timing(opened.as_ref())));
     let started = Instant::now();
     let mut sent = Vec::new();
     for (path, raw) in request_files.iter().zip(&requests) {
@@ -1367,6 +1530,14 @@ fn scan_urls(mut args: Vec<String>) {
             }
         }
     }
+    sent.extend(burp_items);
+    for (file, r) in &api_requests {
+        match webprobe_core::crawl::fetch_request(&shared, r.https, &r.raw) {
+            Ok(e) => sent.push(e),
+            Err(why) => eprintln!("{file}: {}: {why}", r.name),
+        }
+    }
+    vulnerable_js_note(&shared);
     if !sent.is_empty() {
         scan::audit_requests(&shared, sent);
     }
@@ -1688,7 +1859,8 @@ fn main() {
     webprobe_core::keystore::set_key_store(std::sync::Arc::new(
         webprobe_core::keystore::OsKeyStore,
     ));
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    // Burp writes `--config-file=FILE`; both spellings are accepted.
+    let mut args: Vec<String> = webprobe_core::util::split_flag_values(std::env::args().skip(1));
     if args.is_empty() {
         usage();
     }
@@ -1923,6 +2095,23 @@ mod tests {
         }
     }
 
+    /// #1308: a headless run polls and keeps interactions as the project
+    /// says, as the desktop app does with it.
+    #[test]
+    fn the_projects_collaborator_timing_reaches_a_headless_run() {
+        assert_eq!(collab_timing(None), Default::default());
+        let mut data = project::ProjectData::default();
+        data.collaborator.poll_secs = Some(30);
+        data.collaborator.retention_secs = Some(3600);
+        assert_eq!(
+            collab_timing(Some(&data)),
+            webprobe_core::collab_pump::Timing {
+                poll_secs: Some(30),
+                retention_secs: Some(3600),
+            }
+        );
+    }
+
     fn collab_args(from_project: bool, env: Option<&str>, file: Option<&str>) -> CollabArgs {
         CollabArgs {
             from_project,
@@ -2108,6 +2297,22 @@ mod tests {
     }
 
     #[test]
+    fn scan_takes_urls_beside_request_files() {
+        let url = strings(&["http://a.test/"]);
+        assert_eq!(scan_leftover_problem(&url, false), None);
+        assert_eq!(scan_leftover_problem(&url, true), None);
+        assert_eq!(scan_leftover_problem(&[], false), None);
+        assert_eq!(
+            scan_leftover_problem(&[], true).as_deref(),
+            Some("no URL to scan")
+        );
+        assert_eq!(
+            scan_leftover_problem(&strings(&["http://a.test/", "--bogus"]), false).as_deref(),
+            Some("unknown option '--bogus'")
+        );
+    }
+
+    #[test]
     fn burp_command_first_ignores_flag_values() {
         // a flag value that happens to be `proxy` is not the command word
         let mut args = strings(&["--config-file", "proxy", "scan"]);
@@ -2146,6 +2351,15 @@ mod tests {
         assert_eq!(flags.user_config_files, vec!["u.json".to_string()]);
         assert!(flags.unpause_spider_and_scanner);
         assert_eq!(args, strings(&["--crawl", "http://x/"]));
+    }
+
+    /// #1313: `proxy` opening an existing project starts paused unless
+    /// `--unpause-spider-and-scanner` is given; a new project never does.
+    #[test]
+    fn proxy_on_an_existing_project_starts_paused_unless_unpaused() {
+        assert!(proxy_starts_paused(true, false));
+        assert!(!proxy_starts_paused(true, true));
+        assert!(!proxy_starts_paused(false, false));
     }
 
     /// --config-file feeds both the proxy listener and R-11's scan
@@ -2318,6 +2532,47 @@ mod tests {
             .map(|issue| issue.name.as_str())
             .collect();
         assert_eq!(names, ["Old stored issue", "Found this run"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `--config-file`'s `project_options.resource_pools` (Burp's own
+    /// export shape) sets the scan pool: its limit, delay and back-off. A
+    /// project saved with a pool gives it back when opened.
+    #[test]
+    fn a_config_files_resource_pool_is_applied() {
+        let dir = std::env::temp_dir().join(format!("webprobe-pool-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("pool.json");
+        std::fs::write(
+            &config,
+            r#"{"project_options":{"resource_pools":{"custom_resource_pools":[],"default_resource_pool":{"auto_backoff":true,"auto_backoff_after_429_status_returned":true,"auto_backoff_after_503_status_returned":true,"concurrent_request_limit":3,"concurrent_request_limit_enabled":true,"custom_auto_backoff_status_codes":[],"custom_auto_backoff_status_codes_enabled":false,"name":"Default resource pool","throttle_interval_enabled":true,"throttle_interval_millis":750,"throttle_random_enabled":false}}}}"#,
+        )
+        .unwrap();
+        let mut args = strings(&["--config-file", config.to_str().unwrap()]);
+        let flags = take_burp_flags(&mut args);
+        let (_listener, _http, _api, configs, _certs, _scope) = load_burp_configs(&flags);
+        assert!(
+            scan_library::not_applied_options_import(&configs.iter().collect::<Vec<_>>())
+                .is_empty(),
+            "every pool key is applied"
+        );
+        let shared = net::Shared::in_memory();
+        apply_scan_configs(&shared, &configs);
+        let pool = webprobe_core::resource_pool::pool_state(&shared).options();
+        assert_eq!(shared.scan_cfg.concurrency(), 3);
+        assert!(pool.throttle_interval_enabled && pool.auto_backoff_after_503_status_returned);
+        assert_eq!(pool.throttle_interval_millis, 750);
+
+        let path = dir.join("pool.webprobe");
+        let mut data = project::ProjectData::default();
+        data.scanner.resource_pool = Some(pool.clone());
+        project::save(&path, &data).unwrap();
+        let fresh = net::Shared::in_memory();
+        open_project(&fresh, Some(path.to_str().unwrap())).expect("project opens");
+        assert_eq!(
+            webprobe_core::resource_pool::pool_state(&fresh).options(),
+            pool
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

@@ -63,6 +63,10 @@ pub enum ProjectError {
     #[error("not a WebProbe project file {label}: missing \"{magic} <version>\" header")]
     MissingHeader { label: String, magic: &'static str },
     #[error(
+        "{label} looks like a Burp Suite project file. WebProbe cannot read Burp's binary project format. In Burp, select the items you need (Proxy history or Target site map) and use Save items to write them as XML, then import that file in WebProbe with Project > Import Burp items (XML)."
+    )]
+    BurpProject { label: String },
+    #[error(
         "not a WebProbe project file {label}: wrong magic header {header:?} (expected {magic:?})"
     )]
     WrongMagic {
@@ -1575,6 +1579,9 @@ pub struct ProjectLoggerEntry {
     /// identity, design D1); older files load with `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub item_uuid: Option<String>,
+    /// The scan task whose Scanner sent the row (0 or absent: none).
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub task: u64,
 }
 
 /// One Organizer item: a request the user pinned for later.
@@ -2033,6 +2040,40 @@ pub struct ProjectScanTask {
     /// older files: the Dashboard then says it was not recorded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub config_name: Option<String>,
+    /// How an ended task ended ("finished" or "cancelled"); absent for a
+    /// task still open. As Burp, an ended task stays on the Dashboard of
+    /// the reopened project, with its counts, and is not run again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<String>,
+    /// An ended task's counts: items audited and in all, issues, failed
+    /// requests and scanner requests sent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub counts: Option<ProjectTaskCounts>,
+}
+
+/// What an ended task's card and Summary show.
+#[derive(Clone, Default, Serialize, Deserialize, PartialEq, Eq, Debug)]
+pub struct ProjectTaskCounts {
+    #[serde(default)]
+    pub done: usize,
+    #[serde(default)]
+    pub total: Option<usize>,
+    #[serde(default)]
+    pub issues_found: usize,
+    #[serde(default)]
+    pub errors: usize,
+    #[serde(default)]
+    pub requests: usize,
+    #[serde(default)]
+    pub created: u64,
+    #[serde(default)]
+    pub finished: Option<u64>,
+}
+
+/// Tasks the project keeps: every one but an agent task (the agent journal
+/// is its record, F-22 D1).
+fn kept_task(t: &crate::tasks::ScanTask) -> bool {
+    !matches!(t.kind, crate::tasks::TaskKind::Agent(_))
 }
 
 impl ProjectScanTask {
@@ -2042,11 +2083,11 @@ impl ProjectScanTask {
     pub fn save_all(shared: &crate::net::Shared) -> Vec<Self> {
         let tasks = shared.tasks.lock().clone();
         let mut saved = Self::save_tasks(&tasks);
-        for (s, t) in saved
-            .iter_mut()
-            .zip(tasks.iter().filter(|t| t.state.is_open()))
-        {
+        for (s, t) in saved.iter_mut().zip(tasks.iter().filter(|t| kept_task(t))) {
             s.settings = crate::tasks::settings_of(shared, t.id).map(|x| x.to_saved());
+            if let Some(c) = s.counts.as_mut() {
+                c.requests = shared.scan.sends_of(t.id);
+            }
         }
         saved
     }
@@ -2054,14 +2095,27 @@ impl ProjectScanTask {
     fn save_tasks(tasks: &[crate::tasks::ScanTask]) -> Vec<Self> {
         tasks
             .iter()
-            .filter(|t| t.state.is_open())
             // Agent tasks are never saved with the project: the agent
             // journal is their durable record, and an unfinished one is
             // journaled as interrupted, never auto-resumed (F-22 D1).
-            .filter(|t| !matches!(t.kind, crate::tasks::TaskKind::Agent(_)))
+            .filter(|t| kept_task(t))
             .map(|t| {
                 let paused = t.state == crate::tasks::TaskState::Paused;
-                match &t.kind {
+                let ended = match t.state {
+                    crate::tasks::TaskState::Finished => Some("finished".to_string()),
+                    crate::tasks::TaskState::Cancelled => Some("cancelled".to_string()),
+                    _ => None,
+                };
+                let counts = ended.is_some().then_some(ProjectTaskCounts {
+                    done: t.done,
+                    total: t.total,
+                    issues_found: t.issues_found,
+                    errors: t.errors,
+                    requests: 0,
+                    created: t.created,
+                    finished: t.finished,
+                });
+                let saved = match &t.kind {
                     crate::tasks::TaskKind::Audit(e) => ProjectScanTask {
                         name: t.name.clone(),
                         entries: e.iter().map(ProjectHistory::from_entry).collect(),
@@ -2070,6 +2124,8 @@ impl ProjectScanTask {
                         paused,
                         settings: None,
                         config_name: t.config_name.clone(),
+                        ended: None,
+                        counts: None,
                         crawl_only: false,
                     },
                     crate::tasks::TaskKind::Single { entry, .. } => ProjectScanTask {
@@ -2080,6 +2136,8 @@ impl ProjectScanTask {
                         paused,
                         settings: None,
                         config_name: t.config_name.clone(),
+                        ended: None,
+                        counts: None,
                         crawl_only: false,
                     },
                     crate::tasks::TaskKind::CrawlAudit { urls, audit_only } => ProjectScanTask {
@@ -2091,6 +2149,8 @@ impl ProjectScanTask {
                         paused,
                         settings: None,
                         config_name: t.config_name.clone(),
+                        ended: None,
+                        counts: None,
                     },
                     crate::tasks::TaskKind::Crawl { urls } => ProjectScanTask {
                         name: t.name.clone(),
@@ -2101,11 +2161,18 @@ impl ProjectScanTask {
                         paused,
                         settings: None,
                         config_name: t.config_name.clone(),
+                        ended: None,
+                        counts: None,
                     },
                     // Filtered above; the match still wants the arm.
                     crate::tasks::TaskKind::Agent(_) => {
                         unreachable!("agent tasks are filtered before save")
                     }
+                };
+                ProjectScanTask {
+                    ended,
+                    counts,
+                    ..saved
                 }
             })
             .collect()
@@ -2134,6 +2201,33 @@ impl ProjectScanTask {
                 Some(saved) => crate::tasks::TaskScanSettings::from_saved(saved),
                 None => crate::tasks::TaskScanSettings::current(shared),
             };
+            if let Some(ended) = &s.ended {
+                let state = if ended == "cancelled" {
+                    crate::tasks::TaskState::Cancelled
+                } else {
+                    crate::tasks::TaskState::Finished
+                };
+                let c = s.counts.clone().unwrap_or_default();
+                let id = crate::tasks::insert_ended(
+                    shared,
+                    crate::tasks::ScanTask {
+                        id: 0,
+                        name: s.name.clone(),
+                        kind,
+                        state,
+                        done: c.done,
+                        total: c.total,
+                        issues_found: c.issues_found,
+                        errors: c.errors,
+                        created: c.created,
+                        finished: c.finished,
+                        config_name: s.config_name.clone(),
+                    },
+                    settings,
+                );
+                shared.scan.set_sends(id, c.requests);
+                continue;
+            }
             let id = if s.paused {
                 crate::tasks::enqueue_paused(shared, s.name.clone(), kind, settings)
             } else {
@@ -2538,6 +2632,10 @@ pub struct ProjectData {
     /// #831: "Drop all out-of-scope requests" and its scope.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub out_of_scope_requests: Option<ProjectOutOfScope>,
+    /// Settings > Network > Connections > Timeouts, in Burp's key names
+    /// (`connections.timeouts`, ms). Absent: Burp's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connection_timeouts: Option<webprobe_support::dns::Timeouts>,
     #[serde(default)]
     pub session_rules: Vec<ProjectSessionRule>,
     /// The session-handling cookie jar; absent in older files, which load
@@ -2683,6 +2781,7 @@ impl Default for ProjectData {
             scope_advanced_mode: false,
             scope_advanced: Vec::new(),
             out_of_scope_requests: None,
+            connection_timeouts: None,
             session_rules: Vec::new(),
             cookie_jar: None,
             intercept_rules: None,
@@ -2935,6 +3034,7 @@ pub fn apply_settings(current: &ProjectData, settings: &ProjectData) -> ProjectD
         collaborator: settings.collaborator.clone(),
         upstream: settings.upstream.clone(),
         upstream_rules: settings.upstream_rules.clone(),
+        connection_timeouts: settings.connection_timeouts,
         listener_port: settings.listener_port,
         scanner: settings.scanner.clone(),
         proxy: settings.proxy.clone(),
@@ -3084,22 +3184,19 @@ fn save_impl(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), Proj
     // private (0600) must not become world-readable on the next save.
     // A new project is private from its first save: it holds captured
     // traffic, cookies and findings.
-    match std::fs::metadata(path) {
-        Ok(meta) => {
-            let _ = file.set_permissions(meta.permissions());
-        }
-        Err(_) => {
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                if let Err(source) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
-                    drop(file);
-                    let _ = std::fs::remove_file(&temporary);
-                    return Err(ProjectError::CreateTemporary {
-                        path: temporary.clone(),
-                        source,
-                    });
-                }
+    if let Ok(meta) = std::fs::metadata(path) {
+        let _ = file.set_permissions(meta.permissions());
+    } else {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Err(source) = file.set_permissions(std::fs::Permissions::from_mode(0o600)) {
+                drop(file);
+                let _ = std::fs::remove_file(&temporary);
+                return Err(ProjectError::CreateTemporary {
+                    path: temporary.clone(),
+                    source,
+                });
             }
         }
     }
@@ -3411,6 +3508,7 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
             .map(ProjectOutOfScope::to_setting)
             .unwrap_or_default(),
     );
+    webprobe_support::dns::set_project_timeouts(data.connection_timeouts.unwrap_or_default());
     *shared.mr.request.lock() = rules_of(&data.match_request, "request");
     *shared.mr.response.lock() = rules_of(&data.match_response, "response");
     *shared.scope.lock() = crate::net::ScopeRules::with_advanced(
@@ -3479,6 +3577,8 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
             .clamp(1, crate::net::MAX_SCAN_CONCURRENCY),
         Ordering::SeqCst,
     );
+    crate::resource_pool::pool_state(shared)
+        .set_options(s.resource_pool.clone().unwrap_or_default());
     *shared.streaming().lock() = data.proxy.streaming_responses.clone();
     crate::scan_config::apply_http_options(
         shared,
@@ -3660,8 +3760,19 @@ fn check_supported(version: u32, label: &str) -> Result<(), ProjectError> {
     Ok(())
 }
 
+/// A binary file (a NUL byte in its first 4 KiB): a Burp project, never a
+/// WebProbe one, which is text.
+fn looks_binary(bytes: &[u8]) -> bool {
+    bytes.iter().take(4096).any(|b| *b == 0)
+}
+
 /// Parse a project document from raw bytes, validating the header and version.
 fn decode(bytes: &[u8], label: &str) -> Result<ProjectData, ProjectError> {
+    if looks_binary(bytes) {
+        return Err(ProjectError::BurpProject {
+            label: label.to_string(),
+        });
+    }
     let text = std::str::from_utf8(bytes).map_err(|source| ProjectError::ParseNotUtf8 {
         label: label.to_string(),
         source,
@@ -3732,6 +3843,19 @@ static TEMPORARY_SEQUENCE: AtomicU64 = AtomicU64::new(0);
 
 #[cfg(test)]
 mod tests {
+    /// G-6: a binary file (a Burp project) gets the message that names the
+    /// import path, not a UTF-8 or header error.
+    #[test]
+    fn a_burp_project_file_gets_an_actionable_message() {
+        let mut burp = b"\x00\x00\x00\x01burp project".to_vec();
+        burp.extend_from_slice(&[0xff, 0xfe, 0x00]);
+        let Err(err) = decode(&burp, "old.burp") else {
+            panic!("a binary file decoded");
+        };
+        assert!(matches!(err, ProjectError::BurpProject { .. }), "{err}");
+        assert!(err.to_string().contains("Import Burp items (XML)"), "{err}");
+    }
+
     /// F-26 (#1317): the stable item identity round-trips through the file
     /// when present, and a file written before the field existed still
     /// loads with `None` (serde default, AGENTS.md rule).
@@ -4332,6 +4456,7 @@ mod tests {
     fn sample() -> ProjectData {
         ProjectData {
             out_of_scope_requests: None,
+            connection_timeouts: None,
             audit_log: Vec::new(),
             intruder_tabs: Vec::new(),
             intruder_active: None,
@@ -4533,6 +4658,7 @@ mod tests {
                 source: "proxy".into(),
                 hist_id: Some(7),
                 item_uuid: None,
+                task: 4,
             }],
             organizer: vec![ProjectOrganizerItem {
                 id: 19,
@@ -4706,6 +4832,8 @@ mod tests {
                     settings: None,
                     config_name: Some("Audit checks - critical issues only".into()),
                     crawl_only: false,
+                    ended: None,
+                    counts: None,
                 }],
             },
             layout: ProjectLayout {
@@ -4867,6 +4995,10 @@ mod tests {
             skip_duplicates: true,
             paused: true,
             taken: vec!["https:a.test:443:GET:/:".into()],
+            crawl: crate::net::LiveCrawlOptions {
+                add_all_urls: true,
+                ..Default::default()
+            },
         };
         let tasks = ProjectTasks {
             live_tasks: vec![task.clone()],
@@ -6356,6 +6488,32 @@ mod engine_restore_tests {
         data
     }
 
+    /// Connection timeouts are saved in Burp's key names, and a file from
+    /// before they were saved loads with Burp's defaults.
+    #[test]
+    fn connection_timeouts_are_saved_and_an_older_file_has_none() {
+        let t = webprobe_support::dns::Timeouts {
+            connect_timeout: 10_000,
+            normal_timeout: 0,
+            ..Default::default()
+        };
+        let data = ProjectData {
+            connection_timeouts: Some(t),
+            ..ProjectData::default()
+        };
+        let json = serde_json::to_value(&data).unwrap();
+        assert_eq!(json["connection_timeouts"]["connect_timeout"], 10_000);
+        let back: ProjectData = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(back.connection_timeouts, Some(t));
+        let mut older = json;
+        older.as_object_mut().unwrap().remove("connection_timeouts");
+        let back: ProjectData = serde_json::from_value(older).unwrap();
+        assert_eq!(back.connection_timeouts, None);
+        // "Load settings from project" carries them.
+        let applied = apply_settings(&ProjectData::default(), &data);
+        assert_eq!(applied.connection_timeouts, Some(t));
+    }
+
     #[test]
     fn an_opened_project_gives_the_engine_its_settings_and_its_history() {
         let shared = crate::net::Shared::in_memory();
@@ -6608,4 +6766,8 @@ mod intruder_settings_tests {
         assert_eq!(s.pool.delay_ms, AttackSettings::default().pool.delay_ms);
         assert_eq!(s.grep_match, AttackSettings::default().grep_match);
     }
+}
+
+fn is_zero_u64(v: &u64) -> bool {
+    *v == 0
 }

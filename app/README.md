@@ -51,7 +51,7 @@ feature that needs it says what is missing, where it looked and how to provide i
 | `WEBPROBE_BURP_RESOURCES` | a `resources/` directory extracted from burpsuite.jar (`unzip burpsuite.jar 'resources/*'`) | — |
 | `WEBPROBE_KB_DIR` | issue texts for reports | `$WEBPROBE_BURP_RESOURCES/KnowledgeBase/Issues`, `~/.config/webprobe/KnowledgeBase/Issues`, `<data>/KnowledgeBase/Issues` |
 | `WEBPROBE_WORDLIST_DIR` | content discovery wordlists (`*.pay`) | `…/PayloadStrings` in the same places |
-| `WEBPROBE_RETIREJS` | a retire.js `jsrepository.json` | `…/RetireJS/retirejs_repository.json` or `jsrepository.json` in the same places |
+| `WEBPROBE_RETIREJS` | a retire.js `jsrepository.json` for "Vulnerable JavaScript dependency"; read from burpsuite.jar when there is one. Without a jar, one step: `mkdir -p ~/.config/webprobe/RetireJS && curl -o ~/.config/webprobe/RetireJS/jsrepository.json https://raw.githubusercontent.com/RetireJS/retire.js/master/repository/jsrepository-v4.json`. A headless scan says at start when the check has no repository. | `…/RetireJS/retirejs_repository.json` or `jsrepository.json` in the same places |
 | `WEBPROBE_BURP_JAR` | Montoya API classes for Java extensions (burpsuite.jar or montoya-api.jar; not shipped, its licence is PortSwigger's) | `~/.config/webprobe/montoya-api.jar`, `~/.m2/.../montoya-api/<newest>/`, `$WEBPROBE_BURP_HOME`, `/opt/BurpSuite*`, `~/BurpSuite*` |
 | `WEBPROBE_JAVA` | `java` 22+ for Java (Montoya) extensions | `$JAVA_HOME/bin/java`, `java` on `$PATH` |
 | `WEBPROBE_CHROMIUM`, `WEBPROBE_BURP_BROWSER` | browser for the crawler / Open browser | `/usr/bin/chromium` etc., Burp's `burpbrowser/` |

@@ -236,7 +236,9 @@ fn a_real_delay_on_loopback_is_confirmed_with_a_shrunk_second() {
     };
     assert_eq!(hit.db, Db::MsSql);
     assert_eq!(hit.payload, "' waitfor delay'0:0:20'--");
-    assert!(hit.sent.probe.elapsed_ms >= 200);
+    // A delay that outlasts the probe's timeout counts too, as in Burp:
+    // macOS's coarser timers make the 200 ms sleep run past it there.
+    assert!(hit.sent.probe.timed_out || hit.sent.probe.elapsed_ms >= 200);
     // MySQL's two quoted Fast payloads miss with one request each.
     assert_eq!(lb.sends, 2 + 1 + 2 * 2);
 }

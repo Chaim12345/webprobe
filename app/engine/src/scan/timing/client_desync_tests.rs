@@ -67,6 +67,9 @@ enum Server {
     HonoursLength,
     /// Waits for the body this long, then answers 408 and keeps the connection.
     BodyTimeout(u64),
+    /// Answers the first request with `Connection: close`, then half-closes
+    /// cleanly (a FIN, no reset) and drains whatever else arrives.
+    ClosesAfterAnswer,
 }
 
 fn serve(kind: Server) -> u16 {
@@ -81,6 +84,17 @@ fn serve(kind: Server) -> u16 {
 }
 
 fn connection(kind: Server, mut s: TcpStream) {
+    if let Server::ClosesAfterAnswer = kind {
+        let mut chunk = [0u8; 4096];
+        let _ = s.read(&mut chunk);
+        let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        let _ = s.shutdown(std::net::Shutdown::Write);
+        // Read on until the client goes, so closing never resets the
+        // connection: the client sees a clean end of stream.
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        while matches!(s.read(&mut chunk), Ok(n) if n > 0) {}
+        return;
+    }
     let long = Some(Duration::from_secs(10));
     let mut buf = Vec::new();
     let mut pending = String::new();
@@ -104,7 +118,7 @@ fn connection(kind: Server, mut s: TcpStream) {
             .unwrap_or(0);
         let mut timed_out = false;
         match kind {
-            Server::IgnoresLength => {}
+            Server::IgnoresLength | Server::ClosesAfterAnswer => {}
             Server::HonoursLength | Server::BodyTimeout(_) => {
                 let wait = match kind {
                     Server::BodyTimeout(ms) => Some(Duration::from_millis(ms)),
@@ -208,6 +222,18 @@ fn run(kind: Server) -> (Option<Hit<Exchange>>, GadgetCache) {
     let original = REQ.replace("Host: h", &format!("Host: {host}"));
     let hit = run_client_desync(&mut net, &original, &host, WAITS, &mut cache, &mut rnd);
     (hit, cache)
+}
+
+/// A server that closes the connection after its answer gives request 2
+/// nothing: a clean end of stream is no response, so nothing is reported.
+/// It used to read as an empty response 2 and raise a tentative issue
+/// whenever the close arrived as a FIN rather than a reset (CI on #1452).
+#[test]
+fn a_server_that_closes_after_answering_is_not_reported() {
+    for _ in 0..5 {
+        let (hit, _) = run(Server::ClosesAfterAnswer);
+        assert!(hit.is_none(), "reported against a closing server");
+    }
 }
 
 /// A server that ignores Content-Length on a keep-alive POST answers both

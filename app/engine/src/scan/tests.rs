@@ -1,5 +1,47 @@
 // Split from scan.rs (L5, issue #35): the file's cfg(test) suite.
 // Every item in this file is test-only code gated by #[cfg(test)] in mod.rs.
+/// #1299: mail sent to a plain external-interaction payload (no SMTP
+/// header injection in play) is Burp's "External service interaction
+/// (SMTP)": high, certain, reported once, and the payload stays live for
+/// its DNS and HTTP interactions.
+#[test]
+fn smtp_to_a_plain_payload_is_an_external_service_interaction() {
+    use webprobe_collab::collaborator::{Interaction, InteractionDetail, SmtpInteraction};
+    let shared = net::Shared::in_memory();
+    let base = ScanIssue {
+        host: "127.0.0.1:1".into(),
+        path: "/contact".into(),
+        ..Default::default()
+    };
+    shared.oob.register("tokmail".to_string(), None, base);
+    let mail = |id| Interaction {
+        id,
+        at: 0,
+        source: "127.0.0.1".into(),
+        token: Some("tokmail".into()),
+        detail: InteractionDetail::Smtp(SmtpInteraction::default()),
+    };
+    assert_eq!(match_oob_interactions(&shared, &[mail(1)]), 1);
+    assert_eq!(
+        match_oob_interactions(&shared, &[mail(2)]),
+        0,
+        "a second mail is not a second issue"
+    );
+    let issues = shared.issues.lock();
+    let issue = issues
+        .iter()
+        .find(|i| i.name == "External service interaction (SMTP)")
+        .expect("the SMTP interaction issue");
+    assert_eq!(issue.sev, "high");
+    assert_eq!(issue.confidence, "Certain");
+    assert_eq!(issue.path, "/contact");
+    drop(issues);
+    assert!(
+        !shared.oob.is_pending_empty(),
+        "a plain payload is retired only after DNS and HTTP"
+    );
+}
+
 /// Collaborator matching lives in the engine and needs no UI: a plain
 /// external-interaction id raises one issue per interaction type and is
 /// retired after DNS and HTTP; a kind-bound id (SMTP) raises its own
@@ -3141,9 +3183,6 @@ const CHARACTERISATION_ISSUES: &[(&str, &str, &str, &str)] = &[
         "Tentative",
         "/search",
     ),
-    // #1419: /search answers without reading a declared body, so the pair's
-    // second request gets its own response on the same connection.
-    ("Client-side desync", "high", "Tentative", "/search"),
     ("Cross-origin resource sharing", "info", "Certain", "/board"),
     ("Cross-origin resource sharing", "info", "Certain", "/go"),
     ("Cross-origin resource sharing", "info", "Certain", "/item"),
@@ -5781,6 +5820,146 @@ fn a_scan_with_login_credentials_reaches_a_page_behind_the_login() {
     );
 }
 
+/// scanner.audit_optimization.maintain_session: a session that expires
+/// during an item's audit is noticed after the item (its request now gets
+/// the login page), the scan logs in again and audits the item once more
+/// with the new session. With the setting off it logs in once only.
+#[test]
+fn a_session_lost_during_the_audit_is_restored() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::AtomicUsize;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let logins = Arc::new(AtomicUsize::new(0));
+    let used = Arc::new(webprobe_support::sync::Mutex::new(
+        std::collections::HashMap::<String, usize>::new(),
+    ));
+    let fresh_sid_seen = Arc::new(AtomicUsize::new(0));
+    {
+        let (logins, used, fresh) = (logins.clone(), used.clone(), fresh_sid_seen.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { break };
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut got = Vec::new();
+                let mut buf = [0u8; 4096];
+                while let Ok(n) = s.read(&mut buf) {
+                    if n == 0 {
+                        break;
+                    }
+                    got.extend_from_slice(&buf[..n]);
+                    let text = String::from_utf8_lossy(&got);
+                    if let Some(h) = text.find("\r\n\r\n") {
+                        let len = text[..h]
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|v| v.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if got.len() >= h + 4 + len {
+                            break;
+                        }
+                    }
+                }
+                let req = String::from_utf8_lossy(&got).into_owned();
+                let target = req
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or_default()
+                    .to_string();
+                let path = target.split('?').next().unwrap_or("/").to_string();
+                let sid = req
+                    .lines()
+                    .filter(|l| l.to_ascii_lowercase().starts_with("cookie:"))
+                    .find_map(|l| l.split("sid=").nth(1))
+                    .map(|v| v.split(';').next().unwrap_or("").trim().to_string());
+                // A session is good for 4 requests to the account page.
+                let logged_in = path == "/account"
+                    && sid.as_ref().is_some_and(|sid| {
+                        let mut used = used.lock();
+                        let n = used.entry(sid.clone()).or_insert(0);
+                        *n += 1;
+                        let real = sid.len() > 1 && sid[1..].bytes().all(|b| b.is_ascii_digit());
+                        if real && sid != "s1" {
+                            fresh.fetch_add(1, Ordering::SeqCst);
+                        }
+                        sid.starts_with('s') && *n <= 4
+                    });
+                let page = |body: &str| {
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                };
+                let login_page = page(
+                    "<html><body><form method=\"post\" action=\"/session\">\
+                     <input type=\"text\" name=\"username\">\
+                     <input type=\"password\" name=\"password\">\
+                     </form></body></html>",
+                );
+                let resp = match path.as_str() {
+                    "/" => page("<html><body><a href=\"/login\">Log in</a></body></html>"),
+                    "/login" => login_page,
+                    "/session" if req.ends_with("username=alice&password=pw") => {
+                        let n = logins.fetch_add(1, Ordering::SeqCst) + 1;
+                        format!(
+                            "HTTP/1.1 302 Found\r\nLocation: /account?q=1\r\nSet-Cookie: sid=s{n}; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        )
+                    }
+                    "/account" if logged_in => page("<html><body>your account</body></html>"),
+                    "/account" => login_page,
+                    _ => "HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                        .to_string(),
+                };
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+    }
+    let run = |maintain: bool| {
+        logins.store(0, Ordering::SeqCst);
+        used.lock().clear();
+        fresh_sid_seen.store(0, Ordering::SeqCst);
+        let shared = Arc::new(net::Shared::in_memory());
+        {
+            let slot = crate::scan_config::shared_config(&shared);
+            let mut c = slot.lock();
+            c.crawl.engine = "none".into();
+            c.maintain_session = maintain;
+            c.crawl.login = Some(crate::crawl_login::LoginCredentials {
+                username: "alice".into(),
+                password: "pw".into(),
+            });
+            for (id, ..) in crate::scan::check_catalogue() {
+                if id != "active.xpath-injection" {
+                    c.disabled_checks.insert(id.into());
+                }
+            }
+        }
+        crawl_and_audit(&shared, &[format!("http://127.0.0.1:{port}/")], false);
+        let restored = shared
+            .events
+            .lock()
+            .iter()
+            .any(|l| l.contains("scan.session.restored"));
+        (
+            restored,
+            logins.load(Ordering::SeqCst),
+            fresh_sid_seen.load(Ordering::SeqCst),
+        )
+    };
+    let (restored, n, fresh) = run(true);
+    assert!(restored, "the lost session was noticed");
+    assert!(n >= 2, "logged in again ({n} logins)");
+    assert!(fresh > 0, "the item was audited again with the new session");
+    let (restored, n, fresh) = run(false);
+    assert!(
+        !restored && n == 1 && fresh == 0,
+        "off: {restored} {n} {fresh}"
+    );
+}
+
 /// #851: a second scan of the same items in the same project audits them
 /// again (a new Burp scan task does): it sends about as many probes as the
 /// first, not none.
@@ -6135,6 +6314,139 @@ fn smtp_header_injection_end_to_end_on_the_local_smtp_listener() {
     assert!(pooled_smtp(&shared, format!("GET {path} HTTP/1.1\r\n\r\n").as_bytes()).is_empty());
 }
 
+/// RV-3 (#1299) from a real send: a newsletter form mails whatever
+/// address it is given, through the local Collaborator's SMTP listener,
+/// and the audit reports Burp's "External service interaction (SMTP)" on
+/// that parameter. Its twin, which never sends mail, reports nothing of
+/// the kind.
+#[test]
+fn a_real_mail_to_a_scan_payload_is_an_smtp_interaction() {
+    use std::io::{Read, Write};
+    let run = |sends_mail: bool| {
+        let mut collab = webprobe_collab::collaborator::CollaboratorState::new();
+        let smtp_port = collab.start_smtp_on(0).expect("SMTP listener");
+        let stocked: Vec<(String, String)> = (0..80)
+            .map(|_| {
+                let p = collab.generate_payload();
+                (p.token, p.dns_name)
+            })
+            .collect();
+        let hosts: Vec<String> = stocked.iter().map(|(_, h)| h.clone()).collect();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { continue };
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut buf = vec![0u8; 16384];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let target = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let to = target
+                    .split_once("to=")
+                    .map(|(_, v)| {
+                        String::from_utf8_lossy(&pct_decode(v.split('&').next().unwrap_or("")))
+                            .into_owned()
+                    })
+                    .unwrap_or_default();
+                // The mailer delivers to the domain in the address (its MX
+                // is the local listener): any stocked payload host.
+                let host = hosts.iter().find(|h| to.contains(h.as_str()));
+                if let (true, Some(host)) = (sends_mail, host)
+                    && let Ok(mut m) = std::net::TcpStream::connect(("127.0.0.1", smtp_port))
+                {
+                    let _ = m.set_read_timeout(Some(std::time::Duration::from_secs(5)));
+                    let mut b = [0u8; 512];
+                    let _ = m.read(&mut b);
+                    for cmd in [
+                        "EHLO shop.test\r\n".to_string(),
+                        "MAIL FROM:<news@shop.test>\r\n".into(),
+                        format!("RCPT TO:<subscriber@{host}>\r\n"),
+                        "DATA\r\n".into(),
+                        "Subject: welcome\r\n\r\nthanks\r\n.\r\n".into(),
+                        "QUIT\r\n".into(),
+                    ] {
+                        let _ = m.write_all(cmd.as_bytes());
+                        let _ = m.read(&mut b);
+                    }
+                }
+                let body = "<html>subscribed</html>";
+                let _ = s.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        let shared = net::Shared::in_memory();
+        shared.oob.set_supplier(true);
+        shared.oob.set_mail(true);
+        shared.oob.stock(stocked);
+        let path = "/subscribe?to=me@example.com";
+        let mut e = entry(path, false, "");
+        e.host = "127.0.0.1".into();
+        e.port = port;
+        e.req_raw = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")
+            .into_bytes()
+            .into();
+        audit_requests(&shared, vec![e]);
+        let mut raised = Vec::new();
+        let t0 = std::time::Instant::now();
+        let wait = std::time::Duration::from_secs(if sends_mail { 10 } else { 2 });
+        while t0.elapsed() < wait {
+            raised.extend(shared.oob.match_new(&collab));
+            if raised
+                .iter()
+                .any(|i| i.name == "External service interaction (SMTP)")
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let mails = collab
+            .interactions()
+            .iter()
+            .filter(|i| i.kind().label() == "SMTP")
+            .count();
+        collab.stop_all();
+        (raised, mails)
+    };
+    let (raised, mails) = run(true);
+    assert!(mails > 0, "the lab delivered no mail");
+    let issue = raised
+        .iter()
+        .find(|i| i.name == "External service interaction (SMTP)")
+        .unwrap_or_else(|| {
+            panic!(
+                "no SMTP interaction issue; raised {:?}",
+                raised.iter().map(|i| &i.name).collect::<Vec<_>>()
+            )
+        });
+    assert_eq!(issue.path, "/subscribe");
+    assert_eq!(
+        (issue.sev.as_str(), issue.confidence.as_str()),
+        ("high", "Certain")
+    );
+    assert!(
+        issue
+            .detail
+            .contains("was submitted in the <b>to</b> parameter"),
+        "{}",
+        issue.detail
+    );
+    let (raised, mails) = run(false);
+    assert_eq!(mails, 0);
+    assert!(
+        !raised
+            .iter()
+            .any(|i| i.name.starts_with("External service interaction (SMTP)")),
+        "{:?}",
+        raised.iter().map(|i| &i.name).collect::<Vec<_>>()
+    );
+}
+
 /// #1303 (F-09): a scan run with the library's passive-only configuration
 /// (the issue selection of Burp's "Audit checks - passive") runs no active
 /// check: it sends at most one request per item (the base response, which
@@ -6186,4 +6498,751 @@ fn a_passive_only_library_config_runs_no_active_checks() {
             issue.name
         );
     }
+}
+
+/// `scanner.error_handling`: a target that answers only the base request
+/// and drops every probe. Two failed checks in a row skip a point, two
+/// skipped points fail the item and the rest of its points are not
+/// audited, so far fewer probes are sent than with the limits off.
+#[test]
+fn a_target_that_stops_answering_fails_the_audit_item() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits = std::sync::Arc::new(AtomicU64::new(0));
+    let counter = hits.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            counter.fetch_add(1, Ordering::SeqCst);
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 16384];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).to_string();
+            let target = head.split_whitespace().nth(1).unwrap_or("/");
+            // The base request only; anything else is dropped unanswered.
+            if head.starts_with("GET ") && target == "/page?a=1&b=2&c=3&d=4&e=5" {
+                let body = "<html><body>ok</body></html>";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        }
+    });
+    let run = |limits: crate::scan_config::AuditErrorHandling| {
+        let shared = net::Shared::in_memory();
+        shared.scan_cfg.concurrency.store(1, Ordering::SeqCst);
+        crate::scan_config::shared_config(&shared)
+            .lock()
+            .audit_errors = limits;
+        let req =
+            format!("GET /page?a=1&b=2&c=3&d=4&e=5 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let entry = HistEntry {
+            item_uuid: None,
+            id: 1,
+            ts: 0,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port,
+            https: false,
+            path: "/page?a=1&b=2&c=3&d=4&e=5".into(),
+            status: "200".into(),
+            resp_len: 0,
+            req_raw: req.into_bytes().into(),
+            resp_raw: None,
+            note: None,
+            highlight: None,
+            audited: false,
+            params: true,
+            edited: false,
+            orig_req: None,
+            orig_resp: None,
+            extension: String::new(),
+            title: String::new(),
+            cookies: String::new(),
+            listener_port: 0,
+            ip: String::new(),
+            diffs: 0,
+            timing: None,
+        };
+        hits.store(0, Ordering::SeqCst);
+        start_active_scan(shared.clone(), entry, &[], &[]);
+        let t0 = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(240) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(!shared.scan.is_busy(), "scan did not finish");
+        let skipped = shared
+            .events
+            .lock()
+            .iter()
+            .filter(|l| l.contains("scan.point_skipped"))
+            .count();
+        (
+            shared.scan.run().item_failed.load(Ordering::SeqCst),
+            skipped,
+            hits.load(Ordering::SeqCst),
+        )
+    };
+    let (failed, skipped, with_limits) = run(Default::default());
+    assert!(
+        failed,
+        "the item failed (skipped {skipped}, probes {with_limits})"
+    );
+    assert_eq!(skipped, 2, "two points skipped, then the item failed");
+    let off = crate::scan_config::AuditErrorHandling {
+        skip_point_after: 0,
+        fail_item_after: 0,
+        ..Default::default()
+    };
+    let (failed, skipped, without) = run(off);
+    assert!(!failed && skipped == 0, "limits off: nothing skipped");
+    assert!(
+        with_limits * 2 < without,
+        "probes with the limits {with_limits}, without {without}"
+    );
+}
+
+/// `scanner.frequently_occurring_insertion_points`: the same cookie on
+/// every item, ignored by the server, gets its full audit only until it is
+/// frequent, then the lightweight one. A cookie the server reflects keeps
+/// getting its full audit, and with the setting off nothing is shortened.
+#[test]
+fn a_frequent_cookie_the_server_ignores_gets_the_lightweight_audit() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::{AtomicU64, Ordering};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let hits = std::sync::Arc::new(AtomicU64::new(0));
+    let counter = hits.clone();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            counter.fetch_add(1, Ordering::SeqCst);
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 16384];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).to_string();
+            // `echo` is reflected; `sid` and everything else are ignored.
+            let echo = head
+                .lines()
+                .find_map(|l| l.strip_prefix("Cookie: "))
+                .and_then(|c| c.split("; ").find_map(|kv| kv.strip_prefix("echo=")))
+                .unwrap_or("")
+                .replace(['<', '>', '"', '\''], "");
+            let body = format!("<html><body>page {echo}</body></html>");
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let run = |cookie: &str, on: bool| {
+        let shared = net::Shared::in_memory();
+        shared.scan_cfg.concurrency.store(1, Ordering::SeqCst);
+        // Only cookies, so the repeated headers do not count here.
+        crate::scan_config::shared_config(&shared)
+            .lock()
+            .frequent_points = crate::scan_config::FrequentPoints {
+            url_params: false,
+            body_params: false,
+            cookies: on,
+            param_name: false,
+            http_headers: false,
+            entire_body: false,
+            url_path_filename: false,
+            url_path_folders: false,
+        };
+        hits.store(0, Ordering::SeqCst);
+        for i in 0..6 {
+            let path = format!("/p{i}");
+            let req = format!(
+                "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: {cookie}\r\n\r\n"
+            );
+            let entry = HistEntry {
+                id: i + 1,
+                method: "GET".into(),
+                host: "127.0.0.1".into(),
+                port,
+                path,
+                status: "200".into(),
+                req_raw: req.into_bytes().into(),
+                params: true,
+                ..Default::default()
+            };
+            start_active_scan(shared.clone(), entry, &[], &[]);
+            let t0 = std::time::Instant::now();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(120) {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert!(!shared.scan.is_busy(), "scan did not finish");
+        }
+        let quick = shared
+            .events
+            .lock()
+            .iter()
+            .filter(|l| l.contains("scan.frequent_point"))
+            .count();
+        // RV-21: the points named by the reflection issues.
+        let points: Vec<String> = shared
+            .issues
+            .lock()
+            .iter()
+            .filter(|i| i.name == "Input returned in response (reflected)")
+            .map(|i| i.insertion_point.clone())
+            .collect();
+        (quick, hits.load(Ordering::SeqCst), points)
+    };
+    let (quick, with, _) = run("sid=abc123", true);
+    // Items 1 to 3 audit it in full; 4 to 6 lightly.
+    assert_eq!(quick, 3, "lightweight audits");
+    let (quick, without, _) = run("sid=abc123", false);
+    assert_eq!(quick, 0);
+    assert!(with < without, "requests with {with}, without {without}");
+    let (quick, _, points) = run("echo=abc123", true);
+    assert_eq!(quick, 0, "a reflected cookie is always audited in full");
+    // Each item's reflection issue names the cookie it came from (RV-21),
+    // which is what marks the point as raised.
+    assert_eq!(points.len(), 6, "one reflection issue per item: {points:?}");
+    assert!(
+        points.iter().all(|p| p == "echo cookie"),
+        "points: {points:?}"
+    );
+}
+
+/// RV-26: a repeated cookie that raises an issue on every item is never
+/// treated as frequent. The server evaluates template expressions in the
+/// `tpl` cookie and otherwise ignores it, so the lightweight audit's probe
+/// alone shows no processing: had the raised items counted as clean, items
+/// 4 to 6 would get only the lightweight audit and no issue.
+#[test]
+fn a_frequent_cookie_that_raises_an_issue_keeps_its_full_audit() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::Ordering;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        let re = regex::Regex::new(r"[{%#\[$]{1,2}(\d+)\*'?(\d+)'?[}%#\]]{1,2}").unwrap();
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 16384];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).to_string();
+            let tpl = head
+                .lines()
+                .find_map(|l| l.strip_prefix("Cookie: "))
+                .and_then(|c| c.split("; ").find_map(|kv| kv.strip_prefix("tpl=")))
+                .unwrap_or("")
+                .to_string();
+            let tpl = util::url_decode(&tpl);
+            // Only a template expression changes the page.
+            let body = if re.is_match(&tpl) {
+                let mut out = tpl.clone();
+                for c in re.captures_iter(&tpl) {
+                    let (x, y): (i64, i64) = (c[1].parse().unwrap(), c[2].parse().unwrap());
+                    out = out.replace(&c[0], &(x * y).to_string());
+                }
+                format!("<html><body>hello {out}</body></html>")
+            } else {
+                "<html><body>hello</body></html>".to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let shared = net::Shared::in_memory();
+    shared.scan_cfg.concurrency.store(1, Ordering::SeqCst);
+    {
+        let cfg_slot = crate::scan_config::shared_config(&shared);
+        let mut cfg = cfg_slot.lock();
+        for (id, ..) in crate::scan::check_catalogue() {
+            if id != "active.server-side-template-injection" {
+                cfg.disabled_checks.insert(id.into());
+            }
+        }
+        cfg.frequent_points = crate::scan_config::FrequentPoints {
+            url_params: false,
+            body_params: false,
+            cookies: true,
+            param_name: false,
+            http_headers: false,
+            entire_body: false,
+            url_path_filename: false,
+            url_path_folders: false,
+        };
+    }
+    for i in 0..6 {
+        let path = format!("/p{i}");
+        let req =
+            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: tpl=abc123\r\n\r\n");
+        let entry = HistEntry {
+            id: i + 1,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path,
+            status: "200".into(),
+            req_raw: req.into_bytes().into(),
+            params: true,
+            ..Default::default()
+        };
+        start_active_scan(shared.clone(), entry, &[], &[]);
+        let t0 = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(120) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!shared.scan.is_busy(), "scan did not finish");
+    }
+    let quick = shared
+        .events
+        .lock()
+        .iter()
+        .filter(|l| l.contains("scan.frequent_point"))
+        .count();
+    let points: Vec<(String, String)> = shared
+        .issues
+        .lock()
+        .iter()
+        .filter(|i| i.name == "Server-side template injection")
+        .map(|i| (i.path.clone(), i.insertion_point.clone()))
+        .collect();
+    assert_eq!(quick, 0, "lightweight audits; issues {points:?}");
+    assert_eq!(points.len(), 6, "one issue per item: {points:?}");
+    assert!(points.iter().all(|(_, p)| p == "tpl cookie"), "{points:?}");
+}
+
+/// RV-21: a check that builds its issue with plain `mk` (SQL error
+/// injection) raises on a repeated cookie in every item, and the cookie
+/// keeps its full audit. The issue is stamped with the point that raised
+/// it; without that, items 1 to 3 would count as clean and items 4 to 6
+/// would get only the lightweight audit.
+#[test]
+fn a_frequent_cookie_raising_an_mk_built_issue_keeps_its_full_audit() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::Ordering;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 16384];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).to_string();
+            let q = head
+                .lines()
+                .find_map(|l| l.strip_prefix("Cookie: "))
+                .and_then(|c| c.split("; ").find_map(|kv| kv.strip_prefix("q=")))
+                .map(util::url_decode)
+                .unwrap_or_default();
+            // An unbalanced single quote breaks the query; a double quote
+            // is rejected first, so the lightweight audit's `'"<` probe sees
+            // the normal page and only the SQL check's own payload errors.
+            let body = if q.matches('\'').count() % 2 == 1 && !q.contains('"') {
+                "<html><body>You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version</body></html>"
+            } else {
+                "<html><body>results</body></html>"
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let shared = net::Shared::in_memory();
+    shared.scan_cfg.concurrency.store(1, Ordering::SeqCst);
+    {
+        let cfg_slot = crate::scan_config::shared_config(&shared);
+        let mut cfg = cfg_slot.lock();
+        for (id, ..) in crate::scan::check_catalogue() {
+            if id != "active.sql-injection-error" {
+                cfg.disabled_checks.insert(id.into());
+            }
+        }
+        cfg.frequent_points = crate::scan_config::FrequentPoints {
+            url_params: false,
+            body_params: false,
+            cookies: true,
+            param_name: false,
+            http_headers: false,
+            entire_body: false,
+            url_path_filename: false,
+            url_path_folders: false,
+        };
+    }
+    for i in 0..6 {
+        let path = format!("/p{i}");
+        let req =
+            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: q=abc123\r\n\r\n");
+        let entry = HistEntry {
+            id: i + 1,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path,
+            status: "200".into(),
+            req_raw: req.into_bytes().into(),
+            params: true,
+            ..Default::default()
+        };
+        start_active_scan(shared.clone(), entry, &[], &[]);
+        let t0 = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(120) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!shared.scan.is_busy(), "scan did not finish");
+    }
+    let quick = shared
+        .events
+        .lock()
+        .iter()
+        .filter(|l| l.contains("scan.frequent_point"))
+        .count();
+    let points: Vec<(String, String)> = shared
+        .issues
+        .lock()
+        .iter()
+        .filter(|i| i.name == "SQL injection")
+        .map(|i| (i.path.clone(), i.insertion_point.clone()))
+        .collect();
+    assert_eq!(quick, 0, "lightweight audits; issues {points:?}");
+    assert_eq!(points.len(), 6, "one issue per item: {points:?}");
+    assert!(points.iter().all(|(_, p)| p == "q cookie"), "{points:?}");
+}
+
+/// JWT attacks: a forged token is accepted only when it gets the original
+/// token's response. `/safe` rejects a forged "none" or "jwk" token with an
+/// "unsupported algorithm" 401 that differs from the control's "signature
+/// mismatch" 401; that difference alone once raised both issues.
+#[test]
+fn a_jwt_rejected_with_a_different_message_is_not_accepted() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::Ordering;
+    const HS256: &str = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9";
+    const ALICE: &str = "eyJzdWIiOiJhbGljZSJ9";
+    const SIG: &str = "c2lnbmF0dXJlLWJ5dGVzLWhlcmU";
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 16384];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).to_string();
+            let path = head.split(' ').nth(1).unwrap_or("").to_string();
+            let token = head
+                .lines()
+                .find_map(|l| l.strip_prefix("Authorization: Bearer "))
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            let parts: Vec<&str> = token.split('.').collect();
+            let (status, body) = if parts.len() != 3 {
+                ("401 Unauthorized", "no bearer token")
+            } else if path == "/vuln" {
+                // Never checks the header or the signature.
+                if parts[1] == ALICE {
+                    ("200 OK", "Welcome, alice")
+                } else {
+                    ("401 Unauthorized", "signature mismatch")
+                }
+            } else if parts[0] != HS256 {
+                ("401 Unauthorized", "unsupported algorithm")
+            } else if parts[1] == ALICE && parts[2] == SIG {
+                ("200 OK", "Welcome, alice")
+            } else {
+                ("401 Unauthorized", "signature mismatch")
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let shared = net::Shared::in_memory();
+    shared.scan_cfg.concurrency.store(1, Ordering::SeqCst);
+    {
+        let cfg_slot = crate::scan_config::shared_config(&shared);
+        let mut cfg = cfg_slot.lock();
+        for (id, ..) in crate::scan::check_catalogue() {
+            if !id.starts_with("active.jwt") {
+                cfg.disabled_checks.insert(id.into());
+            }
+        }
+    }
+    for (i, path) in ["/vuln", "/safe"].into_iter().enumerate() {
+        let req = format!(
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAuthorization: Bearer {HS256}.{ALICE}.{SIG}\r\n\r\n"
+        );
+        let entry = HistEntry {
+            id: i as u64 + 1,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: path.into(),
+            status: "200".into(),
+            req_raw: req.into_bytes().into(),
+            ..Default::default()
+        };
+        start_active_scan(shared.clone(), entry, &[], &[]);
+        let t0 = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(120) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!shared.scan.is_busy(), "scan did not finish");
+    }
+    let found: Vec<(String, String)> = shared
+        .issues
+        .lock()
+        .iter()
+        .filter(|i| i.name.starts_with("JWT"))
+        .map(|i| (i.path.clone(), i.name.clone()))
+        .collect();
+    assert!(
+        found.iter().all(|(p, _)| p == "/vuln"),
+        "issues on the safe endpoint: {found:?}"
+    );
+    for name in ["JWT signature not verified", "JWT none algorithm supported"] {
+        assert!(
+            found.iter().any(|(p, n)| p == "/vuln" && n == name),
+            "{name} missing: {found:?}"
+        );
+    }
+}
+
+/// scanner.audit_optimization.skip_ineffective_checks: file path traversal
+/// is not tried on a base value holding a character no file name holds,
+/// and is when the setting is off.
+#[test]
+fn traversal_is_skipped_on_a_value_unlike_a_file_name() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 16384];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).to_string();
+            let target = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+            let file = target
+                .split_once("file=")
+                .map(|(_, v)| pct_decode(v.split('&').next().unwrap_or("")))
+                .unwrap_or_default();
+            let file = file.split(|b| *b == 0).next().unwrap_or(&[]).to_vec();
+            let f = String::from_utf8_lossy(&file);
+            let body = if f.ends_with("/etc/passwd") {
+                "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1::/:/usr/sbin/nologin\n".to_string()
+            } else {
+                "<html><body>no such page</body></html>".to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let found = |skip: bool| {
+        let shared = net::Shared::in_memory();
+        crate::scan_config::shared_config(&shared)
+            .lock()
+            .audit_optimization
+            .skip_ineffective_checks = skip;
+        let path = "/read?file=a%7Cb.txt";
+        let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let entry = HistEntry {
+            id: 1,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: path.into(),
+            status: "200".into(),
+            req_raw: req.into_bytes().into(),
+            params: true,
+            extension: "txt".into(),
+            ..Default::default()
+        };
+        start_active_scan(shared.clone(), entry, &[], &[]);
+        let t0 = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(90) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(!shared.scan.is_busy(), "scan did not finish");
+        shared
+            .issues
+            .lock()
+            .iter()
+            .any(|i| i.name == "File path traversal")
+    };
+    assert!(!found(true), "skipped by default");
+    assert!(found(false), "tried with the setting off");
+}
+
+/// scanner.modifying_parameter_locations: an application that reads a
+/// parameter only from a form body is found through the URL parameter
+/// moved there, and is not when the move is off.
+#[test]
+fn a_url_parameter_moved_to_the_body_is_audited_there() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 16384];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let text = String::from_utf8_lossy(&buf[..n]).to_string();
+            // Only a POST form body's `file` is read; the query is ignored.
+            let body_part = text.split_once("\r\n\r\n").map(|x| x.1).unwrap_or("");
+            let file = if text.starts_with("POST ") {
+                body_part
+                    .split('&')
+                    .find_map(|kv| kv.strip_prefix("file="))
+                    .map(|v| pct_decode(&v.replace('+', " ")))
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
+            let file = file.split(|b| *b == 0).next().unwrap_or(&[]).to_vec();
+            let f = String::from_utf8_lossy(&file);
+            let body = if f.ends_with("/etc/passwd") {
+                "root:x:0:0:root:/root:/bin/bash\ndaemon:x:1:1::/:/usr/sbin/nologin\n".to_string()
+            } else {
+                "<html><body>no such page</body></html>".to_string()
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let found = |moves: bool| {
+        let shared = net::Shared::in_memory();
+        crate::scan_config::shared_config(&shared)
+            .lock()
+            .param_moves
+            .url_to_body = moves;
+        let path = "/read?file=a.txt";
+        let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let entry = HistEntry {
+            id: 1,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: path.into(),
+            status: "200".into(),
+            req_raw: req.into_bytes().into(),
+            params: true,
+            extension: "txt".into(),
+            ..Default::default()
+        };
+        start_active_scan(shared.clone(), entry, &[], &[]);
+        let t0 = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(180) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(!shared.scan.is_busy(), "scan did not finish");
+        shared
+            .issues
+            .lock()
+            .iter()
+            .any(|i| i.name == "File path traversal")
+    };
+    assert!(!found(false), "the query alone is never read");
+    assert!(found(true), "found through the moved parameter");
+}
+
+/// Burp's "Audit checks - critical issues only" selects Perl, Ruby and
+/// Python code injection. The time-based code injection check reports
+/// them, so they have a check, and a selection of only one of them still
+/// runs it.
+#[test]
+fn code_injection_languages_have_the_time_based_check() {
+    for name in [
+        "Perl code injection",
+        "Ruby code injection",
+        "Python code injection",
+        "PHP code injection",
+        "Unidentified code injection",
+    ] {
+        let id = issue_type_id(name) as u32;
+        assert!(
+            checks_for_issue_type(id).contains(&"active.code-injection-time"),
+            "{name}"
+        );
+    }
+    assert_eq!(
+        secondary_issues("active.code-injection-time").count(),
+        4,
+        "PHP, Perl, Ruby, Python"
+    );
+}
+
+/// RV-19: a page listing stored values, one an earlier probe with a stray
+/// quote. In HTML a quote opens a value only after `=`, so the stray quote
+/// must not hide the later form's action: the newest probe is still a form
+/// action (form action hijacking), not a link (link manipulation).
+#[test]
+fn a_stray_quote_in_an_earlier_stored_value_keeps_later_form_actions() {
+    let probe = "https://qwertyui.example/asdfgh";
+    for earlier in [
+        "seed\"",
+        "seed'",
+        "a\" b\"c",
+        "x\"><y z=\"",
+        "seed\"><img src=x onerror=alert(1)>",
+        // The stored values ahead of the probe on BurpSy /st/forms when
+        // the loaded run reported link manipulation instead.
+        "seed\" and false() and \"x\"=\"y",
+    ] {
+        let page = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<!DOCTYPE html><html><body><h1>Saved</h1><form action=\"{earlier}\" method=\"POST\"><input name=\"answer\"><button>Submit</button></form><form action=\"{probe}\" method=\"POST\"><input name=\"answer\"><button>Submit</button></form></body></html>"
+        );
+        let contexts = g11_contexts(page.as_bytes(), probe);
+        assert!(
+            contexts.iter().any(g11_form_action_match),
+            "after {earlier:?}: {contexts:?}"
+        );
+        assert_eq!(
+            g11_link_stored_hit(page.as_bytes(), probe),
+            None,
+            "after {earlier:?}"
+        );
+    }
+}
+
+/// An earlier stored value with an unclosed quoted attribute (`"><x a='`)
+/// swallows the markup up to the next matching quote, as a browser's
+/// tokenizer does; the probe after it is then not seen as a form action.
+/// Pinned so the behaviour is deliberate (sixth review of RV-19).
+#[test]
+fn an_unclosed_quoted_attribute_in_an_earlier_value_hides_later_forms() {
+    let probe = "https://qwertyui.example/asdfgh";
+    let page = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<html><body><form action=\"seed\"><x a='\" method=\"POST\"></form><form action='{probe}' method='POST'></form></body></html>"
+    );
+    let contexts = g11_contexts(page.as_bytes(), probe);
+    assert!(!contexts.iter().any(g11_form_action_match), "{contexts:?}");
 }

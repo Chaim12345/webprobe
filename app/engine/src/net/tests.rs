@@ -2192,6 +2192,7 @@ fn forced_http1_bypasses_the_pooled_h2_connection() {
             want_h2: want,
             strip_connection: true,
             force_h2: false,
+            force_h3: false,
             reuse: Default::default(),
         });
         let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
@@ -5065,6 +5066,7 @@ fn a_senders_own_reuse_choice_overrides_the_project_keep_alive() {
         want_h2: None,
         strip_connection: true,
         force_h2: false,
+        force_h3: false,
         reuse: ConnReuse {
             h1: Some(h1),
             h2: None,
@@ -5734,15 +5736,23 @@ fn write_nonblocking_waits_for_a_slow_reader_and_delivers_everything() {
 fn exchange_times_the_first_and_last_byte_of_the_response() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
+    // The server reports when it actually wrote the head and the body,
+    // counted from reading the request: a loaded runner (macOS CI) can
+    // oversleep the nominal 60 and 150 ms by a lot.
     let server = std::thread::spawn(move || {
         let (mut s, _) = listener.accept().unwrap();
+        let _ = s.set_nodelay(true);
         let mut buf = [0u8; 1024];
         let _ = std::io::Read::read(&mut s, &mut buf);
+        let read_at = std::time::Instant::now();
         std::thread::sleep(std::time::Duration::from_millis(60));
+        let head_at = read_at.elapsed().as_millis() as u64;
         std::io::Write::write_all(&mut s, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n").unwrap();
         std::io::Write::flush(&mut s).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(150));
+        let body_at = read_at.elapsed().as_millis() as u64;
         std::io::Write::write_all(&mut s, b"ok").unwrap();
+        (head_at, body_at)
     });
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
@@ -5755,14 +5765,19 @@ fn exchange_times_the_first_and_last_byte_of_the_response() {
         None,
     )
     .unwrap();
-    server.join().unwrap();
+    let (head_at, body_at) = server.join().unwrap();
     assert!(resp.ends_with(b"ok"));
     let ms = |n: Option<u64>| n.unwrap() / 1_000_000;
     let (start, end) = (ms(timing.start_nanos), ms(timing.end_nanos));
-    assert!((50..200).contains(&start), "start {start} ms");
+    // The first byte is timed at the head, not at the body; the last at
+    // the body.
     assert!(
-        end >= start + 140 && end < 2000,
-        "start {start} ms, end {end} ms"
+        start + 5 >= head_at && start + 50 < body_at,
+        "start {start} ms; head written at {head_at} ms, body at {body_at} ms"
+    );
+    assert!(
+        end + 5 >= body_at && end >= start + 140 && end < body_at + 2000,
+        "start {start} ms, end {end} ms; head at {head_at} ms, body at {body_at} ms"
     );
     assert!(timing.sent_ms >= before && timing.sent_ms <= before + 1000);
 }

@@ -1293,7 +1293,7 @@ impl<S: Read + Write> Conn<S> {
                     }
                     s.done = true;
                 }
-                if !f.payload.is_empty() {
+                if !f.payload.is_empty() && !self.retired {
                     // Flow control counts the whole DATA payload, padding
                     // included, and must be replenished or a body larger
                     // than the initial window stalls. Connection credit is
@@ -1302,22 +1302,20 @@ impl<S: Read + Write> Conn<S> {
                     // by every later stream, so skipping final frames would
                     // drain it over successive requests.
                     let inc = (f.payload.len() as u32).to_be_bytes();
-                    if let Err(e) = write_frame(&mut self.io, FRAME_WINDOW_UPDATE, 0, 0, &inc) {
-                        if f.flags & FLAG_END_STREAM != 0 {
-                            // The response is complete; the peer closed the
-                            // connection underneath the final WINDOW_UPDATE.
-                            // The exchange stands, but the connection is
-                            // dead: never reuse it.
-                            self.retired = true;
-                            return Ok(());
-                        }
-                        return Err(StreamError::fatal(format!("h2 window update: {e}")));
-                    }
+                    let mut credit = write_frame(&mut self.io, FRAME_WINDOW_UPDATE, 0, 0, &inc);
                     // Stream credit is pointless after END_STREAM: the peer
                     // already closed the stream and often the connection.
-                    if f.flags & FLAG_END_STREAM == 0 {
-                        write_frame(&mut self.io, FRAME_WINDOW_UPDATE, 0, f.stream, &inc)
-                            .map_err(|e| StreamError::fatal(format!("h2 window update: {e}")))?;
+                    if credit.is_ok() && f.flags & FLAG_END_STREAM == 0 {
+                        credit = write_frame(&mut self.io, FRAME_WINDOW_UPDATE, 0, f.stream, &inc);
+                    }
+                    if credit.is_err() {
+                        // The peer closed its side under the WINDOW_UPDATE.
+                        // What it already sent (the rest of the body, a
+                        // gRPC trailer) may still be waiting to be read, so
+                        // reading goes on: a read that finds the connection
+                        // gone fails the exchange then. The connection
+                        // takes no further writes and is never reused.
+                        self.retired = true;
                     }
                 }
             }
@@ -2376,6 +2374,65 @@ mod tests {
             written > 24 + 9 + 9,
             "preface + SETTINGS + HEADERS went out"
         );
+    }
+
+    /// A gRPC-shaped answer (DATA, then a trailer that ends the stream)
+    /// whose peer closed its side before the client's WINDOW_UPDATE: what
+    /// the peer already sent is still read and the exchange stands, but the
+    /// connection is never used again.
+    #[test]
+    fn a_closed_peer_under_a_window_update_still_yields_the_sent_answer() {
+        struct ClosedAfterRequest {
+            input: Cursor<Vec<u8>>,
+            closed: bool,
+        }
+        impl Read for ClosedAfterRequest {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                self.input.read(buf)
+            }
+        }
+        impl Write for ClosedAfterRequest {
+            fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+                if buf.len() >= 9 && buf[3] == FRAME_WINDOW_UPDATE {
+                    self.closed = true;
+                }
+                if self.closed {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::BrokenPipe,
+                        "peer closed",
+                    ));
+                }
+                Ok(buf.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let mut enc = Encoder::new();
+        let head = enc.encode(vec![(b":status".as_ref(), b"200".as_ref())]);
+        let trailer = enc.encode(vec![(b"grpc-status".as_ref(), b"0".as_ref())]);
+        let io = ClosedAfterRequest {
+            input: Cursor::new(server_bytes(&[
+                (FRAME_SETTINGS, 0, 0, &[]),
+                (FRAME_HEADERS, FLAG_END_HEADERS, 1, &head),
+                (FRAME_DATA, 0, 1, b"payload"),
+                (
+                    FRAME_HEADERS,
+                    FLAG_END_HEADERS | FLAG_END_STREAM,
+                    1,
+                    &trailer,
+                ),
+            ])),
+            closed: false,
+        };
+        let mut conn = Conn::new(io);
+        let resp = conn
+            .exchange(&get_request(), None)
+            .expect("the answer the peer sent before closing");
+        assert!(resp.starts_with(b"HTTP/1.1 200"));
+        assert!(resp.ends_with(b"payload") || resp.windows(7).any(|w| w == b"payload"));
+        assert!(!conn.idle(), "a connection that lost a write is not reused");
+        assert!(conn.exchange(&get_request(), None).is_err());
     }
 
     #[test]

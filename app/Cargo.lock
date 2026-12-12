@@ -7100,6 +7100,7 @@ dependencies = [
  "keyring",
  "memmap2",
  "polling",
+ "quick-xml",
  "rand 0.8.8",
  "regex",
  "rustls",
@@ -7135,6 +7136,7 @@ dependencies = [
  "webprobe-url-payloads",
  "webprobe-variations",
  "webprobe-xss",
+ "yaml_serde",
 ]
 
 [[package]]

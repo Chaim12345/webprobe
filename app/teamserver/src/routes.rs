@@ -55,7 +55,12 @@ pub fn dispatch(request: &IncomingRequest, state: &ServerState) -> Response {
             _ => Response::json_error(405, "method not allowed"),
         },
         ["v1", "team", "projects", id, "export"] => match request.method.as_str() {
-            "GET" => export(state, id, &account),
+            "GET" => export(
+                state,
+                id,
+                &account,
+                request.path.split_once('?').map_or("", |q| q.1),
+            ),
             _ => Response::json_error(405, "method not allowed"),
         },
         ["v1", "team", "projects", id, "ops"] => match request.method.as_str() {
@@ -68,6 +73,15 @@ pub fn dispatch(request: &IncomingRequest, state: &ServerState) -> Response {
         },
         ["v1", "team", "projects", id, "annotations"] => match request.method.as_str() {
             "GET" => annotations(state, id, &account),
+            _ => Response::json_error(405, "method not allowed"),
+        },
+        ["v1", "team", "projects", id, "audit"] => match request.method.as_str() {
+            "GET" => audit_read(
+                state,
+                id,
+                &account,
+                request.path.split_once('?').map_or("", |q| q.1),
+            ),
             _ => Response::json_error(405, "method not allowed"),
         },
         _ => Response::json_error(404, "not found"),
@@ -156,8 +170,18 @@ fn meta(state: &ServerState, id: &str, account: &str) -> Response {
 }
 
 /// `GET /v1/team/projects/{id}/export`: admins only (design §8 roles);
-/// byte-faithful to the stored snapshot.
-fn export(state: &ServerState, id: &str, account: &str) -> Response {
+/// byte-faithful to the stored snapshot. With `?include=audit` the answer
+/// is a bundle, so a leaving project takes its history with it (§7):
+/// `{"format": EXPORT_BUNDLE_FORMAT, "project": <snapshot text>, "audit":
+/// [every record, oldest first, this export's own record last]}`.
+fn export(state: &ServerState, id: &str, account: &str, query: &str) -> Response {
+    let with_audit = match query {
+        "" => false,
+        "include=audit" => true,
+        _ => {
+            return Response::json_error(400, "the only export option is include=audit");
+        }
+    };
     match store::role_of(&state.data_dir, id, account) {
         Ok(Some(Role::Admin)) => {}
         Ok(Some(_)) => return Response::json_error(403, "export requires the admin role"),
@@ -167,6 +191,23 @@ fn export(state: &ServerState, id: &str, account: &str) -> Response {
     }
     let _guard = state.projects.lock();
     match store::export_project(&state.data_dir, id, account) {
+        Ok(bytes) if with_audit => {
+            let all = store::AuditQuery {
+                limit: usize::MAX,
+                ..Default::default()
+            };
+            match store::read_audit(&state.data_dir, id, &all) {
+                Ok((records, _)) => Response::json(
+                    200,
+                    json!({
+                        "format": EXPORT_BUNDLE_FORMAT,
+                        "project": String::from_utf8_lossy(&bytes),
+                        "audit": records,
+                    }),
+                ),
+                Err(e) => Response::json_error(500, &format!("export failed: {e}")),
+            }
+        }
         Ok(bytes) => Response {
             status: 200,
             content_type: "application/json",
@@ -343,6 +384,57 @@ fn annotations(state: &ServerState, id: &str, account: &str) -> Response {
     )
 }
 
+/// The most audit records one page returns, and the default page.
+const AUDIT_PAGE_MAX: usize = 500;
+/// The `format` tag of an export bundle that carries the audit log.
+pub const EXPORT_BUNDLE_FORMAT: &str = "webprobe-team-export/1";
+const AUDIT_PAGE_DEFAULT: usize = 100;
+
+/// `GET /v1/team/projects/{id}/audit` (design §7 read path): who changed
+/// what, for any member, filtered by `user`, `op` and `item`, paged by
+/// `after` (a sequence number) and `limit`; `next` is the cursor for the
+/// following page, null on the last.
+fn audit_read(state: &ServerState, id: &str, account: &str, query: &str) -> Response {
+    match store::role_of(&state.data_dir, id, account) {
+        Ok(Some(_)) => {}
+        Ok(None) => return Response::json_error(403, "not a member of this project"),
+        Err(StoreError::NotFound(_)) => return Response::json_error(404, "no such project"),
+        Err(e) => return Response::json_error(500, &format!("read failed: {e}")),
+    }
+    let mut q = store::AuditQuery {
+        limit: AUDIT_PAGE_DEFAULT,
+        ..Default::default()
+    };
+    for pair in query.split('&').filter(|pair| !pair.is_empty()) {
+        let (name, value) = pair.split_once('=').unwrap_or((pair, ""));
+        let value = webprobe_support::util::url_decode(&value.replace('+', " "));
+        match name {
+            "after" => match value.parse() {
+                Ok(v) => q.after = v,
+                Err(_) => {
+                    return Response::json_error(
+                        400,
+                        "the after parameter must be a sequence number",
+                    );
+                }
+            },
+            "limit" => match value.parse::<usize>() {
+                Ok(v) if (1..=AUDIT_PAGE_MAX).contains(&v) => q.limit = v,
+                _ => return Response::json_error(400, "the limit parameter must be 1 to 500"),
+            },
+            "user" => q.user = Some(value),
+            "op" => q.op = Some(value),
+            "item" => q.item_uuid = Some(value),
+            _ => return Response::json_error(400, &format!("unknown audit filter {name}")),
+        }
+    }
+    match store::read_audit(&state.data_dir, id, &q) {
+        Ok((records, next)) => Response::json(200, json!({"records": records, "next": next})),
+        Err(StoreError::NotFound(_)) => Response::json_error(404, "no such project"),
+        Err(e) => Response::json_error(500, &format!("read failed: {e}")),
+    }
+}
+
 /// `GET /v1/team/projects/{id}/ops` is the live feed (§9): a long-lived
 /// text/event-stream response the one-shot dispatcher cannot return, so
 /// the HTTP layer asks here first. `Some(Ok)` serves the stream,
@@ -513,6 +605,45 @@ mod tests {
         let uploaded: webprobe_engine::project::ProjectData =
             serde_json::from_slice(&project_doc()).expect("upload parses as a project");
         assert_eq!(parsed.version, uploaded.version);
+
+        // With the audit log: a bundle whose project text is the same
+        // snapshot and whose audit ends with this export's own record.
+        let bundle = dispatch(
+            &request(
+                "GET",
+                &format!("/v1/team/projects/{id}/export?include=audit"),
+                Some(&token),
+                &[],
+            ),
+            &state,
+        );
+        assert_eq!(bundle.status, 200);
+        let bundle: serde_json::Value = serde_json::from_slice(&bundle.body).expect("bundle json");
+        assert_eq!(bundle["format"], EXPORT_BUNDLE_FORMAT);
+        assert_eq!(
+            bundle["project"].as_str().expect("project text").as_bytes(),
+            &exported.body[..],
+            "the bundled project is the byte-faithful snapshot"
+        );
+        let audit = bundle["audit"].as_array().expect("audit");
+        let ops: Vec<&str> = audit.iter().filter_map(|r| r["op"].as_str()).collect();
+        assert_eq!(ops.first(), Some(&"import"), "{ops:?}");
+        assert_eq!(ops[ops.len() - 2..], ["export", "export"], "{ops:?}");
+        let seqs: Vec<u64> = audit.iter().filter_map(|r| r["seq"].as_u64()).collect();
+        assert!(
+            seqs.windows(2).all(|w| w[1] == w[0] + 1),
+            "gap-free: {seqs:?}"
+        );
+        let odd = dispatch(
+            &request(
+                "GET",
+                &format!("/v1/team/projects/{id}/export?include=everything"),
+                Some(&token),
+                &[],
+            ),
+            &state,
+        );
+        assert_eq!(odd.status, 400);
 
         // A malformed body is a 400, and unknown paths stay 404.
         let bad = dispatch(
@@ -834,6 +965,72 @@ mod tests {
             &state,
         );
         assert_eq!(fresh.status, 403);
+    }
+
+    /// F-26 acceptance 2 through the read path (§7): two members annotate
+    /// one item; the audit log names who did what, with before and after
+    /// values, in gap-free order; it filters by user, op and item, pages
+    /// with a cursor, and is closed to non-members.
+    #[test]
+    fn the_audit_log_says_who_changed_what() {
+        let (dir, state, ana) = state_with_account("routes-audit-read");
+        let id = upload_project_with_item(&state, &ana);
+        let accounts = dir.join(crate::accounts::ACCOUNTS_FILE_NAME);
+        let bob = crate::accounts::add(&accounts, "bob").expect("add");
+        let eve = crate::accounts::add(&accounts, "eve").expect("add");
+        store::set_role(&dir, &id, "bob", Role::Annotator).expect("role");
+        let ops = format!("/v1/team/projects/{id}/ops");
+        for (token, body) in [
+            (
+                &ana,
+                &br#"{"op":"add_comment","item_uuid":"item-a","op_id":"a-1","body":"from ana"}"#[..],
+            ),
+            (
+                &bob,
+                &br#"{"op":"add_comment","item_uuid":"item-a","op_id":"b-1","body":"from bob"}"#[..],
+            ),
+        ] {
+            let r = dispatch(&request("POST", &ops, Some(token), body), &state);
+            assert_eq!(r.status, 201, "{}", String::from_utf8_lossy(&r.body));
+        }
+        let read = |token: &str, query: &str| {
+            let r = dispatch(
+                &request(
+                    "GET",
+                    &format!("/v1/team/projects/{id}/audit{query}"),
+                    Some(token),
+                    &[],
+                ),
+                &state,
+            );
+            let v: serde_json::Value = serde_json::from_slice(&r.body).unwrap_or_default();
+            (r.status, v)
+        };
+        let (status, all) = read(&ana, "");
+        assert_eq!(status, 200);
+        let records = all["records"].as_array().expect("records");
+        let seqs: Vec<u64> = records.iter().filter_map(|r| r["seq"].as_u64()).collect();
+        assert_eq!(
+            seqs,
+            (1..=seqs.len() as u64).collect::<Vec<_>>(),
+            "gap-free"
+        );
+        assert_eq!(records[0]["op"], "import");
+        let by_bob = read(&bob, "?user=bob&item=item-a").1;
+        let by_bob = by_bob["records"].as_array().expect("records");
+        assert_eq!(by_bob.len(), 1, "{by_bob:?}");
+        assert_eq!(by_bob[0]["user"], "bob");
+        assert_eq!(by_bob[0]["op"], "add_comment");
+        assert_eq!(by_bob[0]["new"], "from bob");
+        let first = read(&ana, "?op=add_comment&limit=1").1;
+        assert_eq!(first["records"][0]["user"], "ana");
+        let after = first["next"].as_u64().expect("a next page");
+        let second = read(&ana, &format!("?op=add_comment&limit=1&after={after}")).1;
+        assert_eq!(second["records"][0]["user"], "bob");
+        assert!(second["next"].is_null(), "the last page");
+        assert_eq!(read(&eve, "").0, 403, "not a member");
+        assert_eq!(read(&ana, "?limit=0").0, 400);
+        assert_eq!(read(&ana, "?colour=red").0, 400);
     }
 
     /// Read from `stream` until `needle` appears or the deadline passes.

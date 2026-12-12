@@ -349,7 +349,9 @@ pub fn redirect_request(
     let method = words.next().unwrap_or("GET").to_string();
     let original_target = words.next().unwrap_or("/").to_string();
     let mut version = words.next().unwrap_or("HTTP/1.1").to_string();
-    if version.eq_ignore_ascii_case("HTTP/2") && !target.https {
+    if (version.eq_ignore_ascii_case("HTTP/2") || version.eq_ignore_ascii_case("HTTP/3"))
+        && !target.https
+    {
         version = "HTTP/1.1".into();
     }
     let original_url =
@@ -569,6 +571,8 @@ pub fn hop_choice(
     enforce: bool,
 ) -> Option<net::Http2Choice> {
     match tab {
+        // An HTTP/3 request keeps HTTP/3: QUIC has nothing to negotiate
+        // down to on the new server (#1318), so `force_h3` carries over.
         Some(choice) if cross_domain && !enforce => Some(net::Http2Choice {
             want_h2: None,
             force_h2: false,
@@ -5025,6 +5029,16 @@ mod tests {
 /// over HTTP/2; an HTTP/1 request only over HTTP/1 unless "Allow HTTP/2
 /// ALPN override" lets the server pick.
 pub fn http2_choice(req: &str, alpn_override: bool, strip_connection: bool) -> net::Http2Choice {
+    // #1318: WebProbe's HTTP/3 entry: over HTTP/3 only.
+    if crate::reqfmt::is_http3(req) {
+        return net::Http2Choice {
+            want_h2: None,
+            strip_connection,
+            force_h2: false,
+            force_h3: true,
+            reuse: Default::default(),
+        };
+    }
     let want_h2 = if is_http2(req) {
         Some(true)
     } else if alpn_override {
@@ -5036,6 +5050,7 @@ pub fn http2_choice(req: &str, alpn_override: bool, strip_connection: bool) -> n
         want_h2,
         strip_connection,
         force_h2: false,
+        force_h3: false,
         reuse: Default::default(),
     }
 }
@@ -5165,6 +5180,18 @@ mod protocol_tests {
         assert_eq!(http2_choice(&h2, false, true).want_h2, Some(true));
         assert_eq!(http2_choice(r, false, true).want_h2, Some(false));
         assert_eq!(http2_choice(r, true, true).want_h2, None);
+        // #1318: WebProbe's HTTP/3 entry rewrites the version to HTTP/3 and
+        // sends over HTTP/3 only, whatever the ALPN override says.
+        let h3 = crate::reqfmt::with_version(r, "HTTP/3");
+        assert!(crate::reqfmt::is_http3(&h3) && !is_http2(&h3));
+        assert_eq!(crate::reqfmt::with_version(&h3, "HTTP/1.1"), r);
+        for alpn in [false, true] {
+            let c = http2_choice(&h3, alpn, true);
+            assert!(c.force_h3 && !c.force_h2 && c.want_h2.is_none());
+        }
+        assert!(!http2_choice(r, false, true).force_h3);
+        let hop = hop_choice(Some(http2_choice(&h3, false, true)), true, false).unwrap();
+        assert!(hop.force_h3, "a redirect keeps HTTP/3");
         // Burp's behaviour, per the R-12 research notes: a redirection to
         // another service negotiates its protocol unless the protocol choice
         // is enforced.

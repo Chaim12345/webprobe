@@ -14,6 +14,11 @@ scripts/issue-coverage-baseline.json. The check fails when
 - a covered type loses its check (regression), or
 - a listed type gains one (run with --update so the list shrinks for good).
 
+Types a check names but a default scan never raises (DORMANT, each with
+the decision that switched it off) still count as named; the summary also
+says how many types are reachable in a default scan, and --list shows the
+dormant ones with their reason.
+
 Usage: python3 scripts/issue-coverage.py [--update] [--list] [--app DIR]
 """
 import importlib.util, json, os, sys
@@ -50,6 +55,17 @@ DYNAMIC = {
     ],
 }
 STATUSES = ("todo", "decision", "excluded")
+# Types a check names but a default scan never raises: the code path is
+# switched off by a recorded decision. They count as named, and the summary
+# also reports how many are reachable without them.
+DORMANT = [
+    (lambda n: n.endswith("(stored DOM-based)"),
+     "stored DOM variants are opt-in, off by default (scan config stored_dom / --stored-dom; docs/decisions/OWNER-DECISIONS-2026-12-11.md, #1301)"),
+]
+
+
+def dormant_reason(name):
+    return next((why for test, why in DORMANT if test(name)), None)
 
 
 def measure(app):
@@ -111,9 +127,12 @@ def main(argv):
             json.dump(data, fh, indent=2, sort_keys=True); fh.write("\n")
         print(f"issue-coverage: baseline written, {data['covered']} of {data['total']} types named by a check")
         return 0
+    dormant = [n for n in names if n not in missing and dormant_reason(n)]
     if "--list" in argv:
         for n in missing:
             print(f"{old.get(n, {}).get('status', 'unlisted'):9} {n}")
+        for n in dormant:
+            print(f"{'dormant':9} {n}: {dormant_reason(n)}")
     regressed = sorted(set(missing) - set(old))
     gained = sorted(set(old) - set(missing))
     bad_status = sorted(n for n, v in old.items() if v.get("status") not in STATUSES)
@@ -131,7 +150,8 @@ def main(argv):
         print("issue-coverage: FAILED. Coverage improved; run `python3 scripts/issue-coverage.py --update` and commit the baseline.")
         return 1
     by = {s: sum(1 for v in old.values() if v.get("status") == s) for s in STATUSES}
-    print(f"issue-coverage: ok, {covered} of {len(names)} Burp issue types named by a check; "
+    print(f"issue-coverage: ok, {covered} of {len(names)} Burp issue types named by a check, "
+          f"{covered - len(dormant)} reachable in a default scan ({len(dormant)} dormant); "
           f"not covered: {by['todo']} todo, {by['decision']} awaiting a decision, {by['excluded']} excluded")
     return 0
 

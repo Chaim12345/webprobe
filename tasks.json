@@ -3,14 +3,14 @@
   "generated": "2026-11-18",
   "source": "TASKS.md",
   "summary": {
-    "total": 142,
-    "p0": 69,
-    "p1": 44,
-    "p2": 29,
+    "total": 177,
+    "p0": 71,
+    "p1": 64,
+    "p2": 42,
     "by_status": {
-      "done": 140,
-      "rejected": 2,
-      "todo": 0
+      "done": 162,
+      "rejected": 4,
+      "todo": 11
     }
   },
   "tasks": [
@@ -1599,6 +1599,375 @@
       "status": "done",
       "completed": "2026-11-26",
       "evidence": "core/src/burp_config.rs: HttpOptions models project_options.http.http2.enable_http2 (default on), read and written by apply_project_options/export_project_options. The live value sits in ScanConfig::http (the Shared::tool_state slot, so no new net::Shared field, ADR 0002 rule 2). ProjectProxy.http2_enabled saves it with the project; the Settings > Proxy HTTP/2 checkbox, --config-file and Load project options all set it. HiddenHttp2 skips when cx.http2_enabled is off. Tests: hidden_http2_is_skipped_when_the_project_http2_setting_is_off, http2_enable_setting_is_read_from_project_options, project_options_round_trip, project_http2_setting_round_trips, http2_is_on_until_the_project_turns_it_off."
+    },
+    {
+      "id": "RV-1",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Make the coverage gate honest (named vs reachable)",
+      "acceptance": "scripts/issue-coverage.py prints named and reachable counts; dormant types listed with a reason.",
+      "effort": "S",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "scripts/issue-coverage.py DORMANT; PR #1452 section 35. It reports 15 dormant where the review counted 16: the 16th stored DOM type, Client-side SQL injection (stored DOM-based), is already excluded by the owner decision of 2026-11-26 (#260), so it is not counted twice."
+    },
+    {
+      "id": "RV-2",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Drive PR #1452's desktop settings once in the GUI",
+      "acceptance": "A dated qa/ record with one line per setting: set, persisted, took effect.",
+      "effort": "S",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "qa/gui-drive-2026-12-11/README.md: first drive (14 rows) and second drive (11 rows: Settings › Tasks, Python environment, live passive crawl), set / persisted / took effect each; URL-to-body control 94 vs 15 POSTs headless, 79 from the GUI; PR #1452",
+      "notes": "Driven under Xvfb with egui-mcp; record in qa/gui-drive-2026-12-11/README.md (14 settings, 5 bugs found and fixed in commit 121efb53). Reopened after the Fable review and finished with the second drive. Not driven: the team audit panel; several took-effect cells rely on engine tests instead."
+    },
+    {
+      "id": "RV-3",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "SMTP interaction from a real send (#1299)",
+      "acceptance": "A scan test reports External service interaction (SMTP) on the injectable parameter.",
+      "effort": "S",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "engine/src/scan/tests.rs a_real_mail_to_a_scan_payload_is_an_smtp_interaction: a lab mails the address in its to parameter through the local Collaborator SMTP listener; the audit reports External service interaction (SMTP), high/Certain, on to; a twin that sends no mail reports none. PR #1452 section 56."
+    },
+    {
+      "id": "RV-4",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Close and re-scope the stale issues",
+      "acceptance": "Open-issue list matches the review's section 2.",
+      "effort": "S",
+      "status": "done",
+      "notes": "GitHub issue #1453 (tracking #1462). Done 2026-12-12 with the owner's OK: closed #1428, #1316, #1315, #1314, #1296, #610, #262, #1318, #1317, #1301, #1446, #1300, #763 and #1307 (duplicate of #628), each with its evidence; follow-ups #1463 to #1468; re-scope comments on #1308, #1295, #1299, #633, #1303, #1313, #1306."
+    },
+    {
+      "id": "RV-5",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Request counts on the baseline (#763, #609)",
+      "acceptance": "qa/baseline-*/ records WebProbe's request totals beside Burp's.",
+      "effort": "S",
+      "status": "done",
+      "evidence": "qa/baseline-2026-12-12/README.md (totals, scoring, sample split), compare.md, misses.md (triage of every missed row), sample-breakdown.md; f1db9f0c.",
+      "notes": "Burp's figures are from the 2026-12-07 run of Burp 2026.7.3 without DOM analysis or a Collaborator; Burp was not run again. qa/baseline-2026-12-12/: WebProbe sent 371,594 requests for 648 audit runs in 77 min, against Burp's 119,467 (117,470 audit) for 637 items in 63 min on 2026-12-07: about 573 requests per item against 184. It found 93 of 324 vulnerable rows (Burp 78) with 4 false positives (Burp 3). A five-seed sample split by payload shape puts the largest shares on backup-file probes and the User-Agent and Referer header insertion points; Burp's own split needs a Burp run. The run also found and fixed a scan stall under 429 answers (941e1213)."
+    },
+    {
+      "id": "RV-6",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P0",
+      "title": "Shared resource pool across scan tasks",
+      "acceptance": "Concurrent audits never exceed the pool limit in flight.",
+      "effort": "M",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "engine/src/scan_send.rs ScanPermits; pool_tests; engine/src/tasks.rs eight_audit_tasks_share_the_default_pool_fairly (eight real audit tasks, default limit 10: at most 10 on the wire, at least 8 used, every task at least half an equal share); PR #1452. Second half: engine/src/resource_pool.rs (delay between requests, random variation, automatic back-off on 429/503/listed codes, limit on/off) from --config-file, options import/export, the project file and Settings › Tasks; tests resource_pool::tests, scan_send pool_tests, headless a_config_files_resource_pool_is_applied. Named custom pools are kept for export, not used. Second Fable review found six senders bypassing the pool (crawler fetch, crawl login, fetched scripts, marked-audit base, BCheck test, HTTP/2 probes); routed through resource_pool::pooled_exchange / the permit, tests crawl::tests::a_crawl_shares_the_resource_pool_with_audits and a_crawl_honours_the_pools_delay_and_back_off (both fail with the old direct send). A browser-driven crawl's own page loads are outside the pool."
+    },
+    {
+      "id": "RV-7",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "Opt-in stored DOM variants",
+      "acceptance": "Lab reports stored DOM XSS with the switch on, nothing with it off.",
+      "effort": "M",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "scan_config stored_dom, --stored-dom; dom_xss_stored_variant_against_a_live_lab; PR #1452 section 42."
+    },
+    {
+      "id": "RV-8",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Full payload diff, Burp 2026.7.3 vs 2026.11.3",
+      "acceptance": "A capture pair and a table of differences.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "GitHub issue #1454 (tracking #1462). Needs both Burp builds on the QA host."
+    },
+    {
+      "id": "RV-9",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Measure the guessed scanner behaviours",
+      "acceptance": "Per behaviour: a capture and WebProbe matched or the difference recorded.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "GitHub issue #1455 (tracking #1462). Needs Burp 2026.11.3 on the QA host."
+    },
+    {
+      "id": "RV-10",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Montoya 2026.11 API",
+      "acceptance": "A table of API differences; corpus tests pass against 2026.11.3 captures.",
+      "effort": "M",
+      "status": "todo",
+      "evidence": "Half done: the API table. The corpus half (golden captures from Burp 2026.11.3) is not started. API table: the 2026.11.3 jar (build 55239, SHA-256 matches the release page) has the same 282 Montoya classes and identical javap signatures as montoya-api 2026.7; docs/decisions/OWNER-DECISIONS-2026-12-11.md, \"Burp 2026.11.3 jar\". Its built-in configurations exposed two fixes (individual-selection overrides, all array elements).",
+      "notes": "GitHub issue #1456 (tracking #1462). Corpus half open: running Burp 2026.11.3 here needs the owner to accept its licence agreement."
+    },
+    {
+      "id": "RV-11",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Juice Shop and DVWA accuracy runs (#609)",
+      "acceptance": "Found / missed / false-positive table per app and tool.",
+      "effort": "L",
+      "status": "todo",
+      "notes": "GitHub issue #609 (tracking #1462). Not Docker: DVWA's source is at /home/user/digininja/dvwa and php and mariadb are installed, but starting DVWA under php -S in this session was refused by the session's permission check (2026-12-12), and Juice Shop would be the same; the owner can allow it. The Burp column needs a Burp run."
+    },
+    {
+      "id": "RV-12",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Intruder menu stubs",
+      "acceptance": "Each item enabled with a test; scanning marked positions audits those positions.",
+      "effort": "M",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "ui/menus.rs; audit_ranges::queue_marked_audit; PR #1452 sections 40-41."
+    },
+    {
+      "id": "RV-13",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Python (Jython) legacy extensions",
+      "acceptance": "A Python extension loads and its proxy listener sees a request; no Jython bundled.",
+      "effort": "M",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "sidecar/Python.java; python_extension_proxy_listener_edits_and_drops; PR #1452 section 44.",
+      "notes": "Autorize itself not tried (GitHub download blocked in the container)."
+    },
+    {
+      "id": "RV-14",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "Workflow-level UI re-score",
+      "acceptance": "A dated score sheet per tab with workflow rows.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "GitHub issue #1306 (tracking #1462). Needs Burp 2026.11.3 and a QA display."
+    },
+    {
+      "id": "RV-15",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "Smuggling follow-up (#1300 remainder)",
+      "acceptance": "The pair fixture yields Burp's stronger issue.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "GitHub issue #1464 (split from #1300) (tracking #1462). Needs a Burp capture."
+    },
+    {
+      "id": "RV-16",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "Recorded logins and more API inputs",
+      "acceptance": "A WSDL lab's operations become audit items; a two-step login lab is crawled behind the login.",
+      "effort": "L",
+      "status": "todo",
+      "evidence": "API inputs done: engine/src/api_defs.rs, a_wsdl_alone_drives_an_audit_that_finds_sql_injection; PR #1452 section 45.",
+      "notes": "GitHub issue #1457 (tracking #1462). Recorded-login half open: needs Burp's recorder output."
+    },
+    {
+      "id": "RV-17",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Requests per audited item towards Burp's (RV-5 follow-up)",
+      "acceptance": "A full-run per-family table of WebProbe's requests on the BurpSy seeds; each change to a family's count pinned by a test; the Burp split beside it once a Burp run exists.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "GitHub issue #1458 (tracking #1462). 2026-12-12 later: backup-file probes on a catch-all server send one random name instead of a control per name (52+1 instead of 104 per path on BurpSy; see the RV-20 decision). Full run on 4a25ac60 (2026-12-12): 251,581 requests, about 388 per item (about 2.1x Burp's 184), 93 rows found, 4 false positives; /st/form is found again (RV-19 fixed the stored-check race). Earlier, after 1ce6e1cd (frequent insertion points counted per point) and fa888c4f (cache deception base once), the full run sends 282,508 requests (-24%, about 436 per item against Burp's 184) with the same 508 issues; 92 rows found against 93, the one lost being a stored-check race on /st/form (found in 6 of 6 isolated runs with either build). Still open: the Burp split by family. Before: qa/baseline-2026-12-12: about 573 requests per item against Burp's 184. The full-run per-family table is in full-breakdown.md (backup-file probes 13%, Referer and User-Agent header points 9% each, base repeats 4%). Base-request repeats: web cache deception confirmed the base twice for each of its 8 paths (16 identical sends per GET item); now twice in all, pinned by deception_repeats_the_baseline_once_for_all_paths. One traced single-item scan now repeats the base 6 times (it was 20) (scan start 1, cache deception 2, Referer/User-Agent dependence 3). Backup-file probes follow Burp's own suffix lists (burp.Zem7 / Zebr, read from the loaded classes) and run once per path. That shows the payload set matches Burp; whether Burp sends them for every audited path is not verified, so they are left as they are until a Burp split shows a difference."
+    },
+    {
+      "id": "RV-18",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "BurpSy rows both scanners miss (RV-5 follow-up)",
+      "acceptance": "Each GET-reachable miss in qa/baseline-2026-12-12/misses.md is explained (Burp also misses it on a 2026.11.3 run, or a WebProbe fix with a test).",
+      "effort": "L",
+      "status": "todo",
+      "notes": "GitHub issue #1459 (tracking #1462). misses.md classes the 231 misses by rule, not by investigation; the 52 non-GET rows may include forms the crawler should have submitted. 101 are GET rows with a check: detection gaps whatever Burp does. Per issue type WebProbe finds at least as many rows as Burp 2026.7.3 did on 2026-12-07 (run without DOM analysis or a Collaborator), except the jQuery row. The 16 SQL injection and reflected XSS rows are investigated one by one in qa/baseline-2026-12-12/investigated.md: no logic bug in an existing check; 8 need payloads or error signatures the checks lack, 7 most likely need a Collaborator, 1 is not a reflection in markup. The other 85 are not yet investigated; the 8 payload/signature rows are RV-22 and the dialect rows RV-23. 2026-12-12: 190 BurpSy endpoints need request headers or a body and were never sent them by the GET seed list (both scanners). Sent as raw requests: Authorization headers carrying a JWT and multipart filenames were not insertion points; both are now (8da0a0af, a7318568). JWT rows /jw/none, /jw/anysig, /jw/jwk found; algorithm-confusion and expired-token rows name types Burp's knowledge base lacks. Several passive misses are pervasive folding at / (Burp's rule), a scoring limit. headless scan now accepts URLs beside --request (df93aed3). A full run with the POST, header and body requests added is running; its result goes in qa/baseline-2026-12-12/README.md. Full run 4 with the header and body requests (build a7318568): 104 vulnerable rows found (run 3: 93), 7 false positives; two of the new ones (/rm/safe/jwt) were a JWT acceptance bug fixed in bdbea7a7, the third is an Information-level XSS on a nosniff text/plain response."
+    },
+    {
+      "id": "RV-19",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Stored checks race on one stored value",
+      "acceptance": "A test with two stored checks sharing one stored value under concurrency reports the right issue every time.",
+      "effort": "M",
+      "status": "done",
+      "notes": "On BurpSy /st/form, a loaded full run reported Link manipulation (stored) instead of Form action hijacking (stored); six isolated runs found the latter. qa/baseline-2026-12-12/README.md. Cause: not a thread race. /st/forms lists every stored value; other checks store values with stray double quotes (seed\", seed\" and false() and \"x\"=\"y), and the G.11 context parser opened a quoted value at any quote, so whether the newest form parsed depended on how many stray quotes came first. Then the form-action check saw no form context and the link check (crawl link extraction) reported it. Fixed in g11_body_context: a quote opens a value only right after =, as in the HTML tokenizer. The captured /st/forms page from the loaded run now gives a form action context and no link hit (old parser: [Other] and a link). Test a_stray_quote_in_an_earlier_stored_value_keeps_later_form_actions; engine lib suite 1292 passed. The fix rests on that captured page and the unit tests; the loaded full run has not been repeated with it yet."
+    },
+    {
+      "id": "RV-20",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Backup-file probes per audited path",
+      "acceptance": "Backup probes are not repeated for paths that share a directory or file name; a test pins the count.",
+      "effort": "S",
+      "status": "done",
+      "notes": "61,030 requests (21.6%, about 94 per item) after the RV-17 fixes; the suffixes are Burp's, the per-path repetition is not verified against Burp. Done as a decision (docs/decisions/OWNER-DECISIONS-2026-12-11.md, RV-20): probes run once per host and path, as Burp's per-URL burp.Zbdu; another query string sends nothing. backup_file_requests_per_path_are_pinned pins 52 requests on a 404 server; on a server answering every name with one page it was 104 (a control per candidate) and is 53 since 4a25ac60 (one random-name control per path; a candidate indistinguishable from it gets no control of its own). Open: whether Burp stops early on a catch-all server needs a Burp run."
+    },
+    {
+      "id": "RV-21",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "Frequent points: issues without an insertion point name",
+      "acceptance": "End-to-end tests: a point that raises an issue is never treated as frequent, including an issue with an empty insertion_point (BCheck, default issues).",
+      "effort": "S",
+      "status": "done",
+      "notes": "raised_at_point (1ce6e1cd) matches the insertion_point string only. Root cause (corrected by the sixth review follow-up): the ten point checks that build their issue with mk instead of mk_point left insertion_point empty, so a point that raised one of their issues still counted as clean. They include Input returned in response (reflected), SQL injection (error-based), the time-based SQL, OS command, code and server-side JavaScript injection checks, Suspicious input transformation and External service interaction. The time-based ones matter most: the lightweight audit's probe cannot see their effect. Checks using mk_point (SSTI, XSS and others) were named already. Fixed: each point audit runs on a copy of ScanCtx naming the point, and ScanCtx::report gives that name to issues that name none (also fills the Dashboard audit log Insertion point column). Tests: frequent_points unit test; a_frequent_cookie_the_server_ignores_gets_the_lightweight_audit asserts each reflection issue names the echo cookie. Engine lib suite 1290 passed. 5-seed BurpSy sample: 21 lightweight audits and 26 issues, unchanged. An earlier attempt that counted unnamed issues by evidence dropped lightweight audits to 0 and was dropped. 2026-12-12: a_frequent_cookie_raising_an_mk_built_issue_keeps_its_full_audit isolates the effect: with the stamping turned off, items 4 to 6 of a repeated SQL-error cookie get only the lightweight audit and three issues are lost."
+    },
+    {
+      "id": "RV-22",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "The eight payload/signature misses as checks",
+      "acceptance": "Each of the 8 rows in qa/baseline-2026-12-12/investigated.md marked payload or signature is found, or recorded as a decision; start with the PostgreSQL 'invalid input syntax' signature and the entity-decoded XSS row.",
+      "effort": "M",
+      "status": "done",
+      "notes": "Beyond what Burp 2026.7.3 found on 2026-12-07. Done as a decision (docs/decisions/OWNER-DECISIONS-2026-12-11.md, RV-22): no new default payloads or signatures, since Burp 2026.7.3 missed all eight on the same target; candidates for extra checks. Open: a Burp 2026.11.3 run on the eight URLs."
+    },
+    {
+      "id": "RV-23",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "Dialect SQL rows with a loopback Collaborator",
+      "acceptance": "The seven /ij/dialect rows are scanned with the private loopback Collaborator; the inferred cause is replaced by a result.",
+      "effort": "S",
+      "status": "done",
+      "notes": "qa/baseline-2026-12-12/investigated.md. Result: the rows are time-based, not out-of-band (BurpSy source vulnapp_sqli_dialects.go), so no Collaborator run was needed. The simulator delays only for a <n> <= (<expression>) condition with the engine's own delay primitive; Burp's MySQL time payloads, which WebProbe sends, answered in under 1 ms there (they sleep on real MySQL), and Burp's decoded list has time payloads only for MySQL, MSSQL and PostgreSQL. Burp 2026.7.3 missed all seven. Decision: not a WebProbe gap."
+    },
+    {
+      "id": "RV-24",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Burp 2026.11.3 pass over the RV-22 and RV-23 URLs",
+      "acceptance": "Burp 2026.11.3 scans the eight RV-22 URLs and the seven /ij/dialect rows; each decision in OWNER-DECISIONS (RV-22) and investigated.md (RV-23) is confirmed or reopened with the payload Burp sent.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "GitHub issue #1460 (tracking #1462). Sixth Fable review. Fold into the Burp 2026.11.3 sitting (RV-8/RV-9); needs its licence accepted."
+    },
+    {
+      "id": "RV-25",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "Per-point ScanCtx copy cost",
+      "acceptance": "A per-point copy of ScanCtx does not copy the base response.",
+      "effort": "S",
+      "status": "done",
+      "notes": "Sixth Fable review. ScanCtx.baseline is an Arc<Baseline>, so the per-point copies (RV-21) share the base response; the entry's bodies were already shared. Engine lib suite 1294 passed."
+    },
+    {
+      "id": "RV-26",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "End-to-end: a point that raises an issue stays fully audited",
+      "acceptance": "An end-to-end test: a repeated point that raises an issue on early items is fully audited on later items, where the lightweight audit alone would show no processing.",
+      "effort": "S",
+      "status": "done",
+      "notes": "Sixth Fable review. The cookie test covers the clean side, and unit tests cover raised_at_point and the report stamping. Done: a_frequent_cookie_that_raises_an_issue_keeps_its_full_audit (a tpl cookie the server evaluates only as a template expression: 6 SSTI issues, 0 lightweight audits). SSTI names its point through mk_point, so this test does not separate the RV-21 stamping fix; a time-based check would, but takes minutes per item. The stamping is covered by an_issue_reported_during_a_point_audit_names_the_point."
+    },
+    {
+      "id": "RV-27",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "RV-22 payloads as WebProbe extra checks",
+      "acceptance": "Decide whether the eight RV-22 payloads and signatures go into --extra-checks (off by default); if yes, each with a loopback test.",
+      "effort": "S",
+      "status": "rejected",
+      "notes": "Sixth Fable review. Beyond Burp; default scans unchanged either way. Decided 2026-12-12: not now. The roadmap review advises parking beyond-Burp work while parity gaps remain, and RV-24 (a Burp 2026.11.3 pass over these URLs) may turn some of them into parity work with Burp's own payload. Reopen after RV-24 or at the owner's request."
+    },
+    {
+      "id": "GV-1",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P0",
+      "title": "Split PR #1452",
+      "acceptance": "No PR over about 1,500 lines.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "GitHub issue #1461 (tracking #1462). Waiting for the owner's OK."
+    },
+    {
+      "id": "GV-2",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P1",
+      "title": "A live roadmap ledger",
+      "acceptance": "One place answers what is open.",
+      "effort": "S",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "These RV-* and GV-* entries in tasks.json."
+    },
+    {
+      "id": "GV-3",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P2",
+      "title": "Fix the decision record's contradictions",
+      "acceptance": "Each key appears once.",
+      "effort": "S",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "docs/decisions/OWNER-DECISIONS-2026-12-11.md; PR #1452 section 47."
+    },
+    {
+      "id": "GV-4",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P2",
+      "title": "Vulnerable-JS check without a Burp jar",
+      "acceptance": "A clean machine reports the vulnerable jQuery row after one documented step.",
+      "effort": "S",
+      "status": "done",
+      "evidence": "PR #1452: README one-step download, headless start-up note, real-repository test; clean-HOME headless scan reported the jQuery 1.8.1 row after the step.",
+      "notes": "Needs network access to the retire.js repository."
+    },
+    {
+      "id": "GV-5",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P1",
+      "title": "Build and smoke test on Windows and macOS",
+      "acceptance": "Two CI jobs, green or with a filed list.",
+      "effort": "M",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "portability.yml windows-latest and macos-latest both green on bbd09e13 (clippy -D warnings, build of both binaries, --version smoke, webprobe-support tests); fixes in d0583d7c. Engine library tests added on both OSes (reported, not blocking) at 450165d6: first run on 02910028 had 11 failures on macOS and 9 on Windows. Fixed: test servers whose accepted sockets inherited the listener's non-blocking mode (BSD/macOS and Windows, not Linux), two timing tests that rejected a delay recorded as a timeout, and the pkcs12 test hard-coding /usr/bin/openssl. Product fix from the same cause: the private Collaborator HTTP listener now sets accepted sockets blocking. The pkcs12 failure on macOS was a product bug: client_identity read any rustls key-check error as a key mismatch, and rustls cannot parse the X.509 v1 certificate LibreSSL 3.3.6 makes, so valid macOS client certificates were refused; now only a real mismatch is, compared from a plain X.509 parse when rustls cannot read the certificate (test a_v1_certificate_loads_with_its_own_key_and_refuses_another). On 56be0cb7 the engine tests pass on both: Windows 1281, macOS 1284, no failures; the engine test step is now blocking.",
+      "notes": "Windows: clippy --workspace --all-targets -D warnings clean for x86_64-pc-windows-gnu (cross-checked locally; fixes in a3892083/121efb53). With --all-features only the vendored egui-mcp-client (Linux QA feature) fails. macOS cannot be cross-checked here (ring needs an Apple SDK). .github/workflows/portability.yml adds the two hosted jobs; green on bbd09e13. The smoke is thin: it runs only the support crate tests, not the engine suite."
+    },
+    {
+      "id": "GV-6",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P1",
+      "title": "Decide .burp",
+      "acceptance": "Opening a real Burp project gives an actionable message.",
+      "effort": "S",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "project.rs BurpProject error; engine/src/burp_items.rs import; PR #1452 section 46."
+    },
+    {
+      "id": "GV-7",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P2",
+      "title": "Montoya M5 burn-down table (#635)",
+      "acceptance": "Table in MONTOYA-COVERAGE.md; Java lines tracked by arch-gate.",
+      "effort": "S",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "scripts/arch-gate.py sidecar_java_lines; PR #1452 section 47."
+    },
+    {
+      "id": "GV-8",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P2",
+      "title": "Team server TLS, or park it",
+      "acceptance": "Two clients converge over TLS, or the park is recorded.",
+      "effort": "M",
+      "status": "rejected",
+      "notes": "Parked 2026-12-11: beyond Burp parity; recorded in docs/specs/F-26-collaboration-server-design.md section 13 slice 5. The server stays loopback-only."
     }
   ],
   "order_note": "2026-11-18 (user): core features before deferrable extension work. Order after R-05/R-06: R-07, R-09, R-10, R-11, R-12, R-17, R-15, R-13, R-18, R-19, D-12, R-01 remainder; then the deferred extension items R-20, R-14, R-16."

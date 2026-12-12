@@ -173,11 +173,7 @@ struct Origin {
 
 fn send(shared: &Shared, o: &Origin, raw: Vec<u8>) -> Option<Vec<u8>> {
     let raw = with_session(shared, raw, &o.host, o.https);
-    let up = if o.https {
-        net::send_tls_raw(shared, &o.host, o.port, &raw)
-    } else {
-        net::send_raw(shared, &o.host, o.port, &raw)
-    };
+    let up = crate::resource_pool::pooled_exchange(shared, o.https, &o.host, o.port, &raw);
     let path = util::parse_http(&raw).path;
     if let Some(r) = &up.resp {
         remember(shared, &o.host, &path, r);
@@ -200,6 +196,44 @@ fn get(shared: &Shared, o: &Origin, path: &str) -> Option<Vec<u8>> {
 fn body_of(resp: &[u8]) -> String {
     let p = util::parse_http(resp);
     String::from_utf8_lossy(&resp[p.head_len.min(resp.len())..]).into_owned()
+}
+
+/// The URL of an item's origin ("https://host:port").
+pub fn origin_url(e: &net::HistEntry) -> String {
+    let scheme = if e.https { "https" } else { "http" };
+    let default = if e.https { 443 } else { 80 };
+    if e.port == default {
+        format!("{scheme}://{}/", e.host)
+    } else {
+        format!("{scheme}://{}:{}/", e.host, e.port)
+    }
+}
+
+/// Whether a response is a login page for these credentials: a form with
+/// a password field, or a 401.
+pub fn is_login_page(resp: &[u8], creds: &LoginCredentials) -> bool {
+    let status = util::parse_http(resp).status;
+    status == "401" || login_form(&body_of(resp), creds).is_some()
+}
+
+/// scanner.audit_optimization.maintain_session: `e`'s request with the
+/// run's current session cookies.
+pub fn refresh(shared: &Shared, e: &mut net::HistEntry) {
+    let raw = with_session(shared, e.req_raw.to_vec(), &e.host, e.https);
+    e.req_raw = raw.into();
+}
+
+/// scanner.audit_optimization.maintain_session: send `e`'s request with
+/// the session once more; true when the answer is a login page, so the
+/// session was lost during its audit.
+pub fn session_lost(shared: &Shared, e: &net::HistEntry, creds: &LoginCredentials) -> bool {
+    let o = Origin {
+        https: e.https,
+        host: e.host.clone(),
+        port: e.port,
+        authority: String::new(),
+    };
+    send(shared, &o, e.req_raw.to_vec()).is_some_and(|r| is_login_page(&r, creds))
 }
 
 /// Same-origin links on a page that look like they lead to a login.

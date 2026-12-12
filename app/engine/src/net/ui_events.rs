@@ -135,6 +135,7 @@ mod tests {
             mime: String::new(),
             request: Arc::from(&b""[..]),
             response: None,
+            task: 0,
         }
     }
 

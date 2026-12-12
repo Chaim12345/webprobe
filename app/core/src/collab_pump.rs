@@ -46,6 +46,25 @@ pub fn start_with_token(
     server: &str,
     token: &str,
 ) -> Result<Pump, PumpError> {
+    start_configured(shared, server, token, Timing::default())
+}
+
+/// A project's Collaborator poll interval and interaction retention, so a
+/// headless run polls and keeps interactions as the desktop app does with
+/// the same project. `None` keeps the default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Timing {
+    pub poll_secs: Option<u64>,
+    pub retention_secs: Option<u64>,
+}
+
+/// [`start_with_token`] with the project's [`Timing`].
+pub fn start_configured(
+    shared: &Arc<Shared>,
+    server: &str,
+    token: &str,
+    timing: Timing,
+) -> Result<Pump, PumpError> {
     let (host, _) = crate::interactsh::parse_server(server)?;
     // #887: refuse a token with a control character before it is stored,
     // not only before it is sent.
@@ -53,6 +72,12 @@ pub fn start_with_token(
     let route = shared.upstream_for(&host);
     let mut state = CollaboratorState::new();
     state.remote_token = token.to_string();
+    if let Some(secs) = timing.poll_secs {
+        state.set_poll_secs(secs);
+    }
+    if let Some(secs) = timing.retention_secs {
+        state.set_retention_secs(secs);
+    }
     let domain = state
         .start_remote(server, &route)
         .map_err(PumpError::Register)?;

@@ -278,8 +278,9 @@ pub fn listener_worker(shared: Arc<Shared>, state: Arc<ListenerState>, r#gen: u6
                     match l.accept() {
                         Ok((stream, _)) => {
                             let _ = stream.set_nonblocking(false);
-                            let _ = stream
-                                .set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)));
+                            let _ = stream.set_read_timeout(webprobe_support::dns::socket_timeout(
+                                webprobe_support::dns::read_timeout_ms(),
+                            ));
                             let sh = shared.clone();
                             spawn_connection(sh, stream);
                         }
@@ -480,8 +481,12 @@ fn discard_blank(pending: &mut Vec<u8>) {
 
 pub fn handle_conn(shared: Arc<Shared>, stream: TcpStream) {
     LISTENER_PORT.with(|p| p.set(stream.local_addr().ok().map(|a| a.port())));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)));
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)));
+    let _ = stream.set_write_timeout(webprobe_support::dns::socket_timeout(
+        webprobe_support::dns::read_timeout_ms(),
+    ));
+    let _ = stream.set_read_timeout(webprobe_support::dns::socket_timeout(
+        webprobe_support::dns::read_timeout_ms(),
+    ));
     serve_plain(shared, stream, Vec::new(), 80);
 }
 

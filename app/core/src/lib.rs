@@ -14,7 +14,10 @@ pub use webprobe_bcheck::bcheck;
 pub mod bcheck_library;
 #[cfg(feature = "agent")]
 pub use webprobe_engine::agent;
+pub use webprobe_engine::api_defs;
+pub use webprobe_engine::audit_plan;
 pub use webprobe_engine::burp_config;
+pub use webprobe_engine::burp_items;
 pub use webprobe_engine::ca_export;
 pub mod collab_pump;
 pub use webprobe_collab::collaborator;
@@ -55,8 +58,8 @@ pub use webprobe_analysis::analysis;
 pub use webprobe_codec::codec;
 pub use webprobe_codec::decoder_ops;
 pub use webprobe_support::{
-    body, charset, compare, diagnostics, graphql_ws, grpc, hash_list, intercept_rules, jwt, logger,
-    mime, notice, organizer, paths, sandbox, seq_bits, streaming, sync, tls, util,
+    body, charset, compare, diagnostics, dns, graphql_ws, grpc, hash_list, intercept_rules, jwt,
+    logger, mime, notice, organizer, paths, sandbox, seq_bits, streaming, sync, tls, util,
 };
 // Phase 1 crate split: analysis logic (analysis, rules) and the Burp audit
 // checks live in the webprobe-analysis crate downstream of support.
@@ -84,6 +87,7 @@ pub use webprobe_upstream::ntlm;
 #[cfg(test)]
 mod request_reader_tests;
 pub mod rest_api;
+pub use webprobe_engine::resource_pool;
 pub use webprobe_engine::scan;
 pub use webprobe_engine::scan_config;
 pub use webprobe_engine::scan_library;

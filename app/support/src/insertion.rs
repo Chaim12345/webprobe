@@ -18,6 +18,11 @@ pub enum IpKind {
         index: usize,
         filename: Option<String>,
     },
+    /// The filename attribute of multipart/form-data part `index`
+    /// (Montoya PARAM_MULTIPART_ATTR): the point's value is the filename.
+    MultipartFilename {
+        index: usize,
+    },
     /// A cookie in the Cookie header (Zg6r.COOKIE).
     Cookie,
     /// A request header value (Zbg8.HEADER); added when absent (Referer).
@@ -92,6 +97,7 @@ pub enum PointType {
     EntireBody,
     Base64,
     Base64Url,
+    MultipartAttr,
 }
 
 impl PointType {
@@ -117,6 +123,7 @@ impl PointType {
             PointType::Header => "HEADER",
             PointType::EntireBody => "ENTIRE_BODY",
             PointType::Base64 | PointType::Base64Url => "EXTENSION_PROVIDED",
+            PointType::MultipartAttr => "PARAM_MULTIPART_ATTR",
         }
     }
 }
@@ -128,6 +135,7 @@ impl IpKind {
             IpKind::Body => PointType::BodyParamUrlEncoded,
             IpKind::Json(_) => PointType::JsonParam,
             IpKind::Multipart { .. } => PointType::BodyParamMultipart,
+            IpKind::MultipartFilename { .. } => PointType::MultipartAttr,
             IpKind::Cookie => PointType::Cookie,
             IpKind::Header => PointType::Header,
             IpKind::PathFolder(_) => PointType::PathFolder,
@@ -294,6 +302,13 @@ pub fn point_label(t: PointType, name: &str, value_form: bool, bold: bool) -> St
         .into(),
         PointType::Base64 => "Base64-decoded value".into(),
         PointType::Base64Url => "Base64Url-decoded value".into(),
+        PointType::MultipartAttr => {
+            if value_form {
+                format!("filename of the {n} multipart parameter")
+            } else {
+                format!("{n} multipart parameter filename")
+            }
+        }
     }
 }
 
@@ -412,6 +427,138 @@ pub fn skipped_by_skip_all(p: &InsertionPoint) -> bool {
     p.chain().iter().any(|q| rule_hits(SKIP_ALL, q))
 }
 
+/// One rule of a scan configuration's ignored-insertion-point lists, as
+/// Burp writes it (`{"enabled", "parameter", "item", "match_type",
+/// "expression"}`): a configuration that sets
+/// `scanner.ignored_insertion_points.*` replaces the built-in lists above
+/// with its own rules (#1303; "Audit coverage - maximum" empties both).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParamRule {
+    pub enabled: bool,
+    /// `any_parameter`, `url_parameter`, `body_parameter`, `cookie`,
+    /// `xml_attribute`, `xml_element`, `json_parameter`, `http_header`,
+    /// `param_name`.
+    pub parameter: String,
+    /// `name` or `value`.
+    pub item: String,
+    /// `is`, `contains` or `matches_regex`.
+    pub match_type: String,
+    pub expression: String,
+}
+
+impl ParamRule {
+    /// A rule from Burp's JSON; `None` when a field is missing or of the
+    /// wrong type.
+    pub fn from_json(v: &serde_json::Value) -> Option<ParamRule> {
+        let text = |k: &str| {
+            v.get(k)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        };
+        Some(ParamRule {
+            enabled: v
+                .get("enabled")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true),
+            parameter: text("parameter")?,
+            item: text("item").unwrap_or_else(|| "name".into()),
+            match_type: text("match_type")?,
+            expression: text("expression")?,
+        })
+    }
+
+    /// Every rule of a Burp list; entries that cannot be read are dropped.
+    pub fn list_from_json(v: &serde_json::Value) -> Option<Vec<ParamRule>> {
+        Some(
+            v.as_array()?
+                .iter()
+                .filter_map(ParamRule::from_json)
+                .collect(),
+        )
+    }
+
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "enabled": self.enabled,
+            "parameter": self.parameter,
+            "item": self.item,
+            "match_type": self.match_type,
+            "expression": self.expression,
+        })
+    }
+
+    fn param_matches(&self, t: PointType) -> bool {
+        match self.parameter.as_str() {
+            "any_parameter" | "any" => true,
+            "url_parameter" => t == PointType::UrlParam,
+            "body_parameter" => matches!(
+                t,
+                PointType::BodyParamUrlEncoded | PointType::BodyParamMultipart
+            ),
+            "cookie" => t == PointType::Cookie,
+            "xml_attribute" => t == PointType::XmlAttr,
+            "xml_element" => t == PointType::XmlParam,
+            "json_parameter" => t == PointType::JsonParam,
+            "http_header" => t == PointType::Header,
+            "param_name" => matches!(
+                t,
+                PointType::ParamNameUrl
+                    | PointType::ParamNameBodyUrlEncoded
+                    | PointType::ParamNameBodyMultipart
+            ),
+            _ => false,
+        }
+    }
+
+    /// Whether the rule matches `p` itself (burp.Zsc3.Ze): `is` ignores
+    /// case; `matches_regex` is a case-insensitive find, as Burp's
+    /// CASE_INSENSITIVE|DOTALL Matcher.find(); an invalid regex matches
+    /// nothing.
+    pub fn hits(&self, p: &InsertionPoint) -> bool {
+        if !self.enabled || !self.param_matches(p.kind.point_type()) {
+            return false;
+        }
+        let subject = if self.item == "value" {
+            p.decoded_value()
+        } else {
+            p.name.clone()
+        };
+        match self.match_type.as_str() {
+            "is" => subject.eq_ignore_ascii_case(&self.expression),
+            "contains" => subject
+                .to_ascii_lowercase()
+                .contains(&self.expression.to_ascii_lowercase()),
+            "matches_regex" => regex::RegexBuilder::new(&self.expression)
+                .case_insensitive(true)
+                .dot_matches_new_line(true)
+                .size_limit(1 << 20)
+                .build()
+                .is_ok_and(|r| r.is_match(&subject)),
+            _ => false,
+        }
+    }
+}
+
+/// [`skipped_by_skip_all`] with a configuration's own list in place of the
+/// built-in one when it has one.
+pub fn skipped_by_skip_all_with(p: &InsertionPoint, rules: Option<&[ParamRule]>) -> bool {
+    match rules {
+        None => skipped_by_skip_all(p),
+        Some(rules) => p.chain().iter().any(|q| rules.iter().any(|r| r.hits(q))),
+    }
+}
+
+impl InsertionPoint {
+    /// [`InsertionPoint::skips_server_side`] with a configuration's own
+    /// list in place of the built-in one when it has one.
+    pub fn skips_server_side_with(&self, rules: Option<&[ParamRule]>) -> bool {
+        match rules {
+            None => self.skips_server_side(),
+            Some(rules) => rules.iter().any(|r| r.hits(self)),
+        }
+    }
+}
+
 // ---------------------------------------------------------------- vetoes
 
 /// One Burp insertion point type: what a project stores when the type is
@@ -478,6 +625,7 @@ pub fn insertion_type(kind: &IpKind) -> Option<&'static InsertionType> {
         IpKind::Body
         | IpKind::Json(_)
         | IpKind::Multipart { .. }
+        | IpKind::MultipartFilename { .. }
         | IpKind::XmlParam { .. }
         | IpKind::XmlTag { .. }
         | IpKind::XmlAttr { .. } => "body",
@@ -528,6 +676,10 @@ mod tests {
                     filename: None,
                 },
                 "PARAM_BODY",
+            ),
+            (
+                IpKind::MultipartFilename { index: 0 },
+                "PARAM_MULTIPART_ATTR",
             ),
             (IpKind::Cookie, "PARAM_COOKIE"),
             (IpKind::Header, "HEADER"),

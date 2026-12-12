@@ -290,13 +290,9 @@ pub fn repository() -> Result<Arc<Repository>, RepositoryError> {
     }
     let loaded = match webprobe_support::paths::retirejs_repository() {
         Ok(p) => Repository::load(&p),
-        // No file: Burp ships the repository inside burpsuite.jar, where
-        // the built-in scan configurations are read from too. The jar's
-        // deadlinks.txt is not read, so no reference is marked dead.
-        Err(missing) => match from_burp_jar() {
-            Some(found) => found,
-            None => Err(RepositoryError::NotFound(missing.to_string())),
-        },
+        // No file: the repository compiled into WebProbe (retire.js,
+        // Apache-2.0; see engine/data/retirejs/README.md).
+        Err(_) => Repository::parse(EMBEDDED_REPOSITORY, BTreeSet::new()),
     }
     .map(Arc::new);
     if loaded.is_err() {
@@ -305,49 +301,8 @@ pub fn repository() -> Result<Arc<Repository>, RepositoryError> {
     REPOSITORY.write().get_or_insert(loaded).clone()
 }
 
-/// `resources/RetireJS/retirejs_repository.json` of the burpsuite.jar the
-/// resolver finds, parsed; None when there is no jar or no such entry.
-fn from_burp_jar() -> Option<Result<Repository, RepositoryError>> {
-    let jar = webprobe_support::paths::burp_jar()?;
-    repository_in_jar(&jar)
-}
-
-/// Largest repository read from a jar (Burp's is about half a megabyte).
-const MAX_JAR_REPOSITORY_BYTES: usize = 16 << 20;
-const JAR_REPOSITORY: &str = "resources/RetireJS/retirejs_repository.json";
-
-/// None when the jar has no repository entry (or there is no such jar). A
-/// jar that cannot be read, an entry over the limit, text that is not
-/// UTF-8 and a repository that does not parse are errors: the check must
-/// not look "not configured" when the file is there and broken.
-fn repository_in_jar(jar: &std::path::Path) -> Option<Result<Repository, RepositoryError>> {
-    if !jar.is_file() {
-        return None;
-    }
-    let at = || format!("{}!{JAR_REPOSITORY}", jar.display());
-    let unreadable = |reason: String| RepositoryError::Unreadable { path: at(), reason };
-    let bytes = match crate::scan_library::jar_entry(jar, JAR_REPOSITORY, MAX_JAR_REPOSITORY_BYTES)
-    {
-        Ok(Some(bytes)) => bytes,
-        Ok(None) => return None,
-        Err(e) => return Some(Err(unreadable(e.to_string()))),
-    };
-    if bytes.len() > MAX_JAR_REPOSITORY_BYTES {
-        return Some(Err(unreadable(format!(
-            "larger than {MAX_JAR_REPOSITORY_BYTES} bytes"
-        ))));
-    }
-    let json = match String::from_utf8(bytes) {
-        Ok(json) => json,
-        Err(_) => return Some(Err(unreadable("not UTF-8".to_string()))),
-    };
-    Some(
-        Repository::parse(&json, BTreeSet::new()).map_err(|e| RepositoryError::InFile {
-            path: at(),
-            source: Box::new(e),
-        }),
-    )
-}
+/// The retire.js project's `jsrepository.json`, embedded (Apache-2.0).
+const EMBEDDED_REPOSITORY: &str = include_str!("../data/retirejs/jsrepository.json");
 
 #[cfg(test)]
 pub fn set_repository(r: Repository) {
@@ -590,80 +545,12 @@ impl Repository {
 
 #[cfg(test)]
 mod tests {
-    /// A jar (zip) with one stored entry, as small as the reader accepts.
-    fn jar_with(name: &str, data: &[u8]) -> std::path::PathBuf {
-        use std::io::Write;
-        let (n, d) = (name.len() as u16, data.len() as u32);
-        let mut z = Vec::new();
-        z.extend_from_slice(b"PK\x03\x04");
-        z.extend_from_slice(&[0u8; 22]);
-        z.extend_from_slice(&n.to_le_bytes());
-        z.extend_from_slice(&0u16.to_le_bytes());
-        z.extend_from_slice(name.as_bytes());
-        z.extend_from_slice(data);
-        let cd_off = z.len() as u32;
-        let mut cd = Vec::new();
-        cd.extend_from_slice(b"PK\x01\x02");
-        cd.extend_from_slice(&[0u8; 16]); // versions, flags, method 0 (stored), time, date, crc
-        cd.extend_from_slice(&d.to_le_bytes());
-        cd.extend_from_slice(&d.to_le_bytes());
-        cd.extend_from_slice(&n.to_le_bytes());
-        cd.extend_from_slice(&[0u8; 12]); // extra, comment, disk, attributes
-        cd.extend_from_slice(&0u32.to_le_bytes()); // local header offset
-        cd.extend_from_slice(name.as_bytes());
-        z.extend_from_slice(&cd);
-        z.extend_from_slice(b"PK\x05\x06");
-        z.extend_from_slice(&[0u8; 8]);
-        z.extend_from_slice(&(cd.len() as u32).to_le_bytes());
-        z.extend_from_slice(&cd_off.to_le_bytes());
-        z.extend_from_slice(&0u16.to_le_bytes());
-        let path = std::env::temp_dir().join(format!(
-            "webprobe-retire-{}-{}.jar",
-            std::process::id(),
-            webprobe_support::util::rnd_id(8)
-        ));
-        std::fs::File::create(&path).unwrap().write_all(&z).unwrap();
-        path
-    }
-
-    /// Burp ships the repository inside burpsuite.jar: it is read from
-    /// there when no file is configured.
+    /// The embedded repository parses and knows jQuery.
     #[test]
-    fn the_repository_is_read_from_a_burp_jar() {
-        let entry = "resources/RetireJS/retirejs_repository.json";
-        let good = jar_with(entry, b"{}");
-        assert!(matches!(repository_in_jar(&good), Some(Ok(_))));
-        let bad = jar_with(entry, b"not json");
-        match repository_in_jar(&bad) {
-            Some(Err(RepositoryError::InFile { path, .. })) => {
-                assert!(path.ends_with(entry), "{path}")
-            }
-            other => panic!("expected InFile, got {:?}", other.map(|r| r.is_ok())),
-        }
-        let other = jar_with("resources/Other/x.json", b"{}");
-        assert!(repository_in_jar(&other).is_none());
-        // A file that is there and broken is an error, not "not configured".
-        let not_utf8 = jar_with(entry, b"{\"a\": \"\xff\"}");
-        assert!(matches!(
-            repository_in_jar(&not_utf8),
-            Some(Err(RepositoryError::Unreadable { .. }))
-        ));
-        let not_a_zip = std::env::temp_dir().join(format!(
-            "webprobe-retire-{}-{}.jar",
-            std::process::id(),
-            webprobe_support::util::rnd_id(8)
-        ));
-        std::fs::write(&not_a_zip, b"this is not a zip archive at all").unwrap();
-        assert!(matches!(
-            repository_in_jar(&not_a_zip),
-            Some(Err(RepositoryError::Unreadable { .. }))
-        ));
-        let _ = std::fs::remove_file(not_utf8);
-        let _ = std::fs::remove_file(not_a_zip);
-        for made in [good, bad, other] {
-            let _ = std::fs::remove_file(made);
-        }
-        assert!(repository_in_jar(std::path::Path::new("/nonexistent/burpsuite.jar")).is_none());
+    fn the_embedded_repository_parses() {
+        let r = Repository::parse(EMBEDDED_REPOSITORY, BTreeSet::new()).unwrap();
+        assert!(r.libs.len() > 50, "{}", r.libs.len());
+        assert!(r.libs.iter().any(|l| l.name == "jquery"));
     }
 
     use super::*;

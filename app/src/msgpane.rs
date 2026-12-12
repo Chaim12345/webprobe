@@ -1591,7 +1591,7 @@ pub fn inspector_ex(
     let ec = theme::editor_colours();
     let mut applied: Option<insp::Edit> = None;
     // Protocol control clicked: the request switched to HTTP/2 (true) or HTTP/1.
-    let mut switched: Option<bool> = None;
+    let mut switched: Option<&'static str> = None;
     egui::ScrollArea::vertical().id_salt(id).auto_shrink([false, false]).show(ui, |ui| {
         for (section, rows) in insp::sections(req, resp) {
             let name = section.label();
@@ -1619,7 +1619,9 @@ pub fn inspector_ex(
                 continue;
             }
             if section == Section::Attributes {
-                let h2 = crate::reqfmt::is_http2(&String::from_utf8_lossy(&req[..req.len().min(512)]));
+                let head = String::from_utf8_lossy(&req[..req.len().min(512)]);
+                let h2 = crate::reqfmt::is_http2(&head);
+                let h3 = crate::reqfmt::is_http3(&head);
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
                     ui.label(RichText::new("Protocol").size(12.5).color(theme::ink_dim()));
@@ -1627,11 +1629,22 @@ pub fn inspector_ex(
                     // Burp's Inspector protocol switch: rewrites the request
                     // line's version, which decides how Repeater sends it.
                     ui.add_enabled_ui(editable, |ui| {
-                        if ui.selectable_label(!h2, "HTTP/1").clicked() && h2 {
-                            switched = Some(false);
+                        let h1 = !h2 && !h3;
+                        if ui.selectable_label(h1, "HTTP/1").clicked() && !h1 {
+                            switched = Some("HTTP/1.1");
                         }
                         if ui.selectable_label(h2, "HTTP/2").clicked() && !h2 {
-                            switched = Some(true);
+                            switched = Some("HTTP/2");
+                        }
+                        // #1318: WebProbe's HTTP/3 entry (Burp has none). The
+                        // request goes over QUIC to an HTTPS target.
+                        if ui
+                            .selectable_label(h3, "HTTP/3")
+                            .on_hover_text("Send over HTTP/3 (QUIC); HTTPS targets only")
+                            .clicked()
+                            && !h3
+                        {
+                            switched = Some("HTTP/3");
                         }
                     });
                 });
@@ -1682,9 +1695,9 @@ pub fn inspector_ex(
             ui.add_space(8.0);
         }
     });
-    if let Some(http2) = switched {
+    if let Some(version) = switched {
         return Some(
-            crate::reqfmt::with_protocol(&String::from_utf8_lossy(req), http2).into_bytes(),
+            crate::reqfmt::with_version(&String::from_utf8_lossy(req), version).into_bytes(),
         );
     }
     let edit = applied?;

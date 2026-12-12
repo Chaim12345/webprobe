@@ -291,9 +291,9 @@ final class Bridge {
     static BurpSuite burpSuite() {
         // The name is honest. The numbers have Burp's shape, because BApps
         // gate on them (#627: Sharpener rejected major 1, minor 0, build 0).
-        // They name the Burp release whose Montoya behaviour WebProbe was
-        // measured against (docs/parity/2026-11-22-real-burp: Burp Community
-        // 2026.11.2): major = year, minor = month number, build = patch.
+        // They name WebProbe's parity target, Burp 2026.11.3, whose Montoya
+        // API is the same as 2026.7's (docs/decisions/OWNER-DECISIONS-2026-12-11.md,
+        // "Burp 2026.11.3 jar"): major = year, minor = month, build = patch.
         // buildNumber is 17 digits, YYYYMMDD + 9 zeros: Sharpener decodes year,
         // month and patch from it (BurpVersionNumber), and treats any value outside
         // 10^16..10^17 as version 0. Real Burp internal
@@ -302,10 +302,10 @@ final class Bridge {
                 .on("name", a -> "WebProbe")
                 .on("major", a -> "2026")
                 .on("minor", a -> "11")
-                .on("build", a -> "2")
-                .on("buildNumber", a -> 20261102000000000L)
+                .on("build", a -> "3")
+                .on("buildNumber", a -> 20261103000000000L)
                 .on("edition", a -> BurpSuiteEdition.COMMUNITY_EDITION)
-                .text("WebProbe (Burp 2026.11.2 Montoya API, Community Edition)")
+                .text("WebProbe (Burp 2026.11.3 Montoya API, Community Edition)")
                 .as(Version.class);
         // #1433: the state is WebProbe's own task execution pause, as in Burp:
         // PAUSED holds every running scan task and keeps queued ones queued.

@@ -53,11 +53,18 @@ const CID_LEN: usize = 20;
 const NONCE_LEN: usize = 13;
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
-fn random_lower_alnum(n: usize) -> String {
-    const CHARS: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
+/// The alphabet of an interactsh correlation id: an xid in base32hex.
+/// interactsh-server (1.4 and later) attributes an interaction only when the
+/// id's first 20 characters are all in it.
+const XID_ALPHABET: &[u8] = b"0123456789abcdefghijklmnopqrstuv";
+/// The alphabet of the nonce after the correlation id: z-base-32, which the
+/// server checks the same way.
+const ZBASE32_ALPHABET: &[u8] = b"ybndrfg8ejkmcpqxot1uwisza345h769";
+
+fn random_from(alphabet: &[u8], n: usize) -> String {
     let mut rng = rand::thread_rng();
     (0..n)
-        .map(|_| CHARS[rng.gen_range(0..CHARS.len())] as char)
+        .map(|_| alphabet[rng.gen_range(0..alphabet.len())] as char)
         .collect()
 }
 
@@ -404,7 +411,7 @@ impl Session {
                 .map(str::trim)
                 .filter(|t| !t.is_empty())
                 .map(str::to_string),
-            cid: random_lower_alnum(CID_LEN),
+            cid: random_from(XID_ALPHABET, CID_LEN),
             secret: random_uuid(),
             key,
             route: route.clone(),
@@ -447,7 +454,7 @@ impl Session {
 
     /// A fresh payload id (`cid + nonce`) and host (`id.server`).
     pub fn new_payload(&self) -> (String, String) {
-        let id = format!("{}{}", self.cid, random_lower_alnum(NONCE_LEN));
+        let id = format!("{}{}", self.cid, random_from(ZBASE32_ALPHABET, NONCE_LEN));
         let host = format!("{id}.{}", self.server);
         (id, host)
     }
@@ -947,7 +954,21 @@ mod tests {
 
     #[test]
     fn payload_ids_follow_the_interactsh_layout() {
-        assert_eq!(random_lower_alnum(CID_LEN).len(), 20);
+        // interactsh-server drops an interaction whose id strays outside
+        // these alphabets (projectdiscovery/interactsh pkg/server/util.go
+        // isCorrelationID), so a scan against a current server saw none.
+        for _ in 0..200 {
+            let cid = random_from(XID_ALPHABET, CID_LEN);
+            assert_eq!(cid.len(), 20);
+            assert!(
+                cid.bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'v').contains(&c)),
+                "{cid}"
+            );
+            let nonce = random_from(ZBASE32_ALPHABET, NONCE_LEN);
+            assert_eq!(nonce.len(), 13);
+            assert!(nonce.bytes().all(|c| !b"0lv2".contains(&c)), "{nonce}");
+        }
         let u = random_uuid();
         assert_eq!(u.len(), 36);
         assert_eq!(u.as_bytes()[14], b'4');

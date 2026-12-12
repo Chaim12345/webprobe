@@ -478,38 +478,7 @@ pub fn page_url(e: &HistEntry) -> String {
     }
 }
 
-pub fn resolve(base: &str, action: &str) -> String {
-    let a = action.trim();
-    if a.is_empty() {
-        return base.to_string();
-    }
-    if a.starts_with('#') {
-        return base.split('#').next().unwrap_or(base).to_string();
-    }
-    if a.starts_with('?') {
-        return format!("{}{a}", base.split(['?', '#']).next().unwrap_or(base));
-    }
-    if a.contains("://") {
-        return a.to_string();
-    }
-    let (origin, path) = match base
-        .split_once("://")
-        .and_then(|(s, r)| r.find('/').map(|i| (format!("{s}://{}", &r[..i]), &r[i..])))
-    {
-        Some((o, p)) => (o, p.to_string()),
-        None => (base.to_string(), "/".to_string()),
-    };
-    if let Some(rest) = a.strip_prefix("//") {
-        let scheme = base.split("://").next().unwrap_or("http");
-        return format!("{scheme}://{rest}");
-    }
-    if a.starts_with('/') {
-        return format!("{origin}{a}");
-    }
-    let path = path.split(['?', '#']).next().unwrap_or("/");
-    let dir = &path[..path.rfind('/').map(|i| i + 1).unwrap_or(0)];
-    format!("{origin}{}{a}", if dir.is_empty() { "/" } else { dir })
-}
+pub use webprobe_support::html_forms::resolve_action as resolve;
 
 /// burp.Zum_ (PRIVATE_KEY_DISCLOSED): Certain, Info.
 pub const CH_PRIVATE_KEY: CheckDef = CheckDef {
@@ -1812,10 +1781,14 @@ mod tests {
     }
 
     fn vuln_js(e: &HistEntry) -> Vec<ScanIssue> {
+        retire_with(&repo(), e)
+    }
+
+    fn retire_with(r: &retirejs::Repository, e: &HistEntry) -> Vec<ScanIssue> {
         let resp = e.resp_raw.clone().unwrap();
         let cx = PassiveCtx::new(e, &resp, None, &|_| true);
         let mut v = Vec::new();
-        retirejs::run_with(&repo(), &cx, &mut v);
+        retirejs::run_with(r, &cx, &mut v);
         v
     }
 
@@ -1984,6 +1957,17 @@ mod tests {
             "jquery's back-reference and lodash's look-behind are rewritten: {:?}",
             r.skipped
         );
+        // The roadmap's acceptance row: an old jQuery, by URL and by content.
+        let by_url = retire_with(&r, &ex("/js/jquery-1.8.1.min.js", true, JS, "x"));
+        assert_eq!(by_url.len(), 1);
+        assert!(
+            by_url[0].detail.contains("version <strong>1.8.1"),
+            "{}",
+            by_url[0].detail
+        );
+        let body = "/*! jQuery v1.8.1 jquery.com | jquery.org/license */ var x;";
+        assert_eq!(retire_with(&r, &ex("/app.js", true, JS, body)).len(), 1);
+        assert!(retire_with(&r, &ex("/js/jquery-3.7.1.min.js", true, JS, "x")).is_empty());
     }
 
     #[test]

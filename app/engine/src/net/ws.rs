@@ -953,7 +953,8 @@ pub fn write_nonblocking<W: ProxyIo + ?Sized>(
     mut bytes: &[u8],
 ) -> std::io::Result<()> {
     // A peer that stops reading ends the relay after the normal timeout.
-    let deadline = std::time::Instant::now() + Duration::from_millis(READ_TIMEOUT_MS);
+    let deadline = std::time::Instant::now()
+        + webprobe_support::dns::wait(webprobe_support::dns::read_timeout_ms());
     // A stream with a socket waits for the kernel to say it can take more
     // (AR-06). One without (an HTTP/2 stream) backs off from 2 ms to 30 ms;
     // a write that moves bytes resets it, so a busy peer stays responsive.
@@ -1358,8 +1359,10 @@ pub fn ws_client_connect(
     let config = shared.upstream_for(host);
     let mut conn = if tls {
         let tcp = webprobe_upstream::upstream::connect_tls_target(&config, host, port)?;
-        tcp.set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)))
-            .ok();
+        tcp.set_read_timeout(webprobe_support::dns::socket_timeout(
+            webprobe_support::dns::read_timeout_ms(),
+        ))
+        .ok();
         let name = rustls::pki_types::ServerName::try_from(host.to_string())
             .map_err(|e| format!("invalid TLS name {host}: {e}"))?;
         let mut cfg = (*tls_client_config_base(shared, host)).clone();
@@ -1369,8 +1372,10 @@ pub fn ws_client_connect(
         WsClientConn::Tls(Box::new(rustls::StreamOwned::new(c, tcp)))
     } else {
         let tcp = webprobe_upstream::upstream::connect_target(&config, host, port)?;
-        tcp.set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)))
-            .ok();
+        tcp.set_read_timeout(webprobe_support::dns::socket_timeout(
+            webprobe_support::dns::read_timeout_ms(),
+        ))
+        .ok();
         WsClientConn::Plain(tcp)
     };
     let req = if tls {

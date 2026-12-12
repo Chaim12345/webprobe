@@ -836,6 +836,81 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
 
 // ================= Upstream routing =================
 
+/// Burp's Settings > Network > Connections > Timeouts, in seconds as Burp
+/// shows them (stored in ms, as `connections.timeouts`). Zero or blank is
+/// never. Project-level: saved with the project.
+pub fn connection_timeouts(ui: &mut Ui) {
+    use webprobe_core::dns;
+    ui.label(
+        RichText::new("Timeouts")
+            .color(theme::ink())
+            .size(14.0)
+            .strong(),
+    );
+    hint(
+        ui,
+        "Values are in seconds. Zero or blank: never time out. The domain name resolution \
+         values are how long a successful or failed lookup is reused before it is made again.",
+    );
+    let before = dns::project_timeouts();
+    let mut t = before;
+    {
+        let rows: [(&str, &mut u64); 5] = [
+            ("Normal", &mut t.normal_timeout),
+            ("Open-ended responses", &mut t.open_ended_response_timeout),
+            ("Connect", &mut t.connect_timeout),
+            (
+                "Domain name resolution",
+                &mut t.domain_name_resolution_timeout,
+            ),
+            (
+                "Failed domain name resolution",
+                &mut t.failed_domain_name_resolution_timeout,
+            ),
+        ];
+        egui::Grid::new("connection_timeouts")
+            .num_columns(2)
+            .spacing([12.0, 4.0])
+            .show(ui, |ui| {
+                for (label, ms) in rows {
+                    ui.label(RichText::new(label).size(12.5).color(theme::ink_dim()));
+                    let mut text = if *ms == 0 {
+                        String::new()
+                    } else if *ms % 1000 == 0 {
+                        (*ms / 1000).to_string()
+                    } else {
+                        format!("{}", *ms as f64 / 1000.0)
+                    };
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut text)
+                            .desired_width(80.0)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                    if edit.changed()
+                        && let Some(v) = parse_timeout_secs(&text)
+                    {
+                        *ms = v;
+                    }
+                    ui.end_row();
+                }
+            });
+    }
+    if t != before {
+        dns::set_project_timeouts(t);
+    }
+}
+
+/// A timeout field: seconds (fractions allowed) to ms; blank is zero
+/// (never). None for text that is not a number.
+pub(crate) fn parse_timeout_secs(text: &str) -> Option<u64> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(0);
+    }
+    let secs: f64 = text.parse().ok()?;
+    (secs.is_finite() && secs >= 0.0).then(|| (secs * 1000.0).round() as u64)
+}
+
 pub fn upstream_options(app: &mut App, ui: &mut Ui) {
     ui.label(
         RichText::new("Upstream routing")
@@ -1240,10 +1315,15 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 &mut json,
                 &webprobe_core::net::out_of_scope_requests(&app.shared),
             );
+            webprobe_core::burp_config::add_timeouts_options(
+                &mut json,
+                &webprobe_core::dns::project_timeouts(),
+            );
             webprobe_core::burp_config::add_repeater_options(
                 &mut json,
                 &app.rops.options_snapshot(),
             );
+            webprobe_core::resource_pool::export_from(&app.shared, &mut json);
             {
                 let request = app.shared.mr.request.lock().clone();
                 let response = app.shared.mr.response.lock().clone();
@@ -1347,6 +1427,11 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     {
                         webprobe_core::net::set_out_of_scope_requests(&app.shared, oos);
                     }
+                    if let Some(t) =
+                        webprobe_core::burp_config::timeouts_from_options(&json, &mut notes)
+                    {
+                        webprobe_core::dns::set_project_timeouts(t);
+                    }
                     if let Some(f) = json
                         .pointer("/proxy/http_history_display_filter")
                         .or_else(|| json.pointer("/project_options/proxy/http_history_display_filter"))
@@ -1407,6 +1492,7 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     ) {
                         app.rops.apply_options(&repeater);
                     }
+                    webprobe_core::resource_pool::apply_to(&app.shared, &json, &mut notes);
                     if let Ok(mut cfg) = webprobe_core::scan_library::parse_config(
                         opts_path.trim(),
                         text.as_bytes(),
@@ -1529,6 +1615,17 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The Timeouts fields take seconds as Burp shows them; blank is never.
+    #[test]
+    fn timeout_fields_are_seconds_and_blank_is_never() {
+        assert_eq!(parse_timeout_secs("120"), Some(120_000));
+        assert_eq!(parse_timeout_secs(" 2.5 "), Some(2_500));
+        assert_eq!(parse_timeout_secs(""), Some(0));
+        assert_eq!(parse_timeout_secs("0"), Some(0));
+        assert_eq!(parse_timeout_secs("-1"), None);
+        assert_eq!(parse_timeout_secs("soon"), None);
+    }
 
     /// AR-09: an item an extension sends to Comparer keeps its bytes, so the
     /// comparison and the length use the real data, not the lossy text.

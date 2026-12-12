@@ -166,6 +166,25 @@ fn extension_settings(ui: &mut Ui) {
             .color(theme::ink_dim()),
         );
     }
+    ui.add_space(6.0);
+    ui.label(RichText::new("Python environment").strong().size(13.0));
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Location of Jython standalone JAR file").size(12.5));
+        ui.add(
+            egui::TextEdit::singleline(&mut s.jython_jar)
+                .hint_text("/path/to/jython-standalone-2.7.4.jar")
+                .desired_width(320.0),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.label(RichText::new("Folder for loading modules (optional)").size(12.5));
+        ui.add(egui::TextEdit::singleline(&mut s.python_modules_dir).desired_width(320.0));
+    });
+    ui.label(
+        RichText::new("Python (.py) extensions use the legacy Extender API and run in the Jython JAR you choose; WebProbe does not include or download Jython.")
+            .size(12.0)
+            .color(theme::ink_dim()),
+    );
     if s != before
         && let Err(e) = webprobe_core::ext_store::save_ext_settings(&s)
     {
@@ -1081,7 +1100,7 @@ fn add_dialog(app: &mut App, ctx: &egui::Context) {
                 ui.radio_value(
                     &mut app.ext.add_kind,
                     webprobe_core::ext_store::Kind::Java,
-                    "Java (Montoya API, sidecar JVM)",
+                    "Java or Python (sidecar JVM)",
                 );
                 ui.radio_value(
                     &mut app.ext.add_kind,
@@ -1096,7 +1115,7 @@ fn add_dialog(app: &mut App, ctx: &egui::Context) {
                         "python3 -I extensions/examples/marker_reflection.py",
                     ),
                     webprobe_core::ext_store::Kind::Java => {
-                        ("Extension file (.jar):", "/path/to/extension.jar")
+                        ("Extension file (.jar or .py):", "/path/to/extension.jar")
                     }
                     webprobe_core::ext_store::Kind::Wasm => (
                         "Extension manifest (extension.toml):",

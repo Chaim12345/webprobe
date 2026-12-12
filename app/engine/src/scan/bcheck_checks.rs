@@ -616,11 +616,13 @@ struct TestTransport<'a> {
 
 impl TestTransport<'_> {
     fn exchange(&self, raw: &[u8]) -> Option<Vec<u8>> {
-        let up = if self.https {
-            crate::net::send_tls_raw(self.shared, &self.host, self.port, raw)
-        } else {
-            crate::net::send_raw(self.shared, &self.host, self.port, raw)
-        };
+        let up = crate::resource_pool::pooled_exchange(
+            self.shared,
+            self.https,
+            &self.host,
+            self.port,
+            raw,
+        );
         self.sent.lock().push((raw.to_vec(), up.resp.clone()));
         up.resp
     }
