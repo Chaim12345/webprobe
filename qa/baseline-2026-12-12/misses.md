@@ -296,7 +296,7 @@ Not reported, by Burp's own rules:
 
 ## SQL injection and reflected XSS rows, re-scanned one URL at a time (build `bdbea7a7`)
 
-Found alone (missed in the full run only): `/ij/xss/decode/url`, the six `/ij/dberr/*/accounts` rows, `/ij/dyn/catalog`, `/ij/dyn/members`, `/ij/union/cars`, `/ij/union/cars-noorder`, `/ij/union/staff`, `/ij/sqli/union-echo`, `/ij/stacked/mysql/items`, `/ij/stacked/single/items` (15 rows). Why the full run lost them is open; the lightweight audit of frequent points is the first suspect.
+Found alone and in run 4 as well (the list took every row under these paths, not only misses): `/ij/xss/decode/url`, the six `/ij/dberr/*/accounts` rows, `/ij/dyn/catalog`, `/ij/dyn/members`, the three `/ij/union/*` rows, `/ij/sqli/union-echo`, and the two `/ij/stacked/*` rows.
 
 Not found alone:
 - `/ij/dialect/{mysql,mysql-filtered,oracle,sqlite,db2,h2,hsqldb}/*`: answered identically whatever happens, so only time tells, and the target simulates each engine strictly (catalog, schema, the engine's own delay primitive). WebProbe's MySQL payload `(select*from(select(sleep(n)))a)` gets no delay from it. Burp's time-based list (`Zelh`, ported unchanged) holds MySQL, MSSQL and PostgreSQL payloads only; there is none for Oracle, SQLite, H2, HSQLDB or DB2, and no heavy-query fallback.
