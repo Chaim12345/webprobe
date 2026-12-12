@@ -296,3 +296,38 @@ user file. WebProbe now embeds the open-source retire.js repository
 (Apache-2.0, `app/engine/data/retirejs/`) as its default, and no longer
 reads Burp's copy from the jar. With no Burp jar configured, a scan of that
 URL reports the vulnerable dependency.
+
+## Full run with the header and body requests (run 4, build `a7318568`)
+
+The 586 plain-GET URLs plus the 193 requests that need a method other
+than GET, their own headers or a body (JWT rows use a token the target
+accepts), in one `webprobe-headless scan`. 82 minutes,
+333,812 requests on 333,452 connections. Scored with
+`qa/baseline-2026-12-07/compare.py` against the same manifest as run 3.
+
+| | Run 3 (GET only, `4a25ac60`) | Run 4 (with header/body requests) |
+|---|---|---|
+| Vulnerable rows found | 93 | 104 |
+| False positives | 4 | 7 |
+
+Rows found that run 3 did not: `/jw/none`, `/jw/anysig`, `/jw/jwk`,
+`/rm/jwt`, `/rm/graphql` (endpoint found, introspection, content type
+not validated), `/rm/reports` (SQL statement in request parameter),
+`/xml/parse` (XXE), `/xml/expand` (entity expansion), and the upload
+filename XSS on `/ij/upload/preview`. Nothing run 3 found was lost.
+
+The three new false positives:
+- `/rm/safe/jwt`, JWT none algorithm and self-signed JWK: a real bug,
+  fixed in `bdbea7a7`. The safe endpoint answers a forged token with
+  "unsupported algorithm" and the control with "signature mismatch";
+  the check took that difference for acceptance. It now also requires
+  the forged token to get the original's response. A re-scan of all 25
+  JWT requests reports nothing on the safe twins and keeps all eight
+  true positives.
+- `/ij/safe/upload/preview`, reflected XSS: reported at Information,
+  not High, because the response is `text/plain` with `nosniff` (the
+  #1185 rule, which matches Burp's report on the same pattern). The
+  scorer counts any issue on a safe row, whatever its severity.
+
+This build predates the embedded retire.js repository (`06dd0e03`), so
+the jQuery row is not in these numbers.
