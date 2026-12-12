@@ -43,6 +43,25 @@ pub fn is_frequent(cx: &ScanCtx, key: &str) -> bool {
         .is_some_and(|(clean, issue)| !issue && *clean >= FREQUENT_AFTER)
 }
 
+/// Whether an issue added at or after index `before` was found at this
+/// point: same host, same path (without query string) and the point's short
+/// name. Other items audited at the same time add issues too; those must
+/// not count, or under a busy scan no point ever becomes frequent (RV-17:
+/// 25 lightweight audits in 648 items on the BurpSy baseline).
+pub fn raised_at_point(
+    issues: &[webprobe_support::issues::ScanIssue],
+    before: usize,
+    host: &str,
+    path: &str,
+    point: &str,
+) -> bool {
+    let path = path.split('?').next().unwrap_or("");
+    issues
+        .iter()
+        .skip(before)
+        .any(|i| i.host == host && i.path == path && i.insertion_point == point)
+}
+
 /// A full audit of the point finished; `raised` when it reported an issue.
 pub fn record_full_audit(cx: &ScanCtx, key: String, raised: bool) {
     let dedup = cx.state();
@@ -81,4 +100,37 @@ pub fn quick_scan_shows_processing(cx: &ScanCtx, idx: usize, ip: &InsertionPoint
         resp.len().saturating_sub(r.head_len),
     );
     bl.abs_diff(rl) > (bl / 10).max(64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::raised_at_point;
+    use webprobe_support::issues::ScanIssue;
+
+    fn issue(host: &str, path: &str, point: &str) -> ScanIssue {
+        ScanIssue {
+            host: host.into(),
+            path: path.into(),
+            insertion_point: point.into(),
+            ..Default::default()
+        }
+    }
+
+    /// Only an issue at this item's path and this point counts; another
+    /// item's issue, added while this point was audited, does not.
+    #[test]
+    fn only_an_issue_at_the_point_itself_counts_as_raised() {
+        let issues = vec![
+            issue("a", "/x", "q parameter"),
+            issue("a", "/other", "User-Agent HTTP header"),
+            issue("a", "/x", "id parameter"),
+        ];
+        let ua = "User-Agent HTTP header";
+        assert!(!raised_at_point(&issues, 0, "a", "/x?q=1", ua));
+        assert!(raised_at_point(&issues, 0, "a", "/other?z", ua));
+        assert!(raised_at_point(&issues, 0, "a", "/x", "q parameter"));
+        // Issues before the audit started are not this audit's.
+        assert!(!raised_at_point(&issues, 1, "a", "/x", "q parameter"));
+        assert!(!raised_at_point(&issues, 0, "b", "/x", "q parameter"));
+    }
 }

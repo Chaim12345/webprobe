@@ -390,7 +390,13 @@ pub fn run_point_checks(cx: &ScanCtx, points: &[InsertionPoint]) -> bool {
                 failed_points.store(0, std::sync::atomic::Ordering::SeqCst);
             }
             if let Some(key) = frequent.filter(|_| !quick_only && !point_failed) {
-                let raised = cx.shared.issues.lock().len() > issues_before;
+                let raised = raised_at_point(
+                    &cx.shared.issues.lock(),
+                    issues_before,
+                    &cx.entry.host,
+                    &cx.entry.path,
+                    &ip.describe_short(false),
+                );
                 record_full_audit(cx, key, raised);
             }
             let mut all = state.lock();
