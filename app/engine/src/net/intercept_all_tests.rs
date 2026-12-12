@@ -3,7 +3,7 @@
 use super::*;
 
 /// Burp's default response rules: off until enabled; then text content
-/// that is not a 304; "was intercepted" / "was modified" Or in.
+/// (the "not a 304" rule is off by default, as in Burp 2026.11.3); "was intercepted" / "was modified" Or in.
 #[test]
 fn response_rules_follow_burps_defaults() {
     let mut r = ResponseInterceptRules::default();
@@ -15,7 +15,10 @@ fn response_rules_follow_burps_defaults() {
     r.enabled = true;
     assert!(r.matches("text/html; charset=utf-8", "200", plain, false));
     assert!(!r.matches("image/png", "200", plain, false));
+    assert!(r.matches("text/html", "304", plain, false), "304 rule off");
+    r.status_not_on = true;
     assert!(!r.matches("text/html", "304", plain, false), "And not 304");
+    r.status_not_on = false;
     r.was_intercepted = true;
     assert!(
         r.matches(

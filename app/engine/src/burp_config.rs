@@ -934,6 +934,134 @@ pub fn request_intercept_rules_from_options(
     Some(out)
 }
 
+/// Burp's response interception table in its export order:
+/// (boolean_operator, match_type, match_relationship, has a condition).
+const RESPONSE_INTERCEPT_ROWS: [(&str, &str, &str, bool); 5] = [
+    ("or", "content_type_header", "matches", true),
+    ("or", "request", "was_modified", false),
+    ("or", "request", "was_intercepted", false),
+    ("and", "status_code", "does_not_match", true),
+    ("and", "url", "is_in_target_scope", false),
+];
+
+/// `proxy.intercept_server_responses` in Burp's key names (#633):
+/// `do_intercept` and the five-row rule table WebProbe models, in the
+/// order and shape of a Burp 2026 export. The edit switch
+/// `automatically_update_content_length_header_when_the_response_is_edited`
+/// is not modelled and not written.
+pub fn add_response_intercept_options(
+    options: &mut Value,
+    rules: &crate::net::ResponseInterceptRules,
+) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let state = [
+        (rules.content_type_on, Some(&rules.content_type)),
+        (rules.was_modified, None),
+        (rules.was_intercepted, None),
+        (rules.status_not_on, Some(&rules.status_not)),
+        (rules.in_scope, None),
+    ];
+    let list: Vec<Value> = RESPONSE_INTERCEPT_ROWS
+        .iter()
+        .zip(state)
+        .map(|(&(op, mt, rel, _), (on, cond))| {
+            let mut m = Map::new();
+            m.insert("boolean_operator".into(), Value::String(op.into()));
+            m.insert("enabled".into(), Value::Bool(on));
+            if let Some(c) = cond {
+                m.insert("match_condition".into(), Value::String(c.clone()));
+            }
+            m.insert("match_relationship".into(), Value::String(rel.into()));
+            m.insert("match_type".into(), Value::String(mt.into()));
+            Value::Object(m)
+        })
+        .collect();
+    let proxy = root
+        .entry("proxy")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(p) = proxy.as_object_mut() {
+        p.insert(
+            "intercept_server_responses".into(),
+            json!({ "do_intercept": rules.enabled, "rules": list }),
+        );
+    }
+}
+
+/// Apply `proxy.intercept_server_responses` (top level, or under
+/// `project_options`) to `rules`. True when the tree carries the section.
+/// `do_intercept` is applied; the rule table is applied only when it is
+/// Burp's five rows in Burp's order with Burp's operators (WebProbe's
+/// table is fixed), and otherwise reported and left alone. Unmodelled
+/// keys are reported.
+pub fn apply_response_intercept_options(
+    json: &Value,
+    rules: &mut crate::net::ResponseInterceptRules,
+    notes: &mut Vec<String>,
+) -> bool {
+    const KEY: &str = "proxy.intercept_server_responses";
+    let Some(section) = json
+        .pointer("/proxy/intercept_server_responses")
+        .or_else(|| json.pointer("/project_options/proxy/intercept_server_responses"))
+    else {
+        return false;
+    };
+    let Some(section) = section.as_object() else {
+        notes.push(format!("{KEY} is not an object; ignored"));
+        return false;
+    };
+    for key in section.keys() {
+        if !matches!(key.as_str(), "do_intercept" | "rules") {
+            notes.push(format!("unsupported setting `{KEY}.{key}` ignored"));
+        }
+    }
+    match section.get("do_intercept") {
+        None => {}
+        Some(Value::Bool(b)) => rules.enabled = *b,
+        Some(_) => notes.push(format!("{KEY}.do_intercept is not true or false; ignored")),
+    }
+    let Some(list) = section.get("rules") else {
+        return true;
+    };
+    let fits = list.as_array().is_some_and(|items| {
+        items.len() == RESPONSE_INTERCEPT_ROWS.len()
+            && items
+                .iter()
+                .zip(RESPONSE_INTERCEPT_ROWS)
+                .all(|(item, (op, mt, rel, cond))| {
+                    let t = |k: &str| item.get(k).and_then(Value::as_str);
+                    t("boolean_operator") == Some(op)
+                        && t("match_type") == Some(mt)
+                        && t("match_relationship") == Some(rel)
+                        && item.get("enabled").is_some_and(Value::is_boolean)
+                        && (!cond || t("match_condition").is_some())
+                })
+    });
+    if !fits {
+        notes.push(format!(
+            "{KEY}.rules is not Burp's default five-row table (WebProbe's table is fixed); ignored"
+        ));
+        return true;
+    }
+    let items = list.as_array().expect("checked above");
+    let on = |i: usize| items[i]["enabled"].as_bool().unwrap_or(false);
+    let cond = |i: usize| {
+        items[i]["match_condition"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    };
+    rules.content_type_on = on(0);
+    rules.content_type = cond(0);
+    rules.was_modified = on(1);
+    rules.was_intercepted = on(2);
+    rules.status_not_on = on(3);
+    rules.status_not = cond(3);
+    rules.in_scope = on(4);
+    true
+}
+
 /// The WebSocket intercept switches an options tree names.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct WsInterceptOptions {
@@ -3714,6 +3842,52 @@ mod intercept_rule_tests {
             &tree["proxy"]["intercept_client_requests"]["rules"],
             burp_rules
         );
+    }
+
+    #[test]
+    fn response_intercept_options_round_trip_burps_export() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-comparison-2026-12-07/mcp/project-options.json"
+        ))
+        .unwrap();
+        let burp: Value = serde_json::from_str(&text).unwrap();
+        let mut rules = crate::net::ResponseInterceptRules {
+            enabled: true,
+            content_type: "x".into(),
+            in_scope: true,
+            ..Default::default()
+        };
+        let mut notes = Vec::new();
+        assert!(apply_response_intercept_options(
+            &burp, &mut rules, &mut notes
+        ));
+        assert_eq!(rules, crate::net::ResponseInterceptRules::default());
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        let mut tree = json!({});
+        add_response_intercept_options(&mut tree, &rules);
+        let mut want = burp
+            .pointer("/proxy/intercept_server_responses")
+            .or_else(|| burp.pointer("/project_options/proxy/intercept_server_responses"))
+            .unwrap()
+            .clone();
+        want.as_object_mut()
+            .unwrap()
+            .remove("automatically_update_content_length_header_when_the_response_is_edited");
+        assert_eq!(tree["proxy"]["intercept_server_responses"], want);
+        // A reordered table is reported and leaves the rules alone.
+        let mut bad = want.clone();
+        bad["rules"].as_array_mut().unwrap().swap(0, 3);
+        bad["do_intercept"] = json!(true);
+        let mut notes = Vec::new();
+        assert!(apply_response_intercept_options(
+            &json!({"proxy": {"intercept_server_responses": bad}}),
+            &mut rules,
+            &mut notes
+        ));
+        assert!(rules.enabled);
+        assert_eq!(rules.content_type, "text");
+        assert_eq!(notes.len(), 1, "{notes:?}");
     }
 
     #[test]
