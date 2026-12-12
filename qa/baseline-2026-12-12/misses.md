@@ -292,4 +292,4 @@ Not reported, by Burp's own rules:
 - Multiple content types specified, `/px/multict`: one header `Content-Type: text/html, application/json`; Burp's `Zmlg.Zg` splits a value only at `;`, so one header states one media type.
 - Session token in URL, `/an/session?sid=...`: Burp's `session_like` rule matches names containing `sess`, `token` or `nonce`, or `cfid`/`cftoken`; `sid` is none of them.
 
-Not yet explained: `/px/override` (Request URL override).
+- Request URL override, `/px/override`: the row expects a report because the captured request carries `X-Original-URL`, but the server ignores the header (200 with the same page with or without it). Burp's `Zegi` issue comes only from override probes that change the response, so there is nothing for it to see.
