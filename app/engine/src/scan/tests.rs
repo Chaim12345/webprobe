@@ -6822,6 +6822,107 @@ fn a_frequent_cookie_that_raises_an_issue_keeps_its_full_audit() {
     assert!(points.iter().all(|(_, p)| p == "tpl cookie"), "{points:?}");
 }
 
+/// RV-21: a check that builds its issue with plain `mk` (SQL error
+/// injection) raises on a repeated cookie in every item, and the cookie
+/// keeps its full audit. The issue is stamped with the point that raised
+/// it; without that, items 1 to 3 would count as clean and items 4 to 6
+/// would get only the lightweight audit.
+#[test]
+fn a_frequent_cookie_raising_an_mk_built_issue_keeps_its_full_audit() {
+    use std::io::{Read, Write};
+    use std::sync::atomic::Ordering;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+            let mut buf = vec![0u8; 16384];
+            let n = s.read(&mut buf).unwrap_or(0);
+            let head = String::from_utf8_lossy(&buf[..n]).to_string();
+            let q = head
+                .lines()
+                .find_map(|l| l.strip_prefix("Cookie: "))
+                .and_then(|c| c.split("; ").find_map(|kv| kv.strip_prefix("q=")))
+                .map(util::url_decode)
+                .unwrap_or_default();
+            // An unbalanced single quote breaks the query; a double quote
+            // is rejected first, so the lightweight audit's `'"<` probe sees
+            // the normal page and only the SQL check's own payload errors.
+            let body = if q.matches('\'').count() % 2 == 1 && !q.contains('"') {
+                "<html><body>You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version</body></html>"
+            } else {
+                "<html><body>results</body></html>"
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = s.write_all(resp.as_bytes());
+        }
+    });
+    let shared = net::Shared::in_memory();
+    shared.scan_cfg.concurrency.store(1, Ordering::SeqCst);
+    {
+        let cfg_slot = crate::scan_config::shared_config(&shared);
+        let mut cfg = cfg_slot.lock();
+        for (id, ..) in crate::scan::check_catalogue() {
+            if id != "active.sql-injection-error" {
+                cfg.disabled_checks.insert(id.into());
+            }
+        }
+        cfg.frequent_points = crate::scan_config::FrequentPoints {
+            url_params: false,
+            body_params: false,
+            cookies: true,
+            param_name: false,
+            http_headers: false,
+            entire_body: false,
+            url_path_filename: false,
+            url_path_folders: false,
+        };
+    }
+    for i in 0..6 {
+        let path = format!("/p{i}");
+        let req =
+            format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nCookie: q=abc123\r\n\r\n");
+        let entry = HistEntry {
+            id: i + 1,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path,
+            status: "200".into(),
+            req_raw: req.into_bytes().into(),
+            params: true,
+            ..Default::default()
+        };
+        start_active_scan(shared.clone(), entry, &[], &[]);
+        let t0 = std::time::Instant::now();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(120) {
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+        assert!(!shared.scan.is_busy(), "scan did not finish");
+    }
+    let quick = shared
+        .events
+        .lock()
+        .iter()
+        .filter(|l| l.contains("scan.frequent_point"))
+        .count();
+    let points: Vec<(String, String)> = shared
+        .issues
+        .lock()
+        .iter()
+        .filter(|i| i.name == "SQL injection")
+        .map(|i| (i.path.clone(), i.insertion_point.clone()))
+        .collect();
+    assert_eq!(quick, 0, "lightweight audits; issues {points:?}");
+    assert_eq!(points.len(), 6, "one issue per item: {points:?}");
+    assert!(points.iter().all(|(_, p)| p == "q cookie"), "{points:?}");
+}
+
 /// scanner.audit_optimization.skip_ineffective_checks: file path traversal
 /// is not tried on a base value holding a character no file name holds,
 /// and is when the setting is off.
