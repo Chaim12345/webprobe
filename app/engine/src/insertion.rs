@@ -1473,7 +1473,14 @@ mod tests {
 
     #[test]
     fn an_authorization_header_with_a_jwt_is_an_insertion_point() {
-        let jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbGljZSJ9.dKYqiXCmVJ4GTgbZKkh_9KX2AFGidJRjQrwyh7GyhEE";
+        // A token built here (not a real or demo-target token).
+        let b64 = |s: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s);
+        let jwt = format!(
+            "{}.{}.{}",
+            b64(r#"{"alg":"HS256","typ":"JWT"}"#),
+            b64(r#"{"sub":"test-user"}"#),
+            b64("not-a-real-signature-0123456789")
+        );
         let req =
             format!("GET /jw/none HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer {jwt}\r\n\r\n");
         let pts = insertion_points(&req);
