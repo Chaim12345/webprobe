@@ -242,3 +242,29 @@ not verified, none algorithm, self-signed JWK, jku, x5u, weak HMAC secret,
 private key disclosed), so Burp cannot report them either; they are not
 parity gaps. The request files hold demo
 tokens and are not committed.
+
+### What the header and body rows still miss
+
+Of the 88 vulnerable header/body rows, 53 name issue types Burp's knowledge
+base does not have (business-logic rows such as password reset, session
+fixation, IDOR, account takeover), so neither scanner can report them. Of
+the other 35, the non-JWT misses are:
+
+- `/fr/xml/import` XXE: resolves only external parameter entities from a
+  remote DTD, so it needs a Collaborator (this run had none).
+- `/gql/api` SQL injection: the injectable value is a GraphQL argument
+  inside the `query` string. WebProbe has no GraphQL-argument insertion
+  point; whether Burp 2026.11.3 has one is not established (needs a Burp
+  run, #1455).
+- `/fu/upload` path traversal and stored XSS, and file upload
+  functionality: the issue is in the multipart filename; needs a check of
+  how Burp treats the filename attribute (#1455).
+- Broken access control on `/api/admin/*` and `/api/users/2`: those
+  requests are POSTs, and WebProbe replays only GET for this check (POST
+  could repeat side effects). Burp's method rule is not established.
+- WebProbe also reports "Broken access control" (Information, Tentative)
+  on safe rows of other types (`/safe/client-state/*`,
+  `/deser/safe/activity`) whose cookie the endpoint does not need. That is
+  Burp's rule as decompiled (remove cookie, Authorization and X-* headers,
+  report when nothing changes); Burp's session-material gating (`Zbwz`) is
+  not ported, so whether Burp reports these is part of #1455.
