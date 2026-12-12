@@ -349,3 +349,23 @@ fn real_delays_find_python_and_perl_and_a_safe_page_is_a_miss() {
 
     assert!(matches!(lab_check(|_| false), Outcome::Miss));
 }
+
+/// #1295: Ruby and PHP against a real delaying page too, beside Python and
+/// Perl above; each language's twin that evaluates nothing is a miss.
+#[test]
+fn real_delays_find_ruby_and_php() {
+    let Outcome::Hit(hit) = lab_check(|q| q.contains("sleep(") && q.contains(".to_i)")) else {
+        panic!("Ruby was not found")
+    };
+    assert_eq!(hit.payload.lang, Lang::Ruby, "{}", hit.text);
+    let Outcome::Hit(hit) =
+        lab_check(|q| q.contains("{${sleep(") && !q.contains(".to_i") && !q.contains("lc("))
+    else {
+        panic!("PHP was not found")
+    };
+    assert_eq!(hit.payload.lang, Lang::Php, "{}", hit.text);
+    assert!(matches!(
+        lab_check(|q| q.contains("never-sent")),
+        Outcome::Miss
+    ));
+}

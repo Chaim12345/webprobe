@@ -31,7 +31,7 @@ jobs:
   build:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -54,3 +54,24 @@ jobs:
         run: cargo run --locked --bin webprobe-headless -- --version
       - name: Smoke - support crate tests
         run: cargo test --locked -p webprobe-support --lib
+      # Review follow-up: the engine's own tests on both platforms. Not yet
+      # blocking: failures are listed in the job summary and the ledger
+      # (GV-5) until they are fixed or marked platform-specific.
+      - name: Engine tests (reported, not blocking yet)
+        id: engine
+        continue-on-error: true
+        run: |
+          set -o pipefail
+          cargo test --locked -p webprobe-engine --lib -- --test-threads=4 2>&1 | tee engine-tests.log
+      - name: Engine test summary
+        if: always()
+        run: |
+          {
+            echo "### Engine tests on ${{ matrix.os }}: ${{ steps.engine.outcome }}"
+            grep -E "^test result" engine-tests.log || echo "no result line"
+            echo
+            echo "Failed:"
+            grep -E "^test .* FAILED$" engine-tests.log | sed 's/^/- /' || echo "- none"
+          } >> "$GITHUB_STEP_SUMMARY"
+          grep -E "^test result|^test .* FAILED$" engine-tests.log || true
+
