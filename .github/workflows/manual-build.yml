@@ -42,6 +42,14 @@ jobs:
           shared-key: manual-build
       - name: Build desktop and headless binaries
         run: cargo build --locked --bin webprobe --bin webprobe-headless
+      - name: Upload built binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: webprobe-linux-x86_64
+          path: |
+            app/target/debug/webprobe
+            app/target/debug/webprobe-headless
+          if-no-files-found: error
       - name: Run workspace tests
         if: ${{ inputs.run_tests }}
         run: cargo test --workspace --features test-ca,mcp --locked
