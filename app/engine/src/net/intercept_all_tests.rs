@@ -102,7 +102,8 @@ fn unchanged_binary_messages_forward_exactly() {
         forwarded(original.clone(), &shown, shown.clone()),
         (original.clone(), false)
     );
-    let edited = shown.replace("/up", "/up2");
+    // An edit to the body's text sends the text as edited.
+    let edited = shown.replace("\u{fffd}\0", "ab");
     let (bytes, changed) = forwarded(original, &shown, edited.clone());
     assert!(changed && bytes == edited.into_bytes());
 }
@@ -322,9 +323,21 @@ fn request_line_ends_are_fixed_only_where_no_body_is_declared() {
         fix(b"GET / HTTP/1.1\r\nHost: h\r\n\r\n\r\n\n".to_vec()),
         b"GET / HTTP/1.1\r\nHost: h\r\n\r\n"
     );
-    // A declared body is the user's, line ends included.
-    let body = b"POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\n\r\n".to_vec();
-    assert_eq!(fix(body.clone()), body);
+    // A stray line end after a head that names a length goes too, and
+    // the length follows.
+    let edits = IncomingRequestEdits {
+        fix_request_newlines: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        edits.edited_request(b"POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n\r\n".to_vec()),
+        b"POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n"
+    );
+    // A head typed with bare line feeds and no blank line.
+    assert_eq!(
+        fix(b"GET / HTTP/1.1\nHost: h\n".to_vec()),
+        b"GET / HTTP/1.1\nHost: h\r\n\r\n"
+    );
     let text = b"POST / HTTP/1.1\r\nHost: h\r\n\r\nabc\r\n".to_vec();
     assert_eq!(fix(text.clone()), text);
     // With the switch on, an edited request is fixed, then measured.
@@ -340,4 +353,64 @@ fn request_line_ends_are_fixed_only_where_no_body_is_declared() {
         edits.edited_response(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nabcd".to_vec()),
         b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabcd"
     );
+}
+
+/// Only the `Content-Length` value changes: every other byte of the head
+/// the user typed is kept.
+#[test]
+fn restamping_the_length_keeps_the_rest_of_the_head_as_typed() {
+    use super::match_replace::restamp_content_length as restamp;
+    let odd = b"POST /a  HTTP/1.1\r\nFoo : bar\r\nno colon here\r\nX:a\r\ncontent-length:3\r\nZ: 1\r\n\r\nabcdef";
+    assert_eq!(
+        restamp(odd.to_vec()),
+        b"POST /a  HTTP/1.1\r\nFoo : bar\r\nno colon here\r\nX:a\r\ncontent-length: 6\r\nZ: 1\r\n\r\nabcdef"
+    );
+    // Already right, chunked, or no blank line: untouched.
+    for same in [
+        &b"POST / HTTP/1.1\r\nContent-Length:  3 \r\n\r\nabc"[..],
+        b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 1\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: h\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: h",
+    ] {
+        assert_eq!(restamp(same.to_vec()), same);
+    }
+    // A body with no length named gets one.
+    assert_eq!(
+        restamp(b"POST / HTTP/1.1\r\nHost: h\r\n\r\nab".to_vec()),
+        b"POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\n\r\nab"
+    );
+    // A blank line typed with Enter (bare line feeds) ends the head, even
+    // when the body holds a CRLF blank line of its own.
+    assert_eq!(
+        restamp(b"POST / HTTP/1.1\r\nContent-Length: 1\n\n--b\r\n\r\nx".to_vec()),
+        b"POST / HTTP/1.1\r\nContent-Length: 8\r\n\r\n--b\r\n\r\nx"
+    );
+}
+
+/// A header edit on a message with a binary body keeps the body's bytes.
+#[test]
+fn a_head_only_edit_keeps_a_binary_body() {
+    let original = b"POST /up HTTP/1.1\r\nContent-Length: 4\r\n\r\n\xff\x00\xfe\x01".to_vec();
+    let shown = String::from_utf8_lossy(&original).into_owned();
+    let (bytes, changed) = forwarded(original, &shown, shown.replace("/up", "/up2"));
+    assert!(changed);
+    assert_eq!(
+        bytes,
+        b"POST /up2 HTTP/1.1\r\nContent-Length: 4\r\n\r\n\xff\x00\xfe\x01"
+    );
+    assert_eq!(
+        IncomingRequestEdits::default().edited_request(bytes.clone()),
+        bytes
+    );
+}
+
+/// A project saved before the interception switches existed loads with
+/// Burp's defaults for them.
+#[test]
+fn older_incoming_request_edits_load_with_the_new_defaults() {
+    let old: IncomingRequestEdits =
+        serde_json::from_str(r#"{"strip_proxy_headers": false, "unpack_requests": true}"#).unwrap();
+    assert!(!old.strip_proxy_headers && old.unpack_requests);
+    assert!(old.intercept_requests && old.update_request_length && old.update_response_length);
+    assert!(!old.fix_request_newlines);
 }

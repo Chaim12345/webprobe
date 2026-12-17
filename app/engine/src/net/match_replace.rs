@@ -204,12 +204,100 @@ pub struct IncomingRequestEdits {
     pub update_response_length: bool,
 }
 
+/// Where the head of an edited message ends: the offset of its blank
+/// line and that separator's length. The editor's Enter types a bare line
+/// feed, so `\n\n` ends a head as `\r\n\r\n` does; the earlier one wins.
+fn edited_head_end(raw: &[u8]) -> Option<(usize, usize)> {
+    let crlf = raw.windows(4).position(|w| w == b"\r\n\r\n");
+    let lf = raw.windows(2).position(|w| w == b"\n\n");
+    match (crlf, lf) {
+        (Some(c), Some(l)) if l < c => Some((l, 2)),
+        (Some(c), _) => Some((c, 4)),
+        (None, Some(l)) => Some((l, 2)),
+        (None, None) => None,
+    }
+}
+
+/// An edited message with `Content-Length` set to its body's length,
+/// changing nothing else: the header's value is replaced in its own line
+/// (the first, when it is repeated), or a header is added when the
+/// message has a body and names no length. A head ended by a bare blank
+/// line gets a proper one. A chunked message, one with no blank line and
+/// one whose length is already right are returned as they are.
+pub fn restamp_content_length(raw: Vec<u8>) -> Vec<u8> {
+    let Some((sep, sep_len)) = edited_head_end(&raw) else {
+        return raw;
+    };
+    let body = &raw[sep + sep_len..];
+    // Header lines, as (start, end) without the line end; the first line
+    // is the request or status line.
+    let mut lines = Vec::new();
+    let mut at = 0;
+    for line in raw[..sep].split(|&b| b == b'\n') {
+        let end = at + line.len();
+        let trimmed = if line.last() == Some(&b'\r') {
+            end - 1
+        } else {
+            end
+        };
+        lines.push((at, trimmed));
+        at = end + 1;
+    }
+    let name_is = |(a, b): (usize, usize), name: &str| {
+        raw[a..b]
+            .iter()
+            .position(|&c| c == b':')
+            .is_some_and(|colon| {
+                String::from_utf8_lossy(&raw[a..a + colon])
+                    .trim()
+                    .eq_ignore_ascii_case(name)
+            })
+    };
+    let headers = lines.get(1..).unwrap_or_default();
+    let chunked = headers.iter().any(|&l| {
+        name_is(l, "Transfer-Encoding")
+            && String::from_utf8_lossy(&raw[l.0..l.1])
+                .to_ascii_lowercase()
+                .contains("chunked")
+    });
+    if chunked {
+        return raw;
+    }
+    let length = body.len().to_string();
+    let mut out = Vec::with_capacity(raw.len() + 24);
+    match headers.iter().find(|&&l| name_is(l, "Content-Length")) {
+        Some(&(a, b)) => {
+            let colon = a + raw[a..b].iter().position(|&c| c == b':').unwrap_or(0);
+            if String::from_utf8_lossy(&raw[colon + 1..b]).trim() == length && sep_len == 4 {
+                return raw;
+            }
+            out.extend_from_slice(&raw[..=colon]);
+            out.push(b' ');
+            out.extend_from_slice(length.as_bytes());
+            out.extend_from_slice(&raw[b..sep]);
+        }
+        None if body.is_empty() => {
+            if sep_len == 4 {
+                return raw;
+            }
+            out.extend_from_slice(&raw[..sep]);
+        }
+        None => {
+            out.extend_from_slice(&raw[..sep]);
+            out.extend_from_slice(b"\r\nContent-Length: ");
+            out.extend_from_slice(length.as_bytes());
+        }
+    }
+    out.extend_from_slice(b"\r\n\r\n");
+    out.extend_from_slice(body);
+    out
+}
+
 /// A request edited in interception with the line ends after its head put
-/// right: a head with no blank line gets one, and line ends after the
-/// blank line of a head that declares no body are dropped. Anything else
-/// is returned unchanged.
+/// right: a head with no blank line gets one, and a body made only of
+/// line ends is dropped. Anything else is returned unchanged.
 pub fn fix_request_newlines(req: Vec<u8>) -> Vec<u8> {
-    let Some(head_end) = req.windows(4).position(|w| w == b"\r\n\r\n") else {
+    let Some((sep, sep_len)) = edited_head_end(&req) else {
         // No blank line: the text is a head only. End it properly.
         let mut out = req;
         while out.last().is_some_and(|b| matches!(b, b'\r' | b'\n')) {
@@ -221,19 +309,13 @@ pub fn fix_request_newlines(req: Vec<u8>) -> Vec<u8> {
         out.extend_from_slice(b"\r\n\r\n");
         return out;
     };
-    let body = &req[head_end + 4..];
+    let body = &req[sep + sep_len..];
     if body.is_empty() || !body.iter().all(|b| matches!(b, b'\r' | b'\n')) {
         return req;
     }
-    let parts = webprobe_support::util::parse_http(&req);
-    let declares_body = webprobe_support::util::get_header(&parts.headers, "Content-Length")
-        .is_some()
-        || webprobe_support::util::get_header(&parts.headers, "Transfer-Encoding").is_some();
-    if declares_body {
-        return req;
-    }
     let mut out = req;
-    out.truncate(head_end + 4);
+    out.truncate(sep);
+    out.extend_from_slice(b"\r\n\r\n");
     out
 }
 
@@ -392,7 +474,7 @@ impl IncomingRequestEdits {
             req
         };
         if self.update_request_length {
-            webprobe_support::util::update_content_length(&req)
+            restamp_content_length(req)
         } else {
             req
         }
@@ -401,7 +483,7 @@ impl IncomingRequestEdits {
     /// A response the user edited in interception, as it is forwarded.
     pub fn edited_response(&self, resp: Vec<u8>) -> Vec<u8> {
         if self.update_response_length {
-            webprobe_support::util::update_content_length(&resp)
+            restamp_content_length(resp)
         } else {
             resp
         }

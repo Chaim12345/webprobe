@@ -3692,6 +3692,26 @@ mod save_restore_tests {
     /// (Open, New project, settings import), including a project file that
     /// already contains the config-file rules.
     #[test]
+    fn config_file_message_options_survive_opening_a_project() {
+        // A project with Burp's defaults for the interception switches.
+        let mut other = crate::App::new(net::Shared::in_memory());
+        let data = project_snapshot(&mut other);
+
+        let mut app = crate::App::new(net::Shared::in_memory());
+        app.proj.config_trees = vec![serde_json::json!({"proxy": {
+            "intercept_client_requests": {
+                "do_intercept": false,
+                "automatically_update_content_length_header_when_the_request_is_edited": false
+            }
+        }})];
+        // Open, New project and the start chooser all end in apply_project.
+        apply_project(&mut app, &data, true);
+        let edits = net::incoming_request_edits(&app.shared);
+        assert!(!edits.intercept_requests && !edits.update_request_length);
+        assert!(edits.update_response_length, "a key the file lacks stays");
+    }
+
+    #[test]
     fn config_client_certs_survive_project_restore() {
         use webprobe_core::net::ClientCertRule;
         let dir = std::env::temp_dir().join(format!(

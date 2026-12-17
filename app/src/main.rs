@@ -1134,48 +1134,42 @@ fn main() {
     // `use_user_options` false) win over the user options, as in Burp.
     // Applied again after a project restored at startup, which brings its
     // own upstream settings.
-    let apply_config_connections = |shared: &net::Shared, say: bool| -> bool {
+    let apply_config_connections = |shared: &net::Shared| -> bool {
         let mut any = false;
         for f in &config_files {
             if let Ok(json) = serde_json::from_str::<serde_json::Value>(&read_config(f)) {
                 let mut notes = Vec::new();
                 if burp_config::apply_project_connections(&json, shared, &mut notes) {
                     any = true;
-                    if say {
-                        eprintln!("{f}: applied the project's upstream proxy settings");
-                    }
+                    eprintln!("{f}: applied the project's upstream proxy settings");
                 }
-                if say {
-                    for n in notes {
-                        eprintln!("{f}: {n}");
-                    }
+                for n in notes {
+                    eprintln!("{f}: {n}");
                 }
             }
         }
         any
     };
-    let config_connections_applied = apply_config_connections(&shared, true);
+    let config_connections_applied = apply_config_connections(&shared);
     // A config file's proxy message handling (interception and match and
     // replace rules, response modification, the miscellaneous switches,
     // streaming responses, macros, the cookie jar's tools), as the
     // headless binary applies it. Applied again after a restore.
-    let apply_config_messages = |shared: &net::Shared, say: bool| {
+    let apply_config_messages = |shared: &net::Shared| {
         for f in &config_files {
             if let Ok(json) = serde_json::from_str::<serde_json::Value>(&read_config(f)) {
                 let mut notes = Vec::new();
                 let applied = burp_config::apply_proxy_message_options(&json, shared, &mut notes);
-                if say {
-                    if !applied.is_empty() {
-                        eprintln!("{f}: applied {}", applied.join(", "));
-                    }
-                    for n in notes {
-                        eprintln!("{f}: {n}");
-                    }
+                if !applied.is_empty() {
+                    eprintln!("{f}: applied {}", applied.join(", "));
+                }
+                for n in notes {
+                    eprintln!("{f}: {n}");
                 }
             }
         }
     };
-    apply_config_messages(&shared, true);
+    apply_config_messages(&shared);
     // #690: built with the `keychain` feature, the desktop keeps
     // client-certificate keys in the OS keychain (project files carry the
     // reference). Default builds and the headless binary keep the
@@ -1473,6 +1467,10 @@ fn main() {
     // restore can put these back in front of the project's certificates.
     app.proj.config_client_certs = config_client_certs;
     app.proj.config_tls_negotiation = config_tls_negotiation.clone();
+    app.proj.config_trees = config_files
+        .iter()
+        .filter_map(|f| serde_json::from_str(&read_config(f)).ok())
+        .collect();
     app.shell.port_txt = port_txt;
     app.diag.screenshot = screenshot;
 
@@ -1532,8 +1530,7 @@ fn main() {
             eprintln!("--config-file: ssl.negotiation: {e}");
             std::process::exit(1);
         }
-        apply_config_connections(&app.shared, false);
-        apply_config_messages(&app.shared, false);
+        project_io::apply_config_file_options(&app);
         app.proj.autosave_sig = autosave_signature(&app);
     }
     // A successful restore already put `--config-file` certificates in front

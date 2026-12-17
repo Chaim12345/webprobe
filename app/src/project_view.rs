@@ -21,6 +21,10 @@ pub struct ProjectView {
     /// `ssl.negotiation` from `--config-file`: put back in force after
     /// every project restore, like the client certificates above.
     pub config_tls_negotiation: Option<webprobe_core::tls::TlsNegotiation>,
+    /// The `--config-file` trees, in order: their proxy message handling
+    /// and their own upstream proxies are put back in force after every
+    /// project restore.
+    pub config_trees: Vec<serde_json::Value>,
     /// The file at `path` could not be loaded (a `--project-file` that does
     /// not parse, or a damaged restore). An automatic save must not replace
     /// it with the default session; a switch or a successful restore clears
@@ -45,6 +49,7 @@ impl Default for ProjectView {
             saved: false,
             config_client_certs: Vec::new(),
             config_tls_negotiation: None,
+            config_trees: Vec::new(),
             load_failed: false,
             team: None,
             opening: None,

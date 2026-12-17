@@ -869,6 +869,7 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
     // front so a later restore does not drop them.
     let client_cert_load = project::apply_engine_settings(&app.shared, data);
     install_config_client_certs(app);
+    apply_config_file_options(app);
     // #698 g: a project written by a newer build says so on load; saving
     // it from this build drops the fields the newer build added.
     if let Some(warning) = project::version_floor_warning(data) {
@@ -1157,6 +1158,18 @@ pub(crate) fn reset_keeping_client_keys(
     let kept = keep_unrecoverable_client_keys(app);
     reset(app)?;
     Ok(restore_kept_client_keys(app, kept))
+}
+
+/// A `--config-file`'s proxy message handling and its own upstream
+/// proxies, put in force over whatever project was just applied: a config
+/// file outlives every project opened in the run. Applying it again
+/// changes nothing.
+pub(crate) fn apply_config_file_options(app: &App) {
+    for tree in &app.proj.config_trees {
+        let mut notes = Vec::new();
+        webprobe_core::burp_config::apply_project_connections(tree, &app.shared, &mut notes);
+        webprobe_core::burp_config::apply_proxy_message_options(tree, &app.shared, &mut notes);
+    }
 }
 
 /// `--config-file` client certificates go in front of the project's.
