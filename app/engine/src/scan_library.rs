@@ -913,6 +913,7 @@ const HEADLESS_APPLIED: &[&str] = &[
     "http.streaming_responses.",
     "sessions.cookie_jar.",
     "sessions.macros.macros",
+    "sessions.session_handling_rules.",
 ];
 
 /// What a `--config-file` run applied, for [`not_applied_config_file`]:
