@@ -869,7 +869,6 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
     // front so a later restore does not drop them.
     let client_cert_load = project::apply_engine_settings(&app.shared, data);
     install_config_client_certs(app);
-    apply_config_file_options(app);
     // #698 g: a project written by a newer build says so on load; saving
     // it from this build drops the fields the newer build added.
     if let Some(warning) = project::version_floor_warning(data) {
@@ -1046,6 +1045,9 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
     }
     project::recount_ids(&app.shared);
     app.target.map_cache_len = usize::MAX;
+    // Last, over everything the project just set: a `--config-file`
+    // outlives every project opened in the run.
+    apply_config_file_options(app);
     if content {
         // #1313: the desktop app opens every project with task execution
         // paused, as Burp 2026.11.3 does.
@@ -1160,16 +1162,22 @@ pub(crate) fn reset_keeping_client_keys(
     Ok(restore_kept_client_keys(app, kept))
 }
 
-/// A `--config-file`'s proxy message handling and its own upstream
-/// proxies, put in force over whatever project was just applied: a config
-/// file outlives every project opened in the run. Applying it again
-/// changes nothing.
-pub(crate) fn apply_config_file_options(app: &App) {
-    for tree in &app.proj.config_trees {
-        let mut notes = Vec::new();
+/// A `--config-file`'s proxy message handling, its own upstream proxies
+/// and its view settings (display filters, the Logger's capture filter,
+/// Sequencer and Repeater options), put in force over whatever project
+/// was just applied: a config file outlives every project opened in the
+/// run. Applying it again changes nothing. Returns the notes of what
+/// could not be read.
+pub(crate) fn apply_config_file_options(app: &mut App) -> Vec<String> {
+    let trees = std::mem::take(&mut app.proj.config_trees);
+    let mut notes = Vec::new();
+    for tree in &trees {
         webprobe_core::burp_config::apply_project_connections(tree, &app.shared, &mut notes);
         webprobe_core::burp_config::apply_proxy_message_options(tree, &app.shared, &mut notes);
+        crate::tools::apply_view_options(app, tree, &mut notes);
     }
+    app.proj.config_trees = trees;
+    notes
 }
 
 /// `--config-file` client certificates go in front of the project's.

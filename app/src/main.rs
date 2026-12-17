@@ -1233,7 +1233,11 @@ fn main() {
         let refs: Vec<&webprobe_core::scan_library::LibraryConfig> = scan_configs.iter().collect();
         for line in webprobe_core::scan_library::not_applied_config_file(
             &refs,
-            &webprobe_core::scan_library::config_file_applied(config_connections_applied, true),
+            &webprobe_core::scan_library::config_file_applied(
+                config_connections_applied,
+                true,
+                true,
+            ),
         ) {
             eprintln!("not applied by WebProbe: {line}");
         }
@@ -1471,6 +1475,18 @@ fn main() {
         .iter()
         .filter_map(|f| serde_json::from_str(&read_config(f)).ok())
         .collect();
+    // The view settings need the app; the engine's were applied above.
+    // Only what these could not read is new here.
+    {
+        let trees = app.proj.config_trees.clone();
+        let mut notes = Vec::new();
+        for tree in &trees {
+            tools::apply_view_options(&mut app, tree, &mut notes);
+        }
+        for n in notes {
+            eprintln!("--config-file: {n}");
+        }
+    }
     app.shell.port_txt = port_txt;
     app.diag.screenshot = screenshot;
 
@@ -1530,7 +1546,7 @@ fn main() {
             eprintln!("--config-file: ssl.negotiation: {e}");
             std::process::exit(1);
         }
-        project_io::apply_config_file_options(&app);
+        project_io::apply_config_file_options(&mut app);
         app.proj.autosave_sig = autosave_signature(&app);
     }
     // A successful restore already put `--config-file` certificates in front

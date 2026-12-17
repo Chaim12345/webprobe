@@ -401,7 +401,7 @@ fn apply_scan_configs(
     let refs: Vec<&scan_library::LibraryConfig> = configs.iter().collect();
     // What load_burp_configs and the message-handling pass applied is
     // not listed as left out.
-    let applied = scan_library::config_file_applied(connections, true);
+    let applied = scan_library::config_file_applied(connections, true, false);
     for line in scan_library::not_applied_config_file(&refs, &applied) {
         eprintln!("not applied by WebProbe: {line}");
     }

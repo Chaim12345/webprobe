@@ -916,12 +916,22 @@ const HEADLESS_APPLIED: &[&str] = &[
     "sessions.session_handling_rules.",
 ];
 
+/// And the view settings only the desktop app has
+/// (`tools::apply_view_options`, which notes a key it cannot use).
+const DESKTOP_APPLIED: &[&str] = &[
+    "logger.capture_filter.",
+    "sequencer.",
+    "target.filter.",
+    "repeater.",
+];
+
 /// What a `--config-file` run applied, for [`not_applied_config_file`]:
 /// `connections` when a file's own upstream or SOCKS proxy was used
 /// (`burp_config::apply_project_connections` returned true), `headless`
 /// when `burp_config::apply_proxy_message_options` ran as well (the
-/// headless binary and the desktop app both run it).
-pub fn config_file_applied(connections: bool, headless: bool) -> Vec<String> {
+/// headless binary and the desktop app both run it), `desktop` for the
+/// desktop app's view settings.
+pub fn config_file_applied(connections: bool, headless: bool, desktop: bool) -> Vec<String> {
     let mut out: Vec<String> = CONFIG_FILE_APPLIED.iter().map(|s| s.to_string()).collect();
     for direction in ["requests", "responses"] {
         for tool in LOGGING_TOOLS {
@@ -934,6 +944,9 @@ pub fn config_file_applied(connections: bool, headless: bool) -> Vec<String> {
     }
     if headless {
         out.extend(HEADLESS_APPLIED.iter().map(|s| s.to_string()));
+    }
+    if desktop {
+        out.extend(DESKTOP_APPLIED.iter().map(|s| s.to_string()));
     }
     out
 }
