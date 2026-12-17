@@ -6361,15 +6361,14 @@ fn suppressed_error_messages_close_the_connection_silently() {
                 ..Default::default()
             },
         );
-        // A port with no listener.
-        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        let port = dead.local_addr().unwrap().port();
-        drop(dead);
+        // A name that never resolves (RFC 6761). Not a freed port: the OS
+        // can hand that to another test's listener.
+        let port = 80;
         let client_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let mut client =
             std::net::TcpStream::connect(client_listener.local_addr().unwrap()).unwrap();
         let (mut accepted, _) = client_listener.accept().unwrap();
-        let req = format!("GET /x HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").into_bytes();
+        let req = b"GET /x HTTP/1.1\r\nHost: no-such-host.invalid\r\n\r\n".to_vec();
         engine::upstream_and_deliver(
             &shared,
             &mut accepted,
@@ -6391,6 +6390,7 @@ fn suppressed_error_messages_close_the_connection_silently() {
         );
         got
     };
-    assert!(String::from_utf8_lossy(&run(false)).starts_with("HTTP/1.1 502"));
+    let shown = String::from_utf8_lossy(&run(false)).into_owned();
+    assert!(shown.starts_with("HTTP/1.1 502"), "{shown:?}");
     assert!(run(true).is_empty());
 }
