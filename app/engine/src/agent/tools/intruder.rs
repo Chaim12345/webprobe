@@ -26,6 +26,8 @@ pub const INTRUDER_MAX_PAYLOADS: usize = 64;
 /// The longest payload a generator may make, and the most padding digits.
 const GENERATED_PAYLOAD_MAX_BYTES: usize = 64 * 1024;
 const GENERATED_MIN_DIGITS_MAX: usize = 64;
+/// The longest item of a generator that makes several payloads an item.
+const GENERATOR_ITEM_MAX_BYTES: usize = 64;
 /// The longest text argument of a processing rule.
 const PROCESSING_TEXT_MAX_BYTES: usize = 256;
 
@@ -72,6 +74,34 @@ fn generated_set(spec: &serde_json::Value) -> Result<Vec<String>, GeneratorError
     };
     let none = || GeneratorError(format!("the {kind} generator makes no payloads"));
     let cap = INTRUDER_MAX_PAYLOADS as u128;
+    // The item lists of the generators that vary each item: few and short,
+    // because one item makes many payloads.
+    let short_strings = |value: &serde_json::Value| -> Result<Vec<String>, GeneratorError> {
+        value
+            .as_array()
+            .filter(|a| a.len() <= INTRUDER_MAX_PAYLOADS)
+            .and_then(|a| {
+                a.iter()
+                    .map(|v| {
+                        v.as_str()
+                            .filter(|s| s.len() <= GENERATOR_ITEM_MAX_BYTES)
+                            .map(str::to_string)
+                    })
+                    .collect::<Option<Vec<String>>>()
+            })
+            .ok_or_else(|| {
+                need(&format!(
+                    "lists of at most {INTRUDER_MAX_PAYLOADS} strings of at most {GENERATOR_ITEM_MAX_BYTES} bytes"
+                ))
+            })
+    };
+    let short_items = |key: &str| -> Result<Vec<String>, GeneratorError> {
+        let items = short_strings(spec.get(key).ok_or_else(|| need(key))?)?;
+        if items.is_empty() {
+            return Err(none());
+        }
+        Ok(items)
+    };
     let source = match kind {
         "numbers" => {
             let hex = spec.get("hex").and_then(serde_json::Value::as_bool) == Some(true);
@@ -221,9 +251,134 @@ fn generated_set(spec: &serde_json::Value) -> Result<Vec<String>, GeneratorError
                 .ok_or_else(|| need("items that are all strings"))?;
             PayloadSource::SimpleList { items }
         }
+        "case_modification" => {
+            let flag = |key: &str| spec.get(key).and_then(serde_json::Value::as_bool) == Some(true);
+            let mut source = PayloadSource::CaseModification {
+                items: short_items("items")?,
+                no_change: flag("no_change"),
+                lower: flag("lower"),
+                upper: flag("upper"),
+                propername: flag("propername"),
+                proper_name: flag("proper_name"),
+            };
+            // With no switch named, all of Burp's five are on.
+            if let PayloadSource::CaseModification {
+                no_change,
+                lower,
+                upper,
+                propername,
+                proper_name,
+                ..
+            } = &mut source
+                && !(*no_change || *lower || *upper || *propername || *proper_name)
+            {
+                (*no_change, *lower, *upper, *propername, *proper_name) =
+                    (true, true, true, true, true);
+            }
+            source
+        }
+        "custom_iterator" => {
+            let lists = spec
+                .get("lists")
+                .and_then(serde_json::Value::as_array)
+                .filter(|l| !l.is_empty() && l.len() <= 8)
+                .ok_or_else(|| need("lists (one to eight lists of strings)"))?
+                .iter()
+                .map(short_strings)
+                .collect::<Result<Vec<_>, _>>()?;
+            let separators = match spec.get("separators") {
+                None | Some(serde_json::Value::Null) => Vec::new(),
+                Some(v) => short_strings(v)?,
+            };
+            if separators.len() > lists.len() {
+                return Err(need("no more separators than lists"));
+            }
+            // Every combination of the non-empty lists.
+            let mut count: u128 = 1;
+            for list in &lists {
+                let used = list.iter().filter(|s| !s.is_empty()).count() as u128;
+                count = count.saturating_mul(used.max(1));
+            }
+            if count > cap {
+                return Err(too_many(count));
+            }
+            PayloadSource::CustomIterator { lists, separators }
+        }
+        "character_substitution" => {
+            let rules = match spec.get("rules") {
+                None | Some(serde_json::Value::Null) => intruder::default_substitutions(),
+                Some(serde_json::Value::Object(map)) if map.len() <= 64 => map
+                    .iter()
+                    .map(|(from, to)| {
+                        to.as_str()
+                            .filter(|to| from.chars().count() == 1 && to.chars().count() == 1)
+                            .map(|to| (from.clone(), to.to_string()))
+                    })
+                    .collect::<Option<Vec<_>>>()
+                    .ok_or_else(|| need("rules as an object of one character to one character"))?,
+                Some(_) => {
+                    return Err(need("rules as an object of one character to one character"));
+                }
+            };
+            let items = short_items("items")?;
+            // An item makes two to the power of its substitutable
+            // characters; six of them already reach the cap.
+            let widest = items
+                .iter()
+                .map(|item| {
+                    item.chars()
+                        .filter(|c| {
+                            rules.iter().any(|(from, _)| {
+                                from.chars()
+                                    .next()
+                                    .is_some_and(|f| f.eq_ignore_ascii_case(c))
+                            })
+                        })
+                        .count()
+                })
+                .max()
+                .unwrap_or(0);
+            if widest > 6 {
+                return Err(too_many(1u128 << widest.min(100)));
+            }
+            PayloadSource::CharacterSubstitution {
+                items,
+                rules,
+                case_sensitive: spec
+                    .get("case_sensitive")
+                    .and_then(serde_json::Value::as_bool)
+                    == Some(true),
+            }
+        }
+        "username_generator" => {
+            let max_per_item = size("max_per_item").unwrap_or(8);
+            if max_per_item == 0 || max_per_item > INTRUDER_MAX_PAYLOADS {
+                return Err(need("max_per_item from 1 to 64"));
+            }
+            PayloadSource::UsernameGenerator {
+                items: short_items("items")?,
+                max_per_item,
+            }
+        }
+        "character_frobber" | "bit_flipper" => {
+            let base = text("base")
+                .filter(|b| !b.is_empty() && b.len() <= INTRUDER_MAX_PAYLOADS)
+                .ok_or_else(|| need("a base of 1 to 64 bytes"))?;
+            if kind == "character_frobber" {
+                PayloadSource::CharacterFrobber {
+                    base: Some(base.into()),
+                }
+            } else {
+                PayloadSource::BitFlipper {
+                    base: Some(base.into()),
+                    hex: spec.get("hex").and_then(serde_json::Value::as_bool) == Some(true),
+                    mask: 0xFF,
+                }
+            }
+        }
         other => {
             return Err(GeneratorError(format!(
-                "unknown payload generator '{other}' (numbers, brute_forcer, character_blocks, null, list)"
+                "unknown payload generator '{other}' (numbers, brute_forcer, character_blocks, null, list, case_modification, custom_iterator, character_substitution, username_generator, character_frobber, bit_flipper)"
             )));
         }
     };
@@ -744,6 +899,59 @@ mod tests {
             ["3", "2", "1"]
         );
         assert!(generated_set(&json!({"type": "numbers", "from": 1})).is_err());
+        // The generators that vary each item.
+        assert_eq!(
+            generated_set(
+                &json!({"type": "case_modification", "items": ["aB"], "lower": true, "upper": true})
+            )
+            .unwrap(),
+            ["AB", "ab"]
+        );
+        assert_eq!(
+            generated_set(&json!({"type": "custom_iterator", "lists": [["a", "b"], ["1", "2"]], "separators": ["-"]})).unwrap(),
+            ["a-1", "b-1", "a-2", "b-2"]
+        );
+        assert_eq!(
+            generated_set(&json!({"type": "character_substitution", "items": ["ab"]})).unwrap(),
+            ["ab", "4b", "a8", "48"]
+        );
+        assert_eq!(
+            generated_set(
+                &json!({"type": "character_substitution", "items": ["ab"], "rules": {"a": "@"}})
+            )
+            .unwrap(),
+            ["ab", "@b"]
+        );
+        assert_eq!(
+            generated_set(
+                &json!({"type": "username_generator", "items": ["Peter Wiener"], "max_per_item": 3})
+            )
+            .unwrap(),
+            ["PeterWiener", "Peter.Wiener", "WienerPeter"]
+        );
+        assert_eq!(
+            generated_set(&json!({"type": "character_frobber", "base": "ab"}))
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            generated_set(&json!({"type": "bit_flipper", "base": "A"}))
+                .unwrap()
+                .len(),
+            8
+        );
+        for spec in [
+            json!({"type": "custom_iterator", "lists": [["a", "b", "c", "d", "e", "f", "g", "h", "i"], ["1", "2", "3", "4", "5", "6", "7", "8"]]}),
+            json!({"type": "character_substitution", "items": ["aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"]}),
+            json!({"type": "character_substitution", "items": ["ab"], "rules": {"ab": "c"}}),
+            json!({"type": "case_modification", "items": ["a".repeat(65)]}),
+            json!({"type": "username_generator", "items": ["a b"], "max_per_item": 65}),
+            json!({"type": "bit_flipper", "base": "a".repeat(65)}),
+            json!({"type": "case_modification", "items": []}),
+        ] {
+            assert!(generated_set(&spec).is_err(), "{spec}");
+        }
         // Processing rules run in order on a whole set.
         let rules = processing_rules(&[
             json!({"rule": "skip_if_matches", "regex": "^b"}),
