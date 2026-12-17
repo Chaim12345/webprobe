@@ -184,14 +184,44 @@ pub struct Exchange {
     pub item: Option<serde_json::Value>,
 }
 
+/// Opens a site map row's packed issues (see [`pack_site_map_issues`]).
+const SITE_MAP_ISSUES_MARK: &str = "\u{1d}issues\u{1e}";
+
+/// A site map row's issues for [`site_map_filter_source`]'s `node.issues()`:
+/// one `(name, severity, confidence, base URL, detail)` each, with
+/// severity and confidence as the Montoya enum names. The text travels in
+/// the row's notes, which a site map script cannot reach any other way.
+pub fn pack_site_map_issues<'a>(issues: impl IntoIterator<Item = [&'a str; 5]>) -> String {
+    let clean = |field: &str| field.replace(['\u{1d}', '\u{1e}', '\u{1f}'], " ");
+    let records: Vec<String> = issues
+        .into_iter()
+        .map(|fields| fields.map(clean).join("\u{1f}"))
+        .collect();
+    format!("{SITE_MAP_ISSUES_MARK}{}", records.join("\u{1e}"))
+}
+
 /// A site map filter as a [`Kind::Filter`] program. Burp gives a site map
 /// Bambda `node` (`SiteMapNode`) and `utilities`; the rows here are HTTP
-/// exchanges, so the script is wrapped: `node.url()` is the request's URL
-/// and `node.requestResponse()` its exchange. `node.issues()` is empty:
-/// the rows carry no issues.
+/// exchanges, so the script is wrapped: `node.url()` is the request's URL,
+/// `node.requestResponse()` its exchange and `node.issues()` the issues
+/// packed into the row by [`pack_site_map_issues`] (none for a row that
+/// carries no such notes).
 pub fn site_map_filter_source(source: &str) -> String {
+    const ISSUES: &str = r#"public java.util.List<burp.api.montoya.scanner.audit.issues.AuditIssue> issues() {
+java.util.List<burp.api.montoya.scanner.audit.issues.AuditIssue> found = new java.util.ArrayList<>();
+String packed;
+try { packed = webprobeRow.annotations().notes(); } catch (RuntimeException e) { return found; }
+if (packed == null || !packed.startsWith("\u001dissues\u001e")) return found;
+for (String record : packed.substring(8).split("\u001e")) {
+String[] f = record.split("\u001f", -1);
+if (f.length < 5) continue;
+burp.api.montoya.scanner.audit.issues.AuditIssueSeverity severity = burp.api.montoya.scanner.audit.issues.AuditIssueSeverity.valueOf(f[1]);
+found.add(burp.api.montoya.scanner.audit.issues.AuditIssue.auditIssue(f[0], f[4], null, f[3], severity, burp.api.montoya.scanner.audit.issues.AuditIssueConfidence.valueOf(f[2]), null, null, severity, java.util.List.<burp.api.montoya.http.message.HttpRequestResponse>of()));
+}
+return found;
+}"#;
     format!(
-        "final ProxyHttpRequestResponse webprobeRow = requestResponse;\nfinal burp.api.montoya.sitemap.SiteMapNode webprobeNode = new burp.api.montoya.sitemap.SiteMapNode() {{\npublic String url() {{ return webprobeRow.request().url(); }}\npublic burp.api.montoya.http.message.HttpRequestResponse requestResponse() {{ return burp.api.montoya.http.message.HttpRequestResponse.httpRequestResponse(webprobeRow.request(), webprobeRow.response()); }}\npublic java.util.List<burp.api.montoya.scanner.audit.issues.AuditIssue> issues() {{ return java.util.List.of(); }}\n}};\nreturn new Object() {{\nboolean matches(burp.api.montoya.sitemap.SiteMapNode node, Utilities utilities) throws Exception {{\n{source}\n}}\n}}.matches(webprobeNode, utilities);"
+        "final ProxyHttpRequestResponse webprobeRow = requestResponse;\nfinal burp.api.montoya.sitemap.SiteMapNode webprobeNode = new burp.api.montoya.sitemap.SiteMapNode() {{\npublic String url() {{ return webprobeRow.request().url(); }}\npublic burp.api.montoya.http.message.HttpRequestResponse requestResponse() {{ return burp.api.montoya.http.message.HttpRequestResponse.httpRequestResponse(webprobeRow.request(), webprobeRow.response()); }}\n{ISSUES}\n}};\nreturn new Object() {{\nboolean matches(burp.api.montoya.sitemap.SiteMapNode node, Utilities utilities) throws Exception {{\n{source}\n}}\n}}.matches(webprobeNode, utilities);"
     )
 }
 

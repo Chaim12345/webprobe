@@ -810,6 +810,39 @@ fn organizer_task_engine_and_bcheck_tools() {
     let (ok, blank) = call("bcheck_import", json!({"script": " "}));
     assert!(ok && blank["status"] == "LOADED_WITH_ERRORS", "{blank}");
 
+    // The Logger's waiting rows are read without taking them.
+    for (tool, host) in [("Scanner", "a.test"), ("Repeater", "b.test")] {
+        shared.ui_events.push(crate::net::EngineEvent::ToolExchange(
+            crate::net::ToolExchange {
+                ts: 1,
+                tool,
+                host: host.into(),
+                port: 80,
+                https: false,
+                method: "GET".into(),
+                path: "/".into(),
+                status: "200".into(),
+                req_len: 3,
+                resp_len: 2,
+                mime: String::new(),
+                request: b"req".to_vec().into(),
+                response: Some(b"ok".to_vec().into()),
+                timing: None,
+                task: 0,
+            },
+        ));
+    }
+    let (ok, all) = call("logger_rows", json!({}));
+    assert!(
+        ok && all["total"] == 2 && all["rows"][0].get("request").is_none(),
+        "{all}"
+    );
+    let (_, one) = call("logger_rows", json!({"tool": "repeater", "messages": true}));
+    assert_eq!(one["total"], 1);
+    assert_eq!(one["rows"][0]["host"], "b.test");
+    assert_eq!(one["rows"][0]["request"]["text"], "req");
+    assert_eq!(shared.ui_events.tool_exchanges().len(), 2);
+
     let (ok, none) = call("collaborator_interactions", json!({"ids": ["nope"]}));
     assert!(ok && none == json!([]), "{none}");
 }

@@ -191,7 +191,7 @@ pub fn worker_specs() -> Vec<ToolSpec> {
         ),
         ToolSpec::new(
             "intruder_attack",
-            "Run a small payload attack against one template; each request counts against the send budget.",
+            "Run a small Intruder attack against one template (sniper, battering ram, pitchfork or cluster bomb); each request counts against the send budget.",
             schema(
                 json!({
                     "https": json!({ "type": "boolean" }),
@@ -200,9 +200,11 @@ pub fn worker_specs() -> Vec<ToolSpec> {
                     "request": str_prop("the template as text, with section marks around each payload position"),
                     "request_b64": str_prop("base64 of the template, when you cannot write it as text"),
                     "payloads": arr_prop("payload strings", "string"),
+                    "attack_type": str_prop("sniper (default), battering_ram, pitchfork or cluster_bomb"),
+                    "payload_sets": json!({ "type": "array", "items": { "type": "array", "items": { "type": "string" } }, "description": "one payload set per position, for pitchfork and cluster_bomb, in place of payloads" }),
                     "grep": str_prop("optional response substring"),
                 }),
-                &["host", "port", "payloads"],
+                &["host", "port"],
             ),
         ),
         ToolSpec::new(

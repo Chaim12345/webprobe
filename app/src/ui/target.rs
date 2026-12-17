@@ -2201,7 +2201,9 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
     {
         let shared = app.shared.clone();
         let stamp = webprobe_core::bambda_rows::Stamp {
-            rows: app.shared.history.len() + app.shared.crawl.items.len(),
+            rows: app.shared.history.len()
+                + app.shared.crawl.items.len()
+                + app.shared.issues.lock().len(),
             last_id: app.shared.history.max_id(),
         };
         let crate::bambda_ui::State {
@@ -2217,6 +2219,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                 webprobe_core::bambda_rows::site_map_snapshot(
                     &shared.history.snapshot(),
                     &shared.crawl.items.snapshot(),
+                    &shared.issues.lock(),
                     webprobe_core::bambda::MAX_TABLE_ROWS,
                 )
             },
