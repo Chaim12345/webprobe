@@ -1130,6 +1130,31 @@ fn main() {
             }
         }
     }
+    // A project options file's own upstream and SOCKS proxies (its
+    // `use_user_options` false) win over the user options, as in Burp.
+    // Applied again after a project restored at startup, which brings its
+    // own upstream settings.
+    let apply_config_connections = |shared: &net::Shared, say: bool| -> bool {
+        let mut any = false;
+        for f in &config_files {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&read_config(f)) {
+                let mut notes = Vec::new();
+                if burp_config::apply_project_connections(&json, shared, &mut notes) {
+                    any = true;
+                    if say {
+                        eprintln!("{f}: applied the project's upstream proxy settings");
+                    }
+                }
+                if say {
+                    for n in notes {
+                        eprintln!("{f}: {n}");
+                    }
+                }
+            }
+        }
+        any
+    };
+    let config_connections_applied = apply_config_connections(&shared, true);
     // #690: built with the `keychain` feature, the desktop keeps
     // client-certificate keys in the OS keychain (project files carry the
     // reference). Default builds and the headless binary keep the
@@ -1191,7 +1216,10 @@ fn main() {
     }
     if !scan_configs.is_empty() {
         let refs: Vec<&webprobe_core::scan_library::LibraryConfig> = scan_configs.iter().collect();
-        for line in webprobe_core::scan_library::not_applied_options_import(&refs) {
+        for line in webprobe_core::scan_library::not_applied_config_file(
+            &refs,
+            &webprobe_core::scan_library::config_file_applied(config_connections_applied, false),
+        ) {
             eprintln!("not applied by WebProbe: {line}");
         }
         for c in &scan_configs {
@@ -1483,6 +1511,7 @@ fn main() {
             eprintln!("--config-file: ssl.negotiation: {e}");
             std::process::exit(1);
         }
+        apply_config_connections(&app.shared, false);
         app.proj.autosave_sig = autosave_signature(&app);
     }
     // A successful restore already put `--config-file` certificates in front

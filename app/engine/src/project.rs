@@ -3653,6 +3653,18 @@ pub fn capture_engine_over(shared: &crate::net::Shared, base: ProjectData) -> Pr
         project_id: crate::ext_calls::project_id(shared),
         ..base
     };
+    // The network settings in force, which `--config-file` may have set
+    // over the project's (or with no project): as in the desktop, the
+    // file keeps what the run used. Traffic logging is left as loaded: a
+    // project's log files are not put in force when it opens.
+    let timeouts = webprobe_support::dns::project_timeouts();
+    out.connection_timeouts =
+        (timeouts != webprobe_support::dns::Timeouts::default()).then_some(timeouts);
+    out.hostname_resolution = webprobe_support::dns::hostname_overrides();
+    let auth = crate::net::platform_auth::settings(shared);
+    out.platform_authentication = (auth != Default::default()).then_some(auth);
+    let negotiation = crate::net::tls_negotiation(shared);
+    out.tls_negotiation = (!negotiation.is_default()).then_some(negotiation);
     if !out.proxy.embed_client_keys {
         for c in &mut out.proxy.client_certificates {
             c.certificate_pem = strip_private_keys(&c.certificate_pem);
@@ -6875,6 +6887,31 @@ mod engine_restore_tests {
         let saved = "0f1e2d3c-4b5a-4968-8776-655443322110";
         crate::ext_calls::open_project_identity(&shared, "/p/site.json", Some(saved));
         assert_eq!(capture_engine_over(&shared, data).project_id, saved);
+    }
+
+    /// A headless save keeps the network settings the run used, which a
+    /// config file may have set with no project open.
+    #[test]
+    fn capture_engine_over_keeps_the_network_settings_in_force() {
+        let shared = crate::net::Shared::in_memory();
+        assert!(
+            capture_engine_over(&shared, ProjectData::default())
+                .platform_authentication
+                .is_none()
+        );
+        let auth = crate::net::platform_auth::PlatformAuth {
+            do_platform_authentication: false,
+            ..Default::default()
+        };
+        crate::net::platform_auth::set(&shared, auth.clone());
+        let negotiation = webprobe_support::tls::TlsNegotiation {
+            disable_ssl_session_resume: true,
+            ..Default::default()
+        };
+        crate::net::set_tls_negotiation(&shared, negotiation.clone()).unwrap();
+        let saved = capture_engine_over(&shared, ProjectData::default());
+        assert_eq!(saved.platform_authentication, Some(auth));
+        assert_eq!(saved.tls_negotiation, Some(negotiation));
     }
 
     /// #698 a: a headless save follows the desktop's key rule (#571):

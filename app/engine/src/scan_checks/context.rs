@@ -246,7 +246,7 @@ impl ScanCtx {
     /// [`ScanCtx::exchange_with`] without taking the timing gate: the caller
     /// holds it.
     fn exchange_ungated(&self, raw: &[u8], ctx: &crate::net::SendContext) -> crate::net::Upstream {
-        let up = crate::scan_send::exchange_one_with(
+        let up = crate::scan_send::exchange_one_gated_with(
             &self.shared,
             ctx,
             self.entry.https,

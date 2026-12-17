@@ -856,7 +856,7 @@ const FIXED: &[(&str, bool, &str)] = &[
 ];
 
 pub fn not_applied(configs: &[&LibraryConfig]) -> Vec<String> {
-    not_applied_impl(configs, false)
+    not_applied_impl(configs, false, &[])
 }
 
 /// [`not_applied`] for an options import, where `scope_from_options`
@@ -864,10 +864,90 @@ pub fn not_applied(configs: &[&LibraryConfig]) -> Vec<String> {
 /// rule cannot be read, so the generic line is wrong for these keys
 /// (#855). Library scan configs never apply it, so they keep the line.
 pub fn not_applied_options_import(configs: &[&LibraryConfig]) -> Vec<String> {
-    not_applied_impl(configs, true)
+    not_applied_impl(configs, true, &[])
 }
 
-fn not_applied_impl(configs: &[&LibraryConfig], scope_applied: bool) -> Vec<String> {
+/// The project-option keys every `--config-file` applies through
+/// `burp_config`. Exact keys where the reader ignores a key it does not
+/// know without a note, so such a key is still listed as not applied.
+const CONFIG_FILE_APPLIED: &[&str] = &[
+    "connections.out_of_scope_requests.",
+    "connections.platform_authentication.credentials",
+    "connections.platform_authentication.do_platform_authentication",
+    "connections.timeouts.connect_timeout",
+    "connections.timeouts.domain_name_resolution_timeout",
+    "connections.timeouts.failed_domain_name_resolution_timeout",
+    "connections.timeouts.normal_timeout",
+    "connections.timeouts.open_ended_response_timeout",
+    "dns.hostname_resolution",
+    "http.redirections.understand_3xx_status_code",
+    "http.redirections.understand_any_status_code_with_location_header",
+    "http.redirections.understand_javascript_driven",
+    "http.redirections.understand_meta_refresh_tag",
+    "http.redirections.understand_refresh_header",
+    "ssl.client_certificates.certificates",
+    "ssl.negotiation.allow_unsafe_renegotiation",
+    "ssl.negotiation.disable_ssl_session_resume",
+    "ssl.negotiation.enabled_ciphers",
+    "ssl.negotiation.enabled_protocols",
+    "ssl.negotiation.enforce_upstream_trust",
+    "ssl.negotiation.tls_negotiation_behavior",
+];
+
+/// The tools `misc.logging` names a file for.
+const LOGGING_TOOLS: &[&str] = &[
+    "all_tools",
+    "proxy",
+    "repeater",
+    "intruder",
+    "scanner",
+    "sequencer",
+    "extender",
+    "burp_ai",
+];
+
+/// And those the headless `--config-file` applies as well
+/// (`burp_config::apply_proxy_message_options`, which notes a key it
+/// cannot use).
+const HEADLESS_APPLIED: &[&str] = &[
+    "http.streaming_responses.",
+    "sessions.cookie_jar.",
+    "sessions.macros.macros",
+];
+
+/// What a `--config-file` run applied, for [`not_applied_config_file`]:
+/// `connections` when a file's own upstream or SOCKS proxy was used
+/// (`burp_config::apply_project_connections` returned true), `headless`
+/// for the headless binary.
+pub fn config_file_applied(connections: bool, headless: bool) -> Vec<String> {
+    let mut out: Vec<String> = CONFIG_FILE_APPLIED.iter().map(|s| s.to_string()).collect();
+    for direction in ["requests", "responses"] {
+        for tool in LOGGING_TOOLS {
+            out.push(format!("misc.logging.{direction}.{tool}"));
+        }
+    }
+    if connections {
+        out.push("connections.socks_proxy.".into());
+        out.push("connections.upstream_proxy.".into());
+    }
+    if headless {
+        out.extend(HEADLESS_APPLIED.iter().map(|s| s.to_string()));
+    }
+    out
+}
+
+/// [`not_applied_options_import`] for a `--config-file`: the sections in
+/// `applied` (path prefixes without `project_options.`) are left out,
+/// because the caller applied them.
+pub fn not_applied_config_file(configs: &[&LibraryConfig], applied: &[String]) -> Vec<String> {
+    not_applied_impl(configs, true, applied)
+}
+
+fn not_applied_impl(
+    configs: &[&LibraryConfig],
+    scope_applied: bool,
+    applied: &[String],
+) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut add = |s: String| {
         if !out.contains(&s) {
@@ -901,6 +981,7 @@ fn not_applied_impl(configs: &[&LibraryConfig], scope_applied: bool) -> Vec<Stri
                     .is_some_and(|v| CRAWL_STRATEGIES_APPLIED.contains(&v));
             let applied_elsewhere = strategy_applied
                 || plain_custom_scope
+                || applied.iter().any(|a| stripped.starts_with(a.as_str()))
                 || matches!(
                     stripped,
                     "http.http2.enable_http2" | "http.http1.enable_keep_alive"

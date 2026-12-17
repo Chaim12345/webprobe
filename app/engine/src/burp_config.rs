@@ -1125,9 +1125,12 @@ pub fn apply_response_modification_options(
 
 /// Apply the proxy message-handling sections of a project options tree to
 /// `shared`: `proxy.response_modification`, the `proxy.miscellaneous`
-/// switches for incoming requests and error messages, and the request and
-/// response interception rules. For the headless `--config-file`; the
-/// Montoya import applies the same sections itself. Returns one line per
+/// switches for incoming requests and error messages, the request and
+/// response interception rules, the HTTP and WebSocket match and replace
+/// rules, the WebSocket interception switches, streaming responses,
+/// session macros and the tools the cookie jar is updated from. For
+/// the headless `--config-file` (proxy and scan); the Montoya import
+/// applies the same sections itself. Returns one line per
 /// section applied.
 pub fn apply_proxy_message_options(
     json: &Value,
@@ -1201,6 +1204,67 @@ pub fn apply_proxy_message_options(
         ));
         *shared.intercept.response_rules.lock() =
             crate::net::CompiledResponseInterceptRules::new(r);
+    }
+    // The match and replace rules, HTTP and WebSocket.
+    if let Some((request, response)) = match_replace_from_options(json, notes) {
+        applied.push(format!(
+            "match and replace: {} request and {} response rule(s)",
+            request.len(),
+            response.len()
+        ));
+        *shared.mr.request.lock() =
+            std::sync::Arc::new(webprobe_analysis::rules::CompiledMrRules::new(request));
+        *shared.mr.response.lock() =
+            std::sync::Arc::new(webprobe_analysis::rules::CompiledMrRules::new(response));
+    }
+    if let Some(rules) = ws_rules_from_options(json, notes) {
+        applied.push(format!(
+            "{} WebSocket match and replace rule(s)",
+            rules.len()
+        ));
+        *shared.ws.rules.lock() = webprobe_session::ws_rules::CompiledWsRules::new(rules);
+    }
+    if let Some(w) = ws_intercept_from_options(json, notes) {
+        for (value, flag) in [
+            (w.client_to_server, &shared.ws.intercept_client),
+            (w.server_to_client, &shared.ws.intercept_server),
+            (w.in_scope_only, &shared.ws.intercept_in_scope),
+        ] {
+            if let Some(v) = value {
+                flag.store(v, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        applied.push("WebSocket interception switches".to_string());
+    }
+    // Streaming responses, session macros and the cookie jar's tools.
+    {
+        let slot = shared.streaming();
+        let mut streaming = slot.lock();
+        if apply_streaming_options(json, &mut streaming, notes) {
+            applied.push(format!(
+                "streaming responses: {} URL prefix(es)",
+                streaming.urls.len()
+            ));
+        }
+    }
+    if let Some(m) = json
+        .pointer("/sessions/macros")
+        .or_else(|| json.pointer("/project_options/sessions/macros"))
+    {
+        let mut macros = shared.session.macros.lock().clone();
+        apply_macros(m, &mut macros, notes);
+        applied.push(format!("{} macro(s)", macros.len()));
+        *shared.session.macros.lock() = macros;
+    }
+    if let Some(monitors) = cookie_jar_monitors_from_options(json, notes) {
+        let mut jar = shared.session.cookie_jar.lock();
+        for (tool, on) in monitors {
+            jar.update_from.retain(|t| t != tool);
+            if on {
+                jar.update_from.push(tool.to_string());
+            }
+        }
+        applied.push("cookie jar tools".to_string());
     }
     applied
 }
@@ -3015,6 +3079,40 @@ pub fn apply_user_connections(json: &Value, shared: &Shared, notes: &mut Vec<Str
     apply_connections(conn, &mut rules, &mut global, notes);
     *shared.egress.rules.lock() = rules;
     *shared.egress.upstream.lock() = global;
+}
+/// A project options file's own upstream and SOCKS proxies, straight into
+/// `shared`'s upstream routing. Burp uses a project's `upstream_proxy` or
+/// `socks_proxy` only when that section's `use_user_options` is false;
+/// otherwise the user options stay in force and nothing changes here.
+/// Returns whether anything was applied.
+pub fn apply_project_connections(json: &Value, shared: &Shared, notes: &mut Vec<String>) -> bool {
+    let Some(conn) = json
+        .pointer("/project_options/connections")
+        .or_else(|| json.pointer("/connections"))
+    else {
+        return false;
+    };
+    let mut own = serde_json::Map::new();
+    for section in ["upstream_proxy", "socks_proxy"] {
+        if let Some(v) = conn.get(section)
+            && v.get("use_user_options").and_then(Value::as_bool) == Some(false)
+        {
+            own.insert(section.to_string(), v.clone());
+        }
+    }
+    if own.is_empty() {
+        return false;
+    }
+    // A section with no server list or SOCKS host names nothing to use.
+    let names_one = own
+        .values()
+        .any(|v| v.get("servers").is_some_and(Value::is_array) || v.get("host").is_some());
+    let mut rules = shared.egress.rules.lock().clone();
+    let mut global = shared.egress.upstream.lock().clone();
+    apply_connections(&Value::Object(own), &mut rules, &mut global, notes);
+    *shared.egress.rules.lock() = rules;
+    *shared.egress.upstream.lock() = global;
+    names_one
 }
 /// A stable positive id for a macro named `name` (Burp writes a random
 /// 64-bit `serial_number`; WebProbe keeps none, so one is derived).
@@ -5011,5 +5109,27 @@ mod tls_negotiation_options_tests {
         apply_tls_negotiation_options(&bad, &shared, &mut notes);
         assert!(notes.iter().any(|n| n.contains("not applied")), "{notes:?}");
         assert!(crate::net::tls_negotiation(&shared).is_default());
+    }
+
+    /// A project options file's upstream proxy is used only when the
+    /// project does not defer to the user options.
+    #[test]
+    fn project_connections_apply_only_without_use_user_options() {
+        let shared = Shared::in_memory();
+        let servers = json!([{
+            "destination_host": "*.corp.test", "enabled": true,
+            "proxy_host": "10.0.0.1", "proxy_port": 3128, "auth_type": "none"
+        }]);
+        let defer = json!({"project_options": {"connections": {
+            "upstream_proxy": {"use_user_options": true, "servers": servers}
+        }}});
+        let mut notes = Vec::new();
+        assert!(!apply_project_connections(&defer, &shared, &mut notes));
+        assert!(shared.egress.rules.lock().is_empty());
+        let own = json!({"project_options": {"connections": {
+            "upstream_proxy": {"use_user_options": false, "servers": servers}
+        }}});
+        assert!(apply_project_connections(&own, &shared, &mut notes));
+        assert_eq!(shared.egress.rules.lock().len(), 1);
     }
 }

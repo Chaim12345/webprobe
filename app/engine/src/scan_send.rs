@@ -40,6 +40,34 @@ pub fn exchange_one_with(
     port: u16,
     raw: &[u8],
 ) -> net::Upstream {
+    exchange_one_inner(shared, ctx, https, host, port, raw, true)
+}
+
+/// [`exchange_one_with`] for a caller that holds the host's timing gate:
+/// it has waited out a pause before taking the gate, and must not wait for
+/// one while holding it, or a paused task would keep every other task's
+/// requests to this host waiting until it is resumed. A pause that lands
+/// after the gate was taken lets this one request finish as in flight.
+pub fn exchange_one_gated_with(
+    shared: &Arc<Shared>,
+    ctx: &net::SendContext,
+    https: bool,
+    host: &str,
+    port: u16,
+    raw: &[u8],
+) -> net::Upstream {
+    exchange_one_inner(shared, ctx, https, host, port, raw, false)
+}
+
+fn exchange_one_inner(
+    shared: &Arc<Shared>,
+    ctx: &net::SendContext,
+    https: bool,
+    host: &str,
+    port: u16,
+    raw: &[u8],
+    wait_for_pause: bool,
+) -> net::Upstream {
     #[cfg(test)]
     if let Some(context) = crate::scan_lifecycle::captured() {
         // Check the inherited owner before entering legacy pause machinery.
@@ -62,16 +90,27 @@ pub fn exchange_one_with(
             if shared.scan.run().stop.load(Ordering::SeqCst) {
                 return net::Upstream::default();
             }
-            if !shared.scan.held() {
+            if !wait_for_pause || !shared.scan.held() {
                 break;
             }
             std::thread::sleep(wait);
         }
-    } else {
+    } else if wait_for_pause {
         crate::tasks::wait_while_paused(shared);
     }
     #[cfg(not(test))]
-    crate::tasks::wait_while_paused(shared);
+    if wait_for_pause {
+        crate::tasks::wait_while_paused(shared);
+    }
+    if !wait_for_pause
+        && shared
+            .scan
+            .run()
+            .stop
+            .load(std::sync::atomic::Ordering::SeqCst)
+    {
+        return net::Upstream::default();
+    }
     crate::resource_pool::pooled_with(shared, ctx, https, host, port, raw)
 }
 
