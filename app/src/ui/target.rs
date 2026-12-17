@@ -2166,6 +2166,10 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                         ui.checkbox(&mut r.hide_specific, "Hide:");
                         ui.add(egui::TextEdit::singleline(&mut r.hide_items).desired_width(180.0));
                         ui.add_space(8.0);
+                        ui.label(RichText::new("Filter by annotation").strong());
+                        ui.checkbox(&mut r.only_commented, "Show only commented items");
+                        ui.checkbox(&mut r.only_highlighted, "Show only highlighted items");
+                        ui.add_space(8.0);
                         if ui.button("Show all").clicked() {
                             *r = webprobe_core::project::SiteFilterRules::show_all();
                         }

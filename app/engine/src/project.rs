@@ -2580,6 +2580,9 @@ pub struct SiteFilterRules {
     /// by_request_type
     pub hide_not_found: bool,
     pub only_parameterized: bool,
+    /// by_annotation
+    pub only_commented: bool,
+    pub only_highlighted: bool,
 }
 
 impl Default for SiteFilterRules {
@@ -2598,6 +2601,8 @@ impl Default for SiteFilterRules {
             hide_items: "js,gif,jpg,png,ico,css,woff,woff2,ttf,svg".into(),
             hide_not_found: true,
             only_parameterized: false,
+            only_commented: false,
+            only_highlighted: false,
         }
     }
 }

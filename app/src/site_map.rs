@@ -26,6 +26,12 @@ impl SiteFilter {
 
     /// Whether a requested item also passes the settings-mode rules.
     pub fn keeps_entry(&self, e: &crate::net::HistEntry) -> bool {
+        if self.rules.only_commented && e.note.as_deref().is_none_or(|n| n.trim().is_empty()) {
+            return false;
+        }
+        if self.rules.only_highlighted && e.highlight.is_none() {
+            return false;
+        }
         self.rules.keeps(
             crate::net::burp_mime_of(e),
             &e.status,
