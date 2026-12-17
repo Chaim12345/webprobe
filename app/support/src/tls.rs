@@ -1228,15 +1228,13 @@ pub fn client_identity(
         // rustls could not read the certificate itself, as with the X.509
         // v1 certificate macOS's LibreSSL makes with `req -x509`; that is
         // no sign of a wrong key. The public halves are compared from a
-        // plain X.509 parse instead, and a certificate even that cannot
-        // read is left to the handshake.
+        // plain X.509 parse instead. A certificate even that cannot read
+        // is refused here, not left to fail each handshake (#1478).
         Err(_) => {
             let cert_spki = x509_parser::parse_x509_certificate(chain[0].as_ref())
-                .ok()
-                .map(|(_, cert)| cert.tbs_certificate.subject_pki.raw.to_vec());
-            if let (Some(cert_spki), Some(key_spki)) = (cert_spki, key_spki)
-                && cert_spki != key_spki
-            {
+                .map(|(_, cert)| cert.tbs_certificate.subject_pki.raw.to_vec())
+                .map_err(|e| format!("certificate: not a readable X.509 certificate ({e})"))?;
+            if key_spki.is_some_and(|key_spki| cert_spki != key_spki) {
                 return Err(KEY_MISMATCH.into());
             }
         }
@@ -1744,6 +1742,16 @@ mod tests {
         let (_, other_key) = client_pair();
         let err = super::client_identity(&cert, &other_key).unwrap_err();
         assert!(err.contains("does not belong"), "{err}");
+    }
+
+    /// #1478: PEM that holds something neither parser reads as a
+    /// certificate is refused at import, not at the first handshake.
+    #[test]
+    fn a_certificate_no_parser_can_read_is_refused() {
+        let (_, key) = client_pair();
+        let junk = super::pem_armor(&der_wrap(0x30, b"not a certificate"), "CERTIFICATE");
+        let err = super::client_identity(&junk, &key).unwrap_err();
+        assert!(err.contains("not a readable X.509 certificate"), "{err}");
     }
 
     /// Review of #1096: a key that parses but is another certificate's is

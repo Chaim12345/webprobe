@@ -219,6 +219,40 @@ mod pool_tests {
         );
     }
 
+    /// #1477: a request queued behind a full pool keeps to a back-off
+    /// that began while it waited for its place.
+    #[test]
+    fn a_queued_request_keeps_to_a_back_off_set_while_it_waited() {
+        let shared = Arc::new(net::Shared::in_memory());
+        shared.scan_cfg.concurrency.store(1, Ordering::SeqCst);
+        let pool = scan_permits(&shared);
+        let held = pool.acquire(&shared);
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::scope(|scope| {
+            let (queued_pool, queued_shared) = (pool.clone(), shared.clone());
+            scope.spawn(move || {
+                let _permit = queued_pool.acquire(&queued_shared);
+                let _ = tx.send(std::time::Instant::now());
+            });
+            // The second request is queued for the one place.
+            assert!(
+                rx.recv_timeout(std::time::Duration::from_millis(150))
+                    .is_err()
+            );
+            crate::resource_pool::pool_state(&shared).observe(b"HTTP/1.1 429 Slow down\r\n\r\n");
+            let backed_off = std::time::Instant::now();
+            drop(held);
+            let started = rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
+            assert!(
+                started.duration_since(backed_off)
+                    >= crate::resource_pool::THROTTLE_DELAY - std::time::Duration::from_millis(50),
+                "{:?}",
+                started.duration_since(backed_off)
+            );
+        });
+        assert_eq!(pool.in_flight(), 0);
+    }
+
     /// A stopped scan's sends do not wait behind a full pool.
     #[test]
     fn a_stopped_scan_does_not_wait_for_a_place() {

@@ -85,6 +85,8 @@ struct Origin {
     counts: Arc<Counts>,
     thread: Option<std::thread::JoinHandle<()>>,
     tls: bool,
+    /// Sends after `warm` run under a short normal timeout.
+    short: std::sync::atomic::AtomicBool,
 }
 impl Origin {
     fn new(tls: bool, reply: Reply) -> Self {
@@ -156,9 +158,16 @@ impl Origin {
             counts,
             thread: Some(thread),
             tls,
+            short: std::sync::atomic::AtomicBool::new(false),
         }
     }
     fn send(&self, req: &[u8]) -> Result<Vec<u8>, String> {
+        // The caller's own normal timeout: a reused connection takes it at
+        // checkout, so a timeout left on the pooled socket would not last.
+        let _short = self
+            .short
+            .load(Ordering::SeqCst)
+            .then(|| crate::net::TaskTimeouts::enter(None, Some(100)));
         let sent = if self.tls {
             send_tls_inner(
                 &self.shared,
@@ -191,11 +200,11 @@ impl Origin {
         } else {
             &self.shared.egress.pool
         };
-        let mut pool = pool.lock();
-        let conn = pool
-            .newest_mut("localhost", self.port)
-            .expect("warm response must be pooled");
-        conn.set_read_timeout_ms(100).unwrap();
+        assert!(
+            pool.lock().newest_mut("localhost", self.port).is_some(),
+            "warm response must be pooled"
+        );
+        self.short.store(true, Ordering::SeqCst);
     }
     fn finish(&mut self) {
         self.counts.stop.store(true, Ordering::SeqCst);
@@ -333,6 +342,9 @@ fn intruder_worker_does_not_replay_a_committed_post_after_response_loss() {
             retries: 3,
             pause_ms: 0,
         };
+        // The short normal timeout `warm` used to leave on the pooled
+        // socket: the caller's own now, carried to the attack's workers.
+        let _short = crate::net::TaskTimeouts::enter(None, Some(100));
         let run = intruder_run::start(
             origin.shared.clone(),
             template,
@@ -376,6 +388,7 @@ fn failed_session_validation_does_not_resend_the_pending_effectful_request() {
             ..SessionRule::new()
         });
         let _tool = tool_scope("Repeater");
+        let _short = crate::net::TaskTimeouts::enter(None, Some(100));
         let request = format!(
             "POST /effect HTTP/1.1\r\nHost: localhost:{}\r\nContent-Length: 3\r\n\r\nx=1",
             origin.port

@@ -187,8 +187,72 @@ fn entry(raw: &Raw, index: usize) -> Result<HistEntry, BurpItemsError> {
             .filter(|c| !c.is_empty())
             .map(str::to_string),
         extension,
+        // 0 when the item has no readable time: the import time is used.
+        ts: raw.get("time").and_then(burp_time).unwrap_or(0),
         ..Default::default()
     })
+}
+
+/// The epoch seconds of an item's `<time>`, which Burp writes as
+/// java.util.Date.toString does: `Thu Dec 11 10:00:00 UTC 2026`.
+///
+/// `UTC`, `GMT`, `Z` and `GMT+02:00` style zones are exact. Any other zone
+/// is an abbreviation that names no one offset (`IST`, `CST`), so its clock
+/// time is read as UTC: the rows keep their order and spacing, and may be
+/// off by that zone's offset. None when the text is not such a date.
+fn burp_time(text: &str) -> Option<u64> {
+    let mut parts = text.split_whitespace();
+    let (_weekday, month, day, clock, zone, year) = (
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+        parts.next()?,
+    );
+    if parts.next().is_some() {
+        return None;
+    }
+    const MONTHS: [&str; 12] = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    ];
+    let month = MONTHS.iter().position(|m| *m == month)? as u8 + 1;
+    let date = time::Date::from_calendar_date(
+        year.parse().ok()?,
+        time::Month::try_from(month).ok()?,
+        day.parse().ok()?,
+    )
+    .ok()?;
+    let mut hms = clock.splitn(3, ':').map(|n| n.parse::<u8>().ok());
+    let clock = time::Time::from_hms(hms.next()??, hms.next()??, hms.next()??).ok()?;
+    // `GMT+02:00`, `GMT-0530`: seconds east of UTC.
+    let offset = zone
+        .strip_prefix("GMT")
+        .or_else(|| zone.strip_prefix("UTC"))
+        .filter(|rest| !rest.is_empty())
+        .and_then(|rest| {
+            let sign = match rest.as_bytes()[0] {
+                b'+' => 1,
+                b'-' => -1,
+                _ => return None,
+            };
+            let digits: String = rest[1..].chars().filter(|c| *c != ':').collect();
+            let (h, m) = match digits.len() {
+                1 | 2 => (digits.parse::<i64>().ok()?, 0),
+                4 => (
+                    digits[..2].parse::<i64>().ok()?,
+                    digits[2..].parse::<i64>().ok()?,
+                ),
+                _ => return None,
+            };
+            (h <= 18 && m < 60).then_some(sign * (h * 3600 + m * 60))
+        })
+        .unwrap_or(0);
+    let secs = time::PrimitiveDateTime::new(date, clock)
+        .assume_utc()
+        .unix_timestamp()
+        - offset;
+    u64::try_from(secs).ok().filter(|s| *s > 0)
 }
 
 /// Add the items to Proxy history as new rows (fresh ids, derived
@@ -198,7 +262,11 @@ pub fn import_into_history(shared: &crate::net::Shared, items: Vec<HistEntry>) -
     let n = items.len();
     for mut e in items {
         e.id = shared.ids.next_id.fetch_add(1, Ordering::SeqCst);
-        e.ts = webprobe_support::util::now_secs();
+        // The item's own time where it had one, so the rows keep their
+        // order in time; the import time otherwise.
+        if e.ts == 0 {
+            e.ts = webprobe_support::util::now_secs();
+        }
         e.req_raw = webprobe_support::body::spill(&e.req_raw);
         e.resp_raw = e.resp_raw.as_ref().map(webprobe_support::body::spill);
         let (params, extension, title, cookies) = crate::net::derive_history_fields(&e);
@@ -216,6 +284,31 @@ pub fn import_into_history(shared: &crate::net::Shared, items: Vec<HistEntry>) -
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_items_time_is_read_and_a_bad_one_is_left_to_the_import() {
+        // 2026-12-11T10:00:00Z.
+        let utc = 1_796_983_200;
+        assert_eq!(burp_time("Fri Dec 11 10:00:00 UTC 2026"), Some(utc));
+        assert_eq!(burp_time("Fri Dec 11 10:00:00 GMT 2026"), Some(utc));
+        assert_eq!(burp_time("Fri Dec 11 12:00:00 GMT+02:00 2026"), Some(utc));
+        assert_eq!(burp_time("Fri Dec 11 04:30:00 GMT-0530 2026"), Some(utc));
+        // A zone that names no one offset: the clock time, as UTC.
+        assert_eq!(burp_time("Fri Dec 11 10:00:00 IST 2026"), Some(utc));
+        for bad in [
+            "",
+            "yesterday",
+            "Fri Dec 11 10:00:00 2026",
+            "Fri Foo 11 10:00:00 UTC 2026",
+            "Fri Dec 32 10:00:00 UTC 2026",
+            "Fri Dec 11 25:00:00 UTC 2026",
+            "Fri Dec 11 10:00 UTC 2026",
+            "Fri Dec 11 10:00:00 UTC 1960",
+            "Fri Dec 11 10:00:00 UTC 2026 extra",
+        ] {
+            assert_eq!(burp_time(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn burp_saved_items_become_history_entries() {
@@ -288,6 +381,28 @@ a=1]]></request>
         assert_eq!(rows.len(), 1);
         assert_eq!(rows[0].path, "/q?a=1");
         assert!(rows[0].params, "derived columns are filled in");
+    }
+
+    #[test]
+    fn imported_rows_keep_their_own_time_and_fall_back_to_the_import_time() {
+        let shared = crate::net::Shared::in_memory();
+        let item = |time: &str| {
+            format!(
+                "<item>{time}<host>h.test</host><port>80</port><protocol>http</protocol>\
+                <request base64=\"false\"><![CDATA[GET / HTTP/1.1\r\nHost: h.test\r\n\r\n]]></request></item>"
+            )
+        };
+        let xml = format!(
+            "<items>{}{}{}</items>",
+            item("<time>Fri Dec 11 10:00:00 UTC 2026</time>"),
+            item("<time>not a date</time>"),
+            item("")
+        );
+        let before = webprobe_support::util::now_secs();
+        import_into_history(&shared, parse(&xml).unwrap());
+        let rows = shared.history.snapshot();
+        assert_eq!(rows[0].ts, 1_796_983_200);
+        assert!(rows[1].ts >= before && rows[2].ts >= before);
     }
 
     #[test]

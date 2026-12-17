@@ -1094,6 +1094,9 @@ pub struct RunState {
     /// Dispatcher activity only; use is_running() to include blocking probes.
     pub running: AtomicBool,
     blocking: AtomicUsize,
+    /// The starting thread's task timeouts (connect, normal; ms), which
+    /// the attack's sends keep on the worker threads.
+    task_timeouts: (Option<u64>, Option<u64>),
     pub paused: AtomicBool,
     pub stop: AtomicBool,
     pub done: AtomicUsize,
@@ -1219,6 +1222,7 @@ impl RunState {
         Arc::new(RunState {
             running: AtomicBool::new(false),
             blocking: AtomicUsize::new(0),
+            task_timeouts: (None, None),
             paused: AtomicBool::new(false),
             stop: AtomicBool::new(false),
             done: AtomicUsize::new(rows.len()),
@@ -1461,6 +1465,7 @@ pub(crate) fn start_with_processor_within(
     let state = Arc::new(RunState {
         running: AtomicBool::new(true),
         blocking: AtomicUsize::new(0),
+        task_timeouts: net::task_timeouts(),
         paused: AtomicBool::new(false),
         stop: AtomicBool::new(false),
         done: AtomicUsize::new(0),
@@ -1569,6 +1574,7 @@ fn execute_probe(
     attack: Attack,
 ) -> Arc<ResultRow> {
     let (host, port, https) = state.target.clone();
+    let _timeouts = net::TaskTimeouts::enter(state.task_timeouts.0, state.task_timeouts.1);
     // Payloads URL-encoded per the encoding set, then Content-Length
     // restamped (Burp's "Update Content-Length header", on by default):
     // a body of another length made the server wait for missing bytes

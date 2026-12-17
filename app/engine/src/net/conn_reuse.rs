@@ -281,6 +281,9 @@ pub fn send_inner(
     } else {
         None
     };
+    if let Some(conn) = &pooled {
+        conn.apply_caller_timeouts();
+    }
     let reused = pooled.is_some();
     let mut stream = match pooled {
         Some(conn) => conn,
@@ -643,6 +646,7 @@ pub fn send_tls_inner(
         h2conn = None;
     }
     if let Some(mut conn) = h2conn {
+        conn.get_mut().apply_caller_timeouts();
         let mut h2req = webprobe_h2::h2::request_from_raw(&req, "https")
             .ok_or("h2: request without Host header")?;
         if choice.is_some_and(|c| !c.strip_connection) {
@@ -682,6 +686,9 @@ pub fn send_tls_inner(
     } else {
         shared.egress.tls_pool.lock().take(&key)
     };
+    if let Some(conn) = &pooled {
+        conn.apply_caller_timeouts();
+    }
     let reused = pooled.is_some();
     let mut stream = match pooled {
         Some(conn) => conn,

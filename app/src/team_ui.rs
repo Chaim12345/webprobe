@@ -305,6 +305,27 @@ pub fn load_audit(app: &mut App) {
     team.audit_error = result.err().unwrap_or_default();
 }
 
+fn export_exists(path: &str) -> String {
+    format!("{path} already exists: choose another name, or remove the file first")
+}
+
+/// Write an export to a path nothing is at yet. A file already there is
+/// left as it is: an export never replaces one.
+fn write_new(path: &str, text: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path)
+        .map_err(|e| match e.kind() {
+            std::io::ErrorKind::AlreadyExists => export_exists(path),
+            _ => format!("could not write {path}: {e}"),
+        })?;
+    file.write_all(text.as_bytes())
+        .and_then(|()| file.sync_all())
+        .map_err(|e| format!("could not write {path}: {e}"))
+}
+
 /// Save the server's export bundle (snapshot plus full audit log) to the
 /// chosen path. Admins only; the server's refusal is the error.
 pub fn export_with_audit(app: &mut App) -> Result<(), String> {
@@ -315,13 +336,17 @@ pub fn export_with_audit(app: &mut App) -> Result<(), String> {
     if path.is_empty() {
         return Err("choose a file to export to".to_string());
     }
+    // Checked before the server is asked, and again by the write itself.
+    if std::path::Path::new(&path).exists() {
+        return Err(export_exists(&path));
+    }
     let bundle = team
         .client
         .export_with_audit(&team.project_id)
         .map_err(|e| e.to_string())?;
     let records = bundle["audit"].as_array().map_or(0, Vec::len);
     let text = serde_json::to_string_pretty(&bundle).map_err(|e| e.to_string())?;
-    std::fs::write(&path, text).map_err(|e| format!("could not write {path}: {e}"))?;
+    write_new(&path, &text)?;
     feedback::toast(
         Level::Success,
         format!("Exported the project with {records} audit records to {path}"),
@@ -463,5 +488,19 @@ mod tests {
             ["2", "bob", "add_comment", "i1", "hi"].map(String::from)
         );
         assert_eq!(rows[2][2], "import");
+    }
+
+    /// #1470: an export never replaces a file that is already there.
+    #[test]
+    fn an_export_leaves_an_existing_file_as_it_is() {
+        let path =
+            std::env::temp_dir().join(format!("wp-audit-export-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let path = path.to_str().unwrap();
+        write_new(path, "first").unwrap();
+        let refused = write_new(path, "second").unwrap_err();
+        assert!(refused.contains("already exists"), "{refused}");
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "first");
+        let _ = std::fs::remove_file(path);
     }
 }

@@ -769,7 +769,7 @@ impl Conn {
                 match rx.try_recv() {
                     Ok(bytes) => {
                         moved = true;
-                        feed_response(s, &bytes, &mut self.out);
+                        feed_response(s, &bytes, &mut self.out, self.peer_max_frame);
                     }
                     Err(mpsc::TryRecvError::Empty) => break,
                     Err(mpsc::TryRecvError::Disconnected) => {
@@ -836,8 +836,9 @@ impl Conn {
     }
 }
 
-/// HTTP/1.1 bytes of the handler, into the stream's frames.
-fn feed_response(s: &mut Stream, bytes: &[u8], out: &mut Vec<u8>) {
+/// HTTP/1.1 bytes of the handler, into the stream's frames. The header
+/// block is split to the peer's `max_frame`, as the trailers are (#1480).
+fn feed_response(s: &mut Stream, bytes: &[u8], out: &mut Vec<u8>, max_frame: usize) {
     if let Resp::Head(buf) = &mut s.resp {
         buf.extend_from_slice(bytes);
         let Some(end) = webprobe_support::util::find_head_end(buf) else {
@@ -853,13 +854,7 @@ fn feed_response(s: &mut Stream, bytes: &[u8], out: &mut Vec<u8>) {
             webprobe_codec::codec::BodyKind::UntilEof => Some(BodyLeft::Close),
         };
         let block = response_block(&head);
-        let _ = write_frame(
-            out,
-            FRAME_HEADERS,
-            FLAG_END_HEADERS | if left.is_none() { FLAG_END_STREAM } else { 0 },
-            s.id,
-            &block,
-        );
+        let _ = write_header_block(out, s.id, &block, max_frame, left.is_none());
         match left {
             None => {
                 s.resp = Resp::Done;
@@ -1084,6 +1079,56 @@ mod trailer_frame_tests {
         assert_eq!(f.len(), 1);
         assert_eq!(f[0].1, FLAG_END_STREAM | FLAG_END_HEADERS);
         assert_eq!(f[0].2, block);
+    }
+
+    fn stream(method: &str) -> Stream {
+        Stream {
+            id: 1,
+            method: method.into(),
+            head: Vec::new(),
+            body: Vec::new(),
+            req_done: true,
+            recv_window: DEFAULT_WINDOW,
+            send_window: DEFAULT_WINDOW,
+            rx: None,
+            closed: Arc::new(AtomicBool::new(false)),
+            resp: Resp::Head(Vec::new()),
+            pending: Vec::new(),
+            ending: false,
+            finished: false,
+            trailers: None,
+        }
+    }
+
+    /// #1480: a response whose header block is over the peer's frame size
+    /// goes out as HEADERS plus CONTINUATION, each within the limit. With a
+    /// body, END_STREAM is left for the DATA frames; without, it rides on
+    /// the HEADERS frame.
+    #[test]
+    fn response_headers_over_the_peers_frame_size_are_split() {
+        let many: String = (0..2000)
+            .map(|i| format!("x-h{i}: {}\r\n", "v".repeat(10)))
+            .collect();
+        for (method, body, end_stream) in [("GET", "hi", 0), ("HEAD", "", FLAG_END_STREAM)] {
+            let mut s = stream(method);
+            let mut out = Vec::new();
+            let head = format!("HTTP/1.1 200 OK\r\n{many}Content-Length: 2\r\n\r\n{body}");
+            feed_response(&mut s, head.as_bytes(), &mut out, DEFAULT_MAX_FRAME);
+            let f = frames(&out);
+            let headers: Vec<_> = f.iter().take_while(|x| x.0 != FRAME_DATA).collect();
+            assert!(headers.len() >= 2, "{}", headers.len());
+            assert_eq!(headers[0].0, FRAME_HEADERS);
+            assert_eq!(headers[0].1, end_stream);
+            assert!(headers[1..].iter().all(|x| x.0 == FRAME_CONTINUATION));
+            assert_eq!(headers.last().unwrap().1, FLAG_END_HEADERS);
+            assert!(headers.iter().all(|x| x.2.len() <= DEFAULT_MAX_FRAME));
+            let joined: Vec<u8> = headers.iter().flat_map(|x| x.2.clone()).collect();
+            assert_eq!(
+                joined,
+                response_block(&head.as_bytes()[..head.len() - body.len()])
+            );
+            assert_eq!(s.finished, body.is_empty());
+        }
     }
 
     /// A peer that advertised a smaller frame size gets smaller fragments.
