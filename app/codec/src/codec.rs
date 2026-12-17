@@ -432,7 +432,7 @@ pub fn normalize_response(raw: &[u8]) -> Vec<u8> {
         out.push_str(k);
         out.push_str(": ");
         out.push_str(v);
-        out.push('\n');
+        out.push_str("\r\n");
     }
     out.push_str(&format!("Content-Length: {}\r\n\r\n", decoded_body.len()));
     let mut bytes = out.into_bytes();
@@ -795,6 +795,22 @@ pub fn response_incompleteness(raw: &[u8], method: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The stored copy of a response keeps CRLF between its header lines:
+    /// extensions, Bambdas and reports read these bytes as HTTP.
+    #[test]
+    fn a_normalized_response_separates_headers_with_crlf() {
+        let raw = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 5\r\nX-A: 1\r\n\r\nhello";
+        assert_eq!(
+            normalize_response(raw),
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nX-A: 1\r\nContent-Length: 5\r\n\r\nhello"
+        );
+        let chunked = b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nX-A: 1\r\n\r\n5\r\nhello\r\n0\r\n\r\n";
+        assert_eq!(
+            normalize_response(chunked),
+            b"HTTP/1.1 200 OK\r\nX-A: 1\r\nContent-Length: 5\r\n\r\nhello"
+        );
+    }
 
     #[test]
     fn incompleteness_marks_only_messages_that_did_not_end() {
