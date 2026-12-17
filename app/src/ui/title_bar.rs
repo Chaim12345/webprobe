@@ -85,7 +85,7 @@ pub fn switcher_menu(app: &mut App, ui: &mut Ui) {
                     .add_enabled(exists, egui::Button::new(p.clone()))
                     .clicked()
                 {
-                    if let Err(e) = crate::project_start::open(app, p) {
+                    if let Err(e) = crate::project_start::open_in_background(app, p) {
                         feedback::toast(feedback::Level::Error, e);
                     }
                     ui.close();

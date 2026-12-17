@@ -26,6 +26,9 @@ pub struct ProjectView {
     /// F-26 team-server attach: Some while connected (design section 9).
     /// The server holds the project then, so saving and autosave are off.
     pub team: Option<team_ui::TeamState>,
+    /// A project being read on a worker thread for Open; the window stays
+    /// usable until it is ready (`project_start::poll_opening`).
+    pub opening: Option<project_start::Opening>,
 }
 
 impl Default for ProjectView {
@@ -40,6 +43,7 @@ impl Default for ProjectView {
             config_client_certs: Vec::new(),
             load_failed: false,
             team: None,
+            opening: None,
         }
     }
 }

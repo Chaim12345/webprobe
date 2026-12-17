@@ -451,6 +451,11 @@ impl eframe::App for App {
         webprobe_core::ext_calls::set_open_project(&self.shared, &self.proj.path);
         // Autosave once a minute when the project changed.
         tick_minute_autosave(self);
+        // A project being read for Open: switch over when it is ready, and
+        // keep looking while it is not.
+        if project_start::poll_opening(self) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
         // Montoya project options: apply an extension's Repeater import,
         // then mirror Repeater's settings for the next export (#633).
         {
