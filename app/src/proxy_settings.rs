@@ -588,6 +588,7 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
             &mut m.http10_to_client,
             "Use HTTP/1.0 in responses to client",
         );
+        ui.checkbox(&mut m.unpack_requests, "Unpack gzip / deflate in requests");
         ui.checkbox(
             &mut m.unpack_responses,
             "Unpack gzip / deflate in responses",

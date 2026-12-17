@@ -1624,6 +1624,7 @@ pub fn dispatch(
                     http10_to_server: Some(crate::net::incoming_request_edits(shared).http10_to_server),
                     http10_to_client: Some(crate::net::incoming_request_edits(shared).http10_to_client),
                     unpack_responses: Some(crate::net::incoming_request_edits(shared).unpack_responses),
+                    unpack_requests: Some(crate::net::incoming_request_edits(shared).unpack_requests),
                 },
             );
             // #633: which tools' traffic updates the cookie jar, and the
@@ -1806,6 +1807,7 @@ pub fn dispatch(
                 || switches.http10_to_server.is_some()
                 || switches.http10_to_client.is_some()
                 || switches.unpack_responses.is_some()
+                || switches.unpack_requests.is_some()
             {
                 let mut edits = crate::net::incoming_request_edits(shared);
                 let before = edits;
