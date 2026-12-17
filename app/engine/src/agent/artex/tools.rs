@@ -203,6 +203,7 @@ pub fn worker_specs() -> Vec<ToolSpec> {
                     "attack_type": str_prop("sniper (default), battering_ram, pitchfork or cluster_bomb"),
                     "payload_sets": json!({ "type": "array", "items": { "type": "array", "items": { "type": "string" } }, "description": "one payload set per position, for pitchfork and cluster_bomb, in place of payloads" }),
                     "payload_generators": json!({ "type": "array", "items": { "type": "object" }, "description": "one generator per payload set, in place of payloads and payload_sets: {type: numbers, from, to, step?, min_digits?, hex?} (with hex, from, to and step are hex text), {type: brute_forcer, charset, min_len, max_len}, {type: character_blocks, base, min_len, max_len, step?}, {type: \"null\", count} or {type: list, items}; numbers are whole, a payload is at most 64 KiB" }),
+                    "payload_processing": json!({ "type": "array", "items": { "type": "object" }, "description": "rules applied in order to every payload set, each {rule: NAME, ...}: prefix or suffix (text), match_replace (regex, replacement), substring (offset, length), reverse, lowercase, uppercase, hash (algorithm, e.g. MD5 or SHA-256), base64_encode, base64_decode, url_encode_all, url_encode_key, html_encode, hex_encode, skip_if_matches (regex), make_unique. skip_if_matches and make_unique shorten each set on its own, so pitchfork pairs can shift" }),
                     "grep": str_prop("optional response substring"),
                 }),
                 &["host", "port"],

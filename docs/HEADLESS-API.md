@@ -108,8 +108,11 @@ started with `--allow-extension-load` (`api`, `mcp`, `tool`, `webprobe-mcp`).
 5000 exchanges); in the desktop app the Logger tab holds them and the tool
 returns none. `intruder_attack` runs all four attack types with up to 64 payloads a set,
 given as literal lists or built by `payload_generators` (whole numbers, brute
-forcer, character blocks, null payloads, list); Intruder's other payload
-types, processing rules and resource pools are not offered through it.
+forcer, character blocks, null payloads, list), with `payload_processing`
+rules (prefix, suffix, match and replace, substring, case, hash, encode,
+skip, unique) applied to every set; Intruder's other payload types, the
+rules that reach a Collaborator server or an extension, and resource
+pools are not offered through it.
 
 ## The tools
 
