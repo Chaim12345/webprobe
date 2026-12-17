@@ -107,7 +107,7 @@ started with `--allow-extension-load` (`api`, `mcp`, `tool`, `webprobe-mcp`).
 `logger_rows` reads the tool traffic a window-less instance keeps (the last
 5000 exchanges); in the desktop app the Logger tab holds them and the tool
 returns none. `intruder_attack` runs all four attack types with up to 64 payloads a set,
-given as literal lists or built by `payload_generators` (dates, whole numbers, brute
+given as literal lists or built by `payload_generators` (dates, ECB block shuffler, illegal Unicode, whole numbers, brute
 forcer, character blocks, null payloads, list, case modification, custom
 iterator, character substitution, username generator, character frobber,
 bit flipper), with `payload_processing`
