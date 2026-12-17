@@ -2043,6 +2043,11 @@ pub struct ProjectTasks {
 /// An unfinished scan task as saved.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct ProjectScanTask {
+    /// The task's id when it was saved (#1476): Logger and Audit log rows
+    /// name their task by it, and a restored task gets a new one. 0 in
+    /// older files.
+    #[serde(default, skip_serializing_if = "is_zero_u64")]
+    pub id: u64,
     pub name: String,
     /// Requests to audit (an audit task).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -2143,6 +2148,7 @@ impl ProjectScanTask {
                 });
                 let saved = match &t.kind {
                     crate::tasks::TaskKind::Audit(e) => ProjectScanTask {
+                        id: t.id,
                         name: t.name.clone(),
                         entries: e.iter().map(ProjectHistory::from_entry).collect(),
                         urls: Vec::new(),
@@ -2155,6 +2161,7 @@ impl ProjectScanTask {
                         crawl_only: false,
                     },
                     crate::tasks::TaskKind::Single { entry, .. } => ProjectScanTask {
+                        id: t.id,
                         name: t.name.clone(),
                         entries: vec![ProjectHistory::from_entry(entry.as_ref())],
                         urls: Vec::new(),
@@ -2167,6 +2174,7 @@ impl ProjectScanTask {
                         crawl_only: false,
                     },
                     crate::tasks::TaskKind::CrawlAudit { urls, audit_only } => ProjectScanTask {
+                        id: t.id,
                         name: t.name.clone(),
                         entries: Vec::new(),
                         urls: urls.clone(),
@@ -2179,6 +2187,7 @@ impl ProjectScanTask {
                         counts: None,
                     },
                     crate::tasks::TaskKind::Crawl { urls } => ProjectScanTask {
+                        id: t.id,
                         name: t.name.clone(),
                         entries: Vec::new(),
                         urls: urls.clone(),
@@ -2207,7 +2216,15 @@ impl ProjectScanTask {
     /// Queue the saved tasks again. A task saved paused is enqueued paused
     /// (`enqueue_paused`): enqueuing it as waiting and pausing after would
     /// let the runner claim, start or even finish it in between (#1313).
-    pub fn restore_all(saved: &[Self], shared: &std::sync::Arc<crate::net::Shared>) {
+    ///
+    /// Returns the tasks' saved ids with the ids they have now (#1476), for
+    /// [`restored_task`]. Tasks of an older file, saved without ids, are
+    /// not in it.
+    pub fn restore_all(
+        saved: &[Self],
+        shared: &std::sync::Arc<crate::net::Shared>,
+    ) -> std::collections::HashMap<u64, u64> {
+        let mut ids = std::collections::HashMap::new();
         for s in saved {
             let kind = if s.urls.is_empty() {
                 crate::tasks::TaskKind::Audit(
@@ -2252,6 +2269,9 @@ impl ProjectScanTask {
                     settings,
                 );
                 shared.scan.set_sends(id, c.requests);
+                if s.id != 0 {
+                    ids.insert(s.id, id);
+                }
                 continue;
             }
             let id = if s.paused {
@@ -2260,8 +2280,24 @@ impl ProjectScanTask {
                 crate::tasks::enqueue_with(shared, s.name.clone(), kind, settings)
             };
             crate::tasks::set_config_name(shared, id, s.config_name.clone());
+            if s.id != 0 {
+                ids.insert(s.id, id);
+            }
         }
+        ids
     }
+}
+
+/// The id a row's saved task has after [`ProjectScanTask::restore_all`]
+/// (#1476). A file saved with task ids names every task that was kept, so
+/// a row of a task it does not name belongs to none now (0): its old
+/// number may be another task's new one. A file saved without ids (`ids`
+/// empty) keeps the row's number, as before.
+pub fn restored_task(ids: &std::collections::HashMap<u64, u64>, saved: u64) -> u64 {
+    if saved == 0 || ids.is_empty() {
+        return saved;
+    }
+    ids.get(&saved).copied().unwrap_or(0)
 }
 
 impl Default for ProjectTasks {
@@ -5092,6 +5128,7 @@ mod tests {
                 live_audit: true,
                 live_tasks: Vec::new(),
                 scans: vec![ProjectScanTask {
+                    id: 0,
                     name: "Audit of https://example.com/".into(),
                     entries: Vec::new(),
                     urls: vec!["https://example.com/".into()],

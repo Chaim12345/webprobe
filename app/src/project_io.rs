@@ -852,9 +852,9 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
         app.shared
             .history
             .replace_all(data.history.iter().map(|h| h.to_entry()));
-        // #1329 r3: the crawl's record holds this history's ids; the opened
-        // project's rows have their own.
-        app.shared.crawl.clear_captured();
+        // #1329 r3, #1479: the crawl's record, queue, counters and log are
+        // the replaced project's; the opened project starts its own.
+        app.shared.crawl.reset_for_project();
         // #642: the opened project's own id (an older file: its path's id,
         // written by the next save). A new project sets its own afterwards.
         webprobe_core::ext_calls::open_project_identity(
@@ -1349,12 +1349,23 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     // The issue list is replaced: which scan found what goes with it.
     crate::scan::clear_issue_owners(&app.shared);
     crate::scan::audit_log_clear(&app.shared);
-    // #1336 item 3: the opened project's own Audit log.
-    project::ProjectAuditLogEntry::restore(&app.shared, &data.audit_log);
     // The old session's tasks were cancelled in `stop_session_work`.
     app.shared.tasks.lock().clear();
     app.shared.scan.close_all_task_runs();
-    project::ProjectScanTask::restore_all(&data.tasks.scans, &app.shared);
+    // #1476: the restored tasks have new ids; the rows that name a task
+    // (Audit log, Logger) follow it to its new one.
+    let task_ids = project::ProjectScanTask::restore_all(&data.tasks.scans, &app.shared);
+    // #1336 item 3: the opened project's own Audit log.
+    let audit_log: Vec<project::ProjectAuditLogEntry> = data
+        .audit_log
+        .iter()
+        .cloned()
+        .map(|mut row| {
+            row.task = row.task.map(|t| project::restored_task(&task_ids, t));
+            row
+        })
+        .collect();
+    project::ProjectAuditLogEntry::restore(&app.shared, &audit_log);
     let l = &data.layout;
     // #1313: a reopened project opens on Dashboard, as in Burp 2026.11.3,
     // which does not restore the selected main tab
@@ -1570,7 +1581,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
                 note: e.note.clone().unwrap_or_default(),
                 highlight: e.highlight,
                 item_uuid: e.item_uuid.clone(),
-                task: e.task,
+                task: project::restored_task(&task_ids, e.task),
                 ..Default::default()
             })
             .collect();

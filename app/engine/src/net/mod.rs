@@ -200,6 +200,7 @@ pub use ws::*;
 mod conn_state;
 mod egress_state;
 mod id_counters;
+pub mod issue_owners;
 mod scan_settings;
 mod wake_state;
 mod ws_state;

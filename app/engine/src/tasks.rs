@@ -698,7 +698,6 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     crate::scan_config::begin_run(shared);
     let _run = RunGuard(shared);
     drop(held);
-    let issues_before = shared.issues.lock().len();
     // The failed sends counted on the task's own run are its own (#661).
     let errors = || errors_of_run(shared, id);
     let _tool = crate::net::tool_scope("Scanner");
@@ -765,9 +764,8 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
                 break;
             }
             outcomes.record(shared, id, &again);
-            // Read the issue count first: `tasks` is never held while
-            // `issues` is locked (one lock order everywhere).
-            let found = shared.issues.lock().len().saturating_sub(issues_before);
+            // The task's own findings, read before `tasks` is locked.
+            let found = crate::net::issue_owners::issues_owned_by(shared, id);
             if let Some(t) = shared.tasks.lock().iter_mut().find(|t| t.id == id) {
                 // An item cut short by Cancel was not audited.
                 if t.state != TaskState::Cancelled {
@@ -800,7 +798,7 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
                 }
                 outcomes.record_retry(shared, &again);
             }
-            let found = shared.issues.lock().len().saturating_sub(issues_before);
+            let found = crate::net::issue_owners::issues_owned_by(shared, id);
             if let Some(t) = shared.tasks.lock().iter_mut().find(|t| t.id == id) {
                 t.issues_found = found;
                 t.errors = errors();
@@ -820,7 +818,7 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     }
     shared.scan.run().paused.store(false, Ordering::SeqCst);
     shared.scan.end_task(id);
-    let found = shared.issues.lock().len().saturating_sub(issues_before);
+    let found = crate::net::issue_owners::issues_owned_by(shared, id);
     if let Some(t) = shared.tasks.lock().iter_mut().find(|t| t.id == id) {
         t.issues_found = found;
         t.errors = errors();
@@ -1023,6 +1021,56 @@ mod tests {
         }
         assert!(wait_for(&shared, a, TaskState::Cancelled, 5));
         assert!(wait_for(&shared, b, TaskState::Cancelled, 5));
+    }
+
+    /// #1483: two audit tasks that overlap each count the issues they
+    /// reported themselves, not the growth of the project's whole list.
+    #[test]
+    fn overlapping_audit_tasks_count_their_own_issues() {
+        crate::scan::register_task_ops();
+        let shared = Shared::in_memory();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { continue };
+                std::thread::spawn(move || {
+                    let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                    let mut buf = [0u8; 8192];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    // The request target, echoed unescaped into HTML.
+                    let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let target = head.split(' ').nth(1).unwrap_or("/");
+                    let target = webprobe_support::util::url_decode(target);
+                    let body = format!("<html><body>You asked for {target}</body></html>");
+                    let _ = s.write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    );
+                });
+            }
+        });
+        let a = enqueue(&shared, "a", TaskKind::Audit(vec![entry(port, "/a?x=1")]));
+        let b = enqueue(&shared, "b", TaskKind::Audit(vec![entry(port, "/b?y=2")]));
+        assert!(wait_for(&shared, a, TaskState::Finished, 120));
+        assert!(wait_for(&shared, b, TaskState::Finished, 120));
+        let found = |id: u64| {
+            shared
+                .tasks
+                .lock()
+                .iter()
+                .find(|t| t.id == id)
+                .map(|t| t.issues_found)
+                .unwrap()
+        };
+        let owners = crate::scan::issue_owners(&shared);
+        let owned = |id: u64| owners.values().filter(|o| **o == id).count();
+        assert!(found(a) > 0 && found(b) > 0, "{} {}", found(a), found(b));
+        assert_eq!((found(a), found(b)), (owned(a), owned(b)));
+        assert_eq!(found(a) + found(b), shared.issues.lock().len());
     }
 
     /// The review's R-6 at Burp's default: eight audit tasks started
@@ -1538,6 +1586,55 @@ mod tests {
 
     /// As Burp, a finished or cancelled task stays on the Dashboard of the
     /// reopened project with its counts, and is not run again.
+    #[test]
+    fn rows_follow_their_task_to_its_new_id_on_reopen() {
+        let shared = Shared::in_memory();
+        let _busy = webprobe_scan_state::scan_run::try_claim(&shared.scan).unwrap();
+        // Ids with gaps: tasks 1 and 3 are kept, 2 was removed.
+        let first = enqueue(&shared, "first", TaskKind::Audit(Vec::new()));
+        let gone = enqueue(&shared, "gone", TaskKind::Audit(Vec::new()));
+        let third = enqueue(&shared, "third", TaskKind::Audit(Vec::new()));
+        for id in [first, gone, third] {
+            cancel(&shared, id);
+        }
+        shared.tasks.lock().retain(|t| t.id != gone);
+        let text =
+            serde_json::to_string(&crate::project::ProjectScanTask::save_all(&shared)).unwrap();
+        let back: Vec<crate::project::ProjectScanTask> = serde_json::from_str(&text).unwrap();
+        // The reopening session has handed out ids of its own already.
+        let reopened = Shared::in_memory();
+        let _busy2 = webprobe_scan_state::scan_run::try_claim(&reopened.scan).unwrap();
+        for name in ["other", "another"] {
+            let other = enqueue(&reopened, name, TaskKind::Audit(Vec::new()));
+            cancel(&reopened, other);
+        }
+        reopened.tasks.lock().clear();
+        let ids = crate::project::ProjectScanTask::restore_all(&back, &reopened);
+        let now = |name: &str| {
+            reopened
+                .tasks
+                .lock()
+                .iter()
+                .find(|t| t.name == name)
+                .map(|t| t.id)
+                .unwrap()
+        };
+        use crate::project::restored_task;
+        assert_ne!(now("third"), third, "the id changed, which is the case");
+        assert_eq!(restored_task(&ids, first), now("first"));
+        assert_eq!(restored_task(&ids, third), now("third"));
+        // A row of the removed task belongs to none: its old number is
+        // not left to match another task's new id.
+        assert_eq!(restored_task(&ids, gone), 0);
+        assert_eq!(restored_task(&ids, 0), 0);
+        // An older file, saved without ids: rows keep their number.
+        let mut old = back.clone();
+        old.iter_mut().for_each(|t| t.id = 0);
+        let ids = crate::project::ProjectScanTask::restore_all(&old, &reopened);
+        assert!(ids.is_empty());
+        assert_eq!(restored_task(&ids, 7), 7);
+    }
+
     #[test]
     fn an_ended_task_is_kept_with_the_project_and_not_rerun() {
         let shared = Shared::in_memory();

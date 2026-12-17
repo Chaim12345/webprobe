@@ -112,13 +112,7 @@ fn add_owned_issues(shared: &Shared, found: Vec<(ScanIssue, Option<u64>)>) -> us
     n
 }
 
-crate::net::tool_slot!(
-    /// Which scan reported an issue, by issue id: the scan task's id, or 0
-    /// for an active scan started outside the task queue. Issues from the
-    /// live passive audit are not in it. Session only (the Dashboard's task
-    /// cards count their own findings with it).
-    IssueOwners(webprobe_support::sync::Mutex<std::collections::HashMap<u64, u64>>)
-);
+pub use crate::net::issue_owners::{IssueOwners, issues_owned_by};
 
 /// The scan that reported each issue: see [`IssueOwners`].
 pub fn issue_owners(shared: &Shared) -> std::collections::HashMap<u64, u64> {

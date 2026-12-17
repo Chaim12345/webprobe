@@ -393,6 +393,35 @@ fn the_capture_switch_gates_the_crawls_processed_record() {
     assert_eq!(shared.crawl.captured_seq.load(Ordering::SeqCst), 2);
 }
 
+/// #1479: a cleared history takes the crawl's queued ids with it, and a
+/// replaced project takes the counters, added URLs and task log too.
+#[test]
+fn the_crawls_queue_and_progress_do_not_outlive_their_history() {
+    let shared = Shared::in_memory();
+    {
+        let mut progress = shared.crawl.progress.lock();
+        progress.queue(4);
+        progress.note_response("http://old.test/a");
+    }
+    shared.crawl.clear_captured();
+    {
+        let progress = shared.crawl.progress.lock();
+        assert!(progress.queued.is_empty());
+        assert_eq!(
+            (progress.processed, progress.added, progress.log.len()),
+            (1, 1, 1)
+        );
+    }
+    shared.crawl.progress.lock().queue(5);
+    shared.crawl.reset_for_project();
+    let mut progress = shared.crawl.progress.lock();
+    assert!(progress.queued.is_empty() && progress.log.is_empty());
+    assert_eq!((progress.processed, progress.added), (0, 0));
+    // The old project's URL is not remembered: it counts as new again.
+    progress.note_response("http://old.test/a");
+    assert_eq!(progress.added, 1);
+}
+
 /// #1329 r3: the record stays bounded and its stamp keeps counting after
 /// the length saturates (a length-keyed cache would go stale).
 #[test]
