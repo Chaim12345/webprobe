@@ -1578,6 +1578,12 @@ pub fn dispatch(
                 &mut all,
                 &crate::net::response_modification(shared),
             );
+            if let (Some(http), Ok(v)) = (
+                all.get_mut("http").and_then(Value::as_object_mut),
+                serde_json::to_value(crate::net::redirections(shared)),
+            ) {
+                http.insert("redirections".into(), v);
+            }
             crate::burp_config::add_ws_intercept_options(
                 &mut all,
                 shared.ws.intercept_client.load(Ordering::SeqCst),

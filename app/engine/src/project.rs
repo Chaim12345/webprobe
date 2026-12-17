@@ -1975,6 +1975,10 @@ pub struct ProjectProxy {
         skip_serializing_if = "crate::net::IncomingRequestEdits::is_default"
     )]
     pub incoming_request_edits: crate::net::IncomingRequestEdits,
+    /// project_options.http.redirections: which redirections the tools
+    /// understand (Burp's defaults when absent).
+    #[serde(default, skip_serializing_if = "crate::net::Redirections::is_default")]
+    pub redirections: crate::net::Redirections,
     /// proxy.response_modification (all off by default, as in Burp).
     #[serde(default)]
     pub response_modification: webprobe_analysis::response_mod::ResponseModification,
@@ -2003,6 +2007,7 @@ impl Default for ProjectProxy {
             strip_sec_websocket_extensions: true,
             response_modification: Default::default(),
             incoming_request_edits: Default::default(),
+            redirections: Default::default(),
         }
     }
 }
@@ -3719,6 +3724,7 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
         .store(data.proxy.strip_sec_websocket_extensions, Ordering::SeqCst);
     crate::net::set_response_modification(shared, data.proxy.response_modification);
     crate::net::set_incoming_request_edits(shared, data.proxy.incoming_request_edits);
+    crate::net::set_redirections(shared, data.proxy.redirections);
     *shared.egress.tls_bypass.lock() = data.proxy.tls_pass_through.clone();
     shared
         .egress
@@ -4940,6 +4946,11 @@ mod tests {
                 match_replace_disable_out_of_scope: true,
                 ws_intercept_in_scope_only: true,
                 strip_sec_websocket_extensions: false,
+                redirections: crate::net::Redirections {
+                    understand_javascript_driven: true,
+                    understand_refresh_header: false,
+                    ..Default::default()
+                },
                 incoming_request_edits: crate::net::IncomingRequestEdits {
                     strip_proxy_headers: false,
                     remove_unsupported_encodings: true,

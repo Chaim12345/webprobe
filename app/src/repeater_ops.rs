@@ -121,17 +121,11 @@ impl Service {
     }
 }
 
-/// A response's redirect: (status, Location value) when it is a 3xx with a
-/// Location header (Burp's default "understand 3xx status code" rule).
+/// A response's redirect under Burp's default redirection rules:
+/// (status, target). See [`net::Redirections::target`].
+#[cfg(test)]
 pub fn redirect_of(resp: &[u8]) -> Option<(u16, String)> {
-    let parts = util::parse_http(resp);
-    let status: u16 = parts.first.split_whitespace().nth(1)?.parse().ok()?;
-    if !(300..400).contains(&status) {
-        return None;
-    }
-    let loc = util::get_header(&parts.headers, "Location")?;
-    let loc = loc.trim();
-    (!loc.is_empty()).then(|| (status, loc.to_string()))
+    net::Redirections::default().target(resp)
 }
 
 /// 307 and 308 keep the method and body; every other 3xx becomes a GET
@@ -448,13 +442,32 @@ pub fn should_follow(
 /// The follow-up request for a response, if it is a redirection:
 /// (next service, request). Used by auto-follow and the "Follow
 /// redirection" button.
+#[cfg(test)]
 pub fn next_redirect(
     req: &str,
     service: &Service,
     resp: &[u8],
     process_cookies: bool,
 ) -> Option<(Service, String)> {
-    let (status, loc) = redirect_of(resp)?;
+    next_redirect_with(
+        &net::Redirections::default(),
+        req,
+        service,
+        resp,
+        process_cookies,
+    )
+}
+
+/// [`next_redirect`] under the project's redirection rules (Settings >
+/// Network > HTTP > Redirections).
+pub fn next_redirect_with(
+    rules: &net::Redirections,
+    req: &str,
+    service: &Service,
+    resp: &[u8],
+    process_cookies: bool,
+) -> Option<(Service, String)> {
+    let (status, loc) = rules.target(resp)?;
     let first = req.split('\n').next().unwrap_or("");
     let target = first.split_whitespace().nth(1).unwrap_or("/");
     let (next, path) = resolve_location(service, target, &loc)?;
@@ -647,8 +660,13 @@ pub fn send_following_with(
         };
         if mode != FollowMode::Never
             && !cancelled()
-            && let Some((next, next_req)) =
-                next_redirect(&request, &current, &resp, process_cookies)
+            && let Some((next, next_req)) = next_redirect_with(
+                &net::redirections(shared),
+                &request,
+                &current,
+                &resp,
+                process_cookies,
+            )
         {
             let path = next_req
                 .split_whitespace()
@@ -2320,7 +2338,9 @@ fn redirect_source(app: &crate::App) -> Option<(String, Service, Option<Vec<u8>>
 /// redirection" button only then).
 pub fn can_follow(app: &crate::App) -> bool {
     redirect_source(app).is_some_and(|(req, svc, resp)| {
-        resp.is_some_and(|r| next_redirect(&req, &svc, &r, false).is_some())
+        resp.is_some_and(|r| {
+            next_redirect_with(&net::redirections(&app.shared), &req, &svc, &r, false).is_some()
+        })
     })
 }
 
@@ -2330,7 +2350,13 @@ pub fn load_redirect(app: &mut crate::App) -> bool {
     let Some((req, svc, Some(resp))) = redirect_source(app) else {
         return false;
     };
-    let Some((next, next_req)) = next_redirect(&req, &svc, &resp, app.rops.process_cookies) else {
+    let Some((next, next_req)) = next_redirect_with(
+        &net::redirections(&app.shared),
+        &req,
+        &svc,
+        &resp,
+        app.rops.process_cookies,
+    ) else {
         return false;
     };
     let mut reps = app.shared.repeaters.lock();

@@ -297,3 +297,241 @@ mod incoming_request_edit_tests {
         );
     }
 }
+
+/// Which redirections the tools understand when they follow one (Burp's
+/// `project_options.http.redirections`, Settings > Network > HTTP), with
+/// the defaults of Burp 2026.11.3's `ProjectDefaults.json`: 3xx with a
+/// Location header, the Refresh header and the meta refresh tag.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct Redirections {
+    pub understand_3xx_status_code: bool,
+    pub understand_any_status_code_with_location_header: bool,
+    pub understand_javascript_driven: bool,
+    pub understand_meta_refresh_tag: bool,
+    pub understand_refresh_header: bool,
+}
+
+impl Default for Redirections {
+    fn default() -> Self {
+        Self {
+            understand_3xx_status_code: true,
+            understand_any_status_code_with_location_header: false,
+            understand_javascript_driven: false,
+            understand_meta_refresh_tag: true,
+            understand_refresh_header: true,
+        }
+    }
+}
+
+/// The URL of a refresh value: `5; url=/next` (the `url=` is optional in
+/// browsers when a separator follows the delay; a bare delay is a reload,
+/// not a redirection).
+fn refresh_url(value: &str) -> Option<String> {
+    let (_, rest) = value.split_once([';', ','])?;
+    let rest = rest.trim();
+    let url = match rest.get(..4) {
+        Some(p) if p.eq_ignore_ascii_case("url=") => rest[4..].trim(),
+        _ => rest,
+    };
+    let url = url.trim_matches(['"', '\'']).trim();
+    (!url.is_empty()).then(|| url.to_string())
+}
+
+impl Redirections {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// A response's redirection: (status, target). The status tells the
+    /// caller whether the method is kept (307 and 308); a redirection that
+    /// is not a 3xx is followed as a GET, so it reports 302.
+    pub fn target(&self, resp: &[u8]) -> Option<(u16, String)> {
+        let parts = webprobe_support::util::parse_http(resp);
+        let status: u16 = parts.first.split_whitespace().nth(1)?.parse().ok()?;
+        let is_3xx = (300..400).contains(&status);
+        let location = webprobe_support::util::get_header(&parts.headers, "Location")
+            .map(|l| l.trim().to_string())
+            .filter(|l| !l.is_empty());
+        if let Some(loc) = location {
+            if is_3xx && self.understand_3xx_status_code {
+                return Some((status, loc));
+            }
+            if self.understand_any_status_code_with_location_header {
+                return Some((if is_3xx { status } else { 302 }, loc));
+            }
+        }
+        if self.understand_refresh_header
+            && let Some(url) = webprobe_support::util::get_header(&parts.headers, "Refresh")
+                .and_then(|v| refresh_url(&v))
+        {
+            return Some((302, url));
+        }
+        if !self.understand_meta_refresh_tag && !self.understand_javascript_driven {
+            return None;
+        }
+        let html = webprobe_support::util::get_header(&parts.headers, "Content-Type")
+            .is_some_and(|c| c.to_ascii_lowercase().contains("html"));
+        if !html {
+            return None;
+        }
+        let body = String::from_utf8_lossy(&resp[parts.head_len.min(resp.len())..]);
+        if self.understand_meta_refresh_tag {
+            static META: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                regex::Regex::new(r#"(?is)<meta\b(?:"[^"]*"|'[^']*'|[^>"'])*>"#).expect("static")
+            });
+            static ATTR: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                regex::Regex::new(
+                    r#"(?is)\b(http-equiv|content)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))"#,
+                )
+                .expect("static")
+            });
+            for tag in META.find_iter(&body) {
+                let (mut equiv, mut content) = (None, None);
+                for c in ATTR.captures_iter(tag.as_str()) {
+                    let value = c
+                        .get(2)
+                        .or(c.get(3))
+                        .or(c.get(4))
+                        .map_or("", |m| m.as_str());
+                    if c[1].eq_ignore_ascii_case("http-equiv") {
+                        equiv = Some(value.to_string());
+                    } else {
+                        content = Some(value.to_string());
+                    }
+                }
+                if equiv.is_some_and(|e| e.trim().eq_ignore_ascii_case("refresh"))
+                    && let Some(url) = content.as_deref().and_then(refresh_url)
+                {
+                    return Some((302, url));
+                }
+            }
+        }
+        if self.understand_javascript_driven {
+            static JS: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+                regex::Regex::new(
+                    r#"(?:window\.|document\.|self\.|top\.)?location(?:\.href)?\s*=\s*["']([^"']+)["']|location\.(?:replace|assign)\(\s*["']([^"']+)["']\s*\)"#,
+                )
+                .expect("static")
+            });
+            if let Some(c) = JS.captures(&body) {
+                let url = c.get(1).or(c.get(2)).map_or("", |m| m.as_str());
+                if !url.is_empty() {
+                    return Some((302, url.to_string()));
+                }
+            }
+        }
+        None
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct RedirectionsSlot(pub std::sync::Arc<Mutex<Redirections>>);
+
+pub fn redirections(shared: &Shared) -> Redirections {
+    *shared
+        .tool_state
+        .get_or_insert::<RedirectionsSlot>()
+        .0
+        .lock()
+}
+
+pub fn set_redirections(shared: &Shared, value: Redirections) {
+    *shared
+        .tool_state
+        .get_or_insert::<RedirectionsSlot>()
+        .0
+        .lock() = value;
+}
+
+#[cfg(test)]
+mod redirection_tests {
+    use super::Redirections;
+
+    fn html(head: &str, body: &str) -> Vec<u8> {
+        format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n{head}\r\n{body}").into_bytes()
+    }
+
+    #[test]
+    fn the_defaults_understand_3xx_refresh_header_and_meta_refresh() {
+        let d = Redirections::default();
+        assert_eq!(
+            d.target(b"HTTP/1.1 307 Temporary Redirect\r\nLocation: /a\r\n\r\n"),
+            Some((307, "/a".into()))
+        );
+        assert_eq!(d.target(b"HTTP/1.1 200 OK\r\nLocation: /a\r\n\r\n"), None);
+        assert_eq!(d.target(b"HTTP/1.1 304 Not Modified\r\n\r\n"), None);
+        assert_eq!(
+            d.target(&html("Refresh: 0; url=/next\r\n", "")),
+            Some((302, "/next".into()))
+        );
+        assert_eq!(
+            d.target(&html("Refresh: 5\r\n", "")),
+            None,
+            "a bare delay reloads"
+        );
+        assert_eq!(
+            d.target(&html(
+                "",
+                r#"<head><META content="0;URL='https://b.example/x?a=1'" HTTP-EQUIV=Refresh></head>"#
+            )),
+            Some((302, "https://b.example/x?a=1".into()))
+        );
+        assert_eq!(
+            d.target(&html(
+                "",
+                r#"<meta http-equiv="content-type" content="1; url=/no">"#
+            )),
+            None
+        );
+        // Not HTML: the body is not read.
+        assert_eq!(
+            d.target(b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n\r\n<meta http-equiv=refresh content='0;url=/x'>"),
+            None
+        );
+        assert_eq!(
+            d.target(&html("", "<script>location.href='/js'</script>")),
+            None,
+            "JavaScript redirections are off by default"
+        );
+    }
+
+    #[test]
+    fn each_switch_turns_its_own_kind_on_or_off() {
+        let none = Redirections {
+            understand_3xx_status_code: false,
+            understand_meta_refresh_tag: false,
+            understand_refresh_header: false,
+            ..Default::default()
+        };
+        assert_eq!(
+            none.target(b"HTTP/1.1 302 Found\r\nLocation: /a\r\n\r\n"),
+            None
+        );
+        assert_eq!(none.target(&html("Refresh: 0; url=/n\r\n", "")), None);
+        let any = Redirections {
+            understand_any_status_code_with_location_header: true,
+            ..none
+        };
+        assert_eq!(
+            any.target(b"HTTP/1.1 201 Created\r\nLocation: /made\r\n\r\n"),
+            Some((302, "/made".into()))
+        );
+        assert_eq!(
+            any.target(b"HTTP/1.1 308 Permanent Redirect\r\nLocation: /p\r\n\r\n"),
+            Some((308, "/p".into()))
+        );
+        let js = Redirections {
+            understand_javascript_driven: true,
+            ..none
+        };
+        assert_eq!(
+            js.target(&html("", "<script>window.location = \"/a\";</script>")),
+            Some((302, "/a".into()))
+        );
+        assert_eq!(
+            js.target(&html("", "<script>location.replace('/b')</script>")),
+            Some((302, "/b".into()))
+        );
+    }
+}

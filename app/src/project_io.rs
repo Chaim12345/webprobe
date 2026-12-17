@@ -393,6 +393,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         strip_sec_websocket_extensions: app.shared.ws.strip_extensions.load(Ordering::SeqCst),
         response_modification: crate::net::response_modification(&app.shared),
         incoming_request_edits: crate::net::incoming_request_edits(&app.shared),
+        redirections: crate::net::redirections(&app.shared),
     };
     let locked_tasks = project::ProjectTasks {
         live_passive_crawl: app.shared.crawl.capture.load(Ordering::SeqCst),
