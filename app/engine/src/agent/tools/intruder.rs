@@ -423,10 +423,19 @@ fn generated_set(spec: &serde_json::Value) -> Result<Vec<String>, GeneratorError
                         need("extra as at most 64 strings of at most 1024 characters")
                     })?,
             };
-            // Never under what the source makes: it drops repeated blocks.
-            let blocks_of = |s: &str| (s.chars().count() / width) as u128;
-            let blocks = blocks_of(base) + extra.iter().map(|e| blocks_of(e)).sum::<u128>();
-            let count = (blocks_of(base) + 1) * blocks;
+            // The source's own count: each distinct block at each boundary.
+            let blocks_of = |s: &str| s.chars().count() / width;
+            let distinct: std::collections::BTreeSet<Vec<char>> = std::iter::once(base)
+                .chain(extra.iter().map(String::as_str))
+                .flat_map(|s| {
+                    let chars: Vec<char> = s.chars().collect();
+                    chars
+                        .chunks_exact(width)
+                        .map(<[char]>::to_vec)
+                        .collect::<Vec<_>>()
+                })
+                .collect();
+            let count = (blocks_of(base) as u128 + 1) * distinct.len() as u128;
             if count > cap {
                 return Err(too_many(count));
             }
@@ -456,15 +465,10 @@ fn generated_set(spec: &serde_json::Value) -> Result<Vec<String>, GeneratorError
                     .map(|n| n as u8)
                     .ok_or_else(|| need("max_bytes from 1 to 6"))?,
             };
-            // Each item makes at most this many payloads, so it is the count.
             let max_encodings = size("max_encodings")
                 .filter(|n| (1..=INTRUDER_MAX_PAYLOADS).contains(n))
                 .ok_or_else(|| need("max_encodings from 1 to 64"))?;
-            let count = items.len() as u128 * max_encodings as u128;
-            if count > cap {
-                return Err(too_many(count));
-            }
-            PayloadSource::IllegalUnicode {
+            let source = PayloadSource::IllegalUnicode {
                 items,
                 match_char: one_char("match_char", "*")?,
                 replace_char: one_char("replace_char", "/")?,
@@ -476,7 +480,24 @@ fn generated_set(spec: &serde_json::Value) -> Result<Vec<String>, GeneratorError
                 hex_permute: flag("hex_permute") == Some(true),
                 percent_prefix: flag("percent_prefix") != Some(false),
                 lowercase: flag("lowercase") != Some(false),
+            };
+            // Each item holding the match character makes one payload an
+            // encoding; working the encodings out is a small, fixed cost.
+            let PayloadSource::IllegalUnicode {
+                items, match_char, ..
+            } = &source
+            else {
+                return Err(none());
+            };
+            let matching = items
+                .iter()
+                .filter(|i| i.contains(match_char.as_str()))
+                .count();
+            let count = matching as u128 * source.illegal_encodings().len() as u128;
+            if count > cap {
+                return Err(too_many(count));
             }
+            source
         }
         "dates" => {
             use webprobe_intruder::intruder::{DATE_PRESETS, DateText, DateUnit};
@@ -1046,16 +1067,30 @@ mod tests {
             made(json!({"type": "illegal_unicode", "items": ["x.y"], "match_char": ".", "replace_char": ".", "max_bytes": 3, "max_encodings": 3, "percent_prefix": false, "lowercase": false})).unwrap(),
             ["x2Ey", "xC0AEy", "xE080AEy"]
         );
+        // The count is the source's own: repeated blocks, items without
+        // the match character and encodings that do not exist are not counted.
+        assert_eq!(
+            made(
+                json!({"type": "ecb_block_shuffler", "base": "AAAAAAAAAAAAAAAA", "block_size": 2})
+            )
+            .unwrap()
+            .len(),
+            9
+        );
+        assert_eq!(
+            made(json!({"type": "illegal_unicode", "items": ["a*b", "c*d", "plain"], "max_encodings": 64})).unwrap().len(),
+            4
+        );
         for refused in [
             json!({"type": "ecb_block_shuffler", "base": "AABB"}),
             json!({"type": "ecb_block_shuffler", "base": "AABB", "block_size": 0}),
             json!({"type": "ecb_block_shuffler", "base": "A", "block_size": 2}),
             json!({"type": "ecb_block_shuffler", "base": "A".repeat(1025), "block_size": 16}),
             json!({"type": "ecb_block_shuffler", "base": "ABCDEFGHIJKLMNOPQR", "block_size": 2}),
+            json!({"type": "illegal_unicode", "items": ["a*b", "c*d"], "max_encodings": 33, "max_bytes": 3, "illegal_hex": true, "hex_permute": true}),
             json!({"type": "ecb_block_shuffler", "base": "AABB", "block_size": 2, "extra": "CC"}),
             json!({"type": "illegal_unicode", "items": ["a*b"]}),
             json!({"type": "illegal_unicode", "items": ["a*b"], "max_encodings": 65}),
-            json!({"type": "illegal_unicode", "items": ["a*b", "c*d"], "max_encodings": 33}),
             json!({"type": "illegal_unicode", "items": ["a*b"], "max_encodings": 2, "max_bytes": 7}),
             json!({"type": "illegal_unicode", "items": ["a*b"], "max_encodings": 2, "match_char": "**"}),
             json!({"type": "illegal_unicode", "items": ["a*b"], "max_encodings": 2, "replace_char": "é"}),
