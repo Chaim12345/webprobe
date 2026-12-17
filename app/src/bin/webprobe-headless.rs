@@ -367,12 +367,18 @@ fn load_burp_configs(
 /// Overlay the loaded scan configurations on the shared scan settings
 /// (Burp applies --config-file before the run starts) and note the keys
 /// WebProbe does not apply.
-fn apply_scan_configs(shared: &net::Shared, configs: &[scan_library::LibraryConfig]) {
+fn apply_scan_configs(shared: &net::Shared, configs: &[scan_library::LibraryConfig], proxy: bool) {
     if configs.is_empty() {
         return;
     }
     let refs: Vec<&scan_library::LibraryConfig> = configs.iter().collect();
-    for line in scan_library::not_applied_options_import(&refs) {
+    // What load_burp_configs and, for the proxy, the message-handling
+    // pass applied is not listed as left out.
+    let mut applied = scan_library::CONFIG_FILE_APPLIED.to_vec();
+    if proxy {
+        applied.extend_from_slice(scan_library::HEADLESS_PROXY_APPLIED);
+    }
+    for line in scan_library::not_applied_config_file(&refs, &applied) {
         eprintln!("not applied by WebProbe: {line}");
     }
     for c in configs {
@@ -1087,6 +1093,22 @@ fn proxy(mut args: Vec<String>) {
             }
         }
     }
+    // A project options file's own upstream and SOCKS proxies (its
+    // `use_user_options` false) win over the user options, as in Burp.
+    for f in &flags.config_files {
+        if let Some(json) = std::fs::read_to_string(f)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        {
+            let mut notes = Vec::new();
+            if burp_config::apply_project_connections(&json, &shared, &mut notes) {
+                eprintln!("{f}: applied the project's upstream proxy settings");
+            }
+            for n in notes {
+                eprintln!("{f}: {n}");
+            }
+        }
+    }
     // --config-file's certificates sit between the project's and the
     // --client-cert ones: the later, explicit source wins, so splicing the
     // command line last leaves it first.
@@ -1156,7 +1178,7 @@ fn proxy(mut args: Vec<String>) {
         webprobe_core::bcheck_library::library_dir().as_deref(),
     );
     apply_scope_lists(&shared, &scope_lists);
-    apply_scan_configs(&shared, &scan_configs);
+    apply_scan_configs(&shared, &scan_configs, true);
     // After the config files' resource pool, so the flag wins.
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
@@ -1601,6 +1623,22 @@ fn scan_urls(mut args: Vec<String>) {
             }
         }
     }
+    // A project options file's own upstream and SOCKS proxies (its
+    // `use_user_options` false) win over the user options, as in Burp.
+    for f in &flags.config_files {
+        if let Some(json) = std::fs::read_to_string(f)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        {
+            let mut notes = Vec::new();
+            if burp_config::apply_project_connections(&json, &shared, &mut notes) {
+                eprintln!("{f}: applied the project's upstream proxy settings");
+            }
+            for n in notes {
+                eprintln!("{f}: {n}");
+            }
+        }
+    }
     // --config-file's certificates sit between the project's and the
     // --client-cert ones: the later, explicit source wins, so splicing the
     // command line last leaves it first.
@@ -1659,7 +1697,7 @@ fn scan_urls(mut args: Vec<String>) {
         webprobe_core::bcheck_library::library_dir().as_deref(),
     );
     apply_scope_lists(&shared, &scope_lists);
-    apply_scan_configs(&shared, &scan_configs);
+    apply_scan_configs(&shared, &scan_configs, false);
     // After the config files' resource pool, so the flag wins.
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
@@ -2903,7 +2941,7 @@ mod tests {
             "every pool key is applied"
         );
         let shared = net::Shared::in_memory();
-        apply_scan_configs(&shared, &configs);
+        apply_scan_configs(&shared, &configs, false);
         let pool = webprobe_core::resource_pool::pool_state(&shared).options();
         assert_eq!(shared.scan_cfg.concurrency(), 3);
         assert!(pool.throttle_interval_enabled && pool.auto_backoff_after_503_status_returned);
@@ -2951,7 +2989,7 @@ mod tests {
         let mut args = strings(&["--config-file", config.to_str().unwrap()]);
         let flags = take_burp_flags(&mut args);
         let (_listener, _http, _api, configs, _certs, _scope) = load_burp_configs(&flags);
-        apply_scan_configs(&shared, &configs);
+        apply_scan_configs(&shared, &configs, false);
         shared.egress.client_certs.lock().push(net::ClientCertRule {
             host_pattern: "mtls.test".into(),
             cert_pem: "CERT-NOT-SAVED".into(),

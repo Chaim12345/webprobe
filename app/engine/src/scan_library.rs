@@ -856,7 +856,7 @@ const FIXED: &[(&str, bool, &str)] = &[
 ];
 
 pub fn not_applied(configs: &[&LibraryConfig]) -> Vec<String> {
-    not_applied_impl(configs, false)
+    not_applied_impl(configs, false, &[])
 }
 
 /// [`not_applied`] for an options import, where `scope_from_options`
@@ -864,10 +864,45 @@ pub fn not_applied(configs: &[&LibraryConfig]) -> Vec<String> {
 /// rule cannot be read, so the generic line is wrong for these keys
 /// (#855). Library scan configs never apply it, so they keep the line.
 pub fn not_applied_options_import(configs: &[&LibraryConfig]) -> Vec<String> {
-    not_applied_impl(configs, true)
+    not_applied_impl(configs, true, &[])
 }
 
-fn not_applied_impl(configs: &[&LibraryConfig], scope_applied: bool) -> Vec<String> {
+/// The project-option sections every `--config-file` applies through
+/// `burp_config`, which writes its own note for a key it cannot use.
+pub const CONFIG_FILE_APPLIED: &[&str] = &[
+    "connections.out_of_scope_requests.",
+    "connections.platform_authentication.credentials",
+    "connections.platform_authentication.do_platform_authentication",
+    "connections.timeouts.",
+    "connections.socks_proxy.",
+    "connections.upstream_proxy.",
+    "dns.hostname_resolution",
+    "http.redirections.",
+    "misc.logging.",
+    "ssl.client_certificates.certificates",
+    "ssl.negotiation.",
+];
+
+/// And those the headless proxy's `--config-file` applies as well
+/// (`burp_config::apply_proxy_message_options`).
+pub const HEADLESS_PROXY_APPLIED: &[&str] = &[
+    "http.streaming_responses.",
+    "sessions.cookie_jar.",
+    "sessions.macros.macros",
+];
+
+/// [`not_applied_options_import`] for a `--config-file`: the sections in
+/// `applied` (path prefixes without `project_options.`) are left out,
+/// because the caller applied them.
+pub fn not_applied_config_file(configs: &[&LibraryConfig], applied: &[&str]) -> Vec<String> {
+    not_applied_impl(configs, true, applied)
+}
+
+fn not_applied_impl(
+    configs: &[&LibraryConfig],
+    scope_applied: bool,
+    applied: &[&str],
+) -> Vec<String> {
     let mut out: Vec<String> = Vec::new();
     let mut add = |s: String| {
         if !out.contains(&s) {
@@ -901,6 +936,7 @@ fn not_applied_impl(configs: &[&LibraryConfig], scope_applied: bool) -> Vec<Stri
                     .is_some_and(|v| CRAWL_STRATEGIES_APPLIED.contains(&v));
             let applied_elsewhere = strategy_applied
                 || plain_custom_scope
+                || applied.iter().any(|a| stripped.starts_with(a))
                 || matches!(
                     stripped,
                     "http.http2.enable_http2" | "http.http1.enable_keep_alive"

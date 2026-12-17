@@ -1129,6 +1129,20 @@ fn main() {
                 eprintln!("{f}: {n}");
             }
         }
+        // A project options file's own upstream and SOCKS proxies (its
+        // `use_user_options` false) win over the user options, as in Burp. A
+        // project restored at startup brings its own upstream settings after.
+        for f in &config_files {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&read_config(f)) {
+                let mut notes = Vec::new();
+                if burp_config::apply_project_connections(&json, &shared, &mut notes) {
+                    eprintln!("{f}: applied the project's upstream proxy settings");
+                }
+                for n in notes {
+                    eprintln!("{f}: {n}");
+                }
+            }
+        }
     }
     // #690: built with the `keychain` feature, the desktop keeps
     // client-certificate keys in the OS keychain (project files carry the
@@ -1191,7 +1205,10 @@ fn main() {
     }
     if !scan_configs.is_empty() {
         let refs: Vec<&webprobe_core::scan_library::LibraryConfig> = scan_configs.iter().collect();
-        for line in webprobe_core::scan_library::not_applied_options_import(&refs) {
+        for line in webprobe_core::scan_library::not_applied_config_file(
+            &refs,
+            webprobe_core::scan_library::CONFIG_FILE_APPLIED,
+        ) {
             eprintln!("not applied by WebProbe: {line}");
         }
         for c in &scan_configs {

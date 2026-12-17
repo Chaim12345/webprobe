@@ -1298,6 +1298,28 @@ mod tests {
         assert!(logged("follow-up pass over 2 failed audit item(s)"));
     }
 
+    /// A check's request holds the host's timing gate while it is sent. It
+    /// must not wait there for a pause: a paused task parked on the gate
+    /// kept another task's requests to the same host waiting until the
+    /// resume (seen once on CI as a second task that never finished).
+    #[test]
+    fn a_request_holding_the_timing_gate_does_not_wait_for_a_pause() {
+        let shared = Shared::in_memory();
+        let (port, hits) = origin();
+        shared.scan.engine_paused.store(true, Ordering::SeqCst);
+        assert!(shared.scan.held());
+        let up = crate::scan_send::exchange_one_gated_with(
+            &shared,
+            &crate::net::SendContext::capture(),
+            false,
+            "127.0.0.1",
+            port,
+            b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+        );
+        assert!(up.resp.is_some());
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+    }
+
     #[test]
     fn tasks_run_in_order_and_can_be_paused_resumed_and_cancelled() {
         crate::scan::register_task_ops();
