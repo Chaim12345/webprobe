@@ -278,16 +278,33 @@ pub struct AuditQuery {
     pub op: Option<String>,
     pub item_uuid: Option<String>,
     pub limit: usize,
+    /// Only records before this sequence number.
+    pub before: Option<u64>,
+    /// The newest `limit` matches, not the oldest (#1471): a view that
+    /// shows recent activity asks for one bounded page.
+    pub newest: bool,
 }
 
-/// The project's audit records that `q` selects, in sequence order, and
-/// the cursor for the next page (the last record's seq) when more match.
+/// One page of audit records, in sequence order.
+#[derive(Debug, Default)]
+pub struct AuditPage {
+    pub records: Vec<serde_json::Value>,
+    /// The cursor for the next page (`after`), when later records match.
+    pub next: Option<u64>,
+    /// The cursor for the page before (`before`), when a newest-first
+    /// read left earlier matches out.
+    pub previous: Option<u64>,
+}
+
+/// The project's audit records that `q` selects, in sequence order, with
+/// the cursor for the next page (the last record's seq) when more match,
+/// or for the page before (the first record's seq) on a newest-first read.
 /// A torn final line (a crash mid-append) is skipped.
 pub fn read_audit(
     data_dir: &Path,
     project_id: &str,
     q: &AuditQuery,
-) -> Result<(Vec<serde_json::Value>, Option<u64>), StoreError> {
+) -> Result<AuditPage, StoreError> {
     if !valid_project_id(project_id) {
         return Err(StoreError::NotFound(project_id.to_string()));
     }
@@ -299,14 +316,16 @@ pub fn read_audit(
     };
     let field =
         |r: &serde_json::Value, k: &str| r.get(k).and_then(|v| v.as_str()).map(str::to_string);
-    let mut out = Vec::new();
+    let mut out = std::collections::VecDeque::new();
     let mut more = false;
+    let mut dropped = false;
     for line in text.lines() {
         let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
             continue;
         };
         let seq = record.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
         if seq <= q.after
+            || q.before.is_some_and(|before| seq >= before)
             || q.user
                 .as_ref()
                 .is_some_and(|u| field(&record, "user").as_ref() != Some(u))
@@ -320,19 +339,25 @@ pub fn read_audit(
             continue;
         }
         if out.len() == q.limit {
-            more = true;
-            break;
+            if !q.newest {
+                more = true;
+                break;
+            }
+            // Keep the newest: the oldest held makes room.
+            out.pop_front();
+            dropped = true;
         }
-        out.push(record);
+        out.push_back(record);
     }
-    let next = more
-        .then(|| {
-            out.last()
-                .and_then(|r| r.get("seq"))
-                .and_then(|v| v.as_u64())
-        })
-        .flatten();
-    Ok((out, next))
+    let seq_of =
+        |r: Option<&serde_json::Value>| r.and_then(|r| r.get("seq")).and_then(|v| v.as_u64());
+    let next = more.then(|| seq_of(out.back())).flatten();
+    let previous = dropped.then(|| seq_of(out.front())).flatten();
+    Ok(AuditPage {
+        records: out.into(),
+        next,
+        previous,
+    })
 }
 
 /// Grant or change a project role (the membership endpoint of a later

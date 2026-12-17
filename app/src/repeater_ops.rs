@@ -343,9 +343,11 @@ pub fn redirect_request(
     let method = words.next().unwrap_or("GET").to_string();
     let original_target = words.next().unwrap_or("/").to_string();
     let mut version = words.next().unwrap_or("HTTP/1.1").to_string();
-    if (version.eq_ignore_ascii_case("HTTP/2") || version.eq_ignore_ascii_case("HTTP/3"))
-        && !target.https
-    {
+    // HTTP/2 to a plain-HTTP target is sent as HTTP/1.1. HTTP/3 is not
+    // rewritten (#1473): the tab's HTTP/3 choice carries over to every
+    // hop, the sender refuses a plain-HTTP target for it, and the request
+    // shown with that refusal is the HTTP/3 one that was refused.
+    if version.eq_ignore_ascii_case("HTTP/2") && !target.https {
         version = "HTTP/1.1".into();
     }
     let original_url =
@@ -3937,6 +3939,35 @@ mod tests {
                 "{r}"
             );
         }
+    }
+
+    /// #1473: a redirection to plain HTTP sends an HTTP/2 request on as
+    /// HTTP/1.1, and leaves an HTTP/3 one as HTTP/3: the sender refuses
+    /// it, and the request shown with the refusal is the one refused.
+    #[test]
+    fn a_plaintext_redirect_does_not_rewrite_an_http3_request() {
+        let o = svc("a.test", 443, true);
+        let t = svc("a.test", 80, false);
+        let h2 = redirect_request(
+            "GET / HTTP/2\r\nHost: a.test\r\n\r\n",
+            &o,
+            &t,
+            "/x",
+            302,
+            false,
+            &[],
+        );
+        assert!(h2.starts_with("GET /x HTTP/1.1\r\n"), "{h2}");
+        let h3 = redirect_request(
+            "GET / HTTP/3\r\nHost: a.test\r\n\r\n",
+            &o,
+            &t,
+            "/x",
+            302,
+            false,
+            &[],
+        );
+        assert!(h3.starts_with("GET /x HTTP/3\r\n"), "{h3}");
     }
 
     #[test]

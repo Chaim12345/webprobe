@@ -44,8 +44,21 @@ pub struct TeamState {
     pub audit_user: String,
     pub audit_rows: Vec<[String; 5]>,
     pub audit_error: String,
+    /// The audit page a worker thread is fetching, if one is (#1471).
+    audit_loading: Option<mpsc::Receiver<AuditLoaded>>,
+    /// The cursor of the page before the oldest row shown, when the
+    /// server has one: "Load older" fetches it.
+    audit_previous: Option<u64>,
     /// Where "Export with audit log" writes the bundle.
     pub export_path: String,
+}
+
+/// One audit page a worker fetched: its rows newest first, the cursor of
+/// the page before, and whether it continues the rows shown or replaces
+/// them.
+struct AuditLoaded {
+    result: Result<(Vec<[String; 5]>, Option<u64>), String>,
+    older: bool,
 }
 
 /// What the background follower thread reports.
@@ -226,6 +239,8 @@ pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> R
         audit_user: String::new(),
         audit_rows: Vec::new(),
         audit_error: String::new(),
+        audit_loading: None,
+        audit_previous: None,
         export_path: String::new(),
     });
     // The server holds the document; there is no local file to autosave.
@@ -272,37 +287,91 @@ pub fn audit_rows(page: &serde_json::Value) -> Vec<[String; 5]> {
     rows
 }
 
-/// Load the attached project's audit log (all of it, a page at a time,
-/// keeping the newest [`AUDIT_ROWS`]), filtered by the view's user field.
-pub fn load_audit(app: &mut App) {
+impl TeamState {
+    /// A page of the audit log is being fetched.
+    pub fn audit_is_loading(&self) -> bool {
+        self.audit_loading.is_some()
+    }
+
+    /// The server has rows older than the ones shown.
+    pub fn audit_has_older(&self) -> bool {
+        self.audit_previous.is_some()
+    }
+
+    /// Take a fetched audit page into the view. True when one arrived.
+    fn take_audit_page(&mut self) -> bool {
+        let Some(rx) = &self.audit_loading else {
+            return false;
+        };
+        let loaded = match rx.try_recv() {
+            Ok(loaded) => loaded,
+            Err(mpsc::TryRecvError::Empty) => return false,
+            Err(mpsc::TryRecvError::Disconnected) => AuditLoaded {
+                result: Err("the audit log could not be loaded".into()),
+                older: true,
+            },
+        };
+        self.audit_loading = None;
+        match loaded.result {
+            Ok((rows, previous)) => {
+                if loaded.older {
+                    self.audit_rows.extend(rows);
+                } else {
+                    self.audit_rows = rows;
+                }
+                self.audit_previous = previous;
+                self.audit_error.clear();
+            }
+            Err(e) => self.audit_error = e,
+        }
+        true
+    }
+}
+
+/// The query for one audit page: the newest [`AUDIT_ROWS`] records, of
+/// `user` when one is named, before `before` when older rows are asked for.
+fn audit_query(user: &str, before: Option<u64>) -> String {
+    let mut query = format!("order=newest&limit={AUDIT_ROWS}");
+    if let Some(before) = before {
+        query.push_str(&format!("&before={before}"));
+    }
+    if !user.is_empty() {
+        query.push_str(&format!("&user={}", util::url_encode_key(user)));
+    }
+    query
+}
+
+/// Load the attached project's audit log, filtered by the view's user
+/// field: the newest [`AUDIT_ROWS`] records, or with `older` the page
+/// before the rows shown. One bounded page, fetched on a worker thread
+/// (#1471); [`poll`] takes the result into the view.
+pub fn load_audit(app: &mut App, older: bool) {
+    let shared = app.shared.clone();
     let Some(team) = app.proj.team.as_mut() else {
         return;
     };
-    let user = team.audit_user.trim().to_string();
-    let mut all: Vec<[String; 5]> = Vec::new();
-    let mut after = 0u64;
-    let result = loop {
-        let mut query = format!("limit=500&after={after}");
-        if !user.is_empty() {
-            query.push_str(&format!("&user={}", util::url_encode_key(&user)));
-        }
-        match team.client.audit(&team.project_id, &query) {
-            Ok(page) => {
-                let mut rows = audit_rows(&page);
-                rows.reverse();
-                all.extend(rows);
-                match page["next"].as_u64() {
-                    Some(next) => after = next,
-                    None => break Ok(()),
-                }
-            }
-            Err(e) => break Err(e.to_string()),
-        }
-    };
-    all.reverse();
-    all.truncate(AUDIT_ROWS);
-    team.audit_rows = all;
-    team.audit_error = result.err().unwrap_or_default();
+    if team.audit_loading.is_some() {
+        return;
+    }
+    let before = if older { team.audit_previous } else { None };
+    if older && before.is_none() {
+        return;
+    }
+    let query = audit_query(team.audit_user.trim(), before);
+    let (client, project_id) = (team.client.clone(), team.project_id.clone());
+    let (tx, rx) = mpsc::channel();
+    let spawned = util::try_spawn_named("team-audit-load", move || {
+        let result = client
+            .audit(&project_id, &query)
+            .map(|page| (audit_rows(&page), page["previous"].as_u64()))
+            .map_err(|e| e.to_string());
+        let _ = tx.send(AuditLoaded { result, older });
+        shared.wake();
+    });
+    match spawned {
+        Ok(_) => team.audit_loading = Some(rx),
+        Err(e) => team.audit_error = format!("the audit log could not be loaded: {e}"),
+    }
 }
 
 fn export_exists(path: &str) -> String {
@@ -373,7 +442,7 @@ pub fn poll(app: &mut App) -> bool {
     let Some(team) = app.proj.team.as_mut() else {
         return false;
     };
-    let mut changed = false;
+    let mut changed = team.take_audit_page();
     while let Ok(event) = team.rx.try_recv() {
         changed = true;
         match event {
@@ -494,6 +563,20 @@ mod tests {
             ["2", "bob", "add_comment", "i1", "hi"].map(String::from)
         );
         assert_eq!(rows[2][2], "import");
+    }
+
+    /// #1471: the view asks for one bounded page of the newest records,
+    /// and for the page before the rows shown when older ones are wanted.
+    #[test]
+    fn the_audit_view_asks_for_one_bounded_page() {
+        assert_eq!(audit_query("", None), "order=newest&limit=200");
+        assert_eq!(
+            audit_query("ana b", Some(41)),
+            format!(
+                "order=newest&limit=200&before=41&user={}",
+                util::url_encode_key("ana b")
+            )
+        );
     }
 
     /// #1470: an export never replaces a file that is already there.

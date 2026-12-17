@@ -501,7 +501,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 // audit log.
                 ui.add_space(4.0);
                 ui.label(RichText::new("Audit log").strong());
-                let mut load = false;
+                let mut load = None;
                 let mut export = false;
                 if let Some(team) = app.proj.team.as_mut() {
                     ui.horizontal(|ui| {
@@ -509,7 +509,21 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                         ui.add(
                             egui::TextEdit::singleline(&mut team.audit_user).desired_width(120.0),
                         );
-                        load = ui.button("Load").clicked();
+                        let idle = !team.audit_is_loading();
+                        if ui.add_enabled(idle, egui::Button::new("Load")).clicked() {
+                            load = Some(false);
+                        }
+                        // One bounded page at a time; older rows on demand.
+                        if team.audit_has_older()
+                            && ui
+                                .add_enabled(idle, egui::Button::new("Load older"))
+                                .clicked()
+                        {
+                            load = Some(true);
+                        }
+                        if !idle {
+                            ui.spinner();
+                        }
                     });
                     ui.horizontal(|ui| {
                         crate::file_chooser::path_field(
@@ -552,9 +566,9 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                                 });
                         });
                 }
-                if load {
-                    action = Some(Box::new(|app| {
-                        crate::team_ui::load_audit(app);
+                if let Some(older) = load {
+                    action = Some(Box::new(move |app| {
+                        crate::team_ui::load_audit(app, older);
                         Ok(())
                     }));
                 }

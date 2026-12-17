@@ -197,12 +197,12 @@ fn export(state: &ServerState, id: &str, account: &str, query: &str) -> Response
                 ..Default::default()
             };
             match store::read_audit(&state.data_dir, id, &all) {
-                Ok((records, _)) => Response::json(
+                Ok(page) => Response::json(
                     200,
                     json!({
                         "format": EXPORT_BUNDLE_FORMAT,
                         "project": String::from_utf8_lossy(&bytes),
-                        "audit": records,
+                        "audit": page.records,
                     }),
                 ),
                 Err(e) => Response::json_error(500, &format!("export failed: {e}")),
@@ -422,6 +422,21 @@ fn audit_read(state: &ServerState, id: &str, account: &str, query: &str) -> Resp
                 Ok(v) if (1..=AUDIT_PAGE_MAX).contains(&v) => q.limit = v,
                 _ => return Response::json_error(400, "the limit parameter must be 1 to 500"),
             },
+            "before" => match value.parse() {
+                Ok(v) => q.before = Some(v),
+                Err(_) => {
+                    return Response::json_error(
+                        400,
+                        "the before parameter must be a sequence number",
+                    );
+                }
+            },
+            // #1471: the newest matches, for a view of recent activity.
+            "order" => match value.as_str() {
+                "newest" => q.newest = true,
+                "oldest" => q.newest = false,
+                _ => return Response::json_error(400, "the order parameter is newest or oldest"),
+            },
             "user" => q.user = Some(value),
             "op" => q.op = Some(value),
             "item" => q.item_uuid = Some(value),
@@ -429,7 +444,10 @@ fn audit_read(state: &ServerState, id: &str, account: &str, query: &str) -> Resp
         }
     }
     match store::read_audit(&state.data_dir, id, &q) {
-        Ok((records, next)) => Response::json(200, json!({"records": records, "next": next})),
+        Ok(page) => Response::json(
+            200,
+            json!({"records": page.records, "next": page.next, "previous": page.previous}),
+        ),
         Err(StoreError::NotFound(_)) => Response::json_error(404, "no such project"),
         Err(e) => Response::json_error(500, &format!("read failed: {e}")),
     }
@@ -1028,6 +1046,26 @@ mod tests {
         let second = read(&ana, &format!("?op=add_comment&limit=1&after={after}")).1;
         assert_eq!(second["records"][0]["user"], "bob");
         assert!(second["next"].is_null(), "the last page");
+        // #1471: the newest page, bounded, and the page before it.
+        let total = seqs.len() as u64;
+        let newest = read(&ana, "?order=newest&limit=2").1;
+        let newest_seqs: Vec<u64> = newest["records"]
+            .as_array()
+            .expect("records")
+            .iter()
+            .filter_map(|r| r["seq"].as_u64())
+            .collect();
+        assert_eq!(newest_seqs, [total - 1, total], "in sequence order");
+        assert!(newest["next"].is_null());
+        let previous = newest["previous"].as_u64().expect("an earlier page");
+        assert_eq!(previous, total - 1);
+        let older = read(&ana, &format!("?order=newest&limit=500&before={previous}")).1;
+        let older = older["records"].as_array().expect("records").clone();
+        assert_eq!(older.len() as u64, total - 2);
+        assert_eq!(older.last().unwrap()["seq"].as_u64(), Some(total - 2));
+        assert!(read(&ana, "?order=newest&limit=500").1["previous"].is_null());
+        assert_eq!(read(&ana, "?order=sideways").0, 400);
+        assert_eq!(read(&ana, "?before=x").0, 400);
         assert_eq!(read(&eve, "").0, 403, "not a member");
         assert_eq!(read(&ana, "?limit=0").0, 400);
         assert_eq!(read(&ana, "?colour=red").0, 400);
