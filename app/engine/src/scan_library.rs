@@ -871,10 +871,11 @@ pub fn not_applied_options_import(configs: &[&LibraryConfig]) -> Vec<String> {
 /// options", which also runs the message-handling pass and applies the
 /// view settings.
 pub fn not_applied_desktop_import(configs: &[&LibraryConfig]) -> Vec<String> {
-    let applied: Vec<String> = HEADLESS_APPLIED
-        .iter()
-        .chain(DESKTOP_APPLIED)
-        .map(|s| s.to_string())
+    // Everything a `--config-file` applies but the client certificates,
+    // which Load leaves alone.
+    let applied: Vec<String> = config_file_applied(false, true, true)
+        .into_iter()
+        .filter(|k| !k.starts_with("ssl.client_certificates."))
         .collect();
     not_applied_impl(configs, true, &applied)
 }
@@ -929,9 +930,17 @@ const HEADLESS_APPLIED: &[&str] = &[
 ];
 
 /// And the view settings only the desktop app has
-/// (`tools::apply_view_options`, which notes a key it cannot use).
+/// (`tools::apply_view_options`). The Logger's keys are exact, since its
+/// reader drops a key it does not know without a note.
 const DESKTOP_APPLIED: &[&str] = &[
-    "logger.capture_filter.",
+    "logger.capture_filter.capture_enabled",
+    "logger.capture_filter.by_mime_type.",
+    "logger.capture_filter.by_status_code.",
+    "logger.capture_filter.by_request_type.",
+    "logger.capture_filter.by_tool.",
+    "logger.capture_filter.by_search.",
+    "logger.capture_filter.capture_memory_limit_mb",
+    "logger.capture_filter.limit_request_response_size.",
     "sequencer.",
     "target.filter.",
     "repeater.",

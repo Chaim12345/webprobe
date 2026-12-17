@@ -38,11 +38,16 @@ fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
     );
     let mut jar = app.shared.session.cookie_jar.lock().clone();
     let before = jar.clone();
-    let tool_row = |ui: &mut Ui, label: &str, list: &mut Vec<String>| {
+    let tool_row = |ui: &mut Ui, label: &str, list: &mut Vec<String>, proxy: bool| {
         // Wraps at a narrow width instead of running past the pane (#391).
         ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(label).size(12.5).color(theme::ink_dim()));
-            for tool in crate::cookie_jar::TOOLS {
+            // The jar is never applied to the Proxy's own traffic, so the
+            // "use" row does not offer it.
+            for tool in crate::cookie_jar::TOOLS
+                .into_iter()
+                .filter(|t| proxy || *t != "Proxy")
+            {
                 let mut on = list.iter().any(|t| t == tool);
                 if ui.checkbox(&mut on, tool).changed() {
                     if on {
@@ -58,11 +63,13 @@ fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
         ui,
         "Monitor the following tools' traffic to update the cookie jar:",
         &mut jar.update_from,
+        true,
     );
     tool_row(
         ui,
         "Use cookies from the cookie jar in requests made by:",
         &mut jar.apply_to,
+        false,
     );
     ui.horizontal(|ui| {
         ui.label(

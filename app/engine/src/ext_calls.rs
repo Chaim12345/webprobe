@@ -1659,6 +1659,9 @@ pub fn dispatch(
             if listener.port != current_listener.port || listener.running != current_listener.running {
                 notes.push("proxy listener settings are not changed by an extension".to_string());
             }
+            if tree.get("logger").is_some() || tree.pointer("/project_options/logger").is_some() {
+                notes.push("unsupported section `logger` ignored: the Logger's capture filter is set in the desktop app".to_string());
+            }
             crate::scan_config::apply_http_options(shared, &http);
             let streaming_line = {
                 let streaming_slot = shared.streaming();

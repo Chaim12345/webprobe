@@ -1256,9 +1256,13 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     if !web_interface
         && (host.eq_ignore_ascii_case("webprobe") || host.eq_ignore_ascii_case("burpsuite"))
     {
-        shared.log(&format!(
-            "The web interface is disabled (Proxy settings): http://{host} is not answered here"
-        ));
+        // Said once a run: a browser asks for the page, its icon and more.
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SAID.swap(true, Ordering::SeqCst) {
+            shared.log(&format!(
+                "The web interface is disabled (Proxy settings): {host} is not answered here"
+            ));
+        }
     }
     if web_interface
         && host.eq_ignore_ascii_case("webprobe")

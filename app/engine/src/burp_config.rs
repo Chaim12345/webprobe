@@ -2115,7 +2115,10 @@ pub fn cookie_jar_users_from_options(json: &Value, notes: &mut Vec<String>) -> O
             skipped = true;
             continue;
         };
+        let before = tools.len();
+        let mut served = false;
         for tool in scope.iter().filter_map(Value::as_str) {
+            served |= COOKIE_JAR_USERS.contains(&tool);
             if !COOKIE_JAR_USERS.contains(&tool) {
                 notes.push(format!(
                     "{KEY}.rules[{i}] ({name}): WebProbe's cookie jar does not serve {tool}; ignored"
@@ -2123,6 +2126,11 @@ pub fn cookie_jar_users_from_options(json: &Value, notes: &mut Vec<String>) -> O
             } else if !tools.iter().any(|t| t == tool) {
                 tools.push(tool.to_string());
             }
+        }
+        // A rule only for tools the jar does not serve says nothing
+        // about the ones it does.
+        if !served && !scope.is_empty() && tools.len() == before {
+            skipped = true;
         }
     }
     if skipped && tools.is_empty() {
@@ -5301,7 +5309,6 @@ mod intercept_rule_tests {
         assert_eq!(notes.len(), 2, "{notes:?}");
     }
 
-    /// The headless `--config-file` path: one call applies every proxy
     /// The cookie jar's users follow the one rule shape WebProbe reads; a
     /// list whose enabled rules are all unreadable leaves them alone.
     #[test]
@@ -5334,6 +5341,14 @@ mod intercept_rule_tests {
         assert_eq!(
             cookie_jar_users_from_options(&tree(json!([off])), &mut notes),
             Some(vec![])
+        );
+        // A rule only for a tool the jar does not serve changes nothing.
+        assert_eq!(
+            cookie_jar_users_from_options(
+                &tree(json!([rule("all", json!(["Proxy"]))])),
+                &mut notes
+            ),
+            None
         );
         // A narrower rule cannot be expressed: the tools stay as they were.
         notes.clear();
@@ -5374,6 +5389,7 @@ mod intercept_rule_tests {
         );
     }
 
+    /// The headless `--config-file` path: one call applies every proxy
     /// message-handling section a tree carries, and nothing else changes.
     #[test]
     fn a_config_tree_applies_its_proxy_message_sections() {

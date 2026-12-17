@@ -1659,6 +1659,16 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 );
             }
             // The Proxy's message handling, as the API export writes it.
+            webprobe_core::burp_config::add_streaming_options(
+                &mut json,
+                &app.shared.streaming().lock(),
+            );
+            webprobe_core::burp_config::add_ws_intercept_options(
+                &mut json,
+                app.shared.ws.intercept_client.load(Ordering::SeqCst),
+                app.shared.ws.intercept_server.load(Ordering::SeqCst),
+                app.shared.ws.intercept_in_scope.load(Ordering::SeqCst),
+            );
             webprobe_core::burp_config::add_proxy_switches(
                 &mut json,
                 webprobe_core::burp_config::proxy_switches_in_force(&app.shared),
@@ -1680,6 +1690,11 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 &webprobe_core::net::response_modification(&app.shared),
             );
             if let Some(proxy) = json.get_mut("proxy").and_then(serde_json::Value::as_object_mut) {
+                let rules = app.shared.ws.rules.lock().rules().to_vec();
+                proxy.insert(
+                    "ws_match_replace_rules".to_string(),
+                    serde_json::to_value(rules).unwrap_or_else(|_| serde_json::json!([])),
+                );
                 proxy.insert(
                     "http_history_display_filter".to_string(),
                     app.hist.filter.to_burp_options(),
@@ -2052,7 +2067,8 @@ pub(crate) fn apply_view_options(app: &mut App, json: &serde_json::Value, notes:
     {
         app.rops.ws_filter.apply_burp_options(f, notes);
     }
-    let mut repeater = webprobe_core::burp_config::RepeaterOptions::default();
+    // From the options in force: a key the file lacks stays as it is.
+    let mut repeater = app.rops.options_snapshot();
     if webprobe_core::burp_config::apply_repeater_options(json, &mut repeater, notes) {
         app.rops.apply_options(&repeater);
     }
