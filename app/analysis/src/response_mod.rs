@@ -35,21 +35,20 @@ fn re(pattern: &str) -> Regex {
         .expect("static pattern")
 }
 
-/// An attribute value: quoted either way, or bare.
-const VALUE: &str = r#"(?:"[^"]*"|'[^']*'|[^\s"'>]+)"#;
+/// The rest of a tag after its name, up to the closing `>`: a `>` inside
+/// a quoted attribute value does not end the tag.
+const TAG_REST: &str = r#"(?:"[^"]*"|'[^']*'|[^>"'])*>"#;
 
-static INPUT_TAG: LazyLock<Regex> = LazyLock::new(|| re(r"<input\b[^>]*>"));
+fn tag(names: &str) -> Regex {
+    re(&format!(r"<(?:{names})\b{TAG_REST}"))
+}
+
+static INPUT_TAG: LazyLock<Regex> = LazyLock::new(|| tag("input"));
 static FIELD_TAG: LazyLock<Regex> =
-    LazyLock::new(|| re(r"<(?:input|select|textarea|button|option|optgroup|fieldset)\b[^>]*>"));
-static LIMITED_TAG: LazyLock<Regex> = LazyLock::new(|| re(r"<(?:input|textarea)\b[^>]*>"));
-static FORM_TAG: LazyLock<Regex> = LazyLock::new(|| re(r"<form\b[^>]*>"));
-static ANY_TAG: LazyLock<Regex> = LazyLock::new(|| re(r"<[a-z][^>]*>"));
-static TYPE_HIDDEN: LazyLock<Regex> =
-    LazyLock::new(|| re(r#"(\s)type\s*=\s*(?:"hidden"|'hidden'|hidden)"#));
-static DISABLED: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"\sdisabled(?:\s*=\s*{VALUE})?")));
-static MAXLENGTH: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"\smaxlength\s*=\s*{VALUE}")));
-static ONSUBMIT: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"\sonsubmit\s*=\s*{VALUE}")));
-static ON_HANDLER: LazyLock<Regex> = LazyLock::new(|| re(&format!(r"\son[a-z]+\s*=\s*{VALUE}")));
+    LazyLock::new(|| tag("input|select|textarea|button|option|optgroup|fieldset"));
+static LIMITED_TAG: LazyLock<Regex> = LazyLock::new(|| tag("input|textarea"));
+static FORM_TAG: LazyLock<Regex> = LazyLock::new(|| tag("form"));
+static ANY_TAG: LazyLock<Regex> = LazyLock::new(|| tag("[a-z][a-z0-9-]*"));
 static SCRIPT: LazyLock<Regex> =
     LazyLock::new(|| re(r"<script\b[^>]*>.*?</script\s*>|<script\b[^>]*/>"));
 static OBJECT: LazyLock<Regex> = LazyLock::new(|| re(r"<object\b[^>]*>.*?</object\s*>"));
@@ -57,7 +56,100 @@ static SECURE_FLAG: LazyLock<Regex> = LazyLock::new(|| re(r";\s*secure\s*(;|$)")
 
 const HIGHLIGHT: &[u8] = b" style=\"border: 2px solid #e00; background: #ff9\"";
 
-/// Rewrite attributes inside the tags `tag` matches.
+/// What to do with one attribute of a tag.
+enum Attr {
+    Keep,
+    Drop,
+    Replace(&'static [u8]),
+}
+
+/// Walk the attributes of `tag` (one whole `<name ...>`), giving `edit`
+/// each lower-cased name and its value without quotes. Attribute names
+/// are matched as names only: text inside another attribute's value is
+/// never touched. `None` when nothing changed.
+fn edit_attrs(tag: &[u8], edit: impl Fn(&[u8], &[u8]) -> Attr) -> Option<Vec<u8>> {
+    let is_ws = |b: u8| b.is_ascii_whitespace();
+    let mut i = 1;
+    while i < tag.len() && !is_ws(tag[i]) && tag[i] != b'>' && tag[i] != b'/' {
+        i += 1;
+    }
+    let mut out = tag[..i].to_vec();
+    let mut changed = false;
+    while i < tag.len() {
+        let ws_start = i;
+        while i < tag.len() && is_ws(tag[i]) {
+            i += 1;
+        }
+        if i >= tag.len() || tag[i] == b'>' || tag[i] == b'/' {
+            // The end of the tag (or a stray slash): copy the rest as it is.
+            if i < tag.len() && tag[i] == b'/' && tag.get(i + 1) != Some(&b'>') {
+                out.extend_from_slice(&tag[ws_start..=i]);
+                i += 1;
+                continue;
+            }
+            out.extend_from_slice(&tag[ws_start..]);
+            break;
+        }
+        let name_start = i;
+        while i < tag.len() && !is_ws(tag[i]) && !matches!(tag[i], b'=' | b'>' | b'/') {
+            i += 1;
+        }
+        let name = tag[name_start..i].to_ascii_lowercase();
+        let mut end = i;
+        let mut value: &[u8] = b"";
+        let mut k = i;
+        while k < tag.len() && is_ws(tag[k]) {
+            k += 1;
+        }
+        if k < tag.len() && tag[k] == b'=' {
+            k += 1;
+            while k < tag.len() && is_ws(tag[k]) {
+                k += 1;
+            }
+            if k < tag.len() && (tag[k] == b'"' || tag[k] == b'\'') {
+                let quote = tag[k];
+                let v0 = k + 1;
+                let mut v1 = v0;
+                while v1 < tag.len() && tag[v1] != quote {
+                    v1 += 1;
+                }
+                value = &tag[v0..v1];
+                end = (v1 + 1).min(tag.len());
+            } else {
+                let v0 = k;
+                while k < tag.len() && !is_ws(tag[k]) && tag[k] != b'>' {
+                    k += 1;
+                }
+                // A bare value may end in the `/` of a self-closing tag.
+                if k > v0 && tag[k - 1] == b'/' && tag.get(k) == Some(&b'>') {
+                    k -= 1;
+                }
+                value = &tag[v0..k];
+                end = k;
+            }
+        }
+        if name.is_empty() {
+            // Not an attribute (a lone `=`): keep the byte and move on.
+            end = end.max(i + 1).min(tag.len());
+            out.extend_from_slice(&tag[ws_start..end]);
+            i = end;
+            continue;
+        }
+        match edit(&name, value) {
+            Attr::Keep => out.extend_from_slice(&tag[ws_start..end]),
+            Attr::Drop => changed = true,
+            Attr::Replace(with) => {
+                changed = true;
+                out.extend_from_slice(&tag[ws_start..name_start]);
+                out.extend_from_slice(with);
+            }
+        }
+        i = end;
+    }
+    changed.then_some(out)
+}
+
+/// Rewrite the tags `tag` matches.
 fn in_tags(body: &[u8], tag: &Regex, edit: impl Fn(&[u8]) -> Option<Vec<u8>>) -> Vec<u8> {
     tag.replace_all(body, |c: &Captures| {
         edit(&c[0]).unwrap_or_else(|| c[0].to_vec())
@@ -65,10 +157,15 @@ fn in_tags(body: &[u8], tag: &Regex, edit: impl Fn(&[u8]) -> Option<Vec<u8>>) ->
     .into_owned()
 }
 
-fn strip(attr: &'static LazyLock<Regex>) -> impl Fn(&[u8]) -> Option<Vec<u8>> {
+/// Drop the attributes `drop` names.
+fn strip(drop: impl Fn(&[u8]) -> bool) -> impl Fn(&[u8]) -> Option<Vec<u8>> {
     move |tag| {
-        attr.is_match(tag)
-            .then(|| attr.replace_all(tag, &b""[..]).into_owned())
+        edit_attrs(
+            tag,
+            |name, _| {
+                if drop(name) { Attr::Drop } else { Attr::Keep }
+            },
+        )
     }
 }
 
@@ -135,9 +232,9 @@ impl ResponseModification {
         let mut b = body.to_vec();
         if self.remove_all_javascript {
             b = SCRIPT.replace_all(&b, &b""[..]).into_owned();
-            b = in_tags(&b, &ANY_TAG, strip(&ON_HANDLER));
+            b = in_tags(&b, &ANY_TAG, strip(|n| n.len() > 2 && n.starts_with(b"on")));
         } else if self.remove_javascript_form_validation {
-            b = in_tags(&b, &FORM_TAG, strip(&ONSUBMIT));
+            b = in_tags(&b, &FORM_TAG, strip(|n| n == b"onsubmit"));
         }
         if self.remove_object_tags {
             b = OBJECT.replace_all(&b, &b""[..]).into_owned();
@@ -145,28 +242,30 @@ impl ResponseModification {
         if self.unhide_hidden_form_fields {
             let highlight = self.highlight_unhidden_fields;
             b = in_tags(&b, &INPUT_TAG, |tag| {
-                TYPE_HIDDEN.is_match(tag).then(|| {
-                    let mut t = TYPE_HIDDEN
-                        .replace(tag, &b"${1}type=\"text\""[..])
-                        .into_owned();
-                    if highlight {
-                        // Before the closing `>` (or `/>`).
-                        let at = if t.ends_with(b"/>") {
-                            t.len() - 2
-                        } else {
-                            t.len() - 1
-                        };
-                        t.splice(at..at, HIGHLIGHT.iter().copied());
+                let mut t = edit_attrs(tag, |name, value| {
+                    if name == b"type" && value.eq_ignore_ascii_case(b"hidden") {
+                        Attr::Replace(b"type=\"text\"")
+                    } else {
+                        Attr::Keep
                     }
-                    t
-                })
+                })?;
+                if highlight {
+                    // Before the closing `>` (or `/>`).
+                    let at = if t.ends_with(b"/>") {
+                        t.len() - 2
+                    } else {
+                        t.len() - 1
+                    };
+                    t.splice(at..at, HIGHLIGHT.iter().copied());
+                }
+                Some(t)
             });
         }
         if self.enable_disabled_form_fields {
-            b = in_tags(&b, &FIELD_TAG, strip(&DISABLED));
+            b = in_tags(&b, &FIELD_TAG, strip(|n| n == b"disabled"));
         }
         if self.remove_input_field_length_limits {
-            b = in_tags(&b, &LIMITED_TAG, strip(&MAXLENGTH));
+            b = in_tags(&b, &LIMITED_TAG, strip(|n| n == b"maxlength"));
         }
         if self.convert_https_links_to_http {
             static HTTPS: LazyLock<Regex> = LazyLock::new(|| re(r"(http)s(://)"));
@@ -292,6 +391,33 @@ mod tests {
         });
         assert!(out.contains("Set-Cookie: a=1; HttpOnly\r\n"), "{out}");
         assert!(out.contains("Set-Cookie: b=2; Path=/\r\n"), "{out}");
+    }
+
+    /// Attribute names are matched as names: the same word inside another
+    /// attribute's value, and a `>` inside a quoted value, are left alone.
+    #[test]
+    fn text_inside_attribute_values_is_not_an_attribute() {
+        let page = r#"<input class="btn disabled" title="type=hidden maxlength=3 a>b" data-x='disabled' disabled maxlength = '9' onclick="x('>')"><input type='hidden' value="type=hidden"/><form data-onsubmit="keep" onsubmit=check()>"#;
+        let all = ResponseModification {
+            enable_disabled_form_fields: true,
+            remove_input_field_length_limits: true,
+            remove_javascript_form_validation: true,
+            unhide_hidden_form_fields: true,
+            ..Default::default()
+        };
+        let out = text(&all.apply(&html(page)));
+        let body = out.split_once("\r\n\r\n").unwrap().1;
+        assert_eq!(
+            body,
+            r#"<input class="btn disabled" title="type=hidden maxlength=3 a>b" data-x='disabled' onclick="x('>')"><input type="text" value="type=hidden"/><form data-onsubmit="keep">"#
+        );
+        let js = ResponseModification {
+            remove_all_javascript: true,
+            ..Default::default()
+        };
+        let out = text(&js.apply(&html(page)));
+        assert!(out.contains(r#"maxlength = '9'><input"#), "{out}");
+        assert!(out.contains(r#"<form data-onsubmit="keep">"#), "{out}");
     }
 
     #[test]
