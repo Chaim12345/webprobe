@@ -114,8 +114,9 @@ bit flipper), with `payload_processing`
 rules (prefix, suffix, match and replace, substring, case, hash, encode,
 skip, unique) applied to every set; dates, recursive grep, the ECB block
 shuffler, illegal Unicode, copy other payload and runtime file, the
-rules that reach a Collaborator server or an extension, and resource
-pools are not offered through it.
+rules that reach a Collaborator server or an extension, and concurrent
+requests are not offered through it (requests go one at a time, with an
+optional `delay_ms` between them).
 
 ## The tools
 

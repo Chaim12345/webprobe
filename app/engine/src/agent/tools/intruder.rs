@@ -22,6 +22,8 @@ use super::{ToolResult, counted_send_result};
 
 /// The payload cap per attack (the sends budget bounds it as well).
 pub const INTRUDER_MAX_PAYLOADS: usize = 64;
+/// The longest fixed delay between two requests of an attack.
+const INTRUDER_MAX_DELAY_MS: u64 = 2000;
 
 /// The longest payload a generator may make, and the most padding digits.
 const GENERATED_PAYLOAD_MAX_BYTES: usize = 64 * 1024;
@@ -323,19 +325,24 @@ fn generated_set(spec: &serde_json::Value) -> Result<Vec<String>, GeneratorError
             let items = short_items("items")?;
             // An item makes two to the power of its substitutable
             // characters; six of them already reach the cap.
+            let case_sensitive = spec
+                .get("case_sensitive")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true);
+            let substitutes = |c: char| {
+                rules.iter().any(|(from, _)| {
+                    from.chars().next().is_some_and(|f| {
+                        if case_sensitive {
+                            f == c
+                        } else {
+                            f.eq_ignore_ascii_case(&c)
+                        }
+                    })
+                })
+            };
             let widest = items
                 .iter()
-                .map(|item| {
-                    item.chars()
-                        .filter(|c| {
-                            rules.iter().any(|(from, _)| {
-                                from.chars()
-                                    .next()
-                                    .is_some_and(|f| f.eq_ignore_ascii_case(c))
-                            })
-                        })
-                        .count()
-                })
+                .map(|item| item.chars().filter(|c| substitutes(*c)).count())
                 .max()
                 .unwrap_or(0);
             if widest > 6 {
@@ -361,9 +368,17 @@ fn generated_set(spec: &serde_json::Value) -> Result<Vec<String>, GeneratorError
             }
         }
         "character_frobber" | "bit_flipper" => {
+            // The frobber makes a payload a character; the bit flipper
+            // eight a byte (a hex pair with `hex`).
+            let hex = spec.get("hex").and_then(serde_json::Value::as_bool) == Some(true);
+            let (most, what) = match (kind, hex) {
+                ("character_frobber", _) => (INTRUDER_MAX_PAYLOADS, "a base of 1 to 64 characters"),
+                (_, true) => (16, "a base of 1 to 8 bytes as hex pairs"),
+                _ => (8, "a base of 1 to 8 characters"),
+            };
             let base = text("base")
-                .filter(|b| !b.is_empty() && b.len() <= INTRUDER_MAX_PAYLOADS)
-                .ok_or_else(|| need("a base of 1 to 64 bytes"))?;
+                .filter(|b| !b.is_empty() && b.chars().count() <= most)
+                .ok_or_else(|| need(what))?;
             if kind == "character_frobber" {
                 PayloadSource::CharacterFrobber {
                     base: Some(base.into()),
@@ -371,7 +386,7 @@ fn generated_set(spec: &serde_json::Value) -> Result<Vec<String>, GeneratorError
             } else {
                 PayloadSource::BitFlipper {
                     base: Some(base.into()),
-                    hex: spec.get("hex").and_then(serde_json::Value::as_bool) == Some(true),
+                    hex,
                     mask: 0xFF,
                 }
             }
@@ -702,6 +717,21 @@ pub fn attack(
         .and_then(serde_json::Value::as_str)
         .filter(|g| !g.is_empty())
         .map(str::to_string);
+    // `delay_ms`: a resource pool's fixed delay between requests. The
+    // requests already go one at a time.
+    let delay = match args.get("delay_ms") {
+        None | Some(serde_json::Value::Null) => std::time::Duration::ZERO,
+        Some(v) => match v.as_u64().filter(|ms| *ms <= INTRUDER_MAX_DELAY_MS) {
+            Some(ms) => std::time::Duration::from_millis(ms),
+            None => {
+                return reject(
+                    "bad_args",
+                    format!("intruder.attack: delay_ms is 0 to {INTRUDER_MAX_DELAY_MS}"),
+                );
+            }
+        },
+    };
+    let pause = webprobe_support::cancel::CancelToken::new();
     let mut rows = String::new();
     let mut history = Vec::new();
     let mut sent = 0u32;
@@ -746,6 +776,15 @@ pub fn attack(
                 .unwrap_or_default(),
         ));
         history.extend(out.history);
+        // Wait in short slices so a cancel is seen within one of them.
+        let until = std::time::Instant::now() + delay;
+        while k < attacks.len() && !ctx.cancel.load(Ordering::SeqCst) {
+            let left = until.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            pause.sleep(left.min(std::time::Duration::from_millis(50)));
+        }
     }
     ToolResult {
         result: if sent > 0 {
@@ -929,6 +968,11 @@ mod tests {
             .unwrap(),
             ["PeterWiener", "Peter.Wiener", "WienerPeter"]
         );
+        // Case-sensitive substitution counts only the exact character.
+        assert_eq!(
+            generated_set(&json!({"type": "character_substitution", "items": ["AAAAAAA"], "rules": {"a": "4"}, "case_sensitive": true})).unwrap(),
+            ["AAAAAAA"]
+        );
         assert_eq!(
             generated_set(&json!({"type": "character_frobber", "base": "ab"}))
                 .unwrap()
@@ -947,7 +991,7 @@ mod tests {
             json!({"type": "character_substitution", "items": ["ab"], "rules": {"ab": "c"}}),
             json!({"type": "case_modification", "items": ["a".repeat(65)]}),
             json!({"type": "username_generator", "items": ["a b"], "max_per_item": 65}),
-            json!({"type": "bit_flipper", "base": "a".repeat(65)}),
+            json!({"type": "bit_flipper", "base": "a".repeat(9)}),
             json!({"type": "case_modification", "items": []}),
         ] {
             assert!(generated_set(&spec).is_err(), "{spec}");
