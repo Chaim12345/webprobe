@@ -1610,6 +1610,9 @@ pub fn dispatch(
                     suppress_error_messages: Some(
                         crate::net::incoming_request_edits(shared).suppress_error_messages,
                     ),
+                    use_http1_keep_alive: Some(
+                        crate::net::incoming_request_edits(shared).use_http1_keep_alive,
+                    ),
                 },
             );
             // #633: which tools' traffic updates the cookie jar, and the
@@ -1781,8 +1784,13 @@ pub fn dispatch(
             if switches.strip_proxy_headers.is_some()
                 || switches.remove_unsupported_encodings.is_some()
                 || switches.suppress_error_messages.is_some()
+                || switches.use_http1_keep_alive.is_some()
             {
                 let mut edits = crate::net::incoming_request_edits(shared);
+                if let Some(v) = switches.use_http1_keep_alive {
+                    edits.use_http1_keep_alive = v;
+                    switch_parts.push(format!("proxy HTTP/1 keep-alive {}", if v { "on" } else { "off" }));
+                }
                 if let Some(v) = switches.strip_proxy_headers {
                     edits.strip_proxy_headers = v;
                     switch_parts.push(format!("strip Proxy-* headers {}", if v { "on" } else { "off" }));

@@ -288,6 +288,14 @@ pub fn repository() -> Result<Arc<Repository>, RepositoryError> {
     if let Some(r) = REPOSITORY.read().as_ref() {
         return r.clone();
     }
+    // One loader at a time: parsing compiles several hundred regexes, and
+    // every connection that finds the slot empty at start-up would
+    // otherwise do that work (and hold that memory) at once.
+    static LOADING: webprobe_support::sync::Mutex<()> = webprobe_support::sync::Mutex::new(());
+    let _loading = LOADING.lock();
+    if let Some(r) = REPOSITORY.read().as_ref() {
+        return r.clone();
+    }
     let loaded = match webprobe_support::paths::retirejs_repository() {
         Ok(p) => Repository::load(&p),
         // No file: the repository compiled into WebProbe (retire.js,

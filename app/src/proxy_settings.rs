@@ -568,6 +568,10 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
             &mut m.suppress_error_messages,
             "Suppress WebProbe error messages in browser",
         );
+        ui.checkbox(&mut m.use_http1_keep_alive, "Use HTTP/1 keep-alive")
+            .on_hover_text(
+                "Keep the browser's connection and the proxy's connections to servers open between requests. This is the Proxy's own switch; the other tools follow Network > HTTP > HTTP/1 keep-alive.",
+            );
         if m != before {
             crate::net::set_incoming_request_edits(&app.shared, m);
         }

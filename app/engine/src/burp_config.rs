@@ -1162,8 +1162,12 @@ pub fn apply_proxy_message_options(
     if switches.strip_proxy_headers.is_some()
         || switches.remove_unsupported_encodings.is_some()
         || switches.suppress_error_messages.is_some()
+        || switches.use_http1_keep_alive.is_some()
     {
         let mut edits = crate::net::incoming_request_edits(shared);
+        if let Some(v) = switches.use_http1_keep_alive {
+            edits.use_http1_keep_alive = v;
+        }
         if let Some(v) = switches.strip_proxy_headers {
             edits.strip_proxy_headers = v;
         }
@@ -1293,7 +1297,11 @@ pub struct ProxySwitches {
     pub remove_unsupported_encodings: Option<bool>,
     /// `proxy.miscellaneous.suppress_burp_error_messages_in_browser`
     pub suppress_error_messages: Option<bool>,
+    /// `proxy.miscellaneous.use_http1_keep_alive`
+    pub use_http1_keep_alive: Option<bool>,
 }
+
+const PROXY_KEEP_ALIVE: &str = "use_http1_keep_alive";
 
 const SUPPRESS_ERRORS: &str = "suppress_burp_error_messages_in_browser";
 
@@ -1331,6 +1339,7 @@ pub fn add_proxy_switches(options: &mut Value, switches: ProxySwitches) {
             switches.remove_unsupported_encodings,
         ),
         (SUPPRESS_ERRORS, switches.suppress_error_messages),
+        (PROXY_KEEP_ALIVE, switches.use_http1_keep_alive),
     ] {
         let Some(v) = value else { continue };
         let misc = p
@@ -1387,6 +1396,7 @@ pub fn proxy_switches_from_options(json: &Value, notes: &mut Vec<String>) -> Pro
                     STRIP_PROXY_HEADERS => Some(&mut out.strip_proxy_headers),
                     REMOVE_UNSUPPORTED_ENCODINGS => Some(&mut out.remove_unsupported_encodings),
                     SUPPRESS_ERRORS => Some(&mut out.suppress_error_messages),
+                    PROXY_KEEP_ALIVE => Some(&mut out.use_http1_keep_alive),
                     _ => None,
                 };
                 if let Some(slot) = slot {

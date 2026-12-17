@@ -4955,6 +4955,7 @@ mod tests {
                     strip_proxy_headers: false,
                     remove_unsupported_encodings: true,
                     suppress_error_messages: true,
+                    use_http1_keep_alive: false,
                 },
                 response_modification: webprobe_analysis::response_mod::ResponseModification {
                     unhide_hidden_form_fields: true,

@@ -548,9 +548,14 @@ crate::net::tool_slot!(
 fn crawl_process(shared: &Shared, e: &HistEntry) {
     let origin = history_host(e);
     if let (Some(resp), Some(hooks)) = (&e.resp_raw, scan_hooks()) {
-        let mut links = shared.crawl.links.lock();
-        for path in hooks.crawl_links(&origin, &e.path, resp) {
-            links.insert((origin.clone(), path));
+        // Parse first, lock after: every proxy thread records through this
+        // lock, and parsing a large page under it made them queue.
+        let found = hooks.crawl_links(&origin, &e.path, resp);
+        if !found.is_empty() {
+            let mut links = shared.crawl.links.lock();
+            for path in found {
+                links.insert((origin.clone(), path));
+            }
         }
     }
     // #1329: the crawl's "Items added to site map" panel lists the

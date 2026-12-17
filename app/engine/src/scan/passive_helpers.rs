@@ -297,13 +297,36 @@ pub fn find_email(text: &str) -> Option<String> {
 
 /// First RFC1918 address in the text (Burp: "Private IP addresses disclosed").
 pub fn find_private_ip(text: &str) -> Option<String> {
-    for tok in text.split(|c: char| !(c.is_ascii_digit() || c == '.')) {
-        let parts: Vec<&str> = tok.split('.').collect();
-        if parts.len() != 4 || tok.len() > 15 {
+    // Runs of digits and dots, read as bytes (both are ASCII, so a run
+    // never splits a character) and without allocating per run.
+    let b = text.as_bytes();
+    let mut i = 0;
+    while i < b.len() {
+        if !(b[i].is_ascii_digit() || b[i] == b'.') {
+            i += 1;
             continue;
         }
-        let nums: Option<Vec<u8>> = parts.iter().map(|p| p.parse::<u8>().ok()).collect();
-        let Some(n) = nums else { continue };
+        let start = i;
+        let mut dots = 0;
+        while i < b.len() && (b[i].is_ascii_digit() || b[i] == b'.') {
+            dots += usize::from(b[i] == b'.');
+            i += 1;
+        }
+        let tok = &text[start..i];
+        if dots != 3 || tok.len() > 15 {
+            continue;
+        }
+        let mut n = [0u8; 4];
+        let mut ok = true;
+        for (slot, part) in n.iter_mut().zip(tok.split('.')) {
+            match part.parse::<u8>() {
+                Ok(v) => *slot = v,
+                Err(_) => ok = false,
+            }
+        }
+        if !ok {
+            continue;
+        }
         let private = n[0] == 10
             || (n[0] == 192 && n[1] == 168)
             || (n[0] == 172 && (16..=31).contains(&n[1]));

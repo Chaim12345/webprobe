@@ -504,6 +504,14 @@ fn restore_after_stream(conn: &mut webprobe_h2::h2::Conn<UpstreamConn>) {
     }
 }
 
+/// An HTTP/2 exchange that returned its response read it to the end of
+/// the stream: the outcome is as certain as a complete self-delimited
+/// HTTP/1 response, so the proxy may keep its client's connection open.
+/// (The response the client gets is still checked for a length of its own.)
+fn h2_exchange_complete() {
+    LAST_EXCHANGE_REUSABLE.with(|c| c.set(true));
+}
+
 pub fn send_tls_inner(
     shared: &Shared,
     ctx: &SendContext,
@@ -630,6 +638,7 @@ pub fn send_tls_inner(
                     restore_after_stream(&mut conn);
                     shared.egress.h2_pool.lock().insert(h2key, conn);
                 }
+                h2_exchange_complete();
                 return Ok((resp, "HTTP/2", timing));
             }
             Err(e) if e.retryable() || !conn.committed() => {
@@ -717,6 +726,7 @@ pub fn send_tls_inner(
                     restore_after_stream(&mut conn);
                     shared.egress.h2_pool.lock().insert(h2key, conn);
                 }
+                h2_exchange_complete();
                 return Ok((resp, protocol, timing));
             }
             Err(e) if e.retryable() => {
@@ -749,6 +759,9 @@ pub fn send_tls_inner(
                     }
                     _ => Err(e.message()),
                 };
+                if retried.is_ok() {
+                    h2_exchange_complete();
+                }
                 return retried.map(|(r, timing)| (r, protocol, timing));
             }
             Err(e) => return Err(e.message()),

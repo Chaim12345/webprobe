@@ -300,3 +300,49 @@ fn headers_helper_is_case_insensitive() {
     assert!(has_header(&h, "content-type"));
     assert!(!has_header(&h, "x-other"));
 }
+
+/// The byte scan agrees with the definition it replaced (split on every
+/// character that is not an ASCII digit or a dot, then four `u8` parts and
+/// at most 15 characters) on shapes that are easy to get wrong.
+#[test]
+fn private_ip_scan_matches_its_definition() {
+    fn reference(text: &str) -> Option<String> {
+        for tok in text.split(|c: char| !(c.is_ascii_digit() || c == '.')) {
+            let parts: Vec<&str> = tok.split('.').collect();
+            if parts.len() != 4 || tok.len() > 15 {
+                continue;
+            }
+            let nums: Option<Vec<u8>> = parts.iter().map(|p| p.parse::<u8>().ok()).collect();
+            let Some(n) = nums else { continue };
+            if n[0] == 10
+                || (n[0] == 192 && n[1] == 168)
+                || (n[0] == 172 && (16..=31).contains(&n[1]))
+            {
+                return Some(tok.to_string());
+            }
+        }
+        None
+    }
+    for text in [
+        "",
+        ".",
+        "10.0.0.5",
+        "10.0.0.5.",
+        ".10.0.0.5",
+        "..10.0.0.5",
+        "10..0.5",
+        "10.0.0.",
+        "010.001.000.005",
+        "0010.1.1.1",
+        "10.0.0.5é192.168.0.1",
+        "é10.0.0.5",
+        "١٠.0.0.5 then 192.168.1.1",
+        "version 1.2.3.4, host 172.20.1.9:8080",
+        "1234567890.1.1.1 10.1.1.1",
+        "10.0.0.5\n10.0.0.6",
+        "a10.0.0.5b",
+        "192.168.300.1 192.168.3.1",
+    ] {
+        assert_eq!(find_private_ip(text), reference(text), "{text:?}");
+    }
+}

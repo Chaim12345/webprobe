@@ -173,7 +173,13 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
         app.dash.task = crate::dash_view::DashCard::Audit;
     }
 
-    let rail_w = 390.0;
+    // The agent build has a third button in the Tasks header; at Burp's
+    // rail width it ran under the icons on the right.
+    let rail_w = if cfg!(feature = "agent") {
+        428.0
+    } else {
+        390.0
+    };
     egui_extras::StripBuilder::new(ui)
         .size(egui_extras::Size::exact(rail_w))
         .size(egui_extras::Size::remainder())
@@ -198,7 +204,12 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                     let orange = |t: &str| {
                         egui::Button::new(RichText::new(t).strong().color(egui::Color32::WHITE))
                             .fill(c(theme::ORANGE_1))
-                            .min_size(egui::vec2(90.0, 24.0))
+                            // Three buttons share the header in agent
+                            // builds: each is as wide as its label.
+                            .min_size(egui::vec2(
+                                if cfg!(feature = "agent") { 0.0 } else { 90.0 },
+                                24.0,
+                            ))
                     };
                     if ui.add(orange("New scan")).clicked() {
                         app.dash.new_scan_open = true;
