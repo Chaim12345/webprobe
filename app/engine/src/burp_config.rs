@@ -1406,6 +1406,132 @@ fn read_switch(path: &str, value: &Value, slot: &mut Option<bool>, notes: &mut V
     }
 }
 
+/// Writes Burp's `proxy.ssl_pass_through` from WebProbe's TLS pass through
+/// host list. A host becomes an anchored regex, as Burp's "Paste URL"
+/// writes it; `*.example.com` (one label) becomes `^[^.]+\.example\.com$`.
+/// The two switches WebProbe does not model are written with Burp's
+/// defaults.
+pub fn add_tls_pass_through_options(options: &mut Value, hosts: &[String]) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let proxy = root
+        .entry("proxy")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(p) = proxy.as_object_mut() else {
+        return;
+    };
+    let rules: Vec<Value> = hosts
+        .iter()
+        .map(|h| {
+            let host = match h.strip_prefix("*.") {
+                Some(rest) => format!("^[^.]+\\.{}$", regex::escape(rest)),
+                None => format!("^{}$", regex::escape(h)),
+            };
+            json!({ "enabled": true, "host": host, "protocol": "any" })
+        })
+        .collect();
+    p.insert(
+        "ssl_pass_through".into(),
+        json!({
+            "apply_to_out_of_scope_items": false,
+            "automatically_add_entries_on_client_ssl_negotiation_failure": false,
+            "rules": rules
+        }),
+    );
+}
+
+/// A regex with every escaped character taken literally, or `None` when
+/// it holds anything but literals.
+fn regex_literal(pattern: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some(n) if !n.is_ascii_alphanumeric() => out.push(n),
+                _ => return None,
+            },
+            '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '^' | '$' => {
+                return None;
+            }
+            _ => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+/// WebProbe's TLS pass through host list from Burp's
+/// `proxy.ssl_pass_through.rules` (`proxy` at the top level or under
+/// `project_options`); `None` when the section is absent. Each enabled
+/// rule's host regex must be a plain host (`^example\.com$`) or one
+/// leading wildcard label (`^[^.]+\.example\.com$`, `^.*\.example\.com$`);
+/// any other rule is named in `notes` and left out. WebProbe passes a
+/// host through on every port.
+pub fn tls_pass_through_from_options(json: &Value, notes: &mut Vec<String>) -> Option<Vec<String>> {
+    let section = json
+        .pointer("/proxy/ssl_pass_through")
+        .or_else(|| json.pointer("/project_options/proxy/ssl_pass_through"))?;
+    let rules = match section.get("rules") {
+        Some(Value::Array(r)) => r,
+        Some(_) => {
+            notes.push("proxy.ssl_pass_through.rules is not a list; ignored".to_string());
+            return None;
+        }
+        None => return None,
+    };
+    for (key, wanted) in [
+        (
+            "automatically_add_entries_on_client_ssl_negotiation_failure",
+            true,
+        ),
+        ("apply_to_out_of_scope_items", true),
+    ] {
+        if section.get(key).and_then(Value::as_bool) == Some(wanted) {
+            notes.push(format!(
+                "proxy.ssl_pass_through.{key} is not supported; ignored"
+            ));
+        }
+    }
+    let mut hosts = Vec::new();
+    for (i, rule) in rules.iter().enumerate() {
+        if rule.get("enabled").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let raw = rule.get("host").and_then(Value::as_str).unwrap_or("");
+        let body = raw.strip_prefix('^').unwrap_or(raw);
+        let body = body.strip_suffix('$').unwrap_or(body);
+        let (wild, rest) = match body
+            .strip_prefix("[^.]+\\.")
+            .or_else(|| body.strip_prefix(".*\\."))
+        {
+            Some(rest) => (true, rest),
+            None => (false, body),
+        };
+        match regex_literal(rest).filter(|h| !h.is_empty() && !h.contains(char::is_whitespace)) {
+            Some(h) => {
+                let h = if wild { format!("*.{h}") } else { h };
+                if !hosts.contains(&h) {
+                    hosts.push(h);
+                }
+            }
+            None => {
+                notes.push(format!(
+                    "proxy.ssl_pass_through.rules[{i}]: host `{raw}` is not a plain host or a *.host pattern; not imported"
+                ));
+                continue;
+            }
+        }
+        let port = rule.get("port").and_then(Value::as_str).unwrap_or("");
+        if !port.is_empty() {
+            notes.push(format!(
+                "proxy.ssl_pass_through.rules[{i}]: port `{port}` is not applied; the host is passed through on every port"
+            ));
+        }
+    }
+    Some(hosts)
+}
+
 /// The [`ProxySwitches`] an options tree names (`proxy` at the top level or
 /// under `project_options`). Only keys present are set. A wrong type is
 /// reported and left alone; so is any other `proxy.miscellaneous` key,
@@ -2755,6 +2881,53 @@ pub fn apply_user_options(json: &Value, api: &mut ApiConfig, notes: &mut Vec<Str
         if api.keys.len() != keys.len() {
             notes.push("invalid API keys ignored (keys must be nonempty URL path segments)".into());
         }
+    }
+}
+
+#[cfg(test)]
+mod tls_pass_through_tests {
+    use super::*;
+
+    #[test]
+    fn hosts_round_trip_through_burp_rules() {
+        let hosts = vec!["bank.example".to_string(), "*.pinned.example".to_string()];
+        let mut out = json!({});
+        add_tls_pass_through_options(&mut out, &hosts);
+        let rules = &out["proxy"]["ssl_pass_through"]["rules"];
+        assert_eq!(rules[0]["host"], "^bank\\.example$");
+        assert_eq!(rules[1]["host"], "^[^.]+\\.pinned\\.example$");
+        let mut notes = Vec::new();
+        assert_eq!(tls_pass_through_from_options(&out, &mut notes), Some(hosts));
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn unusable_rules_are_named_and_absent_sections_change_nothing() {
+        assert_eq!(
+            tls_pass_through_from_options(&json!({"proxy": {}}), &mut Vec::new()),
+            None
+        );
+        let burp = json!({"project_options": {"proxy": {"ssl_pass_through": {
+            "apply_to_out_of_scope_items": true,
+            "automatically_add_entries_on_client_ssl_negotiation_failure": false,
+            "rules": [
+                {"enabled": true, "host": "^a\\.example$", "port": "^8443$"},
+                {"enabled": false, "host": "^off\\.example$"},
+                {"enabled": true, "host": "^(a|b)\\.example$"},
+                {"enabled": true, "host": "^.*\\.wide\\.example$"},
+                {"enabled": true, "host": "^\\d+\\.example$"}
+            ]
+        }}}});
+        let mut notes = Vec::new();
+        assert_eq!(
+            tls_pass_through_from_options(&burp, &mut notes),
+            Some(vec!["a.example".to_string(), "*.wide.example".to_string()])
+        );
+        assert_eq!(notes.len(), 4, "{notes:?}");
+        assert!(notes[0].contains("apply_to_out_of_scope_items"));
+        assert!(notes[1].contains("rules[0]") && notes[1].contains("port"));
+        assert!(notes[2].contains("rules[2]"));
+        assert!(notes[3].contains("rules[4]"));
     }
 }
 
