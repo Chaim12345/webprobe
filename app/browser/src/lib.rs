@@ -248,7 +248,7 @@ fn clear_stale_lock(profile: &std::path::Path) {
 /// works without installing the CA), `--no-sandbox` when running as root,
 /// and the onboarding page (served at http://webprobe through the proxy) as
 /// start URL.
-fn browser_args(port: u16, root: bool) -> Vec<String> {
+fn browser_args(port: u16, root: bool, start: &str) -> Vec<String> {
     let mut v = vec![
         format!("--proxy-server=http://127.0.0.1:{port}"),
         // Chromium sends localhost / 127.0.0.1 direct unless told otherwise;
@@ -276,8 +276,8 @@ fn browser_args(port: u16, root: bool) -> Vec<String> {
     // Burp's embedded browser opens as a chrome-less app window; --app gives
     // the standalone window the same surface (no tab strip / omnibox), the
     // closest parity without bundling a private Chromium build.
-    v.push("--app=http://webprobe/".into());
-    v.push("http://webprobe/".into());
+    v.push(format!("--app={start}"));
+    v.push(start.to_string());
     v
 }
 
@@ -294,7 +294,14 @@ pub fn launch_preconfigured_browser(
 ) -> Result<String, String> {
     let port = webprobe_core::net::browser_listener(shared)?;
     clear_old_profiles(port);
-    let args = browser_args(port, running_as_root());
+    // With the proxy's web interface switched off `http://webprobe/` is
+    // sent upstream like any other host, so the window opens blank instead.
+    let start = if webprobe_core::net::incoming_request_edits(shared).disable_web_interface {
+        "about:blank"
+    } else {
+        "http://webprobe/"
+    };
+    let args = browser_args(port, running_as_root(), start);
     let profile = browser_profile(port);
     let _ = std::fs::create_dir_all(&profile);
     clear_stale_lock(&profile);
@@ -443,7 +450,7 @@ mod tests {
         );
         // The arguments preconfigure the proxy, use the per-port profile, and
         // start on the onboarding page served at http://webprobe.
-        let args = browser_args(8080, false);
+        let args = browser_args(8080, false, "http://webprobe/");
         assert_eq!(
             args[0], "--proxy-server=http://127.0.0.1:8080",
             "proxy preconfigured"
@@ -463,7 +470,9 @@ mod tests {
         assert!(args.iter().any(|a| a == "--proxy-bypass-list=<-loopback>"));
         assert!(args.iter().any(|a| a == "--disable-background-networking"));
         assert!(
-            browser_args(8080, true).iter().any(|a| a == "--no-sandbox"),
+            browser_args(8080, true, "http://webprobe/")
+                .iter()
+                .any(|a| a == "--no-sandbox"),
             "root needs --no-sandbox"
         );
         // Burp's own embedded-browser flags (burp.Zi9a.java:57).

@@ -154,6 +154,12 @@ pub(crate) fn history_menu_windows(app: &mut App, ctx: &egui::Context) {
         let mut open = true;
         egui::Window::new(title).default_pos(crate::theme::window_pos(ctx)).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
             ui.label("To show this item in your browser, copy the URL below and paste it into a browser that is configured to use WebProbe as its proxy.");
+            if webprobe_core::net::incoming_request_edits(&app.shared).disable_web_interface {
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "The proxy's web interface is switched off (Proxy settings > Miscellaneous), so this URL will not be answered until it is switched back on.",
+                );
+            }
             ui.add_space(6.0);
             let mut u = url.clone();
             ui.add(egui::TextEdit::singleline(&mut u).desired_width(420.0));
