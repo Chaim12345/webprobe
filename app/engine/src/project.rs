@@ -2541,6 +2541,10 @@ pub struct ProjectLoggerFilter {
     pub mime: String,
     #[serde(default = "yes")]
     pub logging_on: bool,
+    /// The Logger's capture filter (Burp's `logger.capture_filter` rules);
+    /// absent for the defaults, which capture everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<webprobe_support::logger::CaptureFilter>,
 }
 
 impl Default for ProjectLoggerFilter {
@@ -2551,6 +2555,7 @@ impl Default for ProjectLoggerFilter {
             status_class: None,
             mime: String::new(),
             logging_on: true,
+            capture: None,
         }
     }
 }
@@ -5078,6 +5083,12 @@ mod tests {
                 status_class: Some(4),
                 mime: "json".into(),
                 logging_on: false,
+                capture: Some(webprobe_support::logger::CaptureFilter {
+                    by_tool: webprobe_support::logger::CaptureTool {
+                        dropped: vec!["Scanner".into()],
+                    },
+                    ..Default::default()
+                }),
             },
             site_filter: ProjectSiteFilter {
                 text: "shop".into(),

@@ -900,6 +900,19 @@ pub fn connection_timeouts(ui: &mut Ui) {
     }
 }
 
+/// `from` laid over `into`: objects merge key by key, anything else
+/// replaces what was there.
+fn merge_json(into: &mut serde_json::Value, from: &serde_json::Value) {
+    match (into, from) {
+        (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
+            for (k, v) in b {
+                merge_json(a.entry(k.clone()).or_insert(serde_json::Value::Null), v);
+            }
+        }
+        (slot, v) => *slot = v.clone(),
+    }
+}
+
 /// Settings > Network > Connections > Hostname resolution overrides: the
 /// rows that send a host to an address of your choosing instead of DNS's.
 pub fn hostname_resolution(ui: &mut Ui) {
@@ -1461,6 +1474,15 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                         }
                     }}),
                 );
+                // The capture rules, in Burp's key names, beside the limits.
+                if let (Some(section), Ok(serde_json::Value::Object(rules))) = (
+                    root.get_mut("logger")
+                        .and_then(|l| l.get_mut("capture_filter"))
+                        .and_then(serde_json::Value::as_object_mut),
+                    serde_json::to_value(&l.capture),
+                ) {
+                    section.extend(rules);
+                }
             }
             // Burp's layout and printing (sections under project_options).
             webprobe_core::burp_config::nest_project_options(&mut json);
@@ -1561,6 +1583,16 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                             .pointer("/logger/capture_filter")
                             .or_else(|| json.pointer("/project_options/logger/capture_filter"));
                         let l = &mut app.log.logger;
+                        // The capture rules: the keys the file names
+                        // change, the rest stay as they are.
+                        if let Some(rules) = cf.and_then(serde_json::Value::as_object) {
+                            let mut merged = serde_json::to_value(&l.capture).unwrap_or_default();
+                            merge_json(&mut merged, &serde_json::Value::Object(rules.clone()));
+                            match serde_json::from_value(merged) {
+                                Ok(capture) => l.capture = capture,
+                                Err(e) => notes.push(format!("logger.capture_filter: {e}; rules ignored")),
+                            }
+                        }
                         if let Some(mb) = cf.and_then(|c| c.get("capture_memory_limit_mb")).and_then(serde_json::Value::as_u64) {
                             l.memory_limit = usize::try_from(mb).unwrap_or(usize::MAX / (1024 * 1024)).saturating_mul(1024 * 1024);
                         }
@@ -2122,6 +2154,29 @@ mod save_restore_tests {
     /// < > history, the Logger rows' tool and history link, the Decoder's
     /// conversion stages, the Intruder attack's rows and Repeater's send
     /// options.
+    #[test]
+    fn a_burp_logger_capture_section_lays_over_the_capture_rules() {
+        use crate::logger::CaptureFilter;
+        let mut current = CaptureFilter::default();
+        current.by_status_code.capture_5xx = false;
+        // Burp 2026.11.3's section carries keys beside the rules (limits,
+        // filter mode); they are read elsewhere and ignored here.
+        let burp = serde_json::json!({
+            "by_request_type": {"capture_only_in_scope_items": true},
+            "by_tool": {"dropped": ["Scanner"]},
+            "capture_memory_limit_mb": 100,
+            "limit_request_response_size": {"capture_requests_up_to": "1MB"},
+            "filter_mode": "SETTINGS"
+        });
+        let mut merged = serde_json::to_value(&current).unwrap();
+        merge_json(&mut merged, &burp);
+        let read: CaptureFilter = serde_json::from_value(merged).unwrap();
+        assert!(read.by_request_type.capture_only_in_scope_items);
+        assert_eq!(read.by_tool.dropped, vec!["Scanner"]);
+        assert!(!read.by_status_code.capture_5xx, "an unnamed key stays");
+        assert!(read.by_status_code.capture_2xx && read.capture_enabled);
+    }
+
     #[test]
     fn repeater_history_logger_source_decoder_and_intruder_rows_round_trip() {
         use std::sync::Arc;

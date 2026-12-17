@@ -226,7 +226,31 @@ impl App {
             self.log.seen = 0;
         }
         let mut rows: Vec<HistRow> = Vec::new();
+        let capture = self.log.logger.capture.clone();
+        let filtering = capture.capture_enabled && !capture.is_default();
+        let newest = entries.iter().map(|e| e.id).max().unwrap_or(0);
         for e in &entries {
+            // The capture filter: an exchange it turns away never becomes
+            // a row (and is not looked at again: `seen` moves past it).
+            if filtering && e.id > self.log.seen {
+                let mime = response_mime(e);
+                let captured = capture.accepts(&logger::CaptureRow {
+                    tool: "Proxy",
+                    status: &e.status,
+                    mime: &mime,
+                    in_scope: self
+                        .shared
+                        .scope
+                        .lock()
+                        .in_scope_exchange(e.https, &e.host, e.port, &e.path),
+                    parameterized: e.params,
+                    request: &e.req_raw,
+                    response: e.resp_raw.as_deref().unwrap_or_default(),
+                });
+                if !captured {
+                    continue;
+                }
+            }
             rows.push((
                 e.id,
                 e.ts,
@@ -242,7 +266,24 @@ impl App {
             ));
         }
         mirror_history(&mut self.log.logger, &mut self.log.seen, &rows);
-        let sent = self.shared.ui_events.take_tool_exchanges();
+        self.log.seen = self.log.seen.max(newest);
+        let mut sent = self.shared.ui_events.take_tool_exchanges();
+        if filtering {
+            let scope = self.shared.scope.lock().clone();
+            sent.retain(|t| {
+                capture.accepts(&logger::CaptureRow {
+                    tool: t.tool,
+                    status: &t.status,
+                    mime: &t.mime,
+                    in_scope: scope.in_scope_exchange(t.https, &t.host, t.port, &t.path),
+                    parameterized: t.path.contains('?')
+                        || webprobe_core::util::find_head_end(&t.request)
+                            .is_some_and(|end| end < t.request.len()),
+                    request: &t.request,
+                    response: t.response.as_deref().unwrap_or_default(),
+                })
+            });
+        }
         mirror_tool_log(&mut self.log.logger, sent);
     }
 }
@@ -1721,6 +1762,57 @@ mod tests {
         let paths: Vec<&str> = log.entries.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, vec!["/new", "/gap"]);
         assert_eq!(seen, 9);
+    }
+
+    /// The Logger's capture filter: an exchange it turns away never becomes
+    /// a row, and is not looked at again on the next frame.
+    #[test]
+    fn the_capture_filter_keeps_exchanges_out_of_the_logger() {
+        let mut app = App::new(net::Shared::in_memory());
+        let push = |app: &App, id: u64, path: &str, status: &str| {
+            app.shared.push_history(net::HistEntry {
+                id,
+                method: "GET".into(),
+                host: "example.com".into(),
+                port: 80,
+                path: path.into(),
+                status: status.into(),
+                req_raw: format!("GET {path} HTTP/1.1\r\nHost: example.com\r\n\r\n")
+                    .into_bytes()
+                    .into(),
+                resp_raw: Some(
+                    format!("HTTP/1.1 {status} X\r\nContent-Type: text/html\r\n\r\nhi")
+                        .into_bytes()
+                        .into(),
+                ),
+                ..Default::default()
+            });
+        };
+        app.log.logger.capture.by_status_code.capture_4xx = false;
+        push(&app, 1, "/ok", "200");
+        push(&app, 2, "/missing", "404");
+        app.sync_logger();
+        let paths = |app: &App| -> Vec<String> {
+            app.log
+                .logger
+                .entries
+                .iter()
+                .map(|e| e.path.clone())
+                .collect()
+        };
+        assert_eq!(paths(&app), vec!["/ok"]);
+        assert_eq!(app.log.seen, 2, "the turned-away row is not revisited");
+        // Changing the filter applies to traffic from now on only.
+        app.log.logger.capture = logger::CaptureFilter::default();
+        push(&app, 3, "/gone", "410");
+        app.sync_logger();
+        assert_eq!(paths(&app), vec!["/ok", "/gone"]);
+        // Switched off, the rules do nothing.
+        app.log.logger.capture.by_status_code.capture_2xx = false;
+        app.log.logger.capture.capture_enabled = false;
+        push(&app, 4, "/again", "200");
+        app.sync_logger();
+        assert_eq!(paths(&app), vec!["/ok", "/gone", "/again"]);
     }
 
     #[test]

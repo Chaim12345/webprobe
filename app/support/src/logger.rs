@@ -93,6 +93,280 @@ pub struct LogEntry {
     pub task: u64,
 }
 
+fn yes() -> bool {
+    true
+}
+
+/// The Logger's capture filter: which exchanges become rows at all (Burp's
+/// `logger.capture_filter`, in its key names). What is not captured is not
+/// stored, unlike the view filter, which only hides rows.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CaptureFilter {
+    /// Off: everything is captured, whatever the rules below say.
+    #[serde(default = "yes")]
+    pub capture_enabled: bool,
+    #[serde(default)]
+    pub by_mime_type: CaptureMime,
+    #[serde(default)]
+    pub by_status_code: CaptureStatus,
+    #[serde(default)]
+    pub by_request_type: CaptureRequestType,
+    #[serde(default)]
+    pub by_tool: CaptureTool,
+    #[serde(default)]
+    pub by_search: CaptureSearch,
+}
+
+impl Default for CaptureFilter {
+    fn default() -> Self {
+        CaptureFilter {
+            capture_enabled: true,
+            by_mime_type: CaptureMime::default(),
+            by_status_code: CaptureStatus::default(),
+            by_request_type: CaptureRequestType::default(),
+            by_tool: CaptureTool::default(),
+            by_search: CaptureSearch::default(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CaptureMime {
+    #[serde(default = "yes")]
+    pub capture_html: bool,
+    #[serde(default = "yes")]
+    pub capture_script: bool,
+    #[serde(default = "yes")]
+    pub capture_xml: bool,
+    #[serde(default = "yes")]
+    pub capture_css: bool,
+    #[serde(default = "yes")]
+    pub capture_other_text: bool,
+    #[serde(default = "yes")]
+    pub capture_images: bool,
+    #[serde(default = "yes")]
+    pub capture_flash: bool,
+    #[serde(default = "yes")]
+    pub capture_other_binary: bool,
+}
+
+impl Default for CaptureMime {
+    fn default() -> Self {
+        CaptureMime {
+            capture_html: true,
+            capture_script: true,
+            capture_xml: true,
+            capture_css: true,
+            capture_other_text: true,
+            capture_images: true,
+            capture_flash: true,
+            capture_other_binary: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CaptureStatus {
+    #[serde(default = "yes")]
+    pub capture_2xx: bool,
+    #[serde(default = "yes")]
+    pub capture_3xx: bool,
+    #[serde(default = "yes")]
+    pub capture_4xx: bool,
+    #[serde(default = "yes")]
+    pub capture_5xx: bool,
+}
+
+impl Default for CaptureStatus {
+    fn default() -> Self {
+        CaptureStatus {
+            capture_2xx: true,
+            capture_3xx: true,
+            capture_4xx: true,
+            capture_5xx: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CaptureRequestType {
+    #[serde(default)]
+    pub capture_only_in_scope_items: bool,
+    #[serde(default)]
+    pub discard_items_without_responses: bool,
+    #[serde(default)]
+    pub capture_only_parameterized_requests: bool,
+}
+
+/// Tools whose traffic is not captured, by name (compared without case).
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CaptureTool {
+    #[serde(default)]
+    pub dropped: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct CaptureSearch {
+    #[serde(default)]
+    pub term: String,
+    #[serde(default)]
+    pub regex: bool,
+    #[serde(default)]
+    pub case_sensitive: bool,
+    #[serde(default)]
+    pub negative_search: bool,
+}
+
+/// What the capture filter looks at in one exchange.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct CaptureRow<'a> {
+    pub tool: &'a str,
+    /// Status code text; empty when no response arrived.
+    pub status: &'a str,
+    /// The response's `type/subtype`, or a URL extension; empty if unknown.
+    pub mime: &'a str,
+    pub in_scope: bool,
+    pub parameterized: bool,
+    pub request: &'a [u8],
+    pub response: &'a [u8],
+}
+
+impl CaptureFilter {
+    /// True when the filter captures everything (Burp's defaults).
+    pub fn is_default(&self) -> bool {
+        *self == CaptureFilter::default()
+    }
+
+    /// Whether an exchange becomes a Logger row.
+    pub fn accepts(&self, row: &CaptureRow) -> bool {
+        if !self.capture_enabled {
+            return true;
+        }
+        if self
+            .by_tool
+            .dropped
+            .iter()
+            .any(|t| t.trim().eq_ignore_ascii_case(row.tool))
+        {
+            return false;
+        }
+        let t = &self.by_request_type;
+        if (t.capture_only_in_scope_items && !row.in_scope)
+            || (t.capture_only_parameterized_requests && !row.parameterized)
+            || (t.discard_items_without_responses && row.status.is_empty())
+        {
+            return false;
+        }
+        let s = &self.by_status_code;
+        let status_ok = match row.status.as_bytes().first() {
+            Some(b'2') => s.capture_2xx,
+            Some(b'3') => s.capture_3xx,
+            Some(b'4') => s.capture_4xx,
+            Some(b'5') => s.capture_5xx,
+            _ => true,
+        };
+        if !status_ok || !self.mime_ok(row.mime) {
+            return false;
+        }
+        self.search_ok(row)
+    }
+
+    fn mime_ok(&self, mime: &str) -> bool {
+        let m = &self.by_mime_type;
+        let mime = mime.trim().trim_start_matches('.').to_ascii_lowercase();
+        let has = |words: &[&str]| words.iter().any(|w| mime.contains(w));
+        if mime.is_empty() {
+            true
+        } else if has(&["html"]) {
+            m.capture_html
+        } else if has(&["javascript", "ecmascript", "json"]) || mime == "js" {
+            m.capture_script
+        } else if has(&["xml"]) && !has(&["svg"]) {
+            m.capture_xml
+        } else if has(&["css"]) {
+            m.capture_css
+        } else if has(&["flash"]) || mime == "swf" {
+            m.capture_flash
+        } else if mime.starts_with("image/")
+            || ["png", "gif", "jpg", "jpeg", "ico", "svg", "bmp", "webp"].contains(&mime.as_str())
+        {
+            m.capture_images
+        } else if mime.starts_with("text/") || mime == "txt" {
+            m.capture_other_text
+        } else {
+            m.capture_other_binary
+        }
+    }
+
+    fn search_ok(&self, row: &CaptureRow) -> bool {
+        let s = &self.by_search;
+        if s.term.is_empty() {
+            return true;
+        }
+        let found = if s.regex {
+            // A term that is not a regex matches nothing rather than
+            // everything: the filter stays as narrow as it was written.
+            regex::bytes::RegexBuilder::new(&s.term)
+                .case_insensitive(!s.case_sensitive)
+                .build()
+                .is_ok_and(|re| re.is_match(row.request) || re.is_match(row.response))
+        } else {
+            let needle = s.term.as_bytes();
+            let contains = |hay: &[u8]| {
+                hay.windows(needle.len()).any(|w| {
+                    if s.case_sensitive {
+                        w == needle
+                    } else {
+                        w.eq_ignore_ascii_case(needle)
+                    }
+                })
+            };
+            contains(row.request) || contains(row.response)
+        };
+        found != s.negative_search
+    }
+
+    /// The rules in force, for the line above the Logger table; empty for
+    /// the defaults.
+    pub fn summary(&self) -> String {
+        if !self.capture_enabled || self.is_default() {
+            return String::new();
+        }
+        let mut parts = Vec::new();
+        let t = &self.by_request_type;
+        if t.capture_only_in_scope_items {
+            parts.push("in-scope items only".to_string());
+        }
+        if t.capture_only_parameterized_requests {
+            parts.push("parameterized requests only".to_string());
+        }
+        if t.discard_items_without_responses {
+            parts.push("discarding items without responses".to_string());
+        }
+        if self.by_mime_type != CaptureMime::default() {
+            parts.push("some MIME types not captured".to_string());
+        }
+        if self.by_status_code != CaptureStatus::default() {
+            parts.push("some status codes not captured".to_string());
+        }
+        if !self.by_tool.dropped.is_empty() {
+            parts.push(format!("not capturing {}", self.by_tool.dropped.join(", ")));
+        }
+        if !self.by_search.term.is_empty() {
+            parts.push(format!(
+                "{} \"{}\"",
+                if self.by_search.negative_search {
+                    "not matching"
+                } else {
+                    "matching"
+                },
+                self.by_search.term
+            ));
+        }
+        parts.join("; ")
+    }
+}
+
 /// Filter applied to the log view. All set fields must match.
 #[derive(Clone, Debug, Default)]
 pub struct LogQuery {
@@ -162,6 +436,9 @@ pub struct Logger {
     /// Longest request and response stored per row.
     pub request_cap: usize,
     pub response_cap: usize,
+    /// Which exchanges are captured at all; consulted by whoever mirrors
+    /// traffic into the Logger, before [`Logger::push`].
+    pub capture: CaptureFilter,
     /// Ids of the rows that still hold message bytes, oldest first.
     with_bodies: VecDeque<u64>,
     /// Bytes of message held by the rows in `with_bodies`.
@@ -202,6 +479,7 @@ impl Logger {
             memory_limit: DEFAULT_MEMORY_LIMIT,
             request_cap: DEFAULT_MESSAGE_CAP,
             response_cap: DEFAULT_MESSAGE_CAP,
+            capture: CaptureFilter::default(),
             with_bodies: VecDeque::new(),
             body_bytes: 0,
         }
@@ -209,11 +487,14 @@ impl Logger {
 
     /// The capture filter line Burp shows above the Logger table.
     pub fn capture_filter_text(&self) -> String {
+        let rules = self.capture.summary();
         format!(
-            "Logger memory limit set to {} | Capturing requests up to {}; capturing responses up to {}",
+            "Logger memory limit set to {} | Capturing requests up to {}; capturing responses up to {}{}{}",
             size_label(self.memory_limit),
             size_label(self.request_cap),
-            size_label(self.response_cap)
+            size_label(self.response_cap),
+            if rules.is_empty() { "" } else { " | " },
+            rules
         )
     }
 
@@ -384,6 +665,74 @@ pub fn to_csv(rows: &[LogEntry], time: impl Fn(u64) -> String) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_capture_filter_decides_what_becomes_a_row() {
+        let row = CaptureRow {
+            tool: "Proxy",
+            status: "200",
+            mime: "text/html",
+            in_scope: false,
+            parameterized: false,
+            request: b"GET /a HTTP/1.1\r\nHost: a.example\r\n\r\n",
+            response: b"HTTP/1.1 200 OK\r\n\r\n<p>Welcome</p>",
+        };
+        let all = CaptureFilter::default();
+        assert!(all.is_default() && all.accepts(&row) && all.summary().is_empty());
+        let with = |edit: &dyn Fn(&mut CaptureFilter)| {
+            let mut f = CaptureFilter::default();
+            edit(&mut f);
+            f
+        };
+        assert!(!with(&|f| f.by_tool.dropped = vec!["proxy".into()]).accepts(&row));
+        assert!(!with(&|f| f.by_mime_type.capture_html = false).accepts(&row));
+        assert!(with(&|f| f.by_mime_type.capture_images = false).accepts(&row));
+        assert!(!with(&|f| f.by_status_code.capture_2xx = false).accepts(&row));
+        assert!(!with(&|f| f.by_request_type.capture_only_in_scope_items = true).accepts(&row));
+        assert!(
+            !with(&|f| f.by_request_type.capture_only_parameterized_requests = true).accepts(&row)
+        );
+        let no_response = CaptureRow { status: "", ..row };
+        let discard = with(&|f| f.by_request_type.discard_items_without_responses = true);
+        assert!(discard.accepts(&row) && !discard.accepts(&no_response));
+        // Search: plain text without case, a regex, and the negative form.
+        assert!(with(&|f| f.by_search.term = "welcome".into()).accepts(&row));
+        assert!(
+            !with(&|f| {
+                f.by_search.term = "welcome".into();
+                f.by_search.case_sensitive = true;
+            })
+            .accepts(&row)
+        );
+        assert!(
+            with(&|f| {
+                f.by_search.term = "wel.ome".into();
+                f.by_search.regex = true;
+            })
+            .accepts(&row)
+        );
+        let negative = with(&|f| {
+            f.by_search.term = "Welcome".into();
+            f.by_search.negative_search = true;
+        });
+        assert!(!negative.accepts(&row));
+        assert!(negative.summary().contains("not matching"));
+        // Switched off, the rules do nothing.
+        let off = with(&|f| {
+            f.capture_enabled = false;
+            f.by_status_code.capture_2xx = false;
+        });
+        assert!(off.accepts(&row));
+        // Burp's key names; absent keys read as its defaults.
+        let read: CaptureFilter = serde_json::from_value(serde_json::json!({
+            "by_status_code": {"capture_4xx": false},
+            "by_request_type": {"capture_only_in_scope_items": true}
+        }))
+        .unwrap();
+        assert!(read.capture_enabled && !read.by_status_code.capture_4xx);
+        assert!(read.by_status_code.capture_2xx && read.by_mime_type.capture_html);
+        assert!(read.by_request_type.capture_only_in_scope_items);
+    }
 
     fn entry(
         tool: &str,

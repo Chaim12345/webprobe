@@ -622,6 +622,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             status_class: app.log.filter.status_class,
             mime: app.log.filter.mime.clone(),
             logging_on: app.log.on,
+            capture: (!app.log.logger.capture.is_default()).then(|| app.log.logger.capture.clone()),
         },
         site_filter: project::ProjectSiteFilter {
             text: app.target.site_filter.text.clone(),
@@ -1540,6 +1541,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
             .max()
             .unwrap_or(0)
             + 1;
+        app.log.logger.capture = data.logger_filter.capture.clone().unwrap_or_default();
         app.log.seen = app
             .shared
             .history
