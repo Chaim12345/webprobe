@@ -64,9 +64,34 @@ pub fn worst_issue(issues: &[(String, String, usize)], host: &str, prefix: &str)
         .min()
 }
 
+/// The folder a request path is in, with its trailing slash, or `None`
+/// for an item at the root: `/a/b/c.php?x=1` is in `/a/b/`.
+pub fn folder_of(path: &str) -> Option<String> {
+    let path = path.split(['?', '#']).next().unwrap_or(path);
+    let end = path.rfind('/')?;
+    (end > 0).then(|| path[..=end].to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_folder_of_a_path() {
+        assert_eq!(folder_of("/a/b/c.php?x=/y/"), Some("/a/b/".into()));
+        assert_eq!(folder_of("/a/"), Some("/a/".into()));
+        assert_eq!(folder_of("/index.html"), None);
+        assert_eq!(folder_of("/"), None);
+        assert_eq!(folder_of(""), None);
+    }
+
+    #[test]
+    fn empty_folders_are_hidden_by_default_and_older_projects_load() {
+        assert!(webprobe_core::project::SiteFilterRules::default().hide_empty_folders);
+        let old: webprobe_core::project::SiteFilterRules =
+            serde_json::from_str(r#"{"only_commented":true}"#).unwrap();
+        assert!(old.hide_empty_folders && old.only_commented);
+    }
 
     #[test]
     fn filter_matches_text_and_scope() {

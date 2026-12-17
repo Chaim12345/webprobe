@@ -163,6 +163,15 @@ pub struct IncomingRequestEdits {
     /// This is the Proxy's own switch; the other tools follow the
     /// project's `http.http1.enable_keep_alive`, which is off by default.
     pub use_http1_keep_alive: bool,
+    /// `set_connection_close_header_on_responses` (off): responses go to
+    /// the client with `Connection: close`, and its connection is closed.
+    pub connection_close_on_responses: bool,
+    /// `disable_logging_to_history_and_site_map` (off): proxied exchanges
+    /// are not recorded.
+    pub disable_logging: bool,
+    /// `disable_out_of_scope_logging_to_history_and_site_map` (off):
+    /// exchanges outside the target scope are not recorded.
+    pub disable_out_of_scope_logging: bool,
 }
 
 impl Default for IncomingRequestEdits {
@@ -172,6 +181,9 @@ impl Default for IncomingRequestEdits {
             remove_unsupported_encodings: true,
             suppress_error_messages: false,
             use_http1_keep_alive: true,
+            connection_close_on_responses: false,
+            disable_logging: false,
+            disable_out_of_scope_logging: false,
         }
     }
 }

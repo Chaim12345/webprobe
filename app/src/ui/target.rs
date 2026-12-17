@@ -2181,6 +2181,9 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                         ui.checkbox(&mut r.only_commented, "Show only commented items");
                         ui.checkbox(&mut r.only_highlighted, "Show only highlighted items");
                         ui.add_space(8.0);
+                        ui.label(RichText::new("Folders").strong());
+                        ui.checkbox(&mut r.hide_empty_folders, "Hide empty folders");
+                        ui.add_space(8.0);
                         if ui.button("Show all").clicked() {
                             *r = webprobe_core::project::SiteFilterRules::show_all();
                         }
@@ -2228,15 +2231,30 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
         );
         let shared = app.shared.clone();
         let filter = app.target.site_filter.clone();
+        // "Hide empty folders" off: the folder of an item the rules filter
+        // out stays in the tree, as an entry with no request of its own.
+        let mut emptied: Vec<(String, String)> = Vec::new();
         let (kept_flags, kept): (Vec<bool>, Vec<net::HistEntry>) = all
             .into_iter()
             .filter(|(_, e)| {
-                filter.keeps(&history_host(e), &e.path, || {
+                if !filter.keeps(&history_host(e), &e.path, || {
                     net::in_scope(&shared, &history_url(e))
-                }) && filter.keeps_entry(e)
+                }) {
+                    return false;
+                }
+                let kept = filter.keeps_entry(e);
+                if !kept
+                    && !filter.rules.hide_empty_folders
+                    && let Some(folder) = crate::site_map::folder_of(&e.path)
+                {
+                    emptied.push((history_host(e), folder));
+                }
+                kept
             })
             .unzip();
-        let links: Vec<(String, String)> = if filter.hide_unrequested {
+        emptied.sort();
+        emptied.dedup();
+        let mut links: Vec<(String, String)> = if filter.hide_unrequested {
             Vec::new()
         } else {
             app.shared
@@ -2248,6 +2266,11 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                 .cloned()
                 .collect()
         };
+        for folder in emptied {
+            if !links.contains(&folder) {
+                links.push(folder);
+            }
+        }
         app.target.site_cache = std::sync::Arc::new((kept, links, kept_flags));
         app.target.site_cache_key = key;
     }

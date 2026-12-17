@@ -208,6 +208,27 @@ pub fn record_entry_verbatim(
             jar.update_from_response(&host, &path_of(&parts), r, util::now_secs());
         }
     }
+    // Proxy > Miscellaneous: no logging at all, or none out of scope
+    // (Burp's `disable_logging_to_history_and_site_map` and
+    // `disable_out_of_scope_logging_to_history_and_site_map`). Only proxied
+    // traffic comes through here with `scan` set; nothing is stored, shown
+    // or audited for it, and there is no row id.
+    if scan {
+        let misc = super::incoming_request_edits(shared);
+        if misc.disable_logging
+            || (misc.disable_out_of_scope_logging && {
+                let origin = history_host(&HistEntry {
+                    host: host.clone(),
+                    port,
+                    https,
+                    ..Default::default()
+                });
+                !shared.scope.lock().in_scope(&(origin + &path_of(&parts)))
+            })
+        {
+            return 0;
+        }
+    }
     let id = shared.ids.next_id.fetch_add(1, Ordering::SeqCst);
     let status = resp
         .as_ref()

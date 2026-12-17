@@ -568,6 +568,18 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
             &mut m.suppress_error_messages,
             "Suppress WebProbe error messages in browser",
         );
+        ui.checkbox(
+            &mut m.connection_close_on_responses,
+            "Set \"Connection: close\" on responses",
+        );
+        ui.checkbox(
+            &mut m.disable_logging,
+            "Don't send items to Proxy history or live tasks",
+        );
+        ui.checkbox(
+            &mut m.disable_out_of_scope_logging,
+            "Don't send items to Proxy history or live tasks, if out of scope",
+        );
         ui.checkbox(&mut m.use_http1_keep_alive, "Use HTTP/1 keep-alive")
             .on_hover_text(
                 "Keep the browser's connection and the proxy's connections to servers open between requests. This is the Proxy's own switch; the other tools follow Network > HTTP > HTTP/1 keep-alive.",

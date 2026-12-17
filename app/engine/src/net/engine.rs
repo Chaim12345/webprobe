@@ -1051,6 +1051,9 @@ pub fn report_stream_skips(shared: &Shared, host: &str, url: &str, head: &[u8], 
     if super::response_modification(shared).any() {
         reasons.push("response modification rules");
     }
+    if super::incoming_request_edits(shared).connection_close_on_responses {
+        reasons.push("Connection: close on responses");
+    }
     if !shared.ext_hooks.lock().active_hooks().is_empty() {
         reasons.push("extension response handlers");
     }
@@ -1542,6 +1545,9 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             let response_mod = super::response_modification(shared);
             if response_mod.any() {
                 resp = response_mod.apply(&resp);
+            }
+            if super::incoming_request_edits(shared).connection_close_on_responses {
+                resp = super::conn_reuse::set_connection(&resp, "close");
             }
             if !shared.ext_handle_response(
                 &webprobe_support::ext::HttpService::new(&host, port, use_tls),

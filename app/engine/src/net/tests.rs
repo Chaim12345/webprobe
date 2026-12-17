@@ -6347,6 +6347,96 @@ fn incoming_proxy_headers_and_unsupported_encodings_are_stripped() {
     );
 }
 
+/// Proxy > Miscellaneous: with logging off nothing is recorded; with
+/// out-of-scope logging off only in-scope exchanges are; and
+/// `Connection: close` on responses closes the client's connection.
+#[test]
+fn proxy_logging_and_connection_close_switches() {
+    use std::io::Read;
+    // `include`: Some(true) puts the origin in scope, Some(false) another
+    // host, None leaves the scope empty.
+    let run = |edits: IncomingRequestEdits, include: Option<bool>| -> (usize, String) {
+        let shared = Shared::in_memory();
+        set_incoming_request_edits(&shared, edits);
+        let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin_port = origin.local_addr().unwrap().port();
+        let rule = match include {
+            Some(true) => Some(format!("http://127.0.0.1:{origin_port}/")),
+            Some(false) => Some("http://elsewhere.example/".to_string()),
+            None => None,
+        };
+        if let Some(rule) = rule {
+            let _ = shared.scope.lock().add_url(&rule, true);
+        }
+        std::thread::spawn(move || {
+            while let Ok((mut s, _)) = origin.accept() {
+                let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+                while !read_request_head(&mut s).is_empty() {
+                    if s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            }
+        });
+        let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+        let proxy_port = proxy.local_addr().unwrap().port();
+        let sh = shared.clone();
+        let served = std::thread::spawn(move || {
+            let (s, _) = proxy.accept().unwrap();
+            handle_conn(sh, s);
+        });
+        let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        write!(
+            client,
+            "GET http://127.0.0.1:{origin_port}/in/page HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        let mut wire = Vec::new();
+        let _ = client.read_to_end(&mut wire);
+        served.join().unwrap();
+        (
+            shared.history.len(),
+            String::from_utf8_lossy(&wire).to_ascii_lowercase(),
+        )
+    };
+    let (rows, wire) = run(IncomingRequestEdits::default(), None);
+    assert_eq!(rows, 1);
+    assert!(wire.ends_with("ok"), "{wire}");
+    let (rows, wire) = run(
+        IncomingRequestEdits {
+            disable_logging: true,
+            ..Default::default()
+        },
+        None,
+    );
+    assert_eq!(rows, 0, "nothing is recorded");
+    assert!(
+        wire.ends_with("ok"),
+        "the response is still delivered: {wire}"
+    );
+    let out_of_scope_off = IncomingRequestEdits {
+        disable_out_of_scope_logging: true,
+        ..Default::default()
+    };
+    let (rows, _) = run(out_of_scope_off, Some(false));
+    assert_eq!(rows, 0, "out of scope: not recorded");
+    let (rows, _) = run(out_of_scope_off, Some(true));
+    assert_eq!(rows, 1, "in scope: recorded");
+    let (_, wire) = run(
+        IncomingRequestEdits {
+            connection_close_on_responses: true,
+            ..Default::default()
+        },
+        None,
+    );
+    assert!(wire.contains("connection: close"), "{wire}");
+}
+
 /// Burp's `proxy.miscellaneous.use_http1_keep_alive` (on by default): two
 /// requests on one browser connection use one connection to the server,
 /// and the browser's connection stays open between them. With the switch

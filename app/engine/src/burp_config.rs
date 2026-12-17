@@ -1163,8 +1163,12 @@ pub fn apply_proxy_message_options(
         || switches.remove_unsupported_encodings.is_some()
         || switches.suppress_error_messages.is_some()
         || switches.use_http1_keep_alive.is_some()
+        || switches.connection_close_on_responses.is_some()
+        || switches.disable_logging.is_some()
+        || switches.disable_out_of_scope_logging.is_some()
     {
         let mut edits = crate::net::incoming_request_edits(shared);
+        switches.apply_more(&mut edits);
         if let Some(v) = switches.use_http1_keep_alive {
             edits.use_http1_keep_alive = v;
         }
@@ -1299,7 +1303,32 @@ pub struct ProxySwitches {
     pub suppress_error_messages: Option<bool>,
     /// `proxy.miscellaneous.use_http1_keep_alive`
     pub use_http1_keep_alive: Option<bool>,
+    /// `proxy.miscellaneous.set_connection_close_header_on_responses`
+    pub connection_close_on_responses: Option<bool>,
+    /// `proxy.miscellaneous.disable_logging_to_history_and_site_map`
+    pub disable_logging: Option<bool>,
+    /// `proxy.miscellaneous.disable_out_of_scope_logging_to_history_and_site_map`
+    pub disable_out_of_scope_logging: Option<bool>,
 }
+
+impl ProxySwitches {
+    /// The three later switches, where they are set.
+    pub fn apply_more(&self, edits: &mut crate::net::IncomingRequestEdits) {
+        if let Some(v) = self.connection_close_on_responses {
+            edits.connection_close_on_responses = v;
+        }
+        if let Some(v) = self.disable_logging {
+            edits.disable_logging = v;
+        }
+        if let Some(v) = self.disable_out_of_scope_logging {
+            edits.disable_out_of_scope_logging = v;
+        }
+    }
+}
+
+const CLOSE_ON_RESPONSES: &str = "set_connection_close_header_on_responses";
+const DISABLE_LOGGING: &str = "disable_logging_to_history_and_site_map";
+const DISABLE_OOS_LOGGING: &str = "disable_out_of_scope_logging_to_history_and_site_map";
 
 const PROXY_KEEP_ALIVE: &str = "use_http1_keep_alive";
 
@@ -1340,6 +1369,9 @@ pub fn add_proxy_switches(options: &mut Value, switches: ProxySwitches) {
         ),
         (SUPPRESS_ERRORS, switches.suppress_error_messages),
         (PROXY_KEEP_ALIVE, switches.use_http1_keep_alive),
+        (CLOSE_ON_RESPONSES, switches.connection_close_on_responses),
+        (DISABLE_LOGGING, switches.disable_logging),
+        (DISABLE_OOS_LOGGING, switches.disable_out_of_scope_logging),
     ] {
         let Some(v) = value else { continue };
         let misc = p
@@ -1397,6 +1429,9 @@ pub fn proxy_switches_from_options(json: &Value, notes: &mut Vec<String>) -> Pro
                     REMOVE_UNSUPPORTED_ENCODINGS => Some(&mut out.remove_unsupported_encodings),
                     SUPPRESS_ERRORS => Some(&mut out.suppress_error_messages),
                     PROXY_KEEP_ALIVE => Some(&mut out.use_http1_keep_alive),
+                    CLOSE_ON_RESPONSES => Some(&mut out.connection_close_on_responses),
+                    DISABLE_LOGGING => Some(&mut out.disable_logging),
+                    DISABLE_OOS_LOGGING => Some(&mut out.disable_out_of_scope_logging),
                     _ => None,
                 };
                 if let Some(slot) = slot {
