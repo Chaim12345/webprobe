@@ -1302,6 +1302,14 @@ fn lab_scan_with(
         std::thread::sleep(std::time::Duration::from_millis(50));
     }
     assert!(!shared.scan.is_busy(), "scan did not finish");
+    // Shown only when the calling test fails: why a browser probe that
+    // found nothing found nothing.
+    for line in shared.events.lock().iter().filter(|l| l.contains("DOM")) {
+        eprintln!("lab scan log: {line}");
+    }
+    for record in shared.scan.dom_outcomes.lock().iter() {
+        eprintln!("lab scan DOM record: {record:?}");
+    }
     let issues = shared.issues.lock();
     issues
         .iter()
