@@ -430,6 +430,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             let t = webprobe_core::dns::project_timeouts();
             (t != webprobe_core::dns::Timeouts::default()).then_some(t)
         },
+        hostname_resolution: webprobe_core::dns::hostname_overrides(),
         cookie_jar: locked_cookie_jar,
         intercept_rules: locked_intercept_rules,
         session_rules: locked_session_rules,

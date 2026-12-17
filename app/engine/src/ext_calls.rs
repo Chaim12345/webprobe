@@ -1632,6 +1632,7 @@ pub fn dispatch(
             crate::burp_config::add_cookie_jar_options(&mut all, &shared.session.cookie_jar.lock().update_from);
             // connections.timeouts, as the desktop's project options export.
             crate::burp_config::add_timeouts_options(&mut all, &webprobe_support::dns::project_timeouts());
+            crate::burp_config::add_hostname_resolution_options(&mut all, &webprobe_support::dns::hostname_overrides());
             // No `repeater` section: Burp's Montoya export has none (the
             // corpus pins it, montoya_runtime_services_match_burp); an
             // import that carries one is still applied.
@@ -1859,6 +1860,10 @@ pub fn dispatch(
                     t.connect_timeout, t.normal_timeout, t.open_ended_response_timeout
                 ));
                 webprobe_support::dns::set_project_timeouts(t);
+            }
+            if let Some(rows) = crate::burp_config::hostname_resolution_from_options(&tree, &mut notes) {
+                switch_parts.push(format!("hostname resolution overrides: {}", rows.len()));
+                webprobe_support::dns::set_hostname_overrides(rows);
             }
             {
                 let slot = crate::burp_config::repeater_state(shared);

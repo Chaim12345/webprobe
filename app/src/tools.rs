@@ -900,6 +900,80 @@ pub fn connection_timeouts(ui: &mut Ui) {
     }
 }
 
+/// Settings > Network > Connections > Hostname resolution overrides: the
+/// rows that send a host to an address of your choosing instead of DNS's.
+pub fn hostname_resolution(ui: &mut Ui) {
+    use webprobe_core::dns;
+    ui.label(
+        RichText::new("Hostname resolution overrides")
+            .color(theme::ink())
+            .size(14.0)
+            .strong(),
+    );
+    hint(
+        ui,
+        "Requests to a listed hostname connect to its IP address instead of the one DNS gives. \
+         A row applies when it is enabled and its address is a valid IPv4 or IPv6 address.",
+    );
+    let before = dns::hostname_overrides();
+    let mut rows = before.clone();
+    let mut remove = None;
+    egui::Grid::new("hostname_resolution")
+        .num_columns(4)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            for (i, row) in rows.iter_mut().enumerate() {
+                ui.checkbox(&mut row.enabled, "").on_hover_text("Enabled");
+                ui.add(
+                    egui::TextEdit::singleline(&mut row.hostname)
+                        .hint_text("hostname")
+                        .desired_width(220.0)
+                        .font(egui::TextStyle::Monospace),
+                );
+                let valid = row.ip_address.trim().is_empty()
+                    || dns::HostnameOverride {
+                        enabled: true,
+                        hostname: "x".into(),
+                        ip_address: row.ip_address.clone(),
+                    }
+                    .address()
+                    .is_some();
+                ui.add(
+                    egui::TextEdit::singleline(&mut row.ip_address)
+                        .hint_text("IP address")
+                        .desired_width(160.0)
+                        .font(egui::TextStyle::Monospace)
+                        .text_color(if valid {
+                            theme::ink()
+                        } else {
+                            theme::issue_colour("High")
+                        }),
+                )
+                .on_hover_text(if valid {
+                    "The address requests to this host connect to"
+                } else {
+                    "Not an IPv4 or IPv6 address: this row is not applied"
+                });
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(i);
+                }
+                ui.end_row();
+            }
+        });
+    if let Some(i) = remove {
+        rows.remove(i);
+    }
+    if ui.button("Add").clicked() {
+        rows.push(dns::HostnameOverride {
+            enabled: true,
+            ..Default::default()
+        });
+    }
+    if rows != before {
+        dns::set_hostname_overrides(rows);
+    }
+}
+
 /// A timeout field: seconds (fractions allowed) to ms; blank is zero
 /// (never). None for text that is not a number.
 pub(crate) fn parse_timeout_secs(text: &str) -> Option<u64> {
@@ -1319,6 +1393,10 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 &mut json,
                 &webprobe_core::dns::project_timeouts(),
             );
+            webprobe_core::burp_config::add_hostname_resolution_options(
+                &mut json,
+                &webprobe_core::dns::hostname_overrides(),
+            );
             webprobe_core::burp_config::add_repeater_options(
                 &mut json,
                 &app.rops.options_snapshot(),
@@ -1448,6 +1526,11 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                         webprobe_core::burp_config::timeouts_from_options(&json, &mut notes)
                     {
                         webprobe_core::dns::set_project_timeouts(t);
+                    }
+                    if let Some(rows) = webprobe_core::burp_config::hostname_resolution_from_options(
+                        &json, &mut notes,
+                    ) {
+                        webprobe_core::dns::set_hostname_overrides(rows);
                     }
                     if let Some(f) = json
                         .pointer("/proxy/http_history_display_filter")

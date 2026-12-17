@@ -2779,6 +2779,10 @@ pub struct ProjectData {
     /// (`connections.timeouts`, ms). Absent: Burp's defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection_timeouts: Option<webprobe_support::dns::Timeouts>,
+    /// Settings > Network > Connections > Hostname resolution overrides,
+    /// in Burp's key names (`dns.hostname_resolution`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hostname_resolution: Vec<webprobe_support::dns::HostnameOverride>,
     #[serde(default)]
     pub session_rules: Vec<ProjectSessionRule>,
     /// The session-handling cookie jar; absent in older files, which load
@@ -2925,6 +2929,7 @@ impl Default for ProjectData {
             scope_advanced: Vec::new(),
             out_of_scope_requests: None,
             connection_timeouts: None,
+            hostname_resolution: Vec::new(),
             session_rules: Vec::new(),
             cookie_jar: None,
             intercept_rules: None,
@@ -3178,6 +3183,7 @@ pub fn apply_settings(current: &ProjectData, settings: &ProjectData) -> ProjectD
         upstream: settings.upstream.clone(),
         upstream_rules: settings.upstream_rules.clone(),
         connection_timeouts: settings.connection_timeouts,
+        hostname_resolution: settings.hostname_resolution.clone(),
         listener_port: settings.listener_port,
         scanner: settings.scanner.clone(),
         proxy: settings.proxy.clone(),
@@ -3658,6 +3664,7 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
             .unwrap_or_default(),
     );
     webprobe_support::dns::set_project_timeouts(data.connection_timeouts.unwrap_or_default());
+    webprobe_support::dns::set_hostname_overrides(data.hostname_resolution.clone());
     *shared.mr.request.lock() = rules_of(&data.match_request, "request");
     *shared.mr.response.lock() = rules_of(&data.match_response, "response");
     *shared.scope.lock() = crate::net::ScopeRules::with_advanced(
@@ -4609,6 +4616,7 @@ mod tests {
         ProjectData {
             out_of_scope_requests: None,
             connection_timeouts: None,
+            hostname_resolution: Vec::new(),
             audit_log: Vec::new(),
             intruder_tabs: Vec::new(),
             intruder_active: None,
@@ -6670,6 +6678,28 @@ mod engine_restore_tests {
 
     /// Connection timeouts are saved in Burp's key names, and a file from
     /// before they were saved loads with Burp's defaults.
+    #[test]
+    fn hostname_resolution_overrides_are_saved_and_put_in_force() {
+        let rows = vec![webprobe_support::dns::HostnameOverride {
+            enabled: true,
+            hostname: "saved.override.invalid".into(),
+            ip_address: "192.0.2.9".into(),
+        }];
+        let data = ProjectData {
+            hostname_resolution: rows.clone(),
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&data).unwrap();
+        assert_eq!(json["hostname_resolution"][0]["ip_address"], "192.0.2.9");
+        let back: ProjectData = serde_json::from_value(json).unwrap();
+        assert_eq!(back.hostname_resolution, rows);
+        // A project without any writes no key, and an older file loads.
+        let none = serde_json::to_value(ProjectData::default()).unwrap();
+        assert!(none.get("hostname_resolution").is_none());
+        let settings = apply_settings(&ProjectData::default(), &back);
+        assert_eq!(settings.hostname_resolution, rows);
+    }
+
     #[test]
     fn connection_timeouts_are_saved_and_an_older_file_has_none() {
         let t = webprobe_support::dns::Timeouts {

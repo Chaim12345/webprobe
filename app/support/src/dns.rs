@@ -189,6 +189,70 @@ pub fn wait(ms: u64) -> Duration {
     }
 }
 
+/// One row of Settings > Network > Connections > Hostname resolution
+/// overrides, in Burp's key names (`dns.hostname_resolution`): requests to
+/// `hostname` connect to `ip_address` instead of what DNS answers.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HostnameOverride {
+    #[serde(default = "d_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub hostname: String,
+    #[serde(default)]
+    pub ip_address: String,
+}
+
+fn d_true() -> bool {
+    true
+}
+
+impl HostnameOverride {
+    /// The address this row sends its host to, when the row is on and
+    /// names one.
+    pub fn address(&self) -> Option<std::net::IpAddr> {
+        let ip = self.ip_address.trim();
+        let ip = ip
+            .strip_prefix('[')
+            .and_then(|i| i.strip_suffix(']'))
+            .unwrap_or(ip);
+        (self.enabled && !self.hostname.trim().is_empty())
+            .then(|| ip.parse().ok())
+            .flatten()
+    }
+}
+
+static OVERRIDES: Mutex<Vec<HostnameOverride>> = Mutex::new(Vec::new());
+
+fn overrides_lock() -> std::sync::MutexGuard<'static, Vec<HostnameOverride>> {
+    OVERRIDES.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+/// The project's hostname resolution overrides as in force now.
+pub fn hostname_overrides() -> Vec<HostnameOverride> {
+    overrides_lock().clone()
+}
+
+/// Put the project's hostname resolution overrides in force (project load,
+/// options import, the settings page).
+pub fn set_hostname_overrides(rows: Vec<HostnameOverride>) {
+    *overrides_lock() = rows;
+}
+
+/// The address a host is overridden to: the first enabled row naming it,
+/// compared without case and without a trailing dot.
+pub fn overridden(host: &str) -> Option<std::net::IpAddr> {
+    let host = host.trim_end_matches('.');
+    overrides_lock()
+        .iter()
+        .filter(|row| {
+            row.hostname
+                .trim()
+                .trim_end_matches('.')
+                .eq_ignore_ascii_case(host)
+        })
+        .find_map(HostnameOverride::address)
+}
+
 type Lookup = Result<Vec<std::net::SocketAddr>, String>;
 
 /// Lookups by (host, port), with when they were made.
@@ -224,6 +288,9 @@ fn transient(e: &str) -> bool {
 /// Resolve a host, reusing an earlier lookup for as long as the project's
 /// DNS timeouts allow. `timeout_ms` bounds the wait for one lookup.
 pub fn resolve(host: &str, port: u16, timeout_ms: u64) -> Lookup {
+    if let Some(ip) = overridden(host) {
+        return Ok(vec![std::net::SocketAddr::new(ip, port)]);
+    }
     let key = (host.to_ascii_lowercase(), port);
     let cached = cache_lock().as_ref().and_then(|m| m.get(&key)).cloned();
     if let Some((at, r)) = cached
@@ -290,6 +357,40 @@ mod tests {
         assert_eq!(t.open_ended_response_timeout, 0);
         assert_eq!(t.domain_name_resolution_timeout, DNS_TIMEOUT_MS);
         assert_eq!(Timeouts::from_json(&t.to_json()), Some(t));
+    }
+
+    #[test]
+    fn an_enabled_override_answers_instead_of_dns() {
+        let row = |enabled, hostname: &str, ip: &str| HostnameOverride {
+            enabled,
+            hostname: hostname.into(),
+            ip_address: ip.into(),
+        };
+        set_hostname_overrides(vec![
+            row(false, "off.override.invalid", "192.0.2.1"),
+            row(true, "bad.override.invalid", "not an address"),
+            row(true, "On.Override.Invalid", "192.0.2.7"),
+            row(true, "six.override.invalid", "[2001:db8::1]"),
+        ]);
+        assert_eq!(overridden("off.override.invalid"), None);
+        assert_eq!(overridden("bad.override.invalid"), None);
+        assert_eq!(
+            resolve("on.override.invalid.", 8443, 1000),
+            Ok(vec!["192.0.2.7:8443".parse().unwrap()])
+        );
+        assert_eq!(
+            overridden("six.override.invalid"),
+            Some("2001:db8::1".parse().unwrap())
+        );
+        set_hostname_overrides(Vec::new());
+        assert_eq!(overridden("on.override.invalid"), None);
+        // Burp's row shape; a row without `enabled` is on.
+        let read: Vec<HostnameOverride> = serde_json::from_value(serde_json::json!([
+            {"enabled": false, "hostname": "a.example", "ip_address": "10.0.0.1"},
+            {"hostname": "b.example", "ip_address": "10.0.0.2"}
+        ]))
+        .unwrap();
+        assert!(!read[0].enabled && read[1].enabled);
     }
 
     #[test]

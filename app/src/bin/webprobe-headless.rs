@@ -225,6 +225,8 @@ type ConfigScope = (
     Option<webprobe_core::dns::Timeouts>,
     // `proxy.ssl_pass_through` hosts.
     Option<Vec<String>>,
+    // `dns.hostname_resolution` overrides.
+    Option<Vec<webprobe_core::dns::HostnameOverride>>,
 );
 
 fn load_burp_configs(
@@ -249,6 +251,7 @@ fn load_burp_configs(
     // `connections.timeouts` likewise.
     let mut timeouts = None;
     let mut tls_pass_through = None;
+    let mut hostname_resolution = None;
     let read = |path: &str| -> String {
         std::fs::read_to_string(path).unwrap_or_else(|e| {
             eprintln!("cannot read {path}: {e}");
@@ -274,6 +277,9 @@ fn load_burp_configs(
         }
         if let Some(hosts) = burp_config::tls_pass_through_from_options(&json, &mut notes) {
             tls_pass_through = Some(hosts);
+        }
+        if let Some(rows) = burp_config::hostname_resolution_from_options(&json, &mut notes) {
+            hostname_resolution = Some(rows);
         }
         for n in notes {
             eprintln!("{f}: {n}");
@@ -320,7 +326,13 @@ fn load_burp_configs(
         api,
         configs,
         client_certs,
-        (scope, out_of_scope, timeouts, tls_pass_through),
+        (
+            scope,
+            out_of_scope,
+            timeouts,
+            tls_pass_through,
+            hostname_resolution,
+        ),
     )
 }
 
@@ -971,7 +983,7 @@ fn proxy(mut args: Vec<String>) {
         api,
         scan_configs,
         config_certs,
-        (config_scope, config_oos, config_timeouts, config_pass_through),
+        (config_scope, config_oos, config_timeouts, config_pass_through, config_hostnames),
     ) = load_burp_configs(&flags);
     // Without a --config-file the headless default stays 8090; with one,
     // the config's listener port applies and an explicit --port beats it.
@@ -1077,6 +1089,9 @@ fn proxy(mut args: Vec<String>) {
     // And its connection timeouts.
     if let Some(t) = config_timeouts {
         webprobe_core::dns::set_project_timeouts(t);
+    }
+    if let Some(rows) = config_hostnames {
+        webprobe_core::dns::set_hostname_overrides(rows);
     }
     if let Some(hosts) = config_pass_through {
         *shared.egress.tls_bypass.lock() = hosts;
@@ -1408,7 +1423,7 @@ fn scan_urls(mut args: Vec<String>) {
         _api,
         scan_configs,
         config_certs,
-        (config_scope, config_oos, config_timeouts, config_pass_through),
+        (config_scope, config_oos, config_timeouts, config_pass_through, config_hostnames),
     ) = load_burp_configs(&flags);
     let crawl = take_flag(&mut args, "--crawl");
     let report_file = take_opt(&mut args, "--report");
@@ -1551,6 +1566,9 @@ fn scan_urls(mut args: Vec<String>) {
     // And its connection timeouts.
     if let Some(t) = config_timeouts {
         webprobe_core::dns::set_project_timeouts(t);
+    }
+    if let Some(rows) = config_hostnames {
+        webprobe_core::dns::set_hostname_overrides(rows);
     }
     if let Some(hosts) = config_pass_through {
         *shared.egress.tls_bypass.lock() = hosts;

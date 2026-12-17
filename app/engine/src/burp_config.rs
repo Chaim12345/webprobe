@@ -1846,6 +1846,66 @@ pub fn timeouts_from_options(
     t
 }
 
+/// `dns.hostname_resolution` of a project options file (top level or
+/// under `project_options`; older files keep it under `connections`):
+/// the hostname resolution overrides. None when the file has no such
+/// list; a row that is not usable is noted and left out.
+pub fn hostname_resolution_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<Vec<webprobe_support::dns::HostnameOverride>> {
+    let section = [
+        "/dns/hostname_resolution",
+        "/project_options/dns/hostname_resolution",
+        "/connections/hostname_resolution",
+        "/project_options/connections/hostname_resolution",
+    ]
+    .iter()
+    .find_map(|path| json.pointer(path))?;
+    let Some(rows) = section.as_array() else {
+        notes.push("dns.hostname_resolution is not a list; ignored".to_string());
+        return None;
+    };
+    let mut out = Vec::new();
+    for row in rows {
+        match serde_json::from_value::<webprobe_support::dns::HostnameOverride>(row.clone()) {
+            Ok(r)
+                if !r.hostname.trim().is_empty()
+                    && r.ip_address.trim().parse::<std::net::IpAddr>().is_ok() =>
+            {
+                out.push(r);
+            }
+            Ok(r) => notes.push(format!(
+                "dns.hostname_resolution: `{}` -> `{}` is not a host and an IP address; ignored",
+                r.hostname, r.ip_address
+            )),
+            Err(_) => {
+                notes.push("dns.hostname_resolution: a row is not an object; ignored".to_string())
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Write `dns.hostname_resolution` into a project options export.
+pub fn add_hostname_resolution_options(
+    options: &mut Value,
+    rows: &[webprobe_support::dns::HostnameOverride],
+) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let dns = root
+        .entry("dns")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(d) = dns.as_object_mut() {
+        d.insert(
+            "hostname_resolution".into(),
+            serde_json::to_value(rows).unwrap_or_default(),
+        );
+    }
+}
+
 /// Write `connections.timeouts` into a project options export.
 pub fn add_timeouts_options(options: &mut Value, t: &webprobe_support::dns::Timeouts) {
     let Some(root) = options.as_object_mut() else {
@@ -2286,6 +2346,7 @@ pub fn apply_project_options(
                 | "project_options"
                 | "target"
                 | "connections"
+                | "dns"
                 | "sessions"
                 | "sequencer"
         ) {
@@ -3324,6 +3385,53 @@ mod tests {
 
     /// `connections.timeouts` is read from either place Burp puts it and
     /// written back in Burp's key names.
+    #[test]
+    fn hostname_resolution_round_trips_through_a_project_options_file() {
+        use webprobe_support::dns::HostnameOverride;
+        let rows = vec![
+            HostnameOverride {
+                enabled: true,
+                hostname: "app.example".into(),
+                ip_address: "127.0.0.1".into(),
+            },
+            HostnameOverride {
+                enabled: false,
+                hostname: "six.example".into(),
+                ip_address: "::1".into(),
+            },
+        ];
+        let mut out = json!({});
+        add_hostname_resolution_options(&mut out, &rows);
+        assert_eq!(
+            out["dns"]["hostname_resolution"][0]["ip_address"],
+            "127.0.0.1"
+        );
+        let mut notes = Vec::new();
+        assert_eq!(
+            hostname_resolution_from_options(&out, &mut notes),
+            Some(rows.clone())
+        );
+        let nested = json!({"project_options": out});
+        assert_eq!(
+            hostname_resolution_from_options(&nested, &mut notes),
+            Some(rows)
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        // No list: nothing to apply. An unusable row is left out and noted.
+        assert_eq!(
+            hostname_resolution_from_options(&json!({"dns": {}}), &mut notes),
+            None
+        );
+        let odd = json!({"dns": {"hostname_resolution": [
+            {"enabled": true, "hostname": "a.example", "ip_address": "nowhere"},
+            {"enabled": true, "hostname": "b.example", "ip_address": "10.0.0.2"}
+        ]}});
+        let read = hostname_resolution_from_options(&odd, &mut notes).unwrap();
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].hostname, "b.example");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+    }
+
     #[test]
     fn connection_timeouts_round_trip_through_a_project_options_file() {
         let mut notes = Vec::new();
