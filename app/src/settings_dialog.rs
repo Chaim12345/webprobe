@@ -467,7 +467,12 @@ fn manage_menu(app: &mut App, ui: &mut Ui) {
             .map_err(|e| e.to_string())
             .and_then(|settings| {
                 let current = snapshot(app)?;
-                install(app, &crate::project::apply_settings(&current, &settings))
+                // Installing settings resets traffic logging, as opening a
+                // project does; what this session set stays in force.
+                let logging = webprobe_core::traffic_log::settings(&app.shared);
+                let installed = install(app, &crate::project::apply_settings(&current, &settings));
+                webprobe_core::traffic_log::set(&app.shared, logging);
+                installed
             });
         match result {
             Ok(()) => toast(

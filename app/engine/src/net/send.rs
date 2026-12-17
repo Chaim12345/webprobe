@@ -123,6 +123,7 @@ pub fn send_raw_with(
             (None, None) => send_from(shared, ctx, host, port, &authed, None),
         };
         request = std::borrow::Cow::Owned(authed);
+        super::platform_auth::resent(shared, host, port, false, &up);
     }
     if let Some(tool) = hook_tool {
         super::tool_hooks::after_receive(shared, tool, &hook_svc, &request, &mut up, &mut hook_ann);

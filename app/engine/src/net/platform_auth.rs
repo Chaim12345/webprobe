@@ -233,19 +233,38 @@ fn digest_value(c: &Credential, challenge: &Challenge, nc: u32, request: &[u8]) 
 }
 
 /// Where the challenge of `scheme` starts in a `WWW-Authenticate` value:
-/// at its start, or after a comma when one line carries several.
+/// at its start, or after a comma when one line carries several. Text
+/// inside a quoted string is not a challenge.
 fn challenge_at(value: &str, scheme: &str) -> Option<usize> {
     let lower = value.to_ascii_lowercase();
-    let mut from = 0;
-    while let Some(i) = lower[from..].find(scheme).map(|i| from + i) {
-        let before = lower[..i].trim_end();
-        let after = lower[i + scheme.len()..].chars().next();
-        if (before.is_empty() || before.ends_with(','))
-            && after.is_none_or(|c| c.is_whitespace() || c == ',')
-        {
-            return Some(i);
+    let bytes = lower.as_bytes();
+    let (mut quoted, mut escaped, mut boundary) = (false, false, true);
+    for (i, b) in bytes.iter().enumerate() {
+        if quoted {
+            match b {
+                _ if escaped => escaped = false,
+                b'\\' => escaped = true,
+                b'"' => quoted = false,
+                _ => {}
+            }
+            continue;
         }
-        from = i + scheme.len();
+        match b {
+            b'"' => quoted = true,
+            b',' => boundary = true,
+            b if b.is_ascii_whitespace() => {}
+            _ => {
+                if boundary
+                    && lower[i..].starts_with(scheme)
+                    && bytes
+                        .get(i + scheme.len())
+                        .is_none_or(|c| c.is_ascii_whitespace() || *c == b',')
+                {
+                    return Some(i);
+                }
+                boundary = false;
+            }
+        }
     }
     None
 }
@@ -254,6 +273,23 @@ fn challenge_at(value: &str, scheme: &str) -> Option<usize> {
 /// learned over TLS is not presented over plain HTTP on the same port.
 fn key(host: &str, port: u16, tls: bool) -> (String, u16, bool) {
     (host.to_ascii_lowercase(), port, tls)
+}
+
+/// The response to a request [`answer`] sent again: a server that took
+/// the answer may have its nonce renewed later.
+pub(crate) fn resent(shared: &Shared, host: &str, port: u16, tls: bool, up: &Upstream) {
+    let status = up
+        .resp
+        .as_deref()
+        .and_then(|r| r.split(|b| *b == b' ').nth(1).map(<[u8]>::to_vec));
+    if status.as_deref().is_some_and(|s| s != b"401")
+        && let Some(Remembered::Digest { accepted, .. }) = slot(shared)
+            .challenged
+            .lock()
+            .get_mut(&key(host, port, tls))
+    {
+        *accepted = true;
+    }
 }
 
 /// A request to a server that already challenged, with an answer added;
@@ -353,23 +389,40 @@ pub(crate) fn answer(
         }
         return None;
     };
+    let mut challenged = slot.challenged.lock();
     if preempted {
-        // An answer that was refused is given again only for a nonce the
-        // server calls stale, or a new nonce after it accepted the old one
-        // (a restarted server). Otherwise the password is wrong.
-        let renew = challenge.stale
-            || matches!(
-                slot.challenged.lock().get(&key),
-                Some(Remembered::Digest { challenge: old, accepted: true, .. })
-                    if old.nonce != challenge.nonce
-            );
-        if !renew {
-            forget();
-            return None;
+        // The nonce the refused request was answered with.
+        let sent = authorization_of(request).unwrap_or_default();
+        let used = |nonce: &str| sent.contains(&format!("nonce=\"{nonce}\""));
+        match challenged.get_mut(&key) {
+            // Another request renewed the nonce while this one was out:
+            // answer with the one now remembered.
+            Some(Remembered::Digest {
+                challenge: current,
+                nc,
+                ..
+            }) if !used(&current.nonce) => {
+                *nc += 1;
+                let value = digest_value(&credential, current, *nc, request)?;
+                return with_authorization(request, &value);
+            }
+            // Refused with the remembered nonce: answered again only when
+            // the server calls it stale, or offers a new one after having
+            // accepted this one (a restarted server). Otherwise the
+            // password is wrong.
+            Some(Remembered::Digest {
+                challenge: current,
+                accepted,
+                ..
+            }) if challenge.stale || (*accepted && current.nonce != challenge.nonce) => {}
+            _ => {
+                challenged.remove(&key);
+                return None;
+            }
         }
     }
     let value = digest_value(&credential, &challenge, 1, request)?;
-    slot.challenged.lock().insert(
+    challenged.insert(
         key,
         Remembered::Digest {
             challenge,
@@ -619,6 +672,16 @@ mod tests {
         assert!(answer_preempted(&shared, &next, &ok).is_none());
         let renewed = answer_preempted(&shared, &next, &digest("n3")).unwrap();
         assert!(authorization_of(&renewed).unwrap().contains("nonce=\"n3\""));
+        // A request that was out while the nonce was renewed is answered
+        // with the remembered one, and nothing is forgotten.
+        let late = answer_preempted(&shared, &next, &digest("n4")).unwrap();
+        assert!(authorization_of(&late).unwrap().contains("nonce=\"n3\""));
+        // The re-send being accepted counts as acceptance.
+        resent(&shared, "app.example", 80, false, &ok);
+        let next = preemptive(&shared, "app.example", 80, REQUEST).unwrap();
+        let renewed = answer_preempted(&shared, &next, &digest("n5")).unwrap();
+        assert!(authorization_of(&renewed).unwrap().contains("nonce=\"n5\""));
+        let digest = |_: &str| digest("n5");
         // The same nonce refused again is the password, not the nonce.
         let next = preemptive(&shared, "app.example", 80, REQUEST).unwrap();
         assert!(answer_preempted(&shared, &next, &digest("n3")).is_none());
@@ -657,6 +720,14 @@ mod tests {
         assert_eq!(challenge_at("Basic realm=\"x\"", "basic"), Some(0));
         assert_eq!(challenge_at("Digest realm=\"basic stuff\"", "basic"), None);
         assert_eq!(challenge_at("Bearer, BasicPlus x", "basic"), None);
+        assert_eq!(
+            challenge_at("Digest realm=\"a, Basic b\", nonce=\"n\"", "basic"),
+            None
+        );
+        assert_eq!(
+            challenge_at("Digest realm=\"a\\\", Basic b\"", "basic"),
+            None
+        );
         let shared = Shared::in_memory();
         set(&shared, auth("app.example", "basic"));
         let line = response(
