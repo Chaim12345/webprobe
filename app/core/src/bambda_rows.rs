@@ -233,10 +233,19 @@ pub const SITE_MAP_CRAWL_ID: u64 = 1 << 62;
 /// The site map's contents as Bambda rows: the newest `cap` of the proxy
 /// history's rows and the crawler's, a crawl row under its id plus
 /// [`SITE_MAP_CRAWL_ID`].
-pub fn site_map_snapshot(history: &[HistEntry], crawl: &[HistEntry], cap: usize) -> Snapshot {
+///
+/// Each row carries the `issues` raised at its host and path, for the
+/// script's `node.issues()`; they replace the row's notes, which a site
+/// map script has no way to read.
+pub fn site_map_snapshot(
+    history: &[HistEntry],
+    crawl: &[HistEntry],
+    issues: &[webprobe_support::issues::ScanIssue],
+    cap: usize,
+) -> Snapshot {
     let mut snap = Snapshot {
         stamp: Stamp {
-            rows: history.len() + crawl.len(),
+            rows: history.len() + crawl.len() + issues.len(),
             last_id: history.last().map(|e| e.id).unwrap_or(0),
         },
         ..Snapshot::default()
@@ -249,12 +258,52 @@ pub fn site_map_snapshot(history: &[HistEntry], crawl: &[HistEntry], cap: usize)
         match history_row(entry) {
             Some(mut row) => {
                 row.id = id;
+                if let Some(item) = row.item.as_mut() {
+                    item["notes"] = site_map_issues(entry, issues).into();
+                }
                 snap.rows.push(row);
             }
             None => snap.skipped.push(id),
         }
     }
     snap
+}
+
+/// The issues at `entry`'s host and path, packed for the site map wrapper.
+fn site_map_issues(entry: &HistEntry, issues: &[webprobe_support::issues::ScanIssue]) -> String {
+    let path = |p: &str| p.split(['?', '#']).next().unwrap_or_default().to_string();
+    let at = path(&entry.path);
+    let scheme = if entry.https { "https" } else { "http" };
+    let rows: Vec<[String; 5]> = issues
+        .iter()
+        .filter(|i| i.host.eq_ignore_ascii_case(&entry.host) && path(&i.path) == at)
+        .map(|i| {
+            let severity = match i.sev.to_ascii_lowercase().as_str() {
+                "high" => "HIGH",
+                "medium" => "MEDIUM",
+                "low" => "LOW",
+                _ => "INFORMATION",
+            };
+            let confidence = match i.confidence.to_ascii_lowercase().as_str() {
+                "certain" => "CERTAIN",
+                "tentative" => "TENTATIVE",
+                _ => "FIRM",
+            };
+            let base = i
+                .base_url
+                .clone()
+                .filter(|u| u.contains("://"))
+                .unwrap_or_else(|| format!("{scheme}://{}{}", entry.host, at));
+            [
+                i.name.clone(),
+                severity.to_string(),
+                confidence.to_string(),
+                base,
+                i.detail.clone(),
+            ]
+        })
+        .collect();
+    crate::bambda::pack_site_map_issues(rows.iter().map(|r| r.each_ref().map(String::as_str)))
 }
 
 #[cfg(test)]
@@ -428,10 +477,31 @@ mod tests {
     fn a_site_map_snapshot_holds_proxy_and_crawl_rows_apart() {
         let proxy = [history_entry(1, b"GET /a HTTP/1.1\r\n\r\n", None)];
         let crawl = [history_entry(1, b"GET /b HTTP/1.1\r\n\r\n", None)];
-        let snap = site_map_snapshot(&proxy, &crawl, 10);
+        let snap = site_map_snapshot(&proxy, &crawl, &[], 10);
         let ids: Vec<u64> = snap.rows.iter().map(|r| r.id).collect();
         assert_eq!(ids, vec![1 | SITE_MAP_CRAWL_ID, 1]);
         assert_eq!(snap.stamp.rows, 2);
-        assert_eq!(site_map_snapshot(&proxy, &crawl, 1).rows.len(), 1);
+        assert_eq!(site_map_snapshot(&proxy, &crawl, &[], 1).rows.len(), 1);
+
+        // A row carries the issues at its host and path, and only those.
+        let issue = |host: &str, path: &str| webprobe_support::issues::ScanIssue {
+            name: "SQL injection".into(),
+            sev: "high".into(),
+            confidence: "Certain".into(),
+            host: host.into(),
+            path: path.into(),
+            detail: "d".into(),
+            ..Default::default()
+        };
+        let issues = [
+            issue(&proxy[0].host, &proxy[0].path),
+            issue("other.test", "/"),
+        ];
+        let snap = site_map_snapshot(&proxy[..1], &[], &issues, 10);
+        let notes = snap.rows[0].item.as_ref().unwrap()["notes"]
+            .as_str()
+            .unwrap();
+        assert_eq!(notes.matches("SQL injection").count(), 1, "{notes:?}");
+        assert!(notes.contains("\u{1f}HIGH\u{1f}CERTAIN\u{1f}"), "{notes:?}");
     }
 }

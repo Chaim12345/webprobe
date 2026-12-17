@@ -105,8 +105,11 @@ A view filter can be filed under the site map (`location: SITEMAP`, as Burp
 writes it). Its script gets `node` (`SiteMapNode`) and `utilities`, as in
 Burp, not `requestResponse`. The backend still evaluates HTTP exchanges, so
 the source is wrapped (`bambda::site_map_filter_source`): `node.url()` is the
-request's URL, `node.requestResponse()` its exchange, and `node.issues()` is
-an empty list, because the rows carry no issues. The Target site map's Bambda
+request's URL, `node.requestResponse()` its exchange, and `node.issues()` the
+issues raised at the row's host and path (name, detail, severity,
+confidence and base URL; no evidence messages). They travel packed in the
+row's notes (`bambda::pack_site_map_issues`), which a site map script has no
+other way to read. The Target site map's Bambda
 bar applies it to the proxy items and the crawl items; a crawl item's row id
 has `bambda_rows::SITE_MAP_CRAWL_ID` added, the two number their rows
 separately.
@@ -116,5 +119,5 @@ the editor lets a view filter or a custom column choose its table. Scripts
 filed under the three exchange tables are offered in all three; a site map
 filter is offered in the site map only.
 
-Not done: `node.issues()`, and a node for a folder or host that has no
-request of its own (Burp calls the script for those too).
+Not done: a node for a folder or host that has no request of its own (Burp
+calls the script for those too, with the issues of everything below it).

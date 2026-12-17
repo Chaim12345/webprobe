@@ -615,3 +615,37 @@ fn java_site_map_filter_reads_the_node() {
     assert_eq!(out[1].value, Some(serde_json::json!(false)), "{out:?}");
     assert!(out.iter().all(|r| r.error.is_none()), "{out:?}");
 }
+
+/// `node.issues()` holds the issues packed into the row.
+#[test]
+#[ignore = "requires JDK 17+ and a Montoya API jar; see docs/specs/R-16-bambda-backend.md"]
+fn java_site_map_filter_reads_the_nodes_issues() {
+    let (java, api) = runtime();
+    let script = r#"var issues = node.issues();
+        return issues.size() == 2
+            && issues.get(0).name().equals("SQL injection")
+            && issues.get(0).severity() == burp.api.montoya.scanner.audit.issues.AuditIssueSeverity.HIGH
+            && issues.get(0).confidence() == burp.api.montoya.scanner.audit.issues.AuditIssueConfidence.CERTAIN
+            && issues.get(0).baseUrl().equals("https://example.test/private")
+            && issues.get(0).detail().equals("in id")
+            && issues.get(1).severity() == burp.api.montoya.scanner.audit.issues.AuditIssueSeverity.INFORMATION;"#;
+    let source = webprobe_core::bambda::site_map_filter_source(script);
+    let p = Program::compile(&java, &api, Kind::Filter, &source, LIMIT).unwrap();
+    let mut rows = rows();
+    let url = "https://example.test/private";
+    let packed = webprobe_core::bambda::pack_site_map_issues([
+        ["SQL injection", "HIGH", "CERTAIN", url, "in id"],
+        ["Cookie without flag", "INFORMATION", "FIRM", url, ""],
+    ]);
+    rows[0].item = Some(serde_json::json!({
+        "id": 7, "host": "example.test", "port": 443, "secure": true, "notes": packed,
+    }));
+    // A row with notes that are not packed issues has none.
+    rows[1].item = Some(serde_json::json!({
+        "id": 8, "host": "example.test", "port": 443, "secure": true, "notes": "mine",
+    }));
+    let out = p.evaluate(&rows, LIMIT).unwrap();
+    assert!(out.iter().all(|r| r.error.is_none()), "{out:?}");
+    assert_eq!(out[0].value, Some(serde_json::json!(true)), "{out:?}");
+    assert_eq!(out[1].value, Some(serde_json::json!(false)), "{out:?}");
+}
