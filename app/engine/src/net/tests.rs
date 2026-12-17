@@ -6345,3 +6345,52 @@ fn incoming_proxy_headers_and_unsupported_encodings_are_stripped() {
         "{shown}"
     );
 }
+
+/// proxy.miscellaneous.suppress_burp_error_messages_in_browser: an
+/// unreachable server closes the client's connection with no error page;
+/// by default the proxy answers 502.
+#[test]
+fn suppressed_error_messages_close_the_connection_silently() {
+    use std::io::Read;
+    let run = |suppress: bool| -> Vec<u8> {
+        let shared = Shared::in_memory();
+        set_incoming_request_edits(
+            &shared,
+            IncomingRequestEdits {
+                suppress_error_messages: suppress,
+                ..Default::default()
+            },
+        );
+        // A port with no listener.
+        let dead = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = dead.local_addr().unwrap().port();
+        drop(dead);
+        let client_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client =
+            std::net::TcpStream::connect(client_listener.local_addr().unwrap()).unwrap();
+        let (mut accepted, _) = client_listener.accept().unwrap();
+        let req = format!("GET /x HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n").into_bytes();
+        engine::upstream_and_deliver(
+            &shared,
+            &mut accepted,
+            req,
+            port,
+            false,
+            ReqState::default(),
+        );
+        drop(accepted);
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut got = Vec::new();
+        let _ = client.read_to_end(&mut got);
+        assert_eq!(
+            shared.history.len(),
+            1,
+            "the failed exchange is still recorded"
+        );
+        got
+    };
+    assert!(String::from_utf8_lossy(&run(false)).starts_with("HTTP/1.1 502"));
+    assert!(run(true).is_empty());
+}

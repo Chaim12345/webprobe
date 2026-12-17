@@ -1601,6 +1601,9 @@ pub fn dispatch(
                     remove_unsupported_encodings: Some(
                         crate::net::incoming_request_edits(shared).remove_unsupported_encodings,
                     ),
+                    suppress_error_messages: Some(
+                        crate::net::incoming_request_edits(shared).suppress_error_messages,
+                    ),
                 },
             );
             // #633: which tools' traffic updates the cookie jar, and the
@@ -1769,7 +1772,10 @@ pub fn dispatch(
                 shared.ws.strip_extensions.store(v, Ordering::SeqCst);
                 switch_parts.push(format!("strip Sec-WebSocket-Extensions {}", if v { "on" } else { "off" }));
             }
-            if switches.strip_proxy_headers.is_some() || switches.remove_unsupported_encodings.is_some() {
+            if switches.strip_proxy_headers.is_some()
+                || switches.remove_unsupported_encodings.is_some()
+                || switches.suppress_error_messages.is_some()
+            {
                 let mut edits = crate::net::incoming_request_edits(shared);
                 if let Some(v) = switches.strip_proxy_headers {
                     edits.strip_proxy_headers = v;
@@ -1778,6 +1784,10 @@ pub fn dispatch(
                 if let Some(v) = switches.remove_unsupported_encodings {
                     edits.remove_unsupported_encodings = v;
                     switch_parts.push(format!("remove unsupported encodings {}", if v { "on" } else { "off" }));
+                }
+                if let Some(v) = switches.suppress_error_messages {
+                    edits.suppress_error_messages = v;
+                    switch_parts.push(format!("suppress error messages {}", if v { "on" } else { "off" }));
                 }
                 crate::net::set_incoming_request_edits(shared, edits);
             }

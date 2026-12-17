@@ -537,6 +537,10 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
             &mut m.remove_unsupported_encodings,
             "Remove unsupported encodings from Accept-Encoding headers in incoming requests",
         );
+        ui.checkbox(
+            &mut m.suppress_error_messages,
+            "Suppress WebProbe error messages in browser",
+        );
         if m != before {
             crate::net::set_incoming_request_edits(&app.shared, m);
         }

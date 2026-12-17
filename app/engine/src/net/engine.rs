@@ -1643,10 +1643,14 @@ pub fn upstream_and_deliver<S: ProxyIo>(
         }
         None => {
             let err = up.error.clone().unwrap_or_default();
-            let msg = format!(
-                "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nWebProbe: upstream failed: {err}"
-            );
-            let _ = stream.write_all(msg.as_bytes());
+            // proxy.miscellaneous.suppress_burp_error_messages_in_browser:
+            // the connection just closes.
+            if !super::incoming_request_edits(shared).suppress_error_messages {
+                let msg = format!(
+                    "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nWebProbe: upstream failed: {err}"
+                );
+                let _ = stream.write_all(msg.as_bytes());
+            }
             let note = up.error.clone().unwrap_or_else(|| "failed".into());
             record(
                 shared,

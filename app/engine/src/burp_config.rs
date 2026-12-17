@@ -1221,7 +1221,11 @@ pub struct ProxySwitches {
     pub strip_proxy_headers: Option<bool>,
     /// `proxy.miscellaneous.remove_unsupported_encodings_from_accept_encoding_headers_in_incoming_requests`
     pub remove_unsupported_encodings: Option<bool>,
+    /// `proxy.miscellaneous.suppress_burp_error_messages_in_browser`
+    pub suppress_error_messages: Option<bool>,
 }
+
+const SUPPRESS_ERRORS: &str = "suppress_burp_error_messages_in_browser";
 
 const STRIP_PROXY_HEADERS: &str = "strip_proxy_headers_in_incoming_requests";
 const REMOVE_UNSUPPORTED_ENCODINGS: &str =
@@ -1256,6 +1260,7 @@ pub fn add_proxy_switches(options: &mut Value, switches: ProxySwitches) {
             REMOVE_UNSUPPORTED_ENCODINGS,
             switches.remove_unsupported_encodings,
         ),
+        (SUPPRESS_ERRORS, switches.suppress_error_messages),
     ] {
         let Some(v) = value else { continue };
         let misc = p
@@ -1311,6 +1316,7 @@ pub fn proxy_switches_from_options(json: &Value, notes: &mut Vec<String>) -> Pro
                     STRIP_WS_EXTENSIONS => Some(&mut out.strip_ws_extensions),
                     STRIP_PROXY_HEADERS => Some(&mut out.strip_proxy_headers),
                     REMOVE_UNSUPPORTED_ENCODINGS => Some(&mut out.remove_unsupported_encodings),
+                    SUPPRESS_ERRORS => Some(&mut out.suppress_error_messages),
                     _ => None,
                 };
                 if let Some(slot) = slot {

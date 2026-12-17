@@ -4943,6 +4943,7 @@ mod tests {
                 incoming_request_edits: crate::net::IncomingRequestEdits {
                     strip_proxy_headers: false,
                     remove_unsupported_encodings: true,
+                    suppress_error_messages: true,
                 },
                 response_modification: webprobe_analysis::response_mod::ResponseModification {
                     unhide_hidden_form_fields: true,

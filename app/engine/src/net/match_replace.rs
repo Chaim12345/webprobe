@@ -154,6 +154,10 @@ pub struct IncomingRequestEdits {
     /// `remove_unsupported_encodings_from_accept_encoding_headers_in_incoming_requests`:
     /// keep only the encodings WebProbe can decode.
     pub remove_unsupported_encodings: bool,
+    /// `suppress_burp_error_messages_in_browser` (off): when the server
+    /// cannot be reached the client's connection is closed with no error
+    /// response from the proxy.
+    pub suppress_error_messages: bool,
 }
 
 impl Default for IncomingRequestEdits {
@@ -161,6 +165,7 @@ impl Default for IncomingRequestEdits {
         Self {
             strip_proxy_headers: true,
             remove_unsupported_encodings: true,
+            suppress_error_messages: false,
         }
     }
 }
@@ -269,6 +274,7 @@ mod incoming_request_edit_tests {
         let off = IncomingRequestEdits {
             strip_proxy_headers: false,
             remove_unsupported_encodings: false,
+            ..Default::default()
         };
         assert_eq!(off.apply(REQ.to_vec()), REQ);
         let only_strip = IncomingRequestEdits {
