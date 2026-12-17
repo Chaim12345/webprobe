@@ -111,6 +111,64 @@ fn save_current(app: &mut App) -> Result<(), String> {
         .map_err(|e| format!("the current project could not be saved ({e})"))
 }
 
+/// A project file being read off the UI thread.
+pub struct Opening {
+    pub path: String,
+    result: std::sync::Arc<
+        webprobe_core::sync::Mutex<Option<Result<webprobe_core::project::ProjectData, String>>>,
+    >,
+}
+
+/// [`open`] without holding up the window: the file is read and checked
+/// on a worker thread, and [`poll_opening`] switches over when it is
+/// ready. A second open while one is being read is refused.
+pub fn open_in_background(app: &mut App, path: &str) -> Result<(), String> {
+    if let Some(o) = &app.proj.opening {
+        return Err(format!("{} is still being opened", o.path));
+    }
+    let result = std::sync::Arc::new(webprobe_core::sync::Mutex::new(None));
+    let (slot, file) = (result.clone(), std::path::PathBuf::from(path));
+    let read = move || {
+        let loaded = project_files::checked_load(&file)
+            .map(|(_, data)| data)
+            .map_err(String::from);
+        *slot.lock() = Some(loaded);
+    };
+    if webprobe_core::util::try_spawn_named("project-open", read).is_err() {
+        // No thread to read on: open on this one.
+        return open(app, path);
+    }
+    app.proj.status = format!("Opening {path}...");
+    app.proj.opening = Some(Opening {
+        path: path.to_string(),
+        result,
+    });
+    Ok(())
+}
+
+/// Finish an [`open_in_background`] once its file has been read; called
+/// every frame. Returns true while a project is still being read.
+pub fn poll_opening(app: &mut App) -> bool {
+    let Some(opening) = &app.proj.opening else {
+        return false;
+    };
+    let Some(loaded) = opening.result.lock().take() else {
+        return true;
+    };
+    let path = app.proj.opening.take().map(|o| o.path).unwrap_or_default();
+    match loaded.and_then(|data| switch_to(app, &path, data)) {
+        Ok(()) => {
+            app.proj.chooser.open = false;
+            app.proj.chooser.checked = None;
+        }
+        Err(e) => {
+            app.proj.status = e.clone();
+            feedback::toast(Level::Error, e);
+        }
+    }
+    false
+}
+
 /// Open an existing project after checking it. A damaged file is refused and
 /// the current session is left as it was. The destination is loaded into
 /// memory before anything about the running session changes; only an open
@@ -118,14 +176,59 @@ fn save_current(app: &mut App) -> Result<(), String> {
 /// before the load so that opening the file that is already current loads
 /// what the save just wrote, not the older on-disk state.
 pub fn open(app: &mut App, path: &str) -> Result<(), String> {
+    let (_, checked) = project_files::checked_load(std::path::Path::new(path))?;
+    switch_to(app, path, checked)
+}
+
+/// Leave the current session for the project at `path`, whose file was
+/// just read as `checked`.
+fn switch_to(
+    app: &mut App,
+    path: &str,
+    checked: webprobe_core::project::ProjectData,
+) -> Result<(), String> {
     let p = std::path::Path::new(path);
-    project_files::check(p)?;
+    // Saving the session being left can only change the file being opened
+    // when they are the same file; any other project is read once.
+    let same_file = match (
+        std::fs::canonicalize(p),
+        std::fs::canonicalize(&app.proj.path),
+    ) {
+        (Ok(a), Ok(b)) => a == b || same_inode(&a, &b),
+        // The current project has no file yet: nothing to collide with.
+        (Ok(_), Err(_)) if !taken(&app.proj.path) => false,
+        // Not resolvable: read again, as if it could be the same.
+        _ => true,
+    };
     save_current(app)?;
-    let data = webprobe_core::project::load(p).map_err(|e| format!("{path}: {e}"))?;
+    let data = if same_file {
+        drop(checked);
+        webprobe_core::project::load(p).map_err(|e| format!("{path}: {e}"))?
+    } else {
+        checked
+    };
     app.proj.path = path.to_string();
     crate::project_io::apply_project(app, &data, true);
     after_switch(app, path, "Opened project");
     Ok(())
+}
+
+/// Two names of one file (hard links): a database project is written in
+/// place, so a save through one name changes the other.
+fn same_inode(a: &std::path::Path, b: &std::path::Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        matches!(
+            (std::fs::metadata(a), std::fs::metadata(b)),
+            (Ok(x), Ok(y)) if x.dev() == y.dev() && x.ino() == y.ino()
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (a, b);
+        false
+    }
 }
 
 /// Something is at `path`, a dangling symlink included (a save would write
@@ -310,7 +413,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     .clicked()
                 {
                     let p = path.clone();
-                    action = Some(Box::new(move |app| open(app, &p)));
+                    action = Some(Box::new(move |app| open_in_background(app, &p)));
                 }
                 let name = app.proj.chooser.name.trim().to_string();
                 if ui
@@ -356,6 +459,12 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 .size(12.0)
                 .color(theme::ink_dim()),
             );
+            if let Some(o) = &app.proj.opening {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    ui.label(RichText::new(format!("Opening {}...", o.path)).size(12.0));
+                });
+            }
             if let Some((p, r)) = &app.proj.chooser.checked {
                 let (text, colour) = match r {
                     Ok(s) => (format!("{p}: {}", summary_line(s)), theme::ink_dim()),
@@ -549,7 +658,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                             .clicked()
                         {
                             let path = p.clone();
-                            action = Some(Box::new(move |app| open(app, &path)));
+                            action = Some(Box::new(move |app| open_in_background(app, &path)));
                         }
                     });
                 }
@@ -557,6 +666,8 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         });
     if let Some(f) = action {
         match f(app) {
+            // An open still being read keeps the chooser up until it ends.
+            Ok(()) if app.proj.opening.is_some() => {}
             Ok(()) => {
                 app.proj.chooser.open = false;
                 app.proj.chooser.checked = None;
@@ -595,6 +706,43 @@ mod tests {
 
     use super::*;
     use crate::{logger, net, project, scan};
+
+    /// Open on a worker thread: the session switches when the file has
+    /// been read, a second open meanwhile is refused, and a file that
+    /// cannot be read leaves the session as it was.
+    #[test]
+    fn a_background_open_switches_when_the_file_is_read() {
+        let (mut app, dir) = session_with_traffic("bg-open");
+        let other = dir.join("other.json");
+        let data = project::ProjectData {
+            project_id: "the-other-project".into(),
+            ..Default::default()
+        };
+        project::save(&other, &data).unwrap();
+        let before = app.proj.path.clone();
+
+        let target = other.display().to_string();
+        open_in_background(&mut app, &target).unwrap();
+        assert!(open_in_background(&mut app, &target).is_err());
+        assert_eq!(
+            app.proj.path, before,
+            "nothing switches until the read ends"
+        );
+        let started = std::time::Instant::now();
+        while poll_opening(&mut app) {
+            assert!(started.elapsed() < std::time::Duration::from_secs(30));
+            std::thread::yield_now();
+        }
+        assert_eq!(app.proj.path, target);
+        assert!(app.proj.opening.is_none() && app.shared.history.is_empty());
+
+        let missing = dir.join("missing.json").display().to_string();
+        open_in_background(&mut app, &missing).unwrap();
+        while poll_opening(&mut app) {
+            std::thread::yield_now();
+        }
+        assert_eq!(app.proj.path, target, "a failed open changes nothing");
+    }
 
     fn session_with_traffic(name: &str) -> (App, std::path::PathBuf) {
         let dir =

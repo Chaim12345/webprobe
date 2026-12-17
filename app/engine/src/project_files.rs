@@ -83,6 +83,12 @@ impl From<CheckError> for String {
 /// the header, version and JSON must all be sound. A damaged file is
 /// reported, never half-loaded.
 pub fn check(path: &Path) -> Result<Summary, CheckError> {
+    checked_load(path).map(|(summary, _)| summary)
+}
+
+/// [`check`], keeping what was read: a caller that goes on to open the
+/// project does not have to read the file a second time.
+pub fn checked_load(path: &Path) -> Result<(Summary, crate::project::ProjectData), CheckError> {
     let bytes = std::fs::metadata(path)
         .map_err(|source| CheckError::Open {
             path: path.display().to_string(),
@@ -90,14 +96,15 @@ pub fn check(path: &Path) -> Result<Summary, CheckError> {
         })?
         .len();
     let data = crate::project::load(path)?;
-    Ok(Summary {
+    let summary = Summary {
         version: data.version,
         saved_at: data.saved_at,
         history: data.history.len(),
         issues: data.issues.len(),
         repeater_tabs: data.repeaters.len(),
         bytes,
-    })
+    };
+    Ok((summary, data))
 }
 
 #[cfg(test)]
