@@ -26,6 +26,8 @@ pub const INTRUDER_MAX_PAYLOADS: usize = 64;
 /// The longest payload a generator may make, and the most padding digits.
 const GENERATED_PAYLOAD_MAX_BYTES: usize = 64 * 1024;
 const GENERATED_MIN_DIGITS_MAX: usize = 64;
+/// The longest text argument of a processing rule.
+const PROCESSING_TEXT_MAX_BYTES: usize = 256;
 
 /// Why a `payload_generators` entry was refused, in words for the caller.
 #[derive(Debug)]
@@ -238,6 +240,124 @@ fn generated_set(spec: &serde_json::Value) -> Result<Vec<String>, GeneratorError
     Ok(set)
 }
 
+/// The payload-processing rules of a `payload_processing` array, applied
+/// in order to every payload set. Each entry is `{rule: NAME, ...}`:
+/// `prefix`/`suffix` (`text`), `match_replace` (`regex`, `replacement`),
+/// `substring` (`offset`, `length`), `reverse`, `lowercase`, `uppercase`,
+/// `hash` (`algorithm`, as Burp names it), `base64_encode`,
+/// `base64_decode`, `url_encode_all`, `url_encode_key`, `html_encode`,
+/// `hex_encode`, `skip_if_matches` (`regex`) and `make_unique`. Rules
+/// that reach a Collaborator server or an extension are not offered.
+fn processing_rules(
+    specs: &[serde_json::Value],
+) -> Result<Vec<intruder::Processor>, GeneratorError> {
+    use intruder::Processor;
+    specs
+        .iter()
+        .map(|spec| {
+            // Rule text is short: a replacement runs once per match.
+            let text = |key: &str| {
+                spec.get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .filter(|t| t.len() <= PROCESSING_TEXT_MAX_BYTES)
+            };
+            let size = |key: &str| {
+                spec.get(key)
+                    .and_then(serde_json::Value::as_u64)
+                    .and_then(|n| usize::try_from(n).ok())
+            };
+            let rule = text("rule")
+                .ok_or_else(|| GeneratorError("a payload_processing entry needs a rule".into()))?;
+            let need = |what: &str| {
+                GeneratorError(format!(
+                    "the {rule} rule needs {what} (text of at most {PROCESSING_TEXT_MAX_BYTES} bytes)"
+                ))
+            };
+            Ok(match rule {
+                "prefix" => Processor::AddPrefix(text("text").ok_or_else(|| need("text"))?.into()),
+                "suffix" => Processor::AddSuffix(text("text").ok_or_else(|| need("text"))?.into()),
+                "match_replace" => Processor::MatchReplace {
+                    regex: text("regex")
+                        .ok_or_else(|| need("regex and replacement"))?
+                        .into(),
+                    replacement: text("replacement")
+                        .ok_or_else(|| need("regex and replacement"))?
+                        .into(),
+                },
+                "substring" => Processor::SubstringLen {
+                    offset: size("offset").ok_or_else(|| need("offset and length"))?,
+                    length: size("length").ok_or_else(|| need("offset and length"))?,
+                },
+                "reverse" => Processor::Reverse,
+                "lowercase" => Processor::Lowercase,
+                "uppercase" => Processor::Uppercase,
+                "hash" => {
+                    Processor::Hash(text("algorithm").ok_or_else(|| need("algorithm"))?.into())
+                }
+                "base64_encode" => Processor::Base64Encode,
+                "base64_decode" => Processor::Base64Decode,
+                "url_encode_all" => Processor::UrlEncodeAll,
+                "url_encode_key" => Processor::UrlEncodeKey,
+                "html_encode" => Processor::HtmlEncode,
+                "hex_encode" => Processor::HexEncode,
+                "skip_if_matches" => Processor::SkipIfMatches {
+                    regex: text("regex").ok_or_else(|| need("regex"))?.into(),
+                },
+                "make_unique" => Processor::MakeUnique { max: 0 },
+                other => {
+                    return Err(GeneratorError(format!(
+                        "unknown payload_processing rule '{other}'"
+                    )));
+                }
+            })
+        })
+        .collect()
+}
+
+/// The sets with `rules` applied; refused when a regex does not compile,
+/// a set is left empty or a payload grows past the length limit. Each
+/// rule runs on one payload at a time and its result is measured before
+/// the next, so a replacement that multiplies a payload is stopped at one
+/// payload's worth of memory.
+fn processed_sets(
+    mut sets: Vec<Vec<String>>,
+    rules: &[intruder::Processor],
+) -> Result<Vec<Vec<String>>, GeneratorError> {
+    let too_long = || {
+        GeneratorError(format!(
+            "payload_processing makes a payload over {GENERATED_PAYLOAD_MAX_BYTES} bytes"
+        ))
+    };
+    for (i, rule) in rules.iter().enumerate() {
+        let one = std::slice::from_ref(rule);
+        let compiled = intruder::CompiledRules::new(one)
+            .map_err(|(_, e)| GeneratorError(format!("payload_processing rule {}: {e}", i + 1)))?;
+        for set in &mut sets {
+            let next = if matches!(rule, intruder::Processor::MakeUnique { .. }) {
+                compiled.run_set(set)
+            } else {
+                let mut next = Vec::with_capacity(set.len());
+                for payload in set.iter() {
+                    for out in compiled.run_set(std::slice::from_ref(payload)) {
+                        if out.len() > GENERATED_PAYLOAD_MAX_BYTES {
+                            return Err(too_long());
+                        }
+                        next.push(out);
+                    }
+                }
+                next
+            };
+            if next.is_empty() {
+                return Err(GeneratorError(
+                    "payload_processing leaves a payload set empty".into(),
+                ));
+            }
+            *set = next;
+        }
+    }
+    Ok(sets)
+}
+
 /// The shown cut of a payload in the results table.
 const PAYLOAD_SHOWN: usize = 60;
 
@@ -345,6 +465,22 @@ pub fn attack(
             "bad_args",
             format!("intruder.attack takes at most {INTRUDER_MAX_PAYLOADS} payloads"),
         );
+    }
+    // `payload_processing` runs on every set, after it is built.
+    match args.get("payload_processing") {
+        None | Some(serde_json::Value::Null) => {}
+        Some(serde_json::Value::Array(specs)) if specs.len() <= 32 => {
+            sets = match processing_rules(specs).and_then(|rules| processed_sets(sets, &rules)) {
+                Ok(sets) => sets,
+                Err(e) => return reject("bad_args", format!("intruder.attack: {e}")),
+            };
+        }
+        Some(_) => {
+            return reject(
+                "bad_args",
+                "intruder.attack: payload_processing is an array of at most 32 rules".into(),
+            );
+        }
     }
     let parsed = match Template::parse(&template) {
         Ok(t) => t,
@@ -587,6 +723,38 @@ mod tests {
             ["3", "2", "1"]
         );
         assert!(generated_set(&json!({"type": "numbers", "from": 1})).is_err());
+        // Processing rules run in order on a whole set.
+        let rules = processing_rules(&[
+            json!({"rule": "skip_if_matches", "regex": "^b"}),
+            json!({"rule": "uppercase"}),
+            json!({"rule": "prefix", "text": "id="}),
+            json!({"rule": "base64_encode"}),
+        ])
+        .unwrap();
+        let sets =
+            processed_sets(vec![vec!["ab".into(), "ba".into(), "c".into()]], &rules).unwrap();
+        assert_eq!(sets, [["aWQ9QUI=", "aWQ9Qw=="]]);
+        let md5 = processing_rules(&[json!({"rule": "hash", "algorithm": "MD5"})]).unwrap();
+        assert_eq!(
+            processed_sets(vec![vec!["abc".into()]], &md5).unwrap(),
+            [["900150983cd24fb0d6963f7d28e17f72"]]
+        );
+        // A bad regex, an emptied set, an oversized result and rules that
+        // reach outside the payload are refused.
+        let bad =
+            processing_rules(&[json!({"rule": "match_replace", "regex": "(", "replacement": ""})])
+                .unwrap();
+        assert!(processed_sets(vec![vec!["a".into()]], &bad).is_err());
+        let all = processing_rules(&[json!({"rule": "skip_if_matches", "regex": "."})]).unwrap();
+        assert!(processed_sets(vec![vec!["a".into()]], &all).is_err());
+        let grow = processing_rules(&[
+            json!({"rule": "match_replace", "regex": "a", "replacement": "a".repeat(200)}),
+        ])
+        .unwrap();
+        assert!(processed_sets(vec![vec!["a".repeat(600)]], &grow).is_err());
+        for rule in ["collaborator", "extension", "ReplaceCollaborator"] {
+            assert!(processing_rules(&[json!({"rule": rule})]).is_err());
+        }
         assert!(generated_set(&json!({"type": "list", "items": []})).is_err());
     }
 }
