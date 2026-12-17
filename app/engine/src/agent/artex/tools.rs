@@ -202,7 +202,7 @@ pub fn worker_specs() -> Vec<ToolSpec> {
                     "payloads": arr_prop("payload strings", "string"),
                     "attack_type": str_prop("sniper (default), battering_ram, pitchfork or cluster_bomb"),
                     "payload_sets": json!({ "type": "array", "items": { "type": "array", "items": { "type": "string" } }, "description": "one payload set per position, for pitchfork and cluster_bomb, in place of payloads" }),
-                    "payload_generators": json!({ "type": "array", "items": { "type": "object" }, "description": "one generator per payload set, in place of payloads and payload_sets: {type: numbers, from, to, step?, min_digits?, hex?} (with hex, from, to and step are hex text), {type: brute_forcer, charset, min_len, max_len}, {type: character_blocks, base, min_len, max_len, step?}, {type: null, count} or {type: list, items}" }),
+                    "payload_generators": json!({ "type": "array", "items": { "type": "object" }, "description": "one generator per payload set, in place of payloads and payload_sets: {type: numbers, from, to, step?, min_digits?, hex?} (with hex, from, to and step are hex text), {type: brute_forcer, charset, min_len, max_len}, {type: character_blocks, base, min_len, max_len, step?}, {type: \"null\", count} or {type: list, items}; numbers are whole, a payload is at most 64 KiB" }),
                     "grep": str_prop("optional response substring"),
                 }),
                 &["host", "port"],

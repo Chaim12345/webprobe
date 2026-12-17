@@ -23,13 +23,10 @@ use super::{ToolResult, counted_send_result};
 /// The payload cap per attack (the sends budget bounds it as well).
 pub const INTRUDER_MAX_PAYLOADS: usize = 64;
 
-/// One payload set from a `payload_generators` entry: `numbers` (`from`,
-/// `to`, optional `step` and `min_digits`, `hex`), `brute_forcer`
-/// (`charset`, `min_len`, `max_len`), `character_blocks` (`base`,
-/// `min_len`, `max_len`, optional `step`), `null` (`count`) or `list`
-/// (`items`). Sources that read a file or call an extension are not
-/// offered here: the caller names the payloads, not a path. The size is
-/// checked before anything is generated.
+/// The longest payload a generator may make, and the most padding digits.
+const GENERATED_PAYLOAD_MAX_BYTES: usize = 64 * 1024;
+const GENERATED_MIN_DIGITS_MAX: usize = 64;
+
 /// Why a `payload_generators` entry was refused, in words for the caller.
 #[derive(Debug)]
 struct GeneratorError(String);
@@ -40,86 +37,205 @@ impl std::fmt::Display for GeneratorError {
     }
 }
 
+/// One payload set from a `payload_generators` entry: `numbers` (whole
+/// `from` and `to`, optional `step` and `min_digits`, `hex`),
+/// `brute_forcer` (`charset`, `min_len`, `max_len`), `character_blocks`
+/// (`base`, `min_len`, `max_len`, optional `step`), `null` (`count`) or
+/// `list` (`items`). Sources that read a file or call an extension are not
+/// offered here: the caller names the payloads, not a path.
+///
+/// The caller is an agent over the API, so the count and the payload
+/// length are worked out from the arguments and refused here, before a
+/// payload source is built: the sources themselves count by generating.
 fn generated_set(spec: &serde_json::Value) -> Result<Vec<String>, GeneratorError> {
     use webprobe_intruder::intruder::{NumText, NumberBase, PayloadSource};
     let text = |key: &str| spec.get(key).and_then(serde_json::Value::as_str);
-    let number = |key: &str| spec.get(key).and_then(serde_json::Value::as_u64);
-    let size = |key: &str| number(key).and_then(|n| usize::try_from(n).ok());
-    // A bound given as a number or as text. With `hex`, bounds and step are
-    // hex text as in Burp ("a" to "14"), so pass them as strings.
-    let bound = |key: &str| -> Option<NumText> {
-        match spec.get(key)? {
-            serde_json::Value::Number(n) => Some(NumText(n.to_string())),
-            serde_json::Value::String(s) => Some(NumText(s.clone())),
-            _ => None,
-        }
+    let size = |key: &str| {
+        spec.get(key)
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
     };
     let kind =
         text("type").ok_or_else(|| GeneratorError("a payload generator needs a type".into()))?;
     let need = |what: &str| GeneratorError(format!("the {kind} generator needs {what}"));
+    let too_many = |count: u128| {
+        GeneratorError(format!(
+            "the {kind} generator makes {count} payloads; intruder.attack takes at most {INTRUDER_MAX_PAYLOADS}"
+        ))
+    };
+    let too_long = || {
+        GeneratorError(format!(
+            "the {kind} generator makes a payload over {GENERATED_PAYLOAD_MAX_BYTES} bytes"
+        ))
+    };
+    let none = || GeneratorError(format!("the {kind} generator makes no payloads"));
+    let cap = INTRUDER_MAX_PAYLOADS as u128;
     let source = match kind {
-        "numbers" => PayloadSource::Numbers {
-            random: false,
-            from: bound("from").ok_or_else(|| need("from and to"))?,
-            to: bound("to").ok_or_else(|| need("from and to"))?,
-            step: bound("step").unwrap_or_else(|| NumText("1".into())),
-            how_many: 0,
-            base: if spec.get("hex").and_then(serde_json::Value::as_bool) == Some(true) {
-                NumberBase::Hex
+        "numbers" => {
+            let hex = spec.get("hex").and_then(serde_json::Value::as_bool) == Some(true);
+            // A whole number given as a JSON number or as text; with
+            // `hex` the text is hex, as in Burp ("a" to "14").
+            let bound = |key: &str| -> Option<Result<(i128, String), GeneratorError>> {
+                let raw = match spec.get(key)? {
+                    serde_json::Value::Number(n) => n.to_string(),
+                    serde_json::Value::String(s) => s.trim().to_string(),
+                    _ => String::new(),
+                };
+                let read = if hex {
+                    u64::from_str_radix(&raw, 16).ok().map(i128::from)
+                } else {
+                    raw.parse::<i64>().ok().map(i128::from)
+                };
+                Some(read.map(|n| (n, raw)).ok_or_else(|| {
+                    GeneratorError(format!(
+                        "the numbers generator takes whole numbers; {key} is not one"
+                    ))
+                }))
+            };
+            let (from, from_text) = bound("from").ok_or_else(|| need("from and to"))??;
+            let (to, to_text) = bound("to").ok_or_else(|| need("from and to"))??;
+            let (step, step_text) = bound("step").unwrap_or_else(|| Ok((1, "1".into())))?;
+            let min_digits = size("min_digits").unwrap_or(1);
+            if min_digits > GENERATED_MIN_DIGITS_MAX {
+                return Err(GeneratorError(format!(
+                    "the numbers generator pads to at most {GENERATED_MIN_DIGITS_MAX} digits"
+                )));
+            }
+            let count = if step > 0 && to >= from {
+                ((to - from) / step + 1) as u128
+            } else if step < 0 && to <= from {
+                ((from - to) / -step + 1) as u128
             } else {
-                NumberBase::Decimal
-            },
-            min_digits: size("min_digits").unwrap_or(1),
-            max_int_digits: 127,
-            fraction_digits: 0,
-            max_fraction_digits: 0,
-        },
-        "brute_forcer" => PayloadSource::BruteForcer {
-            charset: text("charset")
-                .ok_or_else(|| need("charset, min_len and max_len"))?
-                .into(),
-            min_len: size("min_len").ok_or_else(|| need("charset, min_len and max_len"))?,
-            max_len: size("max_len").ok_or_else(|| need("charset, min_len and max_len"))?,
-        },
-        "character_blocks" => PayloadSource::CharacterBlocks {
-            base: text("base")
-                .ok_or_else(|| need("base, min_len and max_len"))?
-                .into(),
-            min_len: size("min_len").ok_or_else(|| need("base, min_len and max_len"))?,
-            max_len: size("max_len").ok_or_else(|| need("base, min_len and max_len"))?,
-            step: size("step").unwrap_or(1).max(1),
-        },
-        "null" => PayloadSource::NullPayloads {
-            count: size("count").ok_or_else(|| need("count"))?,
-            indefinite: false,
-        },
-        "list" => PayloadSource::SimpleList {
-            items: spec
+                0
+            };
+            if count == 0 {
+                return Err(none());
+            }
+            if count > cap {
+                return Err(too_many(count));
+            }
+            PayloadSource::Numbers {
+                random: false,
+                from: NumText(from_text),
+                to: NumText(to_text),
+                step: NumText(step_text),
+                how_many: 0,
+                base: if hex {
+                    NumberBase::Hex
+                } else {
+                    NumberBase::Decimal
+                },
+                min_digits,
+                max_int_digits: 127,
+                fraction_digits: 0,
+                max_fraction_digits: 0,
+            }
+        }
+        "brute_forcer" => {
+            let charset = text("charset").ok_or_else(|| need("charset, min_len and max_len"))?;
+            let min_len = size("min_len").ok_or_else(|| need("charset, min_len and max_len"))?;
+            let max_len = size("max_len").ok_or_else(|| need("charset, min_len and max_len"))?;
+            let symbols = charset.chars().count() as u128;
+            if symbols == 0 || min_len == 0 || max_len < min_len {
+                return Err(none());
+            }
+            // Even a one-symbol charset makes one payload a length, so
+            // more lengths than the cap is already too many.
+            if max_len - min_len >= INTRUDER_MAX_PAYLOADS {
+                return Err(too_many((max_len - min_len) as u128 + 1));
+            }
+            if max_len > GENERATED_PAYLOAD_MAX_BYTES / 4 {
+                return Err(too_long());
+            }
+            let mut count: u128 = 0;
+            for len in min_len..=max_len {
+                let of_len = u32::try_from(len)
+                    .ok()
+                    .and_then(|len| symbols.checked_pow(len))
+                    .unwrap_or(u128::MAX);
+                count = count.saturating_add(of_len);
+                if count > cap {
+                    return Err(too_many(count));
+                }
+            }
+            PayloadSource::BruteForcer {
+                charset: charset.into(),
+                min_len,
+                max_len,
+            }
+        }
+        "character_blocks" => {
+            let base = text("base").ok_or_else(|| need("base, min_len and max_len"))?;
+            let min_len = size("min_len").ok_or_else(|| need("base, min_len and max_len"))?;
+            let max_len = size("max_len").ok_or_else(|| need("base, min_len and max_len"))?;
+            let step = size("step").unwrap_or(1).max(1);
+            if base.is_empty() || max_len < min_len {
+                return Err(none());
+            }
+            // A block is cut to its length in characters, four bytes each
+            // at most.
+            if max_len > GENERATED_PAYLOAD_MAX_BYTES / 4 {
+                return Err(too_long());
+            }
+            let count = ((max_len - min_len) / step) as u128 + 1;
+            if count > cap {
+                return Err(too_many(count));
+            }
+            PayloadSource::CharacterBlocks {
+                base: base.into(),
+                min_len,
+                max_len,
+                step,
+            }
+        }
+        "null" => {
+            let count = size("count").ok_or_else(|| need("count"))?;
+            if count == 0 {
+                return Err(none());
+            }
+            if count > INTRUDER_MAX_PAYLOADS {
+                return Err(too_many(count as u128));
+            }
+            PayloadSource::NullPayloads {
+                count,
+                indefinite: false,
+            }
+        }
+        "list" => {
+            let items = spec
                 .get("items")
                 .and_then(serde_json::Value::as_array)
-                .ok_or_else(|| need("items"))?
+                .ok_or_else(|| need("items"))?;
+            if items.is_empty() {
+                return Err(none());
+            }
+            if items.len() > INTRUDER_MAX_PAYLOADS {
+                return Err(too_many(items.len() as u128));
+            }
+            let items = items
                 .iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect(),
-        },
+                .map(|v| v.as_str().map(str::to_string))
+                .collect::<Option<Vec<String>>>()
+                .ok_or_else(|| need("items that are all strings"))?;
+            PayloadSource::SimpleList { items }
+        }
         other => {
             return Err(GeneratorError(format!(
                 "unknown payload generator '{other}' (numbers, brute_forcer, character_blocks, null, list)"
             )));
         }
     };
-    let count = source.len();
-    if count == 0 {
-        return Err(GeneratorError(format!(
-            "the {kind} generator makes no payloads"
-        )));
+    let set = source.generate();
+    if set.is_empty() {
+        return Err(none());
     }
-    if count > INTRUDER_MAX_PAYLOADS {
-        return Err(GeneratorError(format!(
-            "the {kind} generator makes {count} payloads; intruder.attack takes at most {INTRUDER_MAX_PAYLOADS}"
-        )));
+    if set.len() > INTRUDER_MAX_PAYLOADS {
+        return Err(too_many(set.len() as u128));
     }
-    Ok(source.generate())
+    if set.iter().any(|p| p.len() > GENERATED_PAYLOAD_MAX_BYTES) {
+        return Err(too_long());
+    }
+    Ok(set)
 }
 
 /// The shown cut of a payload in the results table.
@@ -191,6 +307,16 @@ pub fn attack(
         .map(|a| a.iter().map(strings).collect())
         .unwrap_or_default();
     // `payload_generators` builds each set here, in place of both.
+    if args
+        .get("payload_generators")
+        .is_some_and(|g| !g.is_null() && !g.is_array())
+    {
+        return reject(
+            "bad_args",
+            "intruder.attack: payload_generators is an array, one generator per payload set"
+                .to_string(),
+        );
+    }
     if let Some(generators) = args
         .get("payload_generators")
         .and_then(serde_json::Value::as_array)
@@ -437,6 +563,29 @@ mod tests {
             let refused = generated_set(&json!({"type": kind, "path": "/etc/passwd"}));
             assert!(refused.unwrap_err().0.contains("unknown payload generator"));
         }
+        // Sizes are refused from the arguments, before a source is built:
+        // each of these would loop or allocate without end otherwise.
+        for spec in [
+            json!({"type": "brute_forcer", "charset": "ab", "min_len": 1, "max_len": u64::MAX}),
+            json!({"type": "brute_forcer", "charset": "a", "min_len": 2_000_000_000u64, "max_len": 2_000_000_000u64}),
+            json!({"type": "brute_forcer", "charset": "ab", "min_len": 4_294_967_296u64, "max_len": 4_294_967_296u64}),
+            json!({"type": "brute_forcer", "charset": "ab", "min_len": 0, "max_len": 0}),
+            json!({"type": "character_blocks", "base": "A", "min_len": 4_000_000_000u64, "max_len": 4_000_000_000u64}),
+            json!({"type": "character_blocks", "base": "A", "min_len": 0, "max_len": 1_000_000_000_000u64}),
+            json!({"type": "numbers", "from": 1, "to": 1, "min_digits": 10_000_000_000u64}),
+            json!({"type": "numbers", "from": 1, "to": 999_999_999}),
+            json!({"type": "numbers", "from": "abc", "to": 5}),
+            json!({"type": "numbers", "from": 0, "to": 1, "step": 0.1}),
+            json!({"type": "numbers", "from": 1, "to": 5, "step": 0}),
+            json!({"type": "null", "count": u64::MAX}),
+            json!({"type": "list", "items": ["a", 1]}),
+        ] {
+            assert!(generated_set(&spec).is_err(), "{spec}");
+        }
+        assert_eq!(
+            generated_set(&json!({"type": "numbers", "from": 3, "to": 1, "step": -1})).unwrap(),
+            ["3", "2", "1"]
+        );
         assert!(generated_set(&json!({"type": "numbers", "from": 1})).is_err());
         assert!(generated_set(&json!({"type": "list", "items": []})).is_err());
     }
