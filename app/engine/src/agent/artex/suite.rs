@@ -218,6 +218,21 @@ pub fn specs() -> Vec<ToolSpec> {
             schema(json!({}), &[]),
         ),
         ToolSpec::new(
+            "logger_rows",
+            "What the tools sent (Repeater, Intruder, Scanner, extensions, the API's own sends), oldest first: the last 5000 exchanges a window-less instance keeps for the Logger. In the desktop app the Logger tab collects them, so this is empty there. tool and host filter; with messages true each row carries its request and response text.",
+            schema(
+                json!({
+                    "tool": str_prop("only this tool, e.g. Scanner"),
+                    "host": str_prop("only this host"),
+                    "offset": int_prop("rows to skip, default 0"),
+                    "limit": int_prop("rows to return, default 100, at most 1000"),
+                    "messages": bool_prop("include request and response text, default false"),
+                    "max_bytes": int_prop("bound on each message, default 16384"),
+                }),
+                &[],
+            ),
+        ),
+        ToolSpec::new(
             "organizer_list",
             "The Organizer's items: id, name, tool, status, note, host and message sizes.",
             schema(json!({}), &[]),
@@ -341,6 +356,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
             Ok(json!({"removed": removed}).to_string())
         }
         "ca_certificate" => Ok(json!({"pem": ctx.shared.mitm.ca_pem()}).to_string()),
+        "logger_rows" => logger_rows(ctx.shared, args),
         "organizer_list" => organizer_list(ctx.shared),
         "organizer_add" => organizer_add(ctx.shared, args),
         "organizer_update" => organizer_update(ctx.shared, args),
@@ -398,6 +414,54 @@ fn bridge(shared: &Arc<Shared>, op: &str, args: &Value) -> ToolReply {
     crate::ext_calls::dispatch(shared, "api", op, args)
         .map(|out| out.to_string())
         .map_err(|e| ToolError(e.to_string()))
+}
+
+fn logger_rows(shared: &Arc<Shared>, args: &Value) -> ToolReply {
+    let text = |name: &str| args.get(name).and_then(Value::as_str);
+    let number =
+        |name: &str, default: u64| args.get(name).and_then(Value::as_u64).unwrap_or(default);
+    let (tool, host) = (text("tool"), text("host"));
+    let offset = number("offset", 0) as usize;
+    let limit = number("limit", 100).min(1000) as usize;
+    let max = number("max_bytes", 16_384) as usize;
+    let messages = args
+        .get("messages")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let kept: Vec<_> = shared
+        .ui_events
+        .tool_exchanges()
+        .into_iter()
+        .filter(|x| tool.is_none_or(|t| x.tool.eq_ignore_ascii_case(t)))
+        .filter(|x| host.is_none_or(|h| x.host.eq_ignore_ascii_case(h)))
+        .collect();
+    let rows: Vec<Value> = kept
+        .iter()
+        .skip(offset)
+        .take(limit)
+        .map(|x| {
+            let mut row = json!({
+                "time": x.ts,
+                "tool": x.tool,
+                "method": x.method,
+                "host": x.host,
+                "port": x.port,
+                "https": x.https,
+                "path": x.path,
+                "status": x.status,
+                "request_bytes": x.req_len,
+                "response_bytes": x.resp_len,
+                "mime": x.mime,
+                "task": x.task,
+            });
+            if messages {
+                row["request"] = bounded(&x.request, max);
+                row["response"] = x.response.as_deref().map(|r| bounded(r, max)).into();
+            }
+            row
+        })
+        .collect();
+    Ok(json!({"total": kept.len(), "rows": rows}).to_string())
 }
 
 fn organizer_list(shared: &Arc<Shared>) -> ToolReply {
