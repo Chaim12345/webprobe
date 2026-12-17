@@ -6,6 +6,7 @@
 //! dedicated worker that claims queued agent tasks, and the production
 //! model seam. The card itself is `src/agent_card.rs`.
 
+pub mod artex;
 pub mod call;
 pub mod journal;
 pub mod r#loop;

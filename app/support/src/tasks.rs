@@ -38,6 +38,19 @@ pub enum TaskKind {
     Agent(AgentSpec),
 }
 
+impl TaskKind {
+    /// A short stable name for the API/MCP/CLI surfaces.
+    pub fn label(&self) -> &'static str {
+        match self {
+            TaskKind::Audit(_) => "audit",
+            TaskKind::Single { .. } => "single",
+            TaskKind::CrawlAudit { .. } => "crawl_audit",
+            TaskKind::Crawl { .. } => "crawl",
+            TaskKind::Agent(_) => "agent",
+        }
+    }
+}
+
 /// An agentic task's specification (F-22 D1, design 5.1). The engine
 /// rebuilds the advanced-mode scope snapshot (the port named) from
 /// `scope_origins`; the budgets are the confirmed 5.6 caps, flattened.
