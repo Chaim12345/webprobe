@@ -220,9 +220,8 @@ impl CompareUi {
             shared.wake();
         })
         .expect("site map comparison thread");
+        // Earlier results stay until this run has its own.
         self.job = Some(job);
-        self.results = None;
-        self.sel = None;
         self.step = 3;
     }
 }
@@ -313,8 +312,18 @@ pub fn window(app: &mut crate::App, ctx: &egui::Context) {
     match finished {
         Some(Some(res)) => {
             match res {
-                Ok(rows) => st.results = Some(rows),
-                Err(e) => crate::feedback::toast(crate::feedback::Level::Error, e),
+                Ok(rows) => {
+                    st.results = Some(rows);
+                    st.sel = None;
+                }
+                Err(e) => {
+                    // Back to the last wizard page, settings as they were.
+                    st.step = 2;
+                    crate::feedback::toast(
+                        crate::feedback::Level::Error,
+                        format!("Site map comparison: {e}"),
+                    );
+                }
             }
             st.job = None;
         }
