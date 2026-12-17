@@ -1252,7 +1252,20 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     // Burp's "Show response in browser" / "Request in browser" URLs
     // (http://burpsuite/show/N, /repeat/N): WebProbe serves the same under
     // http://webprobe.
-    if host.eq_ignore_ascii_case("webprobe")
+    let web_interface = !incoming_request_edits(shared).disable_web_interface;
+    if !web_interface
+        && (host.eq_ignore_ascii_case("webprobe") || host.eq_ignore_ascii_case("burpsuite"))
+    {
+        // Said once a run: a browser asks for the page, its icon and more.
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SAID.swap(true, Ordering::SeqCst) {
+            shared.log(&format!(
+                "The web interface is disabled (Proxy settings): {host} is not answered here"
+            ));
+        }
+    }
+    if web_interface
+        && host.eq_ignore_ascii_case("webprobe")
         && let Some(resp) = browser_item_response(shared, &path_of(&parts))
     {
         let _ = stream.write_all(&resp);
@@ -1263,13 +1276,15 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     // Burp answers `http://burpsuite` itself: the browser must already be
     // proxying through the listener, and the page it returns is where the CA
     // certificate is downloaded. WebProbe does the same at http://webprobe.
-    if let Some(resp) = webprobe_setup_page::setup_page::local_response(
-        &host,
-        &path_of(&parts),
-        shared.listen.proxy_port.load(Ordering::SeqCst),
-        shared.mitm.ca_pem(),
-        &shared.mitm.ca_der(),
-    ) {
+    if web_interface
+        && let Some(resp) = webprobe_setup_page::setup_page::local_response(
+            &host,
+            &path_of(&parts),
+            shared.listen.proxy_port.load(Ordering::SeqCst),
+            shared.mitm.ca_pem(),
+            &shared.mitm.ca_der(),
+        )
+    {
         let _ = stream.write_all(&resp);
         let _ = stream.flush();
         let status = String::from_utf8_lossy(&resp)

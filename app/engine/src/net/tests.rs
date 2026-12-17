@@ -3637,6 +3637,42 @@ fn setup_host_is_served_locally_instead_of_upstream() {
     t.join().unwrap();
 }
 
+/// Burp's "Disable web interface at http://burpsuite": the proxy stops
+/// answering the setup host itself, so the request goes on like any other
+/// (here to a host that does not resolve).
+#[test]
+fn setup_host_is_not_served_when_the_web_interface_is_disabled() {
+    let shared = Shared::in_memory();
+    let mut edits = incoming_request_edits(&shared);
+    edits.disable_web_interface = true;
+    set_incoming_request_edits(&shared, edits);
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = proxy.local_addr().unwrap().port();
+    let proxy_shared = shared.clone();
+    let t = std::thread::spawn(move || {
+        let (stream, _) = proxy.accept().unwrap();
+        handle_conn(proxy_shared, stream);
+    });
+    let mut client = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(30)))
+        .unwrap();
+    write!(
+        client,
+        "GET http://webprobe/webprobe-ca.pem HTTP/1.1\r\nHost: webprobe\r\nConnection: close\r\n\r\n"
+    )
+    .unwrap();
+    let mut response = Vec::new();
+    let _ = client.read_to_end(&mut response);
+    let text = String::from_utf8_lossy(&response);
+    // With the interface on this path returns the CA certificate.
+    assert!(!text.contains("BEGIN CERTIFICATE"), "{text}");
+    t.join().unwrap();
+    let log = shared.events.lock().join("\n");
+    assert!(log.contains("The web interface is disabled"), "{log}");
+    assert!(!log.contains("Served the local setup page"), "{log}");
+}
+
 /// PIPELINE-FIX: two requests coalesced in one client write are two separate
 /// exchanges: each is rewritten to origin form, forwarded on its own and
 /// recorded in history. Before the fix, read_request returned both requests

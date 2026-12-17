@@ -1286,6 +1286,7 @@ pub fn apply_proxy_message_options(
         || switches.http10_to_client.is_some()
         || switches.unpack_responses.is_some()
         || switches.unpack_requests.is_some()
+        || switches.disable_web_interface.is_some()
     {
         let mut edits = crate::net::incoming_request_edits(shared);
         switches.apply_more(&mut edits);
@@ -1385,6 +1386,17 @@ pub fn apply_proxy_message_options(
             }
         }
         applied.push("cookie jar tools".to_string());
+    }
+    if let Some(users) = cookie_jar_users_from_options(json, notes) {
+        applied.push(format!(
+            "cookie jar used by: {}",
+            if users.is_empty() {
+                "no tool".to_string()
+            } else {
+                users.join(", ")
+            }
+        ));
+        shared.session.cookie_jar.lock().apply_to = users;
     }
     applied
 }
@@ -1505,6 +1517,8 @@ pub struct ProxySwitches {
     pub unpack_responses: Option<bool>,
     /// `proxy.miscellaneous.unpack_gzip_deflate_in_requests`
     pub unpack_requests: Option<bool>,
+    /// `proxy.miscellaneous.disable_web_interface`
+    pub disable_web_interface: Option<bool>,
 }
 
 impl ProxySwitches {
@@ -1531,6 +1545,9 @@ impl ProxySwitches {
         if let Some(v) = self.unpack_requests {
             edits.unpack_requests = v;
         }
+        if let Some(v) = self.disable_web_interface {
+            edits.disable_web_interface = v;
+        }
     }
 }
 
@@ -1541,6 +1558,7 @@ const HTTP10_TO_SERVER: &str = "use_http_10_in_requests_to_server";
 const HTTP10_TO_CLIENT: &str = "use_http_10_in_responses_to_client";
 const UNPACK_RESPONSES: &str = "unpack_gzip_deflate_in_responses";
 const UNPACK_REQUESTS: &str = "unpack_gzip_deflate_in_requests";
+const DISABLE_WEB_INTERFACE: &str = "disable_web_interface";
 
 const PROXY_KEEP_ALIVE: &str = "use_http1_keep_alive";
 
@@ -1551,6 +1569,29 @@ const REMOVE_UNSUPPORTED_ENCODINGS: &str =
     "remove_unsupported_encodings_from_accept_encoding_headers_in_incoming_requests";
 
 const STRIP_WS_EXTENSIONS: &str = "strip_sec_websocket_extensions_headers_in_incoming_requests";
+
+/// Every [`ProxySwitches`] value in force, for an export.
+pub fn proxy_switches_in_force(shared: &Shared) -> ProxySwitches {
+    use std::sync::atomic::Ordering::SeqCst;
+    let edits = crate::net::incoming_request_edits(shared);
+    ProxySwitches {
+        match_replace_in_scope_only: Some(crate::net::mr_in_scope_only(shared)),
+        ws_match_replace_in_scope_only: Some(shared.ws.rules_in_scope_only.load(SeqCst)),
+        strip_ws_extensions: Some(shared.ws.strip_extensions.load(SeqCst)),
+        strip_proxy_headers: Some(edits.strip_proxy_headers),
+        remove_unsupported_encodings: Some(edits.remove_unsupported_encodings),
+        suppress_error_messages: Some(edits.suppress_error_messages),
+        use_http1_keep_alive: Some(edits.use_http1_keep_alive),
+        connection_close_on_responses: Some(edits.connection_close_on_responses),
+        disable_logging: Some(edits.disable_logging),
+        disable_out_of_scope_logging: Some(edits.disable_out_of_scope_logging),
+        http10_to_server: Some(edits.http10_to_server),
+        http10_to_client: Some(edits.http10_to_client),
+        unpack_responses: Some(edits.unpack_responses),
+        unpack_requests: Some(edits.unpack_requests),
+        disable_web_interface: Some(edits.disable_web_interface),
+    }
+}
 
 /// Write the [`ProxySwitches`] that are set into `options.proxy`.
 pub fn add_proxy_switches(options: &mut Value, switches: ProxySwitches) {
@@ -1588,6 +1629,7 @@ pub fn add_proxy_switches(options: &mut Value, switches: ProxySwitches) {
         (HTTP10_TO_CLIENT, switches.http10_to_client),
         (UNPACK_RESPONSES, switches.unpack_responses),
         (UNPACK_REQUESTS, switches.unpack_requests),
+        (DISABLE_WEB_INTERFACE, switches.disable_web_interface),
     ] {
         let Some(v) = value else { continue };
         let misc = p
@@ -1896,6 +1938,7 @@ pub fn proxy_switches_from_options(json: &Value, notes: &mut Vec<String>) -> Pro
                     HTTP10_TO_CLIENT => Some(&mut out.http10_to_client),
                     UNPACK_RESPONSES => Some(&mut out.unpack_responses),
                     UNPACK_REQUESTS => Some(&mut out.unpack_requests),
+                    DISABLE_WEB_INTERFACE => Some(&mut out.disable_web_interface),
                     _ => None,
                 };
                 if let Some(slot) = slot {
@@ -1953,6 +1996,152 @@ pub fn add_cookie_jar_options(options: &mut Value, update_from: &[String]) {
     s.insert("cookie_jar".into(), Value::Object(jar));
 }
 
+/// The tools a Burp session handling rule may name that WebProbe's cookie
+/// jar can serve.
+const COOKIE_JAR_USERS: [&str; 5] = ["Target", "Scanner", "Repeater", "Intruder", "Sequencer"];
+
+/// `sessions.session_handling_rules` holding one rule, Burp's default
+/// "Use cookies from Burp's cookie jar", for the tools in `apply_to`; no
+/// rule when the list is empty. WebProbe's own session rules have no Burp
+/// shape here and are not written.
+pub fn add_cookie_jar_use_rule(options: &mut Value, apply_to: &[String]) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let sessions = root
+        .entry("sessions")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(s) = sessions.as_object_mut() else {
+        return;
+    };
+    let tools: Vec<&str> = COOKIE_JAR_USERS
+        .into_iter()
+        .filter(|t| apply_to.iter().any(|a| a == t))
+        .collect();
+    let rules = if tools.is_empty() {
+        json!([])
+    } else {
+        json!([{
+            "actions": [{"enabled": true, "match_cookies": "all_except", "type": "use_cookies"}],
+            "description": "Use cookies from Burp's cookie jar",
+            "enabled": true,
+            "exclude_from_scope": [],
+            "include_in_scope": [],
+            "named_params": [],
+            "restrict_scope_to_named_params": false,
+            "tools_scope": tools,
+            "url_scope": "all",
+            "url_scope_advanced_mode": false
+        }])
+    };
+    s.insert("session_handling_rules".into(), json!({ "rules": rules }));
+}
+
+/// The tools whose requests get the cookie jar's cookies, read from
+/// `sessions.session_handling_rules.rules` (top level or under
+/// `project_options`); None when the tree has no such list, or when it
+/// has enabled rules and none of them could be read (the tools then stay
+/// as they are, not cleared). Only the one rule shape WebProbe's cookie
+/// jar expresses is read: an enabled rule for all URLs whose only actions
+/// are `use_cookies`. Every other rule is reported in `notes` and
+/// skipped. The jar is never applied to the Proxy's own traffic, so that
+/// tool is reported too.
+pub fn cookie_jar_users_from_options(json: &Value, notes: &mut Vec<String>) -> Option<Vec<String>> {
+    const KEY: &str = "sessions.session_handling_rules";
+    let section = json
+        .pointer("/sessions/session_handling_rules")
+        .or_else(|| json.pointer("/project_options/sessions/session_handling_rules"))?;
+    let Some(section) = section.as_object() else {
+        notes.push(format!("{KEY} is not an object; ignored"));
+        return None;
+    };
+    for key in section.keys().filter(|k| *k != "rules") {
+        notes.push(format!("unsupported setting `{KEY}.{key}` ignored"));
+    }
+    let mut skipped = false;
+    let rules = match section.get("rules") {
+        Some(Value::Array(a)) => a,
+        Some(_) => {
+            notes.push(format!("{KEY}.rules is not a list; ignored"));
+            return None;
+        }
+        None => return None,
+    };
+    let mut tools: Vec<String> = Vec::new();
+    for (i, rule) in rules.iter().enumerate() {
+        let name = rule
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if rule.get("enabled").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let actions: Vec<&Value> = rule
+            .get("actions")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter(|x| x.get("enabled").and_then(Value::as_bool) != Some(false))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let only_cookies = !actions.is_empty()
+            && actions.iter().all(|a| {
+                a.get("type").and_then(Value::as_str) == Some("use_cookies")
+                    && matches!(
+                        a.get("match_cookies").and_then(Value::as_str),
+                        None | Some("all_except")
+                    )
+                    && a.get("cookie_names")
+                        .and_then(Value::as_array)
+                        .is_none_or(Vec::is_empty)
+            });
+        let all_urls = rule.get("url_scope").and_then(Value::as_str) == Some("all")
+            && rule
+                .get("restrict_scope_to_named_params")
+                .and_then(Value::as_bool)
+                != Some(true);
+        if !only_cookies || !all_urls {
+            notes.push(format!(
+                "{KEY}.rules[{i}] ({name}): only a rule that uses the cookie jar for all URLs is applied; skipped"
+            ));
+            skipped = true;
+            continue;
+        }
+        let Some(scope) = rule.get("tools_scope").and_then(Value::as_array) else {
+            notes.push(format!(
+                "{KEY}.rules[{i}] ({name}): tools_scope is not a list; skipped"
+            ));
+            skipped = true;
+            continue;
+        };
+        let before = tools.len();
+        let mut served = false;
+        for tool in scope.iter().filter_map(Value::as_str) {
+            served |= COOKIE_JAR_USERS.contains(&tool);
+            if !COOKIE_JAR_USERS.contains(&tool) {
+                notes.push(format!(
+                    "{KEY}.rules[{i}] ({name}): WebProbe's cookie jar does not serve {tool}; ignored"
+                ));
+            } else if !tools.iter().any(|t| t == tool) {
+                tools.push(tool.to_string());
+            }
+        }
+        // A rule only for tools the jar does not serve says nothing
+        // about the ones it does.
+        if !served && !scope.is_empty() && tools.len() == before {
+            skipped = true;
+        }
+    }
+    if skipped && tools.is_empty() {
+        notes.push(format!(
+            "{KEY}: no rule could be applied; the cookie jar's tools are left as they were"
+        ));
+        return None;
+    }
+    Some(tools)
+}
+
 /// The cookie-jar monitor switches an options tree names
 /// (`sessions.cookie_jar`, top level or under `project_options`): each
 /// WebProbe tool with the value given, only for the keys present. A wrong
@@ -1970,10 +2159,12 @@ pub fn cookie_jar_monitors_from_options(
         notes.push("sessions is not an object; ignored".to_string());
         return None;
     };
-    for key in sessions
-        .keys()
-        .filter(|k| *k != "cookie_jar" && *k != "macros")
-    {
+    for key in sessions.keys().filter(|k| {
+        !matches!(
+            k.as_str(),
+            "cookie_jar" | "macros" | "session_handling_rules"
+        )
+    }) {
         notes.push(format!("unsupported setting `sessions.{key}` ignored"));
     }
     let jar = match sessions.get("cookie_jar")? {
@@ -2664,6 +2855,8 @@ pub fn apply_project_options(
                 | "misc"
                 | "sessions"
                 | "sequencer"
+                | "logger"
+                | "repeater"
         ) {
             notes.push(format!("unsupported section `{section}` ignored"));
         }
@@ -5116,6 +5309,86 @@ mod intercept_rule_tests {
         assert_eq!(notes.len(), 2, "{notes:?}");
     }
 
+    /// The cookie jar's users follow the one rule shape WebProbe reads; a
+    /// list whose enabled rules are all unreadable leaves them alone.
+    #[test]
+    fn cookie_jar_users_follow_only_a_readable_rule() {
+        let rule = |scope: &str, tools: Value| {
+            json!({"description": "r", "url_scope": scope, "tools_scope": tools,
+                   "actions": [{"enabled": true, "type": "use_cookies"}]})
+        };
+        let tree = |rules: Value| json!({"project_options": {"sessions": {"session_handling_rules": {"rules": rules}}}});
+        let mut notes = Vec::new();
+        // No `enabled` key reads as on; the Proxy is reported, not kept.
+        assert_eq!(
+            cookie_jar_users_from_options(
+                &tree(json!([rule("all", json!(["Repeater", "Proxy"]))])),
+                &mut notes
+            ),
+            Some(vec!["Repeater".to_string()])
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("does not serve Proxy")),
+            "{notes:?}"
+        );
+        // An empty list, or only disabled rules: no tool uses the jar.
+        assert_eq!(
+            cookie_jar_users_from_options(&tree(json!([])), &mut notes),
+            Some(vec![])
+        );
+        let mut off = rule("all", json!(["Scanner"]));
+        off["enabled"] = json!(false);
+        assert_eq!(
+            cookie_jar_users_from_options(&tree(json!([off])), &mut notes),
+            Some(vec![])
+        );
+        // A rule only for a tool the jar does not serve changes nothing.
+        assert_eq!(
+            cookie_jar_users_from_options(
+                &tree(json!([rule("all", json!(["Proxy"]))])),
+                &mut notes
+            ),
+            None
+        );
+        // A narrower rule cannot be expressed: the tools stay as they were.
+        notes.clear();
+        assert_eq!(
+            cookie_jar_users_from_options(
+                &tree(json!([rule("suite", json!(["Scanner"]))])),
+                &mut notes
+            ),
+            None
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("left as they were")),
+            "{notes:?}"
+        );
+        // Through the config-file pass.
+        let shared = crate::net::Shared::in_memory();
+        apply_proxy_message_options(
+            &tree(json!([rule("suite", json!(["Scanner"]))])),
+            &shared,
+            &mut notes,
+        );
+        assert_eq!(
+            shared.session.cookie_jar.lock().apply_to,
+            vec!["Scanner".to_string()]
+        );
+        apply_proxy_message_options(
+            &tree(json!([rule("all", json!(["Intruder"]))])),
+            &shared,
+            &mut notes,
+        );
+        assert_eq!(
+            shared.session.cookie_jar.lock().apply_to,
+            vec!["Intruder".to_string()]
+        );
+        assert_eq!(
+            cookie_jar_users_from_options(&json!({"sessions": {}}), &mut notes),
+            None
+        );
+    }
+
     /// The headless `--config-file` path: one call applies every proxy
     /// message-handling section a tree carries, and nothing else changes.
     #[test]
@@ -5129,7 +5402,8 @@ mod intercept_rule_tests {
                 "strip_proxy_headers_in_incoming_requests": false,
                 "suppress_burp_error_messages_in_browser": true,
                 "use_http_10_in_requests_to_server": true,
-                "disable_web_interface": true
+                "disable_web_interface": true,
+                "include_agent_browser_traffic": true
             },
             "intercept_client_requests": {"rules": []},
             "intercept_server_responses": {"do_intercept": true}
@@ -5138,7 +5412,11 @@ mod intercept_rule_tests {
         assert_eq!(applied.len(), 4, "{applied:?}");
         // The switch WebProbe does not model is named.
         assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(notes[0].contains("disable_web_interface"), "{notes:?}");
+        assert!(
+            notes[0].contains("include_agent_browser_traffic"),
+            "{notes:?}"
+        );
+        assert!(crate::net::incoming_request_edits(&shared).disable_web_interface);
         assert!(crate::net::incoming_request_edits(&shared).http10_to_server);
         assert!(crate::net::response_modification(&shared).remove_all_javascript);
         let edits = crate::net::incoming_request_edits(&shared);

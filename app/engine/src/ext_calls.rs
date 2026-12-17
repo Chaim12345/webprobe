@@ -1604,36 +1604,12 @@ pub fn dispatch(
             crate::burp_config::add_tls_pass_through_options(&mut all, &shared.egress.tls_bypass.lock());
             crate::burp_config::add_proxy_switches(
                 &mut all,
-                crate::burp_config::ProxySwitches {
-                    match_replace_in_scope_only: Some(crate::net::mr_in_scope_only(shared)),
-                    ws_match_replace_in_scope_only: Some(shared.ws.rules_in_scope_only.load(Ordering::SeqCst)),
-                    strip_ws_extensions: Some(shared.ws.strip_extensions.load(Ordering::SeqCst)),
-                    strip_proxy_headers: Some(crate::net::incoming_request_edits(shared).strip_proxy_headers),
-                    remove_unsupported_encodings: Some(
-                        crate::net::incoming_request_edits(shared).remove_unsupported_encodings,
-                    ),
-                    suppress_error_messages: Some(
-                        crate::net::incoming_request_edits(shared).suppress_error_messages,
-                    ),
-                    use_http1_keep_alive: Some(
-                        crate::net::incoming_request_edits(shared).use_http1_keep_alive,
-                    ),
-                    connection_close_on_responses: Some(
-                        crate::net::incoming_request_edits(shared).connection_close_on_responses,
-                    ),
-                    disable_logging: Some(crate::net::incoming_request_edits(shared).disable_logging),
-                    disable_out_of_scope_logging: Some(
-                        crate::net::incoming_request_edits(shared).disable_out_of_scope_logging,
-                    ),
-                    http10_to_server: Some(crate::net::incoming_request_edits(shared).http10_to_server),
-                    http10_to_client: Some(crate::net::incoming_request_edits(shared).http10_to_client),
-                    unpack_responses: Some(crate::net::incoming_request_edits(shared).unpack_responses),
-                    unpack_requests: Some(crate::net::incoming_request_edits(shared).unpack_requests),
-                },
+                crate::burp_config::proxy_switches_in_force(shared),
             );
             // #633: which tools' traffic updates the cookie jar, and the
             // session macros (shape from a Burp 2026.7.3 export).
             crate::burp_config::add_cookie_jar_options(&mut all, &shared.session.cookie_jar.lock().update_from);
+            crate::burp_config::add_cookie_jar_use_rule(&mut all, &shared.session.cookie_jar.lock().apply_to);
             // connections.timeouts, as the desktop's project options export.
             crate::burp_config::add_timeouts_options(&mut all, &webprobe_support::dns::project_timeouts());
             crate::burp_config::add_hostname_resolution_options(&mut all, &webprobe_support::dns::hostname_overrides());
@@ -1682,6 +1658,9 @@ pub fn dispatch(
             crate::burp_config::apply_project_options(&tree, &mut listener, &mut http, &mut notes);
             if listener.port != current_listener.port || listener.running != current_listener.running {
                 notes.push("proxy listener settings are not changed by an extension".to_string());
+            }
+            if tree.get("logger").is_some() || tree.pointer("/project_options/logger").is_some() {
+                notes.push("unsupported section `logger` ignored: the Logger's capture filter is set in the desktop app".to_string());
             }
             crate::scan_config::apply_http_options(shared, &http);
             let streaming_line = {
@@ -1825,6 +1804,7 @@ pub fn dispatch(
                 || switches.http10_to_client.is_some()
                 || switches.unpack_responses.is_some()
                 || switches.unpack_requests.is_some()
+                || switches.disable_web_interface.is_some()
             {
                 let mut edits = crate::net::incoming_request_edits(shared);
                 let before = edits;
@@ -1869,6 +1849,10 @@ pub fn dispatch(
                     }
                 }
                 switch_parts.push(format!("cookie jar updated from: {}", if jar.update_from.is_empty() { "no tool".to_string() } else { jar.update_from.join(", ") }));
+            }
+            if let Some(users) = crate::burp_config::cookie_jar_users_from_options(&tree, &mut notes) {
+                switch_parts.push(format!("cookie jar used by: {}", if users.is_empty() { "no tool".to_string() } else { users.join(", ") }));
+                shared.session.cookie_jar.lock().apply_to = users;
             }
             if let Some(t) = crate::burp_config::timeouts_from_options(&tree, &mut notes) {
                 switch_parts.push(format!(
@@ -3108,7 +3092,7 @@ mod tests {
             )
         };
         import(
-            r#"{"proxy":{"match_replace_disable_out_of_scope":true,"miscellaneous":{"strip_sec_websocket_extensions_headers_in_incoming_requests":false,"disable_web_interface":true}}}"#,
+            r#"{"proxy":{"match_replace_disable_out_of_scope":true,"miscellaneous":{"strip_sec_websocket_extensions_headers_in_incoming_requests":false,"include_agent_browser_traffic":true}}}"#,
         )
         .unwrap();
         assert!(crate::net::mr_in_scope_only(&shared));
@@ -3123,8 +3107,9 @@ mod tests {
         assert!(!shared.ws.rules_in_scope_only.load(Ordering::SeqCst));
         let log = shared.events.lock().join("\n");
         assert!(
-            log.contains("unsupported setting `proxy.miscellaneous.disable_web_interface` ignored")
-                && log.contains("proxy.ws_match_replace_disable_out_of_scope is not true or false")
+            log.contains(
+                "unsupported setting `proxy.miscellaneous.include_agent_browser_traffic` ignored"
+            ) && log.contains("proxy.ws_match_replace_disable_out_of_scope is not true or false")
                 && log.contains(
                     "match and replace in-scope only on, strip Sec-WebSocket-Extensions off"
                 ),
@@ -3172,7 +3157,19 @@ mod tests {
                 &json!({ "json": text }),
             )
         };
-        import(r#"{"sessions":{"cookie_jar":{"monitor_repeater":true,"monitor_proxy":false,"monitor_extender":true,"monitor_scanner":"yes","made_up":true},"session_handling_rules":{"rules":[]}}}"#).unwrap();
+        import(r#"{"sessions":{"cookie_jar":{"monitor_repeater":true,"monitor_proxy":false,"monitor_extender":true,"monitor_scanner":"yes","made_up":true},"session_handling_rules":{"rules":[
+            {"enabled":true,"description":"jar","url_scope":"all","tools_scope":["Scanner","Repeater","Extender"],"actions":[{"enabled":true,"type":"use_cookies","match_cookies":"all_except"}]},
+            {"enabled":true,"description":"login","url_scope":"all","tools_scope":["Intruder"],"actions":[{"enabled":true,"type":"run_macro"}]},
+            {"enabled":false,"description":"off","url_scope":"all","tools_scope":["Proxy"],"actions":[{"enabled":true,"type":"use_cookies"}]}
+        ]}}}"#).unwrap();
+        assert_eq!(
+            shared.session.cookie_jar.lock().apply_to,
+            vec!["Scanner".to_string(), "Repeater".to_string()]
+        );
+        let rules =
+            &export(&shared)["project_options"]["sessions"]["session_handling_rules"]["rules"];
+        assert_eq!(rules[0]["tools_scope"], json!(["Scanner", "Repeater"]));
+        assert_eq!(rules[0]["actions"][0]["type"], "use_cookies");
         let from = shared.session.cookie_jar.lock().update_from.clone();
         assert_eq!(
             from,
@@ -3191,7 +3188,12 @@ mod tests {
                 )
                 && log.contains("sessions.cookie_jar.monitor_scanner is not true or false")
                 && log.contains("unsupported setting `sessions.cookie_jar.made_up` ignored")
-                && log.contains("unsupported setting `sessions.session_handling_rules` ignored")
+                && log.contains("cookie jar used by: Scanner, Repeater")
+                && log.contains("rules[0] (jar): WebProbe's cookie jar does not serve Extender")
+                && log.contains(
+                    "rules[1] (login): only a rule that uses the cookie jar for all URLs is applied"
+                )
+                && !log.contains("unsupported setting `sessions.session_handling_rules`")
                 && !log.contains("unsupported section `sessions`"),
             "{log}"
         );

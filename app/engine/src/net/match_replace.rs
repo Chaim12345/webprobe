@@ -202,6 +202,11 @@ pub struct IncomingRequestEdits {
     /// `automatically_update_content_length_header_when_the_response_is_edited`
     /// (on): the same for an edited response.
     pub update_response_length: bool,
+    /// `proxy.miscellaneous.disable_web_interface` (off): the proxy does
+    /// not answer `http://webprobe` (the setup page, the CA download and
+    /// the "show in browser" links) itself; such a request goes on like
+    /// any other.
+    pub disable_web_interface: bool,
 }
 
 /// Where the head of an edited message ends: the offset of its blank
@@ -457,6 +462,7 @@ impl Default for IncomingRequestEdits {
             fix_request_newlines: false,
             update_request_length: true,
             update_response_length: true,
+            disable_web_interface: false,
         }
     }
 }

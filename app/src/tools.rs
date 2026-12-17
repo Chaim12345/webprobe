@@ -1658,7 +1658,43 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     response.rules(),
                 );
             }
+            // The Proxy's message handling, as the API export writes it.
+            webprobe_core::burp_config::add_streaming_options(
+                &mut json,
+                &app.shared.streaming().lock(),
+            );
+            webprobe_core::burp_config::add_ws_intercept_options(
+                &mut json,
+                app.shared.ws.intercept_client.load(Ordering::SeqCst),
+                app.shared.ws.intercept_server.load(Ordering::SeqCst),
+                app.shared.ws.intercept_in_scope.load(Ordering::SeqCst),
+            );
+            webprobe_core::burp_config::add_proxy_switches(
+                &mut json,
+                webprobe_core::burp_config::proxy_switches_in_force(&app.shared),
+            );
+            webprobe_core::burp_config::add_request_intercept_rules(
+                &mut json,
+                app.shared.intercept.rules.lock().rules(),
+            );
+            webprobe_core::burp_config::add_response_intercept_options(
+                &mut json,
+                app.shared.intercept.response_rules.lock().rules(),
+            );
+            webprobe_core::burp_config::add_intercept_edit_switches(
+                &mut json,
+                &webprobe_core::net::incoming_request_edits(&app.shared),
+            );
+            webprobe_core::burp_config::add_response_modification_options(
+                &mut json,
+                &webprobe_core::net::response_modification(&app.shared),
+            );
             if let Some(proxy) = json.get_mut("proxy").and_then(serde_json::Value::as_object_mut) {
+                let rules = app.shared.ws.rules.lock().rules().to_vec();
+                proxy.insert(
+                    "ws_match_replace_rules".to_string(),
+                    serde_json::to_value(rules).unwrap_or_else(|_| serde_json::json!([])),
+                );
                 proxy.insert(
                     "http_history_display_filter".to_string(),
                     app.hist.filter.to_burp_options(),
@@ -1687,7 +1723,19 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
             }
             {
                 let macros = app.shared.session.macros.lock().clone();
-                let sessions = serde_json::json!({ "macros": webprobe_core::burp_config::export_macros(&macros) });
+                let mut sessions = serde_json::json!({ "macros": webprobe_core::burp_config::export_macros(&macros) });
+                // The cookie jar's tools, in Burp's two shapes.
+                let mut jar = serde_json::json!({});
+                {
+                    let j = app.shared.session.cookie_jar.lock();
+                    webprobe_core::burp_config::add_cookie_jar_options(&mut jar, &j.update_from);
+                    webprobe_core::burp_config::add_cookie_jar_use_rule(&mut jar, &j.apply_to);
+                }
+                if let (Some(s), Some(serde_json::Value::Object(j))) =
+                    (sessions.as_object_mut(), jar.get_mut("sessions").map(serde_json::Value::take))
+                {
+                    s.extend(j);
+                }
                 if let Some(po) = json
                     .as_object_mut()
                     .map(|root| root.entry("project_options").or_insert_with(|| serde_json::json!({})))
@@ -1808,92 +1856,18 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     {
                         webprobe_core::traffic_log::set(&app.shared, logging);
                     }
-                    if let Some(f) = json
-                        .pointer("/proxy/http_history_display_filter")
-                        .or_else(|| json.pointer("/project_options/proxy/http_history_display_filter"))
-                    {
-                        app.hist.filter.apply_burp_options(f, &mut notes);
-                        app.hist.cache_key.clear();
-                    }
-                    webprobe_core::burp_config::apply_sequencer_options(
-                        &json,
-                        &mut app.sequencer.settings,
-                        &mut app.sequencer.ignore_abnormal,
-                        &mut notes,
-                    );
+                    apply_view_options(app, &json, &mut notes);
                     if let Some(hosts) =
                         webprobe_core::burp_config::tls_pass_through_from_options(&json, &mut notes)
                     {
                         *app.shared.egress.tls_bypass.lock() = hosts;
                     }
-                    if let Some(f) = json
-                        .pointer("/target/filter")
-                        .or_else(|| json.pointer("/project_options/target/filter"))
-                    {
-                        app.target.site_filter.apply_burp_options(f, &mut notes);
-                    }
-                    {
-                        let cf = json
-                            .pointer("/logger/capture_filter")
-                            .or_else(|| json.pointer("/project_options/logger/capture_filter"));
-                        let l = &mut app.log.logger;
-                        // The capture rules: the keys the file names
-                        // change, the rest stay as they are.
-                        if let Some(rules) = cf.and_then(serde_json::Value::as_object) {
-                            let mut merged = serde_json::to_value(&l.capture).unwrap_or_default();
-                            merge_json(&mut merged, &serde_json::Value::Object(rules.clone()));
-                            match serde_json::from_value(merged) {
-                                Ok(capture) => l.capture = capture,
-                                Err(e) => notes.push(format!("logger.capture_filter: {e}; rules ignored")),
-                            }
-                        }
-                        if let Some(mb) = cf.and_then(|c| c.get("capture_memory_limit_mb")).and_then(serde_json::Value::as_u64) {
-                            l.memory_limit = usize::try_from(mb).unwrap_or(usize::MAX / (1024 * 1024)).saturating_mul(1024 * 1024);
-                        }
-                        for (key, slot) in [
-                            ("capture_requests_up_to", &mut l.request_cap),
-                            ("capture_responses_up_to", &mut l.response_cap),
-                        ] {
-                            if let Some(s) = cf
-                                .and_then(|c| c.pointer(&format!("/limit_request_response_size/{key}")))
-                                .and_then(serde_json::Value::as_str)
-                            {
-                                match crate::logger::parse_size_label(s) {
-                                    Some(n) => *slot = n,
-                                    None => notes.push(format!("logger.capture_filter.limit_request_response_size.{key} {s:?} is not a size; ignored")),
-                                }
-                            }
-                        }
-                    }
-                    if let Some(f) = json
-                        .pointer("/proxy/web_sockets_history_display_filter")
-                        .or_else(|| json.pointer("/project_options/proxy/web_sockets_history_display_filter"))
-                    {
-                        app.rops.ws_filter.apply_burp_options(f, &mut notes);
-                    }
-                    if let Some(m) = json.pointer("/project_options/sessions/macros") {
-                        let mut macros = app.shared.session.macros.lock().clone();
-                        webprobe_core::burp_config::apply_macros(m, &mut macros, &mut notes);
-                        *app.shared.session.macros.lock() = macros;
-                    }
-                    if let Some((request, response)) =
-                        webprobe_core::burp_config::match_replace_from_options(&json, &mut notes)
-                    {
-                        *app.shared.mr.request.lock() = std::sync::Arc::new(
-                            webprobe_core::rules::CompiledMrRules::new(request),
-                        );
-                        *app.shared.mr.response.lock() = std::sync::Arc::new(
-                            webprobe_core::rules::CompiledMrRules::new(response),
-                        );
-                    }
-                    let mut repeater =
-                        webprobe_core::burp_config::RepeaterOptions::default();
-                    if webprobe_core::burp_config::apply_repeater_options(
+                    for line in webprobe_core::burp_config::apply_proxy_message_options(
                         &json,
-                        &mut repeater,
+                        &app.shared,
                         &mut notes,
                     ) {
-                        app.rops.apply_options(&repeater);
+                        app.shared.log(&format!("Load project options: {line}"));
                     }
                     webprobe_core::resource_pool::apply_to(&app.shared, &json, &mut notes);
                     if let Ok(mut cfg) = webprobe_core::scan_library::parse_config(
@@ -1903,7 +1877,7 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     ) {
                         cfg.tree.as_object_mut().map(|m| m.remove("proxy"));
                         let refs = [&cfg];
-                        notes.extend(webprobe_core::scan_library::not_applied_options_import(&refs));
+                        notes.extend(webprobe_core::scan_library::not_applied_desktop_import(&refs));
                         let slot = webprobe_core::scan_config::shared_config(&app.shared);
                         let base = slot.lock().clone();
                         let applied = webprobe_core::scan_library::apply(
@@ -2022,6 +1996,82 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
         }
     });
     ui.data_mut(|d| d.insert_temp(opts_id, opts_path));
+}
+
+/// The view and tool settings of a project options tree that live in the
+/// desktop app, not the engine: the Proxy history, WebSockets history and
+/// site map display filters, the Logger's capture filter and limits, the
+/// Sequencer's analysis options and the Repeater's options. For "Load
+/// project options" and for `--config-file`.
+pub(crate) fn apply_view_options(app: &mut App, json: &serde_json::Value, notes: &mut Vec<String>) {
+    if let Some(f) = json
+        .pointer("/proxy/http_history_display_filter")
+        .or_else(|| json.pointer("/project_options/proxy/http_history_display_filter"))
+    {
+        app.hist.filter.apply_burp_options(f, notes);
+        app.hist.cache_key.clear();
+    }
+    webprobe_core::burp_config::apply_sequencer_options(
+        json,
+        &mut app.sequencer.settings,
+        &mut app.sequencer.ignore_abnormal,
+        notes,
+    );
+    if let Some(f) = json
+        .pointer("/target/filter")
+        .or_else(|| json.pointer("/project_options/target/filter"))
+    {
+        app.target.site_filter.apply_burp_options(f, notes);
+    }
+    {
+        let cf = json
+            .pointer("/logger/capture_filter")
+            .or_else(|| json.pointer("/project_options/logger/capture_filter"));
+        let l = &mut app.log.logger;
+        // The capture rules: the keys the file names
+        // change, the rest stay as they are.
+        if let Some(rules) = cf.and_then(serde_json::Value::as_object) {
+            let mut merged = serde_json::to_value(&l.capture).unwrap_or_default();
+            merge_json(&mut merged, &serde_json::Value::Object(rules.clone()));
+            match serde_json::from_value(merged) {
+                Ok(capture) => l.capture = capture,
+                Err(e) => notes.push(format!("logger.capture_filter: {e}; rules ignored")),
+            }
+        }
+        if let Some(mb) = cf
+            .and_then(|c| c.get("capture_memory_limit_mb"))
+            .and_then(serde_json::Value::as_u64)
+        {
+            l.memory_limit = usize::try_from(mb)
+                .unwrap_or(usize::MAX / (1024 * 1024))
+                .saturating_mul(1024 * 1024);
+        }
+        for (key, slot) in [
+            ("capture_requests_up_to", &mut l.request_cap),
+            ("capture_responses_up_to", &mut l.response_cap),
+        ] {
+            if let Some(s) = cf
+                .and_then(|c| c.pointer(&format!("/limit_request_response_size/{key}")))
+                .and_then(serde_json::Value::as_str)
+            {
+                match crate::logger::parse_size_label(s) {
+                    Some(n) => *slot = n,
+                    None => notes.push(format!("logger.capture_filter.limit_request_response_size.{key} {s:?} is not a size; ignored")),
+                }
+            }
+        }
+    }
+    if let Some(f) = json
+        .pointer("/proxy/web_sockets_history_display_filter")
+        .or_else(|| json.pointer("/project_options/proxy/web_sockets_history_display_filter"))
+    {
+        app.rops.ws_filter.apply_burp_options(f, notes);
+    }
+    // From the options in force: a key the file lacks stays as it is.
+    let mut repeater = app.rops.options_snapshot();
+    if webprobe_core::burp_config::apply_repeater_options(json, &mut repeater, notes) {
+        app.rops.apply_options(&repeater);
+    }
 }
 
 #[cfg(test)]
@@ -3703,12 +3753,15 @@ mod save_restore_tests {
                 "do_intercept": false,
                 "automatically_update_content_length_header_when_the_request_is_edited": false
             }
-        }})];
+        }, "logger": {"capture_filter": {"capture_memory_limit_mb": 7}}})];
         // Open, New project and the start chooser all end in apply_project.
         apply_project(&mut app, &data, true);
         let edits = net::incoming_request_edits(&app.shared);
         assert!(!edits.intercept_requests && !edits.update_request_length);
         assert!(edits.update_response_length, "a key the file lacks stays");
+        // The view settings of the file are put back too.
+        assert_eq!(app.log.logger.memory_limit, 7 * 1024 * 1024);
+        assert_eq!(app.proj.config_trees.len(), 1, "kept for the next open");
     }
 
     #[test]
