@@ -900,6 +900,108 @@ pub fn connection_timeouts(ui: &mut Ui) {
     }
 }
 
+/// Settings > Network > TLS negotiation (`ssl.negotiation`): the
+/// protocols and ciphers offered to destination servers, and whether
+/// their certificates are verified.
+pub fn tls_negotiation(app: &mut App, ui: &mut Ui) {
+    use webprobe_core::tls::{NamedRow, TlsNegotiation};
+    ui.label(
+        RichText::new("TLS negotiation")
+            .color(theme::ink())
+            .size(14.0)
+            .strong(),
+    );
+    hint(
+        ui,
+        "How WebProbe negotiates TLS with destination servers. This build speaks TLS 1.3 and          1.2 with the ciphers listed; older protocols and other ciphers cannot be enabled.          Changes apply to new connections.",
+    );
+    let before = webprobe_core::net::tls_negotiation(&app.shared);
+    let mut now = before.clone();
+    let mut custom = now.custom();
+    ui.radio_value(
+        &mut custom,
+        false,
+        "Use all supported protocols and ciphers",
+    );
+    ui.radio_value(&mut custom, true, "Use custom protocols and ciphers");
+    if custom != now.custom() {
+        now.tls_negotiation_behavior = if custom {
+            "use_custom".to_string()
+        } else {
+            "use_all_supported".to_string()
+        };
+    }
+    if custom {
+        // A list that is empty leaves everything on; the first tick
+        // fills it in so the boxes show what is offered.
+        let tick = |ui: &mut Ui, rows: &mut Vec<NamedRow>, names: Vec<String>| {
+            for name in names {
+                let mut on = rows.is_empty() || rows.iter().any(|r| r.enabled && r.name == name);
+                if ui.checkbox(&mut on, name.as_str()).changed() {
+                    if rows.is_empty() {
+                        *rows = TlsNegotiation::supported_protocols()
+                            .iter()
+                            .map(|p| p.to_string())
+                            .chain(TlsNegotiation::supported_ciphers())
+                            .filter(|n| n.starts_with("TLSv") == name.starts_with("TLSv"))
+                            .map(|n| NamedRow {
+                                enabled: true,
+                                name: n,
+                            })
+                            .collect();
+                    }
+                    match rows.iter_mut().find(|r| r.name == name) {
+                        Some(row) => row.enabled = on,
+                        None => rows.push(NamedRow { enabled: on, name }),
+                    }
+                }
+            }
+        };
+        ui.label(
+            RichText::new("Protocols")
+                .size(12.5)
+                .color(theme::ink_dim()),
+        );
+        tick(
+            ui,
+            &mut now.enabled_protocols,
+            TlsNegotiation::supported_protocols()
+                .iter()
+                .map(|p| p.to_string())
+                .collect(),
+        );
+        ui.label(RichText::new("Ciphers").size(12.5).color(theme::ink_dim()));
+        tick(
+            ui,
+            &mut now.enabled_ciphers,
+            TlsNegotiation::supported_ciphers(),
+        );
+    }
+    ui.checkbox(
+        &mut now.enforce_upstream_trust,
+        "Verify upstream server certificates",
+    );
+    ui.checkbox(
+        &mut now.disable_ssl_session_resume,
+        "Disable TLS session resume",
+    );
+    for line in now.unsupported() {
+        ui.label(
+            RichText::new(line)
+                .size(12.0)
+                .color(theme::issue_colour("Medium")),
+        );
+    }
+    if now != before
+        && let Err(e) = webprobe_core::net::set_tls_negotiation(&app.shared, now)
+    {
+        crate::feedback::toast(
+            crate::feedback::Level::Error,
+            format!("TLS negotiation not changed: {e}"),
+        );
+    }
+}
+
 /// Settings > Network > Connections > Platform authentication: the
 /// credentials WebProbe itself presents to destination servers.
 pub fn platform_authentication(app: &mut App, ui: &mut Ui) {
@@ -1530,6 +1632,10 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 &mut json,
                 &webprobe_core::dns::hostname_overrides(),
             );
+            webprobe_core::burp_config::add_tls_negotiation_options(
+                &mut json,
+                &webprobe_core::net::tls_negotiation(&app.shared),
+            );
             webprobe_core::burp_config::add_redirections_options(
                 &mut json,
                 &webprobe_core::net::redirections(&app.shared),
@@ -1683,6 +1789,11 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                         webprobe_core::dns::set_hostname_overrides(rows);
                     }
                     webprobe_core::burp_config::apply_platform_auth_options(
+                        &json,
+                        &app.shared,
+                        &mut notes,
+                    );
+                    webprobe_core::burp_config::apply_tls_negotiation_options(
                         &json,
                         &app.shared,
                         &mut notes,

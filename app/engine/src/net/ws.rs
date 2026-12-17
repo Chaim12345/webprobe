@@ -1225,7 +1225,7 @@ pub fn handle_tls_websocket<C: ProxyIo>(
             return;
         }
     };
-    let conn = match rustls::ClientConnection::new(shared.egress.tls_upstream.clone(), server_name)
+    let conn = match rustls::ClientConnection::new(super::fallback_tls_config(shared), server_name)
     {
         Ok(conn) => conn,
         Err(e) => {

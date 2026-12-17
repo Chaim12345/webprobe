@@ -1633,6 +1633,7 @@ pub fn dispatch(
             // connections.timeouts, as the desktop's project options export.
             crate::burp_config::add_timeouts_options(&mut all, &webprobe_support::dns::project_timeouts());
             crate::burp_config::add_hostname_resolution_options(&mut all, &webprobe_support::dns::hostname_overrides());
+            crate::burp_config::add_tls_negotiation_options(&mut all, &crate::net::tls_negotiation(shared));
             crate::burp_config::add_traffic_logging_options(&mut all, &crate::traffic_log::settings(shared));
             // No `repeater` section: Burp's Montoya export has none (the
             // corpus pins it, montoya_runtime_services_match_burp); an
@@ -1865,6 +1866,12 @@ pub fn dispatch(
             if let Some(rows) = crate::burp_config::hostname_resolution_from_options(&tree, &mut notes) {
                 switch_parts.push(format!("hostname resolution overrides: {}", rows.len()));
                 webprobe_support::dns::set_hostname_overrides(rows);
+            }
+            if let Some(n) = crate::burp_config::tls_negotiation_from_options(&tree, &mut notes) {
+                match crate::net::set_tls_negotiation(shared, n) {
+                    Ok(()) => switch_parts.push("TLS negotiation".to_string()),
+                    Err(e) => notes.push(format!("ssl.negotiation: {e}; not applied")),
+                }
             }
             if let Some(r) = crate::burp_config::redirections_from_options(&tree, &mut notes) {
                 switch_parts.push("redirection types".to_string());

@@ -2792,6 +2792,10 @@ pub struct ProjectData {
     /// (`connections.platform_authentication`). Absent: none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub platform_authentication: Option<crate::net::platform_auth::PlatformAuth>,
+    /// Settings > Network > TLS negotiation (`ssl.negotiation`). Absent:
+    /// Burp's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tls_negotiation: Option<webprobe_support::tls::TlsNegotiation>,
     /// Settings > Project > Logging (`misc.logging`): the files requests
     /// and responses are appended to, per tool. Absent: nothing is logged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2945,6 +2949,7 @@ impl Default for ProjectData {
             hostname_resolution: Vec::new(),
             traffic_logging: None,
             platform_authentication: None,
+            tls_negotiation: None,
             session_rules: Vec::new(),
             cookie_jar: None,
             intercept_rules: None,
@@ -3201,6 +3206,7 @@ pub fn apply_settings(current: &ProjectData, settings: &ProjectData) -> ProjectD
         hostname_resolution: settings.hostname_resolution.clone(),
         traffic_logging: settings.traffic_logging.clone(),
         platform_authentication: settings.platform_authentication.clone(),
+        tls_negotiation: settings.tls_negotiation.clone(),
         listener_port: settings.listener_port,
         scanner: settings.scanner.clone(),
         proxy: settings.proxy.clone(),
@@ -3696,6 +3702,15 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
         shared,
         data.platform_authentication.clone().unwrap_or_default(),
     );
+    // Settings this build cannot honour leave the defaults in force.
+    if let Some(e) = crate::net::restore_tls_negotiation(
+        shared,
+        data.tls_negotiation.clone().unwrap_or_default(),
+    ) {
+        shared.log(&format!(
+            "TLS negotiation: {e}; all supported protocols and ciphers are offered, the project's certificate verification setting is kept"
+        ));
+    }
     *shared.mr.request.lock() = rules_of(&data.match_request, "request");
     *shared.mr.response.lock() = rules_of(&data.match_response, "response");
     *shared.scope.lock() = crate::net::ScopeRules::with_advanced(
@@ -4650,6 +4665,7 @@ mod tests {
             hostname_resolution: Vec::new(),
             traffic_logging: None,
             platform_authentication: None,
+            tls_negotiation: None,
             audit_log: Vec::new(),
             intruder_tabs: Vec::new(),
             intruder_active: None,

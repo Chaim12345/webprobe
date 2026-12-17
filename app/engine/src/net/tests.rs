@@ -6687,3 +6687,107 @@ fn proxy_http10_switches_change_both_wires() {
     assert!(low.contains("content-length: 5"), "{wire}");
     assert!(!low.contains("transfer-encoding"), "{wire}");
 }
+
+/// `ssl.negotiation`: a custom protocol list decides what the handshake
+/// agrees on, and enforced upstream trust refuses a certificate no root
+/// vouches for. Burp's defaults accept it.
+#[test]
+fn tls_negotiation_settings_shape_the_handshake() {
+    use webprobe_support::tls::{NamedRow, TlsNegotiation};
+    let shared = Shared::in_memory();
+    let server_config = shared
+        .mitm
+        .server_config_with_alpn("localhost", vec![b"http/1.1".to_vec()])
+        .unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = std::thread::spawn(move || {
+        for _ in 0..3 {
+            let (stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let conn = ServerConnection::new(server_config.clone()).unwrap();
+            let mut tls = StreamOwned::new(conn, stream);
+            // A refused handshake ends here.
+            let mut head = [0u8; 1024];
+            if !matches!(std::io::Read::read(&mut tls, &mut head), Ok(n) if n > 0) {
+                continue;
+            }
+            let version = format!("{:?}", tls.conn.protocol_version().unwrap());
+            let _ = tls.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{version}",
+                    version.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    let request = b"GET / HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n";
+    let send = || {
+        let up = send_tls_raw(&shared, "localhost", port, request);
+        up.resp
+            .map(|r| String::from_utf8_lossy(&r).to_string())
+            .ok_or(up.error.unwrap_or_default())
+    };
+    let plain = send().expect("Burp's defaults accept the test certificate");
+    assert!(plain.ends_with("TLSv1_3"), "{plain}");
+    set_tls_negotiation(
+        &shared,
+        TlsNegotiation {
+            tls_negotiation_behavior: "use_custom".into(),
+            enabled_protocols: vec![NamedRow {
+                enabled: true,
+                name: "TLSv1.2".into(),
+            }],
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let narrowed = send().expect("TLS 1.2 alone still connects");
+    assert!(narrowed.ends_with("TLSv1_2"), "{narrowed}");
+    set_tls_negotiation(
+        &shared,
+        TlsNegotiation {
+            enforce_upstream_trust: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let refused = send();
+    assert!(
+        refused.is_err(),
+        "an unknown issuer must be refused: {refused:?}"
+    );
+    server.join().unwrap();
+    // Settings that leave nothing to negotiate with are refused and the
+    // ones in force stay.
+    let none = TlsNegotiation {
+        tls_negotiation_behavior: "use_custom".into(),
+        enabled_protocols: vec![NamedRow {
+            enabled: true,
+            name: "SSLv3".into(),
+        }],
+        ..Default::default()
+    };
+    assert!(set_tls_negotiation(&shared, none.clone()).is_err());
+    assert!(tls_negotiation(&shared).enforce_upstream_trust);
+    // From a project file the same settings are kept for the next save,
+    // and what the file said about trust stays in force.
+    let from_file = TlsNegotiation {
+        enforce_upstream_trust: true,
+        ..none
+    };
+    assert!(restore_tls_negotiation(&shared, from_file.clone()).is_some());
+    assert_eq!(tls_negotiation(&shared), from_file);
+    assert!(
+        !Arc::ptr_eq(&fallback_tls_config(&shared), &shared.egress.tls_upstream),
+        "the accept-anything default must not be what such a project runs on"
+    );
+    assert!(restore_tls_negotiation(&shared, TlsNegotiation::default()).is_none());
+    assert!(Arc::ptr_eq(
+        &fallback_tls_config(&shared),
+        &shared.egress.tls_upstream
+    ));
+}

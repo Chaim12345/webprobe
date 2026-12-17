@@ -647,6 +647,257 @@ pub fn upstream_config() -> Arc<ClientConfig> {
     Arc::new(config)
 }
 
+/// One row of Burp's `enabled_protocols` / `enabled_ciphers` lists. A bare
+/// string reads as an enabled row.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "NamedRowIn")]
+pub struct NamedRow {
+    pub enabled: bool,
+    pub name: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum NamedRowIn {
+    Name(String),
+    Row {
+        #[serde(default = "enabled_by_default")]
+        enabled: bool,
+        #[serde(default)]
+        name: String,
+    },
+}
+
+fn enabled_by_default() -> bool {
+    true
+}
+
+impl From<NamedRowIn> for NamedRow {
+    fn from(row: NamedRowIn) -> Self {
+        match row {
+            NamedRowIn::Name(name) => NamedRow {
+                enabled: true,
+                name,
+            },
+            NamedRowIn::Row { enabled, name } => NamedRow { enabled, name },
+        }
+    }
+}
+
+fn all_supported() -> String {
+    "use_all_supported".to_string()
+}
+
+/// TLS negotiation with destination servers (Burp's
+/// `project_options.ssl.negotiation`, Settings > Network > TLS), in Burp's
+/// key names with Burp 2026.11.3's defaults.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct TlsNegotiation {
+    /// Kept for round trips; this TLS stack never renegotiates.
+    pub allow_unsafe_renegotiation: bool,
+    pub disable_ssl_session_resume: bool,
+    pub enabled_ciphers: Vec<NamedRow>,
+    pub enabled_protocols: Vec<NamedRow>,
+    /// `use_all_supported`, or a value naming the custom lists above
+    /// (anything with `custom` in it puts them in force).
+    #[serde(default = "all_supported")]
+    pub tls_negotiation_behavior: String,
+    /// Verify the server's certificate chain, name and validity.
+    pub enforce_upstream_trust: bool,
+}
+
+impl Default for TlsNegotiation {
+    fn default() -> Self {
+        TlsNegotiation {
+            allow_unsafe_renegotiation: false,
+            disable_ssl_session_resume: false,
+            enabled_ciphers: Vec::new(),
+            enabled_protocols: Vec::new(),
+            tls_negotiation_behavior: all_supported(),
+            enforce_upstream_trust: false,
+        }
+    }
+}
+
+/// A cipher suite's name as Burp (Java) spells it: TLS 1.3 suites are
+/// `TLS_AES_128_GCM_SHA256` there and `TLS13_AES_128_GCM_SHA256` here.
+fn java_suite_name(suite: &rustls::SupportedCipherSuite) -> String {
+    let name = format!("{:?}", suite.suite());
+    match name.strip_prefix("TLS13_") {
+        Some(rest) => format!("TLS_{rest}"),
+        None => name,
+    }
+}
+
+impl TlsNegotiation {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The custom protocol and cipher lists are in force.
+    pub fn custom(&self) -> bool {
+        self.tls_negotiation_behavior
+            .to_ascii_lowercase()
+            .contains("custom")
+    }
+
+    /// The protocols this build can speak, in Burp's names.
+    pub fn supported_protocols() -> Vec<&'static str> {
+        vec!["TLSv1.3", "TLSv1.2"]
+    }
+
+    /// The cipher suites this build can offer, in Burp's names.
+    pub fn supported_ciphers() -> Vec<String> {
+        rustls::crypto::ring::default_provider()
+            .cipher_suites
+            .iter()
+            .map(java_suite_name)
+            .collect()
+    }
+
+    /// What these settings ask for that this build cannot do: one line
+    /// each, for the import report and the settings page.
+    pub fn unsupported(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.allow_unsafe_renegotiation {
+            out.push("allow_unsafe_renegotiation: this TLS stack never renegotiates".to_string());
+        }
+        if self.custom() {
+            let protocols = Self::supported_protocols();
+            for row in self.enabled_protocols.iter().filter(|r| r.enabled) {
+                if !protocols.contains(&row.name.as_str()) {
+                    out.push(format!("protocol {} is not supported", row.name));
+                }
+            }
+            let ciphers = Self::supported_ciphers();
+            for row in self.enabled_ciphers.iter().filter(|r| r.enabled) {
+                if !ciphers.contains(&row.name) {
+                    out.push(format!("cipher {} is not supported", row.name));
+                }
+            }
+        }
+        out
+    }
+
+    /// The crypto provider and protocol versions these settings leave.
+    /// An error when a custom list leaves nothing this build can use: the
+    /// caller keeps its previous config rather than widen what was asked.
+    fn parts(
+        &self,
+    ) -> Result<
+        (
+            Arc<rustls::crypto::CryptoProvider>,
+            Vec<&'static rustls::SupportedProtocolVersion>,
+        ),
+        NegotiationError,
+    > {
+        let mut provider = rustls::crypto::ring::default_provider();
+        let mut versions = vec![&rustls::version::TLS13, &rustls::version::TLS12];
+        if self.custom() {
+            if !self.enabled_ciphers.is_empty() {
+                provider.cipher_suites.retain(|suite| {
+                    let name = java_suite_name(suite);
+                    self.enabled_ciphers
+                        .iter()
+                        .any(|row| row.enabled && row.name == name)
+                });
+                if provider.cipher_suites.is_empty() {
+                    return Err(NegotiationError::NoCipher);
+                }
+            }
+            if !self.enabled_protocols.is_empty() {
+                let on = |name: &str| {
+                    self.enabled_protocols
+                        .iter()
+                        .any(|row| row.enabled && row.name == name)
+                };
+                versions.clear();
+                if on("TLSv1.3") {
+                    versions.push(&rustls::version::TLS13);
+                }
+                if on("TLSv1.2") {
+                    versions.push(&rustls::version::TLS12);
+                }
+                if versions.is_empty() {
+                    return Err(NegotiationError::NoProtocol);
+                }
+            }
+        }
+        Ok((Arc::new(provider), versions))
+    }
+
+    /// The config tools and the proxy use for destination servers under
+    /// these settings. `roots` are what a certificate is checked against
+    /// when upstream trust is enforced.
+    pub fn upstream_config(
+        &self,
+        roots: &RootCertStore,
+    ) -> Result<Arc<ClientConfig>, NegotiationError> {
+        let (provider, versions) = self.parts()?;
+        let verifier = self.verifier(&provider, roots)?;
+        let mut config = ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&versions)
+            .map_err(|e| NegotiationError::Settings(e.to_string()))?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth();
+        self.finish(&mut config);
+        Ok(Arc::new(config))
+    }
+
+    fn verifier(
+        &self,
+        provider: &Arc<rustls::crypto::CryptoProvider>,
+        roots: &RootCertStore,
+    ) -> Result<Arc<dyn rustls::client::danger::ServerCertVerifier>, NegotiationError> {
+        if !self.enforce_upstream_trust {
+            return Ok(Arc::new(AcceptAnyServerCert(provider.clone())));
+        }
+        let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots.clone()),
+            provider.clone(),
+        )
+        .build()
+        .map_err(|e| NegotiationError::Trust(e.to_string()))?;
+        Ok(verifier)
+    }
+
+    fn finish(&self, config: &mut ClientConfig) {
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        if self.disable_ssl_session_resume {
+            config.resumption = rustls::client::Resumption::disabled();
+        }
+    }
+}
+
+/// Why TLS negotiation settings cannot be put in force.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NegotiationError {
+    NoCipher,
+    NoProtocol,
+    Settings(String),
+    Trust(String),
+    /// The client certificate or its key.
+    Identity(String),
+}
+
+impl std::fmt::Display for NegotiationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NegotiationError::NoCipher => f.write_str("none of the enabled ciphers is supported"),
+            NegotiationError::NoProtocol => {
+                f.write_str("none of the enabled protocols is supported")
+            }
+            NegotiationError::Settings(e) => write!(f, "TLS settings: {e}"),
+            NegotiationError::Trust(e) => write!(f, "upstream trust: {e}"),
+            NegotiationError::Identity(e) => f.write_str(e),
+        }
+    }
+}
+
+impl std::error::Error for NegotiationError {}
+
 /// WebPKI roots, optionally extended with one or more PEM-encoded roots.
 /// A malformed or empty configured file is an error, never a reason to fall
 /// back to accepting unverified target certificates.
@@ -840,7 +1091,33 @@ pub fn client_auth_config(
     key_pem: &str,
     roots: RootCertStore,
 ) -> Result<Arc<ClientConfig>, String> {
-    let (chain, key) = client_identity(cert_pem, key_pem)?;
+    client_auth_config_with(cert_pem, key_pem, roots, &TlsNegotiation::default())
+        .map_err(|e| e.to_string())
+}
+
+/// [`client_auth_config`] under the project's TLS negotiation settings.
+pub fn client_auth_config_with(
+    cert_pem: &str,
+    key_pem: &str,
+    roots: RootCertStore,
+    negotiation: &TlsNegotiation,
+) -> Result<Arc<ClientConfig>, NegotiationError> {
+    let (chain, key) = client_identity(cert_pem, key_pem).map_err(NegotiationError::Identity)?;
+    if !negotiation.is_default() {
+        let (provider, versions) = negotiation.parts()?;
+        let verifier = negotiation.verifier(&provider, &roots)?;
+        let mut config = ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&versions)
+            .map_err(|e| NegotiationError::Settings(e.to_string()))?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_client_auth_cert(chain, key)
+            .map_err(|e| {
+                NegotiationError::Identity(format!("configure client certificate: {e}"))
+            })?;
+        negotiation.finish(&mut config);
+        return Ok(Arc::new(config));
+    }
     // The server is accepted on the same terms as without a client
     // certificate (`upstream_config`): a host that asks for one is usually
     // behind a private CA, and checking it against the public roots made
@@ -850,11 +1127,11 @@ pub fn client_auth_config(
     let provider = Arc::new(rustls::crypto::ring::default_provider());
     let mut config = ClientConfig::builder_with_provider(provider.clone())
         .with_safe_default_protocol_versions()
-        .map_err(|e| format!("TLS versions: {e}"))?
+        .map_err(|e| NegotiationError::Settings(e.to_string()))?
         .dangerous()
         .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert(provider)))
         .with_client_auth_cert(chain, key)
-        .map_err(|e| format!("configure client certificate: {e}"))?;
+        .map_err(|e| NegotiationError::Identity(format!("configure client certificate: {e}")))?;
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(Arc::new(config))
 }
@@ -1491,5 +1768,68 @@ mod tests {
         assert_eq!(name, "client one");
         assert_eq!(fingerprint.len(), 32 * 3 - 1);
         assert!(super::describe_certificate("nothing").is_none());
+    }
+
+    #[test]
+    fn tls_negotiation_narrows_protocols_and_ciphers_only_when_custom() {
+        use super::{NamedRow, TlsNegotiation};
+        let roots = rustls::RootCertStore::empty();
+        let row = |name: &str, enabled| NamedRow {
+            enabled,
+            name: name.to_string(),
+        };
+        // Burp's defaults build, and offer what the plain config offers.
+        let plain = TlsNegotiation::default().upstream_config(&roots).unwrap();
+        assert_eq!(
+            plain.alpn_protocols,
+            super::upstream_config().alpn_protocols
+        );
+        // Lists that are filled in but not in force change nothing.
+        let mut n = TlsNegotiation {
+            enabled_protocols: vec![row("TLSv1.2", true)],
+            enabled_ciphers: vec![row("TLS_AES_128_GCM_SHA256", true)],
+            ..Default::default()
+        };
+        let (provider, versions) = n.parts().unwrap();
+        assert_eq!(versions.len(), 2);
+        assert!(provider.cipher_suites.len() > 1);
+        // In force: TLS 1.2 only, and the one TLS 1.3 suite, cannot agree.
+        n.tls_negotiation_behavior = "use_custom".to_string();
+        let (provider, versions) = n.parts().unwrap();
+        assert_eq!(versions, vec![&rustls::version::TLS12]);
+        assert_eq!(provider.cipher_suites.len(), 1);
+        assert!(n.upstream_config(&roots).is_err());
+        // A Java-named TLS 1.2 suite matches, a disabled row does not count,
+        // and what this build lacks is reported.
+        n.enabled_ciphers = vec![
+            row("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", true),
+            row("TLS_AES_128_GCM_SHA256", false),
+            row("TLS_RSA_WITH_AES_128_CBC_SHA", true),
+        ];
+        n.enabled_protocols.push(row("TLSv1.1", true));
+        assert_eq!(n.parts().unwrap().0.cipher_suites.len(), 1);
+        assert!(n.upstream_config(&roots).is_ok());
+        assert_eq!(n.unsupported().len(), 2, "{:?}", n.unsupported());
+        // Nothing usable left is an error, never a silent widening.
+        n.enabled_protocols = vec![row("SSLv3", true)];
+        assert!(n.parts().is_err());
+    }
+
+    #[test]
+    fn tls_negotiation_reads_burp_rows_and_bare_names() {
+        use super::TlsNegotiation;
+        let n: TlsNegotiation = serde_json::from_str(
+            r#"{"enabled_protocols": [{"enabled": false, "name": "TLSv1.2"}, "TLSv1.3"],
+                "tls_negotiation_behavior": "use_custom", "enforce_upstream_trust": true}"#,
+        )
+        .unwrap();
+        assert!(!n.enabled_protocols[0].enabled);
+        assert!(n.enabled_protocols[1].enabled && n.enabled_protocols[1].name == "TLSv1.3");
+        assert!(n.custom() && n.enforce_upstream_trust && !n.is_default());
+        assert!(
+            TlsNegotiation::supported_ciphers().contains(&"TLS_AES_256_GCM_SHA384".to_string())
+        );
+        // With trust enforced and no roots, the verifier cannot be built.
+        assert!(n.upstream_config(&rustls::RootCertStore::empty()).is_err());
     }
 }

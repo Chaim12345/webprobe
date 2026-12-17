@@ -1948,6 +1948,59 @@ pub fn redirections_from_options(
     }
 }
 
+/// `ssl.negotiation` of a project options file (top level or under
+/// `project_options`): TLS negotiation with destination servers. None
+/// when the file has no such section. What this build cannot do is noted.
+pub fn tls_negotiation_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<webprobe_support::tls::TlsNegotiation> {
+    let section = json
+        .pointer("/ssl/negotiation")
+        .or_else(|| json.pointer("/project_options/ssl/negotiation"))?;
+    match serde_json::from_value::<webprobe_support::tls::TlsNegotiation>(section.clone()) {
+        Ok(n) => {
+            for line in n.unsupported() {
+                notes.push(format!("ssl.negotiation: {line}"));
+            }
+            Some(n)
+        }
+        Err(e) => {
+            notes.push(format!("ssl.negotiation: {e}; ignored"));
+            None
+        }
+    }
+}
+
+/// [`tls_negotiation_from_options`], put in force. Settings that leave
+/// nothing this build can negotiate with are noted and not applied.
+pub fn apply_tls_negotiation_options(json: &Value, shared: &Shared, notes: &mut Vec<String>) {
+    if let Some(n) = tls_negotiation_from_options(json, notes)
+        && let Err(e) = crate::net::set_tls_negotiation(shared, n)
+    {
+        notes.push(format!("ssl.negotiation: {e}; not applied"));
+    }
+}
+
+/// Write `ssl.negotiation` into a project options export.
+pub fn add_tls_negotiation_options(
+    options: &mut Value,
+    negotiation: &webprobe_support::tls::TlsNegotiation,
+) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let ssl = root
+        .entry("ssl")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(s) = ssl.as_object_mut() {
+        s.insert(
+            "negotiation".into(),
+            serde_json::to_value(negotiation).unwrap_or_default(),
+        );
+    }
+}
+
 /// Write `http.redirections` into a project options export.
 pub fn add_redirections_options(options: &mut Value, redirections: &crate::net::Redirections) {
     let Some(root) = options.as_object_mut() else {
@@ -4907,5 +4960,56 @@ mod redirections_options_tests {
         let bad = redirections_from_options(&json!({"http": {"redirections": 3}}), &mut notes);
         assert_eq!(bad, None);
         assert_eq!(notes.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod tls_negotiation_options_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn negotiation_round_trips_and_notes_what_this_build_lacks() {
+        let mut notes = Vec::new();
+        assert!(tls_negotiation_from_options(&json!({"ssl": {}}), &mut notes).is_none());
+        let file = json!({"project_options": {"ssl": {"negotiation": {
+            "tls_negotiation_behavior": "use_custom",
+            "enabled_protocols": [{"enabled": true, "name": "TLSv1.1"},
+                                  {"enabled": true, "name": "TLSv1.2"}],
+            "enforce_upstream_trust": true
+        }}}});
+        let n = tls_negotiation_from_options(&file, &mut notes).unwrap();
+        assert!(n.custom() && n.enforce_upstream_trust);
+        assert_eq!(
+            notes,
+            ["ssl.negotiation: protocol TLSv1.1 is not supported"]
+        );
+        let mut out = json!({});
+        add_tls_negotiation_options(&mut out, &n);
+        assert_eq!(
+            out["ssl"]["negotiation"]["enabled_protocols"][1]["name"],
+            "TLSv1.2"
+        );
+        assert_eq!(tls_negotiation_from_options(&out, &mut Vec::new()), Some(n));
+        // Burp's own defaults read as the defaults, and nothing is noted.
+        let mut quiet = Vec::new();
+        let defaults = tls_negotiation_from_options(
+            &json!({"ssl": {"negotiation": {
+                "allow_unsafe_renegotiation": false, "disable_ssl_session_resume": false,
+                "enabled_ciphers": [], "enabled_protocols": [],
+                "tls_negotiation_behavior": "use_all_supported", "enforce_upstream_trust": false
+            }}}),
+            &mut quiet,
+        )
+        .unwrap();
+        assert!(defaults.is_default() && quiet.is_empty());
+        // Unusable settings are noted and leave what is in force.
+        let shared = Shared::in_memory();
+        let bad = json!({"ssl": {"negotiation": {"tls_negotiation_behavior": "use_custom",
+            "enabled_protocols": ["SSLv3"]}}});
+        let mut notes = Vec::new();
+        apply_tls_negotiation_options(&bad, &shared, &mut notes);
+        assert!(notes.iter().any(|n| n.contains("not applied")), "{notes:?}");
+        assert!(crate::net::tls_negotiation(&shared).is_default());
     }
 }

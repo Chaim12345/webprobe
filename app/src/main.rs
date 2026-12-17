@@ -1032,6 +1032,7 @@ fn main() {
     // Platform authentication from --config-file, and after it from
     // --user-config-file: put in force again once a project is restored.
     let mut config_platform_auth: Option<net::platform_auth::PlatformAuth> = None;
+    let mut config_tls_negotiation: Option<webprobe_core::tls::TlsNegotiation> = None;
     // --config-file's client TLS certificates, resolved now (a file that
     // cannot be used notes itself and is skipped, like the other config
     // keys) and put in front of the project's after the restore.
@@ -1065,6 +1066,9 @@ fn main() {
         }
         if let Some(a) = burp_config::platform_auth_from_options(&json, &mut notes) {
             config_platform_auth = Some(a);
+        }
+        if let Some(n) = burp_config::tls_negotiation_from_options(&json, &mut notes) {
+            config_tls_negotiation = Some(n);
         }
         for n in notes {
             eprintln!("{f}: {n}");
@@ -1172,6 +1176,14 @@ fn main() {
         }
         if let Some(a) = config_platform_auth.clone() {
             net::platform_auth::set(&shared, a);
+        }
+        if let Some(n) = config_tls_negotiation.clone()
+            && let Err(e) = net::set_tls_negotiation(&shared, n)
+        {
+            // Asked to narrow TLS and unable to: do not run wider than
+            // asked (the headless commands do the same).
+            eprintln!("--config-file: ssl.negotiation: {e}");
+            std::process::exit(1);
         }
         if !listener.running {
             eprintln!("note: proxy listener disabled by configuration");
@@ -1411,6 +1423,7 @@ fn main() {
     // Remembered on the project view (not a new `App` field) so every later
     // restore can put these back in front of the project's certificates.
     app.proj.config_client_certs = config_client_certs;
+    app.proj.config_tls_negotiation = config_tls_negotiation.clone();
     app.shell.port_txt = port_txt;
     app.diag.screenshot = screenshot;
 
@@ -1463,6 +1476,12 @@ fn main() {
         }
         if let Some(a) = config_platform_auth.clone() {
             net::platform_auth::set(&app.shared, a);
+        }
+        if let Some(n) = config_tls_negotiation.clone()
+            && let Err(e) = net::set_tls_negotiation(&app.shared, n)
+        {
+            eprintln!("--config-file: ssl.negotiation: {e}");
+            std::process::exit(1);
         }
         app.proj.autosave_sig = autosave_signature(&app);
     }

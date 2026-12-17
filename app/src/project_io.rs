@@ -435,6 +435,10 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             let auth = webprobe_core::net::platform_auth::settings(&app.shared);
             (auth != Default::default()).then_some(auth)
         },
+        tls_negotiation: {
+            let n = webprobe_core::net::tls_negotiation(&app.shared);
+            (!n.is_default()).then_some(n)
+        },
         traffic_logging: {
             let logging = webprobe_core::traffic_log::settings(&app.shared);
             (!logging.is_empty()).then_some(logging)
@@ -1160,6 +1164,15 @@ pub(crate) fn reset_keeping_client_keys(
 /// while they were prepended, or this function running again) are kept
 /// once, in the config-file order.
 pub(crate) fn install_config_client_certs(app: &App) {
+    // `--config-file` TLS negotiation outlives the project's own, so a
+    // project opened later cannot turn certificate verification off. It
+    // was built once at startup, so it builds here.
+    if let Some(n) = app.proj.config_tls_negotiation.clone()
+        && let Err(e) = net::set_tls_negotiation(&app.shared, n)
+    {
+        app.shared
+            .log(&format!("--config-file ssl.negotiation: {e}"));
+    }
     let config = &app.proj.config_client_certs;
     if config.is_empty() {
         return;
