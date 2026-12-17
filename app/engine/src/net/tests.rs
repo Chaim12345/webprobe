@@ -4558,11 +4558,13 @@ fn connect_tunnel_terminal_close_drains_a_pipelined_follow_up() {
     .unwrap();
     let head = read_response_head(&mut client).unwrap();
     assert!(String::from_utf8_lossy(&head).starts_with("HTTP/1.1 200"));
-    write!(
-        client,
+    // One write call for both requests: `write!` on a socket sends each
+    // format piece separately, so the proxy could serve /one and close the
+    // tunnel while /two was still being written (EPIPE on a loaded runner).
+    let pipelined = format!(
         "GET /one HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\nConnection: close\r\n\r\nGET /two HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\n\r\n"
-    )
-    .unwrap();
+    );
+    client.write_all(pipelined.as_bytes()).unwrap();
     let head = read_response_head(&mut client).expect("terminal request not served");
     assert!(
         String::from_utf8_lossy(&head).starts_with("HTTP/1.1 200"),
