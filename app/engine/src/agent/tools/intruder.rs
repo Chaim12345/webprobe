@@ -23,13 +23,113 @@ use super::{ToolResult, counted_send_result};
 /// The payload cap per attack (the sends budget bounds it as well).
 pub const INTRUDER_MAX_PAYLOADS: usize = 64;
 
+/// One payload set from a `payload_generators` entry: `numbers` (`from`,
+/// `to`, optional `step` and `min_digits`, `hex`), `brute_forcer`
+/// (`charset`, `min_len`, `max_len`), `character_blocks` (`base`,
+/// `min_len`, `max_len`, optional `step`), `null` (`count`) or `list`
+/// (`items`). Sources that read a file or call an extension are not
+/// offered here: the caller names the payloads, not a path. The size is
+/// checked before anything is generated.
+/// Why a `payload_generators` entry was refused, in words for the caller.
+#[derive(Debug)]
+struct GeneratorError(String);
+
+impl std::fmt::Display for GeneratorError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+fn generated_set(spec: &serde_json::Value) -> Result<Vec<String>, GeneratorError> {
+    use webprobe_intruder::intruder::{NumText, NumberBase, PayloadSource};
+    let text = |key: &str| spec.get(key).and_then(serde_json::Value::as_str);
+    let number = |key: &str| spec.get(key).and_then(serde_json::Value::as_u64);
+    let size = |key: &str| number(key).and_then(|n| usize::try_from(n).ok());
+    // A bound given as a number or as text. With `hex`, bounds and step are
+    // hex text as in Burp ("a" to "14"), so pass them as strings.
+    let bound = |key: &str| -> Option<NumText> {
+        match spec.get(key)? {
+            serde_json::Value::Number(n) => Some(NumText(n.to_string())),
+            serde_json::Value::String(s) => Some(NumText(s.clone())),
+            _ => None,
+        }
+    };
+    let kind =
+        text("type").ok_or_else(|| GeneratorError("a payload generator needs a type".into()))?;
+    let need = |what: &str| GeneratorError(format!("the {kind} generator needs {what}"));
+    let source = match kind {
+        "numbers" => PayloadSource::Numbers {
+            random: false,
+            from: bound("from").ok_or_else(|| need("from and to"))?,
+            to: bound("to").ok_or_else(|| need("from and to"))?,
+            step: bound("step").unwrap_or_else(|| NumText("1".into())),
+            how_many: 0,
+            base: if spec.get("hex").and_then(serde_json::Value::as_bool) == Some(true) {
+                NumberBase::Hex
+            } else {
+                NumberBase::Decimal
+            },
+            min_digits: size("min_digits").unwrap_or(1),
+            max_int_digits: 127,
+            fraction_digits: 0,
+            max_fraction_digits: 0,
+        },
+        "brute_forcer" => PayloadSource::BruteForcer {
+            charset: text("charset")
+                .ok_or_else(|| need("charset, min_len and max_len"))?
+                .into(),
+            min_len: size("min_len").ok_or_else(|| need("charset, min_len and max_len"))?,
+            max_len: size("max_len").ok_or_else(|| need("charset, min_len and max_len"))?,
+        },
+        "character_blocks" => PayloadSource::CharacterBlocks {
+            base: text("base")
+                .ok_or_else(|| need("base, min_len and max_len"))?
+                .into(),
+            min_len: size("min_len").ok_or_else(|| need("base, min_len and max_len"))?,
+            max_len: size("max_len").ok_or_else(|| need("base, min_len and max_len"))?,
+            step: size("step").unwrap_or(1).max(1),
+        },
+        "null" => PayloadSource::NullPayloads {
+            count: size("count").ok_or_else(|| need("count"))?,
+            indefinite: false,
+        },
+        "list" => PayloadSource::SimpleList {
+            items: spec
+                .get("items")
+                .and_then(serde_json::Value::as_array)
+                .ok_or_else(|| need("items"))?
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect(),
+        },
+        other => {
+            return Err(GeneratorError(format!(
+                "unknown payload generator '{other}' (numbers, brute_forcer, character_blocks, null, list)"
+            )));
+        }
+    };
+    let count = source.len();
+    if count == 0 {
+        return Err(GeneratorError(format!(
+            "the {kind} generator makes no payloads"
+        )));
+    }
+    if count > INTRUDER_MAX_PAYLOADS {
+        return Err(GeneratorError(format!(
+            "the {kind} generator makes {count} payloads; intruder.attack takes at most {INTRUDER_MAX_PAYLOADS}"
+        )));
+    }
+    Ok(source.generate())
+}
+
 /// The shown cut of a payload in the results table.
 const PAYLOAD_SHOWN: usize = 60;
 
 /// Args: `https`, `host`, `port`, the template as either `request_b64`
 /// (standard base64) or `request` (UTF-8 text; every LF becomes CRLF),
 /// with positions between `§` marks, `payloads` (array of strings), and
-/// optional `attack_type` and `payload_sets`, and optional `grep` (a
+/// optional `attack_type`, `payload_sets` and `payload_generators` (see
+/// [`generated_set`]), and optional `grep` (a
 /// string; matching responses are flagged).
 /// `remaining_sends` is the task's unspent send budget.
 pub fn attack(
@@ -90,6 +190,20 @@ pub fn attack(
         .and_then(serde_json::Value::as_array)
         .map(|a| a.iter().map(strings).collect())
         .unwrap_or_default();
+    // `payload_generators` builds each set here, in place of both.
+    if let Some(generators) = args
+        .get("payload_generators")
+        .and_then(serde_json::Value::as_array)
+        .filter(|g| !g.is_empty())
+    {
+        sets.clear();
+        for spec in generators {
+            match generated_set(spec) {
+                Ok(set) => sets.push(set),
+                Err(e) => return reject("bad_args", format!("intruder.attack: {e}")),
+            }
+        }
+    }
     if sets.is_empty() {
         let payloads = args.get("payloads").map(strings).unwrap_or_default();
         if payloads.is_empty() {
@@ -276,5 +390,54 @@ mod tests {
             rows(AttackType::ClusterBomb, &[&["p", "q"], &["r", "s"]]).len(),
             4
         );
+    }
+
+    #[test]
+    fn payload_generators_build_sets_and_refuse_what_is_too_big_or_unsafe() {
+        use serde_json::json;
+        assert_eq!(
+            generated_set(&json!({"type": "numbers", "from": 8, "to": "11", "min_digits": 2}))
+                .unwrap(),
+            ["08", "09", "10", "11"]
+        );
+        assert_eq!(
+            generated_set(
+                &json!({"type": "numbers", "from": "a", "to": "14", "step": "5", "hex": true})
+            )
+            .unwrap(),
+            ["a", "f", "14"]
+        );
+        assert_eq!(
+            generated_set(
+                &json!({"type": "brute_forcer", "charset": "ab", "min_len": 1, "max_len": 2})
+            )
+            .unwrap(),
+            ["a", "b", "aa", "ba", "ab", "bb"]
+        );
+        assert_eq!(
+            generated_set(&json!({"type": "character_blocks", "base": "A", "min_len": 2, "max_len": 6, "step": 2}))
+                .unwrap(),
+            ["AA", "AAAA", "AAAAAA"]
+        );
+        assert_eq!(
+            generated_set(&json!({"type": "null", "count": 2})).unwrap(),
+            ["", ""]
+        );
+        assert_eq!(
+            generated_set(&json!({"type": "list", "items": ["x", "y"]})).unwrap(),
+            ["x", "y"]
+        );
+        // Too many is refused before anything is generated.
+        let big = generated_set(
+            &json!({"type": "brute_forcer", "charset": "abcdefgh", "min_len": 8, "max_len": 8}),
+        );
+        assert!(big.unwrap_err().0.contains("at most 64"));
+        // No generator reads a file or calls an extension.
+        for kind in ["runtime_file", "RuntimeFile", "extension"] {
+            let refused = generated_set(&json!({"type": kind, "path": "/etc/passwd"}));
+            assert!(refused.unwrap_err().0.contains("unknown payload generator"));
+        }
+        assert!(generated_set(&json!({"type": "numbers", "from": 1})).is_err());
+        assert!(generated_set(&json!({"type": "list", "items": []})).is_err());
     }
 }
