@@ -134,14 +134,19 @@ pub struct PlatformAuthState {
     settings: Mutex<PlatformAuth>,
     /// Servers that challenged and were answered: requests to them carry
     /// an answer from the start.
-    challenged: Mutex<HashMap<(String, u16), Remembered>>,
+    challenged: Mutex<HashMap<(String, u16, bool), Remembered>>,
 }
 
 /// What a server asked for.
 enum Remembered {
     Basic,
-    /// The challenge, and how many requests its nonce has answered.
-    Digest(Challenge, u32),
+    /// The challenge, how many requests its nonce has answered, and
+    /// whether the server has accepted an answer made with it.
+    Digest {
+        challenge: Challenge,
+        nc: u32,
+        accepted: bool,
+    },
 }
 
 super::tool_slot!(
@@ -227,16 +232,41 @@ fn digest_value(c: &Credential, challenge: &Challenge, nc: u32, request: &[u8]) 
     Some(challenge.authorization(&c.username, &c.password, &method, &target, nc, &cnonce()))
 }
 
+/// Where the challenge of `scheme` starts in a `WWW-Authenticate` value:
+/// at its start, or after a comma when one line carries several.
+fn challenge_at(value: &str, scheme: &str) -> Option<usize> {
+    let lower = value.to_ascii_lowercase();
+    let mut from = 0;
+    while let Some(i) = lower[from..].find(scheme).map(|i| from + i) {
+        let before = lower[..i].trim_end();
+        let after = lower[i + scheme.len()..].chars().next();
+        if (before.is_empty() || before.ends_with(','))
+            && after.is_none_or(|c| c.is_whitespace() || c == ',')
+        {
+            return Some(i);
+        }
+        from = i + scheme.len();
+    }
+    None
+}
+
+/// A server is remembered per scheme as well as host and port: what was
+/// learned over TLS is not presented over plain HTTP on the same port.
+fn key(host: &str, port: u16, tls: bool) -> (String, u16, bool) {
+    (host.to_ascii_lowercase(), port, tls)
+}
+
 /// A request to a server that already challenged, with an answer added;
 /// None when the request goes out as it is.
 pub(crate) fn preemptive(
     shared: &Shared,
     host: &str,
     port: u16,
+    tls: bool,
     request: &[u8],
 ) -> Option<Vec<u8>> {
     let slot = slot(shared);
-    let key = (host.to_ascii_lowercase(), port);
+    let key = key(host, port, tls);
     if !slot.challenged.lock().contains_key(&key) {
         return None;
     }
@@ -247,7 +277,7 @@ pub(crate) fn preemptive(
     let mut challenged = slot.challenged.lock();
     let value = match challenged.get_mut(&key)? {
         Remembered::Basic if credential.is_basic() => credential.basic_value(),
-        Remembered::Digest(challenge, nc) if credential.is_digest() => {
+        Remembered::Digest { challenge, nc, .. } if credential.is_digest() => {
             *nc += 1;
             digest_value(&credential, challenge, *nc, request)?
         }
@@ -257,14 +287,18 @@ pub(crate) fn preemptive(
 }
 
 /// The request to send again when `up` is a 401 with a challenge the
-/// settings can answer; the server is remembered. None when there is
-/// nothing to answer: no credential, another kind of challenge, or a
-/// request whose own `Authorization` was refused.
+/// settings can answer; the server is remembered. `preempted` says the
+/// request's `Authorization` is one [`preemptive`] added. None when there
+/// is nothing to answer: no credential, another kind of challenge, a
+/// request with an `Authorization` of its own (never touched), or an
+/// answer the server refused, which also forgets the server.
 pub(crate) fn answer(
     shared: &Shared,
     host: &str,
     port: u16,
+    tls: bool,
     request: &[u8],
+    preempted: bool,
     up: &Upstream,
 ) -> Option<Vec<u8>> {
     let slot = slot(shared);
@@ -274,7 +308,17 @@ pub(crate) fn answer(
     let end = webprobe_support::util::find_head_end(resp).unwrap_or(resp.len());
     let head = String::from_utf8_lossy(&resp[..end]);
     let mut lines = head.lines();
+    let key = key(host, port, tls);
     if lines.next()?.split_whitespace().nth(1) != Some("401") {
+        // The server took the answer: its nonce may be renewed later.
+        if preempted
+            && let Some(Remembered::Digest { accepted, .. }) = slot.challenged.lock().get_mut(&key)
+        {
+            *accepted = true;
+        }
+        return None;
+    }
+    if !preempted && has_authorization(request) {
         return None;
     }
     let challenges: Vec<&str> = lines
@@ -282,30 +326,57 @@ pub(crate) fn answer(
         .filter(|(name, _)| name.trim().eq_ignore_ascii_case("www-authenticate"))
         .map(|(_, v)| v.trim())
         .collect();
-    let sent = authorization_of(request);
-    let key = (host.to_ascii_lowercase(), port);
+    let forget = || {
+        slot.challenged.lock().remove(&key);
+    };
     if credential.is_basic() {
-        let asked = challenges
+        if preempted {
+            // The password was refused: stop presenting it.
+            forget();
+            return None;
+        }
+        if !challenges
             .iter()
-            .any(|v| v.to_ascii_lowercase().starts_with("basic"));
-        if !asked || sent.is_some() {
+            .any(|v| challenge_at(v, "basic").is_some())
+        {
             return None;
         }
         slot.challenged.lock().insert(key, Remembered::Basic);
         return with_authorization(request, &credential.basic_value());
     }
-    let challenge = challenges.iter().find_map(|v| Challenge::parse(v))?;
-    // An answer that was refused is tried again only when the server says
-    // its nonce was stale; otherwise the password is wrong.
-    if let Some(sent) = sent
-        && !(challenge.stale && sent.to_ascii_lowercase().starts_with("digest"))
-    {
+    let challenge = challenges
+        .iter()
+        .find_map(|v| Challenge::parse(&v[challenge_at(v, "digest")?..]));
+    let Some(challenge) = challenge else {
+        if preempted {
+            forget();
+        }
         return None;
+    };
+    if preempted {
+        // An answer that was refused is given again only for a nonce the
+        // server calls stale, or a new nonce after it accepted the old one
+        // (a restarted server). Otherwise the password is wrong.
+        let renew = challenge.stale
+            || matches!(
+                slot.challenged.lock().get(&key),
+                Some(Remembered::Digest { challenge: old, accepted: true, .. })
+                    if old.nonce != challenge.nonce
+            );
+        if !renew {
+            forget();
+            return None;
+        }
     }
     let value = digest_value(&credential, &challenge, 1, request)?;
-    slot.challenged
-        .lock()
-        .insert(key, Remembered::Digest(challenge, 1));
+    slot.challenged.lock().insert(
+        key,
+        Remembered::Digest {
+            challenge,
+            nc: 1,
+            accepted: false,
+        },
+    );
     with_authorization(request, &value)
 }
 
@@ -334,6 +405,26 @@ mod tests {
     }
 
     const REQUEST: &[u8] = b"GET /a HTTP/1.1\r\nHost: app.example\r\n\r\n";
+
+    // The plain-HTTP forms the tests below use.
+    fn preemptive(shared: &Shared, host: &str, port: u16, request: &[u8]) -> Option<Vec<u8>> {
+        super::preemptive(shared, host, port, false, request)
+    }
+
+    fn answer(
+        shared: &Shared,
+        host: &str,
+        port: u16,
+        request: &[u8],
+        up: &Upstream,
+    ) -> Option<Vec<u8>> {
+        super::answer(shared, host, port, false, request, false, up)
+    }
+
+    /// The answer to a response to a request `preemptive` added to.
+    fn answer_preempted(shared: &Shared, request: &[u8], up: &Upstream) -> Option<Vec<u8>> {
+        super::answer(shared, "app.example", 80, false, request, true, up)
+    }
     const CHALLENGE: &str =
         "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\n\r\n";
 
@@ -483,26 +574,9 @@ mod tests {
         let sent = authorization_of(&next).unwrap();
         assert!(sent.contains("nc=00000002"), "{sent}");
         assert!(verifies(&sent, &challenge("n1"), "user", "pass", "GET"));
-        // Refused without `stale`: the password is wrong, no second answer.
-        assert!(
-            answer(
-                &shared,
-                "app.example",
-                80,
-                &next,
-                &response(&digest("n2", ""))
-            )
-            .is_none()
-        );
         // Refused as stale: answered with the new nonce, in place of the old.
-        let renewed = answer(
-            &shared,
-            "app.example",
-            80,
-            &next,
-            &response(&digest("n2", ", stale=true")),
-        )
-        .unwrap();
+        let renewed =
+            answer_preempted(&shared, &next, &response(&digest("n2", ", stale=true"))).unwrap();
         let text = String::from_utf8_lossy(&renewed).to_string();
         assert_eq!(text.matches("Authorization:").count(), 1, "{text}");
         let sent = authorization_of(&renewed).unwrap();
@@ -520,5 +594,84 @@ mod tests {
         .unwrap();
         assert!(read.do_platform_authentication);
         assert!(read.credentials[0].enabled && read.credentials[0].applied());
+    }
+
+    #[test]
+    fn a_refused_answer_forgets_the_server_and_an_accepted_one_may_renew() {
+        let shared = Shared::in_memory();
+        set(&shared, auth("app.example", "digest"));
+        let digest = |nonce: &str| {
+            response(&format!(
+                "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"r\", nonce=\"{nonce}\"\r\n\r\n"
+            ))
+        };
+        let ok = response("HTTP/1.1 200 OK\r\n\r\n");
+        // Never accepted, then refused with a new nonce: the password is
+        // wrong. No second answer, and nothing is presented afterwards.
+        answer(&shared, "app.example", 80, REQUEST, &digest("n1")).unwrap();
+        let next = preemptive(&shared, "app.example", 80, REQUEST).unwrap();
+        assert!(answer_preempted(&shared, &next, &digest("n2")).is_none());
+        assert!(preemptive(&shared, "app.example", 80, REQUEST).is_none());
+        // Accepted, then a new nonce without `stale` (a restarted server):
+        // answered once with the new nonce.
+        answer(&shared, "app.example", 80, REQUEST, &digest("n1")).unwrap();
+        let next = preemptive(&shared, "app.example", 80, REQUEST).unwrap();
+        assert!(answer_preempted(&shared, &next, &ok).is_none());
+        let renewed = answer_preempted(&shared, &next, &digest("n3")).unwrap();
+        assert!(authorization_of(&renewed).unwrap().contains("nonce=\"n3\""));
+        // The same nonce refused again is the password, not the nonce.
+        let next = preemptive(&shared, "app.example", 80, REQUEST).unwrap();
+        assert!(answer_preempted(&shared, &next, &digest("n3")).is_none());
+        assert!(preemptive(&shared, "app.example", 80, REQUEST).is_none());
+        // A refused Basic password is not presented again either.
+        set(&shared, auth("app.example", "basic"));
+        answer(&shared, "app.example", 80, REQUEST, &response(CHALLENGE)).unwrap();
+        let next = preemptive(&shared, "app.example", 80, REQUEST).unwrap();
+        assert!(answer_preempted(&shared, &next, &response(CHALLENGE)).is_none());
+        assert!(preemptive(&shared, "app.example", 80, REQUEST).is_none());
+    }
+
+    #[test]
+    fn what_tls_learned_is_not_presented_over_plain_http_and_own_headers_stay() {
+        let shared = Shared::in_memory();
+        set(&shared, auth("app.example", "basic"));
+        let up = response(CHALLENGE);
+        super::answer(&shared, "app.example", 8443, true, REQUEST, false, &up).unwrap();
+        assert!(super::preemptive(&shared, "app.example", 8443, true, REQUEST).is_some());
+        assert!(super::preemptive(&shared, "app.example", 8443, false, REQUEST).is_none());
+        // The user's own Digest header is never replaced, stale or not.
+        set(&shared, auth("app.example", "digest"));
+        let own = b"GET /a HTTP/1.1\r\nHost: app.example\r\nAuthorization: Digest username=\"me\"\r\n\r\n";
+        let stale = response(
+            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"r\", nonce=\"n\", stale=true\r\n\r\n",
+        );
+        assert!(answer(&shared, "app.example", 80, own, &stale).is_none());
+    }
+
+    #[test]
+    fn several_challenges_on_one_line_are_each_seen() {
+        assert_eq!(
+            challenge_at("Negotiate, Basic realm=\"x\"", "basic"),
+            Some(11)
+        );
+        assert_eq!(challenge_at("Basic realm=\"x\"", "basic"), Some(0));
+        assert_eq!(challenge_at("Digest realm=\"basic stuff\"", "basic"), None);
+        assert_eq!(challenge_at("Bearer, BasicPlus x", "basic"), None);
+        let shared = Shared::in_memory();
+        set(&shared, auth("app.example", "basic"));
+        let line = response(
+            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Negotiate, Basic realm=\"x\"\r\n\r\n",
+        );
+        assert!(answer(&shared, "app.example", 80, REQUEST, &line).is_some());
+        set(&shared, auth("app.example", "digest"));
+        let line = response(
+            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\", Digest realm=\"r\", nonce=\"n\"\r\n\r\n",
+        );
+        assert!(answer(&shared, "app.example", 80, REQUEST, &line).is_some());
+        // Only `auth-int` on offer cannot be answered.
+        let int = response(
+            "HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Digest realm=\"r\", nonce=\"n\", qop=\"auth-int\"\r\n\r\n",
+        );
+        assert!(answer(&shared, "app.example", 80, REQUEST, &int).is_none());
     }
 }

@@ -3682,7 +3682,16 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
     );
     webprobe_support::dns::set_project_timeouts(data.connection_timeouts.unwrap_or_default());
     webprobe_support::dns::set_hostname_overrides(data.hostname_resolution.clone());
-    crate::traffic_log::set(shared, data.traffic_logging.clone().unwrap_or_default());
+    // The log files a project names are not written to: opening
+    // someone else's project must not start copying traffic (credentials
+    // included) to paths that file chose. The settings page, an options
+    // import in the desktop app and --config-file put logging in force.
+    crate::traffic_log::set(shared, Default::default());
+    if data.traffic_logging.as_ref().is_some_and(|l| !l.is_empty()) {
+        shared.log(
+            "this project names traffic log files; logging stays off until it is set in Settings > Project > Logging or by --config-file",
+        );
+    }
     crate::net::platform_auth::set(
         shared,
         data.platform_authentication.clone().unwrap_or_default(),
@@ -6728,6 +6737,19 @@ mod engine_restore_tests {
         assert!(none.get("hostname_resolution").is_none());
         let settings = apply_settings(&ProjectData::default(), &back);
         assert_eq!(settings.hostname_resolution, rows);
+    }
+
+    #[test]
+    fn opening_a_project_does_not_start_logging_traffic_to_its_files() {
+        let mut logging = crate::traffic_log::TrafficLogging::default();
+        logging.requests.all_tools = "/tmp/someone-elses-choice.log".into();
+        let data = ProjectData {
+            traffic_logging: Some(logging),
+            ..Default::default()
+        };
+        let shared = crate::net::Shared::in_memory();
+        apply_engine_settings(&shared, &data);
+        assert!(crate::traffic_log::settings(&shared).is_empty());
     }
 
     #[test]

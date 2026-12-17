@@ -231,6 +231,8 @@ type ConfigScope = (
     Option<webprobe_core::traffic_log::TrafficLogging>,
     // `http.redirections` types.
     Option<net::Redirections>,
+    // `connections.platform_authentication`.
+    Option<net::platform_auth::PlatformAuth>,
 );
 
 fn load_burp_configs(
@@ -258,6 +260,7 @@ fn load_burp_configs(
     let mut hostname_resolution = None;
     let mut traffic_logging = None;
     let mut redirections = None;
+    let mut platform_auth = None;
     let read = |path: &str| -> String {
         std::fs::read_to_string(path).unwrap_or_else(|e| {
             eprintln!("cannot read {path}: {e}");
@@ -292,6 +295,9 @@ fn load_burp_configs(
         }
         if let Some(r) = burp_config::redirections_from_options(&json, &mut notes) {
             redirections = Some(r);
+        }
+        if let Some(a) = burp_config::platform_auth_from_options(&json, &mut notes) {
+            platform_auth = Some(a);
         }
         for n in notes {
             eprintln!("{f}: {n}");
@@ -346,6 +352,7 @@ fn load_burp_configs(
             hostname_resolution,
             traffic_logging,
             redirections,
+            platform_auth,
         ),
     )
 }
@@ -1005,6 +1012,7 @@ fn proxy(mut args: Vec<String>) {
             config_hostnames,
             config_logging,
             config_redirections,
+            config_platform_auth,
         ),
     ) = load_burp_configs(&flags);
     // Without a --config-file the headless default stays 8090; with one,
@@ -1120,6 +1128,9 @@ fn proxy(mut args: Vec<String>) {
     }
     if let Some(r) = config_redirections {
         net::set_redirections(&shared, r);
+    }
+    if let Some(a) = config_platform_auth {
+        net::platform_auth::set(&shared, a);
     }
     if let Some(hosts) = config_pass_through {
         *shared.egress.tls_bypass.lock() = hosts;
@@ -1459,6 +1470,7 @@ fn scan_urls(mut args: Vec<String>) {
             config_hostnames,
             config_logging,
             config_redirections,
+            config_platform_auth,
         ),
     ) = load_burp_configs(&flags);
     let crawl = take_flag(&mut args, "--crawl");
@@ -1611,6 +1623,9 @@ fn scan_urls(mut args: Vec<String>) {
     }
     if let Some(r) = config_redirections {
         net::set_redirections(&shared, r);
+    }
+    if let Some(a) = config_platform_auth {
+        net::platform_auth::set(&shared, a);
     }
     if let Some(hosts) = config_pass_through {
         *shared.egress.tls_bypass.lock() = hosts;

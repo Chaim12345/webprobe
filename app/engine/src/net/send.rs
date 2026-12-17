@@ -98,8 +98,10 @@ pub fn send_raw_with(
     }
     // Platform authentication: a server that asked for Basic before gets
     // the credential from the start.
-    if let Some(authed) = super::platform_auth::preemptive(shared, host, port, &request) {
+    let mut preempted = false;
+    if let Some(authed) = super::platform_auth::preemptive(shared, host, port, false, &request) {
         request = std::borrow::Cow::Owned(authed);
+        preempted = true;
     }
     let mut tool_sink = tool_sink(shared, ctx, host, port, false, &request);
     let mut sink = sink;
@@ -111,7 +113,8 @@ pub fn send_raw_with(
     // And one that asks now is answered, once. A response a sink already
     // passed on as a streaming one stays as it is; the server is
     // remembered for the next send either way.
-    if let Some(authed) = super::platform_auth::answer(shared, host, port, &request, &up)
+    if let Some(authed) =
+        super::platform_auth::answer(shared, host, port, false, &request, preempted, &up)
         && !sink.as_ref().is_some_and(|s| s.streamed())
     {
         up = match (sink.as_mut(), tool_sink.as_mut()) {

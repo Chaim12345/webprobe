@@ -206,8 +206,18 @@ fn message(block: &mut Vec<u8>, bytes: &[u8]) {
 }
 
 /// Append to `path`, creating it readable by its owner only: the log
-/// holds whatever credentials the traffic carried.
+/// holds whatever credentials the traffic carried. A symbolic link is not
+/// followed, and only a regular file is written to (a FIFO or device
+/// could block every send).
 fn append(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // Checked before the open, which would block on a FIFO with no reader.
+    if let Ok(meta) = std::fs::symlink_metadata(path)
+        && !meta.file_type().is_file()
+    {
+        return Err(std::io::Error::other(
+            "not a regular file (a link, pipe or device is not written to)",
+        ));
+    }
     let mut options = std::fs::OpenOptions::new();
     options.append(true).create(true);
     #[cfg(unix)]

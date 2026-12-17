@@ -426,8 +426,10 @@ pub fn send_tls_raw_with(
         request = std::borrow::Cow::Owned(owned);
     }
     // Platform authentication, as in `send_raw_with`.
-    if let Some(authed) = super::platform_auth::preemptive(shared, host, port, &request) {
+    let mut preempted = false;
+    if let Some(authed) = super::platform_auth::preemptive(shared, host, port, true, &request) {
         request = std::borrow::Cow::Owned(authed);
+        preempted = true;
     }
     let mut tool_sink = tool_sink(shared, ctx, host, port, true, &request);
     let mut sink = sink;
@@ -451,7 +453,8 @@ pub fn send_tls_raw_with(
         },
     };
     let mut up = upstream_of(sent);
-    if let Some(authed) = super::platform_auth::answer(shared, host, port, &request, &up)
+    if let Some(authed) =
+        super::platform_auth::answer(shared, host, port, true, &request, preempted, &up)
         && !sink.as_ref().is_some_and(|s| s.streamed())
     {
         let sent = match (sink.as_mut(), tool_sink.as_mut()) {

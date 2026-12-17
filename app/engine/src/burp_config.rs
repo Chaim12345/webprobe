@@ -1870,8 +1870,12 @@ pub fn hostname_resolution_from_options(
     for row in rows {
         match serde_json::from_value::<webprobe_support::dns::HostnameOverride>(row.clone()) {
             Ok(r)
-                if !r.hostname.trim().is_empty()
-                    && r.ip_address.trim().parse::<std::net::IpAddr>().is_ok() =>
+                if webprobe_support::dns::HostnameOverride {
+                    enabled: true,
+                    ..r.clone()
+                }
+                .address()
+                .is_some() =>
             {
                 out.push(r);
             }
@@ -2913,17 +2917,25 @@ pub fn platform_auth_from_connections(
 /// `connections` section under `user_options` or `project_options`, or at
 /// the top level (the first that has one).
 pub fn apply_platform_auth_options(json: &Value, shared: &Shared, notes: &mut Vec<String>) {
-    let found = [
+    if let Some(auth) = platform_auth_from_options(json, notes) {
+        crate::net::platform_auth::set(shared, auth);
+    }
+}
+
+/// `connections.platform_authentication` of a user or project options
+/// file, wherever the file keeps its `connections`. None when it has none.
+pub fn platform_auth_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<crate::net::platform_auth::PlatformAuth> {
+    [
         "/user_options/connections",
         "/project_options/connections",
         "/connections",
     ]
     .iter()
     .filter_map(|path| json.pointer(path))
-    .find_map(|conn| platform_auth_from_connections(conn, notes));
-    if let Some(auth) = found {
-        crate::net::platform_auth::set(shared, auth);
-    }
+    .find_map(|conn| platform_auth_from_connections(conn, notes))
 }
 
 /// Burp's `connections.platform_authentication` for the settings in force.

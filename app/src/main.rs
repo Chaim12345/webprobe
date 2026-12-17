@@ -1029,6 +1029,9 @@ fn main() {
     let mut config_hostnames: Option<Vec<webprobe_core::dns::HostnameOverride>> = None;
     let mut config_logging: Option<webprobe_core::traffic_log::TrafficLogging> = None;
     let mut config_redirections: Option<net::Redirections> = None;
+    // Platform authentication from --config-file, and after it from
+    // --user-config-file: put in force again once a project is restored.
+    let mut config_platform_auth: Option<net::platform_auth::PlatformAuth> = None;
     // --config-file's client TLS certificates, resolved now (a file that
     // cannot be used notes itself and is skipped, like the other config
     // keys) and put in front of the project's after the restore.
@@ -1059,6 +1062,9 @@ fn main() {
         }
         if let Some(r) = burp_config::redirections_from_options(&json, &mut notes) {
             config_redirections = Some(r);
+        }
+        if let Some(a) = burp_config::platform_auth_from_options(&json, &mut notes) {
+            config_platform_auth = Some(a);
         }
         for n in notes {
             eprintln!("{f}: {n}");
@@ -1112,6 +1118,9 @@ fn main() {
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&read_config(f)) {
             let mut notes = Vec::new();
             burp_config::apply_user_connections(&json, &shared, &mut notes);
+            if let Some(a) = burp_config::platform_auth_from_options(&json, &mut Vec::new()) {
+                config_platform_auth = Some(a);
+            }
             for n in notes {
                 eprintln!("{f}: {n}");
             }
@@ -1160,6 +1169,9 @@ fn main() {
         }
         if let Some(r) = config_redirections {
             net::set_redirections(&shared, r);
+        }
+        if let Some(a) = config_platform_auth.clone() {
+            net::platform_auth::set(&shared, a);
         }
         if !listener.running {
             eprintln!("note: proxy listener disabled by configuration");
@@ -1448,6 +1460,9 @@ fn main() {
         }
         if let Some(r) = config_redirections {
             net::set_redirections(&app.shared, r);
+        }
+        if let Some(a) = config_platform_auth.clone() {
+            net::platform_auth::set(&app.shared, a);
         }
         app.proj.autosave_sig = autosave_signature(&app);
     }

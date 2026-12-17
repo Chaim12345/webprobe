@@ -76,6 +76,12 @@ impl Challenge {
             ..Default::default()
         };
         let mut nonce = false;
+        let mut qop_offered = false;
+        // A control character in a value would end up in the request's
+        // Authorization line.
+        if value.chars().any(|c| c.is_control()) {
+            return None;
+        }
         for (k, v) in params(&value[6..]) {
             match k.as_str() {
                 "realm" => c.realm = v,
@@ -85,14 +91,18 @@ impl Challenge {
                 }
                 "opaque" => c.opaque = Some(v),
                 "algorithm" => c.algorithm = v,
-                "qop" => c.qop_auth = v.split(',').any(|q| q.trim().eq_ignore_ascii_case("auth")),
+                "qop" => {
+                    qop_offered = true;
+                    c.qop_auth = v.split(',').any(|q| q.trim().eq_ignore_ascii_case("auth"));
+                }
                 "stale" => c.stale = v.eq_ignore_ascii_case("true"),
                 _ => {}
             }
         }
         let known = ["md5", "md5-sess", "sha-256", "sha-256-sess"]
             .contains(&c.algorithm.to_ascii_lowercase().as_str());
-        (nonce && known).then_some(c)
+        // A server that offers only `auth-int` cannot be answered here.
+        (nonce && known && (c.qop_auth || !qop_offered)).then_some(c)
     }
 
     fn hash(&self, data: &str) -> String {
