@@ -1046,6 +1046,8 @@ fn main() {
     // front end (AR-10): scanner hooks, task operations, check catalogue and
     // the browser crawl driver.
     webprobe_core::register_runtime();
+    #[cfg(feature = "agent")]
+    webprobe_report::agent_tools::register();
     let shared = net::Shared::new();
     // Upstream and SOCKS proxies from `--user-config-file` need `shared`.
     for f in &user_config_files {

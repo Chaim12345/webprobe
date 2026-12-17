@@ -53,6 +53,25 @@ impl Function {
             Location::ProxyHttpHistory
         }
     }
+    /// Every location Burp files a script of this function under. A view
+    /// filter or a custom column belongs to one table.
+    pub fn locations(self) -> &'static [Location] {
+        match self {
+            Self::ViewFilter => &[
+                Location::ProxyHttpHistory,
+                Location::ProxyWebsocket,
+                Location::Logger,
+                Location::Sitemap,
+            ],
+            Self::CustomColumn => &[
+                Location::ProxyHttpHistory,
+                Location::ProxyWebsocket,
+                Location::Logger,
+            ],
+            Self::CustomAction => &[Location::Repeater],
+            _ => &[Location::Scanner],
+        }
+    }
     /// Any kind of scan check.
     pub fn is_scan_check(self) -> bool {
         self == Self::ScanCheckPassive || self.is_active()
@@ -78,6 +97,14 @@ pub enum Location {
     /// Where Burp files custom actions (#1205).
     #[serde(rename = "REPEATER")]
     Repeater,
+    /// The Target site map's filter: the script gets `node`
+    /// (`SiteMapNode`), not `requestResponse`.
+    #[serde(rename = "SITEMAP")]
+    Sitemap,
+    #[serde(rename = "LOGGER")]
+    Logger,
+    #[serde(rename = "PROXY_WEBSOCKET")]
+    ProxyWebsocket,
 }
 
 impl Location {
@@ -86,6 +113,9 @@ impl Location {
             Self::ProxyHttpHistory => "HTTP history",
             Self::Scanner => "Scanner",
             Self::Repeater => "Repeater",
+            Self::Sitemap => "Site map",
+            Self::Logger => "Logger",
+            Self::ProxyWebsocket => "WebSockets history",
         }
     }
 }
@@ -525,5 +555,41 @@ mod import_tests {
             super::Function::ViewFilter.location(),
             super::Location::ProxyHttpHistory
         );
+    }
+
+    /// A view filter is filed under one table; Burp's site map, Logger
+    /// and WebSocket locations load, and each function keeps to its own.
+    #[test]
+    fn a_site_map_filter_loads_as_burp_writes_it() {
+        let yaml = "id: 0f8fad5b-d9cb-469f-a165-70867728950e\nname: Errors\nfunction: VIEW_FILTER\nlocation: SITEMAP\nsource: return node.url().contains(\"x\");\n";
+        let script = super::Script::from_yaml(yaml).unwrap();
+        assert_eq!(script.location, super::Location::Sitemap);
+        assert!(super::import_field_errors(yaml).is_empty());
+        assert!(script.to_yaml().unwrap().contains("location: SITEMAP"));
+        for (name, location) in [
+            ("LOGGER", super::Location::Logger),
+            ("PROXY_WEBSOCKET", super::Location::ProxyWebsocket),
+        ] {
+            assert_eq!(serde_json::to_value(location).unwrap(), name);
+        }
+        assert!(
+            super::Function::ViewFilter
+                .locations()
+                .contains(&super::Location::Sitemap)
+        );
+        assert!(
+            !super::Function::CustomColumn
+                .locations()
+                .contains(&super::Location::Sitemap)
+        );
+        for function in [
+            super::Function::ViewFilter,
+            super::Function::CustomColumn,
+            super::Function::ScanCheckPassive,
+            super::Function::ScanCheckActive,
+            super::Function::CustomAction,
+        ] {
+            assert!(function.locations().contains(&function.location()));
+        }
     }
 }

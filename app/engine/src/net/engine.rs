@@ -415,15 +415,21 @@ pub fn upstream_target(shared: &Shared, host: &str, port: u16) -> (String, u16) 
 /// `http.http1.enable_keep_alive`.
 fn proxy_send_context(shared: &Shared) -> SendContext {
     let mut ctx = SendContext::capture();
-    let keep = super::incoming_request_edits(shared).use_http1_keep_alive;
+    let misc = super::incoming_request_edits(shared);
+    let keep = misc.use_http1_keep_alive;
+    // HTTP/1.0 to the server needs an HTTP/1 connection.
+    let want_h2 = misc.http10_to_server.then_some(false);
     match ctx.http2.as_mut() {
         Some(choice) => {
+            if choice.want_h2.is_none() {
+                choice.want_h2 = want_h2;
+            }
             choice.reuse.h1.get_or_insert(keep);
             choice.reuse.h2.get_or_insert(keep);
         }
         None => {
             ctx.http2 = Some(super::Http2Choice {
-                want_h2: None,
+                want_h2,
                 // As with no choice at all: no Connection header over HTTP/2.
                 strip_connection: true,
                 force_h2: false,
@@ -1054,6 +1060,9 @@ pub fn report_stream_skips(shared: &Shared, host: &str, url: &str, head: &[u8], 
     if super::incoming_request_edits(shared).connection_close_on_responses {
         reasons.push("Connection: close on responses");
     }
+    if super::incoming_request_edits(shared).http10_to_client {
+        reasons.push("HTTP/1.0 in responses to the client");
+    }
     if !shared.ext_hooks.lock().active_hooks().is_empty() {
         reasons.push("extension response handlers");
     }
@@ -1441,13 +1450,20 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     // client as it arrives, straight from the response reader.
     let mut sink = ProxySink::new(shared, stream, &url);
     LAST_EXCHANGE_REUSABLE.with(|c| c.set(false));
+    // Proxy > Miscellaneous: HTTP/1.0 in requests to the server. Only the
+    // bytes on the wire change; history and the hooks keep the request.
+    let wire_req = if super::incoming_request_edits(shared).http10_to_server {
+        std::borrow::Cow::Owned(super::request_as_http10(&req_out))
+    } else {
+        std::borrow::Cow::Borrowed(&req_out[..])
+    };
     let up = if use_tls {
         send_tls_raw_with(
             shared,
             &proxy_send_context(shared),
             &up_host,
             up_port,
-            &req_out,
+            &wire_req,
             Some(&mut sink),
         )
     } else {
@@ -1456,7 +1472,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             &proxy_send_context(shared),
             &up_host,
             up_port,
-            &req_out,
+            &wire_req,
             Some(&mut sink),
         )
     };
@@ -1548,6 +1564,9 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             }
             if super::incoming_request_edits(shared).connection_close_on_responses {
                 resp = super::conn_reuse::set_connection(&resp, "close");
+            }
+            if super::incoming_request_edits(shared).http10_to_client {
+                resp = super::response_as_http10(&resp);
             }
             if !shared.ext_handle_response(
                 &webprobe_support::ext::HttpService::new(&host, port, use_tls),

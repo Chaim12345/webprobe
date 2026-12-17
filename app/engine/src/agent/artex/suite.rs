@@ -1,0 +1,890 @@
+//! Suite-control tools: what a client that never opens the window needs
+//! beyond the probe and lifecycle tools. The proxy listener, the whole
+//! settings tree in Burp's JSON, history annotations, issue detail,
+//! WebSocket history, Sequencer analysis, the cookie jar and the CA
+//! certificate.
+//!
+//! They are in the catalog (REST API, MCP server, CLI) and not in any
+//! agent role's tool list: a model-driven task does not get to rebind the
+//! proxy or replace the settings.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+use crate::net::Shared;
+
+use super::model::{ToolCall, ToolSpec};
+use super::tools::{ToolCtx, ToolOutcome};
+
+/// Why a tool call failed, as the text the client is shown.
+#[derive(Debug)]
+pub struct ToolError(pub String);
+
+impl From<String> for ToolError {
+    fn from(reason: String) -> Self {
+        Self(reason)
+    }
+}
+
+impl From<&str> for ToolError {
+    fn from(reason: &str) -> Self {
+        Self(reason.to_string())
+    }
+}
+
+/// A tool's result text, or why it failed.
+pub type ToolReply = Result<String, ToolError>;
+
+/// A tool a crate above the engine adds to the catalog (the report writer:
+/// the report crate depends on the engine, not the other way round).
+pub type ExtraTool = fn(&Arc<Shared>, &Value) -> ToolReply;
+
+static EXTRA: std::sync::Mutex<Vec<(ToolSpec, ExtraTool)>> = std::sync::Mutex::new(Vec::new());
+
+fn extra() -> std::sync::MutexGuard<'static, Vec<(ToolSpec, ExtraTool)>> {
+    EXTRA
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Add a tool to the catalog. Registering a name again replaces it.
+pub fn register_extra(spec: ToolSpec, run: ExtraTool) {
+    let mut extra = extra();
+    extra.retain(|(known, _)| known.name != spec.name);
+    extra.push((spec, run));
+}
+
+/// Set once this process has started the proxy thread for a `Shared`.
+#[derive(Clone, Default)]
+struct ProxyThread(Arc<AtomicBool>);
+
+fn schema(properties: Value, required: &[&str]) -> Value {
+    json!({"type": "object", "properties": properties, "required": required})
+}
+
+fn str_prop(description: &str) -> Value {
+    json!({"type": "string", "description": description})
+}
+
+fn int_prop(description: &str) -> Value {
+    json!({"type": "integer", "description": description})
+}
+
+fn bool_prop(description: &str) -> Value {
+    json!({"type": "boolean", "description": description})
+}
+
+/// Every suite-control tool, registered extras included.
+pub fn specs() -> Vec<ToolSpec> {
+    let mut specs = vec![
+        ToolSpec::new(
+            "proxy_start",
+            "Start the proxy listener on 127.0.0.1, or move a running one to another port. Port 0 asks the system for a free port. Returns the port it listens on.",
+            schema(
+                json!({"port": int_prop("TCP port, default the configured one (8080)")}),
+                &[],
+            ),
+        ),
+        ToolSpec::new(
+            "options_export",
+            "The project settings WebProbe models, as Burp's project options JSON (proxy listener, HTTP, match and replace, scope, interception rules, response modification, sessions, timeouts). paths narrows it, e.g. [\"proxy.match_replace_rules\"].",
+            schema(
+                json!({"paths": {"type": "array", "items": {"type": "string"}, "description": "dotted option paths; all when empty"}}),
+                &[],
+            ),
+        ),
+        ToolSpec::new(
+            "options_import",
+            "Apply Burp project options JSON to this session. Only the keys present change. Returns the event-log lines the import wrote, which name every setting that was applied, skipped or not modelled.",
+            schema(
+                json!({"json": {"description": "the options, as a JSON object or as JSON text"}}),
+                &["json"],
+            ),
+        ),
+        ToolSpec::new(
+            "history_rows",
+            "Proxy history as JSON, newest first, whatever the call's origins: id, time, method, host, port, path, status, sizes, comment and highlight. q keeps rows whose host or path contains it.",
+            schema(
+                json!({
+                    "limit": int_prop("max rows, default 100"),
+                    "before_id": int_prop("only rows with a smaller id, to page back"),
+                    "q": str_prop("case-insensitive substring of host or path"),
+                }),
+                &[],
+            ),
+        ),
+        ToolSpec::new(
+            "history_read",
+            "One proxy history item in full and unredacted: the request and the response as text, or as base64 with base64 true. max_bytes bounds each.",
+            schema(
+                json!({
+                    "id": int_prop("history id"),
+                    "base64": bool_prop("return the bytes as base64 (default false: lossy text)"),
+                    "max_bytes": int_prop("bound for each message, default 262144"),
+                }),
+                &["id"],
+            ),
+        ),
+        ToolSpec::new(
+            "target_scope_list",
+            "The Target scope: the simple rules (scope_add, scope_remove), the advanced rules (scope_add_urls) and which of the two lists decides.",
+            schema(json!({}), &[]),
+        ),
+        ToolSpec::new(
+            "scope_add_urls",
+            "Add URLs to the Target scope as Burp's Scope tab does: one advanced rule per URL (that protocol, host and port, every file under that path), and advanced scope control turned on. Use this for a target on a non-default port: the sending tools only reach such a port through a rule that names it.",
+            schema(
+                json!({
+                    "urls": {"type": "array", "items": {"type": "string"}, "description": "the URLs"},
+                    "include": bool_prop("include (default) or exclude"),
+                }),
+                &["urls"],
+            ),
+        ),
+        ToolSpec::new(
+            "history_annotate",
+            "Set or clear the comment and highlight of one proxy history item.",
+            schema(
+                json!({
+                    "id": int_prop("history id"),
+                    "comment": str_prop("comment text; empty clears it"),
+                    "highlight": str_prop("red, orange, yellow, green, cyan, blue, pink, magenta, gray, or none"),
+                }),
+                &["id"],
+            ),
+        ),
+        ToolSpec::new(
+            "issue_read",
+            "One issue in full: detail, confidence, and the evidence requests and responses (each bounded).",
+            schema(
+                json!({"id": int_prop("issue id, from issues_list")}),
+                &["id"],
+            ),
+        ),
+        ToolSpec::new(
+            "issue_set_false_positive",
+            "Mark an issue as a false positive, or clear the mark.",
+            schema(
+                json!({"id": int_prop("issue id"), "false_positive": bool_prop("default true")}),
+                &["id"],
+            ),
+        ),
+        ToolSpec::new(
+            "websocket_list",
+            "WebSocket history rows, newest first: id, socket, host, direction, opcode and size.",
+            schema(json!({"limit": int_prop("max rows, default 50")}), &[]),
+        ),
+        ToolSpec::new(
+            "websocket_read",
+            "One WebSocket message by id (bounded).",
+            schema(json!({"id": int_prop("message id")}), &["id"]),
+        ),
+        ToolSpec::new(
+            "sequencer_analyze",
+            "Sequencer's analysis of a list of tokens: count, unique tokens, entropy per character, effective alphabet, chi-square and numeric statistics.",
+            schema(
+                json!({"tokens": {"type": "array", "items": {"type": "string"}, "description": "the tokens"}}),
+                &["tokens"],
+            ),
+        ),
+        ToolSpec::new(
+            "cookie_jar_list",
+            "The session cookie jar: every cookie, and which tools update and use it.",
+            schema(json!({}), &[]),
+        ),
+        ToolSpec::new(
+            "cookie_jar_set",
+            "Store a cookie in the jar from a Set-Cookie header value, as if host had sent it.",
+            schema(
+                json!({
+                    "host": str_prop("the host the cookie comes from"),
+                    "path": str_prop("the request path, default /"),
+                    "set_cookie": str_prop("a Set-Cookie value, e.g. \"sid=abc; Path=/; Secure\""),
+                }),
+                &["host", "set_cookie"],
+            ),
+        ),
+        ToolSpec::new(
+            "cookie_jar_clear",
+            "Remove every cookie from the jar.",
+            schema(json!({}), &[]),
+        ),
+        ToolSpec::new(
+            "ca_certificate",
+            "The proxy's CA certificate as PEM, for a client or browser to trust.",
+            schema(json!({}), &[]),
+        ),
+        ToolSpec::new(
+            "organizer_list",
+            "The Organizer's items: id, name, tool, status, note, host and message sizes.",
+            schema(json!({}), &[]),
+        ),
+        ToolSpec::new(
+            "organizer_add",
+            "Send a proxy history exchange to the Organizer. Returns the new item's id.",
+            schema(
+                json!({"id": int_prop("proxy history id"), "note": str_prop("a note for the item")}),
+                &["id"],
+            ),
+        ),
+        ToolSpec::new(
+            "organizer_update",
+            "Change an Organizer item's note or status (NEW, IN_PROGRESS, POSTPONED, DONE, IGNORED).",
+            schema(
+                json!({
+                    "id": int_prop("Organizer item id"),
+                    "note": str_prop("the new note"),
+                    "status": str_prop("the new status"),
+                }),
+                &["id"],
+            ),
+        ),
+        ToolSpec::new(
+            "organizer_remove",
+            "Delete an Organizer item.",
+            schema(json!({"id": int_prop("Organizer item id")}), &["id"]),
+        ),
+        ToolSpec::new(
+            "collaborator_payload",
+            "A fresh Collaborator payload (a host name to plant in a request). Needs a Collaborator server configured; returns its id for collaborator_interactions.",
+            schema(json!({}), &[]),
+        ),
+        ToolSpec::new(
+            "collaborator_interactions",
+            "The DNS, HTTP and SMTP interactions seen so far for the given payload ids.",
+            schema(
+                json!({"ids": {"type": "array", "items": {"type": "string"}, "description": "payload ids from collaborator_payload"}}),
+                &["ids"],
+            ),
+        ),
+        ToolSpec::new(
+            "bcheck_import",
+            "Add a BCheck script to the scanner. Returns Burp's load status and any errors.",
+            schema(
+                json!({"script": str_prop("the BCheck source")}),
+                &["script"],
+            ),
+        ),
+        ToolSpec::new(
+            "task_engine",
+            "Read the task execution engine's state, or pause or resume every scan task at once.",
+            schema(
+                json!({"paused": bool_prop("true pauses, false resumes; omit to read")}),
+                &[],
+            ),
+        ),
+    ];
+    specs.extend(extra().iter().map(|(spec, _)| spec.clone()));
+    specs
+}
+
+/// Handle one of [`specs`]' tools; `None` means another module owns the name.
+pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
+    let args = &call.args;
+    let result = match call.name.as_str() {
+        "proxy_start" => proxy_start(ctx.shared, args),
+        "options_export" => options_export(ctx.shared, args),
+        "options_import" => options_import(ctx.shared, args),
+        "history_rows" => history_rows(ctx.shared, args),
+        "history_read" => history_read(ctx.shared, args),
+        "target_scope_list" => {
+            let scope = ctx.shared.scope.lock();
+            let rules: Vec<Value> = scope
+                .rules()
+                .iter()
+                .map(|r| {
+                    json!({
+                        "pattern": r.pattern,
+                        "include": r.include,
+                        "enabled": r.enabled,
+                        "regex": r.is_regex,
+                    })
+                })
+                .collect();
+            let advanced: Vec<Value> = scope
+                .advanced_rules()
+                .iter()
+                .map(|r| {
+                    json!({
+                        "include": r.include,
+                        "enabled": r.enabled,
+                        "protocol": format!("{:?}", r.protocol),
+                        "host": r.host,
+                        "port": r.port,
+                        "file": r.file,
+                    })
+                })
+                .collect();
+            Ok(json!({
+                "advanced_mode": scope.advanced_mode(),
+                "rules": rules,
+                "advanced_rules": advanced,
+            })
+            .to_string())
+        }
+        "scope_add_urls" => scope_add_urls(ctx.shared, args),
+        "history_annotate" => history_annotate(ctx.shared, args),
+        "issue_read" => issue_read(ctx, args),
+        "issue_set_false_positive" => issue_set_false_positive(ctx.shared, args),
+        "websocket_list" => websocket_list(ctx.shared, args),
+        "websocket_read" => websocket_read(ctx, args),
+        "sequencer_analyze" => sequencer_analyze(args),
+        "cookie_jar_list" => cookie_jar_list(ctx.shared),
+        "cookie_jar_set" => cookie_jar_set(ctx.shared, args),
+        "cookie_jar_clear" => {
+            let mut jar = ctx.shared.session.cookie_jar.lock();
+            let removed = jar.cookies.len();
+            jar.cookies.clear();
+            Ok(json!({"removed": removed}).to_string())
+        }
+        "ca_certificate" => Ok(json!({"pem": ctx.shared.mitm.ca_pem()}).to_string()),
+        "organizer_list" => organizer_list(ctx.shared),
+        "organizer_add" => organizer_add(ctx.shared, args),
+        "organizer_update" => organizer_update(ctx.shared, args),
+        "organizer_remove" => {
+            let found =
+                id_of(args, "organizer_remove").map(|id| ctx.shared.organizer().lock().remove(id));
+            match found {
+                Ok(true) => {
+                    ctx.shared.wake();
+                    Ok(json!({"removed": true}).to_string())
+                }
+                Ok(false) => Err("organizer_remove: no item has that id".into()),
+                Err(e) => Err(e),
+            }
+        }
+        "collaborator_payload" => bridge(ctx.shared, "collab.payload", &json!({})),
+        "collaborator_interactions" => bridge(
+            ctx.shared,
+            "collab.interactions",
+            &json!({"ids": args.get("ids").cloned().unwrap_or_else(|| json!([]))}),
+        ),
+        "bcheck_import" => bridge(
+            ctx.shared,
+            "scanner.import-bcheck",
+            &json!({"script": args.get("script").and_then(Value::as_str).unwrap_or_default()}),
+        ),
+        "task_engine" => {
+            if let Some(paused) = args.get("paused").and_then(Value::as_bool) {
+                crate::tasks::set_engine_paused(ctx.shared, paused);
+            }
+            Ok(json!({"paused": crate::tasks::engine_paused(ctx.shared)}).to_string())
+        }
+        name => {
+            let run = extra()
+                .iter()
+                .find(|(spec, _)| spec.name == name)
+                .map(|(_, run)| *run)?;
+            run(ctx.shared, args)
+        }
+    };
+    Some(match result {
+        Ok(content) => ToolOutcome::ok(content),
+        Err(reason) => ToolOutcome::err(reason.0),
+    })
+}
+
+fn id_of(args: &Value, tool: &str) -> Result<u64, ToolError> {
+    args.get("id")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| ToolError(format!("{tool} needs an id")))
+}
+
+/// One operation of the extension bridge, as a tool result.
+fn bridge(shared: &Arc<Shared>, op: &str, args: &Value) -> ToolReply {
+    crate::ext_calls::dispatch(shared, "api", op, args)
+        .map(|out| out.to_string())
+        .map_err(|e| ToolError(e.to_string()))
+}
+
+fn organizer_list(shared: &Arc<Shared>) -> ToolReply {
+    let slot = shared.organizer();
+    let organizer = slot.lock();
+    let items: Vec<Value> = organizer
+        .list()
+        .into_iter()
+        .map(|item| {
+            let (host, port, https) = item.http_service();
+            json!({
+                "id": item.id,
+                "name": item.name,
+                "tool": item.tool,
+                "status": item.status.name(),
+                "note": item.note,
+                "host": host,
+                "port": port,
+                "https": https,
+                "request_bytes": item.request.len(),
+                "response_bytes": item.response.len(),
+            })
+        })
+        .collect();
+    Ok(json!({"items": items}).to_string())
+}
+
+fn organizer_add(shared: &Arc<Shared>, args: &Value) -> ToolReply {
+    let id = id_of(args, "organizer_add")?;
+    let entry = shared
+        .history
+        .get(id)
+        .ok_or_else(|| format!("history id {id} does not exist"))?;
+    let parts = webprobe_support::util::parse_http(&entry.req_raw);
+    let name = format!("{} {}", parts.method, parts.path);
+    let note = args.get("note").and_then(Value::as_str).unwrap_or_default();
+    let response = entry.resp_raw.as_deref().unwrap_or_default();
+    let item = {
+        let slot = shared.organizer();
+        let mut organizer = slot.lock();
+        let item = organizer.add_with_service(
+            &name,
+            note,
+            &String::from_utf8_lossy(&entry.req_raw),
+            &String::from_utf8_lossy(response),
+            webprobe_support::util::now_secs(),
+            &entry.host,
+            entry.port,
+            entry.https,
+        );
+        organizer.set_tool(item, "Proxy");
+        item
+    };
+    shared.wake();
+    Ok(json!({"id": item}).to_string())
+}
+
+fn organizer_update(shared: &Arc<Shared>, args: &Value) -> ToolReply {
+    use webprobe_support::organizer::Status;
+    let id = id_of(args, "organizer_update")?;
+    let status = match args.get("status").and_then(Value::as_str) {
+        None => None,
+        Some(name) => Some(
+            Status::ALL
+                .into_iter()
+                .find(|s| s.name().eq_ignore_ascii_case(name))
+                .ok_or_else(|| format!("organizer_update: unknown status '{name}'"))?,
+        ),
+    };
+    let slot = shared.organizer();
+    let mut organizer = slot.lock();
+    if organizer.get(id).is_none() {
+        return Err("organizer_update: no item has that id".into());
+    }
+    if let Some(note) = args.get("note").and_then(Value::as_str) {
+        organizer.set_note(id, note);
+    }
+    if let Some(status) = status {
+        organizer.set_status(id, status);
+    }
+    drop(organizer);
+    shared.wake();
+    Ok(json!({"updated": true}).to_string())
+}
+
+fn proxy_start(shared: &Arc<Shared>, args: &Value) -> ToolReply {
+    let wanted = match args.get("port") {
+        None | Some(Value::Null) => None,
+        Some(port) => Some(
+            port.as_u64()
+                .and_then(|p| u16::try_from(p).ok())
+                .ok_or("proxy_start: port must be 0-65535")?,
+        ),
+    };
+    let listen = &shared.listen;
+    let started = shared.tool_state.get_or_insert::<ProxyThread>().0;
+    let running = listen.running.load(Ordering::SeqCst);
+    let bound = listen.bound_port.load(Ordering::SeqCst);
+    if running && wanted.is_none_or(|p| p != 0 && p == bound) {
+        return Ok(json!({"running": true, "port": bound, "changed": false}).to_string());
+    }
+    if let Some(port) = wanted {
+        listen.proxy_port.store(port, Ordering::SeqCst);
+    }
+    if running || started.swap(true, Ordering::SeqCst) {
+        // A listener thread exists: have it bind again.
+        listen.running.store(false, Ordering::SeqCst);
+        listen.restart.store(true, Ordering::SeqCst);
+    } else {
+        crate::net::start_proxy(shared.clone());
+    }
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while !listen.running.load(Ordering::SeqCst) || listen.restart.load(Ordering::SeqCst) {
+        if Instant::now() > deadline {
+            return Err(format!(
+                "proxy_start: could not listen on 127.0.0.1:{}",
+                listen.proxy_port.load(Ordering::SeqCst)
+            )
+            .into());
+        }
+        crate::tasks::wait_for_change(shared, Duration::from_millis(10));
+    }
+    Ok(json!({
+        "running": true,
+        "port": listen.bound_port.load(Ordering::SeqCst),
+        "changed": true,
+    })
+    .to_string())
+}
+
+fn options_export(shared: &Arc<Shared>, args: &Value) -> ToolReply {
+    let paths = args.get("paths").cloned().unwrap_or_else(|| json!([]));
+    let text = crate::ext_calls::dispatch(
+        shared,
+        "api",
+        "suite.project-options",
+        &json!({"paths": paths}),
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(text
+        .as_str()
+        .map(str::to_string)
+        .unwrap_or_else(|| text.to_string()))
+}
+
+fn options_import(shared: &Arc<Shared>, args: &Value) -> ToolReply {
+    let text = match args.get("json") {
+        Some(Value::String(text)) => text.clone(),
+        Some(tree @ Value::Object(_)) => tree.to_string(),
+        _ => return Err("options_import needs json: an object or JSON text".into()),
+    };
+    // The import reports through the event log. A marker line finds its
+    // lines afterwards: the log is a capped ring, an index would not do.
+    static CALLS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let marker = format!(
+        "Project options import #{} (API)",
+        CALLS.fetch_add(1, Ordering::Relaxed) + 1
+    );
+    shared.log(&marker);
+    crate::ext_calls::dispatch(
+        shared,
+        "api",
+        "suite.import-project-options",
+        &json!({"json": text}),
+    )
+    .map_err(|e| e.to_string())?;
+    let events = shared.events.lock();
+    let from = events
+        .iter()
+        .rposition(|line| line.ends_with(&marker))
+        .map_or(0, |i| i + 1);
+    Ok(json!({"applied": true, "log": &events[from..]}).to_string())
+}
+
+fn scope_add_urls(shared: &Arc<Shared>, args: &Value) -> ToolReply {
+    let urls: Vec<&str> = args
+        .get("urls")
+        .and_then(Value::as_array)
+        .map(|rows| rows.iter().filter_map(Value::as_str).collect())
+        .unwrap_or_default();
+    if urls.is_empty() {
+        return Err("scope_add_urls needs urls".into());
+    }
+    let include = args.get("include").and_then(Value::as_bool).unwrap_or(true);
+    let mut scope = shared.scope.lock();
+    let out = scope.import_url_list(&urls.join("\n"), include);
+    if !scope.advanced_mode() {
+        *scope = crate::net::ScopeRules::with_advanced(
+            scope.rules().to_vec(),
+            scope.advanced_rules().to_vec(),
+            true,
+        );
+    }
+    Ok(json!({
+        "added": out.added,
+        "already_there": out.present,
+        "not_urls": out.bad,
+        "advanced_mode": true,
+    })
+    .to_string())
+}
+
+fn history_rows(shared: &Arc<Shared>, args: &Value) -> ToolReply {
+    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(100) as usize;
+    let before = args
+        .get("before_id")
+        .and_then(Value::as_u64)
+        .unwrap_or(u64::MAX);
+    let q = args
+        .get("q")
+        .and_then(Value::as_str)
+        .map(str::to_ascii_lowercase);
+    let (total, rows) = shared.history.with_rows(|rows| {
+        let listed: Vec<Value> = rows
+            .iter()
+            .rev()
+            .filter(|e| e.id < before)
+            .filter(|e| {
+                q.as_deref().is_none_or(|q| {
+                    e.host.to_ascii_lowercase().contains(q) || e.path.to_ascii_lowercase().contains(q)
+                })
+            })
+            .take(limit)
+            .map(|e| {
+                json!({
+                    "id": e.id,
+                    "time": e.ts,
+                    "method": e.method,
+                    "host": e.host,
+                    "port": e.port,
+                    "https": e.https,
+                    "path": e.path,
+                    "status": e.status,
+                    "request_bytes": e.req_raw.len(),
+                    "response_bytes": e.resp_raw.as_ref().map(|r| r.len()),
+                    "edited": e.edited,
+                    "comment": e.note,
+                    "highlight": e.highlight.and_then(|i| crate::ext_host::HIGHLIGHT_COLOURS.get(i as usize).copied()),
+                })
+            })
+            .collect();
+        (rows.len(), listed)
+    });
+    Ok(json!({"total": total, "rows": rows}).to_string())
+}
+
+fn history_read(shared: &Arc<Shared>, args: &Value) -> ToolReply {
+    let id = id_of(args, "history_read")?;
+    let max = args
+        .get("max_bytes")
+        .and_then(Value::as_u64)
+        .unwrap_or(262_144) as usize;
+    let as_b64 = args.get("base64").and_then(Value::as_bool).unwrap_or(false);
+    let entry = shared
+        .history
+        .get(id)
+        .ok_or_else(|| format!("history id {id} does not exist"))?;
+    let message = |bytes: &[u8]| {
+        let shown = &bytes[..bytes.len().min(max)];
+        let mut out = json!({"bytes": bytes.len(), "truncated": bytes.len() > shown.len()});
+        if as_b64 {
+            out["base64"] = webprobe_support::util::b64_encode(shown).into();
+        } else {
+            out["text"] = String::from_utf8_lossy(shown).into();
+        }
+        out
+    };
+    Ok(json!({
+        "id": entry.id,
+        "host": entry.host,
+        "port": entry.port,
+        "https": entry.https,
+        "request": message(&entry.req_raw),
+        "response": entry.resp_raw.as_ref().map(|r| message(r)),
+    })
+    .to_string())
+}
+
+fn history_annotate(shared: &Arc<Shared>, args: &Value) -> ToolReply {
+    let id = id_of(args, "history_annotate")?;
+    let comment = args.get("comment").and_then(Value::as_str);
+    let highlight = match args.get("highlight").and_then(Value::as_str) {
+        None => None,
+        Some(name) if name.is_empty() || name.eq_ignore_ascii_case("none") => Some(None),
+        Some(name) => Some(Some(
+            crate::ext_host::HIGHLIGHT_COLOURS
+                .iter()
+                .position(|c| c.eq_ignore_ascii_case(name))
+                .ok_or_else(|| format!("history_annotate: unknown highlight '{name}'"))?
+                as u8,
+        )),
+    };
+    if comment.is_none() && highlight.is_none() {
+        return Err("history_annotate needs a comment or a highlight".into());
+    }
+    let found = shared.history.update(id, |entry| {
+        if let Some(text) = comment {
+            entry.note = (!text.is_empty()).then(|| text.to_string());
+        }
+        if let Some(colour) = highlight {
+            entry.highlight = colour;
+        }
+    });
+    if !found {
+        return Err(format!("history id {id} does not exist").into());
+    }
+    Ok(json!({"id": id, "updated": true}).to_string())
+}
+
+fn bounded(bytes: &[u8], max: usize) -> Value {
+    let shown = &bytes[..bytes.len().min(max)];
+    json!({
+        "text": String::from_utf8_lossy(shown),
+        "bytes": bytes.len(),
+        "truncated": bytes.len() > shown.len(),
+    })
+}
+
+fn issue_read(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolReply {
+    let id = id_of(args, "issue_read")?;
+    let issues = ctx.shared.issues.lock();
+    let issue = issues
+        .iter()
+        .find(|i| i.id == id)
+        .ok_or_else(|| format!("issue id {id} does not exist"))?;
+    // The evidence shares one response budget, largest part to the first.
+    let each = (ctx.max_response_bytes / 2 / issue.evidence.len().max(1)).max(4096);
+    let evidence: Vec<Value> = issue
+        .evidence
+        .iter()
+        .map(|e| {
+            json!({
+                "request": bounded(&e.request, each),
+                "response": e.response.as_ref().map(|r| bounded(r, each)),
+            })
+        })
+        .collect();
+    Ok(json!({
+        "id": issue.id,
+        "name": issue.name,
+        "severity": issue.sev,
+        "confidence": issue.confidence,
+        "host": issue.host,
+        "path": issue.path,
+        "detail": issue.detail,
+        "false_positive": issue.false_positive,
+        "time": issue.ts,
+        "type_id": issue.type_id,
+        "evidence": evidence,
+    })
+    .to_string())
+}
+
+fn issue_set_false_positive(shared: &Arc<Shared>, args: &Value) -> ToolReply {
+    let id = id_of(args, "issue_set_false_positive")?;
+    let value = args
+        .get("false_positive")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let mut issues = shared.issues.lock();
+    let issue = issues
+        .iter_mut()
+        .find(|i| i.id == id)
+        .ok_or_else(|| format!("issue id {id} does not exist"))?;
+    issue.false_positive = value;
+    Ok(json!({"id": id, "false_positive": value}).to_string())
+}
+
+fn websocket_list(shared: &Arc<Shared>, args: &Value) -> ToolReply {
+    let limit = args.get("limit").and_then(Value::as_u64).unwrap_or(50) as usize;
+    let (total, rows) = shared.ws.history.with_rows(|rows| {
+        let listed: Vec<Value> = rows
+            .iter()
+            .rev()
+            .take(limit)
+            .map(|m| {
+                json!({
+                    "id": m.id,
+                    "socket": m.socket,
+                    "time": m.ts,
+                    "host": m.host,
+                    "direction": m.direction,
+                    "opcode": m.opcode,
+                    "bytes": m.payload.len(),
+                })
+            })
+            .collect();
+        (rows.len(), listed)
+    });
+    Ok(json!({"total": total, "messages": rows}).to_string())
+}
+
+fn websocket_read(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolReply {
+    let id = id_of(args, "websocket_read")?;
+    let message = ctx
+        .shared
+        .ws
+        .history
+        .get(id)
+        .ok_or_else(|| format!("websocket message id {id} does not exist"))?;
+    Ok(json!({
+        "id": message.id,
+        "socket": message.socket,
+        "time": message.ts,
+        "host": message.host,
+        "direction": message.direction,
+        "opcode": message.opcode,
+        "payload": bounded(&message.payload, ctx.max_response_bytes / 2),
+    })
+    .to_string())
+}
+
+fn sequencer_analyze(args: &Value) -> ToolReply {
+    let tokens: Vec<String> = args
+        .get("tokens")
+        .and_then(Value::as_array)
+        .map(|rows| {
+            rows.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    if tokens.is_empty() {
+        return Err("sequencer_analyze needs tokens".into());
+    }
+    let report = webprobe_analysis::analysis::analyze_sequence(&tokens);
+    Ok(json!({
+        "token_count": report.token_count,
+        "unique_tokens": report.unique_tokens,
+        "total_characters": report.total_characters,
+        "entropy_bits_per_character": report.entropy_bits_per_character,
+        "effective_alphabet": report.effective_alphabet,
+        "numeric": report.numeric.as_ref().map(|n| format!("{n:?}")),
+        "chi_square": report.chi_square.as_ref().map(|c| format!("{c:?}")),
+        "character_distribution": report
+            .character_distribution
+            .iter()
+            .map(|(c, n)| json!([c.to_string(), n]))
+            .collect::<Vec<_>>(),
+    })
+    .to_string())
+}
+
+fn cookie_jar_list(shared: &Arc<Shared>) -> ToolReply {
+    let jar = shared.session.cookie_jar.lock();
+    let cookies: Vec<Value> = jar
+        .cookies
+        .iter()
+        .map(|c| {
+            json!({
+                "domain": c.domain,
+                "host_only": c.host_only,
+                "path": c.path,
+                "name": c.name,
+                "value": c.value,
+                "secure": c.secure,
+                "expires": c.expires,
+            })
+        })
+        .collect();
+    Ok(json!({
+        "cookies": cookies,
+        "update_from": jar.update_from,
+        "apply_to": jar.apply_to,
+    })
+    .to_string())
+}
+
+fn cookie_jar_set(shared: &Arc<Shared>, args: &Value) -> ToolReply {
+    let host = args
+        .get("host")
+        .and_then(Value::as_str)
+        .ok_or("cookie_jar_set needs host")?;
+    let header = args
+        .get("set_cookie")
+        .and_then(Value::as_str)
+        .ok_or("cookie_jar_set needs set_cookie")?;
+    let path = args.get("path").and_then(Value::as_str).unwrap_or("/");
+    let stored = shared.session.cookie_jar.lock().set_cookie(
+        host,
+        path,
+        header,
+        webprobe_support::util::now_secs(),
+    );
+    if !stored {
+        return Err("cookie_jar_set: the cookie was rejected (no name, or a Domain the host does not belong to)".into());
+    }
+    Ok(json!({"stored": true}).to_string())
+}

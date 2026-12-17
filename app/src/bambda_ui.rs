@@ -15,6 +15,8 @@ const CHECK: &str = "if (!requestResponse.hasResponse()) return null;\nif (!requ
 const ACTIVE_CHECK: &str = "HttpRequest probe = insertionPoint.buildHttpRequestWithPayload(ByteArray.byteArray(\"wp'\\\"<probe>\"));\nHttpRequestResponse got = http.sendRequest(probe);\nif (got.response() == null || !got.response().bodyToString().contains(\"wp'\\\"<probe>\")) return null;\nreturn AuditResult.auditResult(AuditIssue.auditIssue(\"Input reflected unencoded\", \"The \" + insertionPoint.name() + \" insertion point returns quotes and angle brackets unencoded.\", null, requestResponse.request().url(), AuditIssueSeverity.LOW, AuditIssueConfidence.TENTATIVE, null, null, AuditIssueSeverity.LOW, got));";
 /// #1205: a custom action's starting code: what it logs is its output.
 const ACTION: &str = "var request = requestResponse.request();\napi.logging().logToOutput(request.method() + \" \" + request.url());\napi.logging().logToOutput(\"Parameters: \" + request.parameters().size());\nif (requestResponse.hasResponse()) {\n    api.logging().logToOutput(\"Status: \" + requestResponse.response().statusCode());\n}\nreturn null;";
+/// A site map filter's starting code: it gets `node`, a `SiteMapNode`.
+const SITE_MAP_FILTER: &str = "var requestResponse = node.requestResponse();\nif (!requestResponse.hasResponse()) return false;\nreturn requestResponse.response().statusCode() >= 400;";
 const COLUMN: &str = "if (!requestResponse.hasResponse()) return \"\";\nreturn requestResponse.response().headerValue(\"Server\");";
 
 /// The public result-state seam: failed jobs never replace a good snapshot.
@@ -482,9 +484,24 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
                         ui.selectable_value(&mut script.function, Function::ScanCheckActive, "Active scan check (per insertion point)");
                         ui.selectable_value(&mut script.function, Function::ScanCheckActivePerRequest, "Active scan check (per request)");
                         ui.selectable_value(&mut script.function, Function::CustomAction, "Custom action");
-                        // The location follows the function, as in Burp's files.
-                        script.location = script.function.location();
                     });
+                    // A view filter or a custom column is filed under one
+                    // table, as in Burp's files; the other functions have
+                    // one location each.
+                    let locations = script.function.locations();
+                    if !locations.contains(&script.location) {
+                        script.location = script.function.location();
+                    }
+                    if locations.len() > 1 {
+                        egui::ComboBox::from_id_salt("bambda_location").selected_text(script.location.label()).show_ui(ui, |ui| {
+                            for location in locations {
+                                ui.selectable_value(&mut script.location, *location, location.label());
+                            }
+                        });
+                        if script.location == webprobe_core::bambda_library::Location::Sitemap && script.source == FILTER {
+                            script.source = SITE_MAP_FILTER.into();
+                        }
+                    }
                 });
                 ui.label(RichText::new(format!("ID: {}   Location: {}", script.id, script.location.label())).small());
                 egui::ScrollArea::both().id_salt("bambda_source").max_height(230.0).show(ui, |ui| {

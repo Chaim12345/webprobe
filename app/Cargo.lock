@@ -6924,6 +6924,7 @@ dependencies = [
  "webprobe-core",
  "webprobe-glenv",
  "webprobe-report",
+ "webprobe-sdk",
  "webprobe-teamclient",
 ]
 

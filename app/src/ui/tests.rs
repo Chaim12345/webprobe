@@ -2936,3 +2936,74 @@ mod manual_issue_ui_tests {
         assert!(d.messages[0].response.is_some() && d.messages[2].response.is_some());
     }
 }
+
+/// Render smoke tests for the site map's Bambda bar and the Proxy
+/// miscellaneous switches.
+#[cfg(test)]
+mod site_map_bambda_and_misc_ui_tests {
+    use crate::App;
+    use crate::net;
+    use eframe::egui;
+
+    fn painted(app: &mut App, show: impl Fn(&mut App, &mut egui::Ui)) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1440.0, 2400.0));
+        let mut texts: Vec<String> = Vec::new();
+        for _ in 0..3 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| show(app, ui));
+            });
+            texts.clear();
+            for cs in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &cs.shape {
+                    texts.push(t.galley.text().to_string());
+                }
+            }
+            out.drop_without_applying_deltas();
+        }
+        texts
+    }
+
+    /// The site map has a Bambda bar with a filter picker and no column
+    /// picker (Burp's site map has no custom column).
+    #[test]
+    fn the_site_map_has_a_bambda_filter_bar_without_a_column() {
+        let mut app = App::new(net::Shared::in_memory());
+        app.shared.history.push(net::HistEntry {
+            id: 1,
+            method: "GET".into(),
+            host: "h".into(),
+            port: 80,
+            path: "/a".into(),
+            req_raw: b"GET /a HTTP/1.1\r\nHost: h\r\n\r\n".to_vec().into(),
+            resp_raw: Some(b"HTTP/1.1 200 OK\r\n\r\nok".to_vec().into()),
+            ..Default::default()
+        });
+        let texts = painted(&mut app, crate::ui::target::target);
+        assert!(texts.iter().any(|t| t == "Bambda (Site map):"), "{texts:?}");
+        assert!(texts.iter().any(|t| t == "Filter: none"), "{texts:?}");
+        assert!(!texts.iter().any(|t| t == "Column: none"), "{texts:?}");
+    }
+
+    /// Every Proxy miscellaneous switch is painted.
+    #[test]
+    fn the_proxy_miscellaneous_switches_are_painted() {
+        let mut app = App::new(net::Shared::in_memory());
+        let texts = painted(
+            &mut app,
+            crate::proxy_settings::response_rules_and_pass_through,
+        );
+        for label in [
+            "Use HTTP/1.0 in requests to server",
+            "Use HTTP/1.0 in responses to client",
+            "Set \"Connection: close\" on responses",
+            "Use HTTP/1 keep-alive",
+        ] {
+            assert!(texts.iter().any(|t| t == label), "{label}: {texts:?}");
+        }
+    }
+}

@@ -13,6 +13,8 @@ workspace = true
 default = []
 # Forwarded by `cargo test --workspace --features test-ca`.
 test-ca = ["webprobe-core/test-ca"]
+# The report writer as a tool of the agent catalog (REST API, MCP, CLI).
+agent = ["webprobe-core/agent"]
 
 # Stage A (#37): report generation sits downstream of the engine.
 [dependencies]

@@ -172,6 +172,63 @@ pub struct IncomingRequestEdits {
     /// `disable_out_of_scope_logging_to_history_and_site_map` (off):
     /// exchanges outside the target scope are not recorded.
     pub disable_out_of_scope_logging: bool,
+    /// `use_http_10_in_requests_to_server` (off): requests go to the
+    /// server as HTTP/1.0, over HTTP/1 connections only.
+    pub http10_to_server: bool,
+    /// `use_http_10_in_responses_to_client` (off): responses go to the
+    /// client as HTTP/1.0, a chunked body sent whole with its length, and
+    /// the client's connection is closed.
+    pub http10_to_client: bool,
+}
+
+/// The request with an `HTTP/1.1` request line rewritten to `HTTP/1.0`;
+/// every other byte is kept.
+pub fn request_as_http10(req: &[u8]) -> Vec<u8> {
+    version_as_http10(req, false)
+}
+
+/// The response as HTTP/1.0: the status line's version, a chunked body
+/// put together with a `Content-Length` (HTTP/1.0 has no chunked coding)
+/// and `Connection: close`. A chunked body that does not parse is left
+/// as it is, with its coding.
+pub fn response_as_http10(resp: &[u8]) -> Vec<u8> {
+    let mut out = version_as_http10(resp, true);
+    let Some(head_end) = util::find_head_end(&out) else {
+        return out;
+    };
+    let chunked = util::get_header(
+        &util::parse_http(&out[..head_end]).headers,
+        "Transfer-Encoding",
+    )
+    .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+    if chunked && let Some((body, _)) = webprobe_codec::codec::decode_chunked(&out[head_end..]) {
+        let mut head = util::remove_header(&out[..head_end], "Transfer-Encoding");
+        head = util::replace_or_add_header(&head, "Content-Length", &body.len().to_string());
+        head.extend_from_slice(&body);
+        out = head;
+    }
+    super::conn_reuse::set_connection(&out, "close")
+}
+
+fn version_as_http10(message: &[u8], response: bool) -> Vec<u8> {
+    let line_end = message
+        .iter()
+        .position(|&b| b == b'\n')
+        .unwrap_or(message.len());
+    let line = &message[..line_end];
+    let at = if response {
+        line.starts_with(b"HTTP/1.1").then_some(0)
+    } else {
+        let trimmed = line.strip_suffix(b"\r").unwrap_or(line);
+        trimmed
+            .ends_with(b" HTTP/1.1")
+            .then(|| trimmed.len() - "HTTP/1.1".len())
+    };
+    let mut out = message.to_vec();
+    if let Some(at) = at {
+        out[at + 7] = b'0';
+    }
+    out
 }
 
 impl Default for IncomingRequestEdits {
@@ -184,6 +241,8 @@ impl Default for IncomingRequestEdits {
             connection_close_on_responses: false,
             disable_logging: false,
             disable_out_of_scope_logging: false,
+            http10_to_server: false,
+            http10_to_client: false,
         }
     }
 }
@@ -270,6 +329,40 @@ pub fn set_incoming_request_edits(shared: &Shared, value: IncomingRequestEdits) 
         .get_or_insert::<IncomingRequestEditsSlot>()
         .0
         .lock() = value;
+}
+
+#[cfg(test)]
+mod http10_tests {
+    use super::{request_as_http10, response_as_http10};
+
+    #[test]
+    fn a_request_line_becomes_http_1_0_and_nothing_else_changes() {
+        assert_eq!(
+            request_as_http10(b"GET /a HTTP/1.1\r\nHost: h\r\nX: HTTP/1.1\r\n\r\nHTTP/1.1"),
+            b"GET /a HTTP/1.0\r\nHost: h\r\nX: HTTP/1.1\r\n\r\nHTTP/1.1"
+        );
+        let h2 = b"GET /a HTTP/2\r\nHost: h\r\n\r\n";
+        assert_eq!(request_as_http10(h2), h2);
+    }
+
+    #[test]
+    fn a_response_becomes_http_1_0_with_a_whole_body_and_close() {
+        let out = String::from_utf8(response_as_http10(
+            b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nX: y\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n",
+        ))
+        .unwrap();
+        assert!(out.starts_with("HTTP/1.0 200 OK\r\n"), "{out}");
+        assert!(out.ends_with("\r\n\r\nabcde"), "{out}");
+        let low = out.to_ascii_lowercase();
+        assert!(low.contains("content-length: 5"), "{out}");
+        assert!(low.contains("connection: close"), "{out}");
+        assert!(!low.contains("transfer-encoding"), "{out}");
+        let plain = String::from_utf8(response_as_http10(
+            b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n",
+        ))
+        .unwrap();
+        assert!(plain.starts_with("HTTP/1.0 204"), "{plain}");
+    }
 }
 
 #[cfg(test)]
