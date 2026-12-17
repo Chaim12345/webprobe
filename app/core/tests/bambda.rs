@@ -599,3 +599,19 @@ fn history_rows_carry_annotations_timing_and_the_original_response() {
         Some(serde_json::json!("|NONE|false|0|-|NONE|no timing"))
     );
 }
+
+/// A site map filter: the script gets `node` (`SiteMapNode`), as in Burp.
+#[test]
+#[ignore = "requires JDK 17+ and a Montoya API jar; see docs/specs/R-16-bambda-backend.md"]
+fn java_site_map_filter_reads_the_node() {
+    let (java, api) = runtime();
+    let script = r#"if (!node.url().contains("/")) return false;
+        var rr = node.requestResponse();
+        return rr.hasResponse() && rr.response().statusCode() >= 300 && node.issues().isEmpty();"#;
+    let source = webprobe_core::bambda::site_map_filter_source(script);
+    let p = Program::compile(&java, &api, Kind::Filter, &source, LIMIT).unwrap();
+    let out = p.evaluate(&rows(), LIMIT).unwrap();
+    assert_eq!(out[0].value, Some(serde_json::json!(true)), "{out:?}");
+    assert_eq!(out[1].value, Some(serde_json::json!(false)), "{out:?}");
+    assert!(out.iter().all(|r| r.error.is_none()), "{out:?}");
+}

@@ -226,6 +226,37 @@ pub fn websocket_snapshot(history: &WsHistory, cap: usize) -> Snapshot {
     })
 }
 
+/// Added to a crawl item's id in a site map snapshot: crawl items and
+/// proxy history number their rows separately.
+pub const SITE_MAP_CRAWL_ID: u64 = 1 << 62;
+
+/// The site map's contents as Bambda rows: the newest `cap` of the proxy
+/// history's rows and the crawler's, a crawl row under its id plus
+/// [`SITE_MAP_CRAWL_ID`].
+pub fn site_map_snapshot(history: &[HistEntry], crawl: &[HistEntry], cap: usize) -> Snapshot {
+    let mut snap = Snapshot {
+        stamp: Stamp {
+            rows: history.len() + crawl.len(),
+            last_id: history.last().map(|e| e.id).unwrap_or(0),
+        },
+        ..Snapshot::default()
+    };
+    let rows = history
+        .iter()
+        .map(|e| (e, e.id))
+        .chain(crawl.iter().map(|e| (e, e.id | SITE_MAP_CRAWL_ID)));
+    for (entry, id) in rows.rev().take(cap) {
+        match history_row(entry) {
+            Some(mut row) => {
+                row.id = id;
+                snap.rows.push(row);
+            }
+            None => snap.skipped.push(id),
+        }
+    }
+    snap
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -389,5 +420,18 @@ mod tests {
                 .map(|(_, v)| v.as_str()),
             Some("evil.test  X-Injected: 1")
         );
+    }
+
+    /// Crawl items and proxy items number their rows separately: a site
+    /// map snapshot keeps them apart.
+    #[test]
+    fn a_site_map_snapshot_holds_proxy_and_crawl_rows_apart() {
+        let proxy = [history_entry(1, b"GET /a HTTP/1.1\r\n\r\n", None)];
+        let crawl = [history_entry(1, b"GET /b HTTP/1.1\r\n\r\n", None)];
+        let snap = site_map_snapshot(&proxy, &crawl, 10);
+        let ids: Vec<u64> = snap.rows.iter().map(|r| r.id).collect();
+        assert_eq!(ids, vec![1 | SITE_MAP_CRAWL_ID, 1]);
+        assert_eq!(snap.stamp.rows, 2);
+        assert_eq!(site_map_snapshot(&proxy, &crawl, 1).rows.len(), 1);
     }
 }

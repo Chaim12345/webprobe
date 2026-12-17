@@ -31,14 +31,26 @@ pub enum Table {
     History,
     Logger,
     Websocket,
+    /// The Target site map: a filter only, over `SiteMapNode`.
+    SiteMap,
 }
 
 impl Table {
+    /// A script is offered where its location says it belongs. Scripts
+    /// filed under any of the three exchange tables are offered in all
+    /// three, as before the location was a choice; a site map filter and
+    /// the others never mix, their scripts see different variables.
+    fn offers(self, script: &Script) -> bool {
+        (self == Self::SiteMap)
+            == (script.location == webprobe_core::bambda_library::Location::Sitemap)
+    }
+
     pub fn label(self) -> &'static str {
         match self {
             Self::History => "HTTP history",
             Self::Logger => "Logger",
             Self::Websocket => "WebSockets history",
+            Self::SiteMap => "Site map",
         }
     }
 }
@@ -57,7 +69,11 @@ impl Choice {
         Self {
             id: script.id.clone(),
             name: script.name.clone(),
-            source: script.source.clone(),
+            source: if script.location == webprobe_core::bambda_library::Location::Sitemap {
+                webprobe_core::bambda::site_map_filter_source(&script.source)
+            } else {
+                script.source.clone()
+            },
             function: script.function,
         }
     }
@@ -184,6 +200,7 @@ impl Slot {
             Table::History => "bambda-history",
             Table::Logger => "bambda-logger",
             Table::Websocket => "bambda-websocket",
+            Table::SiteMap => "bambda-site-map",
         };
         self.worker = Some(webprobe_core::util::spawn_contained(
             worker_name,
@@ -323,6 +340,7 @@ pub struct Tables {
     pub history: TableApply,
     pub logger: TableApply,
     pub websocket: TableApply,
+    pub site_map: TableApply,
 }
 
 impl Tables {
@@ -330,7 +348,12 @@ impl Tables {
     /// row id, and a project switch gives those ids to other rows: a filter
     /// from the old project would hide rows of the new one.
     pub fn reset_all(&mut self) {
-        for table in [&mut self.history, &mut self.logger, &mut self.websocket] {
+        for table in [
+            &mut self.history,
+            &mut self.logger,
+            &mut self.websocket,
+            &mut self.site_map,
+        ] {
             table.filter.reset();
             table.column.reset();
         }
@@ -365,14 +388,17 @@ pub fn bar(
             Function::ViewFilter,
             "Filter: none",
         );
-        reset[1] = picker(
-            ui,
-            ("bambda_column_pick", table),
-            &mut apply.column.choice,
-            scripts,
-            Function::CustomColumn,
-            "Column: none",
-        );
+        // Burp's site map has no custom column.
+        if table != Table::SiteMap {
+            reset[1] = picker(
+                ui,
+                ("bambda_column_pick", table),
+                &mut apply.column.choice,
+                scripts,
+                Function::CustomColumn,
+                "Column: none",
+            );
+        }
         let chosen = apply.filter.choice.is_some() || apply.column.choice.is_some();
         let busy = apply.filter.busy() || apply.column.busy();
         if ui
@@ -451,7 +477,10 @@ fn picker(
                 *choice = None;
                 changed = true;
             }
-            for script in scripts.iter().filter(|s| s.function == function) {
+            for script in scripts
+                .iter()
+                .filter(|s| s.function == function && id.1.offers(s))
+            {
                 let picked = choice.as_ref().is_some_and(|c| c.id == script.id);
                 if ui.selectable_label(picked, &script.name).clicked() {
                     *choice = Some(Choice::of(script));
@@ -662,5 +691,27 @@ mod tests {
         assert_eq!(cell_text(apply.cell(9)), "");
         // A column never filters.
         assert!(apply.keeps(7) && apply.keeps(8));
+    }
+
+    /// A site map filter is offered in the site map only, and the scripts
+    /// of the exchange tables everywhere else; its source is wrapped so the
+    /// script finds `node`.
+    #[test]
+    fn a_site_map_filter_is_offered_in_the_site_map_only() {
+        use webprobe_core::bambda_library::Location;
+        let mut site = Script::new(
+            "s".into(),
+            Function::ViewFilter,
+            "return node.url().isEmpty();".into(),
+        );
+        site.location = Location::Sitemap;
+        let mut logger = Script::new("l".into(), Function::ViewFilter, "return true;".into());
+        logger.location = Location::Logger;
+        assert!(Table::SiteMap.offers(&site) && !Table::SiteMap.offers(&logger));
+        for table in [Table::History, Table::Logger, Table::Websocket] {
+            assert!(table.offers(&logger) && !table.offers(&site));
+        }
+        assert!(Choice::of(&site).source.contains("SiteMapNode node"));
+        assert_eq!(Choice::of(&logger).source, logger.source);
     }
 }

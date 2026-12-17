@@ -2195,6 +2195,33 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             },
         );
     });
+    // The filter's script mode: a saved site map Bambda (`node`, a
+    // `SiteMapNode`), applied to the proxy and crawl items.
+    app.bambdas.ensure_loaded();
+    {
+        let shared = app.shared.clone();
+        let stamp = webprobe_core::bambda_rows::Stamp {
+            rows: app.shared.history.len() + app.shared.crawl.items.len(),
+            last_id: app.shared.history.max_id(),
+        };
+        let crate::bambda_ui::State {
+            scripts, tables, ..
+        } = &mut app.bambdas;
+        crate::bambda_tables::bar(
+            ui,
+            crate::bambda_tables::Table::SiteMap,
+            &mut tables.site_map,
+            scripts,
+            stamp,
+            || {
+                webprobe_core::bambda_rows::site_map_snapshot(
+                    &shared.history.snapshot(),
+                    &shared.crawl.items.snapshot(),
+                    webprobe_core::bambda::MAX_TABLE_ROWS,
+                )
+            },
+        );
+    }
     ui.add_space(4.0);
 
     // The site contents are rebuilt only when the history, the crawl, the
@@ -2204,7 +2231,8 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
     let edits = (app.shared.history.edits(), app.shared.crawl.items.edits());
     let scope_key = app.shared.scope.lock().cache_key();
     let key = format!(
-        "{hist_len}|{crawl_len}|{edits:?}|{}|{}|{}|{:?}|{scope_key}",
+        "{hist_len}|{crawl_len}|{edits:?}|{}|{}|{}|{}|{:?}|{scope_key}",
+        app.bambdas.tables.site_map.filter_version(),
         app.target.site_filter.text,
         app.target.site_filter.in_scope_only,
         app.target.site_filter.hide_unrequested,
@@ -2234,15 +2262,21 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
         // "Hide empty folders" off: the folder of an item the rules filter
         // out stays in the tree, as an entry with no request of its own.
         let mut emptied: Vec<(String, String)> = Vec::new();
+        let bambda = app.bambdas.tables.site_map.filter.applied().cloned();
         let (kept_flags, kept): (Vec<bool>, Vec<net::HistEntry>) = all
             .into_iter()
-            .filter(|(_, e)| {
+            .filter(|(crawled, e)| {
                 if !filter.keeps(&history_host(e), &e.path, || {
                     net::in_scope(&shared, &history_url(e))
                 }) {
                     return false;
                 }
-                let kept = filter.keeps_entry(e);
+                let row = if *crawled {
+                    e.id | webprobe_core::bambda_rows::SITE_MAP_CRAWL_ID
+                } else {
+                    e.id
+                };
+                let kept = filter.keeps_entry(e) && bambda.as_ref().is_none_or(|a| a.keeps(row));
                 if !kept
                     && !filter.rules.hide_empty_folders
                     && let Some(folder) = crate::site_map::folder_of(&e.path)

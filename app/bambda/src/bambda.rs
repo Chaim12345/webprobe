@@ -184,6 +184,17 @@ pub struct Exchange {
     pub item: Option<serde_json::Value>,
 }
 
+/// A site map filter as a [`Kind::Filter`] program. Burp gives a site map
+/// Bambda `node` (`SiteMapNode`) and `utilities`; the rows here are HTTP
+/// exchanges, so the script is wrapped: `node.url()` is the request's URL
+/// and `node.requestResponse()` its exchange. `node.issues()` is empty:
+/// the rows carry no issues.
+pub fn site_map_filter_source(source: &str) -> String {
+    format!(
+        "final ProxyHttpRequestResponse webprobeRow = requestResponse;\nfinal burp.api.montoya.sitemap.SiteMapNode webprobeNode = new burp.api.montoya.sitemap.SiteMapNode() {{\npublic String url() {{ return webprobeRow.request().url(); }}\npublic burp.api.montoya.http.message.HttpRequestResponse requestResponse() {{ return burp.api.montoya.http.message.HttpRequestResponse.httpRequestResponse(webprobeRow.request(), webprobeRow.response()); }}\npublic java.util.List<burp.api.montoya.scanner.audit.issues.AuditIssue> issues() {{ return java.util.List.of(); }}\n}};\nreturn new Object() {{\nboolean matches(burp.api.montoya.sitemap.SiteMapNode node, Utilities utilities) throws Exception {{\n{source}\n}}\n}}.matches(webprobeNode, utilities);"
+    )
+}
+
 fn serialize_id<S: serde::Serializer>(id: &u64, serializer: S) -> Result<S::Ok, S::Error> {
     serializer.serialize_str(&id.to_string())
 }
