@@ -323,7 +323,13 @@ fn write_new(path: &str, text: &str) -> Result<(), String> {
         })?;
     file.write_all(text.as_bytes())
         .and_then(|()| file.sync_all())
-        .map_err(|e| format!("could not write {path}: {e}"))
+        .map_err(|e| {
+            // The file is this call's own: a part-written one is not left
+            // to block the next try as "already exists".
+            drop(file);
+            let _ = std::fs::remove_file(path);
+            format!("could not write {path}: {e}")
+        })
 }
 
 /// Save the server's export bundle (snapshot plus full audit log) to the

@@ -97,18 +97,6 @@ impl LiveCrawlOptions {
         self
     }
 
-    /// What two tasks taking the same exchange add between them.
-    fn or(self, o: Self) -> Self {
-        LiveCrawlOptions {
-            add_item_itself: self.add_item_itself || o.add_item_itself,
-            add_links: self.add_links || o.add_links,
-            add_urls_in_scope: self.add_urls_in_scope || o.add_urls_in_scope,
-            add_same_domain: self.add_same_domain || o.add_same_domain,
-            add_all_urls: self.add_all_urls || o.add_all_urls,
-            add_form_submissions: self.add_form_submissions || o.add_form_submissions,
-        }
-    }
-
     /// Whether a link to `url` (on `host`, the item's host being
     /// `item_host`) is added.
     pub fn adds_link(
@@ -505,8 +493,9 @@ impl LiveTasks {
         self.taking(kind, tool, url, in_scope, location).is_some()
     }
 
-    /// [`LiveTasks::take`], with the crawl settings of the tasks that took
-    /// it, combined.
+    /// [`LiveTasks::take`], with the crawl settings of each task that took
+    /// it. They are kept apart: an entry is added only when one task allows
+    /// both its kind and its destination (#1474).
     pub fn taking(
         &self,
         kind: LiveKind,
@@ -514,10 +503,10 @@ impl LiveTasks {
         url: &str,
         in_scope: bool,
         location: &str,
-    ) -> Option<LiveCrawlOptions> {
+    ) -> Option<TakenCrawl> {
         let mut g = self.0.lock();
         let Inner { tasks, seen, .. } = &mut *g;
-        let mut taken: Option<LiveCrawlOptions> = None;
+        let mut taken: Vec<LiveCrawlOptions> = Vec::new();
         for t in tasks.iter().filter(|t| t.kind == kind) {
             if !t.accepts(tool, url, in_scope) {
                 continue;
@@ -531,9 +520,58 @@ impl LiveTasks {
                     set.insert(location.to_string());
                 }
             }
-            taken = Some(taken.map_or(t.crawl, |o| o.or(t.crawl)));
+            taken.push(t.crawl);
         }
-        taken
+        (!taken.is_empty()).then_some(TakenCrawl(taken))
+    }
+}
+
+/// The crawl settings of the tasks that took one exchange, one a task.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TakenCrawl(Vec<LiveCrawlOptions>);
+
+impl TakenCrawl {
+    /// Some task adds the item itself.
+    pub fn adds_item_itself(&self) -> bool {
+        self.0.iter().any(|t| t.add_item_itself)
+    }
+
+    /// Some task adds links beyond the item's own origin.
+    pub fn reads_other_origins(&self) -> bool {
+        self.0
+            .iter()
+            .any(|t| t.add_links && (t.add_all_urls || t.add_same_domain || t.add_urls_in_scope))
+    }
+
+    /// Some task adds form targets.
+    pub fn reads_forms(&self) -> bool {
+        self.0.iter().any(|t| t.add_form_submissions)
+    }
+
+    /// One task adds links and allows this destination.
+    pub fn adds_link(
+        &self,
+        url: &str,
+        host: &str,
+        item_host: &str,
+        in_scope: impl Fn(&str) -> bool,
+    ) -> bool {
+        self.0
+            .iter()
+            .any(|t| t.adds_link(url, host, item_host, &in_scope))
+    }
+
+    /// One task adds form targets and allows this destination.
+    pub fn adds_form(
+        &self,
+        url: &str,
+        host: &str,
+        item_host: &str,
+        in_scope: impl Fn(&str) -> bool,
+    ) -> bool {
+        self.0
+            .iter()
+            .any(|t| t.adds_form(url, host, item_host, &in_scope))
     }
 }
 
@@ -598,7 +636,7 @@ pub fn observe(shared: &Shared, tool: &str, e: &HistEntry, ctx: &SendContext) {
     };
     let loc = location_key(e);
     if let Some(opts) = tasks.taking(LiveKind::PassiveCrawl, tool, &url, within, &loc) {
-        if tool != "Proxy" && opts.add_item_itself {
+        if tool != "Proxy" && opts.adds_item_itself() {
             // Proxy items are already in history, which the site map shows.
             let mut item = e.clone();
             item.id = shared.ids.next_id.fetch_add(1, Ordering::SeqCst);
@@ -621,13 +659,13 @@ pub fn observe(shared: &Shared, tool: &str, e: &HistEntry, ctx: &SendContext) {
             .into_iter()
             .map(|p| (origin.clone(), e.host.clone(), p))
             .collect();
-        if opts.add_all_urls || opts.add_same_domain || opts.add_urls_in_scope {
+        if opts.reads_other_origins() {
             for (o, p) in other_origin_links(&origin, e.https, resp) {
                 let host = url_bits(&o).map(|b| b.host).unwrap_or_default();
                 found.push((o, host, p));
             }
         }
-        let forms = if opts.add_form_submissions {
+        let forms = if opts.reads_forms() {
             form_targets(&url, resp)
         } else {
             Vec::new()
@@ -883,6 +921,53 @@ mod tests {
             ..Default::default()
         });
         assert!(!item);
+    }
+
+    /// #1474: two tasks take the same exchange. One adds links on the same
+    /// domain; the other allows every URL but adds no links. No single
+    /// task allows a link to another domain, so none is added.
+    #[test]
+    fn two_tasks_do_not_pool_their_permissions() {
+        crate::scan::register_scan_hooks();
+        let shared = Shared::in_memory();
+        shared.scan_cfg.enabled.store(true, Ordering::SeqCst);
+        for crawl in [
+            LiveCrawlOptions {
+                add_links: true,
+                add_same_domain: true,
+                add_urls_in_scope: false,
+                add_all_urls: false,
+                ..Default::default()
+            },
+            LiveCrawlOptions {
+                add_links: false,
+                add_all_urls: true,
+                ..Default::default()
+            },
+        ] {
+            live_tasks(&shared).add(LiveTask {
+                crawl,
+                ..task(LiveKind::PassiveCrawl, LiveUrlScope::Everything)
+            });
+        }
+        observe_exchange(
+            &shared,
+            &SendContext::capture(),
+            "Repeater",
+            "lab.test",
+            80,
+            false,
+            b"GET /start HTTP/1.1\r\nHost: lab.test\r\n\r\n",
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<a href=\"/next\">n</a><a href=\"http://other.test/far\">o</a>",
+        );
+        let links: Vec<String> = shared
+            .crawl
+            .links
+            .lock()
+            .iter()
+            .map(|(o, p)| format!("{o}{p}"))
+            .collect();
+        assert_eq!(links, ["http://lab.test/next"]);
     }
 
     /// `crawler.live_passive_crawl.add_form_submissions`: a GET form's

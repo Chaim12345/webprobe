@@ -237,6 +237,11 @@ fn burp_time(text: &str) -> Option<u64> {
                 _ => return None,
             };
             let digits: String = rest[1..].chars().filter(|c| *c != ':').collect();
+            // Digits only: the slices below are by byte, and a second
+            // sign is not an offset.
+            if !digits.bytes().all(|b| b.is_ascii_digit()) {
+                return None;
+            }
             let (h, m) = match digits.len() {
                 1 | 2 => (digits.parse::<i64>().ok()?, 0),
                 4 => (
@@ -295,6 +300,13 @@ mod tests {
         assert_eq!(burp_time("Fri Dec 11 04:30:00 GMT-0530 2026"), Some(utc));
         // A zone that names no one offset: the clock time, as UTC.
         assert_eq!(burp_time("Fri Dec 11 10:00:00 IST 2026"), Some(utc));
+        // A zone that is not an offset is read as UTC, and never panics.
+        for odd in ["GMT+aéb", "GMT+€1", "GMT+-5", "GMT+123"] {
+            assert_eq!(
+                burp_time(&format!("Fri Dec 11 10:00:00 {odd} 2026")),
+                Some(utc)
+            );
+        }
         for bad in [
             "",
             "yesterday",
