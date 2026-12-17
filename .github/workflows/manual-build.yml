@@ -1,0 +1,64 @@
+name: Manual build
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: "Target architecture"
+        type: choice
+        options:
+          - aarch64
+          - x86_64
+        default: aarch64
+      run_tests:
+        description: "Run the workspace test suite after building"
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_INCREMENTAL: "0"
+  CARGO_TERM_COLOR: never
+  RUSTUP_TOOLCHAIN: "1.100.0"
+
+defaults:
+  run:
+    working-directory: app
+    shell: bash
+
+jobs:
+  build:
+    name: build (${{ inputs.arch }})
+    runs-on: ${{ inputs.arch == 'aarch64' && 'ubuntu-24.04-arm' || 'ubuntu-latest' }}
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Record tested commit and runner architecture
+        run: |
+          git rev-parse HEAD
+          uname -m
+      - name: Install desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes pkg-config libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl1-mesa-dev
+      - name: Install pinned Rust
+        run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+          shared-key: manual-build-${{ inputs.arch }}
+      - name: Build desktop and headless binaries
+        run: cargo build --locked --bin webprobe --bin webprobe-headless
+      - name: Upload built binaries
+        uses: actions/upload-artifact@v4
+        with:
+          name: webprobe-linux-${{ inputs.arch }}
+          path: |
+            app/target/debug/webprobe
+            app/target/debug/webprobe-headless
+          if-no-files-found: error
+      - name: Run workspace tests
+        if: ${{ inputs.run_tests }}
+        run: cargo test --workspace --features test-ca,mcp --locked
