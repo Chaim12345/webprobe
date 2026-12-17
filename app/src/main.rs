@@ -1155,6 +1155,27 @@ fn main() {
         any
     };
     let config_connections_applied = apply_config_connections(&shared, true);
+    // A config file's proxy message handling (interception and match and
+    // replace rules, response modification, the miscellaneous switches,
+    // streaming responses, macros, the cookie jar's tools), as the
+    // headless binary applies it. Applied again after a restore.
+    let apply_config_messages = |shared: &net::Shared, say: bool| {
+        for f in &config_files {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&read_config(f)) {
+                let mut notes = Vec::new();
+                let applied = burp_config::apply_proxy_message_options(&json, shared, &mut notes);
+                if say {
+                    if !applied.is_empty() {
+                        eprintln!("{f}: applied {}", applied.join(", "));
+                    }
+                    for n in notes {
+                        eprintln!("{f}: {n}");
+                    }
+                }
+            }
+        }
+    };
+    apply_config_messages(&shared, true);
     // #690: built with the `keychain` feature, the desktop keeps
     // client-certificate keys in the OS keychain (project files carry the
     // reference). Default builds and the headless binary keep the
@@ -1218,7 +1239,7 @@ fn main() {
         let refs: Vec<&webprobe_core::scan_library::LibraryConfig> = scan_configs.iter().collect();
         for line in webprobe_core::scan_library::not_applied_config_file(
             &refs,
-            &webprobe_core::scan_library::config_file_applied(config_connections_applied, false),
+            &webprobe_core::scan_library::config_file_applied(config_connections_applied, true),
         ) {
             eprintln!("not applied by WebProbe: {line}");
         }
@@ -1512,6 +1533,7 @@ fn main() {
             std::process::exit(1);
         }
         apply_config_connections(&app.shared, false);
+        apply_config_messages(&app.shared, false);
         app.proj.autosave_sig = autosave_signature(&app);
     }
     // A successful restore already put `--config-file` certificates in front

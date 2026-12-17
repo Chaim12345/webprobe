@@ -38,7 +38,7 @@ pub fn intercept_request(
         Some(unpacked) => unpacked,
         None => req,
     };
-    if !shared.intercept.on.load(Ordering::SeqCst) {
+    if !shared.intercept.on.load(Ordering::SeqCst) || !edits.intercept_requests {
         return (Some(req), ReqState::default());
     }
     let parts = util::parse_http(&req);
@@ -82,6 +82,12 @@ pub fn intercept_request(
     match intercept_wait(shared, id, &rx, alive) {
         Some(edited) => {
             let (bytes, changed) = forwarded(req, &shown, edited);
+            // Read again: the switches may have changed while it was held.
+            let bytes = if changed {
+                incoming_request_edits(shared).edited_request(bytes)
+            } else {
+                bytes
+            };
             (
                 Some(bytes),
                 ReqState {
@@ -152,7 +158,24 @@ pub fn intercept_response(
     );
     shared.wake();
     match intercept_wait(shared, id, &rx, alive) {
-        Some(edited) => Some(forwarded(resp, &shown, edited).0),
+        Some(edited) => {
+            let (bytes, changed) = forwarded(resp, &shown, edited);
+            // A response that carries no body by rule (to HEAD, 1xx, 204,
+            // 304) keeps the length it names.
+            let code = util::parse_http(&bytes)
+                .first
+                .split_whitespace()
+                .nth(1)
+                .and_then(|c| c.parse::<u16>().ok())
+                .unwrap_or(0);
+            let bodiless =
+                method.eq_ignore_ascii_case("HEAD") || matches!(code, 100..=199 | 204 | 304);
+            Some(if changed && !bodiless {
+                incoming_request_edits(shared).edited_response(bytes)
+            } else {
+                bytes
+            })
+        }
         None => {
             shared.log("Intercepted response dropped");
             None

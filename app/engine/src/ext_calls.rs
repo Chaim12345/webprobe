@@ -1574,6 +1574,10 @@ pub fn dispatch(
                 &mut all,
                 shared.intercept.response_rules.lock().rules(),
             );
+            crate::burp_config::add_intercept_edit_switches(
+                &mut all,
+                &crate::net::incoming_request_edits(shared),
+            );
             crate::burp_config::add_response_modification_options(
                 &mut all,
                 &crate::net::response_modification(shared),
@@ -1739,6 +1743,13 @@ pub fn dispatch(
                 }
                 None => String::new(),
             };
+            let intercept_switches =
+                crate::burp_config::intercept_edit_switches_from_options(&tree, &mut notes);
+            if intercept_switches.any() {
+                let mut edits = crate::net::incoming_request_edits(shared);
+                intercept_switches.apply(&mut edits);
+                crate::net::set_incoming_request_edits(shared, edits);
+            }
             let intercept_rules_line = match crate::burp_config::request_intercept_rules_from_options(&tree, &mut notes) {
                 Some(rules) => {
                     let n = rules.len();

@@ -906,7 +906,7 @@ const LOGGING_TOOLS: &[&str] = &[
     "burp_ai",
 ];
 
-/// And those the headless `--config-file` applies as well
+/// And those the message-handling pass of a `--config-file` applies as well
 /// (`burp_config::apply_proxy_message_options`, which notes a key it
 /// cannot use).
 const HEADLESS_APPLIED: &[&str] = &[
@@ -918,7 +918,8 @@ const HEADLESS_APPLIED: &[&str] = &[
 /// What a `--config-file` run applied, for [`not_applied_config_file`]:
 /// `connections` when a file's own upstream or SOCKS proxy was used
 /// (`burp_config::apply_project_connections` returned true), `headless`
-/// for the headless binary.
+/// when `burp_config::apply_proxy_message_options` ran as well (the
+/// headless binary and the desktop app both run it).
 pub fn config_file_applied(connections: bool, headless: bool) -> Vec<String> {
     let mut out: Vec<String> = CONFIG_FILE_APPLIED.iter().map(|s| s.to_string()).collect();
     for direction in ["requests", "responses"] {

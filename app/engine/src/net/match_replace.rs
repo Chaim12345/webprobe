@@ -186,6 +186,55 @@ pub struct IncomingRequestEdits {
     /// `unpack_gzip_deflate_in_requests` (off): a gzip or deflate request
     /// body is unpacked before interception, rules and the server see it.
     pub unpack_requests: bool,
+    /// `proxy.intercept_client_requests.do_intercept` (on): requests are
+    /// held by the interception rules. Off, no request is held while
+    /// interception is on; responses follow their own rules.
+    pub intercept_requests: bool,
+    /// `automatically_fix_missing_or_superfluous_new_lines_at_end_of_request`
+    /// (off): an edited request leaves interception with its head ended
+    /// by one blank line, and without stray line ends after a head that
+    /// declares no body.
+    pub fix_request_newlines: bool,
+    /// `automatically_update_content_length_header_when_the_request_is_edited`
+    /// (on): an edited request leaves interception with `Content-Length`
+    /// set to its body's length.
+    pub update_request_length: bool,
+    /// `automatically_update_content_length_header_when_the_response_is_edited`
+    /// (on): the same for an edited response.
+    pub update_response_length: bool,
+}
+
+/// A request edited in interception with the line ends after its head put
+/// right: a head with no blank line gets one, and line ends after the
+/// blank line of a head that declares no body are dropped. Anything else
+/// is returned unchanged.
+pub fn fix_request_newlines(req: Vec<u8>) -> Vec<u8> {
+    let Some(head_end) = req.windows(4).position(|w| w == b"\r\n\r\n") else {
+        // No blank line: the text is a head only. End it properly.
+        let mut out = req;
+        while out.last().is_some_and(|b| matches!(b, b'\r' | b'\n')) {
+            out.pop();
+        }
+        if out.is_empty() {
+            return out;
+        }
+        out.extend_from_slice(b"\r\n\r\n");
+        return out;
+    };
+    let body = &req[head_end + 4..];
+    if body.is_empty() || !body.iter().all(|b| matches!(b, b'\r' | b'\n')) {
+        return req;
+    }
+    let parts = webprobe_support::util::parse_http(&req);
+    let declares_body = webprobe_support::util::get_header(&parts.headers, "Content-Length")
+        .is_some()
+        || webprobe_support::util::get_header(&parts.headers, "Transfer-Encoding").is_some();
+    if declares_body {
+        return req;
+    }
+    let mut out = req;
+    out.truncate(head_end + 4);
+    out
 }
 
 /// The request with a gzip or deflate body unpacked: `Content-Encoding`
@@ -322,6 +371,10 @@ impl Default for IncomingRequestEdits {
             http10_to_client: false,
             unpack_responses: true,
             unpack_requests: false,
+            intercept_requests: true,
+            fix_request_newlines: false,
+            update_request_length: true,
+            update_response_length: true,
         }
     }
 }
@@ -329,6 +382,29 @@ impl Default for IncomingRequestEdits {
 impl IncomingRequestEdits {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// A request the user edited in interception, as it is forwarded.
+    pub fn edited_request(&self, req: Vec<u8>) -> Vec<u8> {
+        let req = if self.fix_request_newlines {
+            fix_request_newlines(req)
+        } else {
+            req
+        };
+        if self.update_request_length {
+            webprobe_support::util::update_content_length(&req)
+        } else {
+            req
+        }
+    }
+
+    /// A response the user edited in interception, as it is forwarded.
+    pub fn edited_response(&self, resp: Vec<u8>) -> Vec<u8> {
+        if self.update_response_length {
+            webprobe_support::util::update_content_length(&resp)
+        } else {
+            resp
+        }
     }
 
     /// The request with the enabled edits made to its head; the body and

@@ -166,9 +166,14 @@ fn matching_responses_are_held_and_forwarded_edited() {
         let i = q.iter().position(|i| i.id == held.0).unwrap();
         q.remove(i)
     };
-    item.tx.send(Some(held.1.replace("body", "EDIT"))).unwrap();
+    item.tx
+        .send(Some(held.1.replace("body", "EDITED BODY")))
+        .unwrap();
     let out = String::from_utf8(client.join().unwrap()).unwrap();
-    assert!(out.ends_with("EDIT"), "{out}");
+    assert!(out.ends_with("EDITED BODY"), "{out}");
+    // Burp's "Automatically update Content-Length header when the
+    // response is edited", on by default.
+    assert!(out.contains("Content-Length: 11\r\n"), "{out}");
 }
 
 /// burp.Zub8 / Zubj "Forward all" / "Drop all": every held message is
@@ -237,4 +242,102 @@ fn release_by_id_forwards_the_selected_message_with_its_edit() {
     assert!(!intercept_release(&sh, 2, false, None), "already released");
     let left: Vec<u64> = sh.intercept.queue.lock().iter().map(|i| i.id).collect();
     assert_eq!(left, vec![0]);
+}
+
+/// Hold `req` in interception on a worker thread, forward it as `edit`
+/// makes it, and return what goes on to the server.
+#[cfg(test)]
+fn forward_edited(shared: &Shared, req: &[u8], edit: impl Fn(String) -> String) -> Vec<u8> {
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| intercept_request(shared, req.to_vec(), 80, &|| true).0);
+        let t0 = std::time::Instant::now();
+        let item = loop {
+            if let Some(i) = shared.intercept.queue.lock().pop() {
+                break i;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(10), "no request held");
+            std::thread::yield_now();
+        };
+        item.tx.send(Some(edit(item.edited.clone()))).unwrap();
+        worker.join().unwrap().expect("forwarded")
+    })
+}
+
+/// Burp's "Automatically update Content-Length header when the request is
+/// edited" (on by default): an edited body leaves with its real length.
+/// Off, the request leaves as typed.
+#[test]
+fn an_edited_request_leaves_with_its_content_length_updated() {
+    let shared = Shared::in_memory();
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    let req = b"POST /a HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n\r\na=1";
+    let out = forward_edited(&shared, req, |s| s.replace("a=1", "a=1&b=22"));
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "POST /a HTTP/1.1\r\nHost: h\r\nContent-Length: 8\r\n\r\na=1&b=22"
+    );
+    // Forwarded unchanged, nothing is touched, even a wrong length.
+    let odd = b"POST /a HTTP/1.1\r\nHost: h\r\nContent-Length: 9\r\n\r\na=1";
+    assert_eq!(forward_edited(&shared, odd, |s| s), odd);
+    let mut edits = incoming_request_edits(&shared);
+    edits.update_request_length = false;
+    set_incoming_request_edits(&shared, edits);
+    let out = forward_edited(&shared, req, |s| s.replace("a=1", "a=1&b=22"));
+    assert!(
+        String::from_utf8(out)
+            .unwrap()
+            .contains("Content-Length: 3\r\n"),
+        "left as typed"
+    );
+}
+
+/// `do_intercept` off for requests: none is held while interception is on.
+#[test]
+fn requests_are_not_held_when_request_interception_is_off() {
+    let shared = Shared::in_memory();
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    let mut edits = incoming_request_edits(&shared);
+    edits.intercept_requests = false;
+    set_incoming_request_edits(&shared, edits);
+    let req = b"GET /a HTTP/1.1\r\nHost: h\r\n\r\n".to_vec();
+    let (out, state) = intercept_request(&shared, req.clone(), 80, &|| true);
+    assert_eq!(out, Some(req));
+    assert!(!state.held);
+    assert!(shared.intercept.queue.lock().is_empty());
+}
+
+/// "Automatically fix missing or superfluous new lines at end of request".
+#[test]
+fn request_line_ends_are_fixed_only_where_no_body_is_declared() {
+    use super::match_replace::fix_request_newlines as fix;
+    assert_eq!(
+        fix(b"GET / HTTP/1.1\r\nHost: h".to_vec()),
+        b"GET / HTTP/1.1\r\nHost: h\r\n\r\n"
+    );
+    assert_eq!(
+        fix(b"GET / HTTP/1.1\r\nHost: h\r\n".to_vec()),
+        b"GET / HTTP/1.1\r\nHost: h\r\n\r\n"
+    );
+    assert_eq!(
+        fix(b"GET / HTTP/1.1\r\nHost: h\r\n\r\n\r\n\n".to_vec()),
+        b"GET / HTTP/1.1\r\nHost: h\r\n\r\n"
+    );
+    // A declared body is the user's, line ends included.
+    let body = b"POST / HTTP/1.1\r\nContent-Length: 2\r\n\r\n\r\n".to_vec();
+    assert_eq!(fix(body.clone()), body);
+    let text = b"POST / HTTP/1.1\r\nHost: h\r\n\r\nabc\r\n".to_vec();
+    assert_eq!(fix(text.clone()), text);
+    // With the switch on, an edited request is fixed, then measured.
+    let edits = IncomingRequestEdits {
+        fix_request_newlines: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        edits.edited_request(b"GET / HTTP/1.1\r\nHost: h\r\n\r\n\r\n".to_vec()),
+        b"GET / HTTP/1.1\r\nHost: h\r\n\r\n"
+    );
+    assert_eq!(
+        edits.edited_response(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nabcd".to_vec()),
+        b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabcd"
+    );
 }
