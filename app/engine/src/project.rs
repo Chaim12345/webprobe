@@ -4970,6 +4970,7 @@ mod tests {
                     disable_out_of_scope_logging: true,
                     http10_to_server: true,
                     http10_to_client: false,
+                    unpack_responses: false,
                 },
                 response_modification: webprobe_analysis::response_mod::ResponseModification {
                     unhide_hidden_form_fields: true,

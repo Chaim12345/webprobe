@@ -1168,6 +1168,7 @@ pub fn apply_proxy_message_options(
         || switches.disable_out_of_scope_logging.is_some()
         || switches.http10_to_server.is_some()
         || switches.http10_to_client.is_some()
+        || switches.unpack_responses.is_some()
     {
         let mut edits = crate::net::incoming_request_edits(shared);
         switches.apply_more(&mut edits);
@@ -1315,6 +1316,8 @@ pub struct ProxySwitches {
     pub http10_to_server: Option<bool>,
     /// `proxy.miscellaneous.use_http_10_in_responses_to_client`
     pub http10_to_client: Option<bool>,
+    /// `proxy.miscellaneous.unpack_gzip_deflate_in_responses`
+    pub unpack_responses: Option<bool>,
 }
 
 impl ProxySwitches {
@@ -1335,6 +1338,9 @@ impl ProxySwitches {
         if let Some(v) = self.http10_to_client {
             edits.http10_to_client = v;
         }
+        if let Some(v) = self.unpack_responses {
+            edits.unpack_responses = v;
+        }
     }
 }
 
@@ -1343,6 +1349,7 @@ const DISABLE_LOGGING: &str = "disable_logging_to_history_and_site_map";
 const DISABLE_OOS_LOGGING: &str = "disable_out_of_scope_logging_to_history_and_site_map";
 const HTTP10_TO_SERVER: &str = "use_http_10_in_requests_to_server";
 const HTTP10_TO_CLIENT: &str = "use_http_10_in_responses_to_client";
+const UNPACK_RESPONSES: &str = "unpack_gzip_deflate_in_responses";
 
 const PROXY_KEEP_ALIVE: &str = "use_http1_keep_alive";
 
@@ -1388,6 +1395,7 @@ pub fn add_proxy_switches(options: &mut Value, switches: ProxySwitches) {
         (DISABLE_OOS_LOGGING, switches.disable_out_of_scope_logging),
         (HTTP10_TO_SERVER, switches.http10_to_server),
         (HTTP10_TO_CLIENT, switches.http10_to_client),
+        (UNPACK_RESPONSES, switches.unpack_responses),
     ] {
         let Some(v) = value else { continue };
         let misc = p
@@ -1576,6 +1584,7 @@ pub fn proxy_switches_from_options(json: &Value, notes: &mut Vec<String>) -> Pro
                     DISABLE_OOS_LOGGING => Some(&mut out.disable_out_of_scope_logging),
                     HTTP10_TO_SERVER => Some(&mut out.http10_to_server),
                     HTTP10_TO_CLIENT => Some(&mut out.http10_to_client),
+                    UNPACK_RESPONSES => Some(&mut out.unpack_responses),
                     _ => None,
                 };
                 if let Some(slot) = slot {

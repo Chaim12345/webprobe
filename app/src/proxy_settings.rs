@@ -588,6 +588,10 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
             &mut m.http10_to_client,
             "Use HTTP/1.0 in responses to client",
         );
+        ui.checkbox(
+            &mut m.unpack_responses,
+            "Unpack gzip / deflate in responses",
+        );
         ui.checkbox(&mut m.use_http1_keep_alive, "Use HTTP/1 keep-alive")
             .on_hover_text(
                 "Keep the browser's connection and the proxy's connections to servers open between requests. This is the Proxy's own switch; the other tools follow Network > HTTP > HTTP/1 keep-alive.",

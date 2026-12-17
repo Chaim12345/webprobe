@@ -1534,6 +1534,16 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             // Rules, hooks and interception may edit what the client gets;
             // the incomplete record keeps the bytes as received.
             let received = incomplete_note.is_some().then(|| resp.clone());
+            // Proxy > Miscellaneous "Unpack gzip / deflate in responses":
+            // a complete response is unpacked before anything reads it.
+            let resp = if incomplete_note.is_none()
+                && super::incoming_request_edits(shared).unpack_responses
+                && let Some(unpacked) = super::unpacked_response(&resp)
+            {
+                unpacked
+            } else {
+                resp
+            };
             let resp_rules = shared.mr.response.lock().clone();
             // The extension HTTP handlers see the response first; what they
             // make of it is the server's response for the proxy stage and
