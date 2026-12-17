@@ -431,6 +431,10 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             (t != webprobe_core::dns::Timeouts::default()).then_some(t)
         },
         hostname_resolution: webprobe_core::dns::hostname_overrides(),
+        platform_authentication: {
+            let auth = webprobe_core::net::platform_auth::settings(&app.shared);
+            (auth != Default::default()).then_some(auth)
+        },
         traffic_logging: {
             let logging = webprobe_core::traffic_log::settings(&app.shared);
             (!logging.is_empty()).then_some(logging)

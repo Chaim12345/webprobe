@@ -425,13 +425,18 @@ pub fn send_tls_raw_with(
         }
         request = std::borrow::Cow::Owned(owned);
     }
+    // Platform authentication, as in `send_raw_with`.
+    if let Some(authed) = super::platform_auth::preemptive(shared, host, port, &request) {
+        request = std::borrow::Cow::Owned(authed);
+    }
     let mut tool_sink = tool_sink(shared, ctx, host, port, true, &request);
-    let sent = match (sink, tool_sink.as_mut()) {
-        (Some(s), _) => send_tls_inner(shared, ctx, host, port, &request, Some(s)),
+    let mut sink = sink;
+    let sent = match (sink.as_mut(), tool_sink.as_mut()) {
+        (Some(s), _) => send_tls_inner(shared, ctx, host, port, &request, Some(&mut **s)),
         (None, Some(t)) => send_tls_inner(shared, ctx, host, port, &request, Some(t)),
         (None, None) => send_tls_inner(shared, ctx, host, port, &request, None),
     };
-    let mut up = match sent {
+    let upstream_of = |sent| match sent {
         Ok((resp, protocol, timing)) => Upstream {
             resp: Some(resp),
             error: None,
@@ -445,6 +450,18 @@ pub fn send_tls_raw_with(
             ..Upstream::default()
         },
     };
+    let mut up = upstream_of(sent);
+    if let Some(authed) = super::platform_auth::answer(shared, host, port, &request, &up)
+        && !sink.as_ref().is_some_and(|s| s.streamed())
+    {
+        let sent = match (sink.as_mut(), tool_sink.as_mut()) {
+            (Some(s), _) => send_tls_inner(shared, ctx, host, port, &authed, Some(&mut **s)),
+            (None, Some(t)) => send_tls_inner(shared, ctx, host, port, &authed, Some(t)),
+            (None, None) => send_tls_inner(shared, ctx, host, port, &authed, None),
+        };
+        up = upstream_of(sent);
+        request = std::borrow::Cow::Owned(authed);
+    }
     if let Some(tool) = hook_tool {
         super::tool_hooks::after_receive(shared, tool, &hook_svc, &request, &mut up, &mut hook_ann);
         up.handled = Some(webprobe_support::ext::HandledExchange {

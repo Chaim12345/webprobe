@@ -2841,18 +2841,72 @@ pub fn apply_connections(
             *global = UpstreamConfig::default();
         }
     }
-    if connections
-        .pointer("/platform_authentication/credentials")
-        .and_then(Value::as_array)
-        .is_some_and(|l| !l.is_empty())
-    {
-        notes.push("platform_authentication credentials are not supported; ignored".to_string());
+}
+
+/// `platform_authentication` of a `connections` section: the credentials
+/// WebProbe presents to destination servers. None when the section is
+/// absent or unreadable. Burp's password placeholders become empty
+/// passwords with a note, and a row of a kind WebProbe does not perform
+/// (NTLM, digest) is kept and noted.
+pub fn platform_auth_from_connections(
+    connections: &Value,
+    notes: &mut Vec<String>,
+) -> Option<crate::net::platform_auth::PlatformAuth> {
+    let section = connections.get("platform_authentication")?;
+    let mut auth: crate::net::platform_auth::PlatformAuth =
+        match serde_json::from_value(section.clone()) {
+            Ok(auth) => auth,
+            Err(e) => {
+                notes.push(format!("platform_authentication: {e}; ignored"));
+                return None;
+            }
+        };
+    for c in &mut auth.credentials {
+        let what = format!("platform authentication for {}", c.destination_host);
+        c.password = config_password(&c.password, &what, notes);
+        if !c.applied() {
+            notes.push(format!(
+                "{what}: {} authentication is not performed; the row is kept and not used",
+                c.auth_type
+            ));
+        }
     }
+    Some(auth)
+}
+
+/// Put the platform authentication of an options file in force: its
+/// `connections` section under `user_options` or `project_options`, or at
+/// the top level (the first that has one).
+pub fn apply_platform_auth_options(json: &Value, shared: &Shared, notes: &mut Vec<String>) {
+    let found = [
+        "/user_options/connections",
+        "/project_options/connections",
+        "/connections",
+    ]
+    .iter()
+    .filter_map(|path| json.pointer(path))
+    .find_map(|conn| platform_auth_from_connections(conn, notes));
+    if let Some(auth) = found {
+        crate::net::platform_auth::set(shared, auth);
+    }
+}
+
+/// Burp's `connections.platform_authentication` for the settings in force.
+pub fn export_platform_auth(auth: &crate::net::platform_auth::PlatformAuth) -> Value {
+    let mut out = serde_json::to_value(auth).unwrap_or_default();
+    if let Some(o) = out.as_object_mut() {
+        o.insert(
+            "prompt_on_authentication_failure".into(),
+            Value::Bool(false),
+        );
+    }
+    out
 }
 /// [`apply_connections`] for a whole user options file, straight into
 /// `shared`'s upstream routing. Nothing changes when the file has no
 /// `user_options.connections`.
 pub fn apply_user_connections(json: &Value, shared: &Shared, notes: &mut Vec<String>) {
+    apply_platform_auth_options(json, shared, notes);
     let Some(conn) = json.pointer("/user_options/connections") else {
         return;
     };
@@ -3410,7 +3464,28 @@ mod connections_tests {
         assert_eq!(rules[0].config.password, "");
         assert_eq!(global.password, "");
         assert_eq!(global.kind, UpstreamKind::Socks5);
-        assert_eq!(notes.len(), 6, "{notes:?}");
+        assert_eq!(notes.len(), 5, "{notes:?}");
+        // Platform authentication is read on its own: rows are kept, a
+        // placeholder password is emptied, an unperformed kind is noted.
+        let conn = serde_json::json!({"platform_authentication": {"credentials": [
+            {"destination_host": "h", "username": "u", "password": PROMPT_FOR_PASSWORD},
+            {"destination_host": "n", "auth_type": "NTLM_V2", "username": "u", "password": "p"}
+        ]}});
+        let mut auth_notes = Vec::new();
+        let auth = platform_auth_from_connections(&conn, &mut auth_notes).unwrap();
+        assert_eq!(auth.credentials.len(), 2);
+        assert_eq!(auth.credentials[0].password, "");
+        assert_eq!(auth_notes.len(), 2, "{auth_notes:?}");
+        let out = export_platform_auth(&auth);
+        assert_eq!(out["credentials"][1]["auth_type"], "NTLM_V2");
+        assert_eq!(out["do_platform_authentication"], true);
+        let shared = Shared::in_memory();
+        apply_platform_auth_options(
+            &serde_json::json!({"project_options": {"connections": conn}}),
+            &shared,
+            &mut auth_notes,
+        );
+        assert_eq!(crate::net::platform_auth::settings(&shared), auth);
         assert_eq!(
             config_password(FIXTURE_PASSWORD, "x", &mut notes),
             FIXTURE_PASSWORD

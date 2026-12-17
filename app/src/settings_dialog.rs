@@ -340,6 +340,8 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
             crate::tools::connection_timeouts(ui);
             ui.add_space(10.0);
             crate::tools::hostname_resolution(ui);
+            ui.add_space(10.0);
+            crate::tools::platform_authentication(app, ui);
             ui.add_space(14.0);
             title(ui, "TLS");
             crate::tools::client_certificates(app, ui);

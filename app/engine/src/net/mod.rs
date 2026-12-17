@@ -169,6 +169,7 @@ pub use webprobe_support::io_traits::*;
 mod conn_reuse;
 pub use conn_reuse::*;
 
+pub mod platform_auth;
 mod tool_hooks;
 #[cfg(test)]
 mod tool_hooks_tests;

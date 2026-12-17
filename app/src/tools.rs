@@ -900,6 +900,78 @@ pub fn connection_timeouts(ui: &mut Ui) {
     }
 }
 
+/// Settings > Network > Connections > Platform authentication: the
+/// credentials WebProbe itself presents to destination servers.
+pub fn platform_authentication(app: &mut App, ui: &mut Ui) {
+    use webprobe_core::net::platform_auth;
+    ui.label(
+        RichText::new("Platform authentication")
+            .color(theme::ink())
+            .size(14.0)
+            .strong(),
+    );
+    hint(
+        ui,
+        "When a server answers 401 and asks for Basic authentication, a request to a matching \
+         host (exact, * or *.example.com) is sent again with the row's username and password, \
+         and later requests to that server carry them from the start. NTLM and digest rows are \
+         kept and not used. Passwords are saved in the project file.",
+    );
+    let before = platform_auth::settings(&app.shared);
+    let mut now = before.clone();
+    ui.checkbox(
+        &mut now.do_platform_authentication,
+        "Do platform authentication",
+    );
+    let mut remove = None;
+    egui::Grid::new("platform_authentication")
+        .num_columns(6)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            for (i, row) in now.credentials.iter_mut().enumerate() {
+                ui.checkbox(&mut row.enabled, "").on_hover_text("Enabled");
+                ui.add(
+                    egui::TextEdit::singleline(&mut row.destination_host)
+                        .hint_text("destination host")
+                        .desired_width(180.0)
+                        .font(egui::TextStyle::Monospace),
+                );
+                egui::ComboBox::from_id_salt(("platform_auth_type", i))
+                    .width(80.0)
+                    .selected_text(row.auth_type.clone())
+                    .show_ui(ui, |ui| {
+                        for kind in ["basic", "NTLM_V2", "NTLM_V1", "digest"] {
+                            ui.selectable_value(&mut row.auth_type, kind.to_string(), kind);
+                        }
+                    });
+                ui.add(
+                    egui::TextEdit::singleline(&mut row.username)
+                        .hint_text("username")
+                        .desired_width(120.0),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut row.password)
+                        .hint_text("password")
+                        .password(true)
+                        .desired_width(120.0),
+                );
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(i);
+                }
+                ui.end_row();
+            }
+        });
+    if let Some(i) = remove {
+        now.credentials.remove(i);
+    }
+    if ui.button("Add").clicked() {
+        now.credentials.push(platform_auth::Credential::default());
+    }
+    if now != before {
+        platform_auth::set(&app.shared, now);
+    }
+}
+
 /// Settings > Project > Logging: the files each tool's requests and
 /// responses are appended to.
 pub fn traffic_logging(app: &mut App, ui: &mut Ui) {
@@ -1606,6 +1678,11 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     ) {
                         webprobe_core::dns::set_hostname_overrides(rows);
                     }
+                    webprobe_core::burp_config::apply_platform_auth_options(
+                        &json,
+                        &app.shared,
+                        &mut notes,
+                    );
                     if let Some(logging) =
                         webprobe_core::burp_config::traffic_logging_from_options(&json, &mut notes)
                     {
@@ -1747,6 +1824,15 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 &app.shared.egress.upstream.lock(),
                 &mut conn_notes,
             );
+            let mut connections = connections;
+            if let Some(c) = connections.as_object_mut() {
+                c.insert(
+                    "platform_authentication".to_string(),
+                    webprobe_core::burp_config::export_platform_auth(
+                        &webprobe_core::net::platform_auth::settings(&app.shared),
+                    ),
+                );
+            }
             if let Some(user) = json.get_mut("user_options").and_then(serde_json::Value::as_object_mut) {
                 user.insert("connections".to_string(), connections);
             }
