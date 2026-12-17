@@ -163,15 +163,15 @@
       "key": "sharpener",
       "name": "Sharpener",
       "uuid": "3c5025b0e19d419a8f339ee0c30391dd",
-      "serial": 45,
-      "screen_version": "4.92",
-      "sha256": "8ee5dbf94c6325bbcb86e0d5dada32abda068eb70369f3637db5b881ff26bd34",
+      "serial": 46,
+      "screen_version": "4.93",
+      "sha256": "d6251abcb7446f302e31f5af7ec827873078c22080179067ed4a7face21b16a8",
       "baseline": {
         "status": "load_failed",
         "unsupported": [],
-        "note": "headless: walks Burp's root tabbed pane at startup and NPEs when the bridge frame has none; loads in the GUI since #637",
-        "measured": "2026-12-09, parity aeb27111, headless bapp_compat_survey, JDK 21, montoya-api 2026.7",
-        "failure_signature": "get_rootTabbedPaneUsingMontoya"
+        "note": "Headless startup: the extension unloaded itself; the sidecar closed stdout after AWT event-dispatch frames. No unsupported calls reported before unload; the survey does not establish the underlying exception or GUI compatibility.",
+        "measured": "2026-12-17, pin commit 7f9965ad on parity 6ba1accc, GitHub Codespaces Linux x86_64, Rust 1.100.0, Temurin JDK 21.0.13.1+2, Montoya 2026.7 and Extender 2.3 (both checksum-verified), bubblewrap 0.9.0 (network namespace isolated, /home and /root masked, no fallback)",
+        "failure_signature": "sidecar closed stdout (extension load failure?); \tat java.desktop/java.awt.EventDispatchThread.pumpEvents"
       }
     },
     {
