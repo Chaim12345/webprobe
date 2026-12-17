@@ -1253,6 +1253,13 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     // (http://burpsuite/show/N, /repeat/N): WebProbe serves the same under
     // http://webprobe.
     let web_interface = !incoming_request_edits(shared).disable_web_interface;
+    if !web_interface
+        && (host.eq_ignore_ascii_case("webprobe") || host.eq_ignore_ascii_case("burpsuite"))
+    {
+        shared.log(&format!(
+            "The web interface is disabled (Proxy settings): http://{host} is not answered here"
+        ));
+    }
     if web_interface
         && host.eq_ignore_ascii_case("webprobe")
         && let Some(resp) = browser_item_response(shared, &path_of(&parts))

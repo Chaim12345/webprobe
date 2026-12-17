@@ -867,6 +867,18 @@ pub fn not_applied_options_import(configs: &[&LibraryConfig]) -> Vec<String> {
     not_applied_impl(configs, true, &[])
 }
 
+/// [`not_applied_options_import`] for the desktop's "Load project
+/// options", which also runs the message-handling pass and applies the
+/// view settings.
+pub fn not_applied_desktop_import(configs: &[&LibraryConfig]) -> Vec<String> {
+    let applied: Vec<String> = HEADLESS_APPLIED
+        .iter()
+        .chain(DESKTOP_APPLIED)
+        .map(|s| s.to_string())
+        .collect();
+    not_applied_impl(configs, true, &applied)
+}
+
 /// The project-option keys every `--config-file` applies through
 /// `burp_config`. Exact keys where the reader ignores a key it does not
 /// know without a note, so such a key is still listed as not applied.

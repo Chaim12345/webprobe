@@ -3659,15 +3659,18 @@ fn setup_host_is_not_served_when_the_web_interface_is_disabled() {
         .unwrap();
     write!(
         client,
-        "GET http://webprobe/ HTTP/1.1\r\nHost: webprobe\r\nConnection: close\r\n\r\n"
+        "GET http://webprobe/webprobe-ca.pem HTTP/1.1\r\nHost: webprobe\r\nConnection: close\r\n\r\n"
     )
     .unwrap();
     let mut response = Vec::new();
     let _ = client.read_to_end(&mut response);
     let text = String::from_utf8_lossy(&response);
-    assert!(!text.starts_with("HTTP/1.1 200"), "{text}");
+    // With the interface on this path returns the CA certificate.
     assert!(!text.contains("BEGIN CERTIFICATE"), "{text}");
     t.join().unwrap();
+    let log = shared.events.lock().join("\n");
+    assert!(log.contains("The web interface is disabled"), "{log}");
+    assert!(!log.contains("Served the local setup page"), "{log}");
 }
 
 /// PIPELINE-FIX: two requests coalesced in one client write are two separate

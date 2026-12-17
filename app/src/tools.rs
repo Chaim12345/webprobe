@@ -1658,6 +1658,27 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     response.rules(),
                 );
             }
+            // The Proxy's message handling, as the API export writes it.
+            webprobe_core::burp_config::add_proxy_switches(
+                &mut json,
+                webprobe_core::burp_config::proxy_switches_in_force(&app.shared),
+            );
+            webprobe_core::burp_config::add_request_intercept_rules(
+                &mut json,
+                app.shared.intercept.rules.lock().rules(),
+            );
+            webprobe_core::burp_config::add_response_intercept_options(
+                &mut json,
+                app.shared.intercept.response_rules.lock().rules(),
+            );
+            webprobe_core::burp_config::add_intercept_edit_switches(
+                &mut json,
+                &webprobe_core::net::incoming_request_edits(&app.shared),
+            );
+            webprobe_core::burp_config::add_response_modification_options(
+                &mut json,
+                &webprobe_core::net::response_modification(&app.shared),
+            );
             if let Some(proxy) = json.get_mut("proxy").and_then(serde_json::Value::as_object_mut) {
                 proxy.insert(
                     "http_history_display_filter".to_string(),
@@ -1687,7 +1708,19 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
             }
             {
                 let macros = app.shared.session.macros.lock().clone();
-                let sessions = serde_json::json!({ "macros": webprobe_core::burp_config::export_macros(&macros) });
+                let mut sessions = serde_json::json!({ "macros": webprobe_core::burp_config::export_macros(&macros) });
+                // The cookie jar's tools, in Burp's two shapes.
+                let mut jar = serde_json::json!({});
+                {
+                    let j = app.shared.session.cookie_jar.lock();
+                    webprobe_core::burp_config::add_cookie_jar_options(&mut jar, &j.update_from);
+                    webprobe_core::burp_config::add_cookie_jar_use_rule(&mut jar, &j.apply_to);
+                }
+                if let (Some(s), Some(serde_json::Value::Object(j))) =
+                    (sessions.as_object_mut(), jar.get_mut("sessions").map(serde_json::Value::take))
+                {
+                    s.extend(j);
+                }
                 if let Some(po) = json
                     .as_object_mut()
                     .map(|root| root.entry("project_options").or_insert_with(|| serde_json::json!({})))
@@ -1829,7 +1862,7 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     ) {
                         cfg.tree.as_object_mut().map(|m| m.remove("proxy"));
                         let refs = [&cfg];
-                        notes.extend(webprobe_core::scan_library::not_applied_options_import(&refs));
+                        notes.extend(webprobe_core::scan_library::not_applied_desktop_import(&refs));
                         let slot = webprobe_core::scan_config::shared_config(&app.shared);
                         let base = slot.lock().clone();
                         let applied = webprobe_core::scan_library::apply(

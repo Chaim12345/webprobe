@@ -1604,35 +1604,7 @@ pub fn dispatch(
             crate::burp_config::add_tls_pass_through_options(&mut all, &shared.egress.tls_bypass.lock());
             crate::burp_config::add_proxy_switches(
                 &mut all,
-                crate::burp_config::ProxySwitches {
-                    match_replace_in_scope_only: Some(crate::net::mr_in_scope_only(shared)),
-                    ws_match_replace_in_scope_only: Some(shared.ws.rules_in_scope_only.load(Ordering::SeqCst)),
-                    strip_ws_extensions: Some(shared.ws.strip_extensions.load(Ordering::SeqCst)),
-                    strip_proxy_headers: Some(crate::net::incoming_request_edits(shared).strip_proxy_headers),
-                    remove_unsupported_encodings: Some(
-                        crate::net::incoming_request_edits(shared).remove_unsupported_encodings,
-                    ),
-                    suppress_error_messages: Some(
-                        crate::net::incoming_request_edits(shared).suppress_error_messages,
-                    ),
-                    use_http1_keep_alive: Some(
-                        crate::net::incoming_request_edits(shared).use_http1_keep_alive,
-                    ),
-                    connection_close_on_responses: Some(
-                        crate::net::incoming_request_edits(shared).connection_close_on_responses,
-                    ),
-                    disable_logging: Some(crate::net::incoming_request_edits(shared).disable_logging),
-                    disable_out_of_scope_logging: Some(
-                        crate::net::incoming_request_edits(shared).disable_out_of_scope_logging,
-                    ),
-                    http10_to_server: Some(crate::net::incoming_request_edits(shared).http10_to_server),
-                    http10_to_client: Some(crate::net::incoming_request_edits(shared).http10_to_client),
-                    unpack_responses: Some(crate::net::incoming_request_edits(shared).unpack_responses),
-                    unpack_requests: Some(crate::net::incoming_request_edits(shared).unpack_requests),
-                    disable_web_interface: Some(
-                        crate::net::incoming_request_edits(shared).disable_web_interface,
-                    ),
-                },
+                crate::burp_config::proxy_switches_in_force(shared),
             );
             // #633: which tools' traffic updates the cookie jar, and the
             // session macros (shape from a Burp 2026.7.3 export).
