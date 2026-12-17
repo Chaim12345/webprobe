@@ -233,6 +233,8 @@ type ConfigScope = (
     Option<net::Redirections>,
     // `connections.platform_authentication`.
     Option<net::platform_auth::PlatformAuth>,
+    // `ssl.negotiation`.
+    Option<webprobe_core::tls::TlsNegotiation>,
 );
 
 fn load_burp_configs(
@@ -261,6 +263,7 @@ fn load_burp_configs(
     let mut traffic_logging = None;
     let mut redirections = None;
     let mut platform_auth = None;
+    let mut tls_negotiation = None;
     let read = |path: &str| -> String {
         std::fs::read_to_string(path).unwrap_or_else(|e| {
             eprintln!("cannot read {path}: {e}");
@@ -298,6 +301,9 @@ fn load_burp_configs(
         }
         if let Some(a) = burp_config::platform_auth_from_options(&json, &mut notes) {
             platform_auth = Some(a);
+        }
+        if let Some(n) = burp_config::tls_negotiation_from_options(&json, &mut notes) {
+            tls_negotiation = Some(n);
         }
         for n in notes {
             eprintln!("{f}: {n}");
@@ -353,6 +359,7 @@ fn load_burp_configs(
             traffic_logging,
             redirections,
             platform_auth,
+            tls_negotiation,
         ),
     )
 }
@@ -1013,6 +1020,7 @@ fn proxy(mut args: Vec<String>) {
             config_logging,
             config_redirections,
             config_platform_auth,
+            config_tls_negotiation,
         ),
     ) = load_burp_configs(&flags);
     // Without a --config-file the headless default stays 8090; with one,
@@ -1131,6 +1139,13 @@ fn proxy(mut args: Vec<String>) {
     }
     if let Some(a) = config_platform_auth {
         net::platform_auth::set(&shared, a);
+    }
+    if let Some(n) = config_tls_negotiation
+        && let Err(e) = net::set_tls_negotiation(&shared, n)
+    {
+        // Asked to narrow TLS and unable to: do not run wider than asked.
+        eprintln!("--config-file: ssl.negotiation: {e}");
+        std::process::exit(1);
     }
     if let Some(hosts) = config_pass_through {
         *shared.egress.tls_bypass.lock() = hosts;
@@ -1471,6 +1486,7 @@ fn scan_urls(mut args: Vec<String>) {
             config_logging,
             config_redirections,
             config_platform_auth,
+            config_tls_negotiation,
         ),
     ) = load_burp_configs(&flags);
     let crawl = take_flag(&mut args, "--crawl");
@@ -1626,6 +1642,13 @@ fn scan_urls(mut args: Vec<String>) {
     }
     if let Some(a) = config_platform_auth {
         net::platform_auth::set(&shared, a);
+    }
+    if let Some(n) = config_tls_negotiation
+        && let Err(e) = net::set_tls_negotiation(&shared, n)
+    {
+        // Asked to narrow TLS and unable to: do not run wider than asked.
+        eprintln!("--config-file: ssl.negotiation: {e}");
+        std::process::exit(1);
     }
     if let Some(hosts) = config_pass_through {
         *shared.egress.tls_bypass.lock() = hosts;

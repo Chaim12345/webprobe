@@ -435,6 +435,10 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             let auth = webprobe_core::net::platform_auth::settings(&app.shared);
             (auth != Default::default()).then_some(auth)
         },
+        tls_negotiation: {
+            let n = webprobe_core::net::tls_negotiation(&app.shared);
+            (!n.is_default()).then_some(n)
+        },
         traffic_logging: {
             let logging = webprobe_core::traffic_log::settings(&app.shared);
             (!logging.is_empty()).then_some(logging)

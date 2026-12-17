@@ -415,12 +415,72 @@ pub fn tls_client_config_base(shared: &Shared, host: &str) -> std::sync::Arc<rus
     // Through the publish gate, like every lookup (#1112 review).
     if let Some(rule) = client_cert_rule_for(shared, host) {
         let roots = shared.egress.tls_roots.lock().clone();
-        match webprobe_support::tls::client_auth_config(&rule.cert_pem, &rule.key_pem, roots) {
+        match webprobe_support::tls::client_auth_config_with(
+            &rule.cert_pem,
+            &rule.key_pem,
+            roots,
+            &tls_negotiation(shared),
+        ) {
             Ok(config) => return config,
             Err(e) => shared.log(&format!("client certificate for {host} ignored: {e}")),
         }
     }
-    shared.egress.tls_upstream.clone()
+    fallback_tls_config(shared)
+}
+
+/// The project's TLS negotiation settings and the config built from them
+/// (None while they are Burp's defaults: the shared config then applies).
+#[derive(Default)]
+pub struct TlsNegotiationState(
+    Mutex<(
+        webprobe_support::tls::TlsNegotiation,
+        Option<std::sync::Arc<rustls::ClientConfig>>,
+    )>,
+);
+
+crate::net::tool_slot!(pub TlsNegotiationSlot(TlsNegotiationState));
+
+pub fn tls_negotiation(shared: &Shared) -> webprobe_support::tls::TlsNegotiation {
+    shared
+        .tool_state
+        .get_or_insert::<TlsNegotiationSlot>()
+        .0
+        .0
+        .lock()
+        .0
+        .clone()
+}
+
+/// Put TLS negotiation settings in force for new connections. Settings
+/// this build cannot honour at all (no usable protocol or cipher, or trust
+/// enforced with no roots) are refused and the previous ones stay.
+pub fn set_tls_negotiation(
+    shared: &Shared,
+    settings: webprobe_support::tls::TlsNegotiation,
+) -> Result<(), webprobe_support::tls::NegotiationError> {
+    let config = if settings.is_default() {
+        None
+    } else {
+        let roots = shared.egress.tls_roots.lock().clone();
+        Some(settings.upstream_config(&roots)?)
+    };
+    let slot = shared.tool_state.get_or_insert::<TlsNegotiationSlot>();
+    *slot.0.0.lock() = (settings, config);
+    Ok(())
+}
+
+/// The config for a host with no client certificate: the one built from
+/// the TLS negotiation settings, or the shared default.
+pub fn fallback_tls_config(shared: &Shared) -> std::sync::Arc<rustls::ClientConfig> {
+    shared
+        .tool_state
+        .get_or_insert::<TlsNegotiationSlot>()
+        .0
+        .0
+        .lock()
+        .1
+        .clone()
+        .unwrap_or_else(|| shared.egress.tls_upstream.clone())
 }
 
 /// Which policy won for a host: a matching client-certificate rule that
@@ -449,6 +509,9 @@ pub struct EffectiveTlsPolicy {
     config: std::sync::Arc<rustls::ClientConfig>,
     identity: TlsIdentity,
     roots: rustls::RootCertStore,
+    /// The negotiation settings the config was built under: part of the
+    /// identity, so a connection made under other settings is not reused.
+    negotiation: webprobe_support::tls::TlsNegotiation,
 }
 
 /// The client-certificate rule a connection to `host` presents: the first
@@ -470,17 +533,18 @@ impl EffectiveTlsPolicy {
         let rule = client_cert_rule_for(shared, host);
         let roots = shared.egress.tls_roots.lock().clone();
         let fallback = || {
-            (
-                shared.egress.tls_upstream.clone(),
-                TlsIdentity::Fallback(std::sync::Arc::as_ptr(&shared.egress.tls_upstream) as usize),
-            )
+            let config = fallback_tls_config(shared);
+            let identity = TlsIdentity::Fallback(std::sync::Arc::as_ptr(&config) as usize);
+            (config, identity)
         };
+        let negotiation = tls_negotiation(shared);
         let (config, identity) = match rule {
             Some(rule) => {
-                match webprobe_support::tls::client_auth_config(
+                match webprobe_support::tls::client_auth_config_with(
                     &rule.cert_pem,
                     &rule.key_pem,
                     roots.clone(),
+                    &negotiation,
                 ) {
                     Ok(config) => (config, TlsIdentity::ClientCert(rule)),
                     Err(_) => fallback(),
@@ -492,6 +556,7 @@ impl EffectiveTlsPolicy {
             config,
             identity,
             roots,
+            negotiation,
         }
     }
 
@@ -539,6 +604,7 @@ impl EffectiveTlsPolicy {
                 ptr.hash(&mut h);
             }
         }
+        format!("{:?}", self.negotiation).hash(&mut h);
         self.roots.len().hash(&mut h);
         for root in self.roots.roots.iter() {
             root.subject.as_ref().hash(&mut h);
