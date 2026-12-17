@@ -1620,6 +1620,8 @@ pub fn dispatch(
                     disable_out_of_scope_logging: Some(
                         crate::net::incoming_request_edits(shared).disable_out_of_scope_logging,
                     ),
+                    http10_to_server: Some(crate::net::incoming_request_edits(shared).http10_to_server),
+                    http10_to_client: Some(crate::net::incoming_request_edits(shared).http10_to_client),
                 },
             );
             // #633: which tools' traffic updates the cookie jar, and the
@@ -1795,6 +1797,8 @@ pub fn dispatch(
                 || switches.connection_close_on_responses.is_some()
                 || switches.disable_logging.is_some()
                 || switches.disable_out_of_scope_logging.is_some()
+                || switches.http10_to_server.is_some()
+                || switches.http10_to_client.is_some()
             {
                 let mut edits = crate::net::incoming_request_edits(shared);
                 let before = edits;

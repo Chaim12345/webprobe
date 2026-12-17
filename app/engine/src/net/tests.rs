@@ -6597,3 +6597,64 @@ fn suppressed_error_messages_close_the_connection_silently() {
     assert!(shown.starts_with("HTTP/1.1 502"), "{shown:?}");
     assert!(run(true).is_empty());
 }
+
+/// Proxy > Miscellaneous: HTTP/1.0 towards the server and towards the
+/// client. The server sees an HTTP/1.0 request line; the client gets an
+/// HTTP/1.0 status line, the chunked body whole with its length, and a
+/// closed connection although it asked to keep it.
+#[test]
+fn proxy_http10_switches_change_both_wires() {
+    use std::io::Read;
+    let shared = Shared::in_memory();
+    set_incoming_request_edits(
+        &shared,
+        IncomingRequestEdits {
+            http10_to_server: true,
+            http10_to_client: true,
+            ..Default::default()
+        },
+    );
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin_port = origin.local_addr().unwrap().port();
+    let (seen_tx, seen_rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        while let Ok((mut s, _)) = origin.accept() {
+            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+            let head = read_request_head(&mut s);
+            if head.is_empty() {
+                continue;
+            }
+            let _ = seen_tx.send(String::from_utf8_lossy(&head).into_owned());
+            let _ = s.write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n3\r\nabc\r\n2\r\nde\r\n0\r\n\r\n",
+            );
+        }
+    });
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_port = proxy.local_addr().unwrap().port();
+    let sh = shared.clone();
+    let served = std::thread::spawn(move || {
+        let (s, _) = proxy.accept().unwrap();
+        handle_conn(sh, s);
+    });
+    let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    write!(
+        client,
+        "GET http://127.0.0.1:{origin_port}/p HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\n\r\n"
+    )
+    .unwrap();
+    let mut wire = Vec::new();
+    client.read_to_end(&mut wire).expect("the proxy closes");
+    served.join().unwrap();
+    let wire = String::from_utf8_lossy(&wire).into_owned();
+    let sent = seen_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(sent.starts_with("GET /p HTTP/1.0\r\n"), "{sent}");
+    assert!(wire.starts_with("HTTP/1.0 200 OK\r\n"), "{wire}");
+    assert!(wire.ends_with("\r\n\r\nabcde"), "{wire}");
+    let low = wire.to_ascii_lowercase();
+    assert!(low.contains("content-length: 5"), "{wire}");
+    assert!(!low.contains("transfer-encoding"), "{wire}");
+}

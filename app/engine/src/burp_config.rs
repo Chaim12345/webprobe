@@ -1166,6 +1166,8 @@ pub fn apply_proxy_message_options(
         || switches.connection_close_on_responses.is_some()
         || switches.disable_logging.is_some()
         || switches.disable_out_of_scope_logging.is_some()
+        || switches.http10_to_server.is_some()
+        || switches.http10_to_client.is_some()
     {
         let mut edits = crate::net::incoming_request_edits(shared);
         switches.apply_more(&mut edits);
@@ -1309,6 +1311,10 @@ pub struct ProxySwitches {
     pub disable_logging: Option<bool>,
     /// `proxy.miscellaneous.disable_out_of_scope_logging_to_history_and_site_map`
     pub disable_out_of_scope_logging: Option<bool>,
+    /// `proxy.miscellaneous.use_http_10_in_requests_to_server`
+    pub http10_to_server: Option<bool>,
+    /// `proxy.miscellaneous.use_http_10_in_responses_to_client`
+    pub http10_to_client: Option<bool>,
 }
 
 impl ProxySwitches {
@@ -1323,12 +1329,20 @@ impl ProxySwitches {
         if let Some(v) = self.disable_out_of_scope_logging {
             edits.disable_out_of_scope_logging = v;
         }
+        if let Some(v) = self.http10_to_server {
+            edits.http10_to_server = v;
+        }
+        if let Some(v) = self.http10_to_client {
+            edits.http10_to_client = v;
+        }
     }
 }
 
 const CLOSE_ON_RESPONSES: &str = "set_connection_close_header_on_responses";
 const DISABLE_LOGGING: &str = "disable_logging_to_history_and_site_map";
 const DISABLE_OOS_LOGGING: &str = "disable_out_of_scope_logging_to_history_and_site_map";
+const HTTP10_TO_SERVER: &str = "use_http_10_in_requests_to_server";
+const HTTP10_TO_CLIENT: &str = "use_http_10_in_responses_to_client";
 
 const PROXY_KEEP_ALIVE: &str = "use_http1_keep_alive";
 
@@ -1372,6 +1386,8 @@ pub fn add_proxy_switches(options: &mut Value, switches: ProxySwitches) {
         (CLOSE_ON_RESPONSES, switches.connection_close_on_responses),
         (DISABLE_LOGGING, switches.disable_logging),
         (DISABLE_OOS_LOGGING, switches.disable_out_of_scope_logging),
+        (HTTP10_TO_SERVER, switches.http10_to_server),
+        (HTTP10_TO_CLIENT, switches.http10_to_client),
     ] {
         let Some(v) = value else { continue };
         let misc = p
@@ -1432,6 +1448,8 @@ pub fn proxy_switches_from_options(json: &Value, notes: &mut Vec<String>) -> Pro
                     CLOSE_ON_RESPONSES => Some(&mut out.connection_close_on_responses),
                     DISABLE_LOGGING => Some(&mut out.disable_logging),
                     DISABLE_OOS_LOGGING => Some(&mut out.disable_out_of_scope_logging),
+                    HTTP10_TO_SERVER => Some(&mut out.http10_to_server),
+                    HTTP10_TO_CLIENT => Some(&mut out.http10_to_client),
                     _ => None,
                 };
                 if let Some(slot) = slot {
@@ -4139,7 +4157,8 @@ mod intercept_rule_tests {
             "miscellaneous": {
                 "strip_proxy_headers_in_incoming_requests": false,
                 "suppress_burp_error_messages_in_browser": true,
-                "use_http_10_in_requests_to_server": true
+                "use_http_10_in_requests_to_server": true,
+                "disable_web_interface": true
             },
             "intercept_client_requests": {"rules": []},
             "intercept_server_responses": {"do_intercept": true}
@@ -4148,10 +4167,8 @@ mod intercept_rule_tests {
         assert_eq!(applied.len(), 4, "{applied:?}");
         // The switch WebProbe does not model is named.
         assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(
-            notes[0].contains("use_http_10_in_requests_to_server"),
-            "{notes:?}"
-        );
+        assert!(notes[0].contains("disable_web_interface"), "{notes:?}");
+        assert!(crate::net::incoming_request_edits(&shared).http10_to_server);
         assert!(crate::net::response_modification(&shared).remove_all_javascript);
         let edits = crate::net::incoming_request_edits(&shared);
         assert!(!edits.strip_proxy_headers && edits.remove_unsupported_encodings);
