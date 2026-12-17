@@ -412,7 +412,11 @@ fn generated_set(spec: &serde_json::Value) -> Result<Vec<String>, GeneratorError
             };
             // The fewest days one step of each unit covers, so the count
             // worked out here is never under what the source makes.
-            let (unit, least_days) = match text("unit").unwrap_or("days") {
+            let unit = match spec.get("unit") {
+                None => "days",
+                Some(v) => v.as_str().unwrap_or(""),
+            };
+            let (unit, least_days) = match unit {
                 "days" => (DateUnit::Days, 1),
                 "weeks" => (DateUnit::Weeks, 7),
                 "months" => (DateUnit::Months, 28),
@@ -949,12 +953,18 @@ mod tests {
             dates(json!({"type": "dates", "from": "2026-01-01", "to": "2026-03-01", "unit": "weeks", "step": 4, "preset": 5})).unwrap(),
             ["01/2026", "01/2026", "02/2026"]
         );
+        // The last week the calendar holds runs into a year it does not.
+        assert_eq!(
+            dates(json!({"type": "dates", "from": "9999-12-31", "to": "9999-12-31", "format": "YYYY-'W'w yyyy"})).unwrap(),
+            ["10000-W1 9999"]
+        );
         for refused in [
             json!({"type": "dates", "from": "2026-01-01"}),
             json!({"type": "dates", "from": "yesterday", "to": "2026-01-02"}),
             json!({"type": "dates", "from": "2026-01-02", "to": "2026-01-01"}),
             json!({"type": "dates", "from": "2026-01-01", "to": "2026-01-02", "step": 0}),
             json!({"type": "dates", "from": "2026-01-01", "to": "2026-01-02", "unit": "hours"}),
+            json!({"type": "dates", "from": "2026-01-01", "to": "2026-01-02", "unit": 5}),
             json!({"type": "dates", "from": "2026-01-01", "to": "2026-01-02", "preset": 6}),
             json!({"type": "dates", "from": "2026-01-01", "to": "2026-01-02", "format": ""}),
             json!({"type": "dates", "from": "0001-01-01", "to": "9999-12-31"}),

@@ -2866,9 +2866,11 @@ pub fn java_date_format(
         }
     };
     // Week-based year and week (US: weeks start Sunday, week 1 holds 1 Jan).
-    let week_start = date - time::Duration::days(sun0);
-    let week_end = week_start + time::Duration::days(6);
-    let (wb_year, wb_week) = if week_end.year() > year {
+    // A week that runs past the last date the calendar holds ends in the
+    // next year.
+    let week_start = date.checked_sub(time::Duration::days(sun0))?;
+    let week_end = week_start.checked_add(time::Duration::days(6));
+    let (wb_year, wb_week) = if week_end.is_none_or(|end| end.year() > year) {
         (year + 1, 1)
     } else {
         let jan1 = time::Date::from_calendar_date(year, time::Month::January, 1).ok()?;
