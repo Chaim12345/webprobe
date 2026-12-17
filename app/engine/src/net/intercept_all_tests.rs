@@ -102,7 +102,8 @@ fn unchanged_binary_messages_forward_exactly() {
         forwarded(original.clone(), &shown, shown.clone()),
         (original.clone(), false)
     );
-    let edited = shown.replace("/up", "/up2");
+    // An edit to the body's text sends the text as edited.
+    let edited = shown.replace("\u{fffd}\0", "ab");
     let (bytes, changed) = forwarded(original, &shown, edited.clone());
     assert!(changed && bytes == edited.into_bytes());
 }
@@ -166,9 +167,14 @@ fn matching_responses_are_held_and_forwarded_edited() {
         let i = q.iter().position(|i| i.id == held.0).unwrap();
         q.remove(i)
     };
-    item.tx.send(Some(held.1.replace("body", "EDIT"))).unwrap();
+    item.tx
+        .send(Some(held.1.replace("body", "EDITED BODY")))
+        .unwrap();
     let out = String::from_utf8(client.join().unwrap()).unwrap();
-    assert!(out.ends_with("EDIT"), "{out}");
+    assert!(out.ends_with("EDITED BODY"), "{out}");
+    // Burp's "Automatically update Content-Length header when the
+    // response is edited", on by default.
+    assert!(out.contains("Content-Length: 11\r\n"), "{out}");
 }
 
 /// burp.Zub8 / Zubj "Forward all" / "Drop all": every held message is
@@ -237,4 +243,174 @@ fn release_by_id_forwards_the_selected_message_with_its_edit() {
     assert!(!intercept_release(&sh, 2, false, None), "already released");
     let left: Vec<u64> = sh.intercept.queue.lock().iter().map(|i| i.id).collect();
     assert_eq!(left, vec![0]);
+}
+
+/// Hold `req` in interception on a worker thread, forward it as `edit`
+/// makes it, and return what goes on to the server.
+#[cfg(test)]
+fn forward_edited(shared: &Shared, req: &[u8], edit: impl Fn(String) -> String) -> Vec<u8> {
+    std::thread::scope(|scope| {
+        let worker = scope.spawn(|| intercept_request(shared, req.to_vec(), 80, &|| true).0);
+        let t0 = std::time::Instant::now();
+        let item = loop {
+            if let Some(i) = shared.intercept.queue.lock().pop() {
+                break i;
+            }
+            assert!(t0.elapsed() < Duration::from_secs(10), "no request held");
+            std::thread::yield_now();
+        };
+        item.tx.send(Some(edit(item.edited.clone()))).unwrap();
+        worker.join().unwrap().expect("forwarded")
+    })
+}
+
+/// Burp's "Automatically update Content-Length header when the request is
+/// edited" (on by default): an edited body leaves with its real length.
+/// Off, the request leaves as typed.
+#[test]
+fn an_edited_request_leaves_with_its_content_length_updated() {
+    let shared = Shared::in_memory();
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    let req = b"POST /a HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n\r\na=1";
+    let out = forward_edited(&shared, req, |s| s.replace("a=1", "a=1&b=22"));
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "POST /a HTTP/1.1\r\nHost: h\r\nContent-Length: 8\r\n\r\na=1&b=22"
+    );
+    // Forwarded unchanged, nothing is touched, even a wrong length.
+    let odd = b"POST /a HTTP/1.1\r\nHost: h\r\nContent-Length: 9\r\n\r\na=1";
+    assert_eq!(forward_edited(&shared, odd, |s| s), odd);
+    let mut edits = incoming_request_edits(&shared);
+    edits.update_request_length = false;
+    set_incoming_request_edits(&shared, edits);
+    let out = forward_edited(&shared, req, |s| s.replace("a=1", "a=1&b=22"));
+    assert!(
+        String::from_utf8(out)
+            .unwrap()
+            .contains("Content-Length: 3\r\n"),
+        "left as typed"
+    );
+}
+
+/// `do_intercept` off for requests: none is held while interception is on.
+#[test]
+fn requests_are_not_held_when_request_interception_is_off() {
+    let shared = Shared::in_memory();
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    let mut edits = incoming_request_edits(&shared);
+    edits.intercept_requests = false;
+    set_incoming_request_edits(&shared, edits);
+    let req = b"GET /a HTTP/1.1\r\nHost: h\r\n\r\n".to_vec();
+    let (out, state) = intercept_request(&shared, req.clone(), 80, &|| true);
+    assert_eq!(out, Some(req));
+    assert!(!state.held);
+    assert!(shared.intercept.queue.lock().is_empty());
+}
+
+/// "Automatically fix missing or superfluous new lines at end of request".
+#[test]
+fn request_line_ends_are_fixed_only_where_no_body_is_declared() {
+    use super::match_replace::fix_request_newlines as fix;
+    assert_eq!(
+        fix(b"GET / HTTP/1.1\r\nHost: h".to_vec()),
+        b"GET / HTTP/1.1\r\nHost: h\r\n\r\n"
+    );
+    assert_eq!(
+        fix(b"GET / HTTP/1.1\r\nHost: h\r\n".to_vec()),
+        b"GET / HTTP/1.1\r\nHost: h\r\n\r\n"
+    );
+    assert_eq!(
+        fix(b"GET / HTTP/1.1\r\nHost: h\r\n\r\n\r\n\n".to_vec()),
+        b"GET / HTTP/1.1\r\nHost: h\r\n\r\n"
+    );
+    // A stray line end after a head that names a length goes too, and
+    // the length follows.
+    let edits = IncomingRequestEdits {
+        fix_request_newlines: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        edits.edited_request(b"POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n\r\n".to_vec()),
+        b"POST / HTTP/1.1\r\nContent-Length: 0\r\n\r\n"
+    );
+    // A head typed with bare line feeds and no blank line.
+    assert_eq!(
+        fix(b"GET / HTTP/1.1\nHost: h\n".to_vec()),
+        b"GET / HTTP/1.1\nHost: h\r\n\r\n"
+    );
+    let text = b"POST / HTTP/1.1\r\nHost: h\r\n\r\nabc\r\n".to_vec();
+    assert_eq!(fix(text.clone()), text);
+    // With the switch on, an edited request is fixed, then measured.
+    let edits = IncomingRequestEdits {
+        fix_request_newlines: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        edits.edited_request(b"GET / HTTP/1.1\r\nHost: h\r\n\r\n\r\n".to_vec()),
+        b"GET / HTTP/1.1\r\nHost: h\r\n\r\n"
+    );
+    assert_eq!(
+        edits.edited_response(b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nabcd".to_vec()),
+        b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nabcd"
+    );
+}
+
+/// Only the `Content-Length` value changes: every other byte of the head
+/// the user typed is kept.
+#[test]
+fn restamping_the_length_keeps_the_rest_of_the_head_as_typed() {
+    use super::match_replace::restamp_content_length as restamp;
+    let odd = b"POST /a  HTTP/1.1\r\nFoo : bar\r\nno colon here\r\nX:a\r\ncontent-length:3\r\nZ: 1\r\n\r\nabcdef";
+    assert_eq!(
+        restamp(odd.to_vec()),
+        b"POST /a  HTTP/1.1\r\nFoo : bar\r\nno colon here\r\nX:a\r\ncontent-length: 6\r\nZ: 1\r\n\r\nabcdef"
+    );
+    // Already right, chunked, or no blank line: untouched.
+    for same in [
+        &b"POST / HTTP/1.1\r\nContent-Length:  3 \r\n\r\nabc"[..],
+        b"POST / HTTP/1.1\r\nTransfer-Encoding: chunked\r\nContent-Length: 1\r\n\r\n3\r\nabc\r\n0\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: h\r\n\r\n",
+        b"GET / HTTP/1.1\r\nHost: h",
+    ] {
+        assert_eq!(restamp(same.to_vec()), same);
+    }
+    // A body with no length named gets one.
+    assert_eq!(
+        restamp(b"POST / HTTP/1.1\r\nHost: h\r\n\r\nab".to_vec()),
+        b"POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 2\r\n\r\nab"
+    );
+    // A blank line typed with Enter (bare line feeds) ends the head, even
+    // when the body holds a CRLF blank line of its own.
+    assert_eq!(
+        restamp(b"POST / HTTP/1.1\r\nContent-Length: 1\n\n--b\r\n\r\nx".to_vec()),
+        b"POST / HTTP/1.1\r\nContent-Length: 8\r\n\r\n--b\r\n\r\nx"
+    );
+}
+
+/// A header edit on a message with a binary body keeps the body's bytes.
+#[test]
+fn a_head_only_edit_keeps_a_binary_body() {
+    let original = b"POST /up HTTP/1.1\r\nContent-Length: 4\r\n\r\n\xff\x00\xfe\x01".to_vec();
+    let shown = String::from_utf8_lossy(&original).into_owned();
+    let (bytes, changed) = forwarded(original, &shown, shown.replace("/up", "/up2"));
+    assert!(changed);
+    assert_eq!(
+        bytes,
+        b"POST /up2 HTTP/1.1\r\nContent-Length: 4\r\n\r\n\xff\x00\xfe\x01"
+    );
+    assert_eq!(
+        IncomingRequestEdits::default().edited_request(bytes.clone()),
+        bytes
+    );
+}
+
+/// A project saved before the interception switches existed loads with
+/// Burp's defaults for them.
+#[test]
+fn older_incoming_request_edits_load_with_the_new_defaults() {
+    let old: IncomingRequestEdits =
+        serde_json::from_str(r#"{"strip_proxy_headers": false, "unpack_requests": true}"#).unwrap();
+    assert!(!old.strip_proxy_headers && old.unpack_requests);
+    assert!(old.intercept_requests && old.update_request_length && old.update_response_length);
+    assert!(!old.fix_request_newlines);
 }

@@ -590,6 +590,25 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
         );
         ui.checkbox(&mut m.unpack_requests, "Unpack gzip / deflate in requests");
         ui.checkbox(
+            &mut m.intercept_requests,
+            "Intercept requests based on the request interception rules",
+        )
+        .on_hover_text(
+            "Off, no request is held while interception is on; responses follow their own rules.",
+        );
+        ui.checkbox(
+            &mut m.update_request_length,
+            "Automatically update Content-Length header when the request is edited",
+        );
+        ui.checkbox(
+            &mut m.fix_request_newlines,
+            "Automatically fix missing or superfluous new lines at end of request",
+        );
+        ui.checkbox(
+            &mut m.update_response_length,
+            "Automatically update Content-Length header when the response is edited",
+        );
+        ui.checkbox(
             &mut m.unpack_responses,
             "Unpack gzip / deflate in responses",
         );

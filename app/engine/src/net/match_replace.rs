@@ -186,6 +186,137 @@ pub struct IncomingRequestEdits {
     /// `unpack_gzip_deflate_in_requests` (off): a gzip or deflate request
     /// body is unpacked before interception, rules and the server see it.
     pub unpack_requests: bool,
+    /// `proxy.intercept_client_requests.do_intercept` (on): requests are
+    /// held by the interception rules. Off, no request is held while
+    /// interception is on; responses follow their own rules.
+    pub intercept_requests: bool,
+    /// `automatically_fix_missing_or_superfluous_new_lines_at_end_of_request`
+    /// (off): an edited request leaves interception with its head ended
+    /// by one blank line, and without stray line ends after a head that
+    /// declares no body.
+    pub fix_request_newlines: bool,
+    /// `automatically_update_content_length_header_when_the_request_is_edited`
+    /// (on): an edited request leaves interception with `Content-Length`
+    /// set to its body's length.
+    pub update_request_length: bool,
+    /// `automatically_update_content_length_header_when_the_response_is_edited`
+    /// (on): the same for an edited response.
+    pub update_response_length: bool,
+}
+
+/// Where the head of an edited message ends: the offset of its blank
+/// line and that separator's length. The editor's Enter types a bare line
+/// feed, so `\n\n` ends a head as `\r\n\r\n` does; the earlier one wins.
+fn edited_head_end(raw: &[u8]) -> Option<(usize, usize)> {
+    let crlf = raw.windows(4).position(|w| w == b"\r\n\r\n");
+    let lf = raw.windows(2).position(|w| w == b"\n\n");
+    match (crlf, lf) {
+        (Some(c), Some(l)) if l < c => Some((l, 2)),
+        (Some(c), _) => Some((c, 4)),
+        (None, Some(l)) => Some((l, 2)),
+        (None, None) => None,
+    }
+}
+
+/// An edited message with `Content-Length` set to its body's length,
+/// changing nothing else: the header's value is replaced in its own line
+/// (the first, when it is repeated), or a header is added when the
+/// message has a body and names no length. A head ended by a bare blank
+/// line gets a proper one. A chunked message, one with no blank line and
+/// one whose length is already right are returned as they are.
+pub fn restamp_content_length(raw: Vec<u8>) -> Vec<u8> {
+    let Some((sep, sep_len)) = edited_head_end(&raw) else {
+        return raw;
+    };
+    let body = &raw[sep + sep_len..];
+    // Header lines, as (start, end) without the line end; the first line
+    // is the request or status line.
+    let mut lines = Vec::new();
+    let mut at = 0;
+    for line in raw[..sep].split(|&b| b == b'\n') {
+        let end = at + line.len();
+        let trimmed = if line.last() == Some(&b'\r') {
+            end - 1
+        } else {
+            end
+        };
+        lines.push((at, trimmed));
+        at = end + 1;
+    }
+    let name_is = |(a, b): (usize, usize), name: &str| {
+        raw[a..b]
+            .iter()
+            .position(|&c| c == b':')
+            .is_some_and(|colon| {
+                String::from_utf8_lossy(&raw[a..a + colon])
+                    .trim()
+                    .eq_ignore_ascii_case(name)
+            })
+    };
+    let headers = lines.get(1..).unwrap_or_default();
+    let chunked = headers.iter().any(|&l| {
+        name_is(l, "Transfer-Encoding")
+            && String::from_utf8_lossy(&raw[l.0..l.1])
+                .to_ascii_lowercase()
+                .contains("chunked")
+    });
+    if chunked {
+        return raw;
+    }
+    let length = body.len().to_string();
+    let mut out = Vec::with_capacity(raw.len() + 24);
+    match headers.iter().find(|&&l| name_is(l, "Content-Length")) {
+        Some(&(a, b)) => {
+            let colon = a + raw[a..b].iter().position(|&c| c == b':').unwrap_or(0);
+            if String::from_utf8_lossy(&raw[colon + 1..b]).trim() == length && sep_len == 4 {
+                return raw;
+            }
+            out.extend_from_slice(&raw[..=colon]);
+            out.push(b' ');
+            out.extend_from_slice(length.as_bytes());
+            out.extend_from_slice(&raw[b..sep]);
+        }
+        None if body.is_empty() => {
+            if sep_len == 4 {
+                return raw;
+            }
+            out.extend_from_slice(&raw[..sep]);
+        }
+        None => {
+            out.extend_from_slice(&raw[..sep]);
+            out.extend_from_slice(b"\r\nContent-Length: ");
+            out.extend_from_slice(length.as_bytes());
+        }
+    }
+    out.extend_from_slice(b"\r\n\r\n");
+    out.extend_from_slice(body);
+    out
+}
+
+/// A request edited in interception with the line ends after its head put
+/// right: a head with no blank line gets one, and a body made only of
+/// line ends is dropped. Anything else is returned unchanged.
+pub fn fix_request_newlines(req: Vec<u8>) -> Vec<u8> {
+    let Some((sep, sep_len)) = edited_head_end(&req) else {
+        // No blank line: the text is a head only. End it properly.
+        let mut out = req;
+        while out.last().is_some_and(|b| matches!(b, b'\r' | b'\n')) {
+            out.pop();
+        }
+        if out.is_empty() {
+            return out;
+        }
+        out.extend_from_slice(b"\r\n\r\n");
+        return out;
+    };
+    let body = &req[sep + sep_len..];
+    if body.is_empty() || !body.iter().all(|b| matches!(b, b'\r' | b'\n')) {
+        return req;
+    }
+    let mut out = req;
+    out.truncate(sep);
+    out.extend_from_slice(b"\r\n\r\n");
+    out
 }
 
 /// The request with a gzip or deflate body unpacked: `Content-Encoding`
@@ -322,6 +453,10 @@ impl Default for IncomingRequestEdits {
             http10_to_client: false,
             unpack_responses: true,
             unpack_requests: false,
+            intercept_requests: true,
+            fix_request_newlines: false,
+            update_request_length: true,
+            update_response_length: true,
         }
     }
 }
@@ -329,6 +464,29 @@ impl Default for IncomingRequestEdits {
 impl IncomingRequestEdits {
     pub fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+
+    /// A request the user edited in interception, as it is forwarded.
+    pub fn edited_request(&self, req: Vec<u8>) -> Vec<u8> {
+        let req = if self.fix_request_newlines {
+            fix_request_newlines(req)
+        } else {
+            req
+        };
+        if self.update_request_length {
+            restamp_content_length(req)
+        } else {
+            req
+        }
+    }
+
+    /// A response the user edited in interception, as it is forwarded.
+    pub fn edited_response(&self, resp: Vec<u8>) -> Vec<u8> {
+        if self.update_response_length {
+            restamp_content_length(resp)
+        } else {
+            resp
+        }
     }
 
     /// The request with the enabled edits made to its head; the body and

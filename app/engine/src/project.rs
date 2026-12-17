@@ -5075,6 +5075,10 @@ mod tests {
                     http10_to_client: false,
                     unpack_responses: false,
                     unpack_requests: true,
+                    intercept_requests: false,
+                    fix_request_newlines: true,
+                    update_request_length: false,
+                    update_response_length: false,
                 },
                 response_modification: webprobe_analysis::response_mod::ResponseModification {
                     unhide_hidden_form_fields: true,

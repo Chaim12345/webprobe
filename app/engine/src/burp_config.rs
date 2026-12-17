@@ -794,9 +794,117 @@ fn intercept_rule_keys(
     (match_type, relationship)
 }
 
+const REQUEST_FIX_NEWLINES: &str =
+    "automatically_fix_missing_or_superfluous_new_lines_at_end_of_request";
+const REQUEST_UPDATE_LENGTH: &str =
+    "automatically_update_content_length_header_when_the_request_is_edited";
+const RESPONSE_UPDATE_LENGTH: &str =
+    "automatically_update_content_length_header_when_the_response_is_edited";
+
+/// The switches of the two interception sections beside their rule
+/// tables: the request section's `do_intercept` and the three edit
+/// switches. `None` for a key the tree does not have.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InterceptEditSwitches {
+    pub intercept_requests: Option<bool>,
+    pub fix_request_newlines: Option<bool>,
+    pub update_request_length: Option<bool>,
+    pub update_response_length: Option<bool>,
+}
+
+impl InterceptEditSwitches {
+    pub fn any(&self) -> bool {
+        *self != Self::default()
+    }
+
+    pub fn apply(&self, edits: &mut crate::net::IncomingRequestEdits) {
+        if let Some(v) = self.intercept_requests {
+            edits.intercept_requests = v;
+        }
+        if let Some(v) = self.fix_request_newlines {
+            edits.fix_request_newlines = v;
+        }
+        if let Some(v) = self.update_request_length {
+            edits.update_request_length = v;
+        }
+        if let Some(v) = self.update_response_length {
+            edits.update_response_length = v;
+        }
+    }
+}
+
+/// [`InterceptEditSwitches`] from a project options tree (top level, or
+/// under `project_options`). A value that is not true or false is
+/// reported in `notes` and left out.
+pub fn intercept_edit_switches_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> InterceptEditSwitches {
+    let mut read = |section: &str, key: &str| -> Option<bool> {
+        let v = json
+            .pointer(&format!("/proxy/{section}/{key}"))
+            .or_else(|| json.pointer(&format!("/project_options/proxy/{section}/{key}")))?;
+        let b = v.as_bool();
+        if b.is_none() {
+            notes.push(format!(
+                "proxy.{section}.{key} is not true or false; ignored"
+            ));
+        }
+        b
+    };
+    InterceptEditSwitches {
+        intercept_requests: read("intercept_client_requests", "do_intercept"),
+        fix_request_newlines: read("intercept_client_requests", REQUEST_FIX_NEWLINES),
+        update_request_length: read("intercept_client_requests", REQUEST_UPDATE_LENGTH),
+        update_response_length: read("intercept_server_responses", RESPONSE_UPDATE_LENGTH),
+    }
+}
+
+/// Write [`InterceptEditSwitches`]' keys into the two interception
+/// sections, beside whatever they already hold.
+pub fn add_intercept_edit_switches(options: &mut Value, edits: &crate::net::IncomingRequestEdits) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let proxy = root
+        .entry("proxy")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(proxy) = proxy.as_object_mut() else {
+        return;
+    };
+    let mut put = |section: &str, key: &str, value: bool| {
+        let s = proxy
+            .entry(section)
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Some(s) = s.as_object_mut() {
+            s.insert(key.into(), Value::Bool(value));
+        }
+    };
+    put(
+        "intercept_client_requests",
+        "do_intercept",
+        edits.intercept_requests,
+    );
+    put(
+        "intercept_client_requests",
+        REQUEST_FIX_NEWLINES,
+        edits.fix_request_newlines,
+    );
+    put(
+        "intercept_client_requests",
+        REQUEST_UPDATE_LENGTH,
+        edits.update_request_length,
+    );
+    put(
+        "intercept_server_responses",
+        RESPONSE_UPDATE_LENGTH,
+        edits.update_response_length,
+    );
+}
+
 /// `proxy.intercept_client_requests.rules` in Burp's key names (#633).
-/// Only the rule table is written: the section's other keys
-/// (`do_intercept` and the two edit switches) are not modelled.
+/// Only the rule table is written; [`add_intercept_edit_switches`] writes
+/// the section's other keys.
 pub fn add_request_intercept_rules(
     options: &mut Value,
     rules: &[webprobe_support::intercept_rules::InterceptRule],
@@ -859,7 +967,10 @@ pub fn request_intercept_rules_from_options(
         return None;
     };
     for key in section.keys() {
-        if key != "rules" {
+        if !matches!(
+            key.as_str(),
+            "rules" | "do_intercept" | REQUEST_FIX_NEWLINES | REQUEST_UPDATE_LENGTH
+        ) {
             notes.push(format!("unsupported setting `{KEY}.{key}` ignored"));
         }
     }
@@ -946,9 +1057,8 @@ const RESPONSE_INTERCEPT_ROWS: [(&str, &str, &str, bool); 5] = [
 
 /// `proxy.intercept_server_responses` in Burp's key names (#633):
 /// `do_intercept` and the five-row rule table WebProbe models, in the
-/// order and shape of a Burp 2026 export. The edit switch
-/// `automatically_update_content_length_header_when_the_response_is_edited`
-/// is not modelled and not written.
+/// order and shape of a Burp 2026 export. [`add_intercept_edit_switches`]
+/// writes the edit switch.
 pub fn add_response_intercept_options(
     options: &mut Value,
     rules: &crate::net::ResponseInterceptRules,
@@ -1012,7 +1122,10 @@ pub fn apply_response_intercept_options(
         return false;
     };
     for key in section.keys() {
-        if !matches!(key.as_str(), "do_intercept" | "rules") {
+        if !matches!(
+            key.as_str(),
+            "do_intercept" | "rules" | RESPONSE_UPDATE_LENGTH
+        ) {
             notes.push(format!("unsupported setting `{KEY}.{key}` ignored"));
         }
     }
@@ -1190,6 +1303,13 @@ pub fn apply_proxy_message_options(
         }
         crate::net::set_incoming_request_edits(shared, edits);
         applied.push("proxy miscellaneous switches".to_string());
+    }
+    let intercept_switches = intercept_edit_switches_from_options(json, notes);
+    if intercept_switches.any() {
+        let mut edits = crate::net::incoming_request_edits(shared);
+        intercept_switches.apply(&mut edits);
+        crate::net::set_incoming_request_edits(shared, edits);
+        applied.push("interception edit switches".to_string());
     }
     if let Some(rules) = request_intercept_rules_from_options(json, notes) {
         applied.push(format!("{} request interception rule(s)", rules.len()));
@@ -4870,11 +4990,35 @@ mod intercept_rule_tests {
         let mut notes = Vec::new();
         let rules = request_intercept_rules_from_options(&burp, &mut notes).unwrap();
         assert_eq!(rules, defaults());
-        // The edit switches and do_intercept are reported, not applied.
-        assert!(
-            notes.iter().any(|n| n.contains("do_intercept")),
-            "{notes:?}"
+        // The edit switches and do_intercept are read by
+        // `intercept_edit_switches_from_options`, so nothing is reported.
+        assert!(notes.is_empty(), "{notes:?}");
+        let switches = intercept_edit_switches_from_options(&burp, &mut notes);
+        assert_eq!(
+            switches,
+            InterceptEditSwitches {
+                intercept_requests: Some(true),
+                fix_request_newlines: Some(false),
+                update_request_length: Some(true),
+                update_response_length: Some(true),
+            }
         );
+        // Written back under Burp's keys, they read the same.
+        let mut edits = crate::net::IncomingRequestEdits::default();
+        InterceptEditSwitches {
+            intercept_requests: Some(false),
+            fix_request_newlines: Some(true),
+            update_request_length: Some(false),
+            update_response_length: Some(false),
+        }
+        .apply(&mut edits);
+        let mut out = json!({});
+        add_intercept_edit_switches(&mut out, &edits);
+        let back = intercept_edit_switches_from_options(&out, &mut notes);
+        assert_eq!(back.intercept_requests, Some(false));
+        assert_eq!(back.fix_request_newlines, Some(true));
+        assert_eq!(back.update_request_length, Some(false));
+        assert_eq!(back.update_response_length, Some(false));
         let mut tree = json!({});
         add_request_intercept_rules(&mut tree, &defaults());
         let burp_rules = burp
@@ -4906,7 +5050,8 @@ mod intercept_rule_tests {
             &burp, &mut rules, &mut notes
         ));
         assert_eq!(rules, crate::net::ResponseInterceptRules::default());
-        assert_eq!(notes.len(), 1, "{notes:?}");
+        // The edit switch is read by `intercept_edit_switches_from_options`.
+        assert!(notes.is_empty(), "{notes:?}");
         let mut tree = json!({});
         add_response_intercept_options(&mut tree, &rules);
         let mut want = burp
