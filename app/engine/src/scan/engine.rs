@@ -1639,7 +1639,9 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
             passive.retain(burp_visible);
         }
         shared.scan.collect(collect_gen, &passive);
-        add_passive_issues(shared, passive);
+        // The task's own findings (#1483): its card counts them.
+        let owner = shared.scan.is_busy().then(|| shared.scan.current_task());
+        super::passive_merge::add_passive_issues_owned(shared, passive, owner);
         records.update(e.id, |r| r.passive = Some(super::audit_record::Phase::Done));
         // scanner.audit_optimization.maintain_session: the run's current
         // session, and a check after the item that it is still there.

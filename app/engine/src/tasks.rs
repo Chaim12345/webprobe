@@ -234,7 +234,7 @@ pub fn enqueue_with(
     kind: TaskKind,
     settings: TaskScanSettings,
 ) -> u64 {
-    enqueue_as(shared, name, kind, settings, TaskState::Queued)
+    enqueue_as(shared, name, kind, settings, TaskState::Queued, None)
 }
 
 /// [`enqueue_with`] for a task that must not start yet: it enters the queue
@@ -246,7 +246,31 @@ pub fn enqueue_paused(
     kind: TaskKind,
     settings: TaskScanSettings,
 ) -> u64 {
-    enqueue_as(shared, name, kind, settings, TaskState::Paused)
+    enqueue_as(shared, name, kind, settings, TaskState::Paused, None)
+}
+
+/// Take `count` task ids in a row for tasks about to be restored: a
+/// reopened project gives its rows their tasks' new ids before the tasks
+/// can run (#1476). The first of them.
+pub fn reserve_ids(shared: &Shared, count: u64) -> u64 {
+    shared.ids.next_task.fetch_add(count, Ordering::SeqCst)
+}
+
+/// [`enqueue_with`] or [`enqueue_paused`] under an id from [`reserve_ids`].
+pub fn enqueue_reserved(
+    shared: &Arc<Shared>,
+    id: u64,
+    name: impl Into<String>,
+    kind: TaskKind,
+    settings: TaskScanSettings,
+    paused: bool,
+) -> u64 {
+    let state = if paused {
+        TaskState::Paused
+    } else {
+        TaskState::Queued
+    };
+    enqueue_as(shared, name, kind, settings, state, Some(id))
 }
 
 fn enqueue_as(
@@ -255,8 +279,9 @@ fn enqueue_as(
     kind: TaskKind,
     settings: TaskScanSettings,
     state: TaskState,
+    reserved: Option<u64>,
 ) -> u64 {
-    let id = shared.ids.next_task.fetch_add(1, Ordering::SeqCst);
+    let id = reserved.unwrap_or_else(|| shared.ids.next_task.fetch_add(1, Ordering::SeqCst));
     // Before the task is listed: the runner may claim it at once.
     {
         let queued: QueuedSettings = shared.tool_state.get_or_insert();
@@ -289,10 +314,14 @@ fn enqueue_as(
 }
 
 /// List a task that already ended (a reopened project's finished or
-/// cancelled scan): it gets a fresh id and is never run.
+/// cancelled scan): it is never run. It takes the id it is given when
+/// that is not 0 (one from [`reserve_ids`]), a fresh one otherwise.
 pub fn insert_ended(shared: &Arc<Shared>, mut task: ScanTask, settings: TaskScanSettings) -> u64 {
     debug_assert!(!task.state.is_open());
-    let id = shared.ids.next_task.fetch_add(1, Ordering::SeqCst);
+    let id = match task.id {
+        0 => shared.ids.next_task.fetch_add(1, Ordering::SeqCst),
+        reserved => reserved,
+    };
     {
         let queued: QueuedSettings = shared.tool_state.get_or_insert();
         queued.lock().insert(id, settings);
@@ -1609,7 +1638,8 @@ mod tests {
             cancel(&reopened, other);
         }
         reopened.tasks.lock().clear();
-        let ids = crate::project::ProjectScanTask::restore_all(&back, &reopened);
+        let ids = crate::project::RestoredTaskIds::reserve(&back, &reopened);
+        crate::project::ProjectScanTask::restore_reserved(&back, &reopened, &ids);
         let now = |name: &str| {
             reopened
                 .tasks
@@ -1619,20 +1649,30 @@ mod tests {
                 .map(|t| t.id)
                 .unwrap()
         };
-        use crate::project::restored_task;
         assert_ne!(now("third"), third, "the id changed, which is the case");
-        assert_eq!(restored_task(&ids, first), now("first"));
-        assert_eq!(restored_task(&ids, third), now("third"));
-        // A row of the removed task belongs to none: its old number is
-        // not left to match another task's new id.
-        assert_eq!(restored_task(&ids, gone), 0);
-        assert_eq!(restored_task(&ids, 0), 0);
+        assert_eq!(ids.logger_task(first), now("first"));
+        assert_eq!(ids.logger_task(third), now("third"));
+        assert_eq!(ids.audit_task(Some(third)), Some(now("third")));
+        // A row of the removed task: its old number is not left to match
+        // another task's new id. A Logger row belongs to no task; an
+        // Audit log row keeps a task id, one that no task has.
+        assert_eq!(ids.logger_task(gone), 0);
+        let orphan = ids.audit_task(Some(gone)).unwrap();
+        assert!(orphan != 0 && reopened.tasks.lock().iter().all(|t| t.id != orphan));
+        // No task, the live audit and a scan outside the queue stay.
+        assert_eq!(ids.logger_task(0), 0);
+        assert_eq!(
+            (ids.audit_task(None), ids.audit_task(Some(0))),
+            (None, Some(0))
+        );
+        // A file with every task removed: no row keeps a task's number.
+        let none = crate::project::RestoredTaskIds::reserve(&[], &reopened);
+        assert_eq!(none.logger_task(7), 0);
         // An older file, saved without ids: rows keep their number.
         let mut old = back.clone();
         old.iter_mut().for_each(|t| t.id = 0);
-        let ids = crate::project::ProjectScanTask::restore_all(&old, &reopened);
-        assert!(ids.is_empty());
-        assert_eq!(restored_task(&ids, 7), 7);
+        let ids = crate::project::RestoredTaskIds::reserve(&old, &reopened);
+        assert_eq!((ids.logger_task(7), ids.audit_task(Some(7))), (7, Some(7)));
     }
 
     #[test]

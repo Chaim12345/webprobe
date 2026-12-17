@@ -97,7 +97,7 @@ pub fn match_oob_interactions(
 
 /// Add Collaborator findings as the scan's that registered each payload,
 /// not whichever scan runs when the interaction arrives (#1105 review).
-fn add_owned_issues(shared: &Shared, found: Vec<(ScanIssue, Option<u64>)>) -> usize {
+pub fn add_owned_issues(shared: &Shared, found: Vec<(ScanIssue, Option<u64>)>) -> usize {
     let n = found.len();
     let mut groups: Vec<(Option<u64>, Vec<ScanIssue>)> = Vec::new();
     for (issue, owner) in found {

@@ -12,13 +12,17 @@ super::tool_slot!(
     pub IssueOwners(webprobe_support::sync::Mutex<std::collections::HashMap<u64, u64>>)
 );
 
-/// How many issues scan `task` reported this session (#1483): its own,
-/// whatever other tasks added to the list meanwhile.
+/// How many of the listed issues scan `task` reported this session
+/// (#1483): its own, whatever other tasks added to the list meanwhile. An
+/// issue that left the list (deleted, or folded into another) is not
+/// counted, so the count is of what the task's card lists.
 pub fn issues_owned_by(shared: &Shared, task: u64) -> usize {
+    // Lock order: issues, then owners.
+    let issues = shared.issues.lock();
     let owners: IssueOwners = shared.tool_state.get_or_insert();
-    owners
-        .lock()
-        .values()
-        .filter(|owner| **owner == task)
+    let owners = owners.lock();
+    issues
+        .iter()
+        .filter(|issue| owners.get(&issue.id) == Some(&task))
         .count()
 }

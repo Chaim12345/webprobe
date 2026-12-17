@@ -111,11 +111,13 @@ fn run(shared: Arc<Shared>, state: Arc<Mutex<CollaboratorState>>, stop: Arc<Atom
             // Read the log under the lock, then raise issues after releasing
             // it: `add_issues` takes the issue list, and the UI locks that
             // list on its own.
-            let issues = {
+            // Each finding is its registering scan's own (#1483), not
+            // whichever scan runs when the interaction arrives.
+            let found = {
                 let collab = state.lock();
-                shared.oob.match_new(&collab)
+                shared.oob.match_new_owned(&collab)
             };
-            webprobe_core::scan::add_issues(&shared, issues);
+            webprobe_core::scan::add_owned_issues(&shared, found);
             next_match = Instant::now() + TICK;
         }
         if stop.load(Ordering::SeqCst) {

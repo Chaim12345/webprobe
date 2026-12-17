@@ -1352,20 +1352,23 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     // The old session's tasks were cancelled in `stop_session_work`.
     app.shared.tasks.lock().clear();
     app.shared.scan.close_all_task_runs();
-    // #1476: the restored tasks have new ids; the rows that name a task
-    // (Audit log, Logger) follow it to its new one.
-    let task_ids = project::ProjectScanTask::restore_all(&data.tasks.scans, &app.shared);
-    // #1336 item 3: the opened project's own Audit log.
+    // #1476: the restored tasks have new ids, taken here before any task
+    // is queued; the rows that name a task (Audit log, Logger) follow it
+    // to its new one.
+    let task_ids = project::RestoredTaskIds::reserve(&data.tasks.scans, &app.shared);
+    // #1336 item 3: the opened project's own Audit log, back before a
+    // restored task can run and add to it.
     let audit_log: Vec<project::ProjectAuditLogEntry> = data
         .audit_log
         .iter()
         .cloned()
         .map(|mut row| {
-            row.task = row.task.map(|t| project::restored_task(&task_ids, t));
+            row.task = task_ids.audit_task(row.task);
             row
         })
         .collect();
     project::ProjectAuditLogEntry::restore(&app.shared, &audit_log);
+    project::ProjectScanTask::restore_reserved(&data.tasks.scans, &app.shared, &task_ids);
     let l = &data.layout;
     // #1313: a reopened project opens on Dashboard, as in Burp 2026.11.3,
     // which does not restore the selected main tab
@@ -1581,7 +1584,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
                 note: e.note.clone().unwrap_or_default(),
                 highlight: e.highlight,
                 item_uuid: e.item_uuid.clone(),
-                task: project::restored_task(&task_ids, e.task),
+                task: task_ids.logger_task(e.task),
                 ..Default::default()
             })
             .collect();
