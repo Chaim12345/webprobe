@@ -47,7 +47,8 @@ impl std::fmt::Display for GeneratorError {
 /// `from` and `to`, optional `step` and `min_digits`, `hex`),
 /// `brute_forcer` (`charset`, `min_len`, `max_len`), `character_blocks`
 /// (`base`, `min_len`, `max_len`, optional `step`), `null` (`count`) or
-/// `list` (`items`). Sources that read a file or call an extension are not
+/// `list` (`items`), or `dates` (`from` and `to` as YYYY-MM-DD, optional
+/// `step`, `unit` and a java.time `format` or Burp `preset`). Sources that read a file or call an extension are not
 /// offered here: the caller names the payloads, not a path.
 ///
 /// The caller is an agent over the API, so the count and the payload
@@ -391,9 +392,71 @@ fn generated_set(spec: &serde_json::Value) -> Result<Vec<String>, GeneratorError
                 }
             }
         }
+        "dates" => {
+            use webprobe_intruder::intruder::{DATE_PRESETS, DateText, DateUnit};
+            let day = |key: &str| {
+                text(key)
+                    .map(|t| DateText(t.to_string()))
+                    .and_then(|t| t.date().map(|d| (t, d)))
+                    .filter(|(_, d)| (1..=9999).contains(&d.year()))
+                    .ok_or_else(|| need(&format!("{key} as YYYY-MM-DD")))
+            };
+            let ((from, first), (to, last)) = (day("from")?, day("to")?);
+            let step = match spec.get("step") {
+                None => 1,
+                Some(v) => v
+                    .as_u64()
+                    .and_then(|n| u32::try_from(n).ok())
+                    .filter(|n| *n > 0)
+                    .ok_or_else(|| need("a whole step of 1 or more"))?,
+            };
+            // The fewest days one step of each unit covers, so the count
+            // worked out here is never under what the source makes.
+            let (unit, least_days) = match text("unit").unwrap_or("days") {
+                "days" => (DateUnit::Days, 1),
+                "weeks" => (DateUnit::Weeks, 7),
+                "months" => (DateUnit::Months, 28),
+                "years" => (DateUnit::Years, 365),
+                _ => return Err(need("unit as days, weeks, months or years")),
+            };
+            if last < first {
+                return Err(none());
+            }
+            let span = (last - first).whole_days().unsigned_abs() as u128;
+            let count = span / (step as u128 * least_days) + 1;
+            if count > cap {
+                return Err(too_many(count));
+            }
+            let preset = match spec.get("preset") {
+                None => None,
+                Some(v) => Some(
+                    v.as_u64()
+                        .filter(|n| (*n as usize) < DATE_PRESETS.len())
+                        .map(|n| n as u8)
+                        .ok_or_else(|| need("preset from 0 to 5"))?,
+                ),
+            };
+            let format = match (preset, text("format")) {
+                (Some(_), _) => String::new(),
+                (None, Some(f)) if !f.is_empty() && f.len() <= GENERATOR_ITEM_MAX_BYTES => {
+                    f.to_string()
+                }
+                (None, Some(_)) => return Err(need("a format of 1 to 64 bytes")),
+                (None, None) => "yyyy-MM-dd".to_string(),
+            };
+            PayloadSource::Dates {
+                from,
+                to,
+                step,
+                unit,
+                preset,
+                format,
+                step_secs: None,
+            }
+        }
         other => {
             return Err(GeneratorError(format!(
-                "unknown payload generator '{other}' (numbers, brute_forcer, character_blocks, null, list, case_modification, custom_iterator, character_substitution, username_generator, character_frobber, bit_flipper)"
+                "unknown payload generator '{other}' (dates, numbers, brute_forcer, character_blocks, null, list, case_modification, custom_iterator, character_substitution, username_generator, character_frobber, bit_flipper)"
             )));
         }
     };
@@ -867,6 +930,38 @@ mod tests {
             rows(AttackType::ClusterBomb, &[&["p", "q"], &["r", "s"]]).len(),
             4
         );
+    }
+
+    #[test]
+    fn the_dates_generator_steps_by_calendar_units_and_refuses_long_runs() {
+        use serde_json::json;
+        let dates = |spec: serde_json::Value| generated_set(&spec).map_err(|e| e.0);
+        assert_eq!(
+            dates(json!({"type": "dates", "from": "2026-01-30", "to": "2026-02-02"})).unwrap(),
+            ["2026-01-30", "2026-01-31", "2026-02-01", "2026-02-02"]
+        );
+        // Months keep the day where the month allows it, as Burp does.
+        assert_eq!(
+            dates(json!({"type": "dates", "from": "2026-01-31", "to": "2026-04-30", "unit": "months", "format": "dd/MM/yyyy"})).unwrap(),
+            ["31/01/2026", "28/02/2026", "28/03/2026", "28/04/2026"]
+        );
+        assert_eq!(
+            dates(json!({"type": "dates", "from": "2026-01-01", "to": "2026-03-01", "unit": "weeks", "step": 4, "preset": 5})).unwrap(),
+            ["01/2026", "01/2026", "02/2026"]
+        );
+        for refused in [
+            json!({"type": "dates", "from": "2026-01-01"}),
+            json!({"type": "dates", "from": "yesterday", "to": "2026-01-02"}),
+            json!({"type": "dates", "from": "2026-01-02", "to": "2026-01-01"}),
+            json!({"type": "dates", "from": "2026-01-01", "to": "2026-01-02", "step": 0}),
+            json!({"type": "dates", "from": "2026-01-01", "to": "2026-01-02", "unit": "hours"}),
+            json!({"type": "dates", "from": "2026-01-01", "to": "2026-01-02", "preset": 6}),
+            json!({"type": "dates", "from": "2026-01-01", "to": "2026-01-02", "format": ""}),
+            json!({"type": "dates", "from": "0001-01-01", "to": "9999-12-31"}),
+            json!({"type": "dates", "from": "2026-01-01", "to": "2026-01-02", "format": "'unclosed"}),
+        ] {
+            assert!(dates(refused.clone()).is_err(), "{refused}");
+        }
     }
 
     #[test]
