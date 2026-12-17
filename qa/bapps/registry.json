@@ -163,9 +163,9 @@
       "key": "sharpener",
       "name": "Sharpener",
       "uuid": "3c5025b0e19d419a8f339ee0c30391dd",
-      "serial": 45,
-      "screen_version": "4.92",
-      "sha256": "8ee5dbf94c6325bbcb86e0d5dada32abda068eb70369f3637db5b881ff26bd34",
+      "serial": 46,
+      "screen_version": "4.93",
+      "sha256": "d6251abcb7446f302e31f5af7ec827873078c22080179067ed4a7face21b16a8",
       "baseline": {
         "status": "load_failed",
         "unsupported": [],
