@@ -345,11 +345,13 @@ impl PoolState {
     }
 
     /// Wait until the next request may start (the delay between requests
-    /// and any back-off), or until `stopped` says so.
-    pub fn wait_for_start(&self, options: &PoolOptions, stopped: impl Fn() -> bool) {
+    /// and any back-off), or until `stopped` says so. The options are read
+    /// afresh each round, so a delay set while this waits is kept (#1477).
+    pub fn wait_for_start(&self, stopped: impl Fn() -> bool) {
         let mut clock = self.clock.lock().unwrap_or_else(|e| e.into_inner());
         while !stopped() {
-            let wait = clock.take_start(Instant::now(), options.interval(rand::random::<f64>()));
+            let interval = self.options().interval(rand::random::<f64>());
+            let wait = clock.take_start(Instant::now(), interval);
             if wait.is_zero() {
                 return;
             }
@@ -486,14 +488,14 @@ impl ScanPermitsSlot {
                 .stop
                 .load(std::sync::atomic::Ordering::SeqCst)
         };
-        // The delay between requests and any back-off come first: a start
-        // that must wait does not hold a place in the pool meanwhile.
+        // A place in the pool comes first and the delay between requests
+        // and any back-off last (#1477): the clock is asked when the request
+        // can really start, so one that queued behind a full pool cannot
+        // start on a turn it was given before a back-off or a new delay.
         let state = pool_state(shared);
-        let options = state.options();
-        state.wait_for_start(&options, stopped);
         let mut n = self.in_flight.lock().unwrap_or_else(|e| e.into_inner());
         loop {
-            let limit = if options.concurrent_request_limit_enabled {
+            let limit = if state.options().concurrent_request_limit_enabled {
                 shared.scan_cfg.concurrency()
             } else {
                 crate::net::MAX_SCAN_CONCURRENCY
@@ -506,7 +508,7 @@ impl ScanPermitsSlot {
                     .load(std::sync::atomic::Ordering::SeqCst)
             {
                 *n += 1;
-                return ScanPermit { pool: self.clone() };
+                break;
             }
             n = self
                 .freed
@@ -514,6 +516,12 @@ impl ScanPermitsSlot {
                 .unwrap_or_else(|e| e.into_inner())
                 .0;
         }
+        drop(n);
+        // The place is held by the permit from here, so a stop or a panic
+        // while waiting for the clock gives it back.
+        let permit = ScanPermit { pool: self.clone() };
+        state.wait_for_start(stopped);
+        permit
     }
 }
 

@@ -51,6 +51,18 @@ impl ResponseRead for UpstreamConn {
 }
 
 impl UpstreamConn {
+    /// Give a connection taken from a pool the timeouts a fresh one would
+    /// get for the calling thread: its task's normal timeout for both
+    /// reads and writes, or none when that is unlimited (#1472). What the
+    /// last sender left on the socket does not carry over.
+    pub fn apply_caller_timeouts(&self) {
+        let normal =
+            webprobe_support::dns::socket_timeout(webprobe_support::dns::read_timeout_ms());
+        let tcp = self.tcp();
+        let _ = tcp.set_read_timeout(normal);
+        let _ = tcp.set_write_timeout(normal);
+    }
+
     /// The TCP connection under this one.
     pub fn tcp(&self) -> &TcpStream {
         match self {

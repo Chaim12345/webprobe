@@ -1430,6 +1430,51 @@ fn keep_alive_pool_reuses_upstream_socket() {
     assert_eq!(shared.conn.pool_hits.load(Ordering::SeqCst), 1);
 }
 
+/// #1472: a connection taken from the pool gets the caller's normal read
+/// and write timeouts, whatever the sender before left on the socket.
+#[test]
+fn a_reused_connection_gets_the_callers_timeouts() {
+    let shared = Shared::in_memory();
+    crate::scan_config::set_keep_alive(&shared, true);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let t = std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        for i in 0..2 {
+            let _ = read_request_head(&mut s);
+            // Slower than the read timeout left on the socket below.
+            std::thread::sleep(Duration::from_millis(150 * i));
+            s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: 3\r\n\r\nok{i}").as_bytes())
+                .unwrap();
+        }
+    });
+    let request = b"GET /a HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n";
+    let one = send_raw(&shared, "127.0.0.1", port, request);
+    assert!(one.resp.as_ref().unwrap().ends_with(b"ok0"));
+    {
+        let mut pool = shared.egress.pool.lock();
+        let tcp = pool.newest_mut("127.0.0.1", port).unwrap().tcp();
+        tcp.set_read_timeout(Some(Duration::from_millis(5)))
+            .unwrap();
+        tcp.set_write_timeout(Some(Duration::from_millis(7)))
+            .unwrap();
+    }
+    let two = send_raw(&shared, "127.0.0.1", port, request);
+    t.join().unwrap();
+    assert!(
+        two.resp.as_ref().unwrap().ends_with(b"ok1"),
+        "{:?}",
+        two.error
+    );
+    assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 1);
+    let normal = webprobe_support::dns::socket_timeout(webprobe_support::dns::read_timeout_ms());
+    let mut pool = shared.egress.pool.lock();
+    let tcp = pool.newest_mut("127.0.0.1", port).unwrap().tcp();
+    assert_eq!(tcp.read_timeout().unwrap(), normal);
+    assert_eq!(tcp.write_timeout().unwrap(), normal);
+}
+
 /// A-04: a chunked request body is reassembled for storage.
 #[test]
 fn chunked_request_is_normalised_for_storage() {
