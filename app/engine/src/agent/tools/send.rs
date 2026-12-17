@@ -35,12 +35,14 @@ pub struct SendContext<'a> {
     pub log: &'a dyn IntentLog,
 }
 
-/// Args: `https` (bool), `host`, `port`, `request_b64` (the exact
-/// request bytes, standard base64: JSON strings cannot carry arbitrary
-/// bytes). The response is journaled by the port (one id, one recorded
-/// outcome, forever) and pushed to the proxy history tagged to the
-/// task; the model sees the certainty ladder, byte counts and a redacted
-/// slice.
+/// Args: `https` (bool), `host`, `port`, and the exact request bytes as
+/// either `request_b64` (standard base64, the precise channel: JSON
+/// strings cannot carry arbitrary bytes) or `request` (UTF-8 text;
+/// every LF becomes CRLF, because models write plain text but the wire
+/// speaks CRLF). The response is journaled by the port (one id, one
+/// recorded outcome, forever) and pushed to the proxy history tagged to
+/// the task; the model sees the certainty ladder, byte counts and a
+/// redacted slice.
 pub fn send_one(
     shared: &Shared,
     ctx: &SendContext<'_>,
@@ -149,10 +151,86 @@ pub(super) enum BadSendArgs {
     NoHost,
     #[error("send_one needs a port 1-65535")]
     NoPort,
-    #[error("send_one needs request_b64")]
+    #[error("send_one needs a request (request_b64 or request)")]
     NoRequest,
     #[error("request_b64: {0}")]
     BadBase64(String),
+}
+
+/// The request bytes a model meant, made wire-legal when they are a
+/// near miss. `request` (plain text) wins over `request_b64` when both
+/// are present: a model writing the request by hand knows what it meant.
+///
+/// A real model writes one of three near misses, all unambiguous:
+/// bare LFs instead of CRLF; the two-character escape `\r\n` instead
+/// of real bytes; or a head with no final blank line. All three are
+/// repaired here so the model can complete a task. A request that
+/// already carries a proper `\r\n\r\n` head is passed through
+/// byte-exact, so an exact request is never rewritten.
+pub(super) fn request_bytes(args: &serde_json::Value) -> Option<Result<Vec<u8>, BadSendArgs>> {
+    if let Some(text) = args.get("request").and_then(serde_json::Value::as_str) {
+        return Some(Ok(normalize_request(text)));
+    }
+    let b64 = args
+        .get("request_b64")
+        .and_then(serde_json::Value::as_str)?;
+    Some(util::b64_decode(b64).map_err(BadSendArgs::BadBase64).map(
+        |bytes| match std::str::from_utf8(&bytes) {
+            // Only a UTF-8 head that lacks its terminator is repaired;
+            // anything already complete, or any binary body, is kept
+            // byte-exact.
+            Ok(text) if !text.contains("\r\n\r\n") => normalize_request(text),
+            _ => bytes,
+        },
+    ))
+}
+
+/// Turn model text into a wire-legal request: unescape literal `\r\n`
+/// when the text holds no real newline, canonicalise every line break to
+/// CRLF, and close a head that is missing its final blank line.
+pub(super) fn normalize_request(text: &str) -> Vec<u8> {
+    let text = unescape_literal_newlines(text);
+    let mut crlf = normalize_line_endings(&text);
+    if crlf.contains("\r\n\r\n") {
+        return crlf.into_bytes();
+    }
+    if !crlf.ends_with("\r\n") {
+        crlf.push_str("\r\n");
+    }
+    crlf.push_str("\r\n");
+    crlf.into_bytes()
+}
+
+/// A model that double-escaped its JSON writes `\r\n` as four literal
+/// characters. When the text holds no real newline at all, those escapes
+/// are what it meant.
+fn unescape_literal_newlines(text: &str) -> String {
+    if text.contains('\n') || text.contains('\r') {
+        return text.to_string();
+    }
+    text.replace("\\r\\n", "\r\n")
+        .replace("\\n", "\n")
+        .replace("\\r", "\r")
+}
+
+/// Canonicalise every line break to CRLF: `\r\n` stays, a lone `\r` or
+/// a lone `\n` each become `\r\n`.
+pub(super) fn normalize_line_endings(text: &str) -> String {
+    let mut out = String::with_capacity(text.len() + 8);
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '\r' => {
+                out.push_str("\r\n");
+                if chars.peek() == Some(&'\n') {
+                    chars.next();
+                }
+            }
+            '\n' => out.push_str("\r\n"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 pub(super) fn parse_args(
@@ -170,15 +248,12 @@ pub(super) fn parse_args(
         .get("port")
         .and_then(serde_json::Value::as_u64)
         .and_then(|p| u16::try_from(p).ok());
-    let request = args
-        .get("request_b64")
-        .and_then(serde_json::Value::as_str)
-        .map(util::b64_decode);
+    let request = request_bytes(args);
     match (host.is_empty(), port, request) {
         (true, _, _) => Err(BadSendArgs::NoHost),
         (_, None, _) => Err(BadSendArgs::NoPort),
         (_, _, None) => Err(BadSendArgs::NoRequest),
-        (_, _, Some(Err(e))) => Err(BadSendArgs::BadBase64(e)),
+        (_, _, Some(Err(e))) => Err(e),
         (false, Some(port), Some(Ok(request))) => Ok((https, host.to_string(), port, request)),
     }
 }
@@ -268,7 +343,7 @@ mod tests {
     //! send through the live flag; a hung response aborts between read
     //! slices instead of waiting out the wall.
 
-    use std::io::Read;
+    use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::time::{Duration, Instant};
 
@@ -343,5 +418,157 @@ mod tests {
             got.starts_with(b"GET / "),
             "the request reached the lab app"
         );
+    }
+    /// A model writes the request as plain text with bare LFs; the port
+    /// needs CRLF. `request` normalises, so the send works instead of
+    /// coming back FramingRejected before a byte reaches the wire (#1468:
+    /// every real-model `send_one` failed on this).
+    #[test]
+    fn a_plain_text_request_with_bare_lf_is_sent_as_crlf() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = s.read(&mut buf).unwrap();
+            let got = buf[..n].to_vec();
+            let body = "<b>x</b>";
+            let _ = s.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+            got
+        });
+        let shared = Shared::new();
+        let scope = crate::agent::r#loop::build_scope(&[format!("http://127.0.0.1:{port}/")]);
+        let log = MemoryIntentLog::default();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let ctx = SendContext {
+            task: 1,
+            project: "p",
+            scope: &scope,
+            cancel: &cancel,
+            deadline: Instant::now() + Duration::from_secs(30),
+            budget: StepBudget {
+                max_response_bytes: 64 * 1024,
+            },
+            log: &log,
+        };
+        let args = serde_json::json!({
+            "https": false,
+            "host": "127.0.0.1",
+            "port": port,
+            "request": format!("GET /?q=<b>x</b> HTTP/1.1\nHost: 127.0.0.1:{port}\n\n"),
+        });
+        let out = send_one(&shared, &ctx, &args, "c-plain");
+        assert_eq!(out.result, "response_received", "{}", out.context);
+        assert!(out.context.contains("<b>x</b>"), "{}", out.context);
+        let got = server.join().unwrap();
+        assert!(got.starts_with(b"GET /?q="), "sent: {got:?}");
+        let head_end = got
+            .windows(4)
+            .position(|w| w == b"\r\n\r\n")
+            .map(|i| i + 4)
+            .unwrap_or(got.len());
+        assert!(
+            !got[..head_end].windows(2).any(|w| w == b"\n\n"),
+            "no stray bare LF survives in the head: {:?}",
+            String::from_utf8_lossy(&got[..head_end])
+        );
+    }
+
+    #[test]
+    fn normalize_line_endings_keeps_crlf_and_adds_cr_before_lone_lf() {
+        assert_eq!(normalize_line_endings("a\r\nb"), "a\r\nb");
+        assert_eq!(normalize_line_endings("a\nb"), "a\r\nb");
+        assert_eq!(normalize_line_endings("a\r\nb\nc"), "a\r\nb\r\nc");
+        assert_eq!(normalize_line_endings("head\n\ntail"), "head\r\n\r\ntail");
+        assert_eq!(normalize_line_endings("no newline"), "no newline");
+    }
+
+    /// The three near misses a real model produced in the #1468 run,
+    /// captured from the wire: bare-LF text with no blank line, text
+    /// holding literal `\r\n` escapes, and base64 of an LF-only head.
+    /// All three must become a wire-legal head.
+    #[test]
+    fn normalize_request_repairs_the_three_real_model_near_misses() {
+        let want = b"GET / HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n".to_vec();
+
+        // (a) bare LF, single trailing newline, no blank line.
+        assert_eq!(
+            normalize_request("GET / HTTP/1.1\nHost: 127.0.0.1:8080\n"),
+            want
+        );
+        // (b) literal backslash escapes, no real newline at all.
+        assert_eq!(
+            normalize_request("GET / HTTP/1.1\\r\\nHost: 127.0.0.1:8080\\r\\n\\r\\n"),
+            want
+        );
+        // (c) an already-legal head is passed through byte-exact.
+        let legal = "GET / HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n";
+        assert_eq!(normalize_request(legal), want);
+        // A body after the blank line is never touched.
+        let with_body = "POST / HTTP/1.1\r\nHost: h\r\nContent-Length: 3\r\n\r\nabc";
+        assert_eq!(normalize_request(with_body), with_body.as_bytes().to_vec());
+    }
+
+    /// A base64 request that decodes to a UTF-8 head missing its blank
+    /// line is repaired; the model reaches for base64 too (#1468).
+    #[test]
+    fn a_base64_head_missing_its_blank_line_is_repaired() {
+        let args = serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 8080,
+            "request_b64": util::b64_encode(b"GET / HTTP/1.1\nHost: 127.0.0.1:8080\n"),
+        });
+        let (_, _, _, request) = parse_args(&args).expect("args parse");
+        assert_eq!(
+            request,
+            b"GET / HTTP/1.1\r\nHost: 127.0.0.1:8080\r\n\r\n".to_vec()
+        );
+        // A complete base64 request keeps its exact bytes.
+        let exact = b"GET / HTTP/1.1\r\nHost: 127.0.0.1:8080\r\nX-A: b\r\n\r\n";
+        let args = serde_json::json!({
+            "host": "127.0.0.1",
+            "port": 8080,
+            "request_b64": util::b64_encode(exact),
+        });
+        let (_, _, _, request) = parse_args(&args).expect("args parse");
+        assert_eq!(request, exact.to_vec());
+    }
+
+    #[test]
+    fn a_plain_request_and_bad_b64_report_the_expected_errors() {
+        let host_only = serde_json::json!({ "host": "example.com", "port": 80 });
+        assert_eq!(parse_args(&host_only), Err(BadSendArgs::NoRequest));
+        let no_host = serde_json::json!({ "port": 80, "request": "GET / HTTP/1.1\r\n\r\n" });
+        assert_eq!(parse_args(&no_host), Err(BadSendArgs::NoHost));
+        let no_port =
+            serde_json::json!({ "host": "example.com", "request": "GET / HTTP/1.1\r\n\r\n" });
+        assert_eq!(parse_args(&no_port), Err(BadSendArgs::NoPort));
+        // Plain text wins over base64 when both are present.
+        let both = serde_json::json!({
+            "host": "example.com",
+            "port": 80,
+            "request": "GET /plain HTTP/1.1\r\nHost: example.com\r\n\r\n",
+            "request_b64": util::b64_encode(b"GET /other HTTP/1.1\r\nHost: example.com\r\n\r\n"),
+        });
+        let (_, _, _, request) = parse_args(&both).expect("args parse");
+        assert_eq!(
+            String::from_utf8(request).unwrap(),
+            "GET /plain HTTP/1.1\r\nHost: example.com\r\n\r\n"
+        );
+        let bad_b64 = serde_json::json!({
+            "host": "example.com",
+            "port": 80,
+            "request_b64": "!!!!",
+        });
+        assert!(matches!(
+            parse_args(&bad_b64),
+            Err(BadSendArgs::BadBase64(_))
+        ));
     }
 }

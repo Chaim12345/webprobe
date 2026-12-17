@@ -14,6 +14,10 @@ pub use webprobe_bcheck::bcheck;
 pub mod bcheck_library;
 #[cfg(feature = "agent")]
 pub use webprobe_engine::agent;
+#[cfg(feature = "agent")]
+pub mod mcp_server;
+#[cfg(feature = "agent")]
+pub mod openapi;
 pub use webprobe_engine::burp_config;
 pub use webprobe_engine::ca_export;
 pub mod collab_pump;

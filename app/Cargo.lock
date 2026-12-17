@@ -7268,6 +7268,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "webprobe-sdk"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+]
+
+[[package]]
 name = "webprobe-session"
 version = "0.1.0"
 dependencies = [

@@ -23,8 +23,9 @@ pub const INTRUDER_MAX_PAYLOADS: usize = 64;
 /// The shown cut of a payload in the results table.
 const PAYLOAD_SHOWN: usize = 60;
 
-/// Args: `https`, `host`, `port`, `request_b64` (the template, UTF-8,
-/// positions between `§` marks), `payloads` (array of strings), and
+/// Args: `https`, `host`, `port`, the template as either `request_b64`
+/// (standard base64) or `request` (UTF-8 text; every LF becomes CRLF),
+/// with positions between `§` marks, `payloads` (array of strings), and
 /// optional `grep` (a string; matching responses are flagged).
 /// `remaining_sends` is the task's unspent send budget.
 pub fn attack(
