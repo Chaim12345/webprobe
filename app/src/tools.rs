@@ -912,10 +912,10 @@ pub fn platform_authentication(app: &mut App, ui: &mut Ui) {
     );
     hint(
         ui,
-        "When a server answers 401 and asks for Basic authentication, a request to a matching \
-         host (exact, * or *.example.com) is sent again with the row's username and password, \
-         and later requests to that server carry them from the start. NTLM and digest rows are \
-         kept and not used. Passwords are saved in the project file.",
+        "When a server answers 401 and asks for Basic or digest authentication, a request to a \
+         matching host (exact, * or *.example.com) is sent again with the row's credential, and \
+         later requests to that server carry it from the start. NTLM rows are kept and not \
+         used. Passwords are saved in the project file.",
     );
     let before = platform_auth::settings(&app.shared);
     let mut now = before.clone();

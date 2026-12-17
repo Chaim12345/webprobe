@@ -10,6 +10,7 @@ pub mod charset;
 pub mod compare;
 pub mod dedup;
 pub mod diagnostics;
+pub mod digest_auth;
 pub mod dns;
 pub mod ext;
 pub mod graphql_ws;
