@@ -91,6 +91,22 @@ jobs:
         run: cargo check --locked --bin webprobe
       - name: Execute all workspace tests with the mcp feature, unfiltered
         run: cargo test --workspace --features mcp --locked
+      # F-26 (#1481): the collaboration feature is opt-in, so the default
+      # checks above never build it. Build the desktop with it on and run
+      # its own tests; the listing check keeps them from being skipped
+      # unseen if the feature is renamed or a cfg changes.
+      - name: Collaboration (f26) builds into the desktop binary
+        run: cargo check --locked --features f26 --bin webprobe
+      - name: Collaboration (f26) tests
+        run: |
+          cargo test -p webprobe-teamclient -p webprobe-teamserver --features f26 --locked
+          cargo test -p webprobe-support -p webprobe-engine --features f26 --locked --lib -- f26_
+          listing="$(cargo test -p webprobe-support -p webprobe-engine --features f26 --locked --lib -- --list)"
+          for t in \
+            f26_capture_assigns_a_fresh_item_uuid \
+            f26_push_assigns_and_annotate_backfills_item_uuid; do
+            echo "$listing" | grep -q "$t: test" || { echo "missing f26 test: $t"; exit 1; }
+          done
       # F-25 (#1316): wasm-ext is on by default; with it off the extension
       # store must fail closed. The default-features variant is covered by
       # the workspace run above.

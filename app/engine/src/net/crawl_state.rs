@@ -103,6 +103,18 @@ impl CrawlState {
     /// history (a cleared or replaced history reuses ids).
     pub fn clear_captured(&self) {
         self.captured.lock().clear();
+        // #1479: the responses queued while paused are history ids too; a
+        // Resume must not read them against rows that now hold those ids.
+        self.progress.lock().queued.clear();
+        self.captured_seq.fetch_add(1, Ordering::SeqCst);
+    }
+
+    /// #1479: another project's history replaced this one's. Its captured
+    /// ids, queue, counters, added URLs and task log all go: none of them
+    /// is the new project's.
+    pub fn reset_for_project(&self) {
+        self.captured.lock().clear();
+        *self.progress.lock() = CrawlProgress::default();
         self.captured_seq.fetch_add(1, Ordering::SeqCst);
     }
 }

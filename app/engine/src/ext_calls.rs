@@ -2877,6 +2877,10 @@ mod tests {
         let ids: Vec<u64> = shared.issues.lock().iter().map(|i| i.id).collect();
         crate::scan::record_issue_owner(&shared, &ids[..1], 5);
         crate::scan::record_issue_owner(&shared, &ids[1..2], 6);
+        // #1483: a task's count is of its own issues, not of the list.
+        assert_eq!(crate::scan::issues_owned_by(&shared, 5), 1);
+        assert_eq!(crate::scan::issues_owned_by(&shared, 6), 1);
+        assert_eq!(crate::scan::issues_owned_by(&shared, 7), 0);
         let names = |args: Value| -> Vec<String> {
             dispatch(&shared, "x", "scanner.issues", &args)
                 .unwrap()
