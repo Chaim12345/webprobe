@@ -6771,6 +6771,23 @@ fn tls_negotiation_settings_shape_the_handshake() {
         }],
         ..Default::default()
     };
-    assert!(set_tls_negotiation(&shared, none).is_err());
+    assert!(set_tls_negotiation(&shared, none.clone()).is_err());
     assert!(tls_negotiation(&shared).enforce_upstream_trust);
+    // From a project file the same settings are kept for the next save,
+    // and what the file said about trust stays in force.
+    let from_file = TlsNegotiation {
+        enforce_upstream_trust: true,
+        ..none
+    };
+    assert!(restore_tls_negotiation(&shared, from_file.clone()).is_some());
+    assert_eq!(tls_negotiation(&shared), from_file);
+    assert!(
+        !Arc::ptr_eq(&fallback_tls_config(&shared), &shared.egress.tls_upstream),
+        "the accept-anything default must not be what such a project runs on"
+    );
+    assert!(restore_tls_negotiation(&shared, TlsNegotiation::default()).is_none());
+    assert!(Arc::ptr_eq(
+        &fallback_tls_config(&shared),
+        &shared.egress.tls_upstream
+    ));
 }

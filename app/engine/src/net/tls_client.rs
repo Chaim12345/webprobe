@@ -469,6 +469,49 @@ pub fn set_tls_negotiation(
     Ok(())
 }
 
+/// [`set_tls_negotiation`] for settings read from a project file: when
+/// they cannot be built as written, they are kept (so a save does not
+/// erase them) and the nearest config that is no wider in what it trusts
+/// is used: all supported protocols and ciphers, with the file's upstream
+/// trust and session-resume switches. Returns what could not be honoured.
+pub fn restore_tls_negotiation(
+    shared: &Shared,
+    settings: webprobe_support::tls::TlsNegotiation,
+) -> Option<webprobe_support::tls::NegotiationError> {
+    let error = set_tls_negotiation(shared, settings.clone()).err()?;
+    let reduced = webprobe_support::tls::TlsNegotiation {
+        enforce_upstream_trust: settings.enforce_upstream_trust,
+        disable_ssl_session_resume: settings.disable_ssl_session_resume,
+        ..Default::default()
+    };
+    let roots = shared.egress.tls_roots.lock().clone();
+    // The reduced settings build whenever there are roots to verify
+    // against; without any, a config that verifies cannot exist and the
+    // connection must not be made unverified.
+    let config = reduced.upstream_config(&roots).ok().or_else(|| {
+        settings
+            .enforce_upstream_trust
+            .then(|| public_roots_config(&reduced))
+            .flatten()
+    });
+    *shared
+        .tool_state
+        .get_or_insert::<TlsNegotiationSlot>()
+        .0
+        .0
+        .lock() = (settings, config);
+    Some(error)
+}
+
+/// The reduced settings verified against the public roots, for a project
+/// that enforces trust while the root store is empty.
+fn public_roots_config(
+    reduced: &webprobe_support::tls::TlsNegotiation,
+) -> Option<std::sync::Arc<rustls::ClientConfig>> {
+    let roots = rustls::RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    reduced.upstream_config(&roots).ok()
+}
+
 /// The config for a host with no client certificate: the one built from
 /// the TLS negotiation settings, or the shared default.
 pub fn fallback_tls_config(shared: &Shared) -> std::sync::Arc<rustls::ClientConfig> {

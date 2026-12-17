@@ -1164,6 +1164,15 @@ pub(crate) fn reset_keeping_client_keys(
 /// while they were prepended, or this function running again) are kept
 /// once, in the config-file order.
 pub(crate) fn install_config_client_certs(app: &App) {
+    // `--config-file` TLS negotiation outlives the project's own, so a
+    // project opened later cannot turn certificate verification off. It
+    // was built once at startup, so it builds here.
+    if let Some(n) = app.proj.config_tls_negotiation.clone()
+        && let Err(e) = net::set_tls_negotiation(&app.shared, n)
+    {
+        app.shared
+            .log(&format!("--config-file ssl.negotiation: {e}"));
+    }
     let config = &app.proj.config_client_certs;
     if config.is_empty() {
         return;

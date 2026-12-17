@@ -3703,11 +3703,13 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
         data.platform_authentication.clone().unwrap_or_default(),
     );
     // Settings this build cannot honour leave the defaults in force.
-    if let Err(e) =
-        crate::net::set_tls_negotiation(shared, data.tls_negotiation.clone().unwrap_or_default())
-    {
-        shared.log(&format!("TLS negotiation settings not applied: {e}"));
-        let _ = crate::net::set_tls_negotiation(shared, Default::default());
+    if let Some(e) = crate::net::restore_tls_negotiation(
+        shared,
+        data.tls_negotiation.clone().unwrap_or_default(),
+    ) {
+        shared.log(&format!(
+            "TLS negotiation: {e}; all supported protocols and ciphers are offered, the project's certificate verification setting is kept"
+        ));
     }
     *shared.mr.request.lock() = rules_of(&data.match_request, "request");
     *shared.mr.response.lock() = rules_of(&data.match_response, "response");

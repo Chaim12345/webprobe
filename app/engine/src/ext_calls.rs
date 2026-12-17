@@ -1867,9 +1867,11 @@ pub fn dispatch(
                 switch_parts.push(format!("hostname resolution overrides: {}", rows.len()));
                 webprobe_support::dns::set_hostname_overrides(rows);
             }
-            if crate::burp_config::tls_negotiation_from_options(&tree, &mut Vec::new()).is_some() {
-                crate::burp_config::apply_tls_negotiation_options(&tree, shared, &mut notes);
-                switch_parts.push("TLS negotiation".to_string());
+            if let Some(n) = crate::burp_config::tls_negotiation_from_options(&tree, &mut notes) {
+                match crate::net::set_tls_negotiation(shared, n) {
+                    Ok(()) => switch_parts.push("TLS negotiation".to_string()),
+                    Err(e) => notes.push(format!("ssl.negotiation: {e}; not applied")),
+                }
             }
             if let Some(r) = crate::burp_config::redirections_from_options(&tree, &mut notes) {
                 switch_parts.push("redirection types".to_string());

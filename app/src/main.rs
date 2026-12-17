@@ -1180,7 +1180,10 @@ fn main() {
         if let Some(n) = config_tls_negotiation.clone()
             && let Err(e) = net::set_tls_negotiation(&shared, n)
         {
+            // Asked to narrow TLS and unable to: do not run wider than
+            // asked (the headless commands do the same).
             eprintln!("--config-file: ssl.negotiation: {e}");
+            std::process::exit(1);
         }
         if !listener.running {
             eprintln!("note: proxy listener disabled by configuration");
@@ -1420,6 +1423,7 @@ fn main() {
     // Remembered on the project view (not a new `App` field) so every later
     // restore can put these back in front of the project's certificates.
     app.proj.config_client_certs = config_client_certs;
+    app.proj.config_tls_negotiation = config_tls_negotiation.clone();
     app.shell.port_txt = port_txt;
     app.diag.screenshot = screenshot;
 
@@ -1477,6 +1481,7 @@ fn main() {
             && let Err(e) = net::set_tls_negotiation(&app.shared, n)
         {
             eprintln!("--config-file: ssl.negotiation: {e}");
+            std::process::exit(1);
         }
         app.proj.autosave_sig = autosave_signature(&app);
     }

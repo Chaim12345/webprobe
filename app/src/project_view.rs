@@ -18,6 +18,9 @@ pub struct ProjectView {
     /// field: every desktop restore puts this list back in front of the
     /// project's certificates, where the first match wins.
     pub config_client_certs: Vec<webprobe_core::net::ClientCertRule>,
+    /// `ssl.negotiation` from `--config-file`: put back in force after
+    /// every project restore, like the client certificates above.
+    pub config_tls_negotiation: Option<webprobe_core::tls::TlsNegotiation>,
     /// The file at `path` could not be loaded (a `--project-file` that does
     /// not parse, or a damaged restore). An automatic save must not replace
     /// it with the default session; a switch or a successful restore clears
@@ -41,6 +44,7 @@ impl Default for ProjectView {
             autosave_sig: (0, 0, 0, 0),
             saved: false,
             config_client_certs: Vec::new(),
+            config_tls_negotiation: None,
             load_failed: false,
             team: None,
             opening: None,
