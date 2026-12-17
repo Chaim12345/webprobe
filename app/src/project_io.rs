@@ -431,6 +431,10 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             (t != webprobe_core::dns::Timeouts::default()).then_some(t)
         },
         hostname_resolution: webprobe_core::dns::hostname_overrides(),
+        traffic_logging: {
+            let logging = webprobe_core::traffic_log::settings(&app.shared);
+            (!logging.is_empty()).then_some(logging)
+        },
         cookie_jar: locked_cookie_jar,
         intercept_rules: locked_intercept_rules,
         session_rules: locked_session_rules,

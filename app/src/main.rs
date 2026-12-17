@@ -1027,6 +1027,7 @@ fn main() {
     let mut config_oos: Option<net::OutOfScopeRequests> = None;
     let mut config_timeouts: Option<webprobe_core::dns::Timeouts> = None;
     let mut config_hostnames: Option<Vec<webprobe_core::dns::HostnameOverride>> = None;
+    let mut config_logging: Option<webprobe_core::traffic_log::TrafficLogging> = None;
     // --config-file's client TLS certificates, resolved now (a file that
     // cannot be used notes itself and is skipped, like the other config
     // keys) and put in front of the project's after the restore.
@@ -1051,6 +1052,9 @@ fn main() {
         }
         if let Some(rows) = burp_config::hostname_resolution_from_options(&json, &mut notes) {
             config_hostnames = Some(rows);
+        }
+        if let Some(l) = burp_config::traffic_logging_from_options(&json, &mut notes) {
+            config_logging = Some(l);
         }
         for n in notes {
             eprintln!("{f}: {n}");
@@ -1146,6 +1150,9 @@ fn main() {
         }
         if let Some(rows) = config_hostnames.clone() {
             webprobe_core::dns::set_hostname_overrides(rows);
+        }
+        if let Some(logging) = config_logging.clone() {
+            webprobe_core::traffic_log::set(&shared, logging);
         }
         if !listener.running {
             eprintln!("note: proxy listener disabled by configuration");
@@ -1428,6 +1435,9 @@ fn main() {
         }
         if let Some(rows) = config_hostnames.clone() {
             webprobe_core::dns::set_hostname_overrides(rows);
+        }
+        if let Some(logging) = config_logging.clone() {
+            webprobe_core::traffic_log::set(&app.shared, logging);
         }
         app.proj.autosave_sig = autosave_signature(&app);
     }

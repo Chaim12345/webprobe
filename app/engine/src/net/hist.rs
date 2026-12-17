@@ -317,6 +317,18 @@ pub fn record_entry_verbatim(
     e.diffs = tracker.lock().diff(&loc, diff_attrs(&e));
     e.audited = shared.scan_cfg.enabled.load(Ordering::SeqCst) && e.path != "/favicon.ico";
     shared.push_history(e.clone());
+    crate::traffic_log::record(
+        shared,
+        &crate::traffic_log::Exchange {
+            tool: "Proxy",
+            https: e.https,
+            host: &e.host,
+            port: e.port,
+            ip: &e.ip,
+            request: &e.req_raw,
+            response: e.resp_raw.as_deref(),
+        },
+    );
     if pending_dns {
         schedule_host_dns(shared, &e.host);
     }

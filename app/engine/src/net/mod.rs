@@ -173,6 +173,7 @@ mod tool_hooks;
 #[cfg(test)]
 mod tool_hooks_tests;
 mod tool_log;
+pub mod traffic_log;
 pub use tool_log::*;
 mod ui_events;
 pub use ui_events::*;

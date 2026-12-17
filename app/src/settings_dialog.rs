@@ -87,6 +87,13 @@ pub const PAGES: &[PageDef] = &[
         keywords: "scan speed accuracy live passive audit crawl scanner concurrency resource pool delay throttle back-off backoff 429 503",
     },
     PageDef {
+        group: "Project",
+        label: "Logging",
+        pane: SettingsPane::Logging,
+        kind: Kind::Project,
+        keywords: "logging log requests responses file traffic",
+    },
+    PageDef {
         group: "Sessions",
         label: "Sessions",
         pane: SettingsPane::Sessions,
@@ -321,6 +328,10 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
             resource_pool(app, ui);
             ui.add_space(10.0);
             scan_configuration(app, ui);
+        }
+        SettingsPane::Logging => {
+            title(ui, "Logging");
+            crate::tools::traffic_logging(app, ui);
         }
         SettingsPane::Network => {
             title(ui, "Connections");
@@ -944,6 +955,7 @@ mod tests {
                 "Scope",
                 "Collaborator",
                 "Tasks",
+                "Logging",
                 "Sessions",
                 "Connections"
             ]

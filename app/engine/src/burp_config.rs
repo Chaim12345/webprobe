@@ -1887,6 +1887,44 @@ pub fn hostname_resolution_from_options(
     Some(out)
 }
 
+/// `misc.logging` of a project options file (top level or under
+/// `project_options`): the files traffic is logged to. None when the file
+/// has no such section.
+pub fn traffic_logging_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<crate::traffic_log::TrafficLogging> {
+    let section = json
+        .pointer("/misc/logging")
+        .or_else(|| json.pointer("/project_options/misc/logging"))?;
+    match serde_json::from_value(section.clone()) {
+        Ok(logging) => Some(logging),
+        Err(e) => {
+            notes.push(format!("misc.logging: {e}; ignored"));
+            None
+        }
+    }
+}
+
+/// Write `misc.logging` into a project options export.
+pub fn add_traffic_logging_options(
+    options: &mut Value,
+    logging: &crate::traffic_log::TrafficLogging,
+) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let misc = root
+        .entry("misc")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(m) = misc.as_object_mut() {
+        m.insert(
+            "logging".into(),
+            serde_json::to_value(logging).unwrap_or_default(),
+        );
+    }
+}
+
 /// Write `dns.hostname_resolution` into a project options export.
 pub fn add_hostname_resolution_options(
     options: &mut Value,
@@ -2347,6 +2385,7 @@ pub fn apply_project_options(
                 | "target"
                 | "connections"
                 | "dns"
+                | "misc"
                 | "sessions"
                 | "sequencer"
         ) {
@@ -3385,6 +3424,37 @@ mod tests {
 
     /// `connections.timeouts` is read from either place Burp puts it and
     /// written back in Burp's key names.
+    #[test]
+    fn traffic_logging_round_trips_through_a_project_options_file() {
+        let mut logging = crate::traffic_log::TrafficLogging::default();
+        logging.requests.all_tools = "/tmp/requests.log".into();
+        logging.responses.scanner = "/tmp/scanner.log".into();
+        let mut out = json!({});
+        add_traffic_logging_options(&mut out, &logging);
+        assert_eq!(
+            out["misc"]["logging"]["requests"]["all_tools"],
+            "/tmp/requests.log"
+        );
+        assert_eq!(out["misc"]["logging"]["responses"]["burp_ai"], "");
+        let mut notes = Vec::new();
+        assert_eq!(
+            traffic_logging_from_options(&out, &mut notes),
+            Some(logging.clone())
+        );
+        let nested = json!({"project_options": out});
+        assert_eq!(
+            traffic_logging_from_options(&nested, &mut notes),
+            Some(logging)
+        );
+        assert_eq!(
+            traffic_logging_from_options(&json!({"misc": {}}), &mut notes),
+            None
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        traffic_logging_from_options(&json!({"misc": {"logging": {"requests": 4}}}), &mut notes);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+    }
+
     #[test]
     fn hostname_resolution_round_trips_through_a_project_options_file() {
         use webprobe_support::dns::HostnameOverride;

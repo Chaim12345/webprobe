@@ -36,3 +36,4 @@ mod scan_lifecycle;
 mod scan_resolver;
 pub mod scan_send;
 pub mod tasks;
+pub use net::traffic_log;

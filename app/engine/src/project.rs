@@ -2788,6 +2788,10 @@ pub struct ProjectData {
     /// in Burp's key names (`dns.hostname_resolution`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hostname_resolution: Vec<webprobe_support::dns::HostnameOverride>,
+    /// Settings > Project > Logging (`misc.logging`): the files requests
+    /// and responses are appended to, per tool. Absent: nothing is logged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traffic_logging: Option<crate::traffic_log::TrafficLogging>,
     #[serde(default)]
     pub session_rules: Vec<ProjectSessionRule>,
     /// The session-handling cookie jar; absent in older files, which load
@@ -2935,6 +2939,7 @@ impl Default for ProjectData {
             out_of_scope_requests: None,
             connection_timeouts: None,
             hostname_resolution: Vec::new(),
+            traffic_logging: None,
             session_rules: Vec::new(),
             cookie_jar: None,
             intercept_rules: None,
@@ -3189,6 +3194,7 @@ pub fn apply_settings(current: &ProjectData, settings: &ProjectData) -> ProjectD
         upstream_rules: settings.upstream_rules.clone(),
         connection_timeouts: settings.connection_timeouts,
         hostname_resolution: settings.hostname_resolution.clone(),
+        traffic_logging: settings.traffic_logging.clone(),
         listener_port: settings.listener_port,
         scanner: settings.scanner.clone(),
         proxy: settings.proxy.clone(),
@@ -3670,6 +3676,7 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
     );
     webprobe_support::dns::set_project_timeouts(data.connection_timeouts.unwrap_or_default());
     webprobe_support::dns::set_hostname_overrides(data.hostname_resolution.clone());
+    crate::traffic_log::set(shared, data.traffic_logging.clone().unwrap_or_default());
     *shared.mr.request.lock() = rules_of(&data.match_request, "request");
     *shared.mr.response.lock() = rules_of(&data.match_response, "response");
     *shared.scope.lock() = crate::net::ScopeRules::with_advanced(
@@ -4622,6 +4629,7 @@ mod tests {
             out_of_scope_requests: None,
             connection_timeouts: None,
             hostname_resolution: Vec::new(),
+            traffic_logging: None,
             audit_log: Vec::new(),
             intruder_tabs: Vec::new(),
             intruder_active: None,

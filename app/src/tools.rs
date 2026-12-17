@@ -900,6 +900,54 @@ pub fn connection_timeouts(ui: &mut Ui) {
     }
 }
 
+/// Settings > Project > Logging: the files each tool's requests and
+/// responses are appended to.
+pub fn traffic_logging(app: &mut App, ui: &mut Ui) {
+    use webprobe_core::traffic_log;
+    hint(
+        ui,
+        "Every request or response a tool sends or receives is appended to the file named for \
+         it; \"All tools\" takes every tool's. Leave a field blank to log nothing. The files hold \
+         whatever credentials the traffic carries and are created readable by you only.",
+    );
+    let before = traffic_log::settings(&app.shared);
+    let mut now = before.clone();
+    egui::Grid::new("traffic_logging")
+        .num_columns(3)
+        .spacing([12.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("");
+            ui.label(RichText::new("Requests").size(12.5).strong());
+            ui.label(RichText::new("Responses").size(12.5).strong());
+            ui.end_row();
+            let (rq, rs) = (&mut now.requests, &mut now.responses);
+            let rows: [(&str, &mut String, &mut String); 7] = [
+                ("All tools", &mut rq.all_tools, &mut rs.all_tools),
+                ("Proxy", &mut rq.proxy, &mut rs.proxy),
+                ("Scanner", &mut rq.scanner, &mut rs.scanner),
+                ("Intruder", &mut rq.intruder, &mut rs.intruder),
+                ("Repeater", &mut rq.repeater, &mut rs.repeater),
+                ("Sequencer", &mut rq.sequencer, &mut rs.sequencer),
+                ("Extensions", &mut rq.extender, &mut rs.extender),
+            ];
+            for (label, request, response) in rows {
+                ui.label(RichText::new(label).size(12.5).color(theme::ink_dim()));
+                for file in [request, response] {
+                    ui.add(
+                        egui::TextEdit::singleline(file)
+                            .hint_text("/path/to/file.log")
+                            .desired_width(240.0)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                }
+                ui.end_row();
+            }
+        });
+    if now != before {
+        traffic_log::set(&app.shared, now);
+    }
+}
+
 /// `from` laid over `into`: objects merge key by key, anything else
 /// replaces what was there.
 fn merge_json(into: &mut serde_json::Value, from: &serde_json::Value) {
@@ -1410,6 +1458,10 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 &mut json,
                 &webprobe_core::dns::hostname_overrides(),
             );
+            webprobe_core::burp_config::add_traffic_logging_options(
+                &mut json,
+                &webprobe_core::traffic_log::settings(&app.shared),
+            );
             webprobe_core::burp_config::add_repeater_options(
                 &mut json,
                 &app.rops.options_snapshot(),
@@ -1553,6 +1605,11 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                         &json, &mut notes,
                     ) {
                         webprobe_core::dns::set_hostname_overrides(rows);
+                    }
+                    if let Some(logging) =
+                        webprobe_core::burp_config::traffic_logging_from_options(&json, &mut notes)
+                    {
+                        webprobe_core::traffic_log::set(&app.shared, logging);
                     }
                     if let Some(f) = json
                         .pointer("/proxy/http_history_display_filter")
