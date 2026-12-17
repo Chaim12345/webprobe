@@ -14,6 +14,8 @@ pub use webprobe_bcheck::bcheck;
 pub mod bcheck_library;
 #[cfg(feature = "agent")]
 pub use webprobe_engine::agent;
+#[cfg(feature = "agent")]
+pub mod agent_tools;
 pub use webprobe_engine::api_defs;
 pub use webprobe_engine::audit_plan;
 #[cfg(feature = "agent")]
@@ -148,4 +150,6 @@ pub fn register_runtime() {
     headless::register_browser_crawl();
     bambda_scan::register_post_scan();
     bambda_import::register();
+    #[cfg(feature = "agent")]
+    agent_tools::register();
 }

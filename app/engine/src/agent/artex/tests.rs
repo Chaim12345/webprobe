@@ -750,6 +750,70 @@ fn suite_tools_control_the_proxy_settings_and_stores() {
     );
 }
 
+/// The Organizer, the task engine and a BCheck import through the catalog.
+#[test]
+fn organizer_task_engine_and_bcheck_tools() {
+    let shared = Shared::in_memory();
+    let call = |name: &str, args: serde_json::Value| {
+        let out = super::catalog::call(&shared, 1, "test", "goal", &[], name, args);
+        let content = out["content"].as_str().unwrap_or_default().to_string();
+        (
+            out["ok"] == true,
+            serde_json::from_str::<serde_json::Value>(&content)
+                .unwrap_or(serde_json::Value::String(content)),
+        )
+    };
+    shared.history.push(crate::net::HistEntry {
+        id: 3,
+        host: "shop.test".into(),
+        port: 8443,
+        https: true,
+        req_raw: b"GET /cart HTTP/1.1\r\nHost: shop.test\r\n\r\n"
+            .to_vec()
+            .into(),
+        ..Default::default()
+    });
+    let (ok, added) = call("organizer_add", json!({"id": 3, "note": "check"}));
+    assert!(ok, "{added}");
+    let item = added["id"].as_u64().unwrap();
+    let (ok, missing) = call("organizer_add", json!({"id": 99}));
+    assert!(!ok, "{missing}");
+    let (ok, _) = call(
+        "organizer_update",
+        json!({"id": item, "status": "done", "note": "fixed"}),
+    );
+    assert!(ok);
+    let (ok, bad) = call("organizer_update", json!({"id": item, "status": "later"}));
+    assert!(!ok, "{bad}");
+    let (_, list) = call("organizer_list", json!({}));
+    let row = &list["items"][0];
+    assert_eq!(row["name"], "GET /cart");
+    assert_eq!(row["status"], "DONE");
+    assert_eq!(row["note"], "fixed");
+    assert_eq!(row["host"], "shop.test");
+    assert_eq!(row["port"], 8443);
+    assert_eq!(row["https"], true);
+    assert_eq!(row["tool"], "Proxy");
+    let (ok, _) = call("organizer_remove", json!({"id": item}));
+    assert!(ok);
+    let (ok, _) = call("organizer_remove", json!({"id": item}));
+    assert!(!ok);
+
+    let (_, state) = call("task_engine", json!({}));
+    assert_eq!(state["paused"], false);
+    let (_, state) = call("task_engine", json!({"paused": true}));
+    assert_eq!(state["paused"], true);
+    assert!(crate::tasks::engine_paused(&shared));
+    let (_, state) = call("task_engine", json!({"paused": false}));
+    assert_eq!(state["paused"], false);
+
+    let (ok, blank) = call("bcheck_import", json!({"script": " "}));
+    assert!(ok && blank["status"] == "LOADED_WITH_ERRORS", "{blank}");
+
+    let (ok, none) = call("collaborator_interactions", json!({"ids": ["nope"]}));
+    assert!(ok && none == json!([]), "{none}");
+}
+
 /// A tool an upper crate registers is listed and dispatched like any other.
 #[test]
 fn a_registered_extra_tool_is_listed_and_called() {

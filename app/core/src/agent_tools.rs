@@ -1,0 +1,206 @@
+//! Extension tools for the catalog (REST API, MCP server, CLI): list what
+//! is loaded, load one, unload one. Registered by [`crate::register_runtime`]
+//! (the engine's catalog cannot start an extension: the loaders live here).
+//!
+//! Loading runs code from a path the caller names, so it is off until the
+//! operator who started the process allows it ([`allow_extension_load`]);
+//! listing and unloading are always there.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use serde_json::{Value, json};
+use webprobe_engine::agent::artex::{model::ToolSpec, suite};
+use webprobe_support::ext::{Installed, Kind};
+
+use crate::net::Shared;
+
+static LOAD_ALLOWED: AtomicBool = AtomicBool::new(false);
+
+/// Let `extension_load` start extensions (`--allow-extension-load`).
+pub fn allow_extension_load(allowed: bool) {
+    LOAD_ALLOWED.store(allowed, Ordering::SeqCst);
+}
+
+fn object(properties: Value, required: &[&str]) -> Value {
+    json!({"type": "object", "properties": properties, "required": required})
+}
+
+/// Add the extension tools to the catalog.
+pub fn register() {
+    suite::register_extra(
+        ToolSpec::new(
+            "extension_list",
+            "The loaded extensions: name, kind, source, whether enabled, and their last error lines.",
+            object(json!({}), &[]),
+        ),
+        extension_list,
+    );
+    suite::register_extra(
+        ToolSpec::new(
+            "extension_load",
+            "Load an extension and wait for it to start: a Montoya .jar (kind java), a WebProbe API executable's command line (kind process) or an extension.toml (kind wasm). Refused unless the process was started with --allow-extension-load.",
+            object(
+                json!({
+                    "source": {"type": "string", "description": "the .jar path, the command line, or the extension.toml path"},
+                    "kind": {"type": "string", "description": "java, process or wasm; default by file extension"},
+                    "timeout_seconds": {"type": "integer", "description": "how long to wait for it to start, default 60"},
+                }),
+                &["source"],
+            ),
+        ),
+        extension_load,
+    );
+    suite::register_extra(
+        ToolSpec::new(
+            "extension_unload",
+            "Unload a loaded extension by name; its unloading handlers run first.",
+            object(
+                json!({"name": {"type": "string", "description": "the name extension_list shows"}}),
+                &["name"],
+            ),
+        ),
+        extension_unload,
+    );
+}
+
+fn kind_name(kind: Kind) -> &'static str {
+    match kind {
+        Kind::Java => "java",
+        Kind::Process => "process",
+        Kind::Wasm => "wasm",
+    }
+}
+
+fn extension_list(shared: &Arc<Shared>, _args: &Value) -> suite::ToolReply {
+    let rows: Vec<Value> = crate::ext_host::with_host(shared, |host| {
+        host.extensions
+            .iter()
+            .map(|e| {
+                json!({
+                    "name": e.hooks.extension_name(),
+                    "enabled": e.enabled,
+                    "kind": e.source.as_ref().map(|s| kind_name(s.kind)),
+                    "source": e.source.as_ref().map(|s| s.source.clone()),
+                    "errors": e.hooks.errors(),
+                })
+            })
+            .collect()
+    });
+    Ok(
+        json!({"extensions": rows, "load_allowed": LOAD_ALLOWED.load(Ordering::SeqCst)})
+            .to_string(),
+    )
+}
+
+fn extension_load(shared: &Arc<Shared>, args: &Value) -> suite::ToolReply {
+    if !LOAD_ALLOWED.load(Ordering::SeqCst) {
+        return Err(
+            "extension_load is off: start webprobe-headless with --allow-extension-load".into(),
+        );
+    }
+    let source = args
+        .get("source")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or("extension_load needs a source")?;
+    let kind = match args.get("kind").and_then(Value::as_str) {
+        Some("java") => Kind::Java,
+        Some("process") => Kind::Process,
+        Some("wasm") => Kind::Wasm,
+        Some(other) => return Err(format!("extension_load: unknown kind '{other}'").into()),
+        None if source.to_ascii_lowercase().ends_with(".jar") => Kind::Java,
+        None if source.to_ascii_lowercase().ends_with(".toml") => Kind::Wasm,
+        None => Kind::Process,
+    };
+    let timeout = args
+        .get("timeout_seconds")
+        .and_then(Value::as_u64)
+        .unwrap_or(60)
+        .clamp(1, 600);
+    let plan = [Installed {
+        kind,
+        source: source.to_string(),
+        ..Default::default()
+    }];
+    match crate::ext_store::load_headless(shared, &plan, Duration::from_secs(timeout)) {
+        Ok(names) => Ok(json!({"loaded": names}).to_string()),
+        Err(failures) => Err(failures.join("; ").into()),
+    }
+}
+
+fn extension_unload(shared: &Arc<Shared>, args: &Value) -> suite::ToolReply {
+    let name = args
+        .get("name")
+        .and_then(Value::as_str)
+        .ok_or("extension_unload needs a name")?;
+    let removed = crate::ext_host::with_host(shared, |host| {
+        host.extensions
+            .iter()
+            .position(|e| e.hooks.extension_name() == name)
+            .map(|i| host.extensions.remove(i))
+    });
+    let Some(extension) = removed else {
+        return Err(format!("no loaded extension is named '{name}'").into());
+    };
+    // Outside the host lock: a sidecar waits up to 5 s for its JVM.
+    extension.hooks.unload();
+    shared.log(&format!("Removed extension {name}"));
+    Ok(json!({"unloaded": name}).to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn call(shared: &Arc<Shared>, name: &str, args: Value) -> (bool, Value) {
+        let out = webprobe_engine::agent::artex::catalog::call(
+            shared,
+            1,
+            "test",
+            "goal",
+            &[],
+            name,
+            args,
+        );
+        let content = out["content"].as_str().unwrap_or_default().to_string();
+        (
+            out["ok"] == true,
+            serde_json::from_str(&content).unwrap_or(Value::String(content)),
+        )
+    }
+
+    #[test]
+    fn extensions_are_listed_and_loading_needs_the_operator() {
+        register();
+        allow_extension_load(false);
+        let shared = Shared::in_memory();
+        let (ok, list) = call(&shared, "extension_list", json!({}));
+        assert!(ok, "{list}");
+        assert_eq!(list["extensions"], json!([]));
+        assert_eq!(list["load_allowed"], false);
+        let (ok, refused) = call(&shared, "extension_load", json!({"source": "/x/y.jar"}));
+        assert!(!ok);
+        assert!(
+            refused.as_str().unwrap().contains("--allow-extension-load"),
+            "{refused}"
+        );
+        let (ok, missing) = call(&shared, "extension_unload", json!({"name": "none"}));
+        assert!(!ok, "{missing}");
+
+        // Allowed: a jar that is not a file is reported, nothing starts.
+        allow_extension_load(true);
+        let (ok, failed) = call(&shared, "extension_load", json!({"source": "/no/such.jar"}));
+        allow_extension_load(false);
+        assert!(!ok);
+        assert!(failed.as_str().unwrap().contains("not a file"), "{failed}");
+        let (ok, bad) = call(
+            &shared,
+            "extension_load",
+            json!({"source": "x", "kind": "ruby"}),
+        );
+        assert!(!ok, "{bad}");
+    }
+}

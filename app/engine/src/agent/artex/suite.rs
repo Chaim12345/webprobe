@@ -217,6 +217,65 @@ pub fn specs() -> Vec<ToolSpec> {
             "The proxy's CA certificate as PEM, for a client or browser to trust.",
             schema(json!({}), &[]),
         ),
+        ToolSpec::new(
+            "organizer_list",
+            "The Organizer's items: id, name, tool, status, note, host and message sizes.",
+            schema(json!({}), &[]),
+        ),
+        ToolSpec::new(
+            "organizer_add",
+            "Send a proxy history exchange to the Organizer. Returns the new item's id.",
+            schema(
+                json!({"id": int_prop("proxy history id"), "note": str_prop("a note for the item")}),
+                &["id"],
+            ),
+        ),
+        ToolSpec::new(
+            "organizer_update",
+            "Change an Organizer item's note or status (NEW, IN_PROGRESS, POSTPONED, DONE, IGNORED).",
+            schema(
+                json!({
+                    "id": int_prop("Organizer item id"),
+                    "note": str_prop("the new note"),
+                    "status": str_prop("the new status"),
+                }),
+                &["id"],
+            ),
+        ),
+        ToolSpec::new(
+            "organizer_remove",
+            "Delete an Organizer item.",
+            schema(json!({"id": int_prop("Organizer item id")}), &["id"]),
+        ),
+        ToolSpec::new(
+            "collaborator_payload",
+            "A fresh Collaborator payload (a host name to plant in a request). Needs a Collaborator server configured; returns its id for collaborator_interactions.",
+            schema(json!({}), &[]),
+        ),
+        ToolSpec::new(
+            "collaborator_interactions",
+            "The DNS, HTTP and SMTP interactions seen so far for the given payload ids.",
+            schema(
+                json!({"ids": {"type": "array", "items": {"type": "string"}, "description": "payload ids from collaborator_payload"}}),
+                &["ids"],
+            ),
+        ),
+        ToolSpec::new(
+            "bcheck_import",
+            "Add a BCheck script to the scanner. Returns Burp's load status and any errors.",
+            schema(
+                json!({"script": str_prop("the BCheck source")}),
+                &["script"],
+            ),
+        ),
+        ToolSpec::new(
+            "task_engine",
+            "Read the task execution engine's state, or pause or resume every scan task at once.",
+            schema(
+                json!({"paused": bool_prop("true pauses, false resumes; omit to read")}),
+                &[],
+            ),
+        ),
     ];
     specs.extend(extra().iter().map(|(spec, _)| spec.clone()));
     specs
@@ -282,6 +341,38 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
             Ok(json!({"removed": removed}).to_string())
         }
         "ca_certificate" => Ok(json!({"pem": ctx.shared.mitm.ca_pem()}).to_string()),
+        "organizer_list" => organizer_list(ctx.shared),
+        "organizer_add" => organizer_add(ctx.shared, args),
+        "organizer_update" => organizer_update(ctx.shared, args),
+        "organizer_remove" => {
+            let found =
+                id_of(args, "organizer_remove").map(|id| ctx.shared.organizer().lock().remove(id));
+            match found {
+                Ok(true) => {
+                    ctx.shared.wake();
+                    Ok(json!({"removed": true}).to_string())
+                }
+                Ok(false) => Err("organizer_remove: no item has that id".into()),
+                Err(e) => Err(e),
+            }
+        }
+        "collaborator_payload" => bridge(ctx.shared, "collab.payload", &json!({})),
+        "collaborator_interactions" => bridge(
+            ctx.shared,
+            "collab.interactions",
+            &json!({"ids": args.get("ids").cloned().unwrap_or_else(|| json!([]))}),
+        ),
+        "bcheck_import" => bridge(
+            ctx.shared,
+            "scanner.import-bcheck",
+            &json!({"script": args.get("script").and_then(Value::as_str).unwrap_or_default()}),
+        ),
+        "task_engine" => {
+            if let Some(paused) = args.get("paused").and_then(Value::as_bool) {
+                crate::tasks::set_engine_paused(ctx.shared, paused);
+            }
+            Ok(json!({"paused": crate::tasks::engine_paused(ctx.shared)}).to_string())
+        }
         name => {
             let run = extra()
                 .iter()
@@ -300,6 +391,96 @@ fn id_of(args: &Value, tool: &str) -> Result<u64, ToolError> {
     args.get("id")
         .and_then(Value::as_u64)
         .ok_or_else(|| ToolError(format!("{tool} needs an id")))
+}
+
+/// One operation of the extension bridge, as a tool result.
+fn bridge(shared: &Arc<Shared>, op: &str, args: &Value) -> ToolReply {
+    crate::ext_calls::dispatch(shared, "api", op, args)
+        .map(|out| out.to_string())
+        .map_err(|e| ToolError(e.to_string()))
+}
+
+fn organizer_list(shared: &Arc<Shared>) -> ToolReply {
+    let slot = shared.organizer();
+    let organizer = slot.lock();
+    let items: Vec<Value> = organizer
+        .list()
+        .into_iter()
+        .map(|item| {
+            let (host, port, https) = item.http_service();
+            json!({
+                "id": item.id,
+                "name": item.name,
+                "tool": item.tool,
+                "status": item.status.name(),
+                "note": item.note,
+                "host": host,
+                "port": port,
+                "https": https,
+                "request_bytes": item.request.len(),
+                "response_bytes": item.response.len(),
+            })
+        })
+        .collect();
+    Ok(json!({"items": items}).to_string())
+}
+
+fn organizer_add(shared: &Arc<Shared>, args: &Value) -> ToolReply {
+    let id = id_of(args, "organizer_add")?;
+    let entry = shared
+        .history
+        .get(id)
+        .ok_or_else(|| format!("history id {id} does not exist"))?;
+    let parts = webprobe_support::util::parse_http(&entry.req_raw);
+    let name = format!("{} {}", parts.method, parts.path);
+    let note = args.get("note").and_then(Value::as_str).unwrap_or_default();
+    let response = entry.resp_raw.as_deref().unwrap_or_default();
+    let item = {
+        let slot = shared.organizer();
+        let mut organizer = slot.lock();
+        let item = organizer.add_with_service(
+            &name,
+            note,
+            &String::from_utf8_lossy(&entry.req_raw),
+            &String::from_utf8_lossy(response),
+            webprobe_support::util::now_secs(),
+            &entry.host,
+            entry.port,
+            entry.https,
+        );
+        organizer.set_tool(item, "Proxy");
+        item
+    };
+    shared.wake();
+    Ok(json!({"id": item}).to_string())
+}
+
+fn organizer_update(shared: &Arc<Shared>, args: &Value) -> ToolReply {
+    use webprobe_support::organizer::Status;
+    let id = id_of(args, "organizer_update")?;
+    let status = match args.get("status").and_then(Value::as_str) {
+        None => None,
+        Some(name) => Some(
+            Status::ALL
+                .into_iter()
+                .find(|s| s.name().eq_ignore_ascii_case(name))
+                .ok_or_else(|| format!("organizer_update: unknown status '{name}'"))?,
+        ),
+    };
+    let slot = shared.organizer();
+    let mut organizer = slot.lock();
+    if organizer.get(id).is_none() {
+        return Err("organizer_update: no item has that id".into());
+    }
+    if let Some(note) = args.get("note").and_then(Value::as_str) {
+        organizer.set_note(id, note);
+    }
+    if let Some(status) = status {
+        organizer.set_status(id, status);
+    }
+    drop(organizer);
+    shared.wake();
+    Ok(json!({"updated": true}).to_string())
 }
 
 fn proxy_start(shared: &Arc<Shared>, args: &Value) -> ToolReply {

@@ -96,11 +96,17 @@ rebind the proxy, replace the settings or write files.
 `project_save`, `project_open` and `report_write` read and write files as
 the WebProbe process. Do not expose the API beyond loopback without a key.
 
+## Extensions
+
+`extension_list` and `extension_unload` always work. `extension_load` starts
+code from a path the caller names, so it is refused unless the process was
+started with `--allow-extension-load` (`api`, `mcp`, `tool`, `webprobe-mcp`).
+
 ## Not covered yet
 
-Extensions (load, unload), Collaborator payloads and polling, the Organizer,
-the Logger and Intruder beyond one small attack have no tools yet. The
-settings they depend on can still be set with `options_import`.
+The Logger (its rows are kept by the desktop window only) and Intruder
+beyond one small attack have no tools yet. The settings they depend on can
+still be set with `options_import`.
 
 ## The tools
 
@@ -108,7 +114,10 @@ settings they depend on can still be set with `options_import`.
 |---|---|
 | `add_hint` | Record a strategic hint for the planner. |
 | `add_intent` | Emit one exploration intent (a direction, not a finished test). Batch the highest-value directions in one call. |
+| `bcheck_import` | Add a BCheck script to the scanner. Returns Burp's load status and any errors. |
 | `ca_certificate` | The proxy's CA certificate as PEM, for a client or browser to trust. |
+| `collaborator_interactions` | The DNS, HTTP and SMTP interactions seen so far for the given payload ids. |
+| `collaborator_payload` | A fresh Collaborator payload (a host name to plant in a request). Needs a Collaborator server configured; returns its id for collaborator_interactions. |
 | `compare` | Compare two history exchanges by status, length and body bytes. |
 | `cookie_jar_clear` | Remove every cookie from the jar. |
 | `cookie_jar_list` | The session cookie jar: every cookie, and which tools update and use it. |
@@ -117,6 +126,9 @@ settings they depend on can still be set with `options_import`.
 | `decode` | Run Decoder operations (comma-separated, e.g. base64-decode,url-decode) over input. |
 | `encode` | Run Decoder encode operations (comma-separated, e.g. base64-encode,url-encode) over input. |
 | `exchange_read` | Read one proxy exchange by id (bounded, redacted). |
+| `extension_list` | The loaded extensions: name, kind, source, whether enabled, and their last error lines. |
+| `extension_load` | Load an extension and wait for it to start: a Montoya .jar (kind java), a WebProbe API executable's command line (kind process) or an extension.toml (kind wasm). Refused unless the process was started with --allow-extension-load. |
+| `extension_unload` | Unload a loaded extension by name; its unloading handlers run first. |
 | `findings_write` | Write one issue into WebProbe's Issues list, citing history exchange ids this task touched. |
 | `get_worker_output` | The last result a worker wrote for one intent. |
 | `graph_overview` | The whole task situation: goals and states, open/running/done intents, recent facts and findings. |
@@ -138,6 +150,10 @@ settings they depend on can still be set with `options_import`.
 | `node_detail` | Full detail and evidence for one graph node. |
 | `options_export` | The project settings WebProbe models, as Burp's project options JSON (proxy listener, HTTP, match and replace, scope, interception rules, response modification, sessions, timeouts). paths narrows it, e.g. ["proxy.match_replace_rules"]. |
 | `options_import` | Apply Burp project options JSON to this session. Only the keys present change. Returns the event-log lines the import wrote, which name every setting that was applied, skipped or not modelled. |
+| `organizer_add` | Send a proxy history exchange to the Organizer. Returns the new item's id. |
+| `organizer_list` | The Organizer's items: id, name, tool, status, note, host and message sizes. |
+| `organizer_remove` | Delete an Organizer item. |
+| `organizer_update` | Change an Organizer item's note or status (NEW, IN_PROGRESS, POSTPONED, DONE, IGNORED). |
 | `project_info` | Project name, task id and counts of history, issues, repeaters and tasks. |
 | `project_open` | Load a project file's history, issues, site map, websockets, audit log and settings into this session. |
 | `project_save` | Save the current history, issues, site map, websockets and audit log to a project file. |
@@ -170,6 +186,7 @@ settings they depend on can still be set with `options_import`.
 | `settings_set` | Set scan speed (0-2), accuracy (0-2), extra checks and concurrency. |
 | `sitemap` | Unique host and path entries seen in proxy history. |
 | `target_scope_list` | The Target scope: the simple rules (scope_add, scope_remove), the advanced rules (scope_add_urls) and which of the two lists decides. |
+| `task_engine` | Read the task execution engine's state, or pause or resume every scan task at once. |
 | `tasks_list` | Scan, crawl and agent tasks with progress. |
 | `websocket_list` | WebSocket history rows, newest first: id, socket, host, direction, opcode and size. |
 | `websocket_read` | One WebSocket message by id (bounded). |
