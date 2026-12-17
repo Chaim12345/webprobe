@@ -1548,6 +1548,124 @@ pub fn tls_pass_through_from_options(json: &Value, notes: &mut Vec<String>) -> O
     Some(hosts)
 }
 
+/// Writes Burp's `sequencer` section from the Sequencer's token handling
+/// and analysis options. The live-capture settings WebProbe does not
+/// offer are written with Burp's defaults.
+pub fn add_sequencer_options(
+    options: &mut Value,
+    settings: &webprobe_support::seq_bits::Settings,
+    ignore_abnormal_length_tokens: bool,
+) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    root.insert(
+        "sequencer".into(),
+        json!({
+            "live_capture": {
+                "ignore_abnormal_length_tokens": ignore_abnormal_length_tokens,
+                "max_length_deviation": 5,
+                "num_threads": 5,
+                "throttle": 0
+            },
+            "token_analysis": {
+                "compression": settings.compression,
+                "correlation": settings.correlation,
+                "count": settings.count,
+                "fips_long_run": settings.long_run,
+                "fips_monobit": settings.monobit,
+                "fips_poker": settings.poker,
+                "fips_runs": settings.runs,
+                "spectral": settings.spectral,
+                "transitions": settings.transitions
+            },
+            "token_handling": {
+                "base_64_decode_before_analyzing": settings.base64_decode,
+                "pad_short_tokens_at": if settings.pad_at_end { "end" } else { "start" },
+                "pad_with": char::from(settings.pad_byte).to_string()
+            }
+        }),
+    );
+}
+
+/// Takes Burp's `sequencer` section (top level or under `project_options`).
+/// Absent keys keep their value; a value WebProbe cannot use is named in
+/// `notes`. Returns whether the section was present.
+pub fn apply_sequencer_options(
+    json: &Value,
+    settings: &mut webprobe_support::seq_bits::Settings,
+    ignore_abnormal_length_tokens: &mut bool,
+    notes: &mut Vec<String>,
+) -> bool {
+    let Some(section) = json
+        .get("sequencer")
+        .or_else(|| json.pointer("/project_options/sequencer"))
+    else {
+        return false;
+    };
+    let mut set = |slot: &mut bool, path: &str| match section.pointer(path) {
+        Some(Value::Bool(b)) => *slot = *b,
+        Some(_) => notes.push(format!(
+            "sequencer{} is not true or false; ignored",
+            path.replace('/', ".")
+        )),
+        None => {}
+    };
+    set(
+        ignore_abnormal_length_tokens,
+        "/live_capture/ignore_abnormal_length_tokens",
+    );
+    set(&mut settings.compression, "/token_analysis/compression");
+    set(&mut settings.correlation, "/token_analysis/correlation");
+    set(&mut settings.count, "/token_analysis/count");
+    set(&mut settings.long_run, "/token_analysis/fips_long_run");
+    set(&mut settings.monobit, "/token_analysis/fips_monobit");
+    set(&mut settings.poker, "/token_analysis/fips_poker");
+    set(&mut settings.runs, "/token_analysis/fips_runs");
+    set(&mut settings.spectral, "/token_analysis/spectral");
+    set(&mut settings.transitions, "/token_analysis/transitions");
+    set(
+        &mut settings.base64_decode,
+        "/token_handling/base_64_decode_before_analyzing",
+    );
+    match section
+        .pointer("/token_handling/pad_short_tokens_at")
+        .and_then(Value::as_str)
+    {
+        Some("start") => settings.pad_at_end = false,
+        Some("end") => settings.pad_at_end = true,
+        Some(other) => notes.push(format!(
+            "sequencer.token_handling.pad_short_tokens_at `{other}` is not start or end; ignored"
+        )),
+        None => {}
+    }
+    if let Some(pad) = section
+        .pointer("/token_handling/pad_with")
+        .and_then(Value::as_str)
+    {
+        match pad.as_bytes() {
+            [b] => settings.pad_byte = *b,
+            _ => notes.push(format!(
+                "sequencer.token_handling.pad_with `{pad}` is not one single-byte character; ignored"
+            )),
+        }
+    }
+    for (key, default) in [
+        ("max_length_deviation", 5),
+        ("num_threads", 5),
+        ("throttle", 0),
+    ] {
+        if let Some(v) = section.pointer(&format!("/live_capture/{key}"))
+            && v.as_i64() != Some(default)
+        {
+            notes.push(format!(
+                "sequencer.live_capture.{key} is not supported; ignored"
+            ));
+        }
+    }
+    true
+}
+
 /// The [`ProxySwitches`] an options tree names (`proxy` at the top level or
 /// under `project_options`). Only keys present are set. A wrong type is
 /// reported and left alone; so is any other `proxy.miscellaneous` key,
@@ -2169,6 +2287,7 @@ pub fn apply_project_options(
                 | "target"
                 | "connections"
                 | "sessions"
+                | "sequencer"
         ) {
             notes.push(format!("unsupported section `{section}` ignored"));
         }
@@ -2950,6 +3069,71 @@ mod tls_pass_through_tests {
 }
 
 #[cfg(test)]
+mod sequencer_option_tests {
+    use super::*;
+    use webprobe_support::seq_bits::Settings;
+
+    /// Burp 2026.11.3's default `sequencer` section.
+    fn burp_default() -> Value {
+        json!({
+            "live_capture": {"ignore_abnormal_length_tokens": true, "max_length_deviation": 5, "num_threads": 5, "throttle": 0},
+            "token_analysis": {"compression": true, "correlation": true, "count": true, "fips_long_run": true,
+                "fips_monobit": true, "fips_poker": true, "fips_runs": true, "spectral": true, "transitions": true},
+            "token_handling": {"base_64_decode_before_analyzing": false, "pad_short_tokens_at": "start", "pad_with": "0"}
+        })
+    }
+
+    #[test]
+    fn the_defaults_write_burps_default_section_and_read_back() {
+        let mut out = json!({});
+        add_sequencer_options(&mut out, &Settings::default(), true);
+        assert_eq!(out["sequencer"], burp_default());
+        let mut settings = Settings {
+            spectral: false,
+            pad_at_end: true,
+            ..Settings::default()
+        };
+        let (mut ignore, mut notes) = (false, Vec::new());
+        assert!(apply_sequencer_options(
+            &out,
+            &mut settings,
+            &mut ignore,
+            &mut notes
+        ));
+        assert_eq!(settings, Settings::default());
+        assert!(ignore && notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn changed_values_apply_and_unusable_ones_are_named() {
+        let burp = json!({"project_options": {"sequencer": {
+            "live_capture": {"num_threads": 10},
+            "token_analysis": {"spectral": false, "count": "yes"},
+            "token_handling": {"base_64_decode_before_analyzing": true, "pad_short_tokens_at": "end", "pad_with": "ab"}
+        }}});
+        let mut settings = Settings::default();
+        let (mut ignore, mut notes) = (true, Vec::new());
+        assert!(apply_sequencer_options(
+            &burp,
+            &mut settings,
+            &mut ignore,
+            &mut notes
+        ));
+        assert!(
+            !settings.spectral && settings.count && settings.base64_decode && settings.pad_at_end
+        );
+        assert_eq!(settings.pad_byte, b'0');
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        assert!(!apply_sequencer_options(
+            &json!({}),
+            &mut settings,
+            &mut ignore,
+            &mut notes
+        ));
+    }
+}
+
+#[cfg(test)]
 mod macro_tests {
     use super::*;
 
@@ -3287,7 +3471,7 @@ mod tests {
     #[test]
     fn import_ignores_unknown_and_scan_config_sections() {
         let json = json!({
-            "sequencer": {"live_capture": {}},
+            "dashboard": {"layout": {}},
             "target": {"scope": {"include": []}},
             "scanner": {"issues_reported": {"SQL injection": false}},
             "crawler": {"crawl_limits": {"maximum_unique_locations": 5}},
@@ -3299,7 +3483,7 @@ mod tests {
         apply_project_options(&json, &mut listener, &mut http, &mut notes);
         assert_eq!(listener.port, 9090);
         assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(notes[0].contains("sequencer"));
+        assert!(notes[0].contains("dashboard"));
     }
 
     /// `target.scope` in Burp's key names: advanced rules as they are, and
