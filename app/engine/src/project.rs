@@ -3299,6 +3299,12 @@ pub fn with_section_defaults(current: &ProjectData, section: SettingsSection) ->
             out.upstream_rules = d.upstream_rules;
             out.proxy.client_certificates = d.proxy.client_certificates;
             out.proxy.embed_client_keys = d.proxy.embed_client_keys;
+            // The rest of the Network pages: timeouts, hostname
+            // overrides, platform credentials and TLS negotiation.
+            out.connection_timeouts = d.connection_timeouts;
+            out.hostname_resolution = d.hostname_resolution;
+            out.platform_authentication = d.platform_authentication;
+            out.tls_negotiation = d.tls_negotiation;
         }
     }
     out
@@ -4636,6 +4642,19 @@ mod tests {
         let out = with_section_defaults(&cur, SettingsSection::Scope);
         assert!(out.scope.is_empty());
         assert_eq!(out.collaborator.poll_secs, Some(30));
+        // The Network page also clears hostname overrides, platform
+        // credentials and TLS negotiation.
+        cur.hostname_resolution = vec![webprobe_support::dns::HostnameOverride {
+            enabled: true,
+            hostname: "a.test".into(),
+            ip_address: "127.0.0.1".into(),
+        }];
+        cur.platform_authentication = Some(Default::default());
+        cur.tls_negotiation = Some(Default::default());
+        let out = with_section_defaults(&cur, SettingsSection::Network);
+        assert!(out.hostname_resolution.is_empty());
+        assert!(out.platform_authentication.is_none() && out.tls_negotiation.is_none());
+        assert_eq!(out.scope.len(), 1);
     }
 
     /// #642: the project id is saved, read back, absent in an older file,

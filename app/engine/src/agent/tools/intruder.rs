@@ -292,7 +292,13 @@ fn processing_rules(
                 "lowercase" => Processor::Lowercase,
                 "uppercase" => Processor::Uppercase,
                 "hash" => {
-                    Processor::Hash(text("algorithm").ok_or_else(|| need("algorithm"))?.into())
+                    let algorithm = text("algorithm").ok_or_else(|| need("algorithm"))?;
+                    if webprobe_support::hash_list::by_label(algorithm).is_none() {
+                        return Err(GeneratorError(format!(
+                            "the hash rule does not know '{algorithm}' (names as Burp writes them: MD5, SHA-1, SHA-256, SHA-512, ...)"
+                        )));
+                    }
+                    Processor::Hash(algorithm.into())
                 }
                 "base64_encode" => Processor::Base64Encode,
                 "base64_decode" => Processor::Base64Decode,
@@ -466,9 +472,24 @@ pub fn attack(
             format!("intruder.attack takes at most {INTRUDER_MAX_PAYLOADS} payloads"),
         );
     }
-    // `payload_processing` runs on every set, after it is built.
+    // `payload_processing` runs on every set, after it is built. What it
+    // is given is bounded first: a rule can multiply a payload's length.
     match args.get("payload_processing") {
         None | Some(serde_json::Value::Null) => {}
+        Some(_)
+            if sets.len() > INTRUDER_MAX_PAYLOADS
+                || sets
+                    .iter()
+                    .flatten()
+                    .any(|p| p.len() > GENERATED_PAYLOAD_MAX_BYTES) =>
+        {
+            return reject(
+                "bad_args",
+                format!(
+                    "intruder.attack: payload_processing takes at most {INTRUDER_MAX_PAYLOADS} sets of payloads up to {GENERATED_PAYLOAD_MAX_BYTES} bytes"
+                ),
+            );
+        }
         Some(serde_json::Value::Array(specs)) if specs.len() <= 32 => {
             sets = match processing_rules(specs).and_then(|rules| processed_sets(sets, &rules)) {
                 Ok(sets) => sets,
@@ -752,6 +773,7 @@ mod tests {
         ])
         .unwrap();
         assert!(processed_sets(vec![vec!["a".repeat(600)]], &grow).is_err());
+        assert!(processing_rules(&[json!({"rule": "hash", "algorithm": "sha256"})]).is_err());
         for rule in ["collaborator", "extension", "ReplaceCollaborator"] {
             assert!(processing_rules(&[json!({"rule": rule})]).is_err());
         }

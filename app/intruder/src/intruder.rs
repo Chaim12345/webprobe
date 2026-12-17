@@ -477,6 +477,9 @@ pub const MAX_PAYLOADS: usize = 1_000_000;
 /// few zeros too many must not take the memory of the machine.
 pub const MAX_GENERATED_LEN: usize = 16 << 20;
 const MAX_BLOCKS_BYTES: usize = 256 << 20;
+/// The longest brute forcer payload: a one-symbol charset makes a
+/// payload a length, so the length bounds the bytes of a full set.
+const MAX_BRUTE_LEN: usize = 256;
 /// The most leading zeros a number is padded to.
 const MAX_PAD_DIGITS: usize = 512;
 
@@ -1537,7 +1540,7 @@ fn case_forms(
 fn brute_force(charset: &str, min_len: usize, max_len: usize) -> Vec<String> {
     let alphabet: Vec<char> = charset.chars().collect();
     let n = alphabet.len() as isize;
-    let max_len = max_len.min(MAX_GENERATED_LEN);
+    let max_len = max_len.min(MAX_BRUTE_LEN);
     if n == 0 || max_len == 0 || min_len > max_len {
         return Vec::new();
     }
@@ -1986,7 +1989,7 @@ impl PayloadSource {
                 max_len,
             } => {
                 let n = charset.chars().count();
-                let max_len = (*max_len).min(MAX_GENERATED_LEN);
+                let max_len = (*max_len).min(MAX_BRUTE_LEN);
                 if n == 0 || max_len == 0 || *min_len > max_len {
                     return 0;
                 }
