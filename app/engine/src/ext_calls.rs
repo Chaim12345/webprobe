@@ -1597,6 +1597,10 @@ pub fn dispatch(
                     match_replace_in_scope_only: Some(crate::net::mr_in_scope_only(shared)),
                     ws_match_replace_in_scope_only: Some(shared.ws.rules_in_scope_only.load(Ordering::SeqCst)),
                     strip_ws_extensions: Some(shared.ws.strip_extensions.load(Ordering::SeqCst)),
+                    strip_proxy_headers: Some(crate::net::incoming_request_edits(shared).strip_proxy_headers),
+                    remove_unsupported_encodings: Some(
+                        crate::net::incoming_request_edits(shared).remove_unsupported_encodings,
+                    ),
                 },
             );
             // #633: which tools' traffic updates the cookie jar, and the
@@ -1764,6 +1768,18 @@ pub fn dispatch(
             if let Some(v) = switches.strip_ws_extensions {
                 shared.ws.strip_extensions.store(v, Ordering::SeqCst);
                 switch_parts.push(format!("strip Sec-WebSocket-Extensions {}", if v { "on" } else { "off" }));
+            }
+            if switches.strip_proxy_headers.is_some() || switches.remove_unsupported_encodings.is_some() {
+                let mut edits = crate::net::incoming_request_edits(shared);
+                if let Some(v) = switches.strip_proxy_headers {
+                    edits.strip_proxy_headers = v;
+                    switch_parts.push(format!("strip Proxy-* headers {}", if v { "on" } else { "off" }));
+                }
+                if let Some(v) = switches.remove_unsupported_encodings {
+                    edits.remove_unsupported_encodings = v;
+                    switch_parts.push(format!("remove unsupported encodings {}", if v { "on" } else { "off" }));
+                }
+                crate::net::set_incoming_request_edits(shared, edits);
             }
             // #633: session macros, merged as WebProbe's own project-options
             // load does (a macro of the same name is replaced, others added).

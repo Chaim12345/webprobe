@@ -1217,7 +1217,15 @@ pub struct ProxySwitches {
     pub ws_match_replace_in_scope_only: Option<bool>,
     /// `proxy.miscellaneous.strip_sec_websocket_extensions_headers_in_incoming_requests`
     pub strip_ws_extensions: Option<bool>,
+    /// `proxy.miscellaneous.strip_proxy_headers_in_incoming_requests`
+    pub strip_proxy_headers: Option<bool>,
+    /// `proxy.miscellaneous.remove_unsupported_encodings_from_accept_encoding_headers_in_incoming_requests`
+    pub remove_unsupported_encodings: Option<bool>,
 }
+
+const STRIP_PROXY_HEADERS: &str = "strip_proxy_headers_in_incoming_requests";
+const REMOVE_UNSUPPORTED_ENCODINGS: &str =
+    "remove_unsupported_encodings_from_accept_encoding_headers_in_incoming_requests";
 
 const STRIP_WS_EXTENSIONS: &str = "strip_sec_websocket_extensions_headers_in_incoming_requests";
 
@@ -1241,12 +1249,20 @@ pub fn add_proxy_switches(options: &mut Value, switches: ProxySwitches) {
             Value::Bool(v),
         );
     }
-    if let Some(v) = switches.strip_ws_extensions {
+    for (key, value) in [
+        (STRIP_WS_EXTENSIONS, switches.strip_ws_extensions),
+        (STRIP_PROXY_HEADERS, switches.strip_proxy_headers),
+        (
+            REMOVE_UNSUPPORTED_ENCODINGS,
+            switches.remove_unsupported_encodings,
+        ),
+    ] {
+        let Some(v) = value else { continue };
         let misc = p
             .entry("miscellaneous")
             .or_insert_with(|| Value::Object(Map::new()));
         if let Some(m) = misc.as_object_mut() {
-            m.insert(STRIP_WS_EXTENSIONS.into(), Value::Bool(v));
+            m.insert(key.into(), Value::Bool(v));
         }
     }
 }
@@ -1291,13 +1307,14 @@ pub fn proxy_switches_from_options(json: &Value, notes: &mut Vec<String>) -> Pro
         None => {}
         Some(Value::Object(misc)) => {
             for (key, value) in misc {
-                if key == STRIP_WS_EXTENSIONS {
-                    read_switch(
-                        &format!("miscellaneous.{key}"),
-                        value,
-                        &mut out.strip_ws_extensions,
-                        notes,
-                    );
+                let slot = match key.as_str() {
+                    STRIP_WS_EXTENSIONS => Some(&mut out.strip_ws_extensions),
+                    STRIP_PROXY_HEADERS => Some(&mut out.strip_proxy_headers),
+                    REMOVE_UNSUPPORTED_ENCODINGS => Some(&mut out.remove_unsupported_encodings),
+                    _ => None,
+                };
+                if let Some(slot) = slot {
+                    read_switch(&format!("miscellaneous.{key}"), value, slot, notes);
                 } else {
                     notes.push(format!(
                         "unsupported setting `proxy.miscellaneous.{key}` ignored"

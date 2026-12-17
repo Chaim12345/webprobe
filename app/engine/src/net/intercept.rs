@@ -26,6 +26,9 @@ pub fn intercept_request(
     default_port: u16,
     alive: &dyn Fn() -> bool,
 ) -> (Option<Vec<u8>>, ReqState) {
+    // Burp's proxy.miscellaneous edits of incoming requests come first, so
+    // interception, history and the server all see the edited request.
+    let req = incoming_request_edits(shared).apply(req);
     if !shared.intercept.on.load(Ordering::SeqCst) {
         return (Some(req), ReqState::default());
     }

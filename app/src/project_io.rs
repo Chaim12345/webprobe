@@ -392,6 +392,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         match_replace_disable_out_of_scope: crate::net::mr_in_scope_only(&app.shared),
         strip_sec_websocket_extensions: app.shared.ws.strip_extensions.load(Ordering::SeqCst),
         response_modification: crate::net::response_modification(&app.shared),
+        incoming_request_edits: crate::net::incoming_request_edits(&app.shared),
     };
     let locked_tasks = project::ProjectTasks {
         live_passive_crawl: app.shared.crawl.capture.load(Ordering::SeqCst),

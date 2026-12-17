@@ -6296,3 +6296,52 @@ fn response_modification_rewrites_what_the_client_gets() {
         "{orig}"
     );
 }
+
+/// Burp's default: `Proxy-*` headers and encodings the proxy cannot decode
+/// are removed from an incoming request before the server or history see it.
+#[test]
+fn incoming_proxy_headers_and_unsupported_encodings_are_stripped() {
+    let shared = Shared::in_memory();
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin_port = origin.local_addr().unwrap().port();
+    let ot = std::thread::spawn(move || {
+        let (mut s, _) = origin.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let req = read_request_head(&mut s);
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            .unwrap();
+        req
+    });
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_port = proxy.local_addr().unwrap().port();
+    let sh = shared.clone();
+    let pt = std::thread::spawn(move || {
+        let (s, _) = proxy.accept().unwrap();
+        handle_conn(sh, s);
+    });
+    let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let req = format!(
+        "GET http://127.0.0.1:{origin_port}/p HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\nProxy-Connection: keep-alive\r\nAccept-Encoding: gzip, sdch\r\n\r\n"
+    );
+    client.write_all(req.as_bytes()).unwrap();
+    let mut resp = Vec::new();
+    client.shutdown(std::net::Shutdown::Write).unwrap();
+    client.read_to_end(&mut resp).unwrap();
+    assert!(String::from_utf8_lossy(&resp).starts_with("HTTP/1.1 200"));
+    let upstream = String::from_utf8_lossy(&ot.join().unwrap()).into_owned();
+    assert!(
+        !upstream.to_ascii_lowercase().contains("proxy-connection"),
+        "{upstream}"
+    );
+    assert!(upstream.contains("Accept-Encoding: gzip\r\n"), "{upstream}");
+    pt.join().unwrap();
+    let e = shared.history.snapshot().last().cloned().unwrap();
+    let shown = String::from_utf8_lossy(&e.req_raw).into_owned();
+    assert!(
+        !shown.contains("Proxy-Connection") && !shown.contains("sdch"),
+        "{shown}"
+    );
+}

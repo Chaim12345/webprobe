@@ -1968,6 +1968,13 @@ pub struct ProjectProxy {
     /// proxy.miscellaneous.strip_sec_websocket_extensions_headers_in_incoming_requests.
     #[serde(default = "yes")]
     pub strip_sec_websocket_extensions: bool,
+    /// proxy.miscellaneous: strip Proxy-* headers and unsupported
+    /// Accept-Encoding values from incoming requests (both on, as in Burp).
+    #[serde(
+        default,
+        skip_serializing_if = "crate::net::IncomingRequestEdits::is_default"
+    )]
+    pub incoming_request_edits: crate::net::IncomingRequestEdits,
     /// proxy.response_modification (all off by default, as in Burp).
     #[serde(default)]
     pub response_modification: webprobe_analysis::response_mod::ResponseModification,
@@ -1995,6 +2002,7 @@ impl Default for ProjectProxy {
             ws_intercept_in_scope_only: false,
             strip_sec_websocket_extensions: true,
             response_modification: Default::default(),
+            incoming_request_edits: Default::default(),
         }
     }
 }
@@ -3602,6 +3610,7 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
         .strip_extensions
         .store(data.proxy.strip_sec_websocket_extensions, Ordering::SeqCst);
     crate::net::set_response_modification(shared, data.proxy.response_modification);
+    crate::net::set_incoming_request_edits(shared, data.proxy.incoming_request_edits);
     *shared.egress.tls_bypass.lock() = data.proxy.tls_pass_through.clone();
     shared
         .egress
@@ -4823,6 +4832,10 @@ mod tests {
                 match_replace_disable_out_of_scope: true,
                 ws_intercept_in_scope_only: true,
                 strip_sec_websocket_extensions: false,
+                incoming_request_edits: crate::net::IncomingRequestEdits {
+                    strip_proxy_headers: false,
+                    remove_unsupported_encodings: true,
+                },
                 response_modification: webprobe_analysis::response_mod::ResponseModification {
                     unhide_hidden_form_fields: true,
                     remove_secure_flag_from_cookies: true,

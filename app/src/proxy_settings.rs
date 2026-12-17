@@ -525,6 +525,23 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
         }
     }
     ui.add_space(8.0);
+    heading(ui, "Miscellaneous");
+    {
+        let before = crate::net::incoming_request_edits(&app.shared);
+        let mut m = before;
+        ui.checkbox(
+            &mut m.strip_proxy_headers,
+            "Strip Proxy-* headers in incoming requests",
+        );
+        ui.checkbox(
+            &mut m.remove_unsupported_encodings,
+            "Remove unsupported encodings from Accept-Encoding headers in incoming requests",
+        );
+        if m != before {
+            crate::net::set_incoming_request_edits(&app.shared, m);
+        }
+    }
+    ui.add_space(8.0);
     heading(ui, "TLS pass through");
     ui.label(RichText::new("TLS connections to these hosts are tunnelled without interception (one per line; *.example.com matches subdomains).").size(12.5).color(theme::ink_dim()));
     let mut text = app.shared.egress.tls_bypass.lock().join("\n");
