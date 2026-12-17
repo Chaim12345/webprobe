@@ -1019,6 +1019,24 @@ fn proxy(mut args: Vec<String>) {
     }
     static_js.apply(&shared);
     webprobe_core::scan_config::apply_http_options(&shared, &http);
+    // A --config-file's proxy message handling: response modification,
+    // the miscellaneous switches and the interception rules.
+    for f in &flags.config_files {
+        let Some(json) = std::fs::read_to_string(f)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        else {
+            continue;
+        };
+        let mut notes = Vec::new();
+        let applied = burp_config::apply_proxy_message_options(&json, &shared, &mut notes);
+        if !applied.is_empty() {
+            eprintln!("{f}: applied {}", applied.join(", "));
+        }
+        for n in notes {
+            eprintln!("{f}: {n}");
+        }
+    }
     // A --config-file's target.scope replaces the project's scope.
     if let Some(scope) = config_scope.clone() {
         *shared.scope.lock() = scope;

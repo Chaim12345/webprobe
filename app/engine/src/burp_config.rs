@@ -1123,6 +1123,76 @@ pub fn apply_response_modification_options(
     true
 }
 
+/// Apply the proxy message-handling sections of a project options tree to
+/// `shared`: `proxy.response_modification`, the `proxy.miscellaneous`
+/// switches for incoming requests and error messages, and the request and
+/// response interception rules. For the headless `--config-file`; the
+/// Montoya import applies the same sections itself. Returns one line per
+/// section applied.
+pub fn apply_proxy_message_options(
+    json: &Value,
+    shared: &Shared,
+    notes: &mut Vec<String>,
+) -> Vec<String> {
+    let mut applied = Vec::new();
+    let mut m = crate::net::response_modification(shared);
+    if apply_response_modification_options(json, &mut m, notes) {
+        crate::net::set_response_modification(shared, m);
+        applied.push(format!(
+            "response modification {}",
+            if m.any() { "on" } else { "off" }
+        ));
+    }
+    let switches = proxy_switches_from_options(json, notes);
+    if let Some(v) = switches.match_replace_in_scope_only {
+        crate::net::set_mr_in_scope_only(shared, v);
+    }
+    if let Some(v) = switches.ws_match_replace_in_scope_only {
+        shared
+            .ws
+            .rules_in_scope_only
+            .store(v, std::sync::atomic::Ordering::SeqCst);
+    }
+    if let Some(v) = switches.strip_ws_extensions {
+        shared
+            .ws
+            .strip_extensions
+            .store(v, std::sync::atomic::Ordering::SeqCst);
+    }
+    if switches.strip_proxy_headers.is_some()
+        || switches.remove_unsupported_encodings.is_some()
+        || switches.suppress_error_messages.is_some()
+    {
+        let mut edits = crate::net::incoming_request_edits(shared);
+        if let Some(v) = switches.strip_proxy_headers {
+            edits.strip_proxy_headers = v;
+        }
+        if let Some(v) = switches.remove_unsupported_encodings {
+            edits.remove_unsupported_encodings = v;
+        }
+        if let Some(v) = switches.suppress_error_messages {
+            edits.suppress_error_messages = v;
+        }
+        crate::net::set_incoming_request_edits(shared, edits);
+        applied.push("proxy miscellaneous switches".to_string());
+    }
+    if let Some(rules) = request_intercept_rules_from_options(json, notes) {
+        applied.push(format!("{} request interception rule(s)", rules.len()));
+        *shared.intercept.rules.lock() =
+            webprobe_support::intercept_rules::CompiledInterceptRules::new(rules);
+    }
+    let mut r = shared.intercept.response_rules.lock().rules().clone();
+    if apply_response_intercept_options(json, &mut r, notes) {
+        applied.push(format!(
+            "response interception {}",
+            if r.enabled { "on" } else { "off" }
+        ));
+        *shared.intercept.response_rules.lock() =
+            crate::net::CompiledResponseInterceptRules::new(r);
+    }
+    applied
+}
+
 /// The WebSocket intercept switches an options tree names.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct WsInterceptOptions {
@@ -4010,6 +4080,39 @@ mod intercept_rule_tests {
         );
         assert!(value.remove_all_javascript && !value.remove_object_tags);
         assert_eq!(notes.len(), 2, "{notes:?}");
+    }
+
+    /// The headless `--config-file` path: one call applies every proxy
+    /// message-handling section a tree carries, and nothing else changes.
+    #[test]
+    fn a_config_tree_applies_its_proxy_message_sections() {
+        let shared = crate::net::Shared::in_memory();
+        let mut notes = Vec::new();
+        assert!(apply_proxy_message_options(&json!({"proxy": {}}), &shared, &mut notes).is_empty());
+        let tree = json!({"proxy": {
+            "response_modification": {"remove_all_javascript": true},
+            "miscellaneous": {
+                "strip_proxy_headers_in_incoming_requests": false,
+                "suppress_burp_error_messages_in_browser": true,
+                "use_http_10_in_requests_to_server": true
+            },
+            "intercept_client_requests": {"rules": []},
+            "intercept_server_responses": {"do_intercept": true}
+        }});
+        let applied = apply_proxy_message_options(&tree, &shared, &mut notes);
+        assert_eq!(applied.len(), 4, "{applied:?}");
+        // The switch WebProbe does not model is named.
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].contains("use_http_10_in_requests_to_server"),
+            "{notes:?}"
+        );
+        assert!(crate::net::response_modification(&shared).remove_all_javascript);
+        let edits = crate::net::incoming_request_edits(&shared);
+        assert!(!edits.strip_proxy_headers && edits.remove_unsupported_encodings);
+        assert!(edits.suppress_error_messages);
+        assert!(shared.intercept.rules.lock().rules().is_empty());
+        assert!(shared.intercept.response_rules.lock().rules().enabled);
     }
 
     #[test]
