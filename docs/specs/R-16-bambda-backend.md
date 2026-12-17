@@ -98,3 +98,23 @@ themselves.
 
 Not done: active (per insertion point) checks, and running enabled checks on
 live proxied traffic (they run per scan, not per proxied response).
+
+## Site map filter
+
+A view filter can be filed under the site map (`location: SITEMAP`, as Burp
+writes it). Its script gets `node` (`SiteMapNode`) and `utilities`, as in
+Burp, not `requestResponse`. The backend still evaluates HTTP exchanges, so
+the source is wrapped (`bambda::site_map_filter_source`): `node.url()` is the
+request's URL, `node.requestResponse()` its exchange, and `node.issues()` is
+an empty list, because the rows carry no issues. The Target site map's Bambda
+bar applies it to the proxy items and the crawl items; a crawl item's row id
+has `bambda_rows::SITE_MAP_CRAWL_ID` added, the two number their rows
+separately.
+
+The library also reads Burp's `LOGGER` and `PROXY_WEBSOCKET` locations, and
+the editor lets a view filter or a custom column choose its table. Scripts
+filed under the three exchange tables are offered in all three; a site map
+filter is offered in the site map only.
+
+Not done: `node.issues()`, and a node for a folder or host that has no
+request of its own (Burp calls the script for those too).
