@@ -364,20 +364,44 @@ fn load_burp_configs(
     )
 }
 
+/// A `--config-file`'s message handling, for the proxy and for a scan:
+/// response modification, the miscellaneous switches, the interception
+/// and match and replace rules, streaming responses, session macros and
+/// the cookie jar's tools.
+fn apply_config_message_options(shared: &net::Shared, config_files: &[String]) {
+    for f in config_files {
+        let Some(json) = std::fs::read_to_string(f)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        else {
+            continue;
+        };
+        let mut notes = Vec::new();
+        let applied = burp_config::apply_proxy_message_options(&json, shared, &mut notes);
+        if !applied.is_empty() {
+            eprintln!("{f}: applied {}", applied.join(", "));
+        }
+        for n in notes {
+            eprintln!("{f}: {n}");
+        }
+    }
+}
+
 /// Overlay the loaded scan configurations on the shared scan settings
 /// (Burp applies --config-file before the run starts) and note the keys
 /// WebProbe does not apply.
-fn apply_scan_configs(shared: &net::Shared, configs: &[scan_library::LibraryConfig], proxy: bool) {
+fn apply_scan_configs(
+    shared: &net::Shared,
+    configs: &[scan_library::LibraryConfig],
+    connections: bool,
+) {
     if configs.is_empty() {
         return;
     }
     let refs: Vec<&scan_library::LibraryConfig> = configs.iter().collect();
-    // What load_burp_configs and, for the proxy, the message-handling
-    // pass applied is not listed as left out.
-    let mut applied = scan_library::CONFIG_FILE_APPLIED.to_vec();
-    if proxy {
-        applied.extend_from_slice(scan_library::HEADLESS_PROXY_APPLIED);
-    }
+    // What load_burp_configs and the message-handling pass applied is
+    // not listed as left out.
+    let applied = scan_library::config_file_applied(connections, true);
     for line in scan_library::not_applied_config_file(&refs, &applied) {
         eprintln!("not applied by WebProbe: {line}");
     }
@@ -1095,6 +1119,7 @@ fn proxy(mut args: Vec<String>) {
     }
     // A project options file's own upstream and SOCKS proxies (its
     // `use_user_options` false) win over the user options, as in Burp.
+    let mut config_connections = false;
     for f in &flags.config_files {
         if let Some(json) = std::fs::read_to_string(f)
             .ok()
@@ -1102,6 +1127,7 @@ fn proxy(mut args: Vec<String>) {
         {
             let mut notes = Vec::new();
             if burp_config::apply_project_connections(&json, &shared, &mut notes) {
+                config_connections = true;
                 eprintln!("{f}: applied the project's upstream proxy settings");
             }
             for n in notes {
@@ -1120,24 +1146,7 @@ fn proxy(mut args: Vec<String>) {
     }
     static_js.apply(&shared);
     webprobe_core::scan_config::apply_http_options(&shared, &http);
-    // A --config-file's proxy message handling: response modification,
-    // the miscellaneous switches and the interception rules.
-    for f in &flags.config_files {
-        let Some(json) = std::fs::read_to_string(f)
-            .ok()
-            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
-        else {
-            continue;
-        };
-        let mut notes = Vec::new();
-        let applied = burp_config::apply_proxy_message_options(&json, &shared, &mut notes);
-        if !applied.is_empty() {
-            eprintln!("{f}: applied {}", applied.join(", "));
-        }
-        for n in notes {
-            eprintln!("{f}: {n}");
-        }
-    }
+    apply_config_message_options(&shared, &flags.config_files);
     // A --config-file's target.scope replaces the project's scope.
     if let Some(scope) = config_scope.clone() {
         *shared.scope.lock() = scope;
@@ -1178,7 +1187,7 @@ fn proxy(mut args: Vec<String>) {
         webprobe_core::bcheck_library::library_dir().as_deref(),
     );
     apply_scope_lists(&shared, &scope_lists);
-    apply_scan_configs(&shared, &scan_configs, true);
+    apply_scan_configs(&shared, &scan_configs, config_connections);
     // After the config files' resource pool, so the flag wins.
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
@@ -1625,6 +1634,7 @@ fn scan_urls(mut args: Vec<String>) {
     }
     // A project options file's own upstream and SOCKS proxies (its
     // `use_user_options` false) win over the user options, as in Burp.
+    let mut config_connections = false;
     for f in &flags.config_files {
         if let Some(json) = std::fs::read_to_string(f)
             .ok()
@@ -1632,6 +1642,7 @@ fn scan_urls(mut args: Vec<String>) {
         {
             let mut notes = Vec::new();
             if burp_config::apply_project_connections(&json, &shared, &mut notes) {
+                config_connections = true;
                 eprintln!("{f}: applied the project's upstream proxy settings");
             }
             for n in notes {
@@ -1657,6 +1668,7 @@ fn scan_urls(mut args: Vec<String>) {
     // A --config-file's http.http2.enable_http2 gates Hidden HTTP/2 here
     // too, not only in proxy mode.
     webprobe_core::scan_config::apply_http_options(&shared, &http);
+    apply_config_message_options(&shared, &flags.config_files);
     // A --config-file's target.scope replaces the project's scope.
     if let Some(scope) = config_scope.clone() {
         *shared.scope.lock() = scope;
@@ -1697,7 +1709,7 @@ fn scan_urls(mut args: Vec<String>) {
         webprobe_core::bcheck_library::library_dir().as_deref(),
     );
     apply_scope_lists(&shared, &scope_lists);
-    apply_scan_configs(&shared, &scan_configs, false);
+    apply_scan_configs(&shared, &scan_configs, config_connections);
     // After the config files' resource pool, so the flag wins.
     if let Some(n) = scan_concurrency {
         shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);

@@ -1129,8 +1129,8 @@ pub fn apply_response_modification_options(
 /// response interception rules, the HTTP and WebSocket match and replace
 /// rules, the WebSocket interception switches, streaming responses,
 /// session macros and the tools the cookie jar is updated from. For
-/// `--config-file`, headless and desktop; the Montoya import applies the
-/// same sections itself. Returns one line per
+/// the headless `--config-file` (proxy and scan); the Montoya import
+/// applies the same sections itself. Returns one line per
 /// section applied.
 pub fn apply_proxy_message_options(
     json: &Value,
@@ -1223,21 +1223,6 @@ pub fn apply_proxy_message_options(
             rules.len()
         ));
         *shared.ws.rules.lock() = webprobe_session::ws_rules::CompiledWsRules::new(rules);
-    }
-    if let Some(v) = switches.match_replace_in_scope_only {
-        crate::net::set_mr_in_scope_only(shared, v);
-    }
-    if let Some(v) = switches.ws_match_replace_in_scope_only {
-        shared
-            .ws
-            .rules_in_scope_only
-            .store(v, std::sync::atomic::Ordering::SeqCst);
-    }
-    if let Some(v) = switches.strip_ws_extensions {
-        shared
-            .ws
-            .strip_extensions
-            .store(v, std::sync::atomic::Ordering::SeqCst);
     }
     if let Some(w) = ws_intercept_from_options(json, notes) {
         for (value, flag) in [
@@ -3118,12 +3103,16 @@ pub fn apply_project_connections(json: &Value, shared: &Shared, notes: &mut Vec<
     if own.is_empty() {
         return false;
     }
+    // A section with no server list or SOCKS host names nothing to use.
+    let names_one = own
+        .values()
+        .any(|v| v.get("servers").is_some_and(Value::is_array) || v.get("host").is_some());
     let mut rules = shared.egress.rules.lock().clone();
     let mut global = shared.egress.upstream.lock().clone();
     apply_connections(&Value::Object(own), &mut rules, &mut global, notes);
     *shared.egress.rules.lock() = rules;
     *shared.egress.upstream.lock() = global;
-    true
+    names_one
 }
 /// A stable positive id for a macro named `name` (Burp writes a random
 /// 64-bit `serial_number`; WebProbe keeps none, so one is derived).
