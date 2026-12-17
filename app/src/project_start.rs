@@ -349,6 +349,13 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     );
                 }
             });
+            ui.label(
+                RichText::new(
+                    "A file name ending in .wpdb is stored as a database: each save writes only the history items that changed, and the 1 GB project limit does not apply.",
+                )
+                .size(12.0)
+                .color(theme::ink_dim()),
+            );
             if let Some((p, r)) = &app.proj.chooser.checked {
                 let (text, colour) = match r {
                     Ok(s) => (format!("{p}: {}", summary_line(s)), theme::ink_dim()),
