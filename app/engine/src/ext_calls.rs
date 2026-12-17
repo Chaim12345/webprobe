@@ -1610,6 +1610,16 @@ pub fn dispatch(
                     suppress_error_messages: Some(
                         crate::net::incoming_request_edits(shared).suppress_error_messages,
                     ),
+                    use_http1_keep_alive: Some(
+                        crate::net::incoming_request_edits(shared).use_http1_keep_alive,
+                    ),
+                    connection_close_on_responses: Some(
+                        crate::net::incoming_request_edits(shared).connection_close_on_responses,
+                    ),
+                    disable_logging: Some(crate::net::incoming_request_edits(shared).disable_logging),
+                    disable_out_of_scope_logging: Some(
+                        crate::net::incoming_request_edits(shared).disable_out_of_scope_logging,
+                    ),
                 },
             );
             // #633: which tools' traffic updates the cookie jar, and the
@@ -1781,8 +1791,21 @@ pub fn dispatch(
             if switches.strip_proxy_headers.is_some()
                 || switches.remove_unsupported_encodings.is_some()
                 || switches.suppress_error_messages.is_some()
+                || switches.use_http1_keep_alive.is_some()
+                || switches.connection_close_on_responses.is_some()
+                || switches.disable_logging.is_some()
+                || switches.disable_out_of_scope_logging.is_some()
             {
                 let mut edits = crate::net::incoming_request_edits(shared);
+                let before = edits;
+                switches.apply_more(&mut edits);
+                if edits != before {
+                    switch_parts.push("proxy logging and Connection: close switches".to_string());
+                }
+                if let Some(v) = switches.use_http1_keep_alive {
+                    edits.use_http1_keep_alive = v;
+                    switch_parts.push(format!("proxy HTTP/1 keep-alive {}", if v { "on" } else { "off" }));
+                }
                 if let Some(v) = switches.strip_proxy_headers {
                     edits.strip_proxy_headers = v;
                     switch_parts.push(format!("strip Proxy-* headers {}", if v { "on" } else { "off" }));

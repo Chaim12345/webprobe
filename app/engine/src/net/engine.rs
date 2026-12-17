@@ -408,6 +408,36 @@ pub fn upstream_target(shared: &Shared, host: &str, port: u16) -> (String, u16) 
         .unwrap_or_else(|| (host.to_string(), port))
 }
 
+/// The send context of a proxied request: the thread's own, with the
+/// Proxy's keep-alive switch (Burp's `proxy.miscellaneous.use_http1_keep_alive`,
+/// on by default) deciding connection reuse unless the context already
+/// carries a choice. The other tools keep following the project's
+/// `http.http1.enable_keep_alive`.
+fn proxy_send_context(shared: &Shared) -> SendContext {
+    let mut ctx = SendContext::capture();
+    let keep = super::incoming_request_edits(shared).use_http1_keep_alive;
+    match ctx.http2.as_mut() {
+        Some(choice) => {
+            choice.reuse.h1.get_or_insert(keep);
+            choice.reuse.h2.get_or_insert(keep);
+        }
+        None => {
+            ctx.http2 = Some(super::Http2Choice {
+                want_h2: None,
+                // As with no choice at all: no Connection header over HTTP/2.
+                strip_connection: true,
+                force_h2: false,
+                force_h3: false,
+                reuse: super::ConnReuse {
+                    h1: Some(keep),
+                    h2: Some(keep),
+                },
+            });
+        }
+    }
+    ctx
+}
+
 /// The narrow inbound guard at the forwarding boundary. A request whose
 /// framing is ambiguous (see `strict_request::inbound_ambiguity`) gets
 /// 400 and the connection closes before any upstream bytes are sent. The
@@ -1021,6 +1051,9 @@ pub fn report_stream_skips(shared: &Shared, host: &str, url: &str, head: &[u8], 
     if super::response_modification(shared).any() {
         reasons.push("response modification rules");
     }
+    if super::incoming_request_edits(shared).connection_close_on_responses {
+        reasons.push("Connection: close on responses");
+    }
     if !shared.ext_hooks.lock().active_hooks().is_empty() {
         reasons.push("extension response handlers");
     }
@@ -1411,7 +1444,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     let up = if use_tls {
         send_tls_raw_with(
             shared,
-            &SendContext::capture(),
+            &proxy_send_context(shared),
             &up_host,
             up_port,
             &req_out,
@@ -1420,7 +1453,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     } else {
         send_raw_with(
             shared,
-            &SendContext::capture(),
+            &proxy_send_context(shared),
             &up_host,
             up_port,
             &req_out,
@@ -1512,6 +1545,9 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             let response_mod = super::response_modification(shared);
             if response_mod.any() {
                 resp = response_mod.apply(&resp);
+            }
+            if super::incoming_request_edits(shared).connection_close_on_responses {
+                resp = super::conn_reuse::set_connection(&resp, "close");
             }
             if !shared.ext_handle_response(
                 &webprobe_support::ext::HttpService::new(&host, port, use_tls),

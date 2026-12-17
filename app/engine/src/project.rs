@@ -2588,6 +2588,14 @@ pub struct SiteFilterRules {
     /// by_annotation
     pub only_commented: bool,
     pub only_highlighted: bool,
+    /// by_folders.hide_empty_folders (on): a folder whose items are all
+    /// filtered out is not shown.
+    #[serde(default = "site_filter_true")]
+    pub hide_empty_folders: bool,
+}
+
+fn site_filter_true() -> bool {
+    true
 }
 
 impl Default for SiteFilterRules {
@@ -2608,6 +2616,7 @@ impl Default for SiteFilterRules {
             only_parameterized: false,
             only_commented: false,
             only_highlighted: false,
+            hide_empty_folders: true,
         }
     }
 }
@@ -4955,6 +4964,10 @@ mod tests {
                     strip_proxy_headers: false,
                     remove_unsupported_encodings: true,
                     suppress_error_messages: true,
+                    use_http1_keep_alive: false,
+                    connection_close_on_responses: true,
+                    disable_logging: false,
+                    disable_out_of_scope_logging: true,
                 },
                 response_modification: webprobe_analysis::response_mod::ResponseModification {
                     unhide_hidden_form_fields: true,

@@ -1111,7 +1111,9 @@ fn proxy(mut args: Vec<String>) {
     }
     let mut printer = BambdaPrint::new(bambda_filter.as_deref(), bambda_column.as_deref());
     let check = BambdaPrint::load(bambda_check_file.as_deref(), Kind::PassiveCheck);
-    let mut printed = 0usize;
+    // The rows printed so far, as `rows_since` wants them: the count and
+    // the id of the last one.
+    let (mut printed, mut printed_id) = (0usize, 0u64);
     // AR-06: the engine's wake-up call ends the wait below as soon as there
     // is something new, instead of this loop looking every 200 ms.
     let (woken_tx, woken) = std::sync::mpsc::channel::<()>();
@@ -1122,14 +1124,18 @@ fn proxy(mut args: Vec<String>) {
         // Only when there is something new: an idle proxy no longer copies
         // its whole history five times a second.
         if shared.history.len() != printed {
-            // Copy the new rows out first: printing to a slow pipe must not
-            // hold the history lock every proxy thread needs to record.
-            let (fresh, total) = {
-                let history = shared.history.snapshot();
-                let total = history.len();
-                (history.into_iter().skip(printed).collect::<Vec<_>>(), total)
+            // Copy only the new rows out, and before printing: a slow pipe
+            // must not hold the history lock every proxy thread needs to
+            // record, and copying the whole history for each new row made a
+            // busy proxy slower the longer it ran. Rows removed meanwhile
+            // (nothing in a headless run does that) are not printed twice.
+            let (rows, total, last_id, resynced) = shared.history.rows_since(printed, printed_id);
+            let fresh: Vec<_> = if resynced {
+                rows.into_iter().skip(printed).collect()
+            } else {
+                rows
             };
-            printed = total;
+            (printed, printed_id) = (total, last_id);
             for row in printer.render(&fresh) {
                 println!("{row}");
             }

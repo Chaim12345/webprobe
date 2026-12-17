@@ -41,6 +41,9 @@ pub struct PassiveCtx<'a> {
     /// Issues of the password-tracking analysis (burp.Zcn0), computed once
     /// per response and handed out by the three units that report them.
     pub password: std::cell::OnceCell<Vec<ScanIssue>>,
+    /// The page's links, parsed once and shared by the checks that read
+    /// them (see `pack::links`).
+    pub links: std::cell::OnceCell<Vec<super::pack::Link>>,
 }
 
 impl<'a> PassiveCtx<'a> {
@@ -82,6 +85,7 @@ impl<'a> PassiveCtx<'a> {
             ),
             static_js: std::cell::OnceCell::new(),
             password: std::cell::OnceCell::new(),
+            links: std::cell::OnceCell::new(),
         }
     }
 }
@@ -1133,12 +1137,18 @@ fn error_signatures(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
     if cx.binary {
         return;
     }
-    for (sig, name) in ERROR_SIGNATURES {
-        if cx
-            .body
-            .windows(sig.len())
-            .any(|w| w.eq_ignore_ascii_case(sig.as_bytes()))
-        {
+    // The signatures are ASCII, so finding one in the body whatever its
+    // case is finding its lowercase form in the lowercased text: the lossy
+    // UTF-8 conversion keeps every ASCII byte and never joins two of them.
+    static LOWERED: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    let lowered = LOWERED.get_or_init(|| {
+        ERROR_SIGNATURES
+            .iter()
+            .map(|(sig, _)| sig.to_ascii_lowercase())
+            .collect()
+    });
+    for ((sig, name), low_sig) in ERROR_SIGNATURES.iter().zip(lowered) {
+        if cx.low.contains(low_sig.as_str()) {
             v.push(mk(
                 "medium",
                 name,
@@ -1420,6 +1430,101 @@ mod tests {
     }
 
     const STRICT: &str = "default-src 'none'; script-src 'nonce-abcdefghijklmnopqrstuv'; style-src 'self'; frame-ancestors 'none'; form-action 'self'";
+
+    /// Not a test of behaviour: prints what each passive check costs on a
+    /// large HTML page, slowest first. Run with
+    /// `cargo test --release -p webprobe-engine --lib passive_check_cost -- --ignored --nocapture`.
+    #[test]
+    #[ignore = "a timing report, run by hand"]
+    fn passive_check_cost_on_a_large_page() {
+        let row = "<div class=row><a href=\"/x?id=1\">row</a> lorem ipsum dolor sit amet</div>\n";
+        let body = format!("<html><body>{}</body></html>", row.repeat(3000));
+        let resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let e = HistEntry {
+            method: "GET".into(),
+            host: "bench.example".into(),
+            port: 80,
+            path: "/big".into(),
+            status: "200".into(),
+            req_raw: b"GET /big HTTP/1.1\r\nHost: bench.example\r\n\r\n"
+                .to_vec()
+                .into(),
+            resp_raw: Some(resp.into_bytes().into()),
+            ..Default::default()
+        };
+        let state = webprobe_scan_state::passive_state::PassiveState::default();
+        let all = |_: &str| true;
+        const RUNS: u32 = 20;
+        // Warm the lazily built tables so they are not charged to a check.
+        run_passive_budgeted(&e, &all, Some(&state), std::time::Duration::from_secs(1));
+        let t = std::time::Instant::now();
+        for _ in 0..RUNS {
+            let resp = e.resp_raw.as_ref().unwrap();
+            std::hint::black_box(PassiveCtx::new(&e, resp, Some(&state), &all));
+        }
+        let ctx_cost = t.elapsed() / RUNS;
+        let resp = e.resp_raw.as_ref().unwrap();
+        let cx = PassiveCtx::new(&e, resp, Some(&state), &all);
+        let mut rows: Vec<(std::time::Duration, &str)> = PASSIVE_CHECKS
+            .iter()
+            .map(|c| {
+                let t = std::time::Instant::now();
+                for _ in 0..RUNS {
+                    let mut v = Vec::new();
+                    (c.run)(&cx, &mut v);
+                    std::hint::black_box(v);
+                }
+                (t.elapsed() / RUNS, c.id())
+            })
+            .collect();
+        rows.sort_by_key(|r| std::cmp::Reverse(r.0));
+        let total: std::time::Duration = rows.iter().map(|r| r.0).sum();
+        println!("context {ctx_cost:?}; {} checks {total:?}", rows.len());
+        for (d, id) in rows.iter().take(25) {
+            println!("{d:>12?}  {id}");
+        }
+    }
+
+    /// An error signature is found whatever its case, in a body that is
+    /// not valid UTF-8 too, and every signature is ASCII (the search of the
+    /// lowercased text relies on that).
+    #[test]
+    fn error_signatures_match_any_case_in_any_text_body() {
+        assert!(ERROR_SIGNATURES.iter().all(|(sig, _)| sig.is_ascii()));
+        let mut body =
+            b"<p>caf\xe9 \xff\xfe you have an error in your sql SYNTAX near</p>".to_vec();
+        body.extend_from_slice(b"<pre>TRACEBACK (MOST RECENT CALL LAST)</pre>");
+        let mut resp = format!(
+            "HTTP/1.1 500 Internal Server Error\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        resp.extend_from_slice(&body);
+        let e = HistEntry {
+            method: "GET".into(),
+            host: "x.test".into(),
+            port: 80,
+            path: "/".into(),
+            status: "500".into(),
+            req_raw: b"GET / HTTP/1.1\r\nHost: x.test\r\n\r\n".to_vec().into(),
+            resp_raw: Some(resp.into()),
+            ..Default::default()
+        };
+        let names: Vec<String> = run_passive(&e, &|id| id == "passive.error-signatures")
+            .into_iter()
+            .map(|i| i.name)
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "SQL error message in response",
+                "Python stack trace disclosed in response"
+            ]
+        );
+    }
 
     #[test]
     fn registry_lists_every_passive_unit_once() {

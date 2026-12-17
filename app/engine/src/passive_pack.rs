@@ -245,7 +245,11 @@ fn link_attrs(tag: &str) -> &'static [&'static str] {
 /// The links of an HTML response. Comments and the contents of script and
 /// style elements are not markup. A `<base href>` changes the base of the
 /// links after it (burp.Zeyc case 6).
-pub fn links(cx: &PassiveCtx) -> Vec<Link> {
+pub fn links<'c>(cx: &'c PassiveCtx) -> &'c [Link] {
+    cx.links.get_or_init(|| parse_links(cx))
+}
+
+fn parse_links(cx: &PassiveCtx) -> Vec<Link> {
     let mut out = Vec::new();
     if !cx.html {
         return out;
@@ -631,10 +635,10 @@ pub fn cross_domain_script(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
     let c = CH_CROSS_DOMAIN_SCRIPT;
     let host = cx.e.host.to_lowercase();
     let mut by_host: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
-    for l in links(cx).into_iter().filter(|l| l.tag == "script") {
+    for l in links(cx).iter().filter(|l| l.tag == "script") {
         let h = url_host(&l.url);
         if other_domain(&host, &h) {
-            by_host.entry(h).or_default().insert(l.url);
+            by_host.entry(h).or_default().insert(l.url.clone());
         }
     }
     for (h, urls) in by_host {
@@ -716,13 +720,13 @@ fn password_issues(cx: &PassiveCtx) -> Vec<ScanIssue> {
     let links = links(cx);
     if !submitted.is_empty() {
         for s in submitted {
-            if let Some(i) = password_steps(cx, &s, true, &links) {
+            if let Some(i) = password_steps(cx, &s, true, links) {
                 out.push(i);
             }
         }
     } else {
         for (_, s) in state.submitted_on(&host) {
-            if let Some(i) = password_steps(cx, &s, false, &links) {
+            if let Some(i) = password_steps(cx, &s, false, links) {
                 out.push(i);
             }
         }
@@ -1374,10 +1378,13 @@ pub fn db_strings(b: &[u8]) -> (Vec<String>, u32) {
     };
     let mut i = 0;
     while n >= 20 && i < n - 20 {
+        // Every start word begins with d, p or s: test that byte before
+        // comparing the words.
         let Some(start) = (i..n).find(|&k| {
-            DB_STARTS
-                .iter()
-                .any(|p| b.len() >= k + p.len() && b[k..k + p.len()].eq_ignore_ascii_case(p))
+            matches!(b[k] | 0x20, b'd' | b'p' | b's')
+                && DB_STARTS
+                    .iter()
+                    .any(|p| b.len() >= k + p.len() && b[k..k + p.len()].eq_ignore_ascii_case(p))
         }) else {
             break;
         };
@@ -1611,7 +1618,7 @@ pub fn cross_domain_referer(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
         let safe_attr = attr(low_tag, tag, "referrerpolicy")
             .is_some_and(|p| REFERRER_SAFE.contains(&p.trim().to_ascii_lowercase().as_str()));
         if !no_referrer && !safe_attr {
-            by_host.entry(h).or_default().insert(l.url);
+            by_host.entry(h).or_default().insert(l.url.clone());
         }
     }
     let page = util::html_encode(&page_url(cx.e));

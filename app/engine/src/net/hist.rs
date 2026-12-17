@@ -208,6 +208,27 @@ pub fn record_entry_verbatim(
             jar.update_from_response(&host, &path_of(&parts), r, util::now_secs());
         }
     }
+    // Proxy > Miscellaneous: no logging at all, or none out of scope
+    // (Burp's `disable_logging_to_history_and_site_map` and
+    // `disable_out_of_scope_logging_to_history_and_site_map`). Only proxied
+    // traffic comes through here with `scan` set; nothing is stored, shown
+    // or audited for it, and there is no row id.
+    if scan {
+        let misc = super::incoming_request_edits(shared);
+        if misc.disable_logging
+            || (misc.disable_out_of_scope_logging && {
+                let origin = history_host(&HistEntry {
+                    host: host.clone(),
+                    port,
+                    https,
+                    ..Default::default()
+                });
+                !shared.scope.lock().in_scope(&(origin + &path_of(&parts)))
+            })
+        {
+            return 0;
+        }
+    }
     let id = shared.ids.next_id.fetch_add(1, Ordering::SeqCst);
     let status = resp
         .as_ref()
@@ -548,9 +569,14 @@ crate::net::tool_slot!(
 fn crawl_process(shared: &Shared, e: &HistEntry) {
     let origin = history_host(e);
     if let (Some(resp), Some(hooks)) = (&e.resp_raw, scan_hooks()) {
-        let mut links = shared.crawl.links.lock();
-        for path in hooks.crawl_links(&origin, &e.path, resp) {
-            links.insert((origin.clone(), path));
+        // Parse first, lock after: every proxy thread records through this
+        // lock, and parsing a large page under it made them queue.
+        let found = hooks.crawl_links(&origin, &e.path, resp);
+        if !found.is_empty() {
+            let mut links = shared.crawl.links.lock();
+            for path in found {
+                links.insert((origin.clone(), path));
+            }
         }
     }
     // #1329: the crawl's "Items added to site map" panel lists the

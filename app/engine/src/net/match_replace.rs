@@ -143,8 +143,8 @@ pub fn set_response_modification(
         .lock() = value;
 }
 
-/// Two of Burp's `proxy.miscellaneous` switches for incoming requests,
-/// both on by default as in Burp 2026.11.3's `ProjectDefaults.json`.
+/// Burp's `proxy.miscellaneous` switches WebProbe acts on, with the
+/// defaults of Burp 2026.11.3's `ProjectDefaults.json`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct IncomingRequestEdits {
@@ -158,6 +158,20 @@ pub struct IncomingRequestEdits {
     /// cannot be reached the client's connection is closed with no error
     /// response from the proxy.
     pub suppress_error_messages: bool,
+    /// `use_http1_keep_alive` (on): the proxy keeps the browser's
+    /// connection and its connections to servers open between requests.
+    /// This is the Proxy's own switch; the other tools follow the
+    /// project's `http.http1.enable_keep_alive`, which is off by default.
+    pub use_http1_keep_alive: bool,
+    /// `set_connection_close_header_on_responses` (off): responses go to
+    /// the client with `Connection: close`, and its connection is closed.
+    pub connection_close_on_responses: bool,
+    /// `disable_logging_to_history_and_site_map` (off): proxied exchanges
+    /// are not recorded.
+    pub disable_logging: bool,
+    /// `disable_out_of_scope_logging_to_history_and_site_map` (off):
+    /// exchanges outside the target scope are not recorded.
+    pub disable_out_of_scope_logging: bool,
 }
 
 impl Default for IncomingRequestEdits {
@@ -166,6 +180,10 @@ impl Default for IncomingRequestEdits {
             strip_proxy_headers: true,
             remove_unsupported_encodings: true,
             suppress_error_messages: false,
+            use_http1_keep_alive: true,
+            connection_close_on_responses: false,
+            disable_logging: false,
+            disable_out_of_scope_logging: false,
         }
     }
 }

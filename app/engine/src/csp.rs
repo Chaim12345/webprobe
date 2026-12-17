@@ -531,8 +531,10 @@ fn applies(cx: &PassiveCtx) -> bool {
     } else {
         webprobe_support::mime::burp_mime(&cx.ct, &[])
     };
-    let sniffed = webprobe_support::mime::burp_mime("", cx.body);
-    stated.is_empty() || matches!(stated, "HTML" | "text") || sniffed == "HTML"
+    // The body is sniffed only when the stated type does not already decide.
+    stated.is_empty()
+        || matches!(stated, "HTML" | "text")
+        || webprobe_support::mime::burp_mime("", cx.body) == "HTML"
 }
 
 fn policy(cx: &PassiveCtx) -> Option<Csp> {

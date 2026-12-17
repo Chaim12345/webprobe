@@ -103,7 +103,10 @@ impl ProxyHistory {
 
     /// The entry with `id`.
     pub fn get(&self, id: u64) -> Option<HistEntry> {
-        self.rows.lock().iter().find(|e| e.id == id).cloned()
+        // Newest first: nearly every lookup is for a row just recorded
+        // (live tasks, the crawl queue), and proxy threads wait for this
+        // lock.
+        self.rows.lock().iter().rev().find(|e| e.id == id).cloned()
     }
 
     /// The newest entry.
