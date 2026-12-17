@@ -417,6 +417,19 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
         super::catalog::call(&shared, 1, "test", "goal", &[], name, args)
     };
 
+    // Settings round-trip. Before any task is started: a task puts its own
+    // copy of the scanner settings in force when its thread runs, which
+    // under load can be after a later `settings_set`.
+    let set = call("settings_set", json!({"speed": 2, "concurrency": 3}));
+    assert_eq!(set["ok"], true, "{set}");
+    let settings = set["content"]
+        .as_str()
+        .unwrap()
+        .parse::<serde_json::Value>()
+        .unwrap();
+    assert_eq!(settings["speed"], 2);
+    assert_eq!(settings["concurrency"], 3);
+
     // The new tools are advertised alongside the probe tools.
     let listed = super::catalog::list();
     let names: Vec<&str> = listed["tools"]
@@ -579,17 +592,6 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
     let deleted = call("repeater_delete", json!({"id": tab_id}));
     assert_eq!(deleted["ok"], true, "{deleted}");
     assert_eq!(shared.repeaters.lock().len(), 1);
-
-    // Settings round-trip.
-    let set = call("settings_set", json!({"speed": 2, "concurrency": 3}));
-    assert_eq!(set["ok"], true, "{set}");
-    let settings = set["content"]
-        .as_str()
-        .unwrap()
-        .parse::<serde_json::Value>()
-        .unwrap();
-    assert_eq!(settings["speed"], 2);
-    assert_eq!(settings["concurrency"], 3);
 
     // Project save/open round-trip.
     let path = std::env::temp_dir().join("artex-ops-test.wp");
