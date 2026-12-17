@@ -269,6 +269,72 @@ pub fn record_audit(
     append_event(&pdir, &mut meta, &event)
 }
 
+/// What an audit query selects (design §7 read path): records after
+/// `after`, by user, op and item, at most `limit`.
+#[derive(Debug, Default)]
+pub struct AuditQuery {
+    pub after: u64,
+    pub user: Option<String>,
+    pub op: Option<String>,
+    pub item_uuid: Option<String>,
+    pub limit: usize,
+}
+
+/// The project's audit records that `q` selects, in sequence order, and
+/// the cursor for the next page (the last record's seq) when more match.
+/// A torn final line (a crash mid-append) is skipped.
+pub fn read_audit(
+    data_dir: &Path,
+    project_id: &str,
+    q: &AuditQuery,
+) -> Result<(Vec<serde_json::Value>, Option<u64>), StoreError> {
+    if !valid_project_id(project_id) {
+        return Err(StoreError::NotFound(project_id.to_string()));
+    }
+    let path = projects_dir(data_dir).join(project_id).join(AUDIT_FILE);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(t) => t,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+        Err(e) => return Err(io("read", &path)(e)),
+    };
+    let field =
+        |r: &serde_json::Value, k: &str| r.get(k).and_then(|v| v.as_str()).map(str::to_string);
+    let mut out = Vec::new();
+    let mut more = false;
+    for line in text.lines() {
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
+            continue;
+        };
+        let seq = record.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
+        if seq <= q.after
+            || q.user
+                .as_ref()
+                .is_some_and(|u| field(&record, "user").as_ref() != Some(u))
+            || q.op
+                .as_ref()
+                .is_some_and(|o| field(&record, "op").as_ref() != Some(o))
+            || q.item_uuid
+                .as_ref()
+                .is_some_and(|i| field(&record, "item_uuid").as_ref() != Some(i))
+        {
+            continue;
+        }
+        if out.len() == q.limit {
+            more = true;
+            break;
+        }
+        out.push(record);
+    }
+    let next = more
+        .then(|| {
+            out.last()
+                .and_then(|r| r.get("seq"))
+                .and_then(|v| v.as_u64())
+        })
+        .flatten();
+    Ok((out, next))
+}
+
 /// Grant or change a project role (the membership endpoint of a later
 /// slice drives this; tests use it directly).
 pub fn set_role(

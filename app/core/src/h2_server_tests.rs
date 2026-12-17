@@ -840,6 +840,7 @@ fn repeater_sends_with_the_protocol_the_request_asks_for() {
             want_h2: want,
             strip_connection: true,
             force_h2: false,
+            force_h3: false,
             reuse: Default::default(),
         });
         let up = crate::net::send_tls_raw(

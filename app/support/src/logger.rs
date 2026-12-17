@@ -88,6 +88,9 @@ pub struct LogEntry {
     /// `timingData()` on a Logger item). Tool rows carry their own; rows
     /// mirrored from Proxy history read the history item's.
     pub timing: Option<crate::hist::Timing>,
+    /// The scan task whose Scanner sent this row, 0 for none: a task's
+    /// own Logger on the Dashboard shows only its rows, as Burp's does.
+    pub task: u64,
 }
 
 /// Filter applied to the log view. All set fields must match.

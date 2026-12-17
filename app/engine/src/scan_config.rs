@@ -19,6 +19,10 @@ pub struct ProjectScanner {
     /// AR-05: insertion points audited at once (absent: Burp's 10).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub concurrency: Option<usize>,
+    /// The default resource pool's delay and back-off settings (absent:
+    /// Burp's defaults).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resource_pool: Option<crate::resource_pool::PoolOptions>,
     /// Check ids switched off in the scan configuration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_checks: Vec<String>,
@@ -65,6 +69,427 @@ pub struct ProjectScanner {
     /// R-14: BCheck definition sources loaded in the Extensions tab.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bchecks: Vec<String>,
+    /// #1303: Burp's scanner.ignored_insertion_points object when a
+    /// configuration replaced the built-in lists (absent: Burp's defaults).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ignored_insertion_points: Option<serde_json::Value>,
+    /// #1303: max_insertion_points_per_base_request when not Burp's 30.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_insertion_points: Option<usize>,
+    /// Burp 2026.11's create_insertion_points_for_all_array_elements, when on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub all_array_elements: bool,
+    /// scanner.audit_project_option_overrides when it overrides anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_timeouts: Option<TimeoutOverrides>,
+    /// crawler.crawl_project_option_overrides when it overrides anything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crawl_timeouts: Option<TimeoutOverrides>,
+    /// scanner.error_handling when not Burp's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_errors: Option<AuditErrorHandling>,
+    /// crawler.error_handling when not Burp's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crawl_errors: Option<CrawlErrorHandling>,
+    /// crawler.crawl_optimization.crawl_strategy when not "normal".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crawl_strategy: Option<String>,
+    /// scanner.frequently_occurring_insertion_points when not Burp's
+    /// defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub frequent_points: Option<FrequentPoints>,
+    /// scanner.audit_optimization's switches when not Burp's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audit_optimization: Option<AuditOptimization>,
+    /// Dynamic JavaScript analysis when not Burp's defaults.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dynamic_js: Option<DynamicJs>,
+    /// scanner.audit_optimization.maximum_crawl_and_audit_time, when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_task_minutes: Option<u64>,
+    /// scanner.audit_optimization.maintain_session, when off.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub maintain_session: Option<bool>,
+    /// scanner.modifying_parameter_locations when any move is on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub param_moves: Option<ParamMoves>,
+    /// Stored DOM-based variants, when on (off by default).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stored_dom: Option<bool>,
+}
+
+/// `scanner.javascript_analysis.use_dynamic_analysis` and
+/// `max_dynamic_time_per_item` (seconds; Burp's defaults: on, 30). Dynamic
+/// analysis is the DOM checks' run of the page in Chromium; 0 seconds runs
+/// none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DynamicJs {
+    pub on: bool,
+    pub seconds: u64,
+}
+
+impl Default for DynamicJs {
+    fn default() -> Self {
+        DynamicJs {
+            on: true,
+            seconds: 30,
+        }
+    }
+}
+
+impl DynamicJs {
+    /// Whether the DOM checks run the page at all.
+    pub fn runs(self) -> bool {
+        self.on && self.seconds > 0
+    }
+
+    /// How long a probe watches the running page: WebProbe's 2.5 s, or
+    /// less when the per-item time is shorter.
+    pub fn watch(self) -> std::time::Duration {
+        std::time::Duration::from_millis(2500).min(std::time::Duration::from_secs(self.seconds))
+    }
+}
+
+/// `scanner.error_handling` ("Handling application errors during audit"):
+/// what a run does about requests that time out or fail to connect. Zero
+/// turns a limit off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditErrorHandling {
+    /// Consecutive failed audit checks before the rest of an insertion
+    /// point's checks are skipped.
+    pub skip_point_after: u64,
+    /// Consecutive failed insertion points before the rest are skipped and
+    /// the audit item is failed.
+    pub fail_item_after: u64,
+    /// Passes over the failed audit items once the others are done.
+    pub follow_up_passes: u64,
+    /// Consecutive failed audit items before the task pauses.
+    pub pause_after_items: u64,
+    /// Percentage of failed audit items before the task pauses.
+    pub pause_after_percent: u64,
+}
+
+impl Default for AuditErrorHandling {
+    fn default() -> Self {
+        AuditErrorHandling {
+            skip_point_after: 2,
+            fail_item_after: 2,
+            follow_up_passes: 1,
+            pause_after_items: 60,
+            pause_after_percent: 0,
+        }
+    }
+}
+
+impl AuditErrorHandling {
+    const KEYS: [&'static str; 5] = [
+        "consecutive_audit_check_failures_to_skip_insertion_point",
+        "consecutive_insertion_point_failures_to_fail_audit_item",
+        "number_of_follow_up_passes",
+        "pause_task_failed_audit_item_count",
+        "pause_task_failed_audit_item_percentage",
+    ];
+
+    fn slots(&mut self) -> [&mut u64; 5] {
+        [
+            &mut self.skip_point_after,
+            &mut self.fail_item_after,
+            &mut self.follow_up_passes,
+            &mut self.pause_after_items,
+            &mut self.pause_after_percent,
+        ]
+    }
+
+    /// Burp's object over `self`: absent or non-numeric keys keep theirs.
+    pub fn from_tree(mut self, v: &serde_json::Value) -> Self {
+        for (k, slot) in Self::KEYS.iter().zip(self.slots()) {
+            if let Some(n) = v.get(*k).and_then(serde_json::Value::as_u64) {
+                *slot = n;
+            }
+        }
+        self.pause_after_percent = self.pause_after_percent.min(100);
+        self
+    }
+
+    pub fn to_tree(mut self) -> serde_json::Value {
+        let mut m = serde_json::Map::new();
+        for (k, slot) in Self::KEYS.iter().zip(self.slots()) {
+            m.insert((*k).into(), serde_json::json!(*slot));
+        }
+        serde_json::Value::Object(m)
+    }
+
+    /// Whether a task with `failed` audit items, the last `in_a_row` of them
+    /// one after the other, out of `done` so far, is to pause.
+    pub fn pauses(self, in_a_row: u64, failed: u64, done: u64) -> bool {
+        (self.pause_after_items > 0 && in_a_row >= self.pause_after_items)
+            || (self.pause_after_percent > 0
+                && done > 0
+                && failed * 100 >= self.pause_after_percent * done)
+    }
+}
+
+/// `scanner.frequently_occurring_insertion_points` ("Handling frequent
+/// insertion points"): per insertion-point type, whether a point that keeps
+/// coming back with the same value and has raised no issue gets a
+/// lightweight audit instead of a full one. On for every type by default;
+/// "Audit coverage - maximum" turns them all off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FrequentPoints {
+    pub url_params: bool,
+    pub body_params: bool,
+    pub cookies: bool,
+    pub param_name: bool,
+    pub http_headers: bool,
+    pub entire_body: bool,
+    pub url_path_filename: bool,
+    pub url_path_folders: bool,
+}
+
+impl Default for FrequentPoints {
+    fn default() -> Self {
+        FrequentPoints {
+            url_params: true,
+            body_params: true,
+            cookies: true,
+            param_name: true,
+            http_headers: true,
+            entire_body: true,
+            url_path_filename: true,
+            url_path_folders: true,
+        }
+    }
+}
+
+impl FrequentPoints {
+    const KEYS: [&'static str; 8] = [
+        "quick_scan_url_params",
+        "quick_scan_body_params",
+        "quick_scan_cookies",
+        "quick_scan_param_name",
+        "quick_scan_http_headers",
+        "quick_scan_entire_body",
+        "quick_scan_url_path_filename",
+        "quick_scan_url_path_folders",
+    ];
+
+    fn slots(&mut self) -> [&mut bool; 8] {
+        [
+            &mut self.url_params,
+            &mut self.body_params,
+            &mut self.cookies,
+            &mut self.param_name,
+            &mut self.http_headers,
+            &mut self.entire_body,
+            &mut self.url_path_filename,
+            &mut self.url_path_folders,
+        ]
+    }
+
+    pub fn from_tree(mut self, v: &serde_json::Value) -> Self {
+        for (k, slot) in Self::KEYS.iter().zip(self.slots()) {
+            if let Some(b) = v.get(*k).and_then(serde_json::Value::as_bool) {
+                *slot = b;
+            }
+        }
+        self
+    }
+
+    pub fn to_tree(mut self) -> serde_json::Value {
+        let mut m = serde_json::Map::new();
+        for (k, slot) in Self::KEYS.iter().zip(self.slots()) {
+            m.insert((*k).into(), serde_json::json!(*slot));
+        }
+        serde_json::Value::Object(m)
+    }
+
+    /// Whether points of this kind get the lightweight audit once frequent.
+    /// A nested point (a value inside a Base64 or URL-encoded value) goes
+    /// by the point that carries it.
+    pub fn covers(self, ip: &webprobe_support::insertion::InsertionPoint) -> bool {
+        use webprobe_support::insertion::IpKind;
+        if let Some(parent) = &ip.parent {
+            return self.covers(parent);
+        }
+        match ip.kind {
+            IpKind::Query => self.url_params,
+            IpKind::Cookie => self.cookies,
+            IpKind::Header => self.http_headers,
+            IpKind::ParamName(_) => self.param_name,
+            IpKind::EntireBody => self.entire_body,
+            IpKind::PathFilename(_) => self.url_path_filename,
+            IpKind::PathFolder(_) => self.url_path_folders,
+            IpKind::Body
+            | IpKind::Json(_)
+            | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
+            | IpKind::XmlParam { .. }
+            | IpKind::XmlTag { .. }
+            | IpKind::XmlAttr { .. }
+            | IpKind::Base64 { .. } => self.body_params,
+        }
+    }
+}
+
+/// `scanner.audit_optimization`'s switches (scan speed and accuracy are
+/// kept apart). All on by default, as in Burp.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuditOptimization {
+    /// "Follow redirections where necessary": checks that follow a
+    /// response's same-origin redirects (stored input) do.
+    pub follow_redirections: bool,
+    /// "Consolidate frequently occurring passive issues": an issue found at
+    /// 10 locations becomes one issue at their common path.
+    pub consolidate_passive_issues: bool,
+    /// "Skip checks unlikely to be effective due to insertion point's base
+    /// value": file path traversal is not tried on a value holding
+    /// characters a file name does not.
+    pub skip_ineffective_checks: bool,
+}
+
+impl Default for AuditOptimization {
+    fn default() -> Self {
+        AuditOptimization {
+            follow_redirections: true,
+            consolidate_passive_issues: true,
+            skip_ineffective_checks: true,
+        }
+    }
+}
+
+impl AuditOptimization {
+    pub fn from_tree(mut self, v: &serde_json::Value) -> Self {
+        let flag = |k: &str| v.get(k).and_then(serde_json::Value::as_bool);
+        if let Some(b) = flag("follow_redirections") {
+            self.follow_redirections = b;
+        }
+        if let Some(b) = flag("consolidate_passive_issues") {
+            self.consolidate_passive_issues = b;
+        }
+        if let Some(b) = flag("skip_ineffective_checks") {
+            self.skip_ineffective_checks = b;
+        }
+        self
+    }
+}
+
+/// Burp's example of a check unlikely to be effective: a value holding
+/// characters that do not normally appear in file names gets no file path
+/// traversal. Burp does not list them; WebProbe takes the characters no
+/// common file system allows (`<>"|?*`) and control characters.
+pub fn unlike_a_file_name(value: &str) -> bool {
+    value
+        .chars()
+        .any(|c| matches!(c, '<' | '>' | '"' | '|' | '?' | '*') || c.is_control())
+}
+
+/// `crawler.error_handling`: what a crawl does about requests that time
+/// out. Zero turns a limit off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CrawlErrorHandling {
+    /// Passes over the timed-out requests once the crawl is done.
+    pub follow_up_passes: u64,
+    /// Consecutive timed-out requests before the task pauses.
+    pub pause_after_requests: u64,
+    /// Percentage of timed-out requests before the task pauses.
+    pub pause_after_percent: u64,
+}
+
+impl Default for CrawlErrorHandling {
+    fn default() -> Self {
+        CrawlErrorHandling {
+            follow_up_passes: 1,
+            pause_after_requests: 15,
+            pause_after_percent: 0,
+        }
+    }
+}
+
+impl CrawlErrorHandling {
+    const KEYS: [&'static str; 3] = [
+        "number_of_follow_up_passes",
+        "pause_task_requests_timed_out_count",
+        "pause_task_requests_timed_out_percentage",
+    ];
+
+    fn slots(&mut self) -> [&mut u64; 3] {
+        [
+            &mut self.follow_up_passes,
+            &mut self.pause_after_requests,
+            &mut self.pause_after_percent,
+        ]
+    }
+
+    pub fn from_tree(mut self, v: &serde_json::Value) -> Self {
+        for (k, slot) in Self::KEYS.iter().zip(self.slots()) {
+            if let Some(n) = v.get(*k).and_then(serde_json::Value::as_u64) {
+                *slot = n;
+            }
+        }
+        self.pause_after_percent = self.pause_after_percent.min(100);
+        self
+    }
+
+    pub fn to_tree(mut self) -> serde_json::Value {
+        let mut m = serde_json::Map::new();
+        for (k, slot) in Self::KEYS.iter().zip(self.slots()) {
+            m.insert((*k).into(), serde_json::json!(*slot));
+        }
+        serde_json::Value::Object(m)
+    }
+
+    /// Whether `timed_out` of `sent` requests, the last `in_a_row` of them
+    /// one after the other, pause the task.
+    pub fn pauses(self, in_a_row: u64, timed_out: u64, sent: u64) -> bool {
+        (self.pause_after_requests > 0 && in_a_row >= self.pause_after_requests)
+            || (self.pause_after_percent > 0
+                && sent > 0
+                && timed_out * 100 >= self.pause_after_percent * sent)
+    }
+}
+
+/// A scan configuration's `*_project_option_overrides`: the task's own
+/// connect and normal timeouts, in seconds (Burp's -1, here None, keeps the
+/// project's; 0 is never).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TimeoutOverrides {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_secs: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub normal_secs: Option<u64>,
+}
+
+impl TimeoutOverrides {
+    /// Read Burp's object (`connect_timeout`, `normal_timeout`); a negative
+    /// or absent value keeps the project's.
+    pub fn from_tree(v: &serde_json::Value) -> Self {
+        let secs = |k: &str| v.get(k).and_then(serde_json::Value::as_u64);
+        TimeoutOverrides {
+            connect_secs: secs("connect_timeout"),
+            normal_secs: secs("normal_timeout"),
+        }
+    }
+
+    pub fn to_tree(self) -> serde_json::Value {
+        let n = |v: Option<u64>| v.map_or(serde_json::json!(-1), |s| serde_json::json!(s));
+        serde_json::json!({
+            "connect_timeout": n(self.connect_secs),
+            "normal_timeout": n(self.normal_secs),
+        })
+    }
+
+    pub fn is_set(self) -> bool {
+        self != TimeoutOverrides::default()
+    }
+
+    /// While the guard lives, the calling thread's sends (and work handed
+    /// on with its send context) use these timeouts.
+    pub fn enter(self) -> crate::net::TaskTimeouts {
+        crate::net::TaskTimeouts::enter(
+            self.connect_secs.map(|s| s.saturating_mul(1000)),
+            self.normal_secs.map(|s| s.saturating_mul(1000)),
+        )
+    }
 }
 
 /// One project library entry: its name and Burp's JSON for it.
@@ -85,6 +510,7 @@ impl Default for ProjectScanner {
             accuracy: 1,
             extra_checks: false,
             concurrency: None,
+            resource_pool: None,
             disabled_checks: Vec::new(),
             static_js_analysis: false,
             static_js_seconds: None,
@@ -101,6 +527,21 @@ impl Default for ProjectScanner {
             library: Vec::new(),
             library_selection: Vec::new(),
             bchecks: Vec::new(),
+            ignored_insertion_points: None,
+            max_insertion_points: None,
+            all_array_elements: false,
+            audit_timeouts: None,
+            crawl_timeouts: None,
+            audit_errors: None,
+            crawl_errors: None,
+            frequent_points: None,
+            audit_optimization: None,
+            dynamic_js: None,
+            max_task_minutes: None,
+            crawl_strategy: None,
+            maintain_session: None,
+            param_moves: None,
+            stored_dom: None,
         }
     }
 }
@@ -246,7 +687,11 @@ pub fn settings_snapshot(shared: &crate::net::Shared) -> SettingsSnapshot {
         accuracy: shared.scan_cfg.accuracy.load(Ordering::SeqCst),
         extra_checks: shared.scan_cfg.extra_checks.load(Ordering::SeqCst),
         concurrency: shared.scan_cfg.concurrency(),
-        live_audit_enabled: shared.scan_cfg.enabled.load(Ordering::SeqCst),
+        // #1313: paused task execution holds the live audit too; what the
+        // project keeps is whether the live audit is on, so a project saved
+        // while paused does not reopen with the live audit switched off.
+        live_audit_enabled: shared.scan_cfg.enabled.load(Ordering::SeqCst)
+            || shared.scan.engine_paused.load(Ordering::SeqCst),
         listeners: crate::net::listener_specs_of(shared),
         keep_alive: keep_alive(shared),
     }
@@ -296,6 +741,45 @@ pub struct ScanConfig {
     /// request count is not budget-capped: `crawl_limits.
     /// maximum_request_count` bounds the crawl, not BCheck traffic.
     pub bchecks: Vec<String>,
+    /// #1303: a configuration's skip_all_tests_for_parameters list; None
+    /// keeps Burp's built-in list.
+    pub skip_all: Option<Vec<webprobe_support::insertion::ParamRule>>,
+    /// #1303: a configuration's skip_server_side_injection_for_parameters
+    /// list; None keeps Burp's built-in list.
+    pub skip_server_side: Option<Vec<webprobe_support::insertion::ParamRule>>,
+    /// #1303: max_insertion_points_per_base_request (Burp's default 30).
+    pub max_points: usize,
+    /// misc_insertion_point_options.create_insertion_points_for_all_array_elements
+    /// (Burp 2026.11, off by default): every element of a JSON array gets
+    /// points, not only the first five.
+    pub all_array_elements: bool,
+    /// scanner.audit_project_option_overrides: the audit's own timeouts.
+    pub audit_timeouts: TimeoutOverrides,
+    /// scanner.error_handling.
+    pub audit_errors: AuditErrorHandling,
+    /// scanner.frequently_occurring_insertion_points.
+    pub frequent_points: FrequentPoints,
+    /// scanner.audit_optimization's switches.
+    pub audit_optimization: AuditOptimization,
+    /// Dynamic JavaScript analysis.
+    pub dynamic_js: DynamicJs,
+    /// scanner.audit_optimization.maximum_crawl_and_audit_time in minutes
+    /// (0: no limit, Burp's default): a crawl and audit stops when it has
+    /// run this long.
+    pub max_task_minutes: u64,
+    /// scanner.audit_optimization.maintain_session (Burp's default on):
+    /// with an application login, each crawled item is audited with the
+    /// run's current session cookies, and a session lost during an item's
+    /// audit is restored by logging in again and the item audited once more.
+    pub maintain_session: bool,
+    /// scanner.modifying_parameter_locations.
+    pub param_moves: ParamMoves,
+    /// WebProbe's opt-in for the stored DOM-based issue variants (off by
+    /// default; roadmap review R-7). On, the DOM checks first send the
+    /// audited page's GET with a random token in the audited session, so a
+    /// page that later embeds it reports the "(stored DOM-based)" issue.
+    /// That request can change server-side state.
+    pub stored_dom: bool,
 }
 
 /// Burp's crawl settings (CrawlDefaults.json): link depth, unique locations,
@@ -321,6 +805,21 @@ pub struct CrawlLimits {
     /// in with. Like `exclude`, a scan's own; never written to a project
     /// file.
     pub login: Option<crate::crawl_login::LoginCredentials>,
+    /// crawler.crawl_project_option_overrides: the crawl's own timeouts.
+    pub timeouts: TimeoutOverrides,
+    /// crawler.error_handling.
+    pub errors: CrawlErrorHandling,
+    /// crawler.crawl_optimization.crawl_strategy: "fastest", "faster",
+    /// "normal" (Burp's default), "more complete" or "most complete".
+    /// "fastest" is for static sites: no browser-driven crawl (Burp's does
+    /// not follow clickables then) and no session upkeep. "more complete"
+    /// and "most complete" tell pages of one path apart by parameter values
+    /// ([`Self::crawl_key`]). "faster" crawls as "normal" does.
+    pub strategy: String,
+    /// When the running crawl and audit must stop
+    /// (scanner.audit_optimization.maximum_crawl_and_audit_time): set for
+    /// the run only, never saved.
+    pub deadline: Option<std::time::Instant>,
 }
 
 impl Default for CrawlLimits {
@@ -339,6 +838,10 @@ impl Default for CrawlLimits {
             engine: String::new(),
             exclude: Vec::new(),
             login: None,
+            timeouts: TimeoutOverrides::default(),
+            errors: CrawlErrorHandling::default(),
+            strategy: "normal".into(),
+            deadline: None,
         }
     }
 }
@@ -370,6 +873,44 @@ impl CrawlLimits {
         (self.max_minutes > 0
             && started.elapsed() >= std::time::Duration::from_secs(self.max_minutes * 60))
             || (self.max_requests > 0 && requests >= self.max_requests)
+            || self.out_of_time()
+    }
+
+    /// crawl_strategy "more complete" / "most complete": Burp aims them at
+    /// volatile or overloaded URLs, where one path serves different pages
+    /// by its parameter values.
+    pub fn overloaded_urls(&self) -> bool {
+        let s = self.strategy.to_ascii_lowercase();
+        s == "more complete" || s == "most complete"
+    }
+
+    /// The key the crawl files a path under: its location (path and
+    /// parameter names), or with [`Self::overloaded_urls`] the path and its
+    /// parameters with their values, in name order.
+    pub fn crawl_key(&self, path: &str) -> String {
+        if !self.overloaded_urls() {
+            return webprobe_crawl::crawl::location_key(path);
+        }
+        match path.split_once('?') {
+            Some((p, q)) => {
+                let mut pairs: Vec<&str> = q.split('&').collect();
+                pairs.sort_unstable();
+                pairs.dedup();
+                format!("{p}?{}", pairs.join("&"))
+            }
+            None => path.to_string(),
+        }
+    }
+
+    /// crawl_strategy "fastest": a static crawl only.
+    pub fn fastest(&self) -> bool {
+        self.strategy.eq_ignore_ascii_case("fastest")
+    }
+
+    /// The run's crawl and audit time is up.
+    pub fn out_of_time(&self) -> bool {
+        self.deadline
+            .is_some_and(|d| std::time::Instant::now() >= d)
     }
 }
 
@@ -384,6 +925,19 @@ impl Default for ScanConfig {
             issues: None,
             http2_enabled: true,
             bchecks: Vec::new(),
+            skip_all: None,
+            skip_server_side: None,
+            max_points: DEFAULT_MAX_POINTS,
+            all_array_elements: false,
+            audit_timeouts: TimeoutOverrides::default(),
+            audit_errors: AuditErrorHandling::default(),
+            frequent_points: FrequentPoints::default(),
+            audit_optimization: AuditOptimization::default(),
+            dynamic_js: DynamicJs::default(),
+            max_task_minutes: 0,
+            maintain_session: true,
+            param_moves: Default::default(),
+            stored_dom: false,
         }
     }
 }
@@ -405,6 +959,13 @@ impl ScanConfig {
 
     /// Whether checks for issue `name` run and report (see
     /// [`webprobe_support::scan_filter::filter_allows`]).
+    /// Whether detection method `method` may report issue `name`.
+    pub fn method_allowed(&self, name: &str, method: &str) -> bool {
+        self.issues
+            .as_ref()
+            .is_none_or(|f| webprobe_support::scan_filter::method_allows(f, name, method))
+    }
+
     pub fn issue_allowed(&self, name: &str, active: bool) -> bool {
         self.issues
             .as_ref()
@@ -413,6 +974,43 @@ impl ScanConfig {
 
     pub fn insertion_enabled(&self, key: &str) -> bool {
         !self.disabled_insertion.contains(key)
+    }
+
+    /// Whether server-side injection checks leave `p` alone under this
+    /// configuration's list (Burp's built-in one unless replaced).
+    pub fn skips_server_side(&self, p: &webprobe_support::insertion::InsertionPoint) -> bool {
+        p.skips_server_side_with(self.skip_server_side.as_deref())
+    }
+
+    /// Burp's scanner.ignored_insertion_points object for the lists this
+    /// configuration replaced; None when both are Burp's built-in ones.
+    pub fn ignored_tree(&self) -> Option<serde_json::Value> {
+        if self.skip_all.is_none() && self.skip_server_side.is_none() {
+            return None;
+        }
+        let list = |l: &Option<Vec<webprobe_support::insertion::ParamRule>>| {
+            l.as_ref()
+                .map(|v| serde_json::Value::Array(v.iter().map(|r| r.to_json()).collect()))
+        };
+        let mut m = serde_json::Map::new();
+        if let Some(v) = list(&self.skip_all) {
+            m.insert("skip_all_tests_for_parameters".into(), v);
+        }
+        if let Some(v) = list(&self.skip_server_side) {
+            m.insert("skip_server_side_injection_for_parameters".into(), v);
+        }
+        Some(serde_json::Value::Object(m))
+    }
+
+    /// Set the lists a Burp scanner.ignored_insertion_points object names.
+    pub fn set_ignored_tree(&mut self, tree: &serde_json::Value) {
+        use webprobe_support::insertion::ParamRule;
+        if let Some(v) = tree.get("skip_all_tests_for_parameters") {
+            self.skip_all = ParamRule::list_from_json(v);
+        }
+        if let Some(v) = tree.get("skip_server_side_injection_for_parameters") {
+            self.skip_server_side = ParamRule::list_from_json(v);
+        }
     }
 }
 
@@ -445,6 +1043,10 @@ impl ScanConfig {
                 engine: s.crawl_engine.clone().unwrap_or_default(),
                 exclude: s.crawl_exclude.clone(),
                 login: None,
+                timeouts: s.crawl_timeouts.unwrap_or_default(),
+                errors: s.crawl_errors.unwrap_or_default(),
+                strategy: s.crawl_strategy.clone().unwrap_or_else(|| "normal".into()),
+                deadline: None,
             },
             issues: s.issues_reported.as_ref().and_then(|ir| {
                 webprobe_support::scan_filter::IssueFilter::from_tree(
@@ -453,7 +1055,31 @@ impl ScanConfig {
             }),
             http2_enabled: true,
             bchecks: s.bchecks.clone(),
+            skip_all: None,
+            skip_server_side: None,
+            max_points: s
+                .max_insertion_points
+                .unwrap_or(DEFAULT_MAX_POINTS)
+                .clamp(1, MAX_POINTS_CEILING),
+            all_array_elements: s.all_array_elements,
+            audit_timeouts: s.audit_timeouts.unwrap_or_default(),
+            audit_errors: s.audit_errors.unwrap_or_default(),
+            frequent_points: s.frequent_points.unwrap_or_default(),
+            audit_optimization: s.audit_optimization.unwrap_or_default(),
+            dynamic_js: s.dynamic_js.unwrap_or_default(),
+            max_task_minutes: s.max_task_minutes.unwrap_or(0),
+            maintain_session: s.maintain_session.unwrap_or(true),
+            param_moves: s.param_moves.unwrap_or_default(),
+            stored_dom: s.stored_dom.unwrap_or(false),
         }
+        .with_ignored(s.ignored_insertion_points.as_ref())
+    }
+
+    fn with_ignored(mut self, tree: Option<&serde_json::Value>) -> Self {
+        if let Some(t) = tree {
+            self.set_ignored_tree(t);
+        }
+        self
     }
 
     /// Write this configuration into a project's scanner section.
@@ -471,6 +1097,22 @@ impl ScanConfig {
         s.crawl_max_minutes = Some(self.crawl.max_minutes);
         s.crawl_max_requests = Some(self.crawl.max_requests);
         s.bchecks = self.bchecks.clone();
+        s.ignored_insertion_points = self.ignored_tree();
+        s.max_insertion_points = Some(self.max_points).filter(|n| *n != DEFAULT_MAX_POINTS);
+        s.all_array_elements = self.all_array_elements;
+        s.audit_timeouts = Some(self.audit_timeouts).filter(|t| t.is_set());
+        s.crawl_timeouts = Some(self.crawl.timeouts).filter(|t| t.is_set());
+        s.audit_errors = Some(self.audit_errors).filter(|e| *e != AuditErrorHandling::default());
+        s.crawl_errors = Some(self.crawl.errors).filter(|e| *e != CrawlErrorHandling::default());
+        s.crawl_strategy = Some(self.crawl.strategy.clone()).filter(|v| v != "normal");
+        s.frequent_points = Some(self.frequent_points).filter(|f| *f != FrequentPoints::default());
+        s.audit_optimization =
+            Some(self.audit_optimization).filter(|o| *o != AuditOptimization::default());
+        s.dynamic_js = Some(self.dynamic_js).filter(|d| *d != DynamicJs::default());
+        s.max_task_minutes = Some(self.max_task_minutes).filter(|m| *m > 0);
+        s.maintain_session = Some(self.maintain_session).filter(|m| !*m);
+        s.param_moves = Some(self.param_moves).filter(|m| m.any());
+        s.stored_dom = Some(self.stored_dom).filter(|on| *on);
         s.issues_reported = self.issues.as_ref().and_then(|_| {
             webprobe_support::scan_filter::get_path(
                 &config_to_tree(self, 1, 1),
@@ -480,6 +1122,14 @@ impl ScanConfig {
         });
     }
 }
+
+/// AuditDefaults.json misc_insertion_point_options.max_insertion_points_per_base_request.
+pub const DEFAULT_MAX_POINTS: usize = 30;
+
+/// The most insertion points per base request a setting may ask for
+/// (Burp's own field accepts up to 9999; its "Audit coverage - maximum"
+/// asks for 999).
+pub const MAX_POINTS_CEILING: usize = 9999;
 
 /// The longest static analysis time per item a setting may ask for: an
 /// hour (Burp's largest built-in value is 600).
@@ -504,6 +1154,8 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
                 | webprobe_support::scan_filter::CAT_ACTIVE
                 | webprobe_support::scan_filter::CAT_JAVASCRIPT,
             selected: None,
+            only_selected: false,
+            methods_off: Default::default(),
         });
     let mut ipt = serde_json::Map::new();
     for t in &INSERTION_TYPES {
@@ -516,23 +1168,45 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
         .selected
         .iter()
         .flatten()
-        .map(|(id, on)| serde_json::json!({"detection_methods": [], "enabled": on, "type_index": format!("0x{id:08x}")}))
+        .map(|(id, on)| {
+            let off: Vec<serde_json::Value> = f
+                .methods_off
+                .iter()
+                .filter(|(t, _)| t == id)
+                .map(|(_, m)| serde_json::json!({"enabled": false, "name": m}))
+                .collect();
+            serde_json::json!({"detection_methods": off, "enabled": on, "type_index": format!("0x{id:08x}")})
+        })
         .collect();
-    serde_json::json!({
+    let mut tree = serde_json::json!({
         "crawler": {
             "crawl_limits": {
                 "maximum_crawl_time": c.crawl.max_minutes,
                 "maximum_request_count": c.crawl.max_requests,
                 "maximum_unique_locations": c.crawl.max_locations,
             },
-            "crawl_optimization": {"maximum_link_depth": c.crawl.max_depth},
+            "crawl_optimization": {
+                "maximum_link_depth": c.crawl.max_depth,
+                "crawl_strategy": c.crawl.strategy,
+            },
             "customization": {"request_robots_txt": c.crawl.robots, "request_sitemap": c.crawl.sitemap},
+            "crawl_project_option_overrides": c.crawl.timeouts.to_tree(),
+            "error_handling": c.crawl.errors.to_tree(),
         },
         "scanner": {
             "audit_optimization": {
                 "scan_speed": SPEEDS[speed.min(2) as usize],
                 "scan_accuracy": ACCURACIES[accuracy.min(2) as usize],
+                "follow_redirections": c.audit_optimization.follow_redirections,
+                "consolidate_passive_issues": c.audit_optimization.consolidate_passive_issues,
+                "skip_ineffective_checks": c.audit_optimization.skip_ineffective_checks,
+                "maximum_crawl_and_audit_time": c.max_task_minutes,
+                "maintain_session": c.maintain_session,
             },
+            "audit_project_option_overrides": c.audit_timeouts.to_tree(),
+            "error_handling": c.audit_errors.to_tree(),
+            "frequently_occurring_insertion_points": c.frequent_points.to_tree(),
+            "modifying_parameter_locations": c.param_moves.to_tree(),
             "issues_reported": {
                 "scan_type_passive": f.types_on & webprobe_support::scan_filter::CAT_PASSIVE != 0,
                 "scan_type_light_active": f.types_on & webprobe_support::scan_filter::CAT_LIGHT != 0,
@@ -540,22 +1214,244 @@ pub fn config_to_tree(c: &ScanConfig, speed: u8, accuracy: u8) -> serde_json::Va
                 "scan_type_intrusive_active": f.types_on & webprobe_support::scan_filter::CAT_INTRUSIVE != 0,
                 "scan_type_javascript_analysis": f.types_on & webprobe_support::scan_filter::CAT_JAVASCRIPT != 0,
                 "select_individual_issues": f.selected.is_some(),
+                "scan_only_selected_issues": f.only_selected,
                 "selected_issues": selected,
             },
             "javascript_analysis": {
                 "use_static_analysis": c.static_js,
                 "max_static_time_per_item": c.static_js_seconds,
+                "use_dynamic_analysis": c.dynamic_js.on,
+                "max_dynamic_time_per_item": c.dynamic_js.seconds,
             },
             "insertion_point_types": serde_json::Value::Object(ipt),
-            "misc_insertion_point_options": {"use_nested_insertion_points": c.insertion_enabled(NESTED_KEY)},
+            "misc_insertion_point_options": {
+                "use_nested_insertion_points": c.insertion_enabled(NESTED_KEY),
+                "max_insertion_points_per_base_request": c.max_points,
+                "create_insertion_points_for_all_array_elements": c.all_array_elements,
+            },
         },
-    })
+    });
+    if let Some(ignored) = c.ignored_tree()
+        && let Some(scanner) = tree
+            .get_mut("scanner")
+            .and_then(serde_json::Value::as_object_mut)
+    {
+        scanner.insert("ignored_insertion_points".into(), ignored);
+    }
+    tree
+}
+
+// scanner.modifying_parameter_locations (see `scan::moved_params`).
+/// The six moves, Burp's keys, all off by default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ParamMoves {
+    pub url_to_body: bool,
+    pub url_to_cookie: bool,
+    pub body_to_url: bool,
+    pub body_to_cookie: bool,
+    pub cookie_to_url: bool,
+    pub cookie_to_body: bool,
+}
+
+/// Where a parameter sits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    Url,
+    Body,
+    Cookie,
+}
+
+impl Place {
+    /// Whether an insertion point of `kind` is a parameter in this place.
+    pub fn holds(self, kind: &webprobe_support::insertion::IpKind) -> bool {
+        matches!(
+            (self, kind),
+            (Place::Url, webprobe_support::insertion::IpKind::Query)
+                | (Place::Body, webprobe_support::insertion::IpKind::Body)
+                | (Place::Cookie, webprobe_support::insertion::IpKind::Cookie)
+        )
+    }
+}
+
+impl ParamMoves {
+    pub const KEYS: [&'static str; 6] = [
+        "url_to_body",
+        "url_to_cookie",
+        "body_to_url",
+        "body_to_cookie",
+        "cookie_to_url",
+        "cookie_to_body",
+    ];
+
+    fn slots(&mut self) -> [&mut bool; 6] {
+        [
+            &mut self.url_to_body,
+            &mut self.url_to_cookie,
+            &mut self.body_to_url,
+            &mut self.body_to_cookie,
+            &mut self.cookie_to_url,
+            &mut self.cookie_to_body,
+        ]
+    }
+
+    pub fn from_tree(mut self, v: &serde_json::Value) -> Self {
+        for (k, slot) in Self::KEYS.iter().zip(self.slots()) {
+            if let Some(b) = v.get(*k).and_then(serde_json::Value::as_bool) {
+                *slot = b;
+            }
+        }
+        self
+    }
+
+    pub fn to_tree(mut self) -> serde_json::Value {
+        let mut m = serde_json::Map::new();
+        for (k, slot) in Self::KEYS.iter().zip(self.slots()) {
+            m.insert((*k).into(), serde_json::json!(*slot));
+        }
+        serde_json::Value::Object(m)
+    }
+
+    pub fn any(self) -> bool {
+        self != ParamMoves::default()
+    }
+
+    /// The moves that are on, as (from, to).
+    pub fn enabled(self) -> Vec<(Place, Place)> {
+        [
+            (self.url_to_body, Place::Url, Place::Body),
+            (self.url_to_cookie, Place::Url, Place::Cookie),
+            (self.body_to_url, Place::Body, Place::Url),
+            (self.body_to_cookie, Place::Body, Place::Cookie),
+            (self.cookie_to_url, Place::Cookie, Place::Url),
+            (self.cookie_to_body, Place::Cookie, Place::Body),
+        ]
+        .into_iter()
+        .filter_map(|(on, a, b)| on.then_some((a, b)))
+        .collect()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use ProjectScanner;
+
+    /// Burp's `scanner.error_handling` keys and defaults; zero turns a
+    /// pause limit off, and a percentage caps at 100.
+    #[test]
+    fn audit_error_handling_reads_burps_keys_and_pauses() {
+        let d = AuditErrorHandling::default();
+        assert_eq!(AuditErrorHandling::default().from_tree(&d.to_tree()), d);
+        let e = d.from_tree(&serde_json::json!({
+            "consecutive_audit_check_failures_to_skip_insertion_point": 3,
+            "consecutive_insertion_point_failures_to_fail_audit_item": 0,
+            "number_of_follow_up_passes": 2,
+            "pause_task_failed_audit_item_count": 0,
+            "pause_task_failed_audit_item_percentage": 250,
+            "unknown": 9,
+        }));
+        assert_eq!(
+            (e.skip_point_after, e.fail_item_after, e.follow_up_passes),
+            (3, 0, 2)
+        );
+        assert_eq!(e.pause_after_percent, 100);
+        assert!(d.pauses(60, 60, 100));
+        assert!(!d.pauses(59, 90, 100), "the percentage is off by default");
+        let pct = AuditErrorHandling {
+            pause_after_items: 0,
+            pause_after_percent: 25,
+            ..d
+        };
+        assert!(!pct.pauses(1000, 24, 100));
+        assert!(pct.pauses(0, 25, 100));
+        assert!(!pct.pauses(0, 0, 0));
+    }
+
+    /// Burp's `scanner.frequently_occurring_insertion_points` keys; every
+    /// type is on by default, and a nested point goes by its carrier.
+    #[test]
+    fn frequent_points_read_burps_keys_and_cover_by_type() {
+        use webprobe_support::insertion::{InsertionPoint, IpKind};
+        let d = FrequentPoints::default();
+        assert_eq!(FrequentPoints::default().from_tree(&d.to_tree()), d);
+        let f = d.from_tree(&serde_json::json!({
+            "quick_scan_cookies": false,
+            "quick_scan_url_params": false,
+        }));
+        let cookie = InsertionPoint::new(IpKind::Cookie, "sid", "1");
+        let query = InsertionPoint::new(IpKind::Query, "q", "1");
+        let header = InsertionPoint::new(IpKind::Header, "Referer", "x");
+        assert!(d.covers(&cookie) && d.covers(&query));
+        assert!(!f.covers(&cookie) && !f.covers(&query) && f.covers(&header));
+        let mut nested = InsertionPoint::new(IpKind::Json(vec!["a".into()]), "a", "1");
+        nested.parent = Some(Box::new(cookie));
+        assert!(!f.covers(&nested), "a value inside a cookie is a cookie");
+        let all_off = d.from_tree(&serde_json::json!({
+            "quick_scan_body_params": false, "quick_scan_cookies": false,
+            "quick_scan_entire_body": false, "quick_scan_http_headers": false,
+            "quick_scan_param_name": false, "quick_scan_url_params": false,
+            "quick_scan_url_path_filename": false, "quick_scan_url_path_folders": false,
+        }));
+        assert!(!all_off.covers(&header));
+        let mut s = ProjectScanner::default();
+        let c = ScanConfig {
+            frequent_points: all_off,
+            ..Default::default()
+        };
+        c.save_into(&mut s);
+        assert_eq!(ScanConfig::from_saved(&s).frequent_points, all_off);
+        ScanConfig::default().save_into(&mut s);
+        assert_eq!(s.frequent_points, None, "the default is not stored");
+    }
+
+    #[test]
+    fn audit_optimization_reads_burps_switches() {
+        let d = AuditOptimization::default();
+        assert!(d.follow_redirections && d.consolidate_passive_issues && d.skip_ineffective_checks);
+        let o = d.from_tree(&serde_json::json!({
+            "consolidate_passive_issues": false,
+            "skip_ineffective_checks": false,
+            "scan_speed": "thorough",
+        }));
+        assert!(
+            o.follow_redirections && !o.consolidate_passive_issues && !o.skip_ineffective_checks
+        );
+        let c = ScanConfig {
+            audit_optimization: o,
+            ..Default::default()
+        };
+        let tree = config_to_tree(&c, 2, 1);
+        assert_eq!(
+            AuditOptimization::default().from_tree(&tree["scanner"]["audit_optimization"]),
+            o
+        );
+        assert!(unlike_a_file_name("a|b") && unlike_a_file_name("<x>"));
+        assert!(!unlike_a_file_name("../etc/passwd") && !unlike_a_file_name("my file.txt"));
+    }
+
+    #[test]
+    fn crawl_error_handling_reads_burps_keys_and_pauses() {
+        let d = CrawlErrorHandling::default();
+        assert_eq!((d.follow_up_passes, d.pause_after_requests), (1, 15));
+        assert_eq!(CrawlErrorHandling::default().from_tree(&d.to_tree()), d);
+        let e = d.from_tree(&serde_json::json!({
+            "number_of_follow_up_passes": 0,
+            "pause_task_requests_timed_out_count": 0,
+            "pause_task_requests_timed_out_percentage": 50,
+        }));
+        assert_eq!(
+            e,
+            CrawlErrorHandling {
+                follow_up_passes: 0,
+                pause_after_requests: 0,
+                pause_after_percent: 50
+            }
+        );
+        assert!(d.pauses(15, 15, 15));
+        assert!(!d.pauses(14, 14, 14));
+        assert!(e.pauses(0, 5, 10));
+        assert!(!e.pauses(100, 4, 10));
+    }
 
     #[test]
     fn http2_is_on_until_the_project_turns_it_off() {
@@ -601,6 +1497,23 @@ mod tests {
             engine: "Lightpanda".into(),
             exclude: Vec::new(),
             login: None,
+            timeouts: TimeoutOverrides {
+                connect_secs: Some(10),
+                normal_secs: None,
+            },
+            errors: CrawlErrorHandling {
+                follow_up_passes: 0,
+                pause_after_requests: 30,
+                pause_after_percent: 0,
+            },
+            strategy: "fastest".into(),
+            deadline: None,
+        };
+        c.max_task_minutes = 15;
+        c.audit_errors.pause_after_items = 0;
+        c.audit_timeouts = TimeoutOverrides {
+            connect_secs: Some(10),
+            normal_secs: Some(0),
         };
         let mut saved = ProjectScanner::default();
         c.save_into(&mut saved);

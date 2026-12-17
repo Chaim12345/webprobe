@@ -502,6 +502,25 @@ Source of truth: the CEO's decision comment on issue #1317 of
    upload/export over `/v1/team`, loopback only. No sync yet.
 3. Op log + annotation ops + SSE feed + desktop attach. The acceptance
    test lands here.
-4. Audit log view + export.
+4. Audit log view + export. *Read endpoint landed:* `GET
+   /v1/team/projects/{id}/audit` for any member, filtered by `user`, `op`
+   and `item`, paged by `after` (sequence) and `limit` (default 100, at
+   most 500), with a `next` cursor; a torn final line is skipped.
+   *Desktop view landed:* the attached-team section of the project
+   start screen loads the newest 200 records, optionally for one user.
+   *Export landed:* `GET .../export?include=audit` (admins) answers
+   `{"format": "webprobe-team-export/1", "project": <snapshot text>,
+   "audit": [...]}`, the full log oldest first ending with the export's
+   own record; a plain export stays the byte-faithful snapshot.
+   The desktop's "Export with audit log" (attached-team section) saves
+   that bundle to a chosen file.
 5. Hardening: TLS-required-when-exposed, caps, retention, hash-chain
    tamper evidence with an explicit trust anchor (§7).
+   *Parked (2026-12-11, roadmap review G-8 / tasks.json GV-8):* slice 5 is
+   not started. Burp has no team server, so this is beyond parity, and the
+   review asks for beyond-Burp work to wait until the parity tasks
+   (review R-1 to R-11) are done. Until then the server stays
+   loopback-only and refuses a non-loopback bind (§8), which makes it a
+   single-host tool: clients on other hosts are not supported. Resume
+   with TLS (rustls, already in the tree) and a Host check against the
+   configured name in place of the loopback-only Host rule.

@@ -266,6 +266,7 @@ fn mirror_tool_log(logger: &mut logger::Logger, sent: Vec<net::ToolExchange>) {
             request: Some(t.request),
             response: t.response,
             timing: t.timing,
+            task: t.task,
             ..Default::default()
         });
     }
@@ -450,6 +451,15 @@ impl eframe::App for App {
         webprobe_core::ext_calls::set_open_project(&self.shared, &self.proj.path);
         // Autosave once a minute when the project changed.
         tick_minute_autosave(self);
+        // Montoya project options: apply an extension's Repeater import,
+        // then mirror Repeater's settings for the next export (#633).
+        {
+            let slot = webprobe_core::burp_config::repeater_state(&self.shared);
+            if let Some(imported) = slot.imported.lock().take() {
+                self.rops.apply_options(&imported);
+            }
+            *slot.current.lock() = self.rops.options_snapshot();
+        }
         if team_ui::poll(self) {
             ctx.request_repaint();
         }
@@ -748,6 +758,33 @@ fn startup_settings_pane(value: &str) -> ui::SettingsPane {
     }
 }
 
+/// Whether `--project-file` names a usable project: an existing file, or a
+/// new one in an existing folder (Burp creates the file).
+fn project_file_usable(path: &std::path::Path) -> Result<(), &'static str> {
+    if path.is_file() {
+        return Ok(());
+    }
+    if path.exists() {
+        return Err("not a file");
+    }
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => std::path::Path::new("."),
+    };
+    if parent.is_dir() {
+        Ok(())
+    } else {
+        Err("its folder does not exist")
+    }
+}
+
+/// #1313: whether the desktop app starts with task execution paused: yes,
+/// as Burp 2026.11.3 does, unless `--unpause-spider-and-scanner` was given or
+/// the run is scripted.
+fn start_paused(unpause_flag: bool, scripted: bool) -> bool {
+    !unpause_flag && !scripted
+}
+
 fn startup_chooser_allowed(autosave: bool, project_file: Option<&str>) -> bool {
     autosave && project_file.is_none()
 }
@@ -768,7 +805,7 @@ pub(crate) const USAGE: &str = "Usage:
 --config-file                     Load the specified project configuration file(s); this option may be repeated to load multiple files
 --user-config-file                Load the specified user configuration file(s); this option may be repeated to load multiple files
 --auto-repair                     Accepted and ignored; WebProbe does not repair project files
---unpause-spider-and-scanner      Accepted; WebProbe does not pause scans when it opens a project (each resumes as it was saved)
+--unpause-spider-and-scanner      Start with task execution running (by default it starts paused, as in Burp)
 --disable-auto-update             Accepted; WebProbe has no auto update
 --temporary-project               Start a temporary project: nothing is saved or restored
 --screenshot                      Draw about 120 frames without taking focus, save the window as the given PNG file and exit
@@ -806,14 +843,16 @@ fn main() {
     // Burp's command line flags (R-15): --project-file FILE opens that
     // project, --config-file FILE applies project options JSON and
     // --user-config-file FILE user options JSON (both repeatable, last
-    // wins), --unpause-spider-and-scanner is accepted for parity,
+    // wins), --unpause-spider-and-scanner starts task execution running,
     // --version / --help print and exit.
     let mut project_file: Option<String> = None;
     let mut config_files: Vec<String> = Vec::new();
     let mut user_config_files: Vec<String> = Vec::new();
     let mut disable_extensions = false;
     let mut diagnostics = false;
-    let args: Vec<String> = std::env::args().collect();
+    let mut unpause = false;
+    // Burp writes `--project-file=FILE`; both spellings are accepted.
+    let args: Vec<String> = webprobe_core::util::split_flag_values(std::env::args());
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -839,7 +878,10 @@ fn main() {
                 }
                 i += 2;
             }
-            "--unpause-spider-and-scanner" => i += 1,
+            "--unpause-spider-and-scanner" => {
+                unpause = true;
+                i += 1;
+            }
             // F-11: Burp's other flags. WebProbe has no updater, so there
             // is nothing to suppress.
             "--disable-auto-update" => i += 1,
@@ -910,10 +952,12 @@ fn main() {
         );
         return;
     }
+    // As Burp, a project file that does not exist yet is created (its
+    // folder must exist); a directory or an unreachable folder is refused.
     if let Some(f) = &project_file
-        && !std::path::Path::new(f).is_file()
+        && let Err(why) = project_file_usable(std::path::Path::new(f))
     {
-        eprintln!("could not open project file {f}");
+        eprintln!("could not open project file {f}: {why}");
         std::process::exit(1);
     }
     // Read and merge the config JSONs (notes name files and sections only;
@@ -935,6 +979,7 @@ fn main() {
     // `target.scope` of the last --config-file that has one.
     let mut config_scope: Option<net::ScopeRules> = None;
     let mut config_oos: Option<net::OutOfScopeRequests> = None;
+    let mut config_timeouts: Option<webprobe_core::dns::Timeouts> = None;
     // --config-file's client TLS certificates, resolved now (a file that
     // cannot be used notes itself and is skipped, like the other config
     // keys) and put in front of the project's after the restore.
@@ -953,6 +998,9 @@ fn main() {
         }
         if let Some(oos) = burp_config::out_of_scope_from_options(&json, &mut notes) {
             config_oos = Some(oos);
+        }
+        if let Some(t) = burp_config::timeouts_from_options(&json, &mut notes) {
+            config_timeouts = Some(t);
         }
         for n in notes {
             eprintln!("{f}: {n}");
@@ -1041,6 +1089,9 @@ fn main() {
         if let Some(oos) = config_oos.clone() {
             net::set_out_of_scope_requests(&shared, oos);
         }
+        if let Some(t) = config_timeouts {
+            webprobe_core::dns::set_project_timeouts(t);
+        }
         if !listener.running {
             eprintln!("note: proxy listener disabled by configuration");
         }
@@ -1049,6 +1100,13 @@ fn main() {
         let refs: Vec<&webprobe_core::scan_library::LibraryConfig> = scan_configs.iter().collect();
         for line in webprobe_core::scan_library::not_applied_options_import(&refs) {
             eprintln!("not applied by WebProbe: {line}");
+        }
+        for c in &scan_configs {
+            let mut notes = Vec::new();
+            webprobe_core::resource_pool::apply_to(&shared, &c.tree, &mut notes);
+            for n in notes {
+                eprintln!("{}: {n}", c.name);
+            }
         }
         let slot = scan_config::shared_config(&shared);
         let base = slot.lock().clone();
@@ -1278,6 +1336,19 @@ fn main() {
     // Reopen the project as Burp reopens its project file: history, issues,
     // Repeater tabs and rules come back after a restart.
     // J-02: an unclean previous exit asks first (recovery::startup).
+    // #1313: as Burp 2026.11.3, start with task execution paused, and open
+    // every project paused (`qa/burp-captures-2026-12-10/restart-2026.11.3/`).
+    // `--unpause-spider-and-scanner` starts unpaused, as Burp's documentation
+    // describes the flag (the 2026.11.3 desktop build ignored it). Scripted
+    // runs (a fixed tab, no start screen) are not paused either.
+    if start_paused(
+        unpause,
+        std::env::var_os("WEBPROBE_TAB").is_some()
+            || std::env::var_os("WEBPROBE_NO_START_SCREEN").is_some(),
+    ) {
+        webprobe_core::tasks::set_pause_on_open(&app.shared, true);
+        webprobe_core::tasks::set_task_execution_paused(&app.shared, true);
+    }
     let restoring = autosave_enabled() && recovery::startup(&mut app);
     if !restoring {
         // #940: no project file to restore, so this is a new session: it
@@ -1296,6 +1367,9 @@ fn main() {
         }
         if let Some(oos) = config_oos.clone() {
             net::set_out_of_scope_requests(&app.shared, oos);
+        }
+        if let Some(t) = config_timeouts {
+            webprobe_core::dns::set_project_timeouts(t);
         }
         app.proj.autosave_sig = autosave_signature(&app);
     }
@@ -1398,6 +1472,28 @@ mod autosave_guard_tests;
 
 #[cfg(test)]
 mod tests {
+
+    /// Burp creates a `--project-file` that does not exist yet; WebProbe
+    /// opens it as a new project, and refuses a directory or a missing folder.
+    #[test]
+    fn a_new_project_file_is_accepted_in_an_existing_folder() {
+        let dir = std::env::temp_dir().join(format!("wp-pf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let existing = dir.join("old.burp");
+        std::fs::write(&existing, "{}").unwrap();
+        assert_eq!(super::project_file_usable(&existing), Ok(()));
+        assert_eq!(super::project_file_usable(&dir.join("new.burp")), Ok(()));
+        assert_eq!(super::project_file_usable(&dir), Err("not a file"));
+        assert_eq!(
+            super::project_file_usable(&dir.join("missing/new.burp")),
+            Err("its folder does not exist")
+        );
+        assert_eq!(
+            super::project_file_usable(std::path::Path::new("bare.burp")),
+            Ok(())
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     use super::*;
 
     #[test]
@@ -1428,6 +1524,15 @@ mod tests {
         assert!(!startup_chooser_allowed(true, Some("chosen.json")));
         assert!(startup_chooser_allowed(true, None));
         assert!(!startup_chooser_allowed(false, None));
+    }
+
+    /// #1313: the desktop app starts paused, as Burp 2026.11.3, unless
+    /// `--unpause-spider-and-scanner` was given or the run is scripted.
+    #[test]
+    fn the_desktop_app_starts_with_task_execution_paused() {
+        assert!(start_paused(false, false));
+        assert!(!start_paused(true, false));
+        assert!(!start_paused(false, true));
     }
 
     /// #506's Settings check: a project whose only change is a setting (a

@@ -20,6 +20,7 @@ pub fn draft() -> LiveTask {
         skip_duplicates: false,
         paused: false,
         taken: Vec::new(),
+        crawl: net::LiveCrawlOptions::default(),
     }
 }
 
@@ -279,6 +280,10 @@ fn hint(ui: &mut Ui, text: &str) {
 fn config_step(app: &mut App, ui: &mut Ui) {
     ui.label(RichText::new("Scan configuration").strong().size(13.5));
     let kind = app.dash.new_live.kind;
+    if kind == LiveKind::PassiveCrawl {
+        crawl_options(app, ui);
+        return;
+    }
     ui.add(egui::RadioButton::new(true, subtitle(kind)));
     hint(
         ui,
@@ -291,6 +296,64 @@ fn config_step(app: &mut App, ui: &mut Ui) {
             }
         },
     );
+}
+
+/// A live passive crawl's settings (Burp's `crawler.live_passive_crawl`):
+/// set here, or taken from a library configuration that has them.
+fn crawl_options(app: &mut App, ui: &mut Ui) {
+    let configs = app.dash.scan_lib.live_crawl_configs();
+    // A library configuration's scope_type / custom_scope sets the task's
+    // URL scope (Task details) as well.
+    let mut picked_scope = None;
+    let o = &mut app.dash.new_live.crawl;
+    egui::ComboBox::from_id_salt("new_live_crawl_config")
+        .selected_text("Use a library configuration ...")
+        .width(320.0)
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(false, "Burp's defaults").clicked() {
+                *o = net::LiveCrawlOptions::default();
+            }
+            for (name, tree) in &configs {
+                if ui.selectable_label(false, name).clicked() {
+                    *o = net::LiveCrawlOptions::default().from_tree(tree);
+                    picked_scope = net::live_crawl_scope(tree);
+                }
+            }
+        });
+    ui.add_space(4.0);
+    ui.checkbox(
+        &mut o.add_item_itself,
+        "Add the requested item itself to the site map",
+    );
+    ui.checkbox(&mut o.add_links, "Add links found in its response");
+    ui.add_enabled_ui(o.add_links, |ui| {
+        ui.indent("live_crawl_links", |ui| {
+            ui.checkbox(&mut o.add_urls_in_scope, "URLs in suite scope");
+            ui.checkbox(&mut o.add_same_domain, "URLs on the same domain");
+            ui.checkbox(&mut o.add_all_urls, "All URLs");
+        });
+    });
+    ui.checkbox(
+        &mut o.add_form_submissions,
+        "Add the submissions of GET forms in its response",
+    );
+    hint(
+        ui,
+        "Proxy items are in the history, which the site map shows, whatever is chosen here. The task sends no requests of its own.",
+    );
+    if let Some(scope) = picked_scope {
+        (app.dash.new_live_scope, app.dash.new_live_custom) = scope_fields(&scope);
+    }
+}
+
+/// The dialog's URL scope fields for `scope`: the inverse of [`task_of`]'s
+/// reading of them.
+fn scope_fields(scope: &LiveUrlScope) -> (usize, String) {
+    match scope {
+        LiveUrlScope::Everything => (0, String::new()),
+        LiveUrlScope::Suite => (1, String::new()),
+        LiveUrlScope::Custom(prefixes) => (2, prefixes.join("\n")),
+    }
 }
 
 /// Step 3: the resource pool. Live passive tasks send no requests, so they
@@ -315,6 +378,14 @@ mod tests {
         let mut d = draft();
         d.repeater = true;
         d.skip_duplicates = true;
+        for scope in [
+            LiveUrlScope::Everything,
+            LiveUrlScope::Suite,
+            LiveUrlScope::Custom(vec!["https://a.test/api".into(), "https://b.test/".into()]),
+        ] {
+            let (i, text) = scope_fields(&scope);
+            assert_eq!(task_of(&d, i, &text).unwrap().url_scope, scope);
+        }
         let t = task_of(&d, 2, " https://a.test/api \n\n").unwrap();
         assert_eq!(
             t.url_scope,

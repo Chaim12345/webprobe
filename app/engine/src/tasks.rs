@@ -288,6 +288,21 @@ fn enqueue_as(
     id
 }
 
+/// List a task that already ended (a reopened project's finished or
+/// cancelled scan): it gets a fresh id and is never run.
+pub fn insert_ended(shared: &Arc<Shared>, mut task: ScanTask, settings: TaskScanSettings) -> u64 {
+    debug_assert!(!task.state.is_open());
+    let id = shared.ids.next_task.fetch_add(1, Ordering::SeqCst);
+    {
+        let queued: QueuedSettings = shared.tool_state.get_or_insert();
+        queued.lock().insert(id, settings);
+    }
+    task.id = id;
+    shared.tasks.lock().push(task);
+    notify_change(shared);
+    id
+}
+
 /// Record the scan configuration a task was started with (#830), so the
 /// Dashboard can name it and a saved project keeps it.
 pub fn set_config_name(shared: &Shared, id: u64, name: Option<String>) {
@@ -436,6 +451,36 @@ pub fn set_engine_paused(shared: &Shared, paused: bool) {
     shared.wake();
 }
 
+/// Pause or resume task execution as the Dashboard's button does: the
+/// live audit and every scan task together (#1433).
+pub fn set_task_execution_paused(shared: &Shared, paused: bool) {
+    shared.scan_cfg.enabled.store(!paused, Ordering::SeqCst);
+    set_engine_paused(shared, paused);
+}
+
+crate::net::tool_slot!(
+    /// #1313: set by the desktop app's start-up. Burp 2026.11.3 starts with
+    /// task execution paused at every start, a reopened project included
+    /// (`qa/burp-captures-2026-12-10/restart-2026.11.3/`), so every project
+    /// the desktop app opens comes up paused. Off elsewhere (headless, tests).
+    PauseOnOpen(AtomicBool)
+);
+
+/// Whether opening a project pauses task execution (see [`PauseOnOpen`]).
+pub fn set_pause_on_open(shared: &Shared, on: bool) {
+    let slot: PauseOnOpen = shared.tool_state.get_or_insert();
+    slot.store(on, Ordering::SeqCst);
+}
+
+/// A project was opened: pause task execution when the desktop app asked
+/// for it (see [`PauseOnOpen`]).
+pub fn project_opened(shared: &Shared) {
+    let slot: PauseOnOpen = shared.tool_state.get_or_insert();
+    if slot.load(Ordering::SeqCst) {
+        set_task_execution_paused(shared, true);
+    }
+}
+
 /// Task execution is paused.
 pub fn engine_paused(shared: &Shared) -> bool {
     shared.scan.engine_paused.load(Ordering::SeqCst)
@@ -546,6 +591,63 @@ fn claim_next(shared: &Shared) -> Option<(u64, TaskKind)> {
     claimed
 }
 
+/// The audit items of one run that failed (`scanner.error_handling`): it
+/// pauses the task past the configured limits, and keeps the failed items
+/// for the follow-up passes.
+#[derive(Default)]
+pub(crate) struct ItemErrors {
+    pub(crate) in_a_row: u64,
+    failed: u64,
+    done: u64,
+    pub(crate) failed_items: Vec<HistEntry>,
+}
+
+impl ItemErrors {
+    /// Before an item's audit: an earlier item's outcome is not this one's.
+    pub(crate) fn begin(shared: &Shared) {
+        shared.scan.run().item_failed.store(false, Ordering::SeqCst);
+    }
+
+    /// The item just audited (the run's `item_failed` says how it went).
+    pub(crate) fn record(&mut self, shared: &Shared, id: u64, entry: &HistEntry) {
+        let failed = shared.scan.run().item_failed.swap(false, Ordering::SeqCst);
+        self.done += 1;
+        if !failed {
+            self.in_a_row = 0;
+            return;
+        }
+        self.failed += 1;
+        self.in_a_row += 1;
+        self.failed_items.push(entry.clone());
+        let limits = crate::scan_config::run_config(shared).lock().audit_errors;
+        if id != 0 && limits.pauses(self.in_a_row, self.failed, self.done) {
+            shared.log_for_task(
+                id,
+                &format!(
+                    "Task {id} paused: {} of {} audit item(s) failed ({} in a row)",
+                    self.failed, self.done, self.in_a_row
+                ),
+            );
+            pause(shared, id);
+        }
+    }
+
+    /// An item audited again in a follow-up pass: failed again, it is kept
+    /// for the next pass; the task is not paused for it.
+    pub(crate) fn record_retry(&mut self, shared: &Shared, entry: &HistEntry) {
+        if shared.scan.run().item_failed.swap(false, Ordering::SeqCst) {
+            self.failed_items.push(entry.clone());
+        }
+    }
+
+    pub(crate) fn follow_up_passes(&self, shared: &Shared) -> u64 {
+        crate::scan_config::run_config(shared)
+            .lock()
+            .audit_errors
+            .follow_up_passes
+    }
+}
+
 fn errors_of_run(shared: &Shared, id: u64) -> usize {
     shared
         .scan
@@ -629,11 +731,14 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
     };
     if !items.is_empty() {
         shared.oob.want(true);
-        for (e, prepared) in items {
+        let mut outcomes = ItemErrors::default();
+        // The audit of one item; true when it ran.
+        let audit_one = |e: HistEntry, prepared: Prepared| -> bool {
             wait_while_paused(shared);
             if state_of(shared, id) == Some(TaskState::Cancelled) {
-                break;
+                return false;
             }
+            ItemErrors::begin(shared);
             let (oob, smtp) = prepared.unwrap_or_else(|| {
                 scan_ops().map_or_else(Default::default, |ops| {
                     (
@@ -652,6 +757,14 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
                 (ops.start_active_scan)(shared.clone(), e, &oob, &smtp);
                 wait_idle(shared);
             }
+            true
+        };
+        for (e, prepared) in items {
+            let again = e.clone();
+            if !audit_one(e, prepared) {
+                break;
+            }
+            outcomes.record(shared, id, &again);
             // Read the issue count first: `tasks` is never held while
             // `issues` is locked (one lock order everywhere).
             let found = shared.issues.lock().len().saturating_sub(issues_before);
@@ -664,6 +777,34 @@ fn run(shared: &Arc<Shared>, id: u64, kind: TaskKind) {
                 t.errors = errors();
             }
             shared.wake();
+        }
+        // scanner.error_handling.number_of_follow_up_passes: the failed
+        // items again, once the others are done.
+        for _ in 0..outcomes.follow_up_passes(shared) {
+            let retry = std::mem::take(&mut outcomes.failed_items);
+            if retry.is_empty() {
+                break;
+            }
+            shared.log_for_task(
+                id,
+                &format!(
+                    "Task {id}: follow-up pass over {} failed audit item(s)",
+                    retry.len()
+                ),
+            );
+            outcomes.in_a_row = 0;
+            for e in retry {
+                let again = e.clone();
+                if !audit_one(e, None) {
+                    break;
+                }
+                outcomes.record_retry(shared, &again);
+            }
+            let found = shared.issues.lock().len().saturating_sub(issues_before);
+            if let Some(t) = shared.tasks.lock().iter_mut().find(|t| t.id == id) {
+                t.issues_found = found;
+                t.errors = errors();
+            }
         }
         shared.oob.want(false);
     }
@@ -884,6 +1025,83 @@ mod tests {
         assert!(wait_for(&shared, b, TaskState::Cancelled, 5));
     }
 
+    /// The review's R-6 at Burp's default: eight audit tasks started
+    /// together share one pool of 10 requests in flight (never more on the
+    /// wire), and each gets a fair share of it while all eight run (Burp
+    /// 2026.7.1 gave eight active audits equal shares).
+    #[test]
+    fn eight_audit_tasks_share_the_default_pool_fairly() {
+        crate::scan::register_task_ops();
+        let shared = Shared::in_memory();
+        assert_eq!(shared.scan_cfg.concurrency(), 10, "Burp's default pool");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let open = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let most = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let per_task = Arc::new(Mutex::new([0usize; 8]));
+        {
+            let (open, most, per_task) = (open.clone(), most.clone(), per_task.clone());
+            std::thread::spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut s) = stream else { continue };
+                    let (open, most, per_task) = (open.clone(), most.clone(), per_task.clone());
+                    std::thread::spawn(move || {
+                        let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                        let mut buf = [0u8; 8192];
+                        let n = s.read(&mut buf).unwrap_or(0);
+                        let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                        if let Some(i) = head
+                            .split_whitespace()
+                            .nth(1)
+                            .and_then(|t| t.strip_prefix("/t"))
+                            .and_then(|t| t.chars().next())
+                            .and_then(|c| c.to_digit(10))
+                        {
+                            per_task.lock()[i as usize] += 1;
+                        }
+                        let now = open.fetch_add(1, Ordering::SeqCst) + 1;
+                        most.fetch_max(now, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(40));
+                        open.fetch_sub(1, Ordering::SeqCst);
+                        let _ = s.write_all(
+                            b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                        );
+                    });
+                }
+            });
+        }
+        let ids: Vec<u64> = (0..8)
+            .map(|i| {
+                enqueue(
+                    &shared,
+                    format!("t{i}"),
+                    TaskKind::Audit(vec![entry(port, &format!("/t{i}?q=1&r=2"))]),
+                )
+            })
+            .collect();
+        // Let all eight run against the pool for a while.
+        std::thread::sleep(Duration::from_secs(4));
+        let counts = *per_task.lock();
+        // Read before the cancel: a cancel cuts every scanner send short at
+        // once, so the server's threads still count sockets the client has
+        // already closed and given back to the pool.
+        let most = most.load(Ordering::SeqCst);
+        for id in &ids {
+            cancel(&shared, *id);
+        }
+        for id in &ids {
+            assert!(wait_for(&shared, *id, TaskState::Cancelled, 10));
+        }
+        assert!(most <= 10, "at most 10 on the wire, saw {most}");
+        assert!(most >= 8, "the pool was used, not run one by one: {most}");
+        let total: usize = counts.iter().sum();
+        let fair = total / 8;
+        assert!(
+            counts.iter().all(|c| *c * 2 >= fair),
+            "each task got at least half an equal share: {counts:?}"
+        );
+    }
+
     /// A site with a login form for `user`: a good login sets `sid=<sid>`,
     /// the pages behind it need that cookie. Each answer is slow enough that
     /// two crawls overlap. Every request's Cookie header is logged.
@@ -1025,6 +1243,59 @@ mod tests {
             !cookies_a.lock().iter().any(|c| c.contains("sid=bbb")),
             "task b's session never reached task a's site"
         );
+    }
+
+    /// `scanner.error_handling`: audit items whose probes all go
+    /// unanswered fail; the configured count of failed items in a row
+    /// pauses the task, and once resumed the failed items get a follow-up
+    /// pass at the end.
+    #[test]
+    fn failed_audit_items_pause_the_task_and_get_a_follow_up_pass() {
+        crate::scan::register_task_ops();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for mut s in listener.incoming().flatten() {
+                let _ = s.set_read_timeout(Some(Duration::from_secs(2)));
+                let mut buf = vec![0u8; 16384];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let target = head.split_whitespace().nth(1).unwrap_or("/");
+                // Only the base requests are answered.
+                if head.starts_with("GET ") && ["/a?x=1&q=2", "/b?y=1&q=2"].contains(&target) {
+                    let _ = s.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                    );
+                }
+            }
+        });
+        let shared = Shared::in_memory();
+        shared.scan_cfg.concurrency.store(1, Ordering::SeqCst);
+        crate::scan_config::shared_config(&shared)
+            .lock()
+            .audit_errors = crate::scan_config::AuditErrorHandling {
+            pause_after_items: 2,
+            ..Default::default()
+        };
+        let id = enqueue(
+            &shared,
+            "flaky",
+            TaskKind::Audit(vec![entry(port, "/a?x=1&q=2"), entry(port, "/b?y=1&q=2")]),
+        );
+        assert!(
+            wait_for(&shared, id, TaskState::Paused, 120),
+            "{:?}",
+            state_of(&shared, id)
+        );
+        let logged = |needle: &str| shared.events.lock().iter().any(|l| l.contains(needle));
+        assert!(logged("2 of 2 audit item(s) failed (2 in a row)"));
+        resume(&shared, id);
+        assert!(
+            wait_for(&shared, id, TaskState::Finished, 120),
+            "{:?}",
+            state_of(&shared, id)
+        );
+        assert!(logged("follow-up pass over 2 failed audit item(s)"));
     }
 
     #[test]
@@ -1241,6 +1512,65 @@ mod tests {
         run(&shared, id, kind);
         assert_eq!(shared.scan_cfg.speed.load(Ordering::SeqCst), 1, "unchanged");
         assert_eq!(queued_settings(&shared, id), None);
+    }
+
+    /// As Burp, a finished or cancelled task stays on the Dashboard of the
+    /// reopened project with its counts, and is not run again.
+    #[test]
+    fn an_ended_task_is_kept_with_the_project_and_not_rerun() {
+        let shared = Shared::in_memory();
+        let busy = webprobe_scan_state::scan_run::try_claim(&shared.scan).unwrap();
+        let id = enqueue(&shared, "done one", TaskKind::Audit(Vec::new()));
+        {
+            let mut tasks = shared.tasks.lock();
+            let t = tasks.iter_mut().find(|t| t.id == id).unwrap();
+            t.state = TaskState::Finished;
+            t.done = 1;
+            t.total = Some(1);
+            t.issues_found = 3;
+            t.errors = 2;
+            t.finished = Some(1_760_000_000);
+        }
+        shared.scan.set_sends(id, 214);
+        let cancelled = enqueue(&shared, "stopped", TaskKind::Audit(Vec::new()));
+        cancel(&shared, cancelled);
+        let saved = crate::project::ProjectScanTask::save_all(&shared);
+        assert_eq!(saved.len(), 2);
+        let text = serde_json::to_string(&saved).unwrap();
+        let back: Vec<crate::project::ProjectScanTask> = serde_json::from_str(&text).unwrap();
+        let reopened = Shared::in_memory();
+        let busy2 = webprobe_scan_state::scan_run::try_claim(&reopened.scan).unwrap();
+        crate::project::ProjectScanTask::restore_all(&back, &reopened);
+        let tasks = reopened.tasks.lock().clone();
+        assert_eq!(tasks.len(), 2);
+        let t = &tasks[0];
+        assert_eq!(
+            (
+                t.name.as_str(),
+                t.state,
+                t.done,
+                t.total,
+                t.issues_found,
+                t.errors,
+                t.finished
+            ),
+            (
+                "done one",
+                TaskState::Finished,
+                1,
+                Some(1),
+                3,
+                2,
+                Some(1_760_000_000)
+            )
+        );
+        assert_eq!(reopened.scan.sends_of(t.id), 214);
+        assert_eq!(tasks[1].state, TaskState::Cancelled);
+        assert!(
+            claim_next(&reopened).is_none(),
+            "an ended task is never run"
+        );
+        drop((busy, busy2));
     }
 
     /// #875 review: a saved queued task keeps its settings when the project

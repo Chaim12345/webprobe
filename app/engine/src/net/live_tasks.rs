@@ -41,6 +41,245 @@ pub struct LiveTask {
     /// project (#1028 review); empty in the live list.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub taken: Vec<String>,
+    /// A live passive crawl's `crawler.live_passive_crawl` settings.
+    #[serde(default)]
+    pub crawl: LiveCrawlOptions,
+}
+
+/// Burp's `crawler.live_passive_crawl` (LivePassiveCrawlDefaults.json):
+/// what a live passive crawl adds to the site map. A link is added when
+/// links are on and it is in suite scope (`add_urls_in_scope`), on the
+/// item's host (`add_same_domain`), or any URL at all (`add_all_urls`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct LiveCrawlOptions {
+    pub add_item_itself: bool,
+    pub add_links: bool,
+    pub add_urls_in_scope: bool,
+    pub add_same_domain: bool,
+    pub add_all_urls: bool,
+    /// Add the submissions of the response's GET forms (off by default, as
+    /// in Burp): the action with the fields' page values as the query. A
+    /// form's bare action is a link already. They pass the same domain and
+    /// scope filter as links.
+    pub add_form_submissions: bool,
+}
+
+impl Default for LiveCrawlOptions {
+    fn default() -> Self {
+        LiveCrawlOptions {
+            add_item_itself: true,
+            add_links: true,
+            add_urls_in_scope: true,
+            add_same_domain: true,
+            add_all_urls: false,
+            add_form_submissions: false,
+        }
+    }
+}
+
+impl LiveCrawlOptions {
+    /// Burp's `crawler.live_passive_crawl` object over `self`.
+    pub fn from_tree(mut self, v: &serde_json::Value) -> Self {
+        let flag = |k: &str| v.get(k).and_then(serde_json::Value::as_bool);
+        for (k, slot) in [
+            ("add_item_itself", &mut self.add_item_itself),
+            ("add_links", &mut self.add_links),
+            ("add_urls_in_scope", &mut self.add_urls_in_scope),
+            ("add_same_domain", &mut self.add_same_domain),
+            ("add_all_urls", &mut self.add_all_urls),
+            ("add_form_submissions", &mut self.add_form_submissions),
+        ] {
+            if let Some(b) = flag(k) {
+                *slot = b;
+            }
+        }
+        self
+    }
+
+    /// What two tasks taking the same exchange add between them.
+    fn or(self, o: Self) -> Self {
+        LiveCrawlOptions {
+            add_item_itself: self.add_item_itself || o.add_item_itself,
+            add_links: self.add_links || o.add_links,
+            add_urls_in_scope: self.add_urls_in_scope || o.add_urls_in_scope,
+            add_same_domain: self.add_same_domain || o.add_same_domain,
+            add_all_urls: self.add_all_urls || o.add_all_urls,
+            add_form_submissions: self.add_form_submissions || o.add_form_submissions,
+        }
+    }
+
+    /// Whether a link to `url` (on `host`, the item's host being
+    /// `item_host`) is added.
+    pub fn adds_link(
+        self,
+        url: &str,
+        host: &str,
+        item_host: &str,
+        in_scope: impl Fn(&str) -> bool,
+    ) -> bool {
+        self.add_links && self.wanted(url, host, item_host, in_scope)
+    }
+
+    /// Whether a form target at `url` is added.
+    pub fn adds_form(
+        self,
+        url: &str,
+        host: &str,
+        item_host: &str,
+        in_scope: impl Fn(&str) -> bool,
+    ) -> bool {
+        self.add_form_submissions && self.wanted(url, host, item_host, in_scope)
+    }
+
+    fn wanted(
+        self,
+        url: &str,
+        host: &str,
+        item_host: &str,
+        in_scope: impl Fn(&str) -> bool,
+    ) -> bool {
+        self.add_all_urls
+            || (self.add_same_domain && host.eq_ignore_ascii_case(item_host))
+            || (self.add_urls_in_scope && in_scope(url))
+    }
+}
+
+/// The URL scope a `crawler.live_passive_crawl` object gives a live task:
+/// `scope_type` "suite" is suite scope; "custom" is the enabled include
+/// prefixes of `custom_scope` (simple mode). None when the object names no
+/// scope, or one a live task cannot hold (advanced mode, exclusions).
+pub fn live_crawl_scope(v: &serde_json::Value) -> Option<LiveUrlScope> {
+    match v.get("scope_type")?.as_str()? {
+        "suite" => Some(LiveUrlScope::Suite),
+        "custom" => {
+            let custom = v.get("custom_scope")?;
+            let advanced = custom
+                .get("advanced_mode")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            let excludes = custom
+                .get("exclude")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|e| !e.is_empty());
+            if advanced || excludes {
+                return None;
+            }
+            let prefixes = custom
+                .get("include")?
+                .as_array()?
+                .iter()
+                .filter(|e| e.get("enabled").and_then(serde_json::Value::as_bool) != Some(false))
+                .filter_map(|e| e.get("prefix").and_then(serde_json::Value::as_str))
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .map(str::to_string)
+                .collect();
+            Some(LiveUrlScope::Custom(prefixes))
+        }
+        _ => None,
+    }
+}
+
+/// The submissions of the GET forms in `resp`, the page at `page_url`, as
+/// (origin, host, path): the action with the fields' page values as the
+/// query. (A form's bare action is already one of the page's links.)
+pub fn form_targets(page_url: &str, resp: &[u8]) -> Vec<(String, String, String)> {
+    let parts = util::parse_http(resp);
+    let ct = util::get_header(&parts.headers, "Content-Type")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !ct.contains("html") {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(&resp[parts.head_len.min(resp.len())..]);
+    let low = text.to_ascii_lowercase();
+    let enc = |s: &str| -> String {
+        s.bytes()
+            .map(|b| match b {
+                b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                    (b as char).to_string()
+                }
+                b' ' => "+".into(),
+                _ => format!("%{b:02X}"),
+            })
+            .collect()
+    };
+    let mut out = Vec::new();
+    for f in webprobe_support::html_forms::forms(&text, &low) {
+        let abs = webprobe_support::html_forms::resolve_action(page_url, &f.action);
+        let abs = abs.split('#').next().unwrap_or("").to_string();
+        let Some(bits) = url_bits(&abs) else { continue };
+        let default = if bits.scheme == "https" { 443 } else { 80 };
+        let origin = if bits.port == default {
+            format!("{}://{}", bits.scheme, bits.host)
+        } else {
+            format!("{}://{}:{}", bits.scheme, bits.host, bits.port)
+        };
+        if f.method_post || f.fields.is_empty() {
+            continue;
+        }
+        let query: Vec<String> = f
+            .fields
+            .iter()
+            .zip(&f.values)
+            .map(|(n, v)| format!("{}={}", enc(n), enc(v.as_deref().unwrap_or(""))))
+            .collect();
+        let path = format!(
+            "{}?{}",
+            bits.path.split('?').next().unwrap_or("/"),
+            query.join("&")
+        );
+        let t = (origin, bits.host.to_string(), path);
+        if !out.contains(&t) {
+            out.push(t);
+        }
+    }
+    out
+}
+
+/// Links in `resp` to other origins, as (origin, path): absolute http(s)
+/// and scheme-relative ones, from HTML documents and redirects.
+pub fn other_origin_links(origin: &str, https: bool, resp: &[u8]) -> Vec<(String, String)> {
+    let ct = util::get_header(&util::parse_http(resp).headers, "Content-Type")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let targets = if ct.contains("html") {
+        webprobe_crawl::crawl::link_targets(resp)
+    } else {
+        webprobe_crawl::crawl::redirect_targets(resp)
+    };
+    let mut out = Vec::new();
+    for l in targets {
+        let l = l.split('#').next().unwrap_or("").trim();
+        let abs = if let Some(rest) = l.strip_prefix("//") {
+            format!("{}://{rest}", if https { "https" } else { "http" })
+        } else {
+            l.to_string()
+        };
+        let Some(bits) = url_bits(&abs) else { continue };
+        if bits
+            .path
+            .chars()
+            .any(|c| c.is_whitespace() || "`{}<>\"'\\".contains(c))
+        {
+            continue;
+        }
+        let default = if bits.scheme == "https" { 443 } else { 80 };
+        let o = if bits.port == default {
+            format!("{}://{}", bits.scheme, bits.host)
+        } else {
+            format!("{}://{}:{}", bits.scheme, bits.host, bits.port)
+        };
+        if o.eq_ignore_ascii_case(origin) {
+            continue;
+        }
+        let path = bits.path.to_string();
+        if !out.contains(&(o.clone(), path.clone())) {
+            out.push((o, path));
+        }
+    }
+    out
 }
 
 /// Locations a duplicate-skipping task remembers; past this, new locations
@@ -263,9 +502,22 @@ impl LiveTasks {
         in_scope: bool,
         location: &str,
     ) -> bool {
+        self.taking(kind, tool, url, in_scope, location).is_some()
+    }
+
+    /// [`LiveTasks::take`], with the crawl settings of the tasks that took
+    /// it, combined.
+    pub fn taking(
+        &self,
+        kind: LiveKind,
+        tool: &str,
+        url: &str,
+        in_scope: bool,
+        location: &str,
+    ) -> Option<LiveCrawlOptions> {
         let mut g = self.0.lock();
         let Inner { tasks, seen, .. } = &mut *g;
-        let mut taken = false;
+        let mut taken: Option<LiveCrawlOptions> = None;
         for t in tasks.iter().filter(|t| t.kind == kind) {
             if !t.accepts(tool, url, in_scope) {
                 continue;
@@ -279,7 +531,7 @@ impl LiveTasks {
                     set.insert(location.to_string());
                 }
             }
-            taken = true;
+            taken = Some(taken.map_or(t.crawl, |o| o.or(t.crawl)));
         }
         taken
     }
@@ -345,8 +597,8 @@ pub fn observe(shared: &Shared, tool: &str, e: &HistEntry, ctx: &SendContext) {
         scope.has_includes() && scope.in_scope(&url)
     };
     let loc = location_key(e);
-    if tasks.take(LiveKind::PassiveCrawl, tool, &url, within, &loc) {
-        if tool != "Proxy" {
+    if let Some(opts) = tasks.taking(LiveKind::PassiveCrawl, tool, &url, within, &loc) {
+        if tool != "Proxy" && opts.add_item_itself {
             // Proxy items are already in history, which the site map shows.
             let mut item = e.clone();
             item.id = shared.ids.next_id.fetch_add(1, Ordering::SeqCst);
@@ -360,9 +612,36 @@ pub fn observe(shared: &Shared, tool: &str, e: &HistEntry, ctx: &SendContext) {
             }
             shared.crawl.items.push(item);
         }
+        let in_scope = |u: &str| {
+            let scope = shared.scope.lock();
+            scope.has_includes() && scope.in_scope(u)
+        };
+        let mut found: Vec<(String, String, String)> = hooks
+            .crawl_links(&origin, &e.path, resp)
+            .into_iter()
+            .map(|p| (origin.clone(), e.host.clone(), p))
+            .collect();
+        if opts.add_all_urls || opts.add_same_domain || opts.add_urls_in_scope {
+            for (o, p) in other_origin_links(&origin, e.https, resp) {
+                let host = url_bits(&o).map(|b| b.host).unwrap_or_default();
+                found.push((o, host, p));
+            }
+        }
+        let forms = if opts.add_form_submissions {
+            form_targets(&url, resp)
+        } else {
+            Vec::new()
+        };
         let mut links = shared.crawl.links.lock();
-        for path in hooks.crawl_links(&origin, &e.path, resp) {
-            links.insert((origin.clone(), path));
+        for (o, host, path) in found {
+            if opts.adds_link(&format!("{o}{path}"), &host, &e.host, in_scope) {
+                links.insert((o, path));
+            }
+        }
+        for (o, host, path) in forms {
+            if opts.adds_form(&format!("{o}{path}"), &host, &e.host, in_scope) {
+                links.insert((o, path));
+            }
         }
     }
     if tasks.take(LiveKind::Audit, tool, &url, within, &loc)
@@ -423,6 +702,7 @@ mod tests {
             skip_duplicates: false,
             paused: false,
             taken: Vec::new(),
+            crawl: LiveCrawlOptions::default(),
         }
     }
 
@@ -534,6 +814,157 @@ mod tests {
         shared.scan_cfg.enabled.store(false, Ordering::SeqCst);
         send(&shared);
         assert!(shared.crawl.links.lock().is_empty(), "paused");
+    }
+
+    /// `crawler.live_passive_crawl`: what a live passive crawl adds
+    /// follows its settings (Burp's defaults: the item, and links on the
+    /// same domain or in suite scope; not other domains).
+    #[test]
+    fn live_crawl_settings_choose_what_is_added() {
+        crate::scan::register_scan_hooks();
+        let run = |crawl: LiveCrawlOptions| {
+            let shared = Shared::in_memory();
+            shared.scan_cfg.enabled.store(true, Ordering::SeqCst);
+            live_tasks(&shared).add(LiveTask {
+                crawl,
+                ..task(LiveKind::PassiveCrawl, LiveUrlScope::Everything)
+            });
+            let ctx = SendContext::capture();
+            observe_exchange(
+                &shared,
+                &ctx,
+                "Repeater",
+                "lab.test",
+                80,
+                false,
+                b"GET /start HTTP/1.1\r\nHost: lab.test\r\n\r\n",
+                b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<a href=\"/next\">n</a><a href=\"https://lab.test/secure\">s</a><a href=\"http://other.test/far\">o</a>",
+            );
+            let mut links: Vec<String> = shared
+                .crawl
+                .links
+                .lock()
+                .iter()
+                .map(|(o, p)| format!("{o}{p}"))
+                .collect();
+            links.sort();
+            let item = shared
+                .crawl
+                .items
+                .snapshot()
+                .iter()
+                .any(|e| e.path == "/start");
+            (item, links)
+        };
+        let (item, links) = run(LiveCrawlOptions::default());
+        assert!(item);
+        assert_eq!(links, ["http://lab.test/next", "https://lab.test/secure"]);
+        let (_, links) = run(LiveCrawlOptions {
+            add_all_urls: true,
+            ..Default::default()
+        });
+        assert_eq!(
+            links,
+            [
+                "http://lab.test/next",
+                "http://other.test/far",
+                "https://lab.test/secure"
+            ]
+        );
+        // "Add requested item to site map": the item only.
+        let only_item = LiveCrawlOptions::default().from_tree(&serde_json::json!({
+            "add_links": false, "add_all_urls": false, "add_item_itself": true,
+            "add_same_domain": false, "add_urls_in_scope": false,
+        }));
+        let (item, links) = run(only_item);
+        assert!(item && links.is_empty(), "{links:?}");
+        let (item, _) = run(LiveCrawlOptions {
+            add_item_itself: false,
+            ..Default::default()
+        });
+        assert!(!item);
+    }
+
+    /// `crawler.live_passive_crawl.add_form_submissions`: a GET form's
+    /// submission with its page values is added only when it is on (the
+    /// bare actions are links); another domain's form only with all URLs.
+    #[test]
+    fn live_crawl_adds_form_targets_when_asked() {
+        crate::scan::register_scan_hooks();
+        let page = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<form action=\"search\"><input name=\"q\" value=\"a b\"><input name=\"cat\"></form><form method=\"post\" action=\"/login?next=1\"><input name=\"u\"></form><form action=\"http://other.test/x\"><input name=\"z\"></form>";
+        let run = |crawl: LiveCrawlOptions| {
+            let shared = Shared::in_memory();
+            shared.scan_cfg.enabled.store(true, Ordering::SeqCst);
+            live_tasks(&shared).add(LiveTask {
+                crawl,
+                ..task(LiveKind::PassiveCrawl, LiveUrlScope::Everything)
+            });
+            observe_exchange(
+                &shared,
+                &SendContext::capture(),
+                "Repeater",
+                "lab.test",
+                80,
+                false,
+                b"GET /app/page HTTP/1.1\r\nHost: lab.test\r\n\r\n",
+                page,
+            );
+            let mut links: Vec<String> = shared
+                .crawl
+                .links
+                .lock()
+                .iter()
+                .map(|(o, p)| format!("{o}{p}"))
+                .collect();
+            links.sort();
+            links
+        };
+        let links = ["http://lab.test/app/search", "http://lab.test/login?next=1"];
+        assert_eq!(run(LiveCrawlOptions::default()), links);
+        let on = LiveCrawlOptions::default()
+            .from_tree(&serde_json::json!({"add_form_submissions": true}));
+        assert_eq!(
+            run(on),
+            [links[0], "http://lab.test/app/search?q=a+b&cat=", links[1]]
+        );
+        let all = run(LiveCrawlOptions {
+            add_all_urls: true,
+            ..on
+        });
+        assert!(
+            all.contains(&"http://other.test/x?z=".to_string()),
+            "{all:?}"
+        );
+    }
+
+    /// `crawler.live_passive_crawl.scope_type` / `custom_scope`: suite
+    /// scope, or the enabled simple-mode include prefixes; advanced mode
+    /// and exclusions are not something a live task holds.
+    #[test]
+    fn live_crawl_scope_reads_burps_scope_type() {
+        use serde_json::json as j;
+        assert_eq!(
+            live_crawl_scope(&j!({"scope_type": "suite", "custom_scope": {"include": []}})),
+            Some(LiveUrlScope::Suite)
+        );
+        assert_eq!(
+            live_crawl_scope(&j!({"scope_type": "custom", "custom_scope": {
+                "advanced_mode": false, "exclude": [],
+                "include": [{"enabled": true, "prefix": "https://a.test/api"},
+                            {"enabled": false, "prefix": "https://b.test/"}]}})),
+            Some(LiveUrlScope::Custom(vec!["https://a.test/api".into()]))
+        );
+        assert_eq!(
+            live_crawl_scope(&j!({"scope_type": "custom", "custom_scope": {
+                "advanced_mode": true, "include": []}})),
+            None
+        );
+        assert_eq!(
+            live_crawl_scope(&j!({"scope_type": "custom", "custom_scope": {
+                "include": [], "exclude": [{"enabled": true, "prefix": "https://a.test/x"}]}})),
+            None
+        );
+        assert_eq!(live_crawl_scope(&j!({"add_links": true})), None);
     }
 
     /// #1028 review: a custom prefix matches at URL boundaries.

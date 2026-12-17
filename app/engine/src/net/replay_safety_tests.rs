@@ -122,6 +122,9 @@ impl Origin {
                 assert!(Instant::now() < deadline, "origin fixture timed out");
                 match listener.accept() {
                     Ok((tcp, _)) => {
+                        // macOS hands the accepted socket the listener's
+                        // non-blocking mode; the timeouts need it blocking.
+                        tcp.set_nonblocking(false).unwrap();
                         tcp.set_read_timeout(Some(Duration::from_millis(800)))
                             .unwrap();
                         tcp.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
@@ -270,8 +273,13 @@ fn pooled_partial_write_is_never_replayed() {
         origin.finish();
         origin.assert_counts(1, 2, 0);
         assert_eq!(origin.counts.partial.load(Ordering::SeqCst), 1);
+        // Windows buffers the write and reports the peer's reset on the
+        // read that follows; the request was still never replayed (the
+        // counts above), which is what this test is about.
         assert!(
-            outcome.as_ref().is_err_and(|e| e.starts_with("write:")),
+            outcome.as_ref().is_err_and(
+                |e| e.starts_with("write:") || (cfg!(windows) && e.starts_with("read:"))
+            ),
             "must fail during the request write: {outcome:?}"
         );
     }

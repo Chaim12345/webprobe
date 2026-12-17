@@ -13,6 +13,20 @@ pub const STORED_INPUT_ISSUE: &str = "Input returned in response (stored)";
 /// Redirects followed by the stored-input probe and the stored stage.
 pub const STORED_MAX_REDIRECTS: usize = 5;
 
+/// Redirects a check follows: [`STORED_MAX_REDIRECTS`], or none when the
+/// scan configuration turns "Follow redirections where necessary" off.
+pub fn max_redirects(shared: &Shared) -> usize {
+    if crate::scan_config::run_config(shared)
+        .lock()
+        .audit_optimization
+        .follow_redirections
+    {
+        STORED_MAX_REDIRECTS
+    } else {
+        0
+    }
+}
+
 /// burp.Zwp0 stage A2 / burp.Zuvm.ZO: every point gets its token in place
 /// of the value (STORED_DATA_REPLACE through burp.Zx2y, redirects
 /// followed); the responses go through [`ScanCtx::send`] like all others.
@@ -582,7 +596,7 @@ impl PairCtx {
         let mut req = raw.to_string();
         let host_hdr = util::get_header(&util::parse_http(item.req.as_bytes()).headers, "Host")
             .unwrap_or_default();
-        for _ in 0..=STORED_MAX_REDIRECTS {
+        for _ in 0..=max_redirects(&self.shared) {
             if self.stopped() {
                 break;
             }
@@ -877,7 +891,7 @@ pub fn run_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
             if runs
                 && check.applies_to(&pair.point)
                 && config.check_enabled(check.id())
-                && !(check.server_side() && pair.point.skips_server_side())
+                && !(check.server_side() && config.skips_server_side(&pair.point))
             {
                 check.run(&cx);
             }
@@ -961,6 +975,9 @@ pub fn run_stored_stage_budgeted(
                 continue;
             }
         };
+        let skips_server_side = crate::scan_config::run_config(shared)
+            .lock()
+            .skips_server_side(&pair.point);
         let cx = PairCtx::new(shared.clone(), pair);
         for (check, enabled) in STORED_CHECKS.iter().zip(enabled) {
             if permit.validate_shared(shared).is_err() || permit.ledger().reserve(&[]).is_err() {
@@ -969,7 +986,7 @@ pub fn run_stored_stage_budgeted(
             if (is_burp_issue(check.issue()) || crate::scan_config::run_extra_checks(shared))
                 && enabled
                 && check.applies_to(&cx.pair.point)
-                && !(check.server_side() && cx.pair.point.skips_server_side())
+                && !(check.server_side() && skips_server_side)
             {
                 check.run(&cx);
                 if cx.incomplete.get() {

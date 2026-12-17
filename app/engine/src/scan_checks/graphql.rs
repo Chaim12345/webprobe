@@ -904,6 +904,15 @@ impl RequestCheck for BackupFile {
         };
         let random = rnd_letters(10);
         let fp = webprobe_variations::fingerprint;
+        // One random name in the same directory, fetched the first time a
+        // candidate answers below 400. A candidate that cannot be told
+        // from it is the server's answer for any name (a catch-all page),
+        // so its own control is not sent: it could not be distinguishable
+        // from that either. Saves one request per name on such servers
+        // (RV-20: BurpSy answers every path with one page, and the
+        // per-name controls were about half of the 94 requests per item).
+        let generic_name = format!("{}{ext}", rnd_letters(12));
+        let mut generic: Option<Option<Vec<u8>>> = None;
         for (name, control_name) in backup_pairs(stem, &random, ext) {
             if cx.stopped() {
                 return;
@@ -913,6 +922,21 @@ impl RequestCheck for BackupFile {
                 continue;
             };
             if status_body(&resp).0 >= 400 {
+                continue;
+            }
+            let generic = generic.get_or_insert_with(|| {
+                burp_send(
+                    cx,
+                    &host_request(cx, "GET", &format!("{dir}{generic_name}"), &[], b""),
+                )
+            });
+            if let Some(g) = generic.as_deref()
+                && !webprobe_variations::Comparator::new(
+                    &fp(&strip_reflection(&resp, &name)),
+                    &fp(&strip_reflection(g, &generic_name)),
+                )
+                .distinguishable()
+            {
                 continue;
             }
             let control = host_request(cx, "GET", &format!("{dir}{control_name}"), &[], b"");
@@ -966,6 +990,7 @@ impl PointCheck for LightProbes {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::Header
             | IpKind::PathFolder(_)
@@ -1033,6 +1058,7 @@ impl PointCheck for OsCommandInjection {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::Header
             | IpKind::PathFolder(_)
@@ -1237,6 +1263,7 @@ impl PointCheck for PathTraversal {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::PathFolder(_)
             | IpKind::PathFilename(_)
@@ -1255,6 +1282,15 @@ impl PointCheck for PathTraversal {
             return;
         }
         let ip = pt.ip;
+        // scanner.audit_optimization.skip_ineffective_checks
+        if crate::scan_config::unlike_a_file_name(&ip.decoded_value())
+            && crate::scan_config::run_config(&cx.shared)
+                .lock()
+                .audit_optimization
+                .skip_ineffective_checks
+        {
+            return;
+        }
         let rec = Recorder::default();
         let send = |payload: &str| -> Option<String> {
             if cx.stopped() {
@@ -1306,6 +1342,7 @@ impl PointCheck for LinkManipulation {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::Header
             | IpKind::PathFolder(_)
@@ -1375,6 +1412,7 @@ macro_rules! g11_reflected_check {
                     | IpKind::Body
                     | IpKind::Json(_)
                     | IpKind::Multipart { .. }
+                    | IpKind::MultipartFilename { .. }
                     | IpKind::Cookie
                     | IpKind::Header
                     | IpKind::PathFolder(_)
@@ -1474,6 +1512,7 @@ impl PointCheck for FilePathManipulation {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::EntireBody
             | IpKind::XmlParam { .. }
@@ -1560,6 +1599,7 @@ impl PointCheck for SsiInjection {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::PathFilename(_)
             | IpKind::EntireBody
@@ -1627,6 +1667,7 @@ impl PointCheck for TemplateInjection {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::Header
             | IpKind::PathFolder(_)
@@ -1696,6 +1737,7 @@ impl PointCheck for ReflectedXss {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::Header
             | IpKind::PathFolder(_)
@@ -1779,6 +1821,7 @@ impl StoredCheck for StoredXss {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::Header
             | IpKind::PathFolder(_)
@@ -1880,6 +1923,7 @@ macro_rules! g11_stored_check {
                     | IpKind::Body
                     | IpKind::Json(_)
                     | IpKind::Multipart { .. }
+                    | IpKind::MultipartFilename { .. }
                     | IpKind::Cookie
                     | IpKind::Header
                     | IpKind::PathFolder(_)
@@ -2017,6 +2061,7 @@ impl PointCheck for ClientTemplateInjection {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::Header
             | IpKind::PathFolder(_)
@@ -2087,6 +2132,7 @@ impl PointCheck for PhpCodeInjection {
     fn applies_to(&self, ip: &InsertionPoint) -> bool {
         match &ip.kind {
             IpKind::Multipart { filename, .. } => filename.is_some(),
+            IpKind::MultipartFilename { .. } => false,
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
@@ -2201,6 +2247,7 @@ impl PointCheck for InputReflected {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::Header
             | IpKind::PathFolder(_)
@@ -2287,6 +2334,7 @@ impl PointCheck for HeaderInjection {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::Header
             | IpKind::PathFolder(_)
@@ -2352,6 +2400,7 @@ impl PointCheck for OpenRedirect {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::Header
             | IpKind::PathFolder(_)
@@ -2420,6 +2469,7 @@ impl PointCheck for SqlErrorInjection {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::Header
             | IpKind::PathFolder(_)
@@ -2500,6 +2550,7 @@ impl PointCheck for SqlBooleanInjection {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::Header
             | IpKind::PathFolder(_)
@@ -2583,6 +2634,7 @@ impl PointCheck for XmlInjectionOob {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::PathFolder(_)
             | IpKind::PathFilename(_)
@@ -2652,6 +2704,7 @@ impl PointCheck for XmlInjectionError {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::PathFolder(_)
             | IpKind::PathFilename(_)
@@ -2717,6 +2770,7 @@ impl PointCheck for LdapInjection {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::Header
             | IpKind::PathFolder(_)
@@ -2798,6 +2852,7 @@ impl PointCheck for SmtpHeaderInjection {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::PathFilename(_)
             | IpKind::EntireBody
@@ -2871,6 +2926,7 @@ impl PointCheck for StoredEcho {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::Header
             | IpKind::PathFolder(_)

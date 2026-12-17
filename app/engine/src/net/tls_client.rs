@@ -718,8 +718,18 @@ mod tests {
         }
     }
 
+    /// The system openssl: `/usr/bin/openssl` where it exists, else the
+    /// one on PATH (Windows runners carry Git's).
+    fn openssl_bin() -> &'static str {
+        if std::path::Path::new("/usr/bin/openssl").exists() {
+            "/usr/bin/openssl"
+        } else {
+            "openssl"
+        }
+    }
+
     fn openssl(dir: &std::path::Path, args: &[&str]) {
-        let out = std::process::Command::new("/usr/bin/openssl")
+        let out = std::process::Command::new(openssl_bin())
             .current_dir(dir)
             .args(args)
             .output()
@@ -802,7 +812,16 @@ mod tests {
         let key = dir.join("key.pem");
         let key = key.to_str().unwrap();
 
-        let rule = ClientCertRule::from_files("mtls.test", p12, "", "secret").unwrap();
+        // macOS's /usr/bin/openssl is LibreSSL; name the tool that made
+        // the archive if it does not load (GV-5).
+        let rule = ClientCertRule::from_files("mtls.test", p12, "", "secret").unwrap_or_else(|e| {
+            let version = std::process::Command::new(openssl_bin())
+                .arg("version")
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_default();
+            panic!("{e} (archive made by {version})")
+        });
         assert_eq!(rule.host_pattern, "mtls.test");
         assert!(rule.cert_pem.contains("BEGIN CERTIFICATE"));
         assert!(

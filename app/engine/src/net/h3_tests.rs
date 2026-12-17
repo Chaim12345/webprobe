@@ -182,3 +182,67 @@ fn http3_sends_share_a_pooled_connection_under_keep_alive() {
         );
     }
 }
+
+/// The sender's own HTTP/3 choice (Repeater's protocol control, #1318).
+fn forced_h3() -> crate::net::Http2Choice {
+    crate::net::Http2Choice {
+        want_h2: None,
+        strip_connection: true,
+        force_h2: false,
+        force_h3: true,
+        reuse: Default::default(),
+    }
+}
+
+/// #1318: a forced HTTP/3 send goes over HTTP/3 with the project's switch
+/// off, to the advertised endpoint.
+#[test]
+fn a_forced_http3_send_ignores_the_switch() {
+    let (h3_port, _) = webprobe_h3::test_origin::origin();
+    let tcp = closed_tcp_port();
+    let shared = advertised(tcp, h3_port, false);
+    let _h3 = crate::net::http2_scope(forced_h3());
+    let up = send_tls_raw(&shared, "localhost", tcp, GET);
+    assert_eq!(up.protocol, "HTTP/3", "{:?}", up.error);
+    assert!(up.timing.is_some());
+}
+
+/// #1318: with no Alt-Svc endpoint a forced send tries the origin's own
+/// host and port over UDP, and a failure is the send's error: nothing goes
+/// over TCP.
+#[test]
+fn a_forced_http3_send_without_alt_svc_never_falls_back_to_tcp() {
+    let silent = std::net::UdpSocket::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    // A TCP listener on the same port number counts any fallback.
+    let tcp = std::net::TcpListener::bind(("127.0.0.1", port));
+    let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    if let Ok(tcp) = tcp {
+        let hits = hits.clone();
+        std::thread::spawn(move || {
+            for s in tcp.incoming() {
+                hits.fetch_add(1, Ordering::SeqCst);
+                drop(s);
+            }
+        });
+    }
+    let shared = Shared::in_memory();
+    let _h3 = crate::net::http2_scope(forced_h3());
+    let up = send_tls_raw(&shared, "127.0.0.1", port, GET);
+    assert!(up.resp.is_none());
+    assert!(up.error.is_some());
+    assert_eq!(hits.load(Ordering::SeqCst), 0, "fell back to TCP");
+}
+
+/// #1318: a forced HTTP/3 send through an upstream proxy is refused.
+#[test]
+fn a_forced_http3_send_needs_a_direct_route() {
+    let shared = Shared::in_memory();
+    shared.egress.upstream.lock().kind = webprobe_upstream::upstream::UpstreamKind::Http;
+    shared.egress.upstream.lock().host = "127.0.0.1".into();
+    shared.egress.upstream.lock().port = closed_tcp_port().to_string();
+    let _h3 = crate::net::http2_scope(forced_h3());
+    let up = send_tls_raw(&shared, "localhost", 443, GET);
+    let err = up.error.expect("refused");
+    assert!(err.contains("upstream proxy"), "{err}");
+}

@@ -13,6 +13,7 @@ pub struct Settings {
 }
 
 /// The base request's own response, fetched once before any check runs.
+#[derive(Clone)]
 pub struct Baseline {
     /// The response, None when the target did not answer.
     pub resp: Option<Vec<u8>>,
@@ -36,6 +37,7 @@ pub fn bump_progress(shared: &Shared) {
 }
 
 /// Everything a check needs about the scan, shared by all checks.
+#[derive(Clone)]
 pub struct ScanCtx {
     pub shared: Arc<Shared>,
     pub entry: HistEntry,
@@ -48,7 +50,9 @@ pub struct ScanCtx {
     /// The base request's Host header ("" when absent).
     pub host_hdr: String,
     pub settings: Settings,
-    pub baseline: Baseline,
+    /// Shared, so the per-point copies of the context (RV-21) do not copy
+    /// the base response.
+    pub baseline: Arc<Baseline>,
     /// Collaborator payloads (slot, id, payload), see `oob_slots`.
     pub oob: Vec<(String, String, String)>,
     /// Collaborator ids for the SMTP header injection check.
@@ -64,6 +68,14 @@ pub struct ScanCtx {
     /// scan belongs to a REST API task; 0 for every other scan. `report`
     /// forwards it so another scan's issues cannot join the API collection.
     pub collect_gen: u64,
+    /// The short name of the insertion point being audited ("" outside a
+    /// point audit). [`ScanCtx::report`] gives it to issues that name no
+    /// point, so the Dashboard's Insertion point column is filled and the
+    /// frequent-point bookkeeping sees which point raised an issue (RV-21:
+    /// point checks that build their issue with `mk` rather than
+    /// `mk_point`, the time-based injection checks among them, left it
+    /// empty, so a point that raised one of their issues counted as clean).
+    pub point: String,
 }
 
 impl ScanCtx {
@@ -100,12 +112,12 @@ impl ScanCtx {
             port,
             host_hdr,
             settings,
-            baseline: Baseline {
+            baseline: Arc::new(Baseline {
                 resp: None,
                 raw: Vec::new(),
                 body: String::new(),
                 elapsed_ms: 0,
-            },
+            }),
             oob,
             smtp,
             item,
@@ -113,6 +125,7 @@ impl ScanCtx {
             http2_enabled,
             host_scope,
             collect_gen,
+            point: String::new(),
         };
         // The baseline request runs here, not on the caller's (UI) thread: a
         // slow or dead target used to freeze the window for the full read
@@ -131,12 +144,12 @@ impl ScanCtx {
             })
             .unwrap_or_default();
         bump_progress(&cx.shared);
-        cx.baseline = Baseline {
+        cx.baseline = Arc::new(Baseline {
             resp,
             raw,
             body,
             elapsed_ms,
-        };
+        });
         cx
     }
 
@@ -256,7 +269,7 @@ impl ScanCtx {
     pub fn send_following(&self, raw: &str) -> Vec<(String, Option<Vec<u8>>)> {
         let mut out = Vec::new();
         let mut req = raw.to_string();
-        for _ in 0..=STORED_MAX_REDIRECTS {
+        for _ in 0..=max_redirects(&self.shared) {
             if self.stopped() {
                 break;
             }
@@ -292,11 +305,34 @@ impl ScanCtx {
                 .issue_allowed(issue, true)
     }
 
+    /// [`ScanCtx::runs`] for check `id`: its main issue type, or any other
+    /// it may report, is wanted.
+    /// A check that is one detection method of its issue types runs only
+    /// for the types that method is on for.
+    pub fn runs_check(&self, id: &str, issue: &str) -> bool {
+        let wanted = |i: &str| self.runs(i) && self.method_on(id, i);
+        wanted(issue) || crate::scan::secondary_issues(id).any(wanted)
+    }
+
+    /// Whether check `id` may report issue `issue` by its detection method.
+    pub fn method_on(&self, id: &str, issue: &str) -> bool {
+        crate::scan::check_method(id).is_none_or(|m| {
+            crate::scan_config::run_config(&self.shared)
+                .lock()
+                .method_allowed(issue, m)
+        })
+    }
+
     /// Report what a check proved (ids are assigned by the Issues list). Issue types Burp does not have (the
     /// WebProbe-only probes) stay hidden unless Settings > Scanner >
     /// "WebProbe extra checks" is on, the same rule as passive issues, so the
     /// default issue list is the one Burp would produce.
     pub fn report(&self, mut issues: Vec<ScanIssue>) {
+        if !self.point.is_empty() {
+            for i in issues.iter_mut().filter(|i| i.insertion_point.is_empty()) {
+                i.insertion_point = self.point.clone();
+            }
+        }
         if !crate::scan_config::run_extra_checks(&self.shared) {
             issues.retain(|i| is_burp_issue(&i.name));
         }

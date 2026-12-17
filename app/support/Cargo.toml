@@ -64,9 +64,10 @@ zeroize = "1"
 png = "0.18"
 memchr = "2"
 
-# poll(2) with POLLRDHUP: the only way to see a peer's FIN behind unread
-# bytes (a TLS close_notify) without consuming them.
-[target.'cfg(any(target_os = "linux", target_os = "android"))'.dependencies]
+# poll(2): wait for a socket without spinning (every Unix), and with
+# POLLRDHUP (Linux) see a peer's FIN behind unread bytes (a TLS
+# close_notify) without consuming them.
+[target.'cfg(unix)'.dependencies]
 rustix = { version = "1", features = ["event", "net"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]

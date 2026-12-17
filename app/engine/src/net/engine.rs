@@ -278,8 +278,9 @@ pub fn listener_worker(shared: Arc<Shared>, state: Arc<ListenerState>, r#gen: u6
                     match l.accept() {
                         Ok((stream, _)) => {
                             let _ = stream.set_nonblocking(false);
-                            let _ = stream
-                                .set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)));
+                            let _ = stream.set_read_timeout(webprobe_support::dns::socket_timeout(
+                                webprobe_support::dns::read_timeout_ms(),
+                            ));
                             let sh = shared.clone();
                             spawn_connection(sh, stream);
                         }
@@ -480,8 +481,12 @@ fn discard_blank(pending: &mut Vec<u8>) {
 
 pub fn handle_conn(shared: Arc<Shared>, stream: TcpStream) {
     LISTENER_PORT.with(|p| p.set(stream.local_addr().ok().map(|a| a.port())));
-    let _ = stream.set_write_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)));
-    let _ = stream.set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)));
+    let _ = stream.set_write_timeout(webprobe_support::dns::socket_timeout(
+        webprobe_support::dns::read_timeout_ms(),
+    ));
+    let _ = stream.set_read_timeout(webprobe_support::dns::socket_timeout(
+        webprobe_support::dns::read_timeout_ms(),
+    ));
     serve_plain(shared, stream, Vec::new(), 80);
 }
 
@@ -1013,6 +1018,9 @@ pub fn report_stream_skips(shared: &Shared, host: &str, url: &str, head: &[u8], 
     if shared.mr.response.lock().iter().any(|r| r.enabled) {
         reasons.push("response match and replace rules");
     }
+    if super::response_modification(shared).any() {
+        reasons.push("response modification rules");
+    }
     if !shared.ext_hooks.lock().active_hooks().is_empty() {
         reasons.push("extension response handlers");
     }
@@ -1499,6 +1507,12 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             } else {
                 upstream.clone()
             };
+            // Proxy > Response modification rules, after match and replace
+            // (Burp's order between the two was not measured).
+            let response_mod = super::response_modification(shared);
+            if response_mod.any() {
+                resp = response_mod.apply(&resp);
+            }
             if !shared.ext_handle_response(
                 &webprobe_support::ext::HttpService::new(&host, port, use_tls),
                 &parts.method,
@@ -1629,10 +1643,14 @@ pub fn upstream_and_deliver<S: ProxyIo>(
         }
         None => {
             let err = up.error.clone().unwrap_or_default();
-            let msg = format!(
-                "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nWebProbe: upstream failed: {err}"
-            );
-            let _ = stream.write_all(msg.as_bytes());
+            // proxy.miscellaneous.suppress_burp_error_messages_in_browser:
+            // the connection just closes.
+            if !super::incoming_request_edits(shared).suppress_error_messages {
+                let msg = format!(
+                    "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nWebProbe: upstream failed: {err}"
+                );
+                let _ = stream.write_all(msg.as_bytes());
+            }
             let note = up.error.clone().unwrap_or_else(|| "failed".into());
             record(
                 shared,

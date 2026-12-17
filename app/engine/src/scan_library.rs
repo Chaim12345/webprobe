@@ -178,6 +178,10 @@ const TYPED: &[(&str, Kind)] = &[
         Kind::Int,
     ),
     (
+        "scanner.misc_insertion_point_options.create_insertion_points_for_all_array_elements",
+        Kind::Bool,
+    ),
+    (
         "scanner.ignored_insertion_points.skip_all_tests_for_parameters",
         Kind::List,
     ),
@@ -473,19 +477,6 @@ fn jar_files(jar: &Path, prefix: &str) -> Result<Vec<(String, Vec<u8>)>, Resourc
     )
 }
 
-/// One entry of a jar by its full name, at most `max` bytes unpacked. None
-/// when the jar has no such entry; an unreadable or malformed jar is an
-/// error, not an absence. An entry over the limit comes back as an error
-/// text in place of its bytes, as for [`jar_files`].
-pub(crate) fn jar_entry(
-    jar: &Path,
-    entry: &str,
-    max: usize,
-) -> Result<Option<Vec<u8>>, ResourceError> {
-    let found = jar_read(jar, |name| (name == entry).then(|| entry.to_string()), max)?;
-    Ok(found.into_iter().next().map(|(_, bytes)| bytes))
-}
-
 /// The entries of a jar (zip) that `wanted_as` names, each read up to `max`
 /// bytes: reads the central directory and only those entries (stored or
 /// deflated).
@@ -636,6 +627,52 @@ pub const APPLIED: &[&str] = &[
     "scanner.insertion_point_types.insert_url_path_folders",
     "scanner.insertion_point_types.insert_url_path_filename",
     "scanner.misc_insertion_point_options.use_nested_insertion_points",
+    "scanner.misc_insertion_point_options.max_insertion_points_per_base_request",
+    "scanner.misc_insertion_point_options.create_insertion_points_for_all_array_elements",
+    "scanner.ignored_insertion_points.skip_all_tests_for_parameters",
+    "scanner.ignored_insertion_points.skip_server_side_injection_for_parameters",
+    "scanner.audit_project_option_overrides.connect_timeout",
+    "scanner.audit_project_option_overrides.normal_timeout",
+    "crawler.crawl_project_option_overrides.connect_timeout",
+    "crawler.crawl_project_option_overrides.normal_timeout",
+    "scanner.error_handling.consecutive_audit_check_failures_to_skip_insertion_point",
+    "scanner.error_handling.consecutive_insertion_point_failures_to_fail_audit_item",
+    "scanner.error_handling.number_of_follow_up_passes",
+    "scanner.error_handling.pause_task_failed_audit_item_count",
+    "scanner.error_handling.pause_task_failed_audit_item_percentage",
+    "crawler.error_handling.number_of_follow_up_passes",
+    "crawler.error_handling.pause_task_requests_timed_out_count",
+    "crawler.error_handling.pause_task_requests_timed_out_percentage",
+    // Applied by a live passive crawl task that takes the configuration.
+    "crawler.live_passive_crawl.add_item_itself",
+    "crawler.live_passive_crawl.add_links",
+    "crawler.live_passive_crawl.add_urls_in_scope",
+    "crawler.live_passive_crawl.add_same_domain",
+    "crawler.live_passive_crawl.add_all_urls",
+    "crawler.live_passive_crawl.add_form_submissions",
+    "crawler.live_passive_crawl.scope_type",
+    "crawler.live_passive_crawl.custom_scope.include",
+    "scanner.modifying_parameter_locations.url_to_body",
+    "scanner.modifying_parameter_locations.url_to_cookie",
+    "scanner.modifying_parameter_locations.body_to_url",
+    "scanner.modifying_parameter_locations.body_to_cookie",
+    "scanner.modifying_parameter_locations.cookie_to_url",
+    "scanner.modifying_parameter_locations.cookie_to_body",
+    "scanner.javascript_analysis.use_dynamic_analysis",
+    "scanner.javascript_analysis.max_dynamic_time_per_item",
+    "scanner.audit_optimization.follow_redirections",
+    "scanner.audit_optimization.consolidate_passive_issues",
+    "scanner.audit_optimization.skip_ineffective_checks",
+    "scanner.audit_optimization.maintain_session",
+    "scanner.audit_optimization.maximum_crawl_and_audit_time",
+    "scanner.frequently_occurring_insertion_points.quick_scan_url_params",
+    "scanner.frequently_occurring_insertion_points.quick_scan_body_params",
+    "scanner.frequently_occurring_insertion_points.quick_scan_cookies",
+    "scanner.frequently_occurring_insertion_points.quick_scan_param_name",
+    "scanner.frequently_occurring_insertion_points.quick_scan_http_headers",
+    "scanner.frequently_occurring_insertion_points.quick_scan_entire_body",
+    "scanner.frequently_occurring_insertion_points.quick_scan_url_path_filename",
+    "scanner.frequently_occurring_insertion_points.quick_scan_url_path_folders",
 ];
 
 /// Settings decoded from a Burp tree: the scan configuration and the
@@ -670,6 +707,11 @@ pub fn tree_to_config(tree: &Value, base: &crate::scan_config::ScanConfig) -> Ap
             (v as usize).clamp(1, 100_000)
         };
     }
+    if let Some(v) =
+        get_path(tree, "crawler.crawl_optimization.crawl_strategy").and_then(Value::as_str)
+    {
+        c.crawl.strategy = v.to_string();
+    }
     if let Some(v) = int("crawler.crawl_optimization.maximum_link_depth") {
         c.crawl.max_depth = (v as usize).clamp(1, 50);
     }
@@ -696,11 +738,57 @@ pub fn tree_to_config(tree: &Value, base: &crate::scan_config::ScanConfig) -> Ap
                 .insert(crate::scan_config::NESTED_KEY.to_string());
         }
     }
+    if let Some(v) =
+        int("scanner.misc_insertion_point_options.max_insertion_points_per_base_request")
+    {
+        c.max_points = (v as usize).clamp(1, crate::scan_config::MAX_POINTS_CEILING);
+    }
+    if let Some(on) =
+        flag("scanner.misc_insertion_point_options.create_insertion_points_for_all_array_elements")
+    {
+        c.all_array_elements = on;
+    }
+    if let Some(o) = get_path(tree, "scanner.audit_project_option_overrides") {
+        c.audit_timeouts = crate::scan_config::TimeoutOverrides::from_tree(o);
+    }
+    if let Some(o) = get_path(tree, "crawler.crawl_project_option_overrides") {
+        c.crawl.timeouts = crate::scan_config::TimeoutOverrides::from_tree(o);
+    }
+    if let Some(o) = get_path(tree, "scanner.error_handling") {
+        c.audit_errors = c.audit_errors.from_tree(o);
+    }
+    if let Some(o) = get_path(tree, "crawler.error_handling") {
+        c.crawl.errors = c.crawl.errors.from_tree(o);
+    }
+    if let Some(v) = flag("scanner.audit_optimization.maintain_session") {
+        c.maintain_session = v;
+    }
+    if let Some(v) = int("scanner.audit_optimization.maximum_crawl_and_audit_time") {
+        c.max_task_minutes = v;
+    }
+    if let Some(o) = get_path(tree, "scanner.audit_optimization") {
+        c.audit_optimization = c.audit_optimization.from_tree(o);
+    }
+    if let Some(o) = get_path(tree, "scanner.modifying_parameter_locations") {
+        c.param_moves = c.param_moves.from_tree(o);
+    }
+    if let Some(o) = get_path(tree, "scanner.frequently_occurring_insertion_points") {
+        c.frequent_points = c.frequent_points.from_tree(o);
+    }
+    if let Some(ignored) = get_path(tree, "scanner.ignored_insertion_points") {
+        c.set_ignored_tree(ignored);
+    }
     if let Some(on) = flag("scanner.javascript_analysis.use_static_analysis") {
         c.static_js = on;
     }
     if let Some(v) = int("scanner.javascript_analysis.max_static_time_per_item") {
         c.static_js_seconds = v.min(crate::scan_config::MAX_STATIC_JS_SECONDS);
+    }
+    if let Some(on) = flag("scanner.javascript_analysis.use_dynamic_analysis") {
+        c.dynamic_js.on = on;
+    }
+    if let Some(v) = int("scanner.javascript_analysis.max_dynamic_time_per_item") {
+        c.dynamic_js.seconds = v.min(crate::scan_config::MAX_STATIC_JS_SECONDS);
     }
     c.issues = IssueFilter::from_tree(tree);
     let pick = |p: &str, names: &[&str; 3]| {
@@ -742,6 +830,31 @@ pub fn apply(
 /// What `configs` set that WebProbe does not apply, one line per setting:
 /// keys outside [`APPLIED`], values WebProbe has no engine for, detection
 /// method choices, and selected issue types no WebProbe check reports.
+/// Keys WebProbe has no setting for because it always behaves one way:
+/// (key, the value that matches, what WebProbe does). A config with that
+/// value needs nothing applied; any other value is reported.
+/// The crawl strategies WebProbe applies (see `CrawlLimits::strategy`).
+const CRAWL_STRATEGIES_APPLIED: [&str; 5] = [
+    "fastest",
+    "faster",
+    "normal",
+    "more complete",
+    "most complete",
+];
+
+const FIXED: &[(&str, bool, &str)] = &[
+    (
+        "crawler.crawl_optimization.crawl_using_provided_logins_only",
+        true,
+        "crawls with the provided logins only; it never registers an account",
+    ),
+    (
+        "scanner.issues_reported.store_issues_within_queue_items",
+        false,
+        "keeps issues in the project's issue list, not on the task's queue items",
+    ),
+];
+
 pub fn not_applied(configs: &[&LibraryConfig]) -> Vec<String> {
     not_applied_impl(configs, false)
 }
@@ -768,13 +881,57 @@ fn not_applied_impl(configs: &[&LibraryConfig], scope_applied: bool) -> Vec<Stri
             // level or under `project_options`. On an options import so is
             // target.scope: `scope_from_options` applies it and writes its
             // own precise note when a rule cannot be read (#855).
-            let applied_elsewhere = matches!(
-                stripped,
-                "http.http2.enable_http2" | "http.http1.enable_keep_alive"
-            ) || scope_applied
-                && (stripped == "target.scope" || stripped.starts_with("target.scope."));
-            if !applied_elsewhere && !APPLIED.contains(&p.as_str()) {
-                add(format!("{p} (not applied by WebProbe)"));
+            // A live crawl's custom scope in simple mode with no exclusion
+            // is what a live task's URL scope holds (`live_crawl_scope`).
+            let plain_custom_scope = match p.as_str() {
+                "crawler.live_passive_crawl.custom_scope.advanced_mode" => {
+                    get_path(&c.tree, &p).and_then(Value::as_bool) == Some(false)
+                }
+                "crawler.live_passive_crawl.custom_scope.exclude" => get_path(&c.tree, &p)
+                    .and_then(Value::as_array)
+                    .is_some_and(Vec::is_empty),
+                _ => false,
+            };
+            // crawl_strategy: "fastest" has its own behaviour and "faster" /
+            // "normal" crawl as the default does; the "more complete" ones
+            // are reported.
+            let strategy_applied = p == "crawler.crawl_optimization.crawl_strategy"
+                && get_path(&c.tree, &p)
+                    .and_then(Value::as_str)
+                    .is_some_and(|v| CRAWL_STRATEGIES_APPLIED.contains(&v));
+            let applied_elsewhere = strategy_applied
+                || plain_custom_scope
+                || matches!(
+                    stripped,
+                    "http.http2.enable_http2" | "http.http1.enable_keep_alive"
+                )
+                // The default resource pool is applied by `resource_pool`
+                // (it names an unknown key itself); custom pools only when
+                // there are none.
+                || stripped.starts_with("resource_pools.default_resource_pool.")
+                || stripped == "resource_pools.custom_resource_pools"
+                    && get_path(&c.tree, &p)
+                        .and_then(Value::as_array)
+                        .is_some_and(Vec::is_empty)
+                || scope_applied
+                    && (stripped == "target.scope" || stripped.starts_with("target.scope."));
+            // Keys whose value is what WebProbe always does.
+            let fixed = FIXED
+                .iter()
+                .find(|(k, _, _)| *k == p.as_str())
+                .map(|(_, v, how)| {
+                    (
+                        get_path(&c.tree, &p).and_then(Value::as_bool) == Some(*v),
+                        how,
+                    )
+                });
+            match fixed {
+                Some((true, _)) => {}
+                Some((false, how)) => add(format!("{p} (not applied: WebProbe always {how})")),
+                None if !applied_elsewhere && !APPLIED.contains(&p.as_str()) => {
+                    add(format!("{p} (not applied by WebProbe)"));
+                }
+                None => {}
             }
         }
         for (p, names) in [
@@ -795,21 +952,17 @@ fn not_applied_impl(configs: &[&LibraryConfig], scope_applied: bool) -> Vec<Stri
                 ));
             }
         }
-        if let Some(Value::Array(items)) =
-            get_path(&c.tree, "scanner.issues_reported.selected_issues")
-        {
-            let mut methods = false;
-            for it in items {
-                methods |= it
-                    .get("detection_methods")
-                    .and_then(Value::as_array)
-                    .is_some_and(|m| {
-                        m.iter()
-                            .any(|d| d.get("enabled").and_then(Value::as_bool) == Some(false))
-                    });
-            }
-            if methods {
-                add("scanner.issues_reported.selected_issues: per-issue detection method choices (not applied by WebProbe: checks run all their methods)".into());
+        // Detection methods are applied for the checks that are one method
+        // of a type (CHECK_METHODS); a method turned off for a type with
+        // no such check is listed.
+        if let Some(f) = IssueFilter::from_tree(&c.tree) {
+            for (id, m) in &f.methods_off {
+                if !webprobe_support::scan_filter::method_has_check(*id, m) {
+                    add(format!(
+                        "scanner.issues_reported.selected_issues: detection method \"{m}\" of {} (not applied by WebProbe: no check of its own)",
+                        issue_type_name(*id).unwrap_or("an unknown type")
+                    ));
+                }
             }
         }
         if let Some(f) = IssueFilter::from_tree(&c.tree) {
@@ -980,6 +1133,287 @@ mod tests {
         parse_config(name, json.as_bytes(), false).unwrap()
     }
 
+    /// The CI/CD configuration's 10-second audit and crawl timeouts are
+    /// applied, -1 keeps the project's, and the tree written back carries
+    /// them in Burp's form.
+    #[test]
+    fn project_option_overrides_are_applied_and_written_back() {
+        let tree = serde_json::json!({
+            "scanner": {"audit_project_option_overrides": {"connect_timeout": 10, "normal_timeout": 10}},
+            "crawler": {"crawl_project_option_overrides": {"connect_timeout": 10, "normal_timeout": -1}},
+        });
+        let got = tree_to_config(&tree, &crate::scan_config::ScanConfig::default()).config;
+        let ten = crate::scan_config::TimeoutOverrides {
+            connect_secs: Some(10),
+            normal_secs: Some(10),
+        };
+        assert_eq!(got.audit_timeouts, ten);
+        assert_eq!(got.crawl.timeouts.connect_secs, Some(10));
+        assert_eq!(got.crawl.timeouts.normal_secs, None);
+        let back = crate::scan_config::config_to_tree(&got, 1, 1);
+        assert_eq!(
+            back.pointer("/crawler/crawl_project_option_overrides/normal_timeout"),
+            Some(&serde_json::json!(-1))
+        );
+        assert_eq!(
+            back.pointer("/scanner/audit_project_option_overrides/connect_timeout"),
+            Some(&serde_json::json!(10))
+        );
+        // A scan's sends use them on its thread.
+        let _g = got.audit_timeouts.enter();
+        assert_eq!(webprobe_support::dns::connect_timeout_ms(), 10_000);
+        assert_eq!(webprobe_support::dns::read_timeout_ms(), 10_000);
+    }
+
+    /// `scanner.error_handling` and `crawler.error_handling` are applied,
+    /// written back and not reported as ignored.
+    /// Burp's "Add requested item to site map" built-in, as shipped: every
+    /// key is applied (its suite scope sets the live task's URL scope).
+    #[test]
+    fn the_add_requested_item_builtin_is_fully_applied() {
+        let c = cfg(
+            "Add requested item to site map",
+            r#"{"crawler":{"live_passive_crawl":{"add_links":false,"add_form_submissions":false,"add_all_urls":false,"add_item_itself":true,"add_same_domain":false,"add_urls_in_scope":false,"custom_scope":{"advanced_mode":false,"exclude":[],"include":[]},"scope_type":"suite"}}}"#,
+        );
+        assert!(not_applied(&[&c]).is_empty(), "{:?}", not_applied(&[&c]));
+        let excluding = cfg(
+            "x",
+            r#"{"crawler":{"live_passive_crawl":{"custom_scope":{"advanced_mode":true,"exclude":[{"enabled":true,"prefix":"https://a.test/"}],"include":[]},"scope_type":"custom"}}}"#,
+        );
+        assert_eq!(
+            not_applied(&[&excluding]).len(),
+            2,
+            "{:?}",
+            not_applied(&[&excluding])
+        );
+    }
+
+    #[test]
+    fn keys_holding_what_webprobe_always_does_are_not_reported() {
+        let same = cfg(
+            "same",
+            r#"{"crawler":{"crawl_optimization":{"crawl_using_provided_logins_only":true}},"scanner":{"issues_reported":{"store_issues_within_queue_items":false}}}"#,
+        );
+        assert!(
+            not_applied(&[&same]).is_empty(),
+            "{:?}",
+            not_applied(&[&same])
+        );
+        let other = cfg(
+            "other",
+            r#"{"crawler":{"crawl_optimization":{"crawl_using_provided_logins_only":false}}}"#,
+        );
+        let notes = not_applied(&[&other]);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("never registers an account"), "{notes:?}");
+    }
+
+    #[test]
+    fn the_crawl_and_audit_time_limit_is_applied_and_written_back() {
+        let text = r#"{"scanner":{"audit_optimization":{"maximum_crawl_and_audit_time":15,"scan_speed":"fast"}}}"#;
+        let c = cfg("lightweight", text);
+        assert!(not_applied(&[&c]).is_empty(), "{:?}", not_applied(&[&c]));
+        let tree: Value = serde_json::from_str(text).unwrap();
+        let got = tree_to_config(&tree, &crate::scan_config::ScanConfig::default()).config;
+        assert_eq!(got.max_task_minutes, 15);
+        let back = crate::scan_config::config_to_tree(&got, 0, 1);
+        assert_eq!(
+            back.pointer("/scanner/audit_optimization/maximum_crawl_and_audit_time"),
+            Some(&serde_json::json!(15))
+        );
+        assert_eq!(
+            crate::scan_config::ScanConfig::default().max_task_minutes,
+            0
+        );
+        let off: Value = serde_json::from_str(
+            r#"{"scanner":{"audit_optimization":{"maintain_session":false}}}"#,
+        )
+        .unwrap();
+        let got = tree_to_config(&off, &crate::scan_config::ScanConfig::default()).config;
+        assert!(!got.maintain_session);
+        assert!(crate::scan_config::ScanConfig::default().maintain_session);
+        assert_eq!(
+            crate::scan_config::config_to_tree(&got, 0, 1)
+                .pointer("/scanner/audit_optimization/maintain_session"),
+            Some(&serde_json::json!(false))
+        );
+        let mut saved = crate::scan_config::ProjectScanner::default();
+        got.save_into(&mut saved);
+        assert_eq!(saved.maintain_session, Some(false));
+    }
+
+    #[test]
+    fn parameter_moves_are_applied_and_written_back() {
+        let text = r#"{"scanner":{"modifying_parameter_locations":{"body_to_cookie":false,"body_to_url":false,"cookie_to_body":false,"cookie_to_url":true,"url_to_body":true,"url_to_cookie":false}}}"#;
+        let c = cfg("moves", text);
+        assert!(not_applied(&[&c]).is_empty(), "{:?}", not_applied(&[&c]));
+        let tree: Value = serde_json::from_str(text).unwrap();
+        let got = tree_to_config(&tree, &crate::scan_config::ScanConfig::default()).config;
+        assert!(got.param_moves.url_to_body && got.param_moves.cookie_to_url);
+        assert!(!got.param_moves.body_to_url && !got.param_moves.url_to_cookie);
+        let back = crate::scan_config::config_to_tree(&got, 1, 1);
+        assert_eq!(
+            back.pointer("/scanner/modifying_parameter_locations"),
+            tree.pointer("/scanner/modifying_parameter_locations")
+        );
+    }
+
+    #[test]
+    fn error_handling_is_applied_and_written_back() {
+        let text = r#"{"scanner":{"error_handling":{"consecutive_audit_check_failures_to_skip_insertion_point":4,"consecutive_insertion_point_failures_to_fail_audit_item":3,"number_of_follow_up_passes":0,"pause_task_failed_audit_item_count":10,"pause_task_failed_audit_item_percentage":20}},"crawler":{"error_handling":{"number_of_follow_up_passes":2,"pause_task_requests_timed_out_count":0,"pause_task_requests_timed_out_percentage":40}}}"#;
+        let c = cfg("eh", text);
+        assert!(not_applied(&[&c]).is_empty(), "{:?}", not_applied(&[&c]));
+        let tree: Value = serde_json::from_str(text).unwrap();
+        let got = tree_to_config(&tree, &crate::scan_config::ScanConfig::default()).config;
+        assert_eq!(
+            got.audit_errors,
+            crate::scan_config::AuditErrorHandling {
+                skip_point_after: 4,
+                fail_item_after: 3,
+                follow_up_passes: 0,
+                pause_after_items: 10,
+                pause_after_percent: 20,
+            }
+        );
+        assert_eq!(
+            got.crawl.errors,
+            crate::scan_config::CrawlErrorHandling {
+                follow_up_passes: 2,
+                pause_after_requests: 0,
+                pause_after_percent: 40,
+            }
+        );
+        let back = crate::scan_config::config_to_tree(&got, 1, 1);
+        assert_eq!(
+            back.pointer("/scanner/error_handling"),
+            tree.pointer("/scanner/error_handling")
+        );
+        assert_eq!(
+            back.pointer("/crawler/error_handling"),
+            tree.pointer("/crawler/error_handling")
+        );
+    }
+
+    /// "Audit checks - all except time-based detection methods": the time
+    /// method is off for SQL, OS command and PHP code injection. The
+    /// time-based checks then do not run for them; the others do.
+    #[test]
+    fn detection_methods_turned_off_are_applied() {
+        crate::scan::register_type_checks();
+        let text = r#"{"scanner":{"issues_reported":{"select_individual_issues":true,"selected_issues":[
+            {"type_index":"0x00100200","enabled":true,"detection_methods":[{"name":"Error messages","enabled":true},{"name":"Time delays","enabled":false}]},
+            {"type_index":"0x00100100","enabled":true,"detection_methods":[{"name":"Time delays","enabled":false},{"name":"Burp Collaborator","enabled":true}]},
+            {"type_index":"0x00100c00","enabled":true,"detection_methods":[{"name":"Time delays","enabled":false}]},
+            {"type_index":"0x00101000","enabled":true,"detection_methods":[]}
+        ]}}}"#;
+        let c = cfg("nt", text);
+        assert!(not_applied(&[&c]).is_empty(), "{:?}", not_applied(&[&c]));
+        let tree: Value = serde_json::from_str(text).unwrap();
+        let got = tree_to_config(&tree, &crate::scan_config::ScanConfig::default()).config;
+        assert!(!got.method_allowed("SQL injection", "Time delays"));
+        assert!(got.method_allowed("SQL injection", "Error messages"));
+        assert!(!got.method_allowed("OS command injection", "Time delays"));
+        assert!(!got.method_allowed("PHP code injection", "Time delays"));
+        assert!(got.method_allowed("Unidentified code injection", "Time delays"));
+        // Written back with the methods that are off.
+        let back = crate::scan_config::config_to_tree(&got, 1, 1);
+        let again = tree_to_config(&back, &crate::scan_config::ScanConfig::default()).config;
+        assert_eq!(again.issues, got.issues);
+        // A method with no check of its own is listed.
+        let other = cfg(
+            "o",
+            r#"{"scanner":{"issues_reported":{"select_individual_issues":true,"selected_issues":[{"type_index":"0x00100200","enabled":true,"detection_methods":[{"name":"Oracle specific","enabled":false}]}]}}}"#,
+        );
+        let na = not_applied(&[&other]);
+        assert!(
+            na.iter().any(|l| l.contains("\"Oracle specific\"")),
+            "{na:?}"
+        );
+    }
+
+    /// Burp 2026.11.3's two shapes of an individual selection. "Audit
+    /// checks - all except time-based detection methods" lists 9 types to
+    /// override and every other type stays on; "Audit checks - critical
+    /// issues only" sets `scan_only_selected_issues` and lists the 14 it
+    /// runs, so every other type is off.
+    #[test]
+    fn a_selection_without_scan_only_selected_overrides_listed_types_only() {
+        let base = crate::scan_config::ScanConfig::default();
+        let overrides: Value = serde_json::from_str(
+            r#"{"scanner":{"issues_reported":{"select_individual_issues":true,"selected_issues":[
+            {"type_index":"0x00100200","enabled":true,"detection_methods":[{"name":"Time delays","enabled":false}]},
+            {"type_index":"0x00101000","enabled":false,"detection_methods":[]}
+        ]}}}"#,
+        )
+        .unwrap();
+        let got = tree_to_config(&overrides, &base).config;
+        assert!(got.issue_allowed("SQL injection", true));
+        assert!(!got.method_allowed("SQL injection", "Time delays"));
+        assert!(got.issue_allowed("Cross-site scripting (reflected)", true));
+        assert!(got.issue_allowed("Strict transport security not enforced", false));
+        assert!(!got.issue_allowed("Unidentified code injection", true));
+        // WebProbe's own checks (no Burp type) still run.
+        assert!(got.issue_allowed("No such Burp issue type", true));
+        // Written back and read again, the reading is kept.
+        let back = crate::scan_config::config_to_tree(&got, 1, 1);
+        assert_eq!(
+            get_path(&back, "scanner.issues_reported.scan_only_selected_issues"),
+            Some(&Value::Bool(false))
+        );
+        assert_eq!(tree_to_config(&back, &base).config.issues, got.issues);
+
+        let only: Value = serde_json::from_str(
+            r#"{"scanner":{"issues_reported":{"select_individual_issues":true,"scan_only_selected_issues":true,"selected_issues":[
+            {"type_index":"0x00100200","enabled":true,"detection_methods":[]}
+        ]}}}"#,
+        )
+        .unwrap();
+        let got = tree_to_config(&only, &base).config;
+        assert!(got.issue_allowed("SQL injection", true));
+        assert!(!got.issue_allowed("Cross-site scripting (reflected)", true));
+        assert!(!got.issue_allowed("Strict transport security not enforced", false));
+        assert!(!got.issue_allowed("No such Burp issue type", true));
+        let back = crate::scan_config::config_to_tree(&got, 1, 1);
+        assert_eq!(tree_to_config(&back, &base).config.issues, got.issues);
+    }
+
+    #[test]
+    fn dynamic_analysis_settings_are_applied_and_written_back() {
+        let text = r#"{"scanner":{"javascript_analysis":{"use_dynamic_analysis":false,"max_dynamic_time_per_item":600}}}"#;
+        let c = cfg("dj", text);
+        assert!(not_applied(&[&c]).is_empty(), "{:?}", not_applied(&[&c]));
+        let tree: Value = serde_json::from_str(text).unwrap();
+        let got = tree_to_config(&tree, &crate::scan_config::ScanConfig::default()).config;
+        assert_eq!(
+            got.dynamic_js,
+            crate::scan_config::DynamicJs {
+                on: false,
+                seconds: 600
+            }
+        );
+        let back = crate::scan_config::config_to_tree(&got, 1, 1);
+        assert_eq!(
+            back.pointer("/scanner/javascript_analysis/use_dynamic_analysis"),
+            Some(&serde_json::json!(false))
+        );
+    }
+
+    /// "Audit coverage - maximum" turns every frequent-point type off.
+    #[test]
+    fn frequent_points_are_applied_and_written_back() {
+        let text = r#"{"scanner":{"frequently_occurring_insertion_points":{"quick_scan_body_params":false,"quick_scan_cookies":false,"quick_scan_entire_body":false,"quick_scan_http_headers":false,"quick_scan_param_name":false,"quick_scan_url_params":false,"quick_scan_url_path_filename":false,"quick_scan_url_path_folders":false}}}"#;
+        let c = cfg("fp", text);
+        assert!(not_applied(&[&c]).is_empty(), "{:?}", not_applied(&[&c]));
+        let tree: Value = serde_json::from_str(text).unwrap();
+        let got = tree_to_config(&tree, &crate::scan_config::ScanConfig::default()).config;
+        assert!(!got.frequent_points.cookies && !got.frequent_points.url_path_folders);
+        let back = crate::scan_config::config_to_tree(&got, 1, 1);
+        assert_eq!(
+            back.pointer("/scanner/frequently_occurring_insertion_points"),
+            tree.pointer("/scanner/frequently_occurring_insertion_points")
+        );
+    }
+
     #[test]
     fn later_configs_win_per_key_and_lists_replace_whole() {
         let a = cfg(
@@ -1130,6 +1564,23 @@ mod tests {
                 .is_some()),
                 "{label}: application preferences missing"
             );
+            // Both shapes of an individual selection apply as Burp means
+            // them: overrides only, or only the listed types.
+            let applied = |name: &str| {
+                let c = report
+                    .configs
+                    .iter()
+                    .find(|c| c.name == name)
+                    .unwrap_or_else(|| panic!("{label}: {name} missing"));
+                tree_to_config(&c.tree, &crate::scan_config::ScanConfig::default()).config
+            };
+            let no_time = applied("Audit checks - all except time-based detection methods");
+            assert!(no_time.issue_allowed("Cross-site scripting (reflected)", true));
+            assert!(no_time.issue_allowed("SQL injection", true));
+            assert!(!no_time.method_allowed("SQL injection", "Time delays"));
+            let critical = applied("Audit checks - critical issues only");
+            assert!(critical.issue_allowed("SQL injection", true));
+            assert!(!critical.issue_allowed("Strict transport security not enforced", false));
             eprintln!("BURP_APP_SMOKE_EXECUTED: {label}");
         }
     }
@@ -1228,15 +1679,33 @@ mod tests {
         );
         assert_eq!(a.config.issues, None);
         let na = not_applied(&[&crawl10, &fast]);
+        assert_eq!(a.config.crawl.strategy, "fastest");
         assert!(
-            na.iter()
+            !na.iter()
                 .any(|l| l.starts_with("crawler.crawl_optimization.crawl_strategy")),
             "{na:?}"
         );
+        let complete = cfg(
+            "c",
+            r#"{"crawler":{"crawl_optimization":{"crawl_strategy":"most complete"}}}"#,
+        );
+        assert!(not_applied(&[&complete]).is_empty());
+        let unknown = cfg(
+            "u",
+            r#"{"crawler":{"crawl_optimization":{"crawl_strategy":"exhaustive"}}}"#,
+        );
         assert!(
-            na.iter()
+            not_applied(&[&unknown])
+                .iter()
+                .any(|l| l.starts_with("crawler.crawl_optimization.crawl_strategy")),
+            "an unknown strategy is reported"
+        );
+        // Applied since the audit optimization switches are.
+        assert!(
+            !na.iter()
                 .any(|l| l.starts_with("scanner.audit_optimization.skip_ineffective_checks"))
         );
+        assert!(a.config.audit_optimization.skip_ineffective_checks);
         assert!(!na.iter().any(|l| l.contains("maximum_crawl_time")));
         // Round trip: the current settings as a tree decode to themselves.
         let back = tree_to_config(

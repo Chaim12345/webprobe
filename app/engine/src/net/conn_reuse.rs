@@ -239,7 +239,7 @@ impl ResponseRead for SendConn<'_> {
 /// send with its own response timeout goes into the pool.
 fn restore_read_timeout(stream: &UpstreamConn, ctx: &SendContext) {
     if ctx.response_timeout_ms.is_some_and(|ms| ms > 0) {
-        let _ = stream.set_read_timeout_ms(READ_TIMEOUT_MS);
+        let _ = stream.set_read_timeout_ms(webprobe_support::dns::read_timeout_ms());
     }
 }
 
@@ -289,8 +289,10 @@ pub fn send_inner(
             scanner_send_admission(shared)?;
             shared.conn.opened.fetch_add(1, Ordering::SeqCst);
             let tcp = webprobe_upstream::upstream::connect_target(&config, host, port)?;
-            tcp.set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)))
-                .ok();
+            tcp.set_read_timeout(webprobe_support::dns::socket_timeout(
+                webprobe_support::dns::read_timeout_ms(),
+            ))
+            .ok();
             UpstreamConn::Plain(tcp)
         }
     };
@@ -496,7 +498,9 @@ fn stream_idle(stream: &mut UpstreamConn, ms: u64) {
 /// pool's normal read timeout again.
 fn restore_after_stream(conn: &mut webprobe_h2::h2::Conn<UpstreamConn>) {
     if conn.stream_idle_applied() {
-        let _ = conn.get_mut().set_read_timeout_ms(READ_TIMEOUT_MS);
+        let _ = conn
+            .get_mut()
+            .set_read_timeout_ms(webprobe_support::dns::read_timeout_ms());
     }
 }
 
@@ -543,6 +547,26 @@ pub fn send_tls_inner(
     // Capture the effective TLS policy once: the pool key and any fresh
     // connection's TLS config below come from the same snapshot.
     let policy = EffectiveTlsPolicy::capture(shared, host);
+    // #1318: Repeater's HTTP/3 entry. HTTP/3 cannot go through an upstream
+    // proxy, and a failure is the send's own result: no TCP fallback.
+    if choice.is_some_and(|c| c.force_h3) {
+        if !matches!(config.kind, webprobe_upstream::upstream::UpstreamKind::None) {
+            return Err("HTTP/3 needs a direct connection: an upstream proxy is configured".into());
+        }
+        return match send_h3(
+            shared,
+            &policy,
+            (host, port),
+            H3Route::Forced,
+            keep_h2,
+            &req,
+            sink.as_deref_mut(),
+        ) {
+            H3Send::Answered(answered) => Ok(answered),
+            H3Send::Failed(error) => Err(error),
+            H3Send::Fallback => Err("HTTP/3: the send was not admitted".into()),
+        };
+    }
     // F-27 slice 3c: HTTP/3 to an origin that advertised it in Alt-Svc,
     // when switched on, on a direct route, with no protocol pinned by the
     // sender and no custom SNI. A failure before the request left falls
@@ -558,6 +582,7 @@ pub fn send_tls_inner(
             shared,
             &policy,
             (host, port),
+            H3Route::Advertised,
             keep_h2,
             &req,
             sink.as_deref_mut(),
@@ -635,8 +660,10 @@ pub fn send_tls_inner(
             scanner_send_admission(shared)?;
             shared.conn.opened.fetch_add(1, Ordering::SeqCst);
             let tcp = webprobe_upstream::upstream::connect_tls_target(&config, host, port)?;
-            tcp.set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)))
-                .ok();
+            tcp.set_read_timeout(webprobe_support::dns::socket_timeout(
+                webprobe_support::dns::read_timeout_ms(),
+            ))
+            .ok();
             let name = rustls::pki_types::ServerName::try_from(
                 super::sni::effective_server_name_with(host, ctx.sni.as_deref()),
             )
@@ -764,8 +791,10 @@ pub fn new_tls_conn(
     }
     let tcp = webprobe_upstream::upstream::connect_tls_target(config, host, port)
         .map_err(|e| NetError::Upstream(e.to_string()))?;
-    tcp.set_read_timeout(Some(Duration::from_millis(READ_TIMEOUT_MS)))
-        .ok();
+    tcp.set_read_timeout(webprobe_support::dns::socket_timeout(
+        webprobe_support::dns::read_timeout_ms(),
+    ))
+    .ok();
     let name = rustls::pki_types::ServerName::try_from(super::sni::effective_server_name_with(
         host,
         ctx.sni.as_deref(),
@@ -855,28 +884,46 @@ enum H3Send {
 /// One HTTPS send over HTTP/3 (F-27 slice 3c) to the endpoint `host:port`
 /// advertised in Alt-Svc. A failed endpoint is forgotten until the origin
 /// advertises it again (RFC 7838 §2.4).
+/// Where [`send_h3`] may send.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum H3Route {
+    /// Only to an endpoint the origin advertised in Alt-Svc.
+    Advertised,
+    /// The sender asked for HTTP/3 (#1318): the advertised endpoint when
+    /// there is one, else the origin's own host and port over UDP. A failed
+    /// attempt does not make the caller forget an advertised endpoint it
+    /// did not use.
+    Forced,
+}
+
 fn send_h3(
     shared: &Shared,
     policy: &EffectiveTlsPolicy,
     (host, port): (&str, u16),
+    route: H3Route,
     reuse: bool,
     req: &[u8],
     sink: Option<&mut (dyn webprobe_support::streaming::ResponseSink + '_)>,
 ) -> H3Send {
     let origin = format!("https://{host}:{port}");
-    let Some(endpoint) = shared
+    let advertised = shared
         .egress
         .alt_svc
-        .h3_for(&origin, host, std::time::Instant::now())
-    else {
-        return H3Send::Fallback;
+        .h3_for(&origin, host, std::time::Instant::now());
+    let endpoint = match (advertised, route) {
+        (Some(endpoint), _) => endpoint,
+        (None, H3Route::Forced) => webprobe_support::alt_svc::H3Endpoint {
+            host: host.to_string(),
+            port,
+        },
+        (None, H3Route::Advertised) => return H3Send::Fallback,
     };
     #[cfg(test)]
     if scanner_send_admission(shared).is_err() {
         return H3Send::Fallback;
     }
     let tls = policy.config_with_choice(None);
-    let deadline = Duration::from_millis(READ_TIMEOUT_MS);
+    let deadline = webprobe_support::dns::wait(webprobe_support::dns::read_timeout_ms());
     // F-27 slice 3: QUIC connections are pooled as HTTP/2 ones are, under
     // the same reuse choice (the project's keep-alive, or the sender's own).
     let sent = if reuse {
@@ -907,7 +954,9 @@ fn send_h3(
         ),
         Err(e) => {
             shared.egress.alt_svc.forget(&origin);
-            if e.may_have_reached_origin() {
+            // A forced send has nothing to fall back to: its error is the
+            // send's result, with what went wrong.
+            if e.may_have_reached_origin() || route == H3Route::Forced {
                 return H3Send::Failed(e.to_string());
             }
             return H3Send::Fallback;
@@ -1035,6 +1084,7 @@ pub fn send_h2_probe(
             want_h2: Some(true),
             strip_connection: false,
             force_h2: false,
+            force_h3: false,
             reuse: ConnReuse {
                 h1: Some(false),
                 h2: Some(false),
@@ -1113,6 +1163,7 @@ pub fn send_pair(
             want_h2: Some(false),
             strip_connection: false,
             force_h2: false,
+            force_h3: false,
             reuse: ConnReuse {
                 h1: Some(false),
                 h2: None,
@@ -1159,9 +1210,13 @@ pub fn send_pair(
             .map(String::from_utf8_lossy)
             .unwrap_or_default()
             .into_owned();
+        // A connection the server closed reads as an empty message: that
+        // is no response, not an empty one (#1419; a server that answers
+        // with Connection: close must not look desynced).
         webprobe_codec::codec::read_message(&mut conn, &mut buffer, &method, None)
             .ok()
             .map(|(resp, _)| resp)
+            .filter(|resp| !resp.is_empty())
     };
     let mut out = PairExchange {
         first: one(&mut stream, &first),

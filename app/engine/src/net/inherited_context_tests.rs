@@ -22,6 +22,10 @@ pub(super) fn accept(l: &TcpListener) -> TcpStream {
     loop {
         match l.accept() {
             Ok((s, _)) => {
+                // BSD and macOS hand the accepted socket the listener's
+                // non-blocking mode (Linux does not); the read timeouts
+                // below only apply to a blocking socket.
+                s.set_nonblocking(false).unwrap();
                 s.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
                 s.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
                 return s;

@@ -42,10 +42,6 @@ fn tab_name(t: crate::nav::Tab) -> &'static str {
         .unwrap_or("dashboard")
 }
 
-fn tab_of(name: &str) -> Option<crate::nav::Tab> {
-    TAB_NAMES.iter().find(|(n, _)| *n == name).map(|(_, t)| *t)
-}
-
 /// Burp Pro keeps its project on disk as you work, so reopening it brings
 /// back the history. WebProbe does the same with its project file: it is
 /// restored at startup when present (main.rs) and saved every minute while
@@ -309,6 +305,8 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         accuracy: settings.accuracy,
         extra_checks: settings.extra_checks,
         concurrency: Some(settings.concurrency).filter(|n| *n != net::DEFAULT_SCAN_CONCURRENCY),
+        resource_pool: Some(webprobe_core::resource_pool::pool_state(&app.shared).options())
+            .filter(|p| *p != Default::default()),
         ..Default::default()
     };
     settings.scan.save_into(&mut locked_scanner);
@@ -393,6 +391,9 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         ws_intercept_in_scope_only: app.shared.ws.intercept_in_scope.load(Ordering::SeqCst),
         match_replace_disable_out_of_scope: crate::net::mr_in_scope_only(&app.shared),
         strip_sec_websocket_extensions: app.shared.ws.strip_extensions.load(Ordering::SeqCst),
+        response_modification: crate::net::response_modification(&app.shared),
+        incoming_request_edits: crate::net::incoming_request_edits(&app.shared),
+        redirections: crate::net::redirections(&app.shared),
     };
     let locked_tasks = project::ProjectTasks {
         live_passive_crawl: app.shared.crawl.capture.load(Ordering::SeqCst),
@@ -425,6 +426,10 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
         out_of_scope_requests: project::ProjectOutOfScope::from_setting(
             &webprobe_core::net::out_of_scope_requests(&app.shared),
         ),
+        connection_timeouts: {
+            let t = webprobe_core::dns::project_timeouts();
+            (t != webprobe_core::dns::Timeouts::default()).then_some(t)
+        },
         cookie_jar: locked_cookie_jar,
         intercept_rules: locked_intercept_rules,
         session_rules: locked_session_rules,
@@ -471,6 +476,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
                 source: e.source.clone(),
                 hist_id: e.hist_id,
                 item_uuid: e.item_uuid.clone(),
+                task: e.task,
             })
             .collect(),
         organizer: org
@@ -620,6 +626,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             text: app.target.site_filter.text.clone(),
             in_scope_only: app.target.site_filter.in_scope_only,
             hide_unrequested: app.target.site_filter.hide_unrequested,
+            rules: app.target.site_filter.rules.clone(),
         },
         organizer_view: project::ProjectOrganizerView {
             collection: app.org.coll,
@@ -1024,6 +1031,11 @@ pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) 
     }
     project::recount_ids(&app.shared);
     app.target.map_cache_len = usize::MAX;
+    if content {
+        // #1313: the desktop app opens every project with task execution
+        // paused, as Burp 2026.11.3 does.
+        webprobe_core::tasks::project_opened(&app.shared);
+    }
 }
 
 /// What a settings reset must not lose (#698 c): the client-certificate
@@ -1300,11 +1312,12 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     app.shared.scan.close_all_task_runs();
     project::ProjectScanTask::restore_all(&data.tasks.scans, &app.shared);
     let l = &data.layout;
-    // QA launch hooks (main.rs) win over the saved layout.
-    if std::env::var_os("WEBPROBE_TAB").is_none()
-        && let Some(t) = tab_of(&l.tab)
-    {
-        app.tab = t;
+    // #1313: a reopened project opens on Dashboard, as in Burp 2026.11.3,
+    // which does not restore the selected main tab
+    // (`qa/burp-captures-2026-12-10/restart-2026.11.3/`). The saved tab
+    // stays in the file for older builds. A QA launch hook (main.rs) wins.
+    if content && std::env::var_os("WEBPROBE_TAB").is_none() {
+        app.tab = crate::nav::Tab::Dashboard;
     }
     if std::env::var_os("WEBPROBE_PROXY_SUB").is_none()
         && let Some(v) = l.proxy_sub
@@ -1480,6 +1493,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     app.target.site_filter.text = data.site_filter.text.clone();
     app.target.site_filter.in_scope_only = data.site_filter.in_scope_only;
     app.target.site_filter.hide_unrequested = data.site_filter.hide_unrequested;
+    app.target.site_filter.rules = data.site_filter.rules.clone();
     // Logger: replace even an empty saved list, otherwise rows from the
     // previous project survive. Reset body-retention bookkeeping as well.
     {
@@ -1512,6 +1526,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
                 note: e.note.clone().unwrap_or_default(),
                 highlight: e.highlight,
                 item_uuid: e.item_uuid.clone(),
+                task: e.task,
                 ..Default::default()
             })
             .collect();

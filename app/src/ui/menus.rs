@@ -69,6 +69,48 @@ pub fn project_window(app: &mut App, ctx: &egui::Context) {
     ctx.data_mut(|d| d.insert_temp(id, open));
 }
 
+pub fn burp_items_window_id() -> egui::Id {
+    egui::Id::unique("burp_items_import_window")
+}
+
+/// Project > Import Burp items (XML) (roadmap review G-6): Burp's "Save
+/// items" file into Proxy history. WebProbe cannot open Burp's binary
+/// project files; this is the documented way across.
+pub fn burp_items_window(app: &mut App, ctx: &egui::Context) {
+    let id = burp_items_window_id();
+    let mut open: bool = ctx.data_mut(|d| d.get_temp(id)).unwrap_or(false);
+    if !open {
+        return;
+    }
+    let path_id = egui::Id::unique("burp_items_import_path");
+    let mut path: String = ctx.data_mut(|d| d.get_temp(path_id)).unwrap_or_default();
+    let mut done = false;
+    egui::Window::new("Import Burp items").default_pos(crate::theme::window_pos(ctx)).open(&mut open).collapsible(false).resizable(false).show(ctx, |ui| {
+        ui.label(RichText::new("A file written by Burp's Save items (Proxy history or Target site map, XML). Its requests and responses are added to Proxy history.").size(12.5).color(theme::ink_dim()));
+        ui.add_space(4.0);
+        crate::file_chooser::path_field(ui, "burp_items_import", &mut path, "/path/to/items.xml", 420.0, crate::file_chooser::Mode::Open);
+        ui.add_space(4.0);
+        if ui.add_enabled(!path.trim().is_empty(), egui::Button::new("Import")).clicked() {
+            let file = path.trim().to_string();
+            match std::fs::read_to_string(&file)
+                .map_err(|e| e.to_string())
+                .and_then(|t| webprobe_core::burp_items::parse(&t).map_err(|e| e.to_string()))
+            {
+                Ok(items) => {
+                    let n = webprobe_core::burp_items::import_into_history(&app.shared, items);
+                    feedback::toast(Level::Success, format!("{n} item(s) imported into Proxy history"));
+                    done = true;
+                }
+                Err(e) => feedback::toast(Level::Error, format!("{file}: {e}")),
+            }
+        }
+    });
+    ctx.data_mut(|d| {
+        d.insert_temp(id, open && !done);
+        d.insert_temp(path_id, path);
+    });
+}
+
 /// New-tab behaviour and automatic-position mode chosen in the Intruder menu
 /// (kept in egui memory: they are preferences of this session's UI).
 #[derive(Clone, Copy, PartialEq, Default)]
@@ -90,7 +132,31 @@ pub fn intruder_menu(app: &mut App, ui: &mut Ui) {
         app.tab = Tab::Intruder;
         ui.close();
     }
-    off(ui, "Open saved attack");
+    // Burp lists the attacks saved in the project; WebProbe also lists the
+    // ones kept in memory (marked so), as its Dashboard does.
+    ui.menu_button("Open saved attack", |ui| {
+        let kept: Vec<(usize, String, bool)> = app
+            .dash
+            .attacks
+            .entries
+            .iter()
+            .map(|e| (e.number, e.title.clone(), e.saved))
+            .collect();
+        if kept.is_empty() {
+            off(ui, "No saved attacks");
+        }
+        for (number, title, saved) in kept {
+            let label = if saved {
+                title
+            } else {
+                format!("{title} (in memory)")
+            };
+            if ui.button(label).clicked() {
+                open_saved_attack(app, number);
+                ui.close();
+            }
+        }
+    });
     ui.separator();
     if ui
         .add_enabled(has_request, egui::Button::new("Send to Repeater"))
@@ -113,11 +179,19 @@ pub fn intruder_menu(app: &mut App, ui: &mut Ui) {
             }
         });
     }
-    // Burp copies the configuration to another Intruder tab; WebProbe has
-    // one Intruder tab.
+    // Burp copies the configuration to another Intruder tab: a new tab gets
+    // this tab's attack type, payloads and settings (and, with positions,
+    // its target and marked request).
     ui.menu_button("Copy attack config", |ui| {
-        off(ui, "With payload positions");
-        off(ui, "Without payload positions");
+        for (item, with_positions) in [
+            ("With payload positions", true),
+            ("Without payload positions", false),
+        ] {
+            if ui.button(item).clicked() {
+                copy_attack_config_to_new_tab(app, with_positions);
+                ui.close();
+            }
+        }
     });
     ui.separator();
     let prefs_id = egui::Id::unique("intruder_menu_prefs");
@@ -154,13 +228,71 @@ pub fn intruder_menu(app: &mut App, ui: &mut Ui) {
         }
     });
     ui.data_mut(|d| d.insert_temp(prefs_id, prefs));
-    off(ui, "Configure predefined payload lists");
-    off(ui, "Close attack results preferences");
+    // Both are Settings > Tools > Intruder: the custom payload-list
+    // directory and "Behavior when closing result windows".
+    for label in [
+        "Configure predefined payload lists",
+        "Close attack results preferences",
+    ] {
+        if ui.button(label).clicked() {
+            app.shell.settings_help = crate::nav::SettingsPane::Intruder;
+            app.shell.settings_open = true;
+            ui.close();
+        }
+    }
     ui.separator();
     ui.menu_button("Scan defined insertion points", |ui| {
-        off(ui, "Do passive scan");
-        off(ui, "Do active scan");
+        for (label, mode) in [
+            ("Do passive scan", webprobe_core::audit_plan::Mode::Passive),
+            ("Do active scan", webprobe_core::audit_plan::Mode::Active),
+        ] {
+            if ui.button(label).clicked() {
+                scan_defined_insertion_points(app, mode);
+                ui.close();
+            }
+        }
     });
+}
+
+/// Intruder > Open saved attack: show a kept attack's results window.
+pub fn open_saved_attack(app: &mut App, number: usize) {
+    if let Some(e) = app.dash.attacks.get_mut(number) {
+        e.win.open = true;
+    }
+}
+
+/// Intruder > Copy attack config: open a new tab holding this tab's
+/// configuration, with or without its target and payload positions.
+pub fn copy_attack_config_to_new_tab(app: &mut App, with_positions: bool) {
+    let file = crate::intruder_ui::attack_config::attack_config(app, with_positions);
+    app.intr.new_tab(None);
+    crate::intruder_ui::attack_config::apply_attack_config(app, &file, with_positions);
+    app.tab = Tab::Intruder;
+}
+
+/// Intruder's "Scan defined insertion points": queue a Dashboard task that
+/// audits only the marked positions. The baseline request is sent off the
+/// UI thread; a request with no or unbalanced markers is refused at once.
+pub fn scan_defined_insertion_points(app: &mut App, mode: webprobe_core::audit_plan::Mode) {
+    let marked = app.intr.req.clone();
+    if let Err(e) = webprobe_core::scan::audit_ranges::marked_request(&marked) {
+        feedback::toast(Level::Error, e.to_string());
+        return;
+    }
+    let (host, port, https) = target_parts(&app.intr.target, app.intr.https);
+    let shared = app.shared.clone();
+    webprobe_core::util::spawn_contained("scan-marked-points", move || {
+        match webprobe_core::scan::audit_ranges::queue_marked_audit(
+            &shared, &marked, &host, port, https, mode, None,
+        ) {
+            Ok(_) => feedback::toast(
+                Level::Success,
+                "Scan of the defined insertion points added to the Dashboard",
+            ),
+            Err(e) => feedback::toast(Level::Error, e.to_string()),
+        }
+    });
+    app.tab = Tab::Dashboard;
 }
 
 /// Open the Intruder request (payload markers removed) in a new Repeater tab.
@@ -361,5 +493,23 @@ mod tests {
             target_parts("https://app.test:8443/path", false),
             ("app.test".to_string(), 8443, true)
         );
+    }
+
+    /// Copy attack config opens a new tab with this tab's payloads; the
+    /// request and target come along only "With payload positions".
+    #[test]
+    fn copy_attack_config_opens_a_new_tab_with_the_configuration() {
+        for with_positions in [true, false] {
+            let mut app = App::new(net::Shared::in_memory());
+            app.intr.req = "GET /?q=\u{a7}1\u{a7} HTTP/1.1\r\nHost: a.test\r\n\r\n".into();
+            app.intr.target = "https://a.test".into();
+            app.intr.sets = vec!["one\ntwo".into()];
+            copy_attack_config_to_new_tab(&mut app, with_positions);
+            assert_eq!(app.intr.tab_names(), vec!["1", "2"]);
+            assert_eq!(app.intr.active_tab(), 1);
+            assert_eq!(app.intr.sets, vec!["one\ntwo".to_string()]);
+            assert_eq!(app.intr.req.contains('\u{a7}'), with_positions);
+            assert_eq!(app.intr.target == "https://a.test", with_positions);
+        }
     }
 }

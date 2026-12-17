@@ -476,6 +476,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(target_os = "linux")]
     fn profile_pinning_wrappers_and_stale_locks() {
         let d = std::env::temp_dir().join(format!("wp-browser-test-{}", std::process::id()));
         std::fs::create_dir_all(&d).unwrap();

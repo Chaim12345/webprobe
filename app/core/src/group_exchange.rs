@@ -109,8 +109,10 @@ pub(crate) fn open_conn(
     } else {
         crate::upstream::connect_target(&config, host, port)?
     };
-    tcp.set_read_timeout(Some(std::time::Duration::from_millis(net::READ_TIMEOUT_MS)))
-        .ok();
+    tcp.set_read_timeout(webprobe_support::dns::socket_timeout(
+        webprobe_support::dns::read_timeout_ms(),
+    ))
+    .ok();
     tcp.set_nodelay(true).ok();
     if !https {
         return Ok(UpstreamConn::Plain(tcp));

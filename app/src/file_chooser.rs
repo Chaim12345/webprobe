@@ -584,7 +584,10 @@ mod tests {
                     "organizer_item_export",
                 ][..],
             ),
-            (include_str!("project_start.rs"), &["project_start"]),
+            (
+                include_str!("project_start.rs"),
+                &["project_start", "team_export"],
+            ),
             (include_str!("project_io.rs"), &["project_save_as"]),
             (
                 include_str!("bambda_ui.rs"),
@@ -625,8 +628,13 @@ mod tests {
                     "project_options_file",
                 ],
             ),
-            (include_str!("settings_dialog.rs"), &["settings_file"]),
+            (
+                include_str!("settings_dialog.rs"),
+                &["settings_file", "intruder_custom_lists"],
+            ),
             (include_str!("report.rs"), &["report_save"]),
+            (include_str!("ui/target.rs"), &["new_scan_api"]),
+            (include_str!("ui/menus.rs"), &["burp_items_import"]),
             (include_str!("analysis_ui.rs"), &["analysis_export"]),
         ] {
             let src = squash(src);

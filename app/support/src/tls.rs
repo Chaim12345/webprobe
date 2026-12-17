@@ -903,6 +903,9 @@ pub fn private_key_public_half(pem: &str) -> Option<Vec<u8>> {
     signing.public_key().map(|spki| spki.as_ref().to_vec())
 }
 
+/// [`client_identity`]'s refusal of a key that is another certificate's.
+const KEY_MISMATCH: &str = "private key: it does not belong to the certificate";
+
 pub fn client_identity(
     cert_pem: &str,
     key_pem: &str,
@@ -939,9 +942,27 @@ pub fn client_identity(
         .key_provider
         .load_private_key(key.clone_key())
         .map_err(|e| format!("private key: {e}"))?;
+    let key_spki = signing.public_key().map(|spki| spki.as_ref().to_vec());
     match rustls::sign::CertifiedKey::new(chain.clone(), signing).keys_match() {
         Ok(()) | Err(rustls::Error::InconsistentKeys(rustls::InconsistentKeys::Unknown)) => {}
-        Err(_) => return Err("private key: it does not belong to the certificate".into()),
+        Err(rustls::Error::InconsistentKeys(rustls::InconsistentKeys::KeyMismatch)) => {
+            return Err(KEY_MISMATCH.into());
+        }
+        // rustls could not read the certificate itself, as with the X.509
+        // v1 certificate macOS's LibreSSL makes with `req -x509`; that is
+        // no sign of a wrong key. The public halves are compared from a
+        // plain X.509 parse instead, and a certificate even that cannot
+        // read is left to the handshake.
+        Err(_) => {
+            let cert_spki = x509_parser::parse_x509_certificate(chain[0].as_ref())
+                .ok()
+                .map(|(_, cert)| cert.tbs_certificate.subject_pki.raw.to_vec());
+            if let (Some(cert_spki), Some(key_spki)) = (cert_spki, key_spki)
+                && cert_spki != key_spki
+            {
+                return Err(KEY_MISMATCH.into());
+            }
+        }
     }
     Ok((chain, key))
 }
@@ -1386,6 +1407,66 @@ mod tests {
                 .unwrap_err()
                 .starts_with("private key")
         );
+    }
+
+    /// One DER element at the start of `der`: (tag, whole element, contents).
+    fn der_take(der: &[u8]) -> (u8, &[u8], &[u8]) {
+        let tag = der[0];
+        let (len, head) = match der[1] {
+            n if n < 0x80 => (n as usize, 2),
+            0x81 => (der[2] as usize, 3),
+            0x82 => (((der[2] as usize) << 8) | der[3] as usize, 4),
+            n => panic!("length form {n:#x}"),
+        };
+        (tag, &der[..head + len], &der[head..head + len])
+    }
+
+    /// A DER element with `tag` around `contents`.
+    fn der_wrap(tag: u8, contents: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        match contents.len() {
+            n if n < 0x80 => out.push(n as u8),
+            n if n < 0x100 => out.extend([0x81, n as u8]),
+            n => out.extend([0x82, (n >> 8) as u8, n as u8]),
+        }
+        out.extend_from_slice(contents);
+        out
+    }
+
+    /// An X.509 v1 certificate, which rustls cannot read but a server may
+    /// still accept: macOS's LibreSSL makes one with `openssl req -x509`.
+    /// Its own key loads; another key is still refused (GV-5). The v1 form
+    /// is made here from a v3 one by dropping its version and extensions:
+    /// neither check reads the signature, and openssl versions disagree on
+    /// whether `x509 -req` writes v1.
+    #[test]
+    fn a_v1_certificate_loads_with_its_own_key_and_refuses_another() {
+        use rustls::pki_types::pem::PemObject;
+        let (v3, key) = client_pair();
+        let v3 = rustls::pki_types::CertificateDer::from_pem_slice(v3.as_bytes()).unwrap();
+        let (_, _, cert) = der_take(v3.as_ref());
+        let (_, tbs_whole, tbs) = der_take(cert);
+        let rest = &cert[tbs_whole.len()..];
+        let mut fields = Vec::new();
+        let mut at = tbs;
+        while !at.is_empty() {
+            let (tag, whole, _) = der_take(at);
+            // [0] version and [3] extensions go; the rest stays in order.
+            if tag != 0xa0 && tag != 0xa3 {
+                fields.extend_from_slice(whole);
+            }
+            at = &at[whole.len()..];
+        }
+        let mut body = der_wrap(0x30, &fields);
+        body.extend_from_slice(rest);
+        let v1 = der_wrap(0x30, &body);
+        let (_, parsed) = x509_parser::parse_x509_certificate(&v1).unwrap();
+        assert_eq!(parsed.version().0, 0, "a version 1 certificate");
+        let cert = super::pem_armor(&v1, "CERTIFICATE");
+        super::client_identity(&cert, &key).expect("its own key loads");
+        let (_, other_key) = client_pair();
+        let err = super::client_identity(&cert, &other_key).unwrap_err();
+        assert!(err.contains("does not belong"), "{err}");
     }
 
     /// Review of #1096: a key that parses but is another certificate's is

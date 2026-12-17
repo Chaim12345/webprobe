@@ -5,7 +5,7 @@ use super::*;
 use webprobe_support::diagnostics::{Field, Level};
 
 /// AuditDefaults.json misc_insertion_point_options.max_insertion_points_per_base_request
-pub const MAX_INSERTION_POINTS: usize = 30;
+pub const MAX_INSERTION_POINTS: usize = crate::scan_config::DEFAULT_MAX_POINTS;
 
 /// CrawlDefaults.json crawl_limits.maximum_unique_locations
 pub const CRAWL_MAX_UNIQUE_LOCATIONS: usize = 1500;
@@ -159,6 +159,12 @@ pub fn start_active_scan_collecting(
         move || {
             let _caller = caller.install();
             let _tool = crate::net::tool_scope("Scanner");
+            // scanner.audit_project_option_overrides: the audit's own timeouts,
+            // carried to worker threads with the send context.
+            let _timeouts = crate::scan_config::run_config(&shared)
+                .lock()
+                .audit_timeouts
+                .enter();
             // The guard releases the scanner however this thread ends: a
             // panicking check used to leave it claimed, so every later scan was
             // refused and the task runner waited forever.
@@ -180,7 +186,7 @@ pub fn start_active_scan_collecting(
                 );
                 checks::with_beside_checks(&cx, || {
                     checks::run_stored_seeding(&cx, &points);
-                    if shared.scan_cfg.concurrency() > 1 {
+                    let failed = if shared.scan_cfg.concurrency() > 1 {
                         // AR-05: the request-level checks do not wait for the
                         // insertion points; they run beside them.
                         let context = crate::net::SendContext::capture();
@@ -190,12 +196,21 @@ pub fn start_active_scan_collecting(
                                 let _context = context.install();
                                 checks::run_request_checks(&cx);
                             });
-                            checks::run_point_checks(&cx, &points);
-                        });
+                            checks::run_point_checks(&cx, &points)
+                        })
                     } else {
-                        checks::run_point_checks(&cx, &points);
+                        let failed = checks::run_point_checks(&cx, &points);
                         checks::run_request_checks(&cx);
-                    }
+                        failed
+                    };
+                    // scanner.modifying_parameter_locations.
+                    let config = crate::scan_config::run_config(&shared).lock().clone();
+                    let failed = super::moved_params::run_moved_points(&cx, &config) || failed;
+                    shared
+                        .scan
+                        .run()
+                        .item_failed
+                        .store(failed, Ordering::SeqCst);
                     checks::run_extension_checks(&cx, &points);
                     checks::run_bcheck_checks(&cx, &points);
                 });
@@ -422,6 +437,12 @@ impl ExperimentalEngine {
             }
         };
         let _tool = net::tool_scope("Scanner");
+        // scanner.audit_project_option_overrides: the audit's own timeouts,
+        // carried to worker threads with the send context.
+        let _timeouts = crate::scan_config::run_config(shared)
+            .lock()
+            .audit_timeouts
+            .enter();
         let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let config = crate::scan_config::run_config(shared).lock().clone();
             let points = audit_points(&req, &config);
@@ -450,6 +471,7 @@ impl ExperimentalEngine {
                 checks::run_stored_seeding(&cx, &points);
                 checks::run_point_checks(&cx, &points);
                 checks::run_request_checks(&cx);
+                super::moved_params::run_moved_points(&cx, &config);
                 checks::run_extension_checks(&cx, &points);
             });
             baseline_complete
@@ -610,6 +632,12 @@ fn run_stored_stage_claimed_for(shared: &Arc<Shared>, collect_gen: u64) {
         Ordering::SeqCst,
     );
     let _tool = crate::net::tool_scope("Scanner");
+    // scanner.audit_project_option_overrides: the audit's own timeouts,
+    // carried to worker threads with the send context.
+    let _timeouts = crate::scan_config::run_config(shared)
+        .lock()
+        .audit_timeouts
+        .enter();
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // Pages audited before the item that stored into them.
         checks::sweep_retrievals(shared, collect_gen);
@@ -739,18 +767,29 @@ fn g11_body_context(body: &str, pos: usize) -> G11Context {
         }
         let gt_scan = &body[i..];
         let mut gt = b.len();
-        // A tag's '>' can hide inside a quoted attribute value.
+        // A tag's '>' can hide inside a quoted attribute value. As in the
+        // HTML tokenizer, a quote opens a value only right after '=' (and
+        // whitespace); anywhere else it is an ordinary character, so a
+        // stray quote in a stored value does not swallow later tags
+        // (RV-19: a link manipulation reported in place of form action
+        // hijacking on a page listing stored values).
         let mut q: Option<u8> = None;
+        let mut after_eq = false;
         for (off, ch) in gt_scan.bytes().enumerate().skip(1) {
             match (q, ch) {
-                (None, b'"') => q = Some(b'"'),
-                (None, b'\'') => q = Some(b'\''),
                 (Some(qc), c) if c == qc => q = None,
+                (Some(_), _) => {}
+                (None, b'"' | b'\'') if after_eq => {
+                    q = Some(ch);
+                    after_eq = false;
+                }
                 (None, b'>') => {
                     gt = i + off;
                     break;
                 }
-                _ => {}
+                (None, b'=') => after_eq = true,
+                (None, c) if c.is_ascii_whitespace() => {}
+                (None, _) => after_eq = false,
             }
         }
         if gt == b.len() {
@@ -1137,11 +1176,7 @@ fn missing_scripts(
             continue;
         }
         let raw = get_request_like(&request, &path).into_bytes();
-        let up = if e.https {
-            net::send_tls_raw(shared, &e.host, e.port, &raw)
-        } else {
-            net::send_raw(shared, &e.host, e.port, &raw)
-        };
+        let up = crate::resource_pool::pooled_exchange(shared, e.https, &e.host, e.port, &raw);
         let Some(resp) = up.resp else { continue };
         let status = util::parse_http(&resp).status;
         out.push(HistEntry {
@@ -1208,9 +1243,32 @@ fn crawl_run(
     shared.scan.clear_stale_stop();
     let _stored = StoredBatch::open_with(shared, true, collect_gen);
     let _tool = crate::net::tool_scope("Scanner");
+    // scanner.audit_project_option_overrides: the audit's own timeouts,
+    // carried to worker threads with the send context.
+    let _timeouts = crate::scan_config::run_config(shared)
+        .lock()
+        .audit_timeouts
+        .enter();
     // Ask the UI thread for Collaborator payloads for the whole run, so the
     // out-of-band checks work here as they do for a scan started on one item.
     let _wanted = OobWanted::new(shared);
+    // scanner.audit_optimization.maximum_crawl_and_audit_time: the run's
+    // deadline, which the crawl's limits and the audit loop read; cleared
+    // when the run ends, so it never outlives it.
+    struct Deadline<'a>(&'a Shared);
+    impl Drop for Deadline<'_> {
+        fn drop(&mut self) {
+            crate::scan_config::run_config(self.0).lock().crawl.deadline = None;
+        }
+    }
+    let _deadline = {
+        let config = crate::scan_config::run_config(shared);
+        let mut config = config.lock();
+        config.crawl.deadline = (config.max_task_minutes > 0).then(|| {
+            std::time::Instant::now() + std::time::Duration::from_secs(config.max_task_minutes * 60)
+        });
+        Deadline(shared)
+    };
     // #1154: log in to each origin once, before its crawl; the session is
     // this run's only.
     struct LoginGuard<'a>(&'a Shared);
@@ -1281,7 +1339,19 @@ fn crawl_run(
             .crawl
             .engine
             .clone();
-        if !audit_only && !engine.is_empty() && !engine.eq_ignore_ascii_case("chromium") {
+        // crawl_strategy "fastest": a static crawl, without the browser.
+        let fastest = crate::scan_config::run_config(shared)
+            .lock()
+            .crawl
+            .fastest();
+        if !audit_only && fastest {
+            shared.event(
+                Level::Info,
+                "crawl.browser.skipped",
+                "Crawl strategy Fastest: static crawl only, no browser-driven crawl",
+                &[],
+            );
+        } else if !audit_only && !engine.is_empty() && !engine.eq_ignore_ascii_case("chromium") {
             // Another headless engine (headless.rs): render through the
             // proxy, then fetch each page it found as a crawl item.
             let js_crawl = crate::scan::browser_crawl()
@@ -1479,6 +1549,43 @@ fn seed_is_covered(
 
 /// Passive checks, then the active audit, of each crawled item in turn.
 /// False when the scan was stopped before the last item.
+/// The login to keep up during `e`'s audit
+/// (scanner.audit_optimization.maintain_session): the run's credentials,
+/// when the setting is on, the run logged in, and the item is not itself a
+/// login page (whose answer always looks logged out).
+fn session_upkeep(shared: &Shared, e: &HistEntry) -> Option<crate::crawl_login::LoginCredentials> {
+    let config = crate::scan_config::run_config(shared);
+    let config = config.lock();
+    let creds = config
+        .crawl
+        .login
+        .clone()
+        .filter(|_| config.maintain_session && !config.crawl.fastest())?;
+    drop(config);
+    let login_page = e
+        .resp_raw
+        .as_ref()
+        .is_some_and(|r| crate::crawl_login::is_login_page(r, &creds));
+    (!login_page).then_some(creds)
+}
+
+/// The crawl and audit time limit is up: logged once per check that stops.
+fn out_of_time(shared: &Shared) -> bool {
+    let up = crate::scan_config::run_config(shared)
+        .lock()
+        .crawl
+        .out_of_time();
+    if up {
+        shared.event(
+            Level::Info,
+            "scan.time_limit",
+            "Scanner: maximum crawl and audit time reached; the task stops",
+            &[],
+        );
+    }
+    up
+}
+
 fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) -> bool {
     shared.event(
         Level::Info,
@@ -1511,8 +1618,9 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
             r.active = Some(super::audit_record::Phase::Queued);
         });
     }
+    let mut outcomes = crate::tasks::ItemErrors::default();
     for e in audited {
-        if shared.scan.run().stop.load(Ordering::SeqCst) {
+        if shared.scan.run().stop.load(Ordering::SeqCst) || out_of_time(shared) {
             return false;
         }
         records.update(e.id, |r| {
@@ -1533,11 +1641,67 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
         shared.scan.collect(collect_gen, &passive);
         add_passive_issues(shared, passive);
         records.update(e.id, |r| r.passive = Some(super::audit_record::Phase::Done));
+        // scanner.audit_optimization.maintain_session: the run's current
+        // session, and a check after the item that it is still there.
+        let session = session_upkeep(shared, &e);
+        let mut e = e;
+        if session.is_some() {
+            crate::crawl_login::refresh(shared, &mut e);
+        }
+        let again = e.clone();
+        crate::tasks::ItemErrors::begin(shared);
         let oob = pooled_oob(shared, &e.req_raw);
         let smtp = pooled_smtp(shared, &e.req_raw);
         start_active_scan_collecting(shared.clone(), e, &oob, &smtp, collect_gen);
         // start_active_scan claims the scanner before it returns.
         shared.scan.wait_idle(None);
+        outcomes.record(shared, shared.scan.current_task(), &again);
+        if let Some(creds) = session
+            && !shared.scan.run().stop.load(Ordering::SeqCst)
+            && crate::crawl_login::session_lost(shared, &again, &creds)
+        {
+            shared.event(
+                Level::Info,
+                "scan.session.restored",
+                "Scanner: the login session was lost during an item's audit; logging in again and auditing the item once more",
+                &[],
+            );
+            let _ =
+                crate::crawl_login::log_in(shared, &crate::crawl_login::origin_url(&again), &creds);
+            let mut retry = again;
+            crate::crawl_login::refresh(shared, &mut retry);
+            crate::tasks::ItemErrors::begin(shared);
+            let oob = pooled_oob(shared, &retry.req_raw);
+            let smtp = pooled_smtp(shared, &retry.req_raw);
+            start_active_scan_collecting(shared.clone(), retry, &oob, &smtp, collect_gen);
+            shared.scan.wait_idle(None);
+        }
+    }
+    // scanner.error_handling.number_of_follow_up_passes: the failed items'
+    // active audit again, once the others are done.
+    for _ in 0..outcomes.follow_up_passes(shared) {
+        let retry = std::mem::take(&mut outcomes.failed_items);
+        if retry.is_empty() {
+            break;
+        }
+        shared.event(
+            Level::Info,
+            "scan.follow_up_pass",
+            "Scanner: follow-up pass over failed audit items",
+            &[Field::Count("items", retry.len() as u64)],
+        );
+        for e in retry {
+            if shared.scan.run().stop.load(Ordering::SeqCst) || out_of_time(shared) {
+                return false;
+            }
+            let again = e.clone();
+            crate::tasks::ItemErrors::begin(shared);
+            let oob = pooled_oob(shared, &e.req_raw);
+            let smtp = pooled_smtp(shared, &e.req_raw);
+            start_active_scan_collecting(shared.clone(), e, &oob, &smtp, collect_gen);
+            shared.scan.wait_idle(None);
+            outcomes.record_retry(shared, &again);
+        }
     }
     true
 }
@@ -1548,6 +1712,12 @@ pub fn audit_requests(shared: &Arc<Shared>, items: Vec<HistEntry>) {
     shared.scan.clear_stale_stop();
     let _stored = StoredBatch::open_with(shared, true, 0);
     let _tool = crate::net::tool_scope("Scanner");
+    // scanner.audit_project_option_overrides: the audit's own timeouts,
+    // carried to worker threads with the send context.
+    let _timeouts = crate::scan_config::run_config(shared)
+        .lock()
+        .audit_timeouts
+        .enter();
     let _wanted = OobWanted::new(shared);
     audit_items(shared, items, 0);
 }
@@ -1555,6 +1725,143 @@ pub fn audit_requests(shared: &Arc<Shared>, items: Vec<HistEntry>) {
 #[cfg(test)]
 mod g11_tests {
     use super::*;
+
+    /// crawl_strategy "more complete" / "most complete": an overloaded URL
+    /// (one path, a page per parameter value) is crawled per value, so a
+    /// link only one of its pages carries is found; "normal" files them
+    /// as one location and fetches the first only.
+    #[test]
+    fn the_more_complete_strategies_crawl_each_page_of_an_overloaded_url() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { break };
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let target = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let body = match target.as_str() {
+                    "/" => {
+                        "<a href=\"/index.php?action=view\">v</a> <a href=\"/index.php?action=edit\">e</a>"
+                    }
+                    "/index.php?action=edit" => "<a href=\"/secret\">s</a>",
+                    "/index.php?action=view" => "viewing",
+                    "/secret" => "found",
+                    _ => "",
+                };
+                let status = if body.is_empty() {
+                    "404 Not Found"
+                } else {
+                    "200 OK"
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        let crawled = |strategy: &str| {
+            let shared = Shared::in_memory();
+            {
+                let config = crate::scan_config::run_config(&shared);
+                let mut config = config.lock();
+                config.crawl.strategy = strategy.into();
+                config.crawl.engine = "none".into();
+            }
+            crawl_only(&shared, &[format!("http://127.0.0.1:{port}/")]);
+            shared
+                .crawl
+                .items
+                .snapshot()
+                .iter()
+                .map(|e| e.path.clone())
+                .collect::<Vec<_>>()
+        };
+        let normal = crawled("normal");
+        assert!(!normal.iter().any(|p| p == "/secret"), "{normal:?}");
+        for strategy in ["more complete", "most complete"] {
+            let got = crawled(strategy);
+            assert!(got.iter().any(|p| p == "/secret"), "{strategy}: {got:?}");
+        }
+    }
+
+    /// crawl_strategy "fastest": the crawl stays static (no browser-driven
+    /// crawl); "normal" tries the browser.
+    #[test]
+    fn the_fastest_crawl_strategy_skips_the_browser_crawl() {
+        let run = |strategy: &str| {
+            let shared = Shared::in_memory();
+            crate::scan_config::run_config(&shared)
+                .lock()
+                .crawl
+                .strategy = strategy.into();
+            crawl_only(&shared, &["http://127.0.0.1:9/".to_string()]);
+            shared
+                .events
+                .lock()
+                .iter()
+                .any(|l| l.contains("crawl.browser.skipped"))
+        };
+        assert!(run("fastest"));
+        assert!(!run("normal"));
+    }
+
+    /// scanner.audit_optimization.maximum_crawl_and_audit_time: once the
+    /// run's deadline has passed, no further item is audited and the crawl
+    /// limits read as exhausted; a run clears its deadline when it ends.
+    #[test]
+    fn the_crawl_and_audit_time_limit_stops_the_run() {
+        let shared = Shared::in_memory();
+        let started = std::time::Instant::now();
+        {
+            let config = crate::scan_config::run_config(&shared);
+            let mut config = config.lock();
+            assert!(!config.crawl.exhausted(started, 0));
+            config.crawl.deadline = Some(started);
+            assert!(config.crawl.exhausted(started, 0));
+        }
+        let item = HistEntry {
+            id: 7,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port: 9,
+            path: "/a?x=1".into(),
+            req_raw: b"GET /a?x=1 HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n"
+                .to_vec()
+                .into(),
+            resp_raw: Some(resp("<p>a</p>").into()),
+            params: true,
+            ..Default::default()
+        };
+        assert!(!audit_items(&shared, vec![item], 0), "the run stops");
+        assert!(
+            shared
+                .events
+                .lock()
+                .iter()
+                .any(|l| l.contains("scan.time_limit"))
+        );
+        assert!(
+            shared.issues.lock().is_empty(),
+            "nothing audited, not even passively"
+        );
+        // A run sets its own deadline from the setting and clears it after.
+        crate::scan_config::run_config(&shared)
+            .lock()
+            .max_task_minutes = 5;
+        crawl_only(&shared, &["http://127.0.0.1:9/".to_string()]);
+        assert_eq!(
+            crate::scan_config::run_config(&shared)
+                .lock()
+                .crawl
+                .deadline,
+            None
+        );
+    }
 
     fn resp(body: &str) -> Vec<u8> {
         format!(

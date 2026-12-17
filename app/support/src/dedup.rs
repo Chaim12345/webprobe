@@ -27,6 +27,10 @@ pub struct ScanDedup {
     /// Flash/Silverlight policy checks (burp.Zm24 / Zbtu, once per host
     /// and policy path).
     pub crossdomain_hosts: Mutex<HashSet<String>>,
+    /// Insertion points seen in this run, by task, origin, type, name and
+    /// base value: how many full audits of the point raised no issue, and
+    /// whether one did (`scanner.frequently_occurring_insertion_points`).
+    pub frequent_points: Mutex<std::collections::HashMap<String, (u32, bool)>>,
 }
 
 impl ScanDedup {

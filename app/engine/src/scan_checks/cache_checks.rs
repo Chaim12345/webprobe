@@ -59,15 +59,20 @@ fn host_request_raw(base: &[u8], path: &str) -> Vec<u8> {
     out.into_bytes()
 }
 
-/// Repeat the dynamic baseline and a static-looking path. The bodies and
-/// status must stay at the baseline while a cacheability signal appears.
-fn deception_attempt(
+/// Repeat the dynamic baseline twice, then try each static-looking path in
+/// turn. The bodies and status must stay at the baseline while a
+/// cacheability signal appears. The baseline is confirmed once for all the
+/// paths: it does not change between them (RV-17: it used to be repeated
+/// for each path, 16 identical requests per item where 2 do). Returns the
+/// index of the path that hit and its evidence.
+fn deception_probe(
     base_req: &[u8],
     base_resp: &[u8],
     method: &str,
-    attack_path: &str,
+    attack_paths: &[String],
+    stopped: impl Fn() -> bool,
     send: &mut impl FnMut(&[u8]) -> Option<Vec<u8>>,
-) -> Option<Vec<ScanEvidence>> {
+) -> Option<(usize, Vec<ScanEvidence>)> {
     if cacheable(base_resp) || status_body(base_resp).0 != 200 {
         return None;
     }
@@ -79,6 +84,26 @@ fn deception_attempt(
             return None;
         }
     }
+    for (i, attack_path) in attack_paths.iter().enumerate() {
+        if stopped() {
+            return None;
+        }
+        if let Some(evidence) = deception_attack(base_req, base_body, method, attack_path, send) {
+            return Some((i, evidence));
+        }
+    }
+    None
+}
+
+/// One static-looking path, sent three times: every answer must be the
+/// baseline's, and at least one must look cacheable.
+fn deception_attack(
+    base_req: &[u8],
+    base_body: &[u8],
+    method: &str,
+    attack_path: &str,
+    send: &mut impl FnMut(&[u8]) -> Option<Vec<u8>>,
+) -> Option<Vec<ScanEvidence>> {
     let attack = host_request_raw(base_req, attack_path);
     let method_attack = if method.eq_ignore_ascii_case("GET") {
         attack
@@ -530,39 +555,39 @@ impl RequestCheck for WebCacheDeception {
             .path
             .split_once('?')
             .map_or((cx.entry.path.as_str(), ""), |(p, q)| (p, q));
-        for delimiter in ["/", "%2F", "%3F", "%23", "%00", "%20", "%0A", "%0D%0A"] {
-            if cx.stopped() {
-                return;
-            }
-            let attack = format!(
-                "{path}{delimiter}{marker}.css{}",
-                if query.is_empty() {
-                    String::new()
-                } else {
-                    format!("?{query}")
-                }
+        let attacks: Vec<String> = ["/", "%2F", "%3F", "%23", "%00", "%20", "%0A", "%0D%0A"]
+            .iter()
+            .map(|delimiter| {
+                format!(
+                    "{path}{delimiter}{marker}.css{}",
+                    if query.is_empty() {
+                        String::new()
+                    } else {
+                        format!("?{query}")
+                    }
+                )
+            })
+            .collect();
+        let mut send = |raw: &[u8]| burp_send(cx, raw);
+        if let Some((hit, evidence)) = deception_probe(
+            cx.req.as_bytes(),
+            &cx.baseline.raw,
+            &cx.entry.method,
+            &attacks,
+            || cx.stopped(),
+            &mut send,
+        ) {
+            let mut issue = mk(
+                "medium",
+                self.issue(),
+                &cx.entry,
+                format!(
+                    "A static-looking path variant <b>{}</b> returned the dynamic response with cacheability evidence, while the original response was not cacheable.",
+                    util::html_encode(&attacks[hit])
+                ),
             );
-            let mut send = |raw: &[u8]| burp_send(cx, raw);
-            if let Some(evidence) = deception_attempt(
-                cx.req.as_bytes(),
-                &cx.baseline.raw,
-                &cx.entry.method,
-                &attack,
-                &mut send,
-            ) {
-                let mut issue = mk(
-                    "medium",
-                    self.issue(),
-                    &cx.entry,
-                    format!(
-                        "A static-looking path variant <b>{}</b> returned the dynamic response with cacheability evidence, while the original response was not cacheable.",
-                        util::html_encode(&attack)
-                    ),
-                );
-                issue.confidence = "Certain".into();
-                cx.report(vec![issue.with_evidence(evidence)]);
-                return;
-            }
+            issue.confidence = "Certain".into();
+            cx.report(vec![issue.with_evidence(evidence)]);
         }
     }
 }
@@ -628,25 +653,51 @@ mod tests {
             let cached = String::from_utf8_lossy(req).contains(".css");
             Some(resp("private account", cached))
         };
-        assert!(
-            deception_attempt(base, &base_resp, "GET", "/account/abcdef.css", &mut cached)
-                .is_some()
-        );
+        let one = ["/account/abcdef.css".to_string()];
+        assert!(deception_probe(base, &base_resp, "GET", &one, || false, &mut cached).is_some());
         let mut dynamic = |_req: &[u8]| Some(resp("private account", false));
-        assert!(
-            deception_attempt(base, &base_resp, "GET", "/account/abcdef.css", &mut dynamic)
-                .is_none()
-        );
+        assert!(deception_probe(base, &base_resp, "GET", &one, || false, &mut dynamic).is_none());
         let already_cached = resp("private account", true);
         assert!(
-            deception_attempt(
-                base,
-                &already_cached,
-                "GET",
-                "/account/abcdef.css",
-                &mut dynamic
-            )
-            .is_none()
+            deception_probe(base, &already_cached, "GET", &one, || false, &mut dynamic).is_none()
         );
+    }
+
+    /// RV-17: the baseline is repeated twice for the whole probe, not twice
+    /// per path; each path that keeps the baseline is sent three times.
+    #[test]
+    fn deception_repeats_the_baseline_once_for_all_paths() {
+        let base = b"GET /account HTTP/1.1\r\nHost: example.test\r\n\r\n";
+        let base_resp = resp("private account", false);
+        let attacks: Vec<String> = (0..8).map(|i| format!("/account/{i}x.css")).collect();
+        let (mut base_sends, mut attack_sends) = (0, 0);
+        let mut dynamic = |req: &[u8]| {
+            if req == base {
+                base_sends += 1;
+            } else {
+                attack_sends += 1;
+            }
+            Some(resp("private account", false))
+        };
+        assert!(
+            deception_probe(base, &base_resp, "GET", &attacks, || false, &mut dynamic).is_none()
+        );
+        assert_eq!((base_sends, attack_sends), (2, 8 * 3));
+        // The fourth path hits: the probe stops there.
+        let (mut base_sends, mut sent) = (0, Vec::new());
+        let mut fourth = |req: &[u8]| {
+            let text = String::from_utf8_lossy(req).to_string();
+            if req == base {
+                base_sends += 1;
+            } else {
+                sent.push(text.clone());
+            }
+            Some(resp("private account", text.contains("/3x.css")))
+        };
+        let (hit, _) =
+            deception_probe(base, &base_resp, "GET", &attacks, || false, &mut fourth).unwrap();
+        assert_eq!(hit, 3);
+        assert_eq!(base_sends, 2);
+        assert_eq!(sent.len(), 4 * 3);
     }
 }

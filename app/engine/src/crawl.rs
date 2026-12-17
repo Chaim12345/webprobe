@@ -149,11 +149,7 @@ fn fetch_raw(
     raw: Vec<u8>,
     id: u64,
 ) -> HistEntry {
-    let up = if https {
-        net::send_tls_raw(shared, host, port, &raw)
-    } else {
-        net::send_raw(shared, host, port, &raw)
-    };
+    let up = crate::resource_pool::pooled_exchange(shared, https, host, port, &raw);
     // #1154: a logged-in crawl keeps the cookies the site sets.
     if let Some(r) = &up.resp {
         crate::crawl_login::remember(shared, host, path, r);
@@ -251,6 +247,28 @@ pub fn crawl_expanding(
     start_url: &str,
 ) -> (Vec<HistEntry>, BTreeSet<String>) {
     crawl_expanding_with(shared, start_url, true)
+}
+
+/// A fetch that got nothing back: no response, or a connection dropped
+/// before any byte of one (an empty response).
+fn no_response(e: &HistEntry) -> bool {
+    e.resp_raw.as_ref().is_none_or(|r| r.is_empty())
+}
+
+/// `crawler.error_handling` limits reached: pause the crawl's task (a crawl
+/// with no task, from the API or headless, is not paused) and wait for it
+/// to be resumed.
+fn pause_for_timeouts(shared: &Arc<Shared>, timed_out: u64, sent: u64) {
+    let id = shared.scan.current_task();
+    if id == 0 {
+        return;
+    }
+    shared.log_for_task(
+        id,
+        &format!("Task {id} paused: {timed_out} of {sent} crawl request(s) timed out"),
+    );
+    crate::tasks::pause(shared, id);
+    crate::tasks::wait_while_paused(shared);
 }
 
 /// The origin a start URL crawls, as one key: scheme (default http), host,
@@ -367,6 +385,9 @@ pub fn crawl_expanding_in(
     let origin = origin_key(start_url);
 
     let limits = crate::scan_config::run_config(shared).lock().crawl.clone();
+    // crawler.crawl_project_option_overrides: the crawl's own timeouts,
+    // in place of an audit's while it runs.
+    let _timeouts = limits.timeouts.enter();
     let started = std::time::Instant::now();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let mut queue: VecDeque<(String, usize)> = VecDeque::new();
@@ -379,7 +400,7 @@ pub fn crawl_expanding_in(
         if limits.excluded(&url) {
             return;
         }
-        if seen.len() < limits.max_locations && seen.insert(location_key(&p)) {
+        if seen.len() < limits.max_locations && seen.insert(limits.crawl_key(&p)) {
             queue.push_back((p, d));
         }
     };
@@ -424,7 +445,7 @@ pub fn crawl_expanding_in(
             for p in robots_paths(&body) {
                 push(p, 1, &mut seen, &mut queue);
             }
-            seen.insert(location_key(extra));
+            seen.insert(limits.crawl_key(extra));
             out.push(e);
         } else if extra == "/sitemap.xml" && ok && body.contains("<urlset") {
             for loc in sitemap_locs(&body) {
@@ -445,7 +466,7 @@ pub fn crawl_expanding_in(
                     );
                 }
             }
-            seen.insert(location_key(extra));
+            seen.insert(limits.crawl_key(extra));
             out.push(e);
         }
     }
@@ -453,6 +474,10 @@ pub fn crawl_expanding_in(
     let mut complete = true;
     let mut followed: Vec<(String, usize)> = Vec::new();
     let skipped_before = memory.skipped;
+    // crawler.error_handling: requests that got no response, how many in a
+    // row, and the pages to try again in the follow-up passes.
+    let (mut sent, mut timed_out, mut in_a_row) = (0u64, 0u64, 0u64);
+    let mut retry: Vec<(String, usize, HistEntry)> = Vec::new();
     while let Some((path, depth)) = queue.pop_front() {
         // Maximum crawl time / request count (R-11).
         if shared.scan.run().stop.load(Ordering::SeqCst) || limits.exhausted(started, out.len()) {
@@ -475,6 +500,22 @@ pub fn crawl_expanding_in(
             shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst),
         );
         memory.fetched.insert(id.clone());
+        sent += 1;
+        // A dropped connection reads as an empty response on plain HTTP.
+        if no_response(&e) {
+            timed_out += 1;
+            in_a_row += 1;
+            if limits.errors.pauses(in_a_row, timed_out, sent) {
+                pause_for_timeouts(shared, timed_out, sent);
+                in_a_row = 0;
+            }
+            if limits.errors.follow_up_passes > 0 {
+                retry.push((path, depth, e));
+                continue;
+            }
+        } else {
+            in_a_row = 0;
+        }
         if depth < limits.max_depth
             && let Some(resp) = &e.resp_raw
         {
@@ -492,6 +533,55 @@ pub fn crawl_expanding_in(
             .stop
             .sleep(std::time::Duration::from_millis(10));
     }
+    // crawler.error_handling.number_of_follow_up_passes: the pages that got
+    // no response, again. A page that answers now has its links followed
+    // (not their own links: the pass does not grow the crawl).
+    for _ in 0..limits.errors.follow_up_passes {
+        if retry.is_empty() || shared.scan.run().stop.load(Ordering::SeqCst) {
+            break;
+        }
+        for (path, depth, failed) in std::mem::take(&mut retry) {
+            let e = fetch(
+                shared,
+                https,
+                &host,
+                port,
+                authority,
+                &path,
+                shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst),
+            );
+            match &e.resp_raw {
+                Some(resp) if !resp.is_empty() => {
+                    if depth < limits.max_depth {
+                        let id = location_id("GET", https, &host, port, &path);
+                        expanded.insert(id);
+                        for link in crawl_links(&origin, &path, resp) {
+                            push(link, depth + 1, &mut seen, &mut queue);
+                        }
+                    }
+                    out.push(e);
+                }
+                _ => retry.push((path, depth, failed)),
+            }
+        }
+    }
+    // Links the passes found, fetched once each.
+    while let Some((path, _)) = queue.pop_front() {
+        if shared.scan.run().stop.load(Ordering::SeqCst) || limits.exhausted(started, out.len()) {
+            break;
+        }
+        out.push(fetch(
+            shared,
+            https,
+            &host,
+            port,
+            authority,
+            &path,
+            shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst),
+        ));
+    }
+    // What still failed is kept as it failed.
+    out.extend(retry.into_iter().map(|(_, _, e)| e));
     // A crawl that filled its location limit may have dropped links.
     if complete && seen.len() < limits.max_locations {
         for (id, left) in followed {
@@ -726,6 +816,65 @@ mod tests {
         );
     }
 
+    /// `crawler.error_handling`: a page that got no response is tried again
+    /// in a follow-up pass once the crawl is done; when it answers then,
+    /// the links on it are fetched. With no follow-up passes it stays
+    /// failed and its links are never found.
+    #[test]
+    fn a_page_that_timed_out_is_fetched_again_in_a_follow_up_pass() {
+        use std::io::{Read, Write};
+        let crawl = |passes: u64| {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let flaky_hits = Arc::new(std::sync::atomic::AtomicU64::new(0));
+            let hits = flaky_hits.clone();
+            std::thread::spawn(move || {
+                for mut s in listener.incoming().flatten() {
+                    let mut buf = [0u8; 2048];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let line = String::from_utf8_lossy(&buf[..n])
+                        .lines()
+                        .next()
+                        .unwrap_or("")
+                        .to_string();
+                    let path = line.split_whitespace().nth(1).unwrap_or("/").to_string();
+                    let body = match path.as_str() {
+                        "/" => "<a href=\"/flaky\">f</a>",
+                        // Dropped unanswered the first time only.
+                        "/flaky" if hits.fetch_add(1, Ordering::SeqCst) == 0 => continue,
+                        "/flaky" => "<a href=\"/found\">x</a>",
+                        _ => "end",
+                    };
+                    let _ = s.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+                }
+            });
+            let shared = Shared::in_memory();
+            crate::scan_config::shared_config(&shared).lock().crawl =
+                crate::scan_config::CrawlLimits {
+                    max_depth: 5,
+                    max_locations: 100,
+                    robots: false,
+                    sitemap: false,
+                    errors: crate::scan_config::CrawlErrorHandling {
+                        follow_up_passes: passes,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                };
+            let (items, _) = crawl_expanding(&shared, &format!("http://127.0.0.1:{port}/"));
+            items
+                .iter()
+                .map(|e| (e.path.clone(), !no_response(e)))
+                .collect::<Vec<_>>()
+        };
+        let with = crawl(1);
+        assert!(with.contains(&("/flaky".into(), true)), "{with:?}");
+        assert!(with.contains(&("/found".into(), true)), "{with:?}");
+        let without = crawl(0);
+        assert!(without.contains(&("/flaky".into(), false)), "{without:?}");
+        assert!(!without.iter().any(|(p, _)| p == "/found"), "{without:?}");
+    }
+
     /// #1027: a scan with an excluded path does not request it, whether the
     /// path is linked from a page, listed in robots.txt, or is a start URL.
     #[test]
@@ -781,6 +930,139 @@ mod tests {
                 .any(|p| p.to_ascii_lowercase().starts_with("/admin")
                     || p.eq_ignore_ascii_case("/logout")),
             "an excluded path reached the origin: {seen:?}"
+        );
+    }
+
+    /// A site of `/` linking to /p0../p11, answering after `delay_ms`;
+    /// the first request gets `first` as its status. It counts the
+    /// requests open at once (and the most), and when each arrived.
+    type Arrivals = Arc<webprobe_support::sync::Mutex<Vec<std::time::Instant>>>;
+
+    fn pool_site(
+        first: &'static str,
+        delay_ms: u64,
+    ) -> (u16, Arc<std::sync::atomic::AtomicUsize>, Arrivals) {
+        use std::io::{Read, Write};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let open = Arc::new(AtomicUsize::new(0));
+        let most = Arc::new(AtomicUsize::new(0));
+        let times = Arc::new(webprobe_support::sync::Mutex::new(Vec::new()));
+        let (m, t) = (most.clone(), times.clone());
+        std::thread::spawn(move || {
+            for s in listener.incoming().flatten() {
+                let (open, most, times) = (open.clone(), m.clone(), t.clone());
+                std::thread::spawn(move || {
+                    let mut s = s;
+                    let mut buf = [0u8; 2048];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let nth = {
+                        let mut l = times.lock();
+                        l.push(std::time::Instant::now());
+                        l.len()
+                    };
+                    let now = open.fetch_add(1, Ordering::SeqCst) + 1;
+                    most.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+                    open.fetch_sub(1, Ordering::SeqCst);
+                    let path = String::from_utf8_lossy(&buf[..n])
+                        .split_whitespace()
+                        .nth(1)
+                        .unwrap_or("/")
+                        .to_string();
+                    let body = if path == "/" {
+                        (0..12)
+                            .map(|i| format!("<a href=\"/p{i}\">{i}</a>"))
+                            .collect()
+                    } else {
+                        "end".to_string()
+                    };
+                    let status = if nth == 1 { first } else { "200 OK" };
+                    let _ = s.write_all(format!("HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes());
+                });
+            }
+        });
+        (port, most, times)
+    }
+
+    fn pool_crawl_config(shared: &Shared) {
+        let cfg_slot = crate::scan_config::shared_config(shared);
+        cfg_slot.lock().crawl = crate::scan_config::CrawlLimits {
+            max_depth: 2,
+            max_locations: 100,
+            robots: false,
+            sitemap: false,
+            ..Default::default()
+        };
+    }
+
+    /// Review R-6: a crawl's requests share the resource pool with the
+    /// audits'. A crawl and six audit sends at once, at a limit of 2, never
+    /// have more than 2 open at the target.
+    #[test]
+    fn a_crawl_shares_the_resource_pool_with_audits() {
+        use std::sync::atomic::Ordering;
+        let (port, most, times) = pool_site("200 OK", 120);
+        let shared = Shared::in_memory();
+        pool_crawl_config(&shared);
+        shared.scan_cfg.concurrency.store(2, Ordering::SeqCst);
+        let req =
+            format!("GET /p0 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
+        std::thread::scope(|scope| {
+            let crawler =
+                scope.spawn(|| crawl_expanding(&shared, &format!("http://127.0.0.1:{port}/")).0);
+            for _ in 0..6 {
+                let (shared, req) = (&shared, &req);
+                scope.spawn(move || {
+                    crate::scan_send::send_one(shared, false, "127.0.0.1", port, req.as_bytes())
+                });
+            }
+            let items = crawler.join().unwrap();
+            assert!(items.len() >= 10, "the crawl ran: {}", items.len());
+        });
+        assert!(times.lock().len() >= 16);
+        assert!(
+            most.load(Ordering::SeqCst) <= 2,
+            "at most the pool's limit open: {}",
+            most.load(Ordering::SeqCst)
+        );
+    }
+
+    /// A crawl honours the pool's delay between requests and backs off
+    /// after a 429.
+    #[test]
+    fn a_crawl_honours_the_pools_delay_and_back_off() {
+        let gaps = |first: &'static str, options: crate::resource_pool::PoolOptions| {
+            let (port, _most, times) = pool_site(first, 0);
+            let shared = Shared::in_memory();
+            pool_crawl_config(&shared);
+            crate::resource_pool::pool_state(&shared).set_options(options);
+            crawl_expanding(&shared, &format!("http://127.0.0.1:{port}/"));
+            let t = times.lock().clone();
+            t.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>()
+        };
+        let delayed = gaps(
+            "200 OK",
+            crate::resource_pool::PoolOptions {
+                throttle_interval_enabled: true,
+                throttle_interval_millis: 150,
+                ..Default::default()
+            },
+        );
+        assert!(delayed.len() >= 3);
+        assert!(
+            delayed
+                .iter()
+                .all(|g| *g >= std::time::Duration::from_millis(130)),
+            "{delayed:?}"
+        );
+        let backed = gaps("429 Too Many Requests", Default::default());
+        assert!(
+            backed
+                .first()
+                .is_some_and(|g| *g >= std::time::Duration::from_millis(900)),
+            "{backed:?}"
         );
     }
 
@@ -3286,7 +3568,13 @@ fn dom_probe_with_binary(
         // arrives, retain only the previously confirmed bounded snapshot.
         let mut hits = Vec::<DomHit>::new();
         let mut evaluation_failed = false;
-        for _ in 0..25 {
+        // scanner.javascript_analysis.max_dynamic_time_per_item caps the
+        // watch.
+        let watch = crate::scan_config::run_config(shared)
+            .lock()
+            .dynamic_js
+            .watch();
+        for _ in 0..(watch.as_millis() / 100).max(1) {
             if shared.scan.run().stop.load(Ordering::SeqCst) {
                 break;
             }

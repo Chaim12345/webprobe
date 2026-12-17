@@ -121,17 +121,11 @@ impl Service {
     }
 }
 
-/// A response's redirect: (status, Location value) when it is a 3xx with a
-/// Location header (Burp's default "understand 3xx status code" rule).
+/// A response's redirect under Burp's default redirection rules:
+/// (status, target). See [`net::Redirections::target`].
+#[cfg(test)]
 pub fn redirect_of(resp: &[u8]) -> Option<(u16, String)> {
-    let parts = util::parse_http(resp);
-    let status: u16 = parts.first.split_whitespace().nth(1)?.parse().ok()?;
-    if !(300..400).contains(&status) {
-        return None;
-    }
-    let loc = util::get_header(&parts.headers, "Location")?;
-    let loc = loc.trim();
-    (!loc.is_empty()).then(|| (status, loc.to_string()))
+    net::Redirections::default().target(resp)
 }
 
 /// 307 and 308 keep the method and body; every other 3xx becomes a GET
@@ -349,7 +343,9 @@ pub fn redirect_request(
     let method = words.next().unwrap_or("GET").to_string();
     let original_target = words.next().unwrap_or("/").to_string();
     let mut version = words.next().unwrap_or("HTTP/1.1").to_string();
-    if version.eq_ignore_ascii_case("HTTP/2") && !target.https {
+    if (version.eq_ignore_ascii_case("HTTP/2") || version.eq_ignore_ascii_case("HTTP/3"))
+        && !target.https
+    {
         version = "HTTP/1.1".into();
     }
     let original_url =
@@ -446,13 +442,32 @@ pub fn should_follow(
 /// The follow-up request for a response, if it is a redirection:
 /// (next service, request). Used by auto-follow and the "Follow
 /// redirection" button.
+#[cfg(test)]
 pub fn next_redirect(
     req: &str,
     service: &Service,
     resp: &[u8],
     process_cookies: bool,
 ) -> Option<(Service, String)> {
-    let (status, loc) = redirect_of(resp)?;
+    next_redirect_with(
+        &net::Redirections::default(),
+        req,
+        service,
+        resp,
+        process_cookies,
+    )
+}
+
+/// [`next_redirect`] under the project's redirection rules (Settings >
+/// Network > HTTP > Redirections).
+pub fn next_redirect_with(
+    rules: &net::Redirections,
+    req: &str,
+    service: &Service,
+    resp: &[u8],
+    process_cookies: bool,
+) -> Option<(Service, String)> {
+    let (status, loc) = rules.target(resp)?;
     let first = req.split('\n').next().unwrap_or("");
     let target = first.split_whitespace().nth(1).unwrap_or("/");
     let (next, path) = resolve_location(service, target, &loc)?;
@@ -569,6 +584,8 @@ pub fn hop_choice(
     enforce: bool,
 ) -> Option<net::Http2Choice> {
     match tab {
+        // An HTTP/3 request keeps HTTP/3: QUIC has nothing to negotiate
+        // down to on the new server (#1318), so `force_h3` carries over.
         Some(choice) if cross_domain && !enforce => Some(net::Http2Choice {
             want_h2: None,
             force_h2: false,
@@ -643,8 +660,13 @@ pub fn send_following_with(
         };
         if mode != FollowMode::Never
             && !cancelled()
-            && let Some((next, next_req)) =
-                next_redirect(&request, &current, &resp, process_cookies)
+            && let Some((next, next_req)) = next_redirect_with(
+                &net::redirections(shared),
+                &request,
+                &current,
+                &resp,
+                process_cookies,
+            )
         {
             let path = next_req
                 .split_whitespace()
@@ -2316,7 +2338,9 @@ fn redirect_source(app: &crate::App) -> Option<(String, Service, Option<Vec<u8>>
 /// redirection" button only then).
 pub fn can_follow(app: &crate::App) -> bool {
     redirect_source(app).is_some_and(|(req, svc, resp)| {
-        resp.is_some_and(|r| next_redirect(&req, &svc, &r, false).is_some())
+        resp.is_some_and(|r| {
+            next_redirect_with(&net::redirections(&app.shared), &req, &svc, &r, false).is_some()
+        })
     })
 }
 
@@ -2326,7 +2350,13 @@ pub fn load_redirect(app: &mut crate::App) -> bool {
     let Some((req, svc, Some(resp))) = redirect_source(app) else {
         return false;
     };
-    let Some((next, next_req)) = next_redirect(&req, &svc, &resp, app.rops.process_cookies) else {
+    let Some((next, next_req)) = next_redirect_with(
+        &net::redirections(&app.shared),
+        &req,
+        &svc,
+        &resp,
+        app.rops.process_cookies,
+    ) else {
         return false;
     };
     let mut reps = app.shared.repeaters.lock();
@@ -5025,6 +5055,16 @@ mod tests {
 /// over HTTP/2; an HTTP/1 request only over HTTP/1 unless "Allow HTTP/2
 /// ALPN override" lets the server pick.
 pub fn http2_choice(req: &str, alpn_override: bool, strip_connection: bool) -> net::Http2Choice {
+    // #1318: WebProbe's HTTP/3 entry: over HTTP/3 only.
+    if crate::reqfmt::is_http3(req) {
+        return net::Http2Choice {
+            want_h2: None,
+            strip_connection,
+            force_h2: false,
+            force_h3: true,
+            reuse: Default::default(),
+        };
+    }
     let want_h2 = if is_http2(req) {
         Some(true)
     } else if alpn_override {
@@ -5036,6 +5076,7 @@ pub fn http2_choice(req: &str, alpn_override: bool, strip_connection: bool) -> n
         want_h2,
         strip_connection,
         force_h2: false,
+        force_h3: false,
         reuse: Default::default(),
     }
 }
@@ -5165,6 +5206,18 @@ mod protocol_tests {
         assert_eq!(http2_choice(&h2, false, true).want_h2, Some(true));
         assert_eq!(http2_choice(r, false, true).want_h2, Some(false));
         assert_eq!(http2_choice(r, true, true).want_h2, None);
+        // #1318: WebProbe's HTTP/3 entry rewrites the version to HTTP/3 and
+        // sends over HTTP/3 only, whatever the ALPN override says.
+        let h3 = crate::reqfmt::with_version(r, "HTTP/3");
+        assert!(crate::reqfmt::is_http3(&h3) && !is_http2(&h3));
+        assert_eq!(crate::reqfmt::with_version(&h3, "HTTP/1.1"), r);
+        for alpn in [false, true] {
+            let c = http2_choice(&h3, alpn, true);
+            assert!(c.force_h3 && !c.force_h2 && c.want_h2.is_none());
+        }
+        assert!(!http2_choice(r, false, true).force_h3);
+        let hop = hop_choice(Some(http2_choice(&h3, false, true)), true, false).unwrap();
+        assert!(hop.force_h3, "a redirect keeps HTTP/3");
         // Burp's behaviour, per the R-12 research notes: a redirection to
         // another service negotiates its protocol unless the protocol choice
         // is enforced.

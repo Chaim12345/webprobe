@@ -49,8 +49,12 @@ pub struct DashView {
     pub new_scan_login_user: String,
     pub new_scan_login_pass: String,
     /// New scan type: 0 Crawl and audit (Burp's default), 1 Audit selected
-    /// items, 2 Crawl (#1153).
+    /// items, 2 Crawl (#1153), 3 API-only scan (R-16).
     pub new_scan_type: usize,
+    /// API-only scan: the definition file and an optional base URL that
+    /// replaces the definition's server.
+    pub new_scan_api_path: String,
+    pub new_scan_api_base: String,
     /// New scan > Protocol settings (#1027): true is Burp's default "Scan
     /// using HTTP & HTTPS", false "Scan using my specified protocols".
     pub new_scan_both_protocols: bool,
@@ -104,6 +108,8 @@ impl Default for DashView {
             new_scan_login_user: String::new(),
             new_scan_login_pass: String::new(),
             new_scan_type: 0,
+            new_scan_api_path: String::new(),
+            new_scan_api_base: String::new(),
             new_scan_both_protocols: true,
             new_scan_new_pool: false,
             new_scan_pool_concurrency: webprobe_core::net::DEFAULT_SCAN_CONCURRENCY,

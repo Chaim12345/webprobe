@@ -71,6 +71,12 @@ pub struct Http2Choice {
     /// selected (Zb0u.Ze, burp.Zpf9.Zq), on a fresh TLS connection that is
     /// neither taken from nor returned to a pool (Zb0u.ZN false).
     pub force_h2: bool,
+    /// WebProbe's HTTP/3 entry in Repeater's protocol control (#1318): the
+    /// request goes over HTTP/3, to the origin's Alt-Svc endpoint when one
+    /// is known and else to the same host and port over UDP, whatever the
+    /// project's HTTP/3 switch says, and never falls back to TCP: a failure
+    /// is the send's error.
+    pub force_h3: bool,
     /// The sender's own connection reuse choice (Repeater's "Enable HTTP/1
     /// connection reuse" and "Enable HTTP/2 connection reuse"); unset means
     /// the project's HTTP/1 keep-alive setting decides.
@@ -225,6 +231,9 @@ pub struct ToolExchange {
     /// When the request went out and how long the response took (Burp's
     /// `timingData()` on a Logger item); `None` where not measured.
     pub timing: Option<webprobe_support::hist::Timing>,
+    /// The scan task a Scanner send belongs to, 0 for none (other tools,
+    /// or a scan outside the task queue).
+    pub task: u64,
 }
 
 /// Bytes of each message kept for the Logger's detail pane.
@@ -273,6 +282,9 @@ pub struct SendContext {
     pub(crate) extension_send: bool,
     /// The scan task run the work belongs to (#1428).
     pub(crate) task_run: Option<super::TaskRunRef>,
+    /// A scan or crawl task's own connect and normal timeouts, in ms
+    /// (`*_project_option_overrides`); None keeps the project's.
+    pub(crate) task_timeouts: (Option<u64>, Option<u64>),
 }
 
 impl SendContext {
@@ -287,6 +299,7 @@ impl SendContext {
             response_timeout_ms: None,
             extension_send: false,
             task_run: super::TASK_RUN.with(|r| r.borrow().clone()),
+            task_timeouts: super::task_timeouts(),
         }
     }
 
@@ -304,6 +317,7 @@ impl SendContext {
             _task_run: super::TaskRunScope(
                 super::TASK_RUN.with(|r| r.replace(self.task_run.clone())),
             ),
+            _timeouts: super::TaskTimeouts::enter(self.task_timeouts.0, self.task_timeouts.1),
         }
     }
 }
@@ -316,6 +330,7 @@ pub struct SendContextGuard {
     in_session: bool,
     _listener_port: ListenerPortScope,
     _task_run: super::TaskRunScope,
+    _timeouts: super::TaskTimeouts,
 }
 
 /// Restores the thread's previous listener port when dropped.
@@ -353,6 +368,9 @@ pub fn log_tool_exchange(
     }
     if tool == "Scanner" {
         shared.scan.count_send();
+        // A dropped connection reads as an empty response on plain HTTP;
+        // either way no response came back.
+        super::count_scanner_send(up.resp.as_ref().is_none_or(|r| r.is_empty()));
         if up.resp.is_none() && up.error.is_some() {
             shared.scan.probe_errors.fetch_add(1, Ordering::SeqCst);
             shared.scan.run().errors.fetch_add(1, Ordering::SeqCst);
@@ -408,5 +426,10 @@ pub fn log_tool_exchange(
             request: keep(request),
             response: up.resp.as_deref().map(keep),
             timing: up.timing,
+            task: if tool == "Scanner" {
+                shared.scan.current_task()
+            } else {
+                0
+            },
         }));
 }

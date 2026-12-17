@@ -133,7 +133,14 @@ pub(crate) fn paste_line_breaks(buffer: &str, pasted: &str) -> String {
 
 /// The request with its request line's version switched: HTTP/2 or
 /// HTTP/1.1 (Burp's Inspector "Protocol" control).
+#[cfg(test)]
 pub(crate) fn with_protocol(req: &str, http2: bool) -> String {
+    with_version(req, if http2 { "HTTP/2" } else { "HTTP/1.1" })
+}
+
+/// The request with its request line's version set to `version`
+/// (`HTTP/1.1`, `HTTP/2`, or WebProbe's `HTTP/3`, #1318).
+pub(crate) fn with_version(req: &str, version: &str) -> String {
     let (first, rest) = match req.find('\n') {
         Some(i) => (&req[..i], &req[i..]),
         None => (req, ""),
@@ -143,13 +150,19 @@ pub(crate) fn with_protocol(req: &str, http2: bool) -> String {
     if words.len() < 2 {
         return req.to_string();
     }
-    let version = if http2 { "HTTP/2" } else { "HTTP/1.1" };
     format!(
         "{} {} {version}{}{rest}",
         words[0],
         words[1],
         if cr { "\r" } else { "" }
     )
+}
+
+/// True when a request is written as HTTP/3 (#1318: WebProbe's HTTP/3 entry
+/// in Repeater's protocol control).
+pub(crate) fn is_http3(req: &str) -> bool {
+    let first = req.lines().next().unwrap_or("");
+    matches!(first.split_whitespace().nth(2), Some(v) if v.eq_ignore_ascii_case("HTTP/3"))
 }
 
 /// True when a request is written as HTTP/2 (its request line's version).

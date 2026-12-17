@@ -428,7 +428,8 @@ pub struct ReqState {
 /// Burp's "Response interception rules" (Proxy settings), with its defaults:
 /// the master switch off; Content type header matches `text` (on); Or
 /// request was modified (off); Or request was intercepted (off); And status
-/// code does not match `^304$` (on); And URL is in target scope (off).
+/// code does not match `^304$` (off, as in Burp 2026.11.3's
+/// `ProjectDefaults.json`); And URL is in target scope (off).
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct ResponseInterceptRules {
     #[serde(default)]
@@ -441,7 +442,7 @@ pub struct ResponseInterceptRules {
     pub was_modified: bool,
     #[serde(default)]
     pub was_intercepted: bool,
-    #[serde(default = "rir_true")]
+    #[serde(default)]
     pub status_not_on: bool,
     #[serde(default = "rir_304")]
     pub status_not: String,
@@ -469,7 +470,7 @@ impl Default for ResponseInterceptRules {
             content_type: rir_text(),
             was_modified: false,
             was_intercepted: false,
-            status_not_on: true,
+            status_not_on: false,
             status_not: rir_304(),
             in_scope: false,
         }
@@ -764,6 +765,7 @@ mod tests {
         let mut on = plain.clone();
         on.enabled = true;
         on.content_type_on = false;
+        on.status_not_on = true;
         let compiled = CompiledResponseInterceptRules::new(on.clone());
         for status in ["304", "200"] {
             for (ct, scope) in [("text/html", false), ("image/png", true)] {
@@ -774,7 +776,7 @@ mod tests {
                 );
             }
         }
-        // 304 is excluded by the default status rule, so 200 is held.
+        // 304 is excluded by the status rule, so 200 is held.
         assert!(compiled.matches("text/html", "200", st, false));
         assert!(!compiled.matches("text/html", "304", st, false));
 

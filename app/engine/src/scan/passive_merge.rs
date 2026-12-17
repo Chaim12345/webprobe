@@ -66,8 +66,18 @@ pub fn add_passive_issues_owned(shared: &Shared, mut issues: Vec<ScanIssue>, own
     let mut logged = Vec::new();
     let mut folded = Vec::new();
     let mut grown = Vec::new();
+    // scanner.audit_optimization.consolidate_passive_issues
+    let consolidate = crate::scan_config::run_config(shared)
+        .lock()
+        .audit_optimization
+        .consolidate_passive_issues;
     for mut issue in issues {
-        match pervasive_merge(&mut iss, &issue) {
+        let merged = if consolidate {
+            pervasive_merge(&mut iss, &issue)
+        } else {
+            Pervasive::No
+        };
+        match merged {
             Pervasive::No => {}
             Pervasive::Kept => continue,
             Pervasive::Folded { removed, into } => {
@@ -244,6 +254,41 @@ mod pervasive_tests {
         // An eleventh location is kept out silently (Burp keeps the existing).
         add_passive_issues_owned(&shared, vec![at("/d/more".into())], Some(5));
         assert_eq!(crate::scan::audit_log_rows(&shared).len(), rows.len());
+    }
+}
+
+#[cfg(test)]
+mod consolidation_tests {
+    use super::*;
+
+    /// scanner.audit_optimization.consolidate_passive_issues off: every
+    /// location stays its own issue.
+    #[test]
+    fn consolidation_off_keeps_every_location() {
+        let shared = Shared::in_memory();
+        crate::scan_config::shared_config(&shared)
+            .lock()
+            .audit_optimization
+            .consolidate_passive_issues = false;
+        for k in 0..PERVASIVE_AT + 2 {
+            add_passive_issues(
+                &shared,
+                vec![ScanIssue {
+                    name: "Email addresses disclosed".into(),
+                    host: "x.test".into(),
+                    path: format!("/d/p{k}"),
+                    ident: "a@x.test".into(),
+                    ..Default::default()
+                }],
+            );
+        }
+        let listed = shared.issues.lock().clone();
+        assert_eq!(listed.len(), PERVASIVE_AT + 2);
+        assert!(
+            listed
+                .iter()
+                .all(|i| !i.detail.ends_with(MULTIPLE_LOCATIONS))
+        );
     }
 }
 

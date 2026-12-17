@@ -223,3 +223,151 @@ fn the_details_follow_burps_wording() {
         "Unidentified code injection"
     );
 }
+
+/// A loopback page that evaluates the `q` value the way `runs` says a
+/// language would, sleeping `n * unit` for the payload's delay, and
+/// answers at once otherwise. Values are percent-decoded first.
+fn code_lab(unit: Duration, runs: fn(&str) -> bool) -> u16 {
+    use std::io::{Read, Write};
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for s in l.incoming() {
+            let Ok(mut s) = s else { break };
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 8192];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let line = String::from_utf8_lossy(&buf[..n]).to_string();
+                let q = line
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|t| t.split_once("q="))
+                    .map(|(_, v)| webprobe_support::util::url_decode(v))
+                    .unwrap_or_default();
+                if runs(&q) {
+                    let secs = delay_secs(q.replace("time.sleep(", "sleep(").as_str());
+                    std::thread::sleep(unit * secs as u32);
+                }
+                let _ = s.write_all(
+                    b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok",
+                );
+            });
+        }
+    });
+    port
+}
+
+/// Sends each payload, percent-encoded, as the `q` value over a fresh
+/// connection and times it on the wall clock.
+struct LabSend {
+    port: u16,
+}
+
+impl TimedSend for LabSend {
+    type Evidence = ();
+    fn send(&mut self, payload: &str, timeout: Duration) -> Option<Sent<()>> {
+        use std::io::{Read, Write};
+        let mut s = std::net::TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        s.set_read_timeout(Some(timeout)).unwrap();
+        let q: String = payload
+            .bytes()
+            .map(|b| {
+                if b.is_ascii_alphanumeric() {
+                    (b as char).to_string()
+                } else {
+                    format!("%{b:02X}")
+                }
+            })
+            .collect();
+        let started = std::time::Instant::now();
+        s.write_all(format!("GET /?q={q} HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes())
+            .unwrap();
+        let mut out = Vec::new();
+        let timed_out = s.read_to_end(&mut out).is_err() && out.is_empty();
+        let elapsed_ms = started.elapsed().as_millis() as u64;
+        Some(Sent {
+            probe: Probe {
+                elapsed_ms: if timed_out { 0 } else { elapsed_ms },
+                timed_out,
+            },
+            evidence: (),
+        })
+    }
+}
+
+fn lab_check(runs: fn(&str) -> bool) -> Outcome<CodeTimeHit<()>> {
+    let unit = Duration::from_millis(10);
+    let port = code_lab(unit, runs);
+    run_code_time_check(
+        &mut LabSend { port },
+        "abc",
+        ScanSpeed::Normal,
+        &Schedule::STANDARD.with_unit(unit),
+        &TimingConfig {
+            baseline_ms: 5,
+            repeats: 2,
+            encode_flags: 0,
+        },
+        false,
+    )
+}
+
+/// #1295: real delays on loopback, with a safe twin. A page that breaks
+/// out of a single-quoted Python string runs `time.sleep`; a Perl page
+/// runs `sleep` with plain or `lc()` arguments (not Ruby's `.to_i` or
+/// PHP's `hexdec`), so the generic hit is narrowed to Perl by its
+/// variant; a page that runs nothing is a miss.
+#[test]
+fn real_delays_find_python_and_perl_and_a_safe_page_is_a_miss() {
+    let Outcome::Hit(hit) = lab_check(|q| q.starts_with("abc'+eval(") && q.contains("time.sleep("))
+    else {
+        panic!("Python was not found")
+    };
+    assert_eq!(
+        (hit.payload.lang, hit.payload.quote),
+        (Lang::Python, Quote::Single)
+    );
+    // A delay that outlasts the probe's timeout counts too, as in Burp:
+    // macOS's coarser timers make the 200 ms sleep run past it there.
+    assert!(
+        hit.sent.probe.timed_out || hit.sent.probe.elapsed_ms >= 200,
+        "{:?}",
+        hit.sent.probe
+    );
+
+    let Outcome::Hit(hit) = lab_check(|q| {
+        q.starts_with("abc'.sleep(")
+            && !q.contains("time.sleep")
+            && !q.contains(".to_i")
+            && !q.contains("hexdec")
+    }) else {
+        panic!("Perl was not found")
+    };
+    assert_eq!(
+        (hit.payload.lang, hit.payload.quote),
+        (Lang::Perl, Quote::Single)
+    );
+    assert_eq!(hit.text, "'.sleep(lc(20)).'");
+
+    assert!(matches!(lab_check(|_| false), Outcome::Miss));
+}
+
+/// #1295: Ruby and PHP against a real delaying page too, beside Python and
+/// Perl above; each language's twin that evaluates nothing is a miss.
+#[test]
+fn real_delays_find_ruby_and_php() {
+    let Outcome::Hit(hit) = lab_check(|q| q.contains("sleep(") && q.contains(".to_i)")) else {
+        panic!("Ruby was not found")
+    };
+    assert_eq!(hit.payload.lang, Lang::Ruby, "{}", hit.text);
+    let Outcome::Hit(hit) =
+        lab_check(|q| q.contains("{${sleep(") && !q.contains(".to_i") && !q.contains("lc("))
+    else {
+        panic!("PHP was not found")
+    };
+    assert_eq!(hit.payload.lang, Lang::Php, "{}", hit.text);
+    assert!(matches!(
+        lab_check(|q| q.contains("never-sent")),
+        Outcome::Miss
+    ));
+}

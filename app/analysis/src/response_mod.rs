@@ -1,0 +1,442 @@
+//! Proxy response modification (Burp's Settings > Tools > Proxy >
+//! "Response modification rules"): fixed rewrites of responses on their
+//! way to the browser. The setting names are the keys of Burp's
+//! `proxy.response_modification` project options; all are off by default,
+//! as in Burp 2026.11.3's `ProjectDefaults.json`.
+//!
+//! What each option does follows Burp's documentation. The exact bytes
+//! Burp writes were not measured, so the rewritten markup is WebProbe's
+//! own (tracked in #1455).
+
+use regex::bytes::{Captures, Regex, RegexBuilder};
+use serde::{Deserialize, Serialize};
+use std::sync::LazyLock;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ResponseModification {
+    pub convert_https_links_to_http: bool,
+    pub enable_disabled_form_fields: bool,
+    /// Only with `unhide_hidden_form_fields`: outline the unhidden fields.
+    pub highlight_unhidden_fields: bool,
+    pub remove_all_javascript: bool,
+    pub remove_input_field_length_limits: bool,
+    pub remove_javascript_form_validation: bool,
+    pub remove_object_tags: bool,
+    pub remove_secure_flag_from_cookies: bool,
+    pub unhide_hidden_form_fields: bool,
+}
+
+fn re(pattern: &str) -> Regex {
+    RegexBuilder::new(pattern)
+        .case_insensitive(true)
+        .dot_matches_new_line(true)
+        .build()
+        .expect("static pattern")
+}
+
+/// The rest of a tag after its name, up to the closing `>`: a `>` inside
+/// a quoted attribute value does not end the tag.
+const TAG_REST: &str = r#"(?:"[^"]*"|'[^']*'|[^>"'])*>"#;
+
+fn tag(names: &str) -> Regex {
+    re(&format!(r"<(?:{names})\b{TAG_REST}"))
+}
+
+static INPUT_TAG: LazyLock<Regex> = LazyLock::new(|| tag("input"));
+static FIELD_TAG: LazyLock<Regex> =
+    LazyLock::new(|| tag("input|select|textarea|button|option|optgroup|fieldset"));
+static LIMITED_TAG: LazyLock<Regex> = LazyLock::new(|| tag("input|textarea"));
+static FORM_TAG: LazyLock<Regex> = LazyLock::new(|| tag("form"));
+static ANY_TAG: LazyLock<Regex> = LazyLock::new(|| tag("[a-z][a-z0-9-]*"));
+static SCRIPT: LazyLock<Regex> =
+    LazyLock::new(|| re(r"<script\b[^>]*>.*?</script\s*>|<script\b[^>]*/>"));
+static OBJECT: LazyLock<Regex> = LazyLock::new(|| re(r"<object\b[^>]*>.*?</object\s*>"));
+static SECURE_FLAG: LazyLock<Regex> = LazyLock::new(|| re(r";\s*secure\s*(;|$)"));
+
+const HIGHLIGHT: &[u8] = b" style=\"border: 2px solid #e00; background: #ff9\"";
+
+/// What to do with one attribute of a tag.
+enum Attr {
+    Keep,
+    Drop,
+    Replace(&'static [u8]),
+}
+
+/// Walk the attributes of `tag` (one whole `<name ...>`), giving `edit`
+/// each lower-cased name and its value without quotes. Attribute names
+/// are matched as names only: text inside another attribute's value is
+/// never touched. `None` when nothing changed.
+fn edit_attrs(tag: &[u8], edit: impl Fn(&[u8], &[u8]) -> Attr) -> Option<Vec<u8>> {
+    let is_ws = |b: u8| b.is_ascii_whitespace();
+    let mut i = 1;
+    while i < tag.len() && !is_ws(tag[i]) && tag[i] != b'>' && tag[i] != b'/' {
+        i += 1;
+    }
+    let mut out = tag[..i].to_vec();
+    let mut changed = false;
+    while i < tag.len() {
+        let ws_start = i;
+        while i < tag.len() && is_ws(tag[i]) {
+            i += 1;
+        }
+        if i >= tag.len() || tag[i] == b'>' || tag[i] == b'/' {
+            // The end of the tag (or a stray slash): copy the rest as it is.
+            if i < tag.len() && tag[i] == b'/' && tag.get(i + 1) != Some(&b'>') {
+                out.extend_from_slice(&tag[ws_start..=i]);
+                i += 1;
+                continue;
+            }
+            out.extend_from_slice(&tag[ws_start..]);
+            break;
+        }
+        let name_start = i;
+        while i < tag.len() && !is_ws(tag[i]) && !matches!(tag[i], b'=' | b'>' | b'/') {
+            i += 1;
+        }
+        let name = tag[name_start..i].to_ascii_lowercase();
+        let mut end = i;
+        let mut value: &[u8] = b"";
+        let mut k = i;
+        while k < tag.len() && is_ws(tag[k]) {
+            k += 1;
+        }
+        if k < tag.len() && tag[k] == b'=' {
+            k += 1;
+            while k < tag.len() && is_ws(tag[k]) {
+                k += 1;
+            }
+            if k < tag.len() && (tag[k] == b'"' || tag[k] == b'\'') {
+                let quote = tag[k];
+                let v0 = k + 1;
+                let mut v1 = v0;
+                while v1 < tag.len() && tag[v1] != quote {
+                    v1 += 1;
+                }
+                value = &tag[v0..v1];
+                end = (v1 + 1).min(tag.len());
+            } else {
+                let v0 = k;
+                while k < tag.len() && !is_ws(tag[k]) && tag[k] != b'>' {
+                    k += 1;
+                }
+                // A bare value may end in the `/` of a self-closing tag.
+                if k > v0 && tag[k - 1] == b'/' && tag.get(k) == Some(&b'>') {
+                    k -= 1;
+                }
+                value = &tag[v0..k];
+                end = k;
+            }
+        }
+        if name.is_empty() {
+            // Not an attribute (a lone `=`): keep the byte and move on.
+            end = end.max(i + 1).min(tag.len());
+            out.extend_from_slice(&tag[ws_start..end]);
+            i = end;
+            continue;
+        }
+        match edit(&name, value) {
+            Attr::Keep => out.extend_from_slice(&tag[ws_start..end]),
+            Attr::Drop => changed = true,
+            Attr::Replace(with) => {
+                changed = true;
+                out.extend_from_slice(&tag[ws_start..name_start]);
+                out.extend_from_slice(with);
+            }
+        }
+        i = end;
+    }
+    changed.then_some(out)
+}
+
+/// Rewrite the tags `tag` matches.
+fn in_tags(body: &[u8], tag: &Regex, edit: impl Fn(&[u8]) -> Option<Vec<u8>>) -> Vec<u8> {
+    tag.replace_all(body, |c: &Captures| {
+        edit(&c[0]).unwrap_or_else(|| c[0].to_vec())
+    })
+    .into_owned()
+}
+
+/// Drop the attributes `drop` names.
+fn strip(drop: impl Fn(&[u8]) -> bool) -> impl Fn(&[u8]) -> Option<Vec<u8>> {
+    move |tag| {
+        edit_attrs(
+            tag,
+            |name, _| {
+                if drop(name) { Attr::Drop } else { Attr::Keep }
+            },
+        )
+    }
+}
+
+impl ResponseModification {
+    pub fn any(&self) -> bool {
+        *self
+            != ResponseModification {
+                // Has no effect on its own.
+                highlight_unhidden_fields: self.highlight_unhidden_fields,
+                ..Default::default()
+            }
+    }
+
+    fn edits_body(&self) -> bool {
+        self.convert_https_links_to_http
+            || self.enable_disabled_form_fields
+            || self.remove_all_javascript
+            || self.remove_input_field_length_limits
+            || self.remove_javascript_form_validation
+            || self.remove_object_tags
+            || self.unhide_hidden_form_fields
+    }
+
+    /// The response as the browser should get it. The body rewrites apply
+    /// to HTML responses only; the cookie and Location rewrites to any.
+    /// Content-Length follows an edited body.
+    pub fn apply(&self, response: &[u8]) -> Vec<u8> {
+        if !self.any() {
+            return response.to_vec();
+        }
+        let Some(head_end) = response.windows(4).position(|w| w == b"\r\n\r\n") else {
+            return response.to_vec();
+        };
+        let (head, body) = response.split_at(head_end + 4);
+        let mut is_html = false;
+        let mut new_head = Vec::with_capacity(head.len());
+        for line in head[..head_end].split(|&b| b == b'\n') {
+            let line = line.strip_suffix(b"\r").unwrap_or(line);
+            let lower = line.to_ascii_lowercase();
+            let mut out = line.to_vec();
+            if lower.starts_with(b"content-type:") {
+                is_html = lower.windows(4).any(|w| w == b"html");
+            } else if self.remove_secure_flag_from_cookies && lower.starts_with(b"set-cookie:") {
+                while SECURE_FLAG.is_match(&out) {
+                    out = SECURE_FLAG.replace(&out, &b"$1"[..]).into_owned();
+                }
+                while out.last().is_some_and(|b| *b == b' ' || *b == b';') {
+                    out.pop();
+                }
+            } else if self.convert_https_links_to_http
+                && lower.starts_with(b"location:")
+                && let Some(i) = lower.windows(8).position(|w| w == b"https://")
+            {
+                out.drain(i + 4..i + 5);
+            }
+            new_head.extend_from_slice(&out);
+            new_head.extend_from_slice(b"\r\n");
+        }
+        new_head.extend_from_slice(b"\r\n");
+        if !is_html || !self.edits_body() || body.is_empty() {
+            new_head.extend_from_slice(body);
+            return new_head;
+        }
+        let mut b = body.to_vec();
+        if self.remove_all_javascript {
+            b = SCRIPT.replace_all(&b, &b""[..]).into_owned();
+            b = in_tags(&b, &ANY_TAG, strip(|n| n.len() > 2 && n.starts_with(b"on")));
+        } else if self.remove_javascript_form_validation {
+            b = in_tags(&b, &FORM_TAG, strip(|n| n == b"onsubmit"));
+        }
+        if self.remove_object_tags {
+            b = OBJECT.replace_all(&b, &b""[..]).into_owned();
+        }
+        if self.unhide_hidden_form_fields {
+            let highlight = self.highlight_unhidden_fields;
+            b = in_tags(&b, &INPUT_TAG, |tag| {
+                let mut t = edit_attrs(tag, |name, value| {
+                    if name == b"type" && value.eq_ignore_ascii_case(b"hidden") {
+                        Attr::Replace(b"type=\"text\"")
+                    } else {
+                        Attr::Keep
+                    }
+                })?;
+                if highlight {
+                    // Before the closing `>` (or `/>`).
+                    let at = if t.ends_with(b"/>") {
+                        t.len() - 2
+                    } else {
+                        t.len() - 1
+                    };
+                    t.splice(at..at, HIGHLIGHT.iter().copied());
+                }
+                Some(t)
+            });
+        }
+        if self.enable_disabled_form_fields {
+            b = in_tags(&b, &FIELD_TAG, strip(|n| n == b"disabled"));
+        }
+        if self.remove_input_field_length_limits {
+            b = in_tags(&b, &LIMITED_TAG, strip(|n| n == b"maxlength"));
+        }
+        if self.convert_https_links_to_http {
+            static HTTPS: LazyLock<Regex> = LazyLock::new(|| re(r"(http)s(://)"));
+            b = HTTPS.replace_all(&b, &b"$1$2"[..]).into_owned();
+        }
+        if b == body {
+            new_head.extend_from_slice(body);
+            return new_head;
+        }
+        new_head.extend_from_slice(&b);
+        webprobe_support::util::update_content_length(&new_head)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn html(body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nSet-Cookie: a=1; Secure; HttpOnly\r\nSet-Cookie: b=2; Path=/; secure\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    fn text(v: &[u8]) -> String {
+        String::from_utf8_lossy(v).into_owned()
+    }
+
+    const PAGE: &str = r#"<form action="https://a.example/x" onsubmit="return check()"><input type="hidden" name="t" value="1"><input type=HIDDEN name=u /><input name="n" maxlength="5" disabled><select disabled="disabled"></select><a href="x" onclick="go()">x</a></form><script>var a = "<b>";</script><object data="x"><p>alt</p></object>"#;
+
+    #[test]
+    fn nothing_changes_with_every_option_off() {
+        let r = html(PAGE);
+        assert_eq!(ResponseModification::default().apply(&r), r);
+        let only_highlight = ResponseModification {
+            highlight_unhidden_fields: true,
+            ..Default::default()
+        };
+        assert_eq!(only_highlight.apply(&r), r);
+    }
+
+    #[test]
+    fn each_option_makes_its_own_edit() {
+        let r = html(PAGE);
+        let with = |m: ResponseModification| text(&m.apply(&r));
+        let d = ResponseModification::default;
+
+        let out = with(ResponseModification {
+            unhide_hidden_form_fields: true,
+            ..d()
+        });
+        assert!(
+            out.contains(r#"<input type="text" name="t" value="1">"#),
+            "{out}"
+        );
+        assert!(out.contains(r#"<input type="text" name=u />"#), "{out}");
+        assert!(out.contains("maxlength") && out.contains("<script>"));
+
+        let out = with(ResponseModification {
+            unhide_hidden_form_fields: true,
+            highlight_unhidden_fields: true,
+            ..d()
+        });
+        assert!(
+            out.contains(r#"value="1" style="border: 2px solid #e00; background: #ff9">"#),
+            "{out}"
+        );
+        assert!(
+            out.contains(r#"name=u  style="border: 2px solid #e00; background: #ff9"/>"#),
+            "{out}"
+        );
+
+        let out = with(ResponseModification {
+            enable_disabled_form_fields: true,
+            ..d()
+        });
+        assert!(out.contains(r#"<input name="n" maxlength="5">"#), "{out}");
+        assert!(out.contains("<select></select>"), "{out}");
+
+        let out = with(ResponseModification {
+            remove_input_field_length_limits: true,
+            ..d()
+        });
+        assert!(out.contains(r#"<input name="n" disabled>"#), "{out}");
+
+        let out = with(ResponseModification {
+            remove_javascript_form_validation: true,
+            ..d()
+        });
+        assert!(
+            out.contains(r#"<form action="https://a.example/x">"#),
+            "{out}"
+        );
+        assert!(out.contains("onclick") && out.contains("<script>"));
+
+        let out = with(ResponseModification {
+            remove_all_javascript: true,
+            ..d()
+        });
+        assert!(
+            !out.contains("script") && !out.contains("onclick") && !out.contains("onsubmit"),
+            "{out}"
+        );
+        assert!(out.contains(r#"<a href="x">x</a>"#), "{out}");
+
+        let out = with(ResponseModification {
+            remove_object_tags: true,
+            ..d()
+        });
+        assert!(!out.contains("object") && !out.contains("alt"), "{out}");
+
+        let out = with(ResponseModification {
+            convert_https_links_to_http: true,
+            ..d()
+        });
+        assert!(out.contains(r#"action="http://a.example/x""#), "{out}");
+
+        let out = with(ResponseModification {
+            remove_secure_flag_from_cookies: true,
+            ..d()
+        });
+        assert!(out.contains("Set-Cookie: a=1; HttpOnly\r\n"), "{out}");
+        assert!(out.contains("Set-Cookie: b=2; Path=/\r\n"), "{out}");
+    }
+
+    /// Attribute names are matched as names: the same word inside another
+    /// attribute's value, and a `>` inside a quoted value, are left alone.
+    #[test]
+    fn text_inside_attribute_values_is_not_an_attribute() {
+        let page = r#"<input class="btn disabled" title="type=hidden maxlength=3 a>b" data-x='disabled' disabled maxlength = '9' onclick="x('>')"><input type='hidden' value="type=hidden"/><form data-onsubmit="keep" onsubmit=check()>"#;
+        let all = ResponseModification {
+            enable_disabled_form_fields: true,
+            remove_input_field_length_limits: true,
+            remove_javascript_form_validation: true,
+            unhide_hidden_form_fields: true,
+            ..Default::default()
+        };
+        let out = text(&all.apply(&html(page)));
+        let body = out.split_once("\r\n\r\n").unwrap().1;
+        assert_eq!(
+            body,
+            r#"<input class="btn disabled" title="type=hidden maxlength=3 a>b" data-x='disabled' onclick="x('>')"><input type="text" value="type=hidden"/><form data-onsubmit="keep">"#
+        );
+        let js = ResponseModification {
+            remove_all_javascript: true,
+            ..Default::default()
+        };
+        let out = text(&js.apply(&html(page)));
+        assert!(out.contains(r#"maxlength = '9'><input"#), "{out}");
+        assert!(out.contains(r#"<form data-onsubmit="keep">"#), "{out}");
+    }
+
+    #[test]
+    fn content_length_follows_the_body_and_other_types_keep_theirs() {
+        let m = ResponseModification {
+            remove_all_javascript: true,
+            convert_https_links_to_http: true,
+            ..Default::default()
+        };
+        let out = text(&m.apply(&html(PAGE)));
+        let (head, body) = out.split_once("\r\n\r\n").unwrap();
+        assert!(
+            head.contains(&format!("Content-Length: {}", body.len())),
+            "{head}"
+        );
+
+        let js = b"HTTP/1.1 302 Found\r\nContent-Type: application/javascript\r\nLocation: https://a.example/\r\nContent-Length: 28\r\n\r\nvar u = 'https://a.example';".to_vec();
+        let out = text(&m.apply(&js));
+        assert!(out.contains("Location: http://a.example/\r\n"), "{out}");
+        assert!(out.ends_with("var u = 'https://a.example';"), "{out}");
+    }
+}

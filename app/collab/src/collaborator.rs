@@ -1375,7 +1375,14 @@ fn accept_loop(
 ) {
     while shared.running.load(Ordering::Relaxed) {
         match listener.accept() {
-            Ok((stream, peer)) => serve(stream, peer),
+            Ok((stream, peer)) => {
+                // BSD and macOS hand the accepted socket the listener's
+                // non-blocking mode (Linux does not): without this, a
+                // request that arrives just after the connect reads as
+                // WouldBlock there and the interaction is lost.
+                let _ = stream.set_nonblocking(false);
+                serve(stream, peer)
+            }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
                 thread::sleep(HTTP_ACCEPT_SLEEP);
             }

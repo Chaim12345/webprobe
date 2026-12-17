@@ -2192,6 +2192,7 @@ fn forced_http1_bypasses_the_pooled_h2_connection() {
             want_h2: want,
             strip_connection: true,
             force_h2: false,
+            force_h3: false,
             reuse: Default::default(),
         });
         let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
@@ -4557,11 +4558,13 @@ fn connect_tunnel_terminal_close_drains_a_pipelined_follow_up() {
     .unwrap();
     let head = read_response_head(&mut client).unwrap();
     assert!(String::from_utf8_lossy(&head).starts_with("HTTP/1.1 200"));
-    write!(
-        client,
+    // One write call for both requests: `write!` on a socket sends each
+    // format piece separately, so the proxy could serve /one and close the
+    // tunnel while /two was still being written (EPIPE on a loaded runner).
+    let pipelined = format!(
         "GET /one HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\nConnection: close\r\n\r\nGET /two HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\n\r\n"
-    )
-    .unwrap();
+    );
+    client.write_all(pipelined.as_bytes()).unwrap();
     let head = read_response_head(&mut client).expect("terminal request not served");
     assert!(
         String::from_utf8_lossy(&head).starts_with("HTTP/1.1 200"),
@@ -5065,6 +5068,7 @@ fn a_senders_own_reuse_choice_overrides_the_project_keep_alive() {
         want_h2: None,
         strip_connection: true,
         force_h2: false,
+        force_h3: false,
         reuse: ConnReuse {
             h1: Some(h1),
             h2: None,
@@ -5734,15 +5738,23 @@ fn write_nonblocking_waits_for_a_slow_reader_and_delivers_everything() {
 fn exchange_times_the_first_and_last_byte_of_the_response() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
+    // The server reports when it actually wrote the head and the body,
+    // counted from reading the request: a loaded runner (macOS CI) can
+    // oversleep the nominal 60 and 150 ms by a lot.
     let server = std::thread::spawn(move || {
         let (mut s, _) = listener.accept().unwrap();
+        let _ = s.set_nodelay(true);
         let mut buf = [0u8; 1024];
         let _ = std::io::Read::read(&mut s, &mut buf);
+        let read_at = std::time::Instant::now();
         std::thread::sleep(std::time::Duration::from_millis(60));
+        let head_at = read_at.elapsed().as_millis() as u64;
         std::io::Write::write_all(&mut s, b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n").unwrap();
         std::io::Write::flush(&mut s).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(150));
+        let body_at = read_at.elapsed().as_millis() as u64;
         std::io::Write::write_all(&mut s, b"ok").unwrap();
+        (head_at, body_at)
     });
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
     stream
@@ -5755,14 +5767,19 @@ fn exchange_times_the_first_and_last_byte_of_the_response() {
         None,
     )
     .unwrap();
-    server.join().unwrap();
+    let (head_at, body_at) = server.join().unwrap();
     assert!(resp.ends_with(b"ok"));
     let ms = |n: Option<u64>| n.unwrap() / 1_000_000;
     let (start, end) = (ms(timing.start_nanos), ms(timing.end_nanos));
-    assert!((50..200).contains(&start), "start {start} ms");
+    // The first byte is timed at the head, not at the body; the last at
+    // the body.
     assert!(
-        end >= start + 140 && end < 2000,
-        "start {start} ms, end {end} ms"
+        start + 5 >= head_at && start + 50 < body_at,
+        "start {start} ms; head written at {head_at} ms, body at {body_at} ms"
+    );
+    assert!(
+        end + 5 >= body_at && end >= start + 140 && end < body_at + 2000,
+        "start {start} ms, end {end} ms; head at {head_at} ms, body at {body_at} ms"
     );
     assert!(timing.sent_ms >= before && timing.sent_ms <= before + 1000);
 }
@@ -6210,4 +6227,170 @@ fn a_replayed_grpc_request_keeps_the_trailers() {
     expected.extend(b"\r\n0\r\ngrpc-status: 0\r\ngrpc-message: ok\r\n\r\n");
     assert!(resp.ends_with(&expected), "{text}");
     assert_eq!(r.protocol, "HTTP/2", "the exchange used h2");
+}
+
+/// Proxy > Response modification rules: the client gets the rewritten
+/// page, history keeps the response as the server sent it as the original.
+#[test]
+fn response_modification_rewrites_what_the_client_gets() {
+    use std::io::{Read, Write};
+    let shared = Shared::in_memory();
+    set_response_modification(
+        &shared,
+        webprobe_analysis::response_mod::ResponseModification {
+            unhide_hidden_form_fields: true,
+            remove_secure_flag_from_cookies: true,
+            ..Default::default()
+        },
+    );
+    let upstream = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let uport = upstream.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((mut s, _)) = upstream.accept() {
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let body = r#"<form><input type="hidden" name="csrf" value="1"></form>"#;
+            let _ = s.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: s=1; Secure\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    let client_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = std::net::TcpStream::connect(client_listener.local_addr().unwrap()).unwrap();
+    let (mut accepted, _) = client_listener.accept().unwrap();
+    let req = format!("GET /x HTTP/1.1\r\nHost: 127.0.0.1:{uport}\r\n\r\n").into_bytes();
+    engine::upstream_and_deliver(
+        &shared,
+        &mut accepted,
+        req,
+        uport,
+        false,
+        ReqState::default(),
+    );
+    drop(accepted);
+    let mut got = String::new();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let _ = client.read_to_string(&mut got);
+    assert!(
+        got.contains(r#"<input type="text" name="csrf" value="1">"#),
+        "{got}"
+    );
+    assert!(got.contains("Set-Cookie: s=1\r\n"), "{got}");
+    let (head, body) = got.split_once("\r\n\r\n").unwrap();
+    assert!(
+        head.contains(&format!("Content-Length: {}", body.len())),
+        "{head}"
+    );
+    let e = shared.history.snapshot().last().cloned().unwrap();
+    let text = |b: &webprobe_support::body::Body| String::from_utf8_lossy(b).into_owned();
+    assert!(text(e.resp_raw.as_ref().unwrap()).contains(r#"type="text""#));
+    let orig = text(e.orig_resp.as_ref().expect("original response kept"));
+    assert!(
+        orig.contains(r#"type="hidden""#) && orig.contains("s=1; Secure"),
+        "{orig}"
+    );
+}
+
+/// Burp's default: `Proxy-*` headers and encodings the proxy cannot decode
+/// are removed from an incoming request before the server or history see it.
+#[test]
+fn incoming_proxy_headers_and_unsupported_encodings_are_stripped() {
+    let shared = Shared::in_memory();
+    let origin = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin_port = origin.local_addr().unwrap().port();
+    let ot = std::thread::spawn(move || {
+        let (mut s, _) = origin.accept().unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let req = read_request_head(&mut s);
+        s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok")
+            .unwrap();
+        req
+    });
+    let proxy = TcpListener::bind("127.0.0.1:0").unwrap();
+    let proxy_port = proxy.local_addr().unwrap().port();
+    let sh = shared.clone();
+    let pt = std::thread::spawn(move || {
+        let (s, _) = proxy.accept().unwrap();
+        handle_conn(sh, s);
+    });
+    let mut client = TcpStream::connect(("127.0.0.1", proxy_port)).unwrap();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let req = format!(
+        "GET http://127.0.0.1:{origin_port}/p HTTP/1.1\r\nHost: 127.0.0.1:{origin_port}\r\nProxy-Connection: keep-alive\r\nAccept-Encoding: gzip, sdch\r\n\r\n"
+    );
+    client.write_all(req.as_bytes()).unwrap();
+    let mut resp = Vec::new();
+    client.shutdown(std::net::Shutdown::Write).unwrap();
+    client.read_to_end(&mut resp).unwrap();
+    assert!(String::from_utf8_lossy(&resp).starts_with("HTTP/1.1 200"));
+    let upstream = String::from_utf8_lossy(&ot.join().unwrap()).into_owned();
+    assert!(
+        !upstream.to_ascii_lowercase().contains("proxy-connection"),
+        "{upstream}"
+    );
+    assert!(upstream.contains("Accept-Encoding: gzip\r\n"), "{upstream}");
+    pt.join().unwrap();
+    let e = shared.history.snapshot().last().cloned().unwrap();
+    let shown = String::from_utf8_lossy(&e.req_raw).into_owned();
+    assert!(
+        !shown.contains("Proxy-Connection") && !shown.contains("sdch"),
+        "{shown}"
+    );
+}
+
+/// proxy.miscellaneous.suppress_burp_error_messages_in_browser: an
+/// unreachable server closes the client's connection with no error page;
+/// by default the proxy answers 502.
+#[test]
+fn suppressed_error_messages_close_the_connection_silently() {
+    use std::io::Read;
+    let run = |suppress: bool| -> Vec<u8> {
+        let shared = Shared::in_memory();
+        set_incoming_request_edits(
+            &shared,
+            IncomingRequestEdits {
+                suppress_error_messages: suppress,
+                ..Default::default()
+            },
+        );
+        // A name that never resolves (RFC 6761). Not a freed port: the OS
+        // can hand that to another test's listener.
+        let port = 80;
+        let client_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client =
+            std::net::TcpStream::connect(client_listener.local_addr().unwrap()).unwrap();
+        let (mut accepted, _) = client_listener.accept().unwrap();
+        let req = b"GET /x HTTP/1.1\r\nHost: no-such-host.invalid\r\n\r\n".to_vec();
+        engine::upstream_and_deliver(
+            &shared,
+            &mut accepted,
+            req,
+            port,
+            false,
+            ReqState::default(),
+        );
+        drop(accepted);
+        client
+            .set_read_timeout(Some(Duration::from_secs(5)))
+            .unwrap();
+        let mut got = Vec::new();
+        let _ = client.read_to_end(&mut got);
+        assert_eq!(
+            shared.history.len(),
+            1,
+            "the failed exchange is still recorded"
+        );
+        got
+    };
+    let shown = String::from_utf8_lossy(&run(false)).into_owned();
+    assert!(shown.starts_with("HTTP/1.1 502"), "{shown:?}");
+    assert!(run(true).is_empty());
 }

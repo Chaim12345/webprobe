@@ -1549,6 +1549,7 @@ pub fn dispatch(
             let http = crate::scan_config::http_options(shared);
             let mut all = crate::burp_config::export_project_options(&listener, &http);
             crate::burp_config::add_streaming_options(&mut all, &shared.streaming().lock());
+            crate::resource_pool::export_from(shared, &mut all);
             {
                 let request = shared.mr.request.lock().clone();
                 let response = shared.mr.response.lock().clone();
@@ -1565,6 +1566,24 @@ pub fn dispatch(
                 &mut all,
                 &crate::net::out_of_scope_requests(shared),
             );
+            crate::burp_config::add_request_intercept_rules(
+                &mut all,
+                shared.intercept.rules.lock().rules(),
+            );
+            crate::burp_config::add_response_intercept_options(
+                &mut all,
+                shared.intercept.response_rules.lock().rules(),
+            );
+            crate::burp_config::add_response_modification_options(
+                &mut all,
+                &crate::net::response_modification(shared),
+            );
+            if let (Some(http), Ok(v)) = (
+                all.get_mut("http").and_then(Value::as_object_mut),
+                serde_json::to_value(crate::net::redirections(shared)),
+            ) {
+                http.insert("redirections".into(), v);
+            }
             crate::burp_config::add_ws_intercept_options(
                 &mut all,
                 shared.ws.intercept_client.load(Ordering::SeqCst),
@@ -1584,11 +1603,23 @@ pub fn dispatch(
                     match_replace_in_scope_only: Some(crate::net::mr_in_scope_only(shared)),
                     ws_match_replace_in_scope_only: Some(shared.ws.rules_in_scope_only.load(Ordering::SeqCst)),
                     strip_ws_extensions: Some(shared.ws.strip_extensions.load(Ordering::SeqCst)),
+                    strip_proxy_headers: Some(crate::net::incoming_request_edits(shared).strip_proxy_headers),
+                    remove_unsupported_encodings: Some(
+                        crate::net::incoming_request_edits(shared).remove_unsupported_encodings,
+                    ),
+                    suppress_error_messages: Some(
+                        crate::net::incoming_request_edits(shared).suppress_error_messages,
+                    ),
                 },
             );
             // #633: which tools' traffic updates the cookie jar, and the
             // session macros (shape from a Burp 2026.7.3 export).
             crate::burp_config::add_cookie_jar_options(&mut all, &shared.session.cookie_jar.lock().update_from);
+            // connections.timeouts, as the desktop's project options export.
+            crate::burp_config::add_timeouts_options(&mut all, &webprobe_support::dns::project_timeouts());
+            // No `repeater` section: Burp's Montoya export has none (the
+            // corpus pins it, montoya_runtime_services_match_burp); an
+            // import that carries one is still applied.
             if let Some(s) = all.get_mut("sessions").and_then(Value::as_object_mut) {
                 let macros = shared.session.macros.lock().clone();
                 s.insert("macros".into(), crate::burp_config::export_macros(&macros));
@@ -1690,6 +1721,41 @@ pub fn dispatch(
                 }
                 None => String::new(),
             };
+            let intercept_rules_line = match crate::burp_config::request_intercept_rules_from_options(&tree, &mut notes) {
+                Some(rules) => {
+                    let n = rules.len();
+                    *shared.intercept.rules.lock() =
+                        webprobe_support::intercept_rules::CompiledInterceptRules::new(rules);
+                    format!(", {n} request interception rule(s)")
+                }
+                None => String::new(),
+            };
+            let response_intercept_line = {
+                let mut r = shared.intercept.response_rules.lock().rules().clone();
+                if crate::burp_config::apply_response_intercept_options(&tree, &mut r, &mut notes) {
+                    let line = format!(
+                        ", response interception {}",
+                        if r.enabled { "on" } else { "off" }
+                    );
+                    *shared.intercept.response_rules.lock() =
+                        crate::net::CompiledResponseInterceptRules::new(r);
+                    line
+                } else {
+                    String::new()
+                }
+            };
+            let response_mod_line = {
+                let mut m = crate::net::response_modification(shared);
+                if crate::burp_config::apply_response_modification_options(&tree, &mut m, &mut notes) {
+                    crate::net::set_response_modification(shared, m);
+                    format!(
+                        ", response modification {}",
+                        if m.any() { "on" } else { "off" }
+                    )
+                } else {
+                    String::new()
+                }
+            };
             let ws_rules_line = match crate::burp_config::ws_rules_from_options(&tree, &mut notes) {
                 Some(rules) => {
                     let n = rules.len();
@@ -1712,6 +1778,25 @@ pub fn dispatch(
                 shared.ws.strip_extensions.store(v, Ordering::SeqCst);
                 switch_parts.push(format!("strip Sec-WebSocket-Extensions {}", if v { "on" } else { "off" }));
             }
+            if switches.strip_proxy_headers.is_some()
+                || switches.remove_unsupported_encodings.is_some()
+                || switches.suppress_error_messages.is_some()
+            {
+                let mut edits = crate::net::incoming_request_edits(shared);
+                if let Some(v) = switches.strip_proxy_headers {
+                    edits.strip_proxy_headers = v;
+                    switch_parts.push(format!("strip Proxy-* headers {}", if v { "on" } else { "off" }));
+                }
+                if let Some(v) = switches.remove_unsupported_encodings {
+                    edits.remove_unsupported_encodings = v;
+                    switch_parts.push(format!("remove unsupported encodings {}", if v { "on" } else { "off" }));
+                }
+                if let Some(v) = switches.suppress_error_messages {
+                    edits.suppress_error_messages = v;
+                    switch_parts.push(format!("suppress error messages {}", if v { "on" } else { "off" }));
+                }
+                crate::net::set_incoming_request_edits(shared, edits);
+            }
             // #633: session macros, merged as WebProbe's own project-options
             // load does (a macro of the same name is replaced, others added).
             if let Some(m) = tree.pointer("/sessions/macros").or_else(|| tree.pointer("/project_options/sessions/macros")) {
@@ -1732,6 +1817,31 @@ pub fn dispatch(
                 }
                 switch_parts.push(format!("cookie jar updated from: {}", if jar.update_from.is_empty() { "no tool".to_string() } else { jar.update_from.join(", ") }));
             }
+            if let Some(t) = crate::burp_config::timeouts_from_options(&tree, &mut notes) {
+                switch_parts.push(format!(
+                    "timeouts (ms): connect {}, normal {}, open-ended {}",
+                    t.connect_timeout, t.normal_timeout, t.open_ended_response_timeout
+                ));
+                webprobe_support::dns::set_project_timeouts(t);
+            }
+            {
+                let slot = crate::burp_config::repeater_state(shared);
+                let mut repeater = *slot.current.lock();
+                if crate::burp_config::apply_repeater_options(&tree, &mut repeater, &mut notes) {
+                    *slot.current.lock() = repeater;
+                    *slot.imported.lock() = Some(repeater);
+                    switch_parts.push(format!(
+                        "repeater: follow redirections {}",
+                        repeater.follow_redirections.as_str()
+                    ));
+                }
+            }
+            if crate::resource_pool::apply_to(shared, &tree, &mut notes) {
+                switch_parts.push(format!(
+                    "resource pool: {} concurrent requests",
+                    shared.scan_cfg.concurrency()
+                ));
+            }
             let switch_line: String = switch_parts.iter().map(|p| format!(", {p}")).collect();
             if let Some(scope) = crate::burp_config::scope_from_options(&tree, &mut notes) {
                 *shared.scope.lock() = scope;
@@ -1744,7 +1854,7 @@ pub fn dispatch(
                 crate::ext_host::scope_changed(shared);
             }
             let applied = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
-            shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}{streaming_line}{mr_line}{ws_rules_line}{oos_line}{ws_line}{switch_line}){applied}", if http.http2_enabled { "on" } else { "off" }));
+            shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}{streaming_line}{mr_line}{ws_rules_line}{intercept_rules_line}{response_intercept_line}{response_mod_line}{oos_line}{ws_line}{switch_line}){applied}", if http.http2_enabled { "on" } else { "off" }));
             Ok(Value::Null)
         }
         // burpSuite().exportUserOptionsAsJson(paths...): the modelled REST
@@ -2745,6 +2855,92 @@ mod tests {
         );
     }
 
+    /// `connections.timeouts` through the Montoya bridge: exported in Burp's
+    /// key names (ms) and applied on import, as the desktop's project
+    /// options load does. Only the failed-lookup lifetime is changed here,
+    /// since the timeouts are process-wide and other tests send.
+    #[test]
+    fn project_options_carry_the_connection_timeouts() {
+        let shared = crate::net::Shared::new();
+        let before = webprobe_support::dns::project_timeouts();
+        let export = || -> Value {
+            let text = dispatch(&shared, "x", "suite.project-options", &json!({})).unwrap();
+            serde_json::from_str(text.as_str().unwrap()).unwrap()
+        };
+        let t = &export()["project_options"]["connections"]["timeouts"];
+        assert_eq!(t["connect_timeout"], json!(before.connect_timeout), "{t}");
+        let changed = before.failed_domain_name_resolution_timeout + 1;
+        let text = json!({"project_options": {"connections": {"timeouts": {
+            "connect_timeout": before.connect_timeout,
+            "normal_timeout": before.normal_timeout,
+            "open_ended_response_timeout": before.open_ended_response_timeout,
+            "domain_name_resolution_timeout": before.domain_name_resolution_timeout,
+            "failed_domain_name_resolution_timeout": changed,
+        }}}})
+        .to_string();
+        dispatch(
+            &shared,
+            "x",
+            "suite.import-project-options",
+            &json!({ "json": text }),
+        )
+        .unwrap();
+        let now = webprobe_support::dns::project_timeouts();
+        webprobe_support::dns::set_project_timeouts(before);
+        assert_eq!(now.failed_domain_name_resolution_timeout, changed);
+        assert!(
+            shared.events.lock().join("\n").contains("timeouts (ms)"),
+            "the import's log line names them"
+        );
+    }
+
+    /// #633 row 2: the top-level `repeater` section, as Burp's own export
+    /// writes it (`qa/burp-comparison-2026-12-07/mcp/project-options.json`):
+    /// exported from the slot the desktop mirrors, and an import updates
+    /// the slot and queues the settings for the desktop's Repeater.
+    #[test]
+    fn project_options_carry_the_repeater_settings() {
+        let shared = crate::net::Shared::new();
+        let export = || -> Value {
+            let text = dispatch(&shared, "x", "suite.project-options", &json!({})).unwrap();
+            serde_json::from_str(text.as_str().unwrap()).unwrap()
+        };
+        assert!(
+            export().get("repeater").is_none(),
+            "Burp's Montoya export has no repeater section"
+        );
+        let text = json!({"repeater": {
+            "follow_redirections": "always",
+            "process_cookies_in_redirections": true,
+        }})
+        .to_string();
+        dispatch(
+            &shared,
+            "x",
+            "suite.import-project-options",
+            &json!({ "json": text }),
+        )
+        .unwrap();
+        let slot = crate::burp_config::repeater_state(&shared);
+        let current = *slot.current.lock();
+        assert_eq!(current.follow_redirections.as_str(), "always");
+        assert!(current.process_cookies_in_redirections);
+        assert!(
+            current.normalize_line_endings,
+            "keys not named keep their value"
+        );
+        let queued = slot.imported.lock().take().expect("queued for the desktop");
+        assert!(queued.process_cookies_in_redirections);
+        assert!(
+            shared
+                .events
+                .lock()
+                .join("\n")
+                .contains("repeater: follow redirections always"),
+            "the import's log line names it"
+        );
+    }
+
     /// #633 row 2: `connections.out_of_scope_requests` and
     /// `proxy.intercept_web_sockets_messages`, in the key names and with the
     /// defaults of a Burp 2026 export
@@ -3571,6 +3767,7 @@ mod response_timeout_tests {
             want_h2: want,
             strip_connection: false,
             force_h2: force,
+            force_h3: false,
             reuse: Default::default(),
         };
         let with = |timeout_ms, mode| SendOpts {

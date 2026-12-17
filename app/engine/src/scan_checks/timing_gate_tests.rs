@@ -45,7 +45,7 @@ fn server() -> (u16, Log) {
     (port, log)
 }
 
-fn ctx(shared: &Arc<crate::net::Shared>, port: u16) -> ScanCtx {
+pub(super) fn ctx(shared: &Arc<crate::net::Shared>, port: u16) -> ScanCtx {
     let raw = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     ScanCtx {
         shared: shared.clone(),
@@ -66,18 +66,19 @@ fn ctx(shared: &Arc<crate::net::Shared>, port: u16) -> ScanCtx {
             accuracy: webprobe_variations::Accuracy::from_u8(0),
         },
         host_scope: crate::host_probe_state::experimental_scope(shared),
-        baseline: Baseline {
+        baseline: Arc::new(Baseline {
             resp: None,
             raw: Vec::new(),
             body: String::new(),
             elapsed_ms: 0,
-        },
+        }),
         oob: vec![],
         smtp: vec![],
         item: 0,
         stored_report: false,
         http2_enabled: true,
         collect_gen: 0,
+        point: String::new(),
     }
 }
 
@@ -110,5 +111,72 @@ fn an_ordinary_request_waits_while_a_timed_probe_is_in_flight() {
     assert!(
         fast.1 >= slow.2,
         "the ordinary request reached the host while the timed probe was in flight"
+    );
+}
+
+/// A detection method turned off for every type a check reports stops it;
+/// the other methods of the same types still run.
+#[test]
+fn a_check_whose_method_is_off_does_not_run() {
+    let shared = Arc::new(crate::net::Shared::in_memory());
+    let tree = serde_json::json!({"scanner":{"issues_reported":{"select_individual_issues":true,"selected_issues":[
+        {"type_index":"0x00100200","enabled":true,"detection_methods":[{"name":"Time delays","enabled":false}]},
+        {"type_index":"0x00100c00","enabled":true,"detection_methods":[{"name":"Time delays","enabled":false}]},
+        {"type_index":"0x00100e00","enabled":true,"detection_methods":[]}
+    ]}}});
+    let config = crate::scan_library::tree_to_config(&tree, &Default::default()).config;
+    *crate::scan_config::shared_config(&shared).lock() = config;
+    let cx = ctx(&shared, 9);
+    assert!(!cx.runs_check("active.sql-injection-time", "SQL injection"));
+    assert!(cx.runs_check("active.sql-injection-error", "SQL injection"));
+    // PHP's time method is off, Perl's is not: the time check still runs,
+    // for Perl.
+    assert!(cx.runs_check("active.code-injection-time", "Unidentified code injection"));
+    assert!(!cx.method_on("active.code-injection-time", "PHP code injection"));
+    assert!(cx.method_on("active.code-injection-time", "Perl code injection"));
+}
+
+/// `use_dynamic_analysis` off (or 0 seconds per item): the DOM checks do
+/// not run the page; no probe is started or cached.
+#[test]
+fn dynamic_analysis_off_runs_no_dom_probe() {
+    let shared = Arc::new(crate::net::Shared::in_memory());
+    for off in [
+        crate::scan_config::DynamicJs {
+            on: false,
+            seconds: 30,
+        },
+        crate::scan_config::DynamicJs {
+            on: true,
+            seconds: 0,
+        },
+    ] {
+        crate::scan_config::shared_config(&shared).lock().dynamic_js = off;
+        let mut cx = ctx(&shared, 9);
+        let page = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<script>document.write(location.hash)</script>";
+        cx.baseline = Arc::new(Baseline {
+            resp: Some(page.as_bytes().to_vec()),
+            raw: page.as_bytes().to_vec(),
+            body: "<script>document.write(location.hash)</script>".into(),
+            elapsed_ms: 0,
+        });
+        let out = dom_analysis_hits(&cx);
+        assert!(out.hits.is_empty());
+        assert!(
+            cx.state().dom_hits.lock().is_empty(),
+            "no probe was started"
+        );
+    }
+    assert_eq!(
+        crate::scan_config::DynamicJs::default().watch(),
+        Duration::from_millis(2500)
+    );
+    assert_eq!(
+        crate::scan_config::DynamicJs {
+            on: true,
+            seconds: 1
+        }
+        .watch(),
+        Duration::from_secs(1)
     );
 }

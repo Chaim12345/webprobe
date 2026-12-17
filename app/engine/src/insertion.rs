@@ -48,7 +48,7 @@ fn allowed(p: &InsertionPoint, config: &ScanConfig) -> bool {
             }
         }
     }
-    !skipped_by_skip_all(p)
+    !skipped_by_skip_all_with(p, config.skip_all.as_deref())
 }
 
 /// The points a scan of `req` attacks under `config`, in burp.Zuq.Zs order:
@@ -129,7 +129,7 @@ struct Sink<'a> {
 
 impl Sink<'_> {
     fn full(&self) -> bool {
-        self.out.len() >= MAX_INSERTION_POINTS
+        self.out.len() >= self.config.max_points
     }
 
     /// Offer a point; false once the cap is reached (stop building).
@@ -561,17 +561,32 @@ struct JsonLeaf {
 
 /// The JSON values of `text` in request order (Burp's parser keeps the
 /// order it reads; serde_json's map sorts keys): strings, numbers and
-/// booleans, not null; the first five elements of an array; at most
-/// [`MAX_INSERTION_POINTS`] values (WebProbe's limits from before D-11).
+/// booleans, not null; the first `array_limit` elements of an array
+/// ([`JSON_ARRAY_ELEMENTS`] unless a configuration asks for all); at most
+/// [`crate::scan_config::MAX_POINTS_CEILING`] values. The scan's own cap
+/// (`max_insertion_points_per_base_request`) is applied as points are
+/// accepted, so a configuration that raises it reaches later values.
 /// Empty unless `text` is valid JSON.
-fn json_leaves(text: &str) -> Vec<JsonLeaf> {
+fn json_leaves(text: &str, array_limit: usize) -> Vec<JsonLeaf> {
     if serde_json::from_str::<serde::de::IgnoredAny>(text).is_err() {
         return Vec::new();
     }
     let b = text.as_bytes();
     let mut out = Vec::new();
-    json_value(text, b, 0, &mut Vec::new(), true, &mut out);
+    json_value(text, b, 0, &mut Vec::new(), true, array_limit, &mut out);
     out
+}
+
+/// Burp's default: points for the first five elements of a JSON array.
+const JSON_ARRAY_ELEMENTS: usize = 5;
+
+/// The array elements a configuration gives points to.
+fn array_limit(config: &ScanConfig) -> usize {
+    if config.all_array_elements {
+        usize::MAX
+    } else {
+        JSON_ARRAY_ELEMENTS
+    }
 }
 
 fn json_ws(b: &[u8], mut i: usize) -> usize {
@@ -602,10 +617,11 @@ fn json_value(
     i: usize,
     path: &mut Vec<String>,
     record: bool,
+    array_limit: usize,
     out: &mut Vec<JsonLeaf>,
 ) -> Option<usize> {
     let mut i = json_ws(b, i);
-    let record = record && out.len() < MAX_INSERTION_POINTS;
+    let record = record && out.len() < crate::scan_config::MAX_POINTS_CEILING;
     match *b.get(i)? {
         b'{' => {
             i += 1;
@@ -621,7 +637,7 @@ fn json_value(
                     return None;
                 }
                 path.push(key);
-                i = json_value(text, b, i + 1, path, record, out)?;
+                i = json_value(text, b, i + 1, path, record, array_limit, out)?;
                 path.pop();
                 i = json_ws(b, i);
                 match *b.get(i)? {
@@ -640,7 +656,15 @@ fn json_value(
                     return Some(i + 1);
                 }
                 path.push(idx.to_string());
-                i = json_value(text, b, i, path, record && idx < 5, out)?;
+                i = json_value(
+                    text,
+                    b,
+                    i,
+                    path,
+                    record && idx < array_limit,
+                    array_limit,
+                    out,
+                )?;
                 path.pop();
                 idx += 1;
                 i = json_ws(b, i);
@@ -694,8 +718,12 @@ fn json_leaf_value(text: &str, l: &JsonLeaf) -> String {
 }
 
 /// JSON values of `text` as points (nested under `parent` when given).
-fn json_points(text: &str, parent: Option<&InsertionPoint>) -> Vec<InsertionPoint> {
-    json_leaves(text)
+fn json_points(
+    text: &str,
+    parent: Option<&InsertionPoint>,
+    array_limit: usize,
+) -> Vec<InsertionPoint> {
+    json_leaves(text, array_limit)
         .into_iter()
         .map(|l| {
             let name = l.path.last().cloned().unwrap_or_default();
@@ -713,7 +741,10 @@ fn json_points(text: &str, parent: Option<&InsertionPoint>) -> Vec<InsertionPoin
 /// A string keeps its quotes; a number or boolean becomes a quoted string
 /// (burp.Zuq.Zm / lambda$buildNestedInsertionPoint$4).
 fn json_splice(text: &str, path: &[String], value: &str) -> String {
-    match json_leaves(text).into_iter().find(|l| l.path == path) {
+    match json_leaves(text, usize::MAX)
+        .into_iter()
+        .find(|l| l.path == path)
+    {
         Some(l) if l.string => format!("{}{value}{}", &text[..l.start + 1], &text[l.end - 1..]),
         Some(l) => format!("{}\"{value}\"{}", &text[..l.start], &text[l.end..]),
         None => text.to_string(),
@@ -800,11 +831,11 @@ fn base64_decoded(s: &str, url: bool) -> Option<String> {
 
 /// The points one level inside `node`'s value (burp.Zuq.Za over
 /// Zuq.ZP's content type: XML, JSON, else URL-encoded per Zi5p).
-fn nested_children(node: &InsertionPoint) -> Vec<InsertionPoint> {
+fn nested_children(node: &InsertionPoint, array_limit: usize) -> Vec<InsertionPoint> {
     let content = node.nested_content();
     match sniff(&content) {
         Sniff::Xml => xml_points(&content, Some(node)),
-        Sniff::Json => json_points(&content, Some(node)),
+        Sniff::Json => json_points(&content, Some(node), array_limit),
         Sniff::None if looks_url_encoded(&content) => content
             .split('&')
             .filter(|kv| !kv.is_empty())
@@ -833,7 +864,7 @@ fn nested_points(base: &InsertionPoint, sink: &mut Sink) {
         if made >= MAX_NESTED_PER_POINT {
             continue;
         }
-        let children = nested_children(&node);
+        let children = nested_children(&node, array_limit(sink.config));
         if !children.is_empty() {
             made += children.len();
             stack.extend(children.into_iter().rev());
@@ -887,16 +918,15 @@ fn build_points(req: &str, sink: &mut Sink) {
     {
         return;
     }
-    for (name, value) in query_params(&parts.path) {
+    for (name, value) in query_params_all(&parts.path) {
         if !sink.offer_base(InsertionPoint::new(IpKind::Query, name, value)) {
             return;
         }
     }
     let more = match &kind {
-        BodyKind::Multipart(boundary) => multipart_parts(body, boundary)
-            .into_iter()
-            .enumerate()
-            .all(|(index, p)| {
+        BodyKind::Multipart(boundary) => {
+            let parts = multipart_parts(body, boundary);
+            parts.iter().enumerate().all(|(index, p)| {
                 sink.offer_base(InsertionPoint::new(
                     IpKind::Multipart {
                         index,
@@ -905,8 +935,19 @@ fn build_points(req: &str, sink: &mut Sink) {
                     p.name.clone(),
                     &body[p.content.0..p.content.1],
                 ))
-            }),
-        BodyKind::Json => json_points(body, None)
+            }) && parts.iter().enumerate().all(|(index, p)| {
+                // A file part's filename attribute (Montoya
+                // PARAM_MULTIPART_ATTR, "the name of an uploaded file").
+                p.filename.as_ref().is_none_or(|f| {
+                    sink.offer_base(InsertionPoint::new(
+                        IpKind::MultipartFilename { index },
+                        p.name.clone(),
+                        f.clone(),
+                    ))
+                })
+            })
+        }
+        BodyKind::Json => json_points(body, None, array_limit(sink.config))
             .into_iter()
             .all(|p| sink.offer_base(p)),
         BodyKind::Xml => xml_points_each(body, None, &mut |p| sink.offer_base(p)),
@@ -933,10 +974,16 @@ fn build_points(req: &str, sink: &mut Sink) {
             }
         }
     }
-    // X-* headers present in the request.
+    // X-* headers present in the request, and an Authorization header that
+    // carries a JWT (Burp's JSON Web Token insertion points, which its
+    // active JWT check audits; R-09).
     for (k, v) in &parts.headers {
-        if k.len() > 2
-            && k.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("x-"))
+        let x_header = k.len() > 2 && k.get(..2).is_some_and(|p| p.eq_ignore_ascii_case("x-"));
+        let jwt_auth = k.eq_ignore_ascii_case("Authorization") && {
+            let t = v.trim();
+            webprobe_support::jwt::Jwt::parse(t.strip_prefix("Bearer ").unwrap_or(t)).is_some()
+        };
+        if (x_header || jwt_auth)
             && !sink.offer_base(InsertionPoint::new(IpKind::Header, k.clone(), v.clone()))
         {
             return;
@@ -1080,6 +1127,7 @@ fn place_in_content(content: &str, ip: &InsertionPoint, value: &str) -> String {
         // The builder never nests these kinds.
         IpKind::Body
         | IpKind::Multipart { .. }
+        | IpKind::MultipartFilename { .. }
         | IpKind::Cookie
         | IpKind::Header
         | IpKind::PathFolder(_)
@@ -1107,6 +1155,7 @@ fn compose_into_parent(req: &str, parent: &InsertionPoint, content: &str) -> Str
         // parent encodes its whole content.
         IpKind::Json(_) => inject(req, parent, &json_escape(content)),
         IpKind::Multipart { .. } | IpKind::Base64 { .. } => inject(req, parent, content),
+        IpKind::MultipartFilename { .. } => inject(req, parent, &multipart_name_escape(content)),
         // Not parents in Burp's builder (no nested pass over them).
         IpKind::PathFolder(_)
         | IpKind::PathFilename(_)
@@ -1133,6 +1182,7 @@ pub fn inject_payload(req: &str, ip: &InsertionPoint, payload: &str) -> String {
             IpKind::XmlAttr { .. } => xml_attr_escape(payload),
             IpKind::Json(_) => json_escape(payload),
             IpKind::Base64 { .. } => payload.to_string(),
+            IpKind::MultipartFilename { .. } => multipart_name_escape(payload),
             IpKind::Body
             | IpKind::Multipart { .. }
             | IpKind::Cookie
@@ -1157,7 +1207,9 @@ pub fn inject_payload(req: &str, ip: &InsertionPoint, payload: &str) -> String {
             inject(req, ip, &xml_text_escape(payload))
         }
         IpKind::XmlAttr { .. } => inject(req, ip, &xml_attr_escape(payload)),
-        IpKind::ParamName(NameSite::Multipart) => inject(req, ip, &multipart_name_escape(payload)),
+        IpKind::ParamName(NameSite::Multipart) | IpKind::MultipartFilename { .. } => {
+            inject(req, ip, &multipart_name_escape(payload))
+        }
         IpKind::ParamName(NameSite::Url | NameSite::Body | NameSite::PhpPathInfo) => {
             inject(req, ip, &encode_url_param(payload))
         }
@@ -1293,7 +1345,9 @@ fn encode_payload_bytes(kind: &IpKind, payload: &[u8]) -> Vec<u8> {
         IpKind::Json(_) => escape_text(json_escape),
         IpKind::XmlParam { .. } | IpKind::XmlTag { .. } => escape_text(xml_text_escape),
         IpKind::XmlAttr { .. } => escape_text(xml_attr_escape),
-        IpKind::ParamName(NameSite::Multipart) => escape_text(multipart_name_escape),
+        IpKind::ParamName(NameSite::Multipart) | IpKind::MultipartFilename { .. } => {
+            escape_text(multipart_name_escape)
+        }
         IpKind::Multipart { .. } | IpKind::EntireBody | IpKind::Base64 { .. } => payload.to_vec(),
     }
 }
@@ -1328,6 +1382,17 @@ pub fn inject(req: &str, ip: &InsertionPoint, value: &str) -> String {
         IpKind::Json(path) => with_body(req, &json_splice(body, path, encoded)),
         // Multipart content is sent raw, like a browser would.
         IpKind::Multipart { index, .. } => with_multipart_part(req, *index, encoded, None, None),
+        // The part's content is kept; only its filename attribute changes.
+        IpKind::MultipartFilename { index } => {
+            let ct = util::get_header(&parts.headers, "Content-Type").unwrap_or_default();
+            let content = multipart_boundary(&ct)
+                .and_then(|b| multipart_parts(body, &b).into_iter().nth(*index))
+                .map(|p| body[p.content.0..p.content.1].to_string());
+            match content {
+                Some(c) => with_multipart_part(req, *index, &c, Some(encoded), None),
+                None => req.to_string(),
+            }
+        }
         IpKind::Cookie => with_cookie(req, &ip.name, &cookie_value(encoded)),
         IpKind::Header => String::from_utf8_lossy(&webprobe_support::util::replace_or_add_header(
             req.as_bytes(),
@@ -1431,6 +1496,65 @@ mod tests {
         assert!(
             !sent.as_bytes().contains(&0u8),
             "no raw NUL byte on the wire"
+        );
+    }
+
+    #[test]
+    fn an_uploaded_files_name_is_an_insertion_point() {
+        let body = "--B\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"notes.txt\"\r\nContent-Type: text/plain\r\n\r\nhello\r\n--B--\r\n";
+        let req = format!(
+            "POST /fu/upload HTTP/1.1\r\nHost: h\r\nContent-Type: multipart/form-data; boundary=B\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        );
+        let pts = insertion_points(&req);
+        let p = pts
+            .iter()
+            .find(|p| matches!(p.kind, IpKind::MultipartFilename { .. }))
+            .expect("filename point");
+        assert_eq!(p.value, "notes.txt");
+        assert_eq!(p.kind.point_type().montoya_type(), "PARAM_MULTIPART_ATTR");
+        let r = inject_payload(&req, p, "../x\".html");
+        assert!(r.contains(r#"filename="../x\".html""#), "{r}");
+        assert!(r.contains("\r\n\r\nhello\r\n--B--"), "content kept: {r}");
+        // A plain field has no filename point.
+        let plain = req.replace("; filename=\"notes.txt\"", "");
+        assert!(
+            !insertion_points(&plain)
+                .iter()
+                .any(|p| matches!(p.kind, IpKind::MultipartFilename { .. }))
+        );
+    }
+
+    #[test]
+    fn an_authorization_header_with_a_jwt_is_an_insertion_point() {
+        // A token built here (not a real or demo-target token).
+        let b64 = |s: &str| base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(s);
+        let jwt = format!(
+            "{}.{}.{}",
+            b64(r#"{"alg":"HS256","typ":"JWT"}"#),
+            b64(r#"{"sub":"test-user"}"#),
+            b64("not-a-real-signature-0123456789")
+        );
+        let req =
+            format!("GET /jw/none HTTP/1.1\r\nHost: h\r\nAuthorization: Bearer {jwt}\r\n\r\n");
+        let pts = insertion_points(&req);
+        let p = pts
+            .iter()
+            .find(|p| p.name == "Authorization")
+            .expect("JWT Authorization header point");
+        assert_eq!(p.kind.point_type(), PointType::Header);
+        assert!({
+            use checks::PointCheck as _;
+            checks::JwtAttacks.applies_to(p)
+        });
+        let r = inject_payload(&req, p, "Bearer x.y.z");
+        assert!(r.contains("Authorization: Bearer x.y.z\r\n"), "{r}");
+        // Basic credentials are not a point.
+        let basic = "GET / HTTP/1.1\r\nHost: h\r\nAuthorization: Basic YTpi\r\n\r\n";
+        assert!(
+            !insertion_points(basic)
+                .iter()
+                .any(|p| p.name == "Authorization")
         );
     }
 
@@ -2160,6 +2284,27 @@ mod tests {
         assert_eq!(pts[1].name, "Referer");
         assert!(slots.contains(&"#1:ext".to_string()), "{slots:?}");
     }
+    /// Burp 2026.11's create_insertion_points_for_all_array_elements: off,
+    /// the first five elements of an array get points; on, all of them,
+    /// and a payload lands in a late element.
+    #[test]
+    fn all_array_elements_gives_points_past_the_fifth() {
+        let req = "POST /j HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\n\r\n{\"a\":[1,2,3,4,5,6,7,8]}";
+        let json = |c: &ScanConfig| {
+            audit_points(req, c)
+                .into_iter()
+                .filter(|p| matches!(p.kind, IpKind::Json(_)))
+                .collect::<Vec<_>>()
+        };
+        let mut c = ScanConfig::default();
+        assert_eq!(json(&c).len(), 5);
+        c.all_array_elements = true;
+        let pts = json(&c);
+        assert_eq!(pts.len(), 8);
+        let r = inject_payload(req, &pts[7], "x'");
+        assert_eq!(body_of(&r), "{\"a\":[1,2,3,4,5,6,7,\"x'\"]}");
+    }
+
     #[test]
     fn json_points_keep_request_order_and_injection_keeps_the_body() {
         let body = "{ \"z\": \"a\",\n  \"b\": [1, true, null, \"s\"], \"m\": {\"y\": 2.5, \"x\": \"\\u00e9\"} }";
@@ -2200,6 +2345,71 @@ mod tests {
         assert_eq!(
             json_escape("a\"/\\\n\u{1}\u{e9}"),
             "a\\\"\\/\\\\\\n\\u0001\\u00c3\\u00a9"
+        );
+    }
+
+    /// #1303: "Audit coverage - maximum" empties both ignored lists and
+    /// raises the cap to 999; a configuration's own rules replace Burp's.
+    #[test]
+    fn a_configuration_replaces_the_ignored_lists_and_the_cap() {
+        let params: String = (0..40).map(|i| format!("p{i}=v&")).collect();
+        let req =
+            format!("GET /a?{params} HTTP/1.1\r\nHost: h\r\nCookie: _ga=1; PHPSESSID=abc\r\n\r\n");
+        let default = ScanConfig::default();
+        let pts = audit_points(&req, &default);
+        assert_eq!(pts.len(), MAX_INSERTION_POINTS);
+        let tree = serde_json::json!({"scanner": {
+            "ignored_insertion_points": {
+                "skip_all_tests_for_parameters": [],
+                "skip_server_side_injection_for_parameters": []
+            },
+            "misc_insertion_point_options": {"max_insertion_points_per_base_request": 999}
+        }});
+        let max = crate::scan_library::tree_to_config(&tree, &default).config;
+        let pts = audit_points(&req, &max);
+        assert!(pts.len() > 40, "{}", pts.len());
+        let cookie = |pts: &[InsertionPoint], n: &str| {
+            pts.iter()
+                .find(|p| p.name == n && p.kind.point_type() == PointType::Cookie)
+                .cloned()
+        };
+        assert!(
+            cookie(&pts, "_ga").is_some(),
+            "the emptied skip-all list keeps _ga"
+        );
+        let sid = cookie(&pts, "PHPSESSID").expect("session cookie point");
+        assert!(default.skips_server_side(&sid));
+        assert!(!max.skips_server_side(&sid));
+        assert!(check_applies(&ck::SqlErrorInjection, &sid, &max));
+        assert!(!check_applies(&ck::SqlErrorInjection, &sid, &default));
+        // A rule of the configuration's own: skip every check on p3's value.
+        let own = serde_json::json!({"scanner": {"ignored_insertion_points": {
+            "skip_all_tests_for_parameters": [{"enabled": true, "parameter": "url_parameter",
+                "item": "name", "match_type": "matches_regex", "expression": "^p3$"}]
+        }}});
+        let c = crate::scan_library::tree_to_config(&own, &max).config;
+        let pts = audit_points(&req, &c);
+        assert!(!pts.iter().any(|p| p.name == "p3"));
+        assert!(
+            pts.iter().any(|p| p.name == "_ga"),
+            "the built-in skip-all list was replaced"
+        );
+        // Kept in the project and in the Burp tree.
+        let mut saved = crate::scan_config::ProjectScanner::default();
+        c.save_into(&mut saved);
+        let back = ScanConfig::from_saved(&saved);
+        assert_eq!(back.skip_all, c.skip_all);
+        assert_eq!(back.skip_server_side, c.skip_server_side);
+        assert_eq!(back.max_points, 999);
+        let tree = crate::scan_config::config_to_tree(&c, 1, 1);
+        assert_eq!(
+            crate::scan_library::tree_to_config(&tree, &default).config,
+            c
+        );
+        assert!(
+            ScanConfig::from_saved(&Default::default())
+                .skip_all
+                .is_none()
         );
     }
 

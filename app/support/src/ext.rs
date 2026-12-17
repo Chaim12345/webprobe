@@ -454,6 +454,17 @@ pub struct SidecarOptions {
     /// Jars of the Java library folder (#1009), on the JVM's class path
     /// after the Montoya classes.
     pub library_jars: Vec<std::path::PathBuf>,
+    /// Burp's "Python environment", used for a `.py` extension.
+    pub python: PythonEnv,
+}
+
+/// Burp's Settings > Extensions > Python environment: the user's Jython
+/// standalone JAR (never bundled or downloaded) and an optional folder
+/// added to the Python module search path.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PythonEnv {
+    pub jython_jar: Option<std::path::PathBuf>,
+    pub modules_dir: Option<std::path::PathBuf>,
 }
 
 impl SidecarOptions {
@@ -461,16 +472,18 @@ impl SidecarOptions {
     pub fn for_this_session() -> Self {
         let no_display = std::env::var_os("DISPLAY").is_none_or(|d| d.is_empty())
             && std::env::var_os("WAYLAND_DISPLAY").is_none_or(|d| d.is_empty());
+        let settings = load_ext_settings();
         SidecarOptions {
             headless: no_display,
-            library_jars: load_ext_settings().library_jars(),
+            library_jars: settings.library_jars(),
+            python: settings.python_env(),
             ..Default::default()
         }
     }
 }
 
 /// Extensions > Extensions settings (#1009), saved per user beside the
-/// installed list: Burp's Java items. Python and Ruby are not here.
+/// installed list: Burp's Java and Python items. Ruby is not here.
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct ExtSettings {
@@ -481,6 +494,10 @@ pub struct ExtSettings {
     pub hide_reload_dialog: bool,
     /// "Folder for loading library JAR files (optional)".
     pub java_library_dir: String,
+    /// Python environment: "Location of Jython standalone JAR file".
+    pub jython_jar: String,
+    /// Python environment: "Folder for loading modules (optional)".
+    pub python_modules_dir: String,
 }
 
 impl Default for ExtSettings {
@@ -489,11 +506,30 @@ impl Default for ExtSettings {
             reload_on_startup: true,
             hide_reload_dialog: false,
             java_library_dir: String::new(),
+            jython_jar: String::new(),
+            python_modules_dir: String::new(),
         }
     }
 }
 
 impl ExtSettings {
+    /// The Python environment for a `.py` extension (blank fields: none).
+    /// With no JAR set, `WEBPROBE_JYTHON_JAR` is used (batch runs and CI).
+    pub fn python_env(&self) -> PythonEnv {
+        let path = |s: &str| {
+            let s = s.trim();
+            (!s.is_empty()).then(|| std::path::PathBuf::from(s))
+        };
+        PythonEnv {
+            jython_jar: path(&self.jython_jar).or_else(|| {
+                std::env::var_os("WEBPROBE_JYTHON_JAR")
+                    .filter(|v| !v.is_empty())
+                    .map(std::path::PathBuf::from)
+            }),
+            modules_dir: path(&self.python_modules_dir),
+        }
+    }
+
     /// The .jar files directly in the library folder, by name. None set,
     /// or a folder that cannot be read: no jars.
     pub fn library_jars(&self) -> Vec<std::path::PathBuf> {

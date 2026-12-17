@@ -90,7 +90,9 @@ impl Metered<'_> {
         scanner_send_admission(self.shared).map_err(io_error)?;
         self.permit
             .ledger()
-            .remaining(Duration::from_millis(READ_TIMEOUT_MS))
+            .remaining(webprobe_support::dns::wait(
+                webprobe_support::dns::read_timeout_ms(),
+            ))
             .map_err(|e| io_error(format!("ledger: {e:?}")))
     }
 }
@@ -191,7 +193,9 @@ pub fn exchange(
                 .map_err(|e| format!("connect reservation: {e:?}"))?;
             let left = permit
                 .ledger()
-                .remaining(Duration::from_millis(CONNECT_TIMEOUT_MS))
+                .remaining(webprobe_support::dns::wait(
+                    webprobe_support::dns::connect_timeout_ms(),
+                ))
                 .map_err(|e| format!("connect time: {e:?}"))?;
             shared.conn.opened.fetch_add(1, Ordering::SeqCst);
             if let Ok(stream) = TcpStream::connect_timeout(&address, left) {
@@ -920,6 +924,7 @@ mod tests {
                                 want_h2: Some(true),
                                 strip_connection: true,
                                 force_h2: false,
+                                force_h3: false,
                                 reuse: Default::default(),
                             });
                             let _ = send_raw(

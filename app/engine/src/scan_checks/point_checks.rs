@@ -27,6 +27,7 @@ impl PointCheck for ExternalInteraction {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::PathFilename(_)
             | IpKind::EntireBody
@@ -139,6 +140,7 @@ impl PointCheck for JwtAttacks {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::Header
             | IpKind::PathFilename(_)
@@ -197,17 +199,37 @@ impl PointCheck for JwtAttacks {
         let rounds = cx.settings.accuracy.rounds();
         let accepted = |attack: &str| -> bool {
             let mut c = webprobe_variations::Comparator::new(&base, &control_fp);
+            // The forged token must also get the original's response: a
+            // rejection that merely differs from the control's rejection
+            // (an "unsupported algorithm" 401 beside a "signature
+            // mismatch" 401) is not acceptance.
+            let mut like_original: Option<webprobe_variations::Comparator> = None;
             for _ in 0..rounds {
                 let Some(a) = send(attack) else { return false };
-                c.add_a(&webprobe_variations::fingerprint(&a));
+                let a_fp = webprobe_variations::fingerprint(&a);
+                c.add_a(&a_fp);
                 if !c.distinguishable() {
                     return false;
                 }
                 let Some(o) = send(&token.raw) else {
                     return false;
                 };
-                c.add_a(&webprobe_variations::fingerprint(&o));
+                let o_fp = webprobe_variations::fingerprint(&o);
+                c.add_a(&o_fp);
                 if !c.distinguishable() {
+                    return false;
+                }
+                let lo = match like_original.as_mut() {
+                    Some(lo) => {
+                        lo.add_b(&a_fp);
+                        lo
+                    }
+                    None => {
+                        like_original.insert(webprobe_variations::Comparator::new(&base, &a_fp))
+                    }
+                };
+                lo.add_a(&o_fp);
+                if lo.distinguishable() {
                     return false;
                 }
             }
@@ -389,6 +411,7 @@ impl PointCheck for ExpressionLanguageInjection {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::Header
             | IpKind::PathFolder(_)
@@ -985,6 +1008,7 @@ impl RequestCheck for HiddenHttp2 {
                     want_h2: Some(true),
                     strip_connection: true,
                     force_h2: true,
+                    force_h3: false,
                     reuse: Default::default(),
                 }),
                 ..crate::net::SendContext::capture()
@@ -1250,6 +1274,7 @@ pub fn transformation_request(
             }
             IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::EntireBody
             | IpKind::XmlParam { .. }
             | IpKind::XmlTag { .. }
@@ -1297,6 +1322,7 @@ impl PointCheck for SuspiciousInputTransformation {
             | IpKind::Body
             | IpKind::Json(_)
             | IpKind::Multipart { .. }
+            | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
             | IpKind::Header
             | IpKind::PathFolder(_)

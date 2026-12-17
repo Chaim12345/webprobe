@@ -261,6 +261,9 @@ pub enum Problem {
     ServiceMismatch,
     ProtocolMismatch,
     Http1KeepAlive,
+    /// #1318: a tab set to WebProbe's HTTP/3 entry. A group's requests are
+    /// synchronised on TCP connections, which HTTP/3 does not use.
+    Http3Tab,
 }
 
 impl Problem {
@@ -281,6 +284,7 @@ impl Problem {
             Problem::Http1KeepAlive => {
                 "HTTP/1 connection reuse is enabled for one or more requests in this group"
             }
+            Problem::Http3Tab => "There are HTTP/3 tabs in this group",
         }
     }
 
@@ -288,7 +292,7 @@ impl Problem {
     fn applies(self, mode: GroupMode) -> bool {
         use GroupMode::*;
         match self {
-            Problem::EmptyRequest | Problem::WebSocketTab => true,
+            Problem::EmptyRequest | Problem::WebSocketTab | Problem::Http3Tab => true,
             Problem::TargetMissing => mode == Separate,
             Problem::ServiceMismatch | Problem::ProtocolMismatch => mode != Separate,
             Problem::Http1KeepAlive => mode == Parallel,
@@ -319,6 +323,12 @@ pub fn validate(mode: GroupMode, items: &[GroupItem], keep_alive: bool) -> Vec<P
             .any(|i| i.host.trim().is_empty() || i.port == 0),
     );
     add(Problem::WebSocketTab, items.iter().any(|i| i.websocket));
+    add(
+        Problem::Http3Tab,
+        items
+            .iter()
+            .any(|i| !i.websocket && is_http3_request(&i.request)),
+    );
     let service = |i: &GroupItem| (i.host.to_ascii_lowercase(), i.port, i.https);
     add(
         Problem::ServiceMismatch,
@@ -333,6 +343,18 @@ pub fn validate(mode: GroupMode, items: &[GroupItem], keep_alive: bool) -> Vec<P
         keep_alive && items.iter().any(|i| !i.http2),
     );
     out
+}
+
+/// Whether the request line's version is HTTP/3 (#1318).
+fn is_http3_request(request: &[u8]) -> bool {
+    let end = request
+        .iter()
+        .position(|&b| b == b'\n')
+        .unwrap_or(request.len());
+    String::from_utf8_lossy(&request[..end])
+        .split_whitespace()
+        .nth(2)
+        .is_some_and(|v| v.eq_ignore_ascii_case("HTTP/3"))
 }
 
 fn http1_wire(shared: &Shared, item: &GroupItem, request: &[u8]) -> Vec<u8> {
@@ -756,6 +778,16 @@ mod tests {
         );
         // TARGET_MISSING is a Separate-mode problem only (Zr4d); the others
         // see a service mismatch instead.
+        // #1318: an HTTP/3 tab cannot go in a group, in any mode.
+        let mut h3 = a.clone();
+        h3.request = b"GET / HTTP/3\r\nHost: x\r\n\r\n".to_vec();
+        for mode in [Separate, SingleConnection, Parallel] {
+            assert!(
+                validate(mode, &[a.clone(), h3.clone()], false).contains(&Problem::Http3Tab),
+                "{mode:?}"
+            );
+        }
+        assert!(!validate(Separate, std::slice::from_ref(&a), false).contains(&Problem::Http3Tab));
         assert_eq!(
             validate(Parallel, &[a, no_target], false),
             vec![Problem::ServiceMismatch]

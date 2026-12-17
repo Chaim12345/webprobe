@@ -292,6 +292,121 @@ fn has_header(req: &str, name: &str) -> bool {
     })
 }
 
+/// Intruder's payload marker.
+pub const PAYLOAD_MARKER: char = '\u{a7}';
+
+/// Why Intruder's marked request could not be queued for an audit.
+#[derive(Debug, thiserror::Error)]
+pub enum MarkedAuditError {
+    #[error("a payload position is not closed: the request has an odd number of \u{a7} markers")]
+    Unclosed,
+    #[error("no payload positions are defined: mark them with Add \u{a7} first")]
+    NoMarkers,
+    #[error("the request got no response: {0}")]
+    NoResponse(String),
+}
+
+/// Intruder's "Scan defined insertion points": the request with its `§`
+/// markers removed (lone `\n` line endings made `\r\n`) and the byte range
+/// of each marked pair in it. No markers, or an odd number, is an error.
+pub fn marked_request(marked: &str) -> Result<(String, Vec<Span>), MarkedAuditError> {
+    let text = if marked.contains("\r\n") {
+        marked.to_string()
+    } else {
+        marked.replace('\n', "\r\n")
+    };
+    let mut out = String::with_capacity(text.len());
+    let mut spans = Vec::new();
+    let mut open: Option<usize> = None;
+    for c in text.chars() {
+        if c == PAYLOAD_MARKER {
+            match open.take() {
+                Some(start) => spans.push((start, out.len())),
+                None => open = Some(out.len()),
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    if open.is_some() {
+        return Err(MarkedAuditError::Unclosed);
+    }
+    if spans.is_empty() {
+        return Err(MarkedAuditError::NoMarkers);
+    }
+    Ok((out, spans))
+}
+
+/// Queue an audit of Intruder's marked positions as a Dashboard task:
+/// only the insertion points whose span overlaps a marked range are
+/// attacked (the same plan as Montoya's `addRequest(request, ranges)`).
+/// Without `response` the request is sent once first for its baseline.
+pub fn queue_marked_audit(
+    shared: &std::sync::Arc<Shared>,
+    marked: &str,
+    host: &str,
+    port: u16,
+    https: bool,
+    mode: crate::audit_plan::Mode,
+    response: Option<Vec<u8>>,
+) -> Result<u64, MarkedAuditError> {
+    let (req, ranges) = marked_request(marked)?;
+    let mut first = req.split("\r\n").next().unwrap_or("").split(' ');
+    let method = first.next().unwrap_or("GET").to_string();
+    let path = first.next().unwrap_or("/").to_string();
+    let mut entry = HistEntry {
+        method,
+        host: host.to_string(),
+        port,
+        path,
+        https,
+        ..Default::default()
+    };
+    entry.req_raw = req.clone().into_bytes().into();
+    let response = match (mode, response) {
+        // Both modes need a response: a passive check reads it, and an
+        // active one compares against it. Burp fetches it the same way.
+        (_, Some(r)) => Some(r),
+        (_, None) => {
+            let up =
+                crate::resource_pool::pooled_exchange(shared, https, host, port, &entry.req_raw);
+            Some(up.resp.ok_or_else(|| {
+                MarkedAuditError::NoResponse(up.error.unwrap_or_else(|| "no answer".into()))
+            })?)
+        }
+    };
+    if let Some(r) = response {
+        entry.status = webprobe_support::util::parse_http(&r).status;
+        entry.resp_len = r.len();
+        entry.resp_raw = Some(r.into());
+    }
+    let count = {
+        let config = crate::scan_config::run_config(shared).lock().clone();
+        crate::scan::burp_point_count(&req, &config)
+    };
+    let kind = match mode {
+        crate::audit_plan::Mode::Active => "Active",
+        crate::audit_plan::Mode::Passive => "Passive",
+    };
+    let name = format!(
+        "{kind} scan of defined insertion points: {}{}",
+        crate::net::history_host(&entry),
+        entry.path
+    );
+    Ok(crate::tasks::enqueue_audit(
+        shared,
+        name,
+        entry,
+        crate::audit_plan::AuditPlan {
+            mode,
+            ranges: Some(ranges),
+            points: 0,
+            note: String::new(),
+            count,
+        },
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -731,5 +846,91 @@ mod tests {
             assert_eq!(names, [want], "audit {id}");
         }
         shared.scan.running_task.store(0, Ordering::SeqCst);
+    }
+
+    /// Intruder "Scan defined insertion points": markers become byte
+    /// ranges of the clean request, and those ranges keep exactly the
+    /// marked parameter's points.
+    #[test]
+    fn intruder_markers_become_ranges_that_keep_the_marked_point() {
+        let marked = "GET /s?a=111&b=\u{a7}222\u{a7} HTTP/1.1\nHost: h\n\n";
+        let (req, spans) = marked_request(marked).unwrap();
+        assert_eq!(req, "GET /s?a=111&b=222 HTTP/1.1\r\nHost: h\r\n\r\n");
+        assert_eq!(spans.len(), 1);
+        assert_eq!(&req[spans[0].0..spans[0].1], "222");
+        let kept = restrict(&req, crate::scan::insertion_points(&req), &spans);
+        let names: Vec<_> = kept
+            .iter()
+            .filter(|p| matches!(p.kind, IpKind::Query))
+            .map(|p| p.name.as_str())
+            .collect();
+        assert_eq!(names, ["b"]);
+        assert!(
+            marked_request("GET / HTTP/1.1\r\n\r\n").is_err(),
+            "no markers"
+        );
+        assert!(
+            marked_request("GET /?a=\u{a7}1 HTTP/1.1\r\n\r\n").is_err(),
+            "an odd marker"
+        );
+    }
+
+    /// Without a response, the marked request (markers removed) is sent
+    /// once for the baseline, and its status is kept on the queued item.
+    #[test]
+    fn an_active_scan_of_defined_points_fetches_its_baseline() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let n = sock.read(&mut buf).unwrap();
+            sock.write_all(b"HTTP/1.1 204 No Content\r\nContent-Length: 0\r\n\r\n")
+                .unwrap();
+            String::from_utf8_lossy(&buf[..n]).into_owned()
+        });
+        let shared = Shared::in_memory();
+        let marked = format!(
+            "GET /s?q=\u{a7}x\u{a7} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+        );
+        let id = queue_marked_audit(
+            &shared,
+            &marked,
+            "127.0.0.1",
+            port,
+            false,
+            Mode::Active,
+            None,
+        )
+        .unwrap();
+        let sent = server.join().unwrap();
+        assert!(sent.starts_with("GET /s?q=x HTTP/1.1\r\n"), "{sent}");
+        let plan = plan_of(&shared, id).expect("a plan");
+        assert_eq!(plan.mode, Mode::Active);
+        assert!(plan.ranges.is_some());
+    }
+
+    /// A passive scan of defined points is queued with its ranges and the
+    /// given response, and sends nothing.
+    #[test]
+    fn a_passive_scan_of_defined_points_is_queued_with_its_ranges() {
+        let shared = Shared::in_memory();
+        let marked = "GET /s?q=\u{a7}x\u{a7} HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n";
+        let id = queue_marked_audit(
+            &shared,
+            marked,
+            "127.0.0.1",
+            9,
+            false,
+            Mode::Passive,
+            Some(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n".to_vec()),
+        )
+        .unwrap();
+        let plan = plan_of(&shared, id).expect("a plan");
+        assert_eq!(plan.mode, Mode::Passive);
+        let (req, spans) = marked_request(marked).unwrap();
+        assert_eq!(plan.ranges, Some(spans.clone()));
+        assert_eq!(&req[spans[0].0..spans[0].1], "x");
     }
 }

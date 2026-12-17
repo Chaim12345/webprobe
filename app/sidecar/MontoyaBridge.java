@@ -109,9 +109,13 @@ public class MontoyaBridge {
         Logs.captureSink();
         Wire.start();
         String jar = null;
+        String jython = null;
+        String pythonModules = null;
         for (int i = 0; i < args.length; i++) {
             switch (args[i]) {
                 case "--startup": Ui.startup = true; break;
+                case "--jython": jython = args[++i]; break;
+                case "--python-modules": pythonModules = args[++i]; break;
                 case "--data": {
                     String text = java.nio.file.Files.readString(java.nio.file.Path.of(args[++i]), StandardCharsets.UTF_8);
                     @SuppressWarnings("unchecked")
@@ -133,12 +137,23 @@ public class MontoyaBridge {
         Persist.ROOT.deltaSink = Wire::send;
         Bridge.jarPath = new File(jar).getAbsolutePath();
         ObjectFactoryLocator.FACTORY = Factory.create();
-        List<BurpExtension> exts = discover(jar);
         List<Object> entries = new ArrayList<>();
-        Set<Class<?>> seen = new HashSet<>();
-        for (BurpExtension e : exts) if (seen.add(e.getClass())) entries.add(e);
-        Object legacyOnly = Legacy.findLegacyOnly(entries);
-        if (legacyOnly != null) entries.add(legacyOnly);
+        if (jar.toLowerCase(java.util.Locale.ROOT).endsWith(".py")) {
+            // A Python (Jython) extension: legacy API only, as in Burp.
+            try {
+                entries.add(Python.load(jar, jython, pythonModules));
+            } catch (Throwable t) {
+                Logs.error("[bridge] the Python extension could not be loaded: " + Logs.trace(t));
+                Wire.out.flush();
+                System.exit(2);
+            }
+        } else {
+            List<BurpExtension> exts = discover(jar);
+            Set<Class<?>> seen = new HashSet<>();
+            for (BurpExtension e : exts) if (seen.add(e.getClass())) entries.add(e);
+            Object legacyOnly = Legacy.findLegacyOnly(entries);
+            if (legacyOnly != null) entries.add(legacyOnly);
+        }
         if (entries.isEmpty()) {
             Logs.error("[bridge] no burp.api.montoya.BurpExtension or burp.BurpExtender (burp.IBurpExtender) implementation found in " + jar);
             System.exit(2);

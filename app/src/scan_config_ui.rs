@@ -28,6 +28,18 @@ pub(crate) fn scan_config_editor(
         ui.add(egui::DragValue::new(&mut config.crawl.max_locations).range(1..=100_000));
     });
     ui.horizontal(|ui| {
+        ui.label("Crawl strategy");
+        egui::ComboBox::from_id_salt("crawl_strategy")
+            .selected_text(config.crawl.strategy.clone())
+            .show_ui(ui, |ui| {
+                for v in ["fastest", "faster", "normal", "more complete", "most complete"] {
+                    ui.selectable_value(&mut config.crawl.strategy, v.to_string(), v);
+                }
+            })
+            .response
+            .on_hover_text("Fastest: static crawl only, no browser-driven crawl and no session upkeep (for static sites). Faster and Normal crawl as WebProbe's default does. More complete and Most complete tell pages of one path apart by parameter values (overloaded URLs such as index.php?action=...), so they fetch more pages.");
+    });
+    ui.horizontal(|ui| {
         ui.label("Maximum crawl time (minutes, 0 = none)");
         ui.add(egui::DragValue::new(&mut config.crawl.max_minutes).range(0..=100_000));
         ui.add_space(16.0);
@@ -99,7 +111,46 @@ pub(crate) fn scan_config_editor(
                 config.disabled_insertion.insert(key.to_string());
             }
         }
+        ui.checkbox(
+            &mut config.all_array_elements,
+            "Create insertion points for all array elements",
+        )
+        .on_hover_text("Off: only the first five elements of a JSON array are attacked.");
     });
+    ui.add_space(8.0);
+    section(ui, "Audit optimization");
+    let o = &mut config.audit_optimization;
+    ui.checkbox(
+        &mut o.follow_redirections,
+        "Follow redirections where necessary",
+    );
+    ui.checkbox(
+        &mut o.consolidate_passive_issues,
+        "Consolidate frequently occurring passive issues",
+    );
+    ui.checkbox(
+        &mut o.skip_ineffective_checks,
+        "Skip checks unlikely to be effective due to insertion point's base value",
+    );
+    ui.checkbox(&mut config.maintain_session, "Maintain session")
+        .on_hover_text("With an application login: each crawled item is audited with the current session, and when the session is lost during an item's audit the scan logs in again and audits the item once more. Costs one request per item.");
+    ui.horizontal(|ui| {
+        ui.label("Maximum crawl and audit time (minutes, 0 = no limit)");
+        ui.add(egui::DragValue::new(&mut config.max_task_minutes).range(0..=100_000));
+    });
+    ui.add_space(8.0);
+    section(ui, "Modifying parameter locations");
+    let m = &mut config.param_moves;
+    ui.checkbox(&mut m.url_to_body, "URL to body");
+    ui.checkbox(&mut m.url_to_cookie, "URL to cookie");
+    ui.checkbox(&mut m.body_to_url, "Body to URL");
+    ui.checkbox(&mut m.body_to_cookie, "Body to cookie");
+    ui.checkbox(&mut m.cookie_to_url, "Cookie to URL");
+    ui.checkbox(&mut m.cookie_to_body, "Cookie to body");
+    ui.add_space(8.0);
+    frequent_points_editor(ui, &mut config.frequent_points);
+    ui.add_space(8.0);
+    error_handling_editor(ui, config, salt);
     ui.add_space(8.0);
     // S-04: off unless turned on, as Burp's "use static analysis" is.
     ui.checkbox(&mut config.static_js, "Use static JavaScript analysis")
@@ -113,6 +164,20 @@ pub(crate) fn scan_config_editor(
             )
             .on_hover_text("How long the static analysis may work on one response, parsing included. What it found before the time ran out is reported. 0 runs no static analysis. Burp's default is 30.");
         });
+    });
+    ui.checkbox(&mut config.dynamic_js.on, "Use dynamic JavaScript analysis")
+        .on_hover_text("The DOM-based checks load each scanned HTML page that has script in Chromium with probe values in its URL and watch the page's sinks. Needs Chromium.");
+    ui.add_enabled_ui(config.dynamic_js.on, |ui| {
+        ui.horizontal(|ui| {
+            ui.label("Maximum dynamic analysis time per item (seconds)");
+            ui.add(
+                egui::DragValue::new(&mut config.dynamic_js.seconds)
+                    .range(0..=webprobe_core::scan_config::MAX_STATIC_JS_SECONDS),
+            )
+            .on_hover_text("0 runs no dynamic analysis. Burp's default is 30; WebProbe watches a page for at most 2.5 s within it.");
+        });
+        ui.checkbox(&mut config.stored_dom, "Report stored DOM-based variants (sends a token in your session)")
+            .on_hover_text("Off by default. On, each DOM probe first requests the page with a random token in the audited session, so a page that later embeds it is reported as the stored DOM-based issue. That request can change server-side state (logs, search history, saved items).");
     });
     ui.add_space(8.0);
     ui.horizontal(|ui| {
@@ -171,6 +236,144 @@ pub(crate) fn scan_config_editor(
         });
 }
 
+fn section(ui: &mut Ui, title: &str) {
+    ui.label(RichText::new(title).strong().size(13.5).color(theme::ink()));
+}
+
+/// Burp's "Handling frequent insertion points"
+/// (`scanner.frequently_occurring_insertion_points`).
+fn frequent_points_editor(ui: &mut Ui, f: &mut crate::scan_config::FrequentPoints) {
+    section(ui, "Handling frequent insertion points");
+    ui.label(RichText::new("A point of a ticked type that keeps coming back with the same value, and has raised no issue, gets a lightweight audit; it gets the full audit again when that shows server-side processing.").size(12.0).color(theme::ink_faint()));
+    ui.horizontal_wrapped(|ui| {
+        ui.checkbox(&mut f.url_params, "URL parameter values");
+        ui.checkbox(&mut f.body_params, "Body parameter values");
+        ui.checkbox(&mut f.cookies, "Cookie parameter values");
+        ui.checkbox(&mut f.param_name, "Parameter name");
+        ui.checkbox(&mut f.http_headers, "HTTP headers");
+        ui.checkbox(&mut f.entire_body, "Entire body");
+        ui.checkbox(&mut f.url_path_filename, "URL path filename");
+        ui.checkbox(&mut f.url_path_folders, "URL path folders");
+    });
+}
+
+/// A count field where 0 turns the limit off.
+fn count(ui: &mut Ui, label: &str, v: &mut u64, max: u64) {
+    ui.label(label);
+    ui.add(egui::DragValue::new(v).range(0..=max));
+    ui.end_row();
+}
+
+/// A timeout override in seconds; unticked uses the project's.
+fn timeout_override(ui: &mut Ui, label: &str, v: &mut Option<u64>) {
+    let mut on = v.is_some();
+    ui.checkbox(&mut on, label);
+    let mut secs = v.unwrap_or(120);
+    ui.add_enabled(
+        on,
+        egui::DragValue::new(&mut secs)
+            .range(0..=86_400)
+            .suffix(" s"),
+    );
+    *v = on.then_some(secs);
+    ui.end_row();
+}
+
+/// Burp's "Handling application errors" for the audit and the crawl
+/// (`scanner/crawler.error_handling`), and the task's own timeouts
+/// (`*_project_option_overrides`).
+fn error_handling_editor(ui: &mut Ui, c: &mut crate::scan_config::ScanConfig, salt: &str) {
+    section(ui, "Handling application errors (0 turns a limit off)");
+    egui::Grid::new(("error_handling", salt))
+        .num_columns(2)
+        .spacing([12.0, 2.0])
+        .show(ui, |ui| {
+            let a = &mut c.audit_errors;
+            count(
+                ui,
+                "Audit: failed checks in a row to skip an insertion point",
+                &mut a.skip_point_after,
+                1000,
+            );
+            count(
+                ui,
+                "Audit: failed insertion points in a row to fail the audit item",
+                &mut a.fail_item_after,
+                1000,
+            );
+            count(
+                ui,
+                "Audit: follow-up passes over failed items",
+                &mut a.follow_up_passes,
+                10,
+            );
+            count(
+                ui,
+                "Audit: pause the task after failed items in a row",
+                &mut a.pause_after_items,
+                100_000,
+            );
+            count(
+                ui,
+                "Audit: pause the task after failed items (%)",
+                &mut a.pause_after_percent,
+                100,
+            );
+            let k = &mut c.crawl.errors;
+            count(
+                ui,
+                "Crawl: follow-up passes over timed-out requests",
+                &mut k.follow_up_passes,
+                10,
+            );
+            count(
+                ui,
+                "Crawl: pause the task after timed-out requests in a row",
+                &mut k.pause_after_requests,
+                100_000,
+            );
+            count(
+                ui,
+                "Crawl: pause the task after timed-out requests (%)",
+                &mut k.pause_after_percent,
+                100,
+            );
+        });
+    ui.add_space(4.0);
+    section(ui, "Project option overrides (unticked uses the project's)");
+    egui::Grid::new(("option_overrides", salt))
+        .num_columns(2)
+        .spacing([12.0, 2.0])
+        .show(ui, |ui| {
+            timeout_override(
+                ui,
+                "Audit connect timeout",
+                &mut c.audit_timeouts.connect_secs,
+            );
+            timeout_override(
+                ui,
+                "Audit normal timeout",
+                &mut c.audit_timeouts.normal_secs,
+            );
+            timeout_override(
+                ui,
+                "Crawl connect timeout",
+                &mut c.crawl.timeouts.connect_secs,
+            );
+            timeout_override(
+                ui,
+                "Crawl normal timeout",
+                &mut c.crawl.timeouts.normal_secs,
+            );
+        });
+    for p in [
+        &mut c.audit_errors.pause_after_percent,
+        &mut c.crawl.errors.pause_after_percent,
+    ] {
+        *p = (*p).min(100);
+    }
+}
+
 /// Burp's "Issues reported": the scan types, or an individual selection of
 /// issue types (shown with each type's switch; the list itself comes from
 /// a library configuration).
@@ -188,6 +391,8 @@ fn issues_reported_editor(ui: &mut Ui, config: &mut crate::scan_config::ScanConf
     let mut f = config.issues.clone().unwrap_or(IssueFilter {
         types_on: ALL,
         selected: None,
+        only_selected: false,
+        methods_off: Default::default(),
     });
     let mut individual = f.selected.is_some();
     if ui
@@ -195,9 +400,20 @@ fn issues_reported_editor(ui: &mut Ui, config: &mut crate::scan_config::ScanConf
         .changed()
     {
         f.selected = individual.then(Default::default);
+        // A selection made here starts empty and lists every type it runs.
+        f.only_selected = individual;
     }
     if let Some(sel) = &mut f.selected {
-        if sel.is_empty() {
+        if !f.only_selected {
+            ui.label(
+                RichText::new(
+                    "Types not listed follow the scan types (Burp's \"scan only selected issues\" is off).",
+                )
+                .size(12.0)
+                .color(theme::ink()),
+            );
+        }
+        if sel.is_empty() && f.only_selected {
             ui.label(
                 RichText::new(
                     "No issue types selected: an audit with this selection reports nothing.",
@@ -246,9 +462,61 @@ fn issues_reported_editor(ui: &mut Ui, config: &mut crate::scan_config::ScanConf
         != IssueFilter {
             types_on: ALL,
             selected: None,
+            only_selected: false,
+            methods_off: Default::default(),
         })
     .then_some(f);
     if new != config.issues {
         config.issues = new;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The editor shows the error handling, frequent insertion point and
+    /// override sections, so the desktop sets what a configuration file can.
+    #[test]
+    fn the_editor_shows_error_handling_and_frequent_points() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1400.0, 4000.0));
+        let mut config = crate::scan_config::ScanConfig::default();
+        let mut found: Vec<String> = Vec::new();
+        for _ in 0..2 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    scan_config_editor(ui, &mut config, "t");
+                });
+            });
+            found.clear();
+            for cs in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &cs.shape {
+                    found.push(t.galley.text().to_string());
+                }
+            }
+            out.drop_without_applying_deltas();
+        }
+        for want in [
+            "Handling frequent insertion points",
+            "Cookie parameter values",
+            "Handling application errors (0 turns a limit off)",
+            "Audit: failed checks in a row to skip an insertion point",
+            "Crawl: pause the task after timed-out requests in a row",
+            "Audit normal timeout",
+            "Consolidate frequently occurring passive issues",
+            "Use dynamic JavaScript analysis",
+        ] {
+            assert!(found.iter().any(|t| t == want), "{want} missing: {found:?}");
+        }
+        assert_eq!(
+            config,
+            crate::scan_config::ScanConfig::default(),
+            "showing changes nothing"
+        );
     }
 }

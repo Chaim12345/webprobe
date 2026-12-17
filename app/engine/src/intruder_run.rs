@@ -234,6 +234,10 @@ pub struct AttackSettings {
     pub encoding: PayloadEncoding,
     pub auto_pause: AutoPause,
     pub capture_filter: CaptureFilter,
+    /// Intruder > "Configure predefined payload lists": a directory of the
+    /// user's own `*.pay` lists, offered in "Add from list" after Burp's.
+    /// Empty for none.
+    pub custom_lists_dir: String,
 }
 
 /// Burp's Intruder capture filter (its "Apply capture filter" toggle and

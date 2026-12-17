@@ -28,6 +28,14 @@ pub fn send_raw_with(
     {
         return dropped;
     }
+    // #1318: HTTP/3 runs over QUIC with TLS; a plain-HTTP target has none.
+    if ctx.http2.is_some_and(|c| c.force_h3) {
+        return Upstream {
+            resp: None,
+            error: Some("HTTP/3 needs HTTPS: the target is plain HTTP".into()),
+            ..Upstream::default()
+        };
+    }
     #[cfg(test)]
     if let Err(error) = scanner_send_admission(shared) {
         return Upstream {

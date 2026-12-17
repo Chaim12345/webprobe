@@ -285,12 +285,16 @@ pub fn test_run(
                     return None;
                 }
                 let e = self.entry;
-                let up = if e.https {
-                    crate::net::send_tls_raw(self.shared, &e.host, e.port, request)
-                } else {
-                    crate::net::send_raw(self.shared, &e.host, e.port, request)
-                };
-                up.resp
+                // Through the Scanner's resource pool, as a BCheck test
+                // run's sends are.
+                crate::resource_pool::pooled_exchange(
+                    self.shared,
+                    e.https,
+                    &e.host,
+                    e.port,
+                    request,
+                )
+                .resp
             }
             fn build(&self, point: usize, payload: &[u8]) -> Option<Vec<u8>> {
                 let ip = self.points.get(point)?;
