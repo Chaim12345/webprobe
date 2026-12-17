@@ -737,11 +737,32 @@ fn read_request_head<R: Read>(s: &mut R) -> Vec<u8> {
     read_request(s).unwrap()
 }
 
-/// A-01/A-02: a chunked, gzip-encoded response is forwarded byte-for-byte
-/// but stored decoded, with the byte count of the decoded body.
+/// A-01/A-02: a chunked, gzip-encoded response is stored decoded, with the
+/// byte count of the decoded body. With Burp's "Unpack gzip / deflate in
+/// responses" off it is forwarded byte-for-byte.
 #[test]
 fn proxy_decodes_chunked_gzip_response_for_history() {
+    gzip_response_through_the_proxy(false);
+}
+
+/// With the switch on (Burp's default) the client gets the unpacked body.
+#[test]
+fn proxy_unpacks_a_gzip_response_for_the_client_by_default() {
+    gzip_response_through_the_proxy(true);
+}
+
+fn gzip_response_through_the_proxy(unpack: bool) {
     let shared = Shared::new();
+    assert!(incoming_request_edits(&shared).unpack_responses);
+    if !unpack {
+        set_incoming_request_edits(
+            &shared,
+            IncomingRequestEdits {
+                unpack_responses: false,
+                ..Default::default()
+            },
+        );
+    }
     let plain = b"decoded hello world";
     let mut gz = Vec::new();
     {
@@ -797,10 +818,18 @@ fn proxy_decodes_chunked_gzip_response_for_history() {
     t.join().unwrap();
     pt.join().unwrap();
 
-    assert_eq!(
-        wire, expected_wire,
-        "the client must receive the original bytes"
-    );
+    if unpack {
+        assert_eq!(
+            wire,
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 19\r\n\r\ndecoded hello world",
+            "the client receives the unpacked body"
+        );
+    } else {
+        assert_eq!(
+            wire, expected_wire,
+            "the client must receive the original bytes"
+        );
+    }
     let hist = shared.history.snapshot();
     assert_eq!(hist.len(), 1);
     let e = &hist[0];

@@ -53,6 +53,7 @@ hpack = { package = "hpack-patched", version = "=0.3.0" }
 memmap2.workspace = true
 polling = "3"
 rand.workspace = true
+rusqlite.workspace = true
 regex.workspace = true
 rustls.workspace = true
 serde.workspace = true

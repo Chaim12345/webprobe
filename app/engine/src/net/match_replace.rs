@@ -179,6 +179,83 @@ pub struct IncomingRequestEdits {
     /// client as HTTP/1.0, a chunked body sent whole with its length, and
     /// the client's connection is closed.
     pub http10_to_client: bool,
+    /// `unpack_gzip_deflate_in_responses` (on): a gzip or deflate response
+    /// goes to the client unpacked, without its `Content-Encoding`, so
+    /// rules, hooks and interception work on the readable body.
+    pub unpack_responses: bool,
+    /// `unpack_gzip_deflate_in_requests` (off): a gzip or deflate request
+    /// body is unpacked before interception, rules and the server see it.
+    pub unpack_requests: bool,
+}
+
+/// The request with a gzip or deflate body unpacked: `Content-Encoding`
+/// dropped, a chunked body joined, `Content-Length` set; every other
+/// header line is kept byte for byte. `None` when the request has no
+/// such coding or the body does not decode.
+pub fn unpacked_request(req: &[u8]) -> Option<Vec<u8>> {
+    let parts = webprobe_support::util::parse_http(req);
+    if parts.head_len == 0 || parts.head_len >= req.len() {
+        return None;
+    }
+    let coding = webprobe_support::util::get_header(&parts.headers, "Content-Encoding")?;
+    let known = coding.split(',').all(|c| {
+        matches!(
+            c.trim().to_ascii_lowercase().as_str(),
+            "gzip" | "x-gzip" | "deflate"
+        )
+    });
+    if !known {
+        return None;
+    }
+    let chunked = webprobe_support::util::get_header(&parts.headers, "Transfer-Encoding")
+        .is_some_and(|v| v.to_ascii_lowercase().contains("chunked"));
+    let wire = &req[parts.head_len..];
+    let body = if chunked {
+        webprobe_codec::codec::decode_chunked(wire)?.0
+    } else {
+        wire.to_vec()
+    };
+    let plain = webprobe_codec::codec::decode_content(&body, &coding);
+    if plain == body {
+        return None;
+    }
+    let head = &req[..parts.head_len];
+    let head = head.strip_suffix(b"\r\n\r\n")?;
+    let mut out = Vec::with_capacity(head.len() + plain.len() + 32);
+    for (i, line) in head.split(|&b| b == b'\n').enumerate() {
+        let lower = line.to_ascii_lowercase();
+        if i > 0
+            && (lower.starts_with(b"content-encoding:")
+                || lower.starts_with(b"transfer-encoding:")
+                || lower.starts_with(b"content-length:"))
+        {
+            continue;
+        }
+        out.extend_from_slice(line.strip_suffix(b"\r").unwrap_or(line));
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(format!("Content-Length: {}\r\n\r\n", plain.len()).as_bytes());
+    out.extend_from_slice(&plain);
+    Some(out)
+}
+
+/// The response with a gzip or deflate body unpacked: `Content-Encoding`
+/// dropped, a chunked body joined, `Content-Length` set. `None` when the
+/// response has no such coding or the body does not decode.
+pub fn unpacked_response(resp: &[u8]) -> Option<Vec<u8>> {
+    let parts = webprobe_support::util::parse_http(resp);
+    let coding = webprobe_support::util::get_header(&parts.headers, "Content-Encoding")?;
+    let known = coding.split(',').all(|c| {
+        matches!(
+            c.trim().to_ascii_lowercase().as_str(),
+            "gzip" | "x-gzip" | "deflate"
+        )
+    });
+    if !known {
+        return None;
+    }
+    let out = webprobe_codec::codec::normalize_response(resp);
+    (out != resp).then_some(out)
 }
 
 /// The request with an `HTTP/1.1` request line rewritten to `HTTP/1.0`;
@@ -243,6 +320,8 @@ impl Default for IncomingRequestEdits {
             disable_out_of_scope_logging: false,
             http10_to_server: false,
             http10_to_client: false,
+            unpack_responses: true,
+            unpack_requests: false,
         }
     }
 }
@@ -367,9 +446,69 @@ mod http10_tests {
 
 #[cfg(test)]
 mod incoming_request_edit_tests {
-    use super::IncomingRequestEdits;
+    use super::{IncomingRequestEdits, unpacked_request, unpacked_response};
+
+    #[test]
+    fn a_gzip_request_body_is_unpacked_and_its_other_headers_are_kept() {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(b"a=1&b=2").unwrap();
+        let body = gz.finish().unwrap();
+        let mut req = format!(
+            "POST /p HTTP/1.1\r\nHost: a.example\r\nContent-Encoding: gzip\r\nX-Odd:  kept \r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        req.extend_from_slice(&body);
+        assert_eq!(
+            unpacked_request(&req).expect("unpacked"),
+            b"POST /p HTTP/1.1\r\nHost: a.example\r\nX-Odd:  kept \r\nContent-Length: 7\r\n\r\na=1&b=2"
+        );
+        assert!(unpacked_request(b"POST /p HTTP/1.1\r\nContent-Length: 2\r\n\r\nok").is_none());
+        assert!(
+            unpacked_request(
+                b"POST /p HTTP/1.1\r\nContent-Encoding: gzip\r\nContent-Length: 2\r\n\r\nok"
+            )
+            .is_none()
+        );
+        assert!(!IncomingRequestEdits::default().unpack_requests);
+    }
 
     const REQ: &[u8] = b"GET http://a.example/ HTTP/1.1\r\nHost: a.example\r\nProxy-Connection: keep-alive\r\nproxy-authorization: Basic eA==\r\nAccept-Encoding: gzip, deflate, br, zstd, sdch, compress;q=0.5\r\nX-Proxy-Like: kept\r\n\r\nProxy-Body: kept";
+
+    #[test]
+    fn a_gzip_response_is_unpacked_and_others_are_left_alone() {
+        use std::io::Write;
+        let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+        gz.write_all(b"<p>hello</p>").unwrap();
+        let body = gz.finish().unwrap();
+        let mut resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        resp.extend_from_slice(&body);
+        let out = unpacked_response(&resp).expect("unpacked");
+        assert_eq!(
+            out,
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: 12\r\n\r\n<p>hello</p>"
+        );
+        // No coding, another coding, or a body that does not decode.
+        assert!(unpacked_response(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok").is_none());
+        assert!(
+            unpacked_response(
+                b"HTTP/1.1 200 OK\r\nContent-Encoding: zstd\r\nContent-Length: 2\r\n\r\nok"
+            )
+            .is_none()
+        );
+        assert!(
+            unpacked_response(
+                b"HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: 2\r\n\r\nok"
+            )
+            .is_none()
+        );
+        assert!(IncomingRequestEdits::default().unpack_responses);
+    }
 
     #[test]
     fn the_defaults_strip_proxy_headers_and_unsupported_encodings() {

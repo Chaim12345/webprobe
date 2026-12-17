@@ -38,6 +38,17 @@ impl Body {
     pub fn is_stored(&self) -> bool {
         matches!(self.0, Repr::Stored { .. })
     }
+
+    /// The address and length of bytes in the on-disk store, `None` for
+    /// inline bytes. Segments are append-only and stay mapped for the
+    /// life of the process, so two stored bodies with the same range hold
+    /// the same bytes.
+    pub fn stored_identity(&self) -> Option<(usize, usize)> {
+        match &self.0 {
+            Repr::Inline(_) => None,
+            Repr::Stored { seg, off, len } => Some((seg.map.as_ptr() as usize + off, *len)),
+        }
+    }
 }
 
 impl Deref for Body {

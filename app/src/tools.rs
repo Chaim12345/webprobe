@@ -1343,6 +1343,23 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     app.rops.ws_filter.to_burp_options(),
                 );
             }
+            webprobe_core::burp_config::add_sequencer_options(
+                &mut json,
+                &app.sequencer.settings,
+                app.sequencer.ignore_abnormal,
+            );
+            webprobe_core::burp_config::add_tls_pass_through_options(
+                &mut json,
+                &app.shared.egress.tls_bypass.lock(),
+            );
+            if let Some(root) = json.as_object_mut() {
+                let target = root
+                    .entry("target")
+                    .or_insert_with(|| serde_json::json!({}));
+                if let Some(target) = target.as_object_mut() {
+                    target.insert("filter".to_string(), app.target.site_filter.to_burp_options());
+                }
+            }
             {
                 let macros = app.shared.session.macros.lock().clone();
                 let sessions = serde_json::json!({ "macros": webprobe_core::burp_config::export_macros(&macros) });
@@ -1438,6 +1455,23 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     {
                         app.hist.filter.apply_burp_options(f, &mut notes);
                         app.hist.cache_key.clear();
+                    }
+                    webprobe_core::burp_config::apply_sequencer_options(
+                        &json,
+                        &mut app.sequencer.settings,
+                        &mut app.sequencer.ignore_abnormal,
+                        &mut notes,
+                    );
+                    if let Some(hosts) =
+                        webprobe_core::burp_config::tls_pass_through_from_options(&json, &mut notes)
+                    {
+                        *app.shared.egress.tls_bypass.lock() = hosts;
+                    }
+                    if let Some(f) = json
+                        .pointer("/target/filter")
+                        .or_else(|| json.pointer("/project_options/target/filter"))
+                    {
+                        app.target.site_filter.apply_burp_options(f, &mut notes);
                     }
                     {
                         let cf = json

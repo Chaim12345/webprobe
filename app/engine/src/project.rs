@@ -12,6 +12,8 @@
 //! file in the same directory. A serialization or write failure therefore
 //! never truncates an existing project file.
 
+pub mod db;
+
 pub use crate::scan_config::{ProjectLibraryConfig, ProjectScanner};
 use std::io::Write;
 
@@ -40,6 +42,13 @@ pub enum ProjectError {
         path: PathBuf,
         source: std::io::Error,
     },
+    #[error("project database {}: {source}", .path.display())]
+    Database {
+        path: PathBuf,
+        source: rusqlite::Error,
+    },
+    #[error("{} is not a WebProbe project database", .path.display())]
+    NotADatabase { path: PathBuf },
     #[error("cannot read project {}: file exceeds {max} bytes", .path.display())]
     TooLarge { path: PathBuf, max: u64 },
     #[error("project path has no file name: {}", .path.display())]
@@ -3289,6 +3298,9 @@ fn written_too_large(len: u64) -> bool {
 }
 
 fn save_impl(path: &Path, data: &ProjectData, new_only: bool) -> Result<(), ProjectError> {
+    if db::is_db_path(path) {
+        return db::save(path, data, new_only);
+    }
     let temporary = temporary_path(path)?;
     // First run: the default project lives in the per-user data directory,
     // which does not exist yet. Create it so autosave works instead of
@@ -3508,6 +3520,9 @@ pub fn wait_for_saves() {
 
 /// Read and validate a project file.
 pub fn load(path: &Path) -> Result<ProjectData, ProjectError> {
+    if db::is_db_file(path) {
+        return db::load(path);
+    }
     let file = std::fs::File::open(path).map_err(|source| ProjectError::Read {
         path: path.to_path_buf(),
         source,
@@ -4970,6 +4985,8 @@ mod tests {
                     disable_out_of_scope_logging: true,
                     http10_to_server: true,
                     http10_to_client: false,
+                    unpack_responses: false,
+                    unpack_requests: true,
                 },
                 response_modification: webprobe_analysis::response_mod::ResponseModification {
                     unhide_hidden_form_fields: true,

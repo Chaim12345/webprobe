@@ -1168,6 +1168,8 @@ pub fn apply_proxy_message_options(
         || switches.disable_out_of_scope_logging.is_some()
         || switches.http10_to_server.is_some()
         || switches.http10_to_client.is_some()
+        || switches.unpack_responses.is_some()
+        || switches.unpack_requests.is_some()
     {
         let mut edits = crate::net::incoming_request_edits(shared);
         switches.apply_more(&mut edits);
@@ -1315,6 +1317,10 @@ pub struct ProxySwitches {
     pub http10_to_server: Option<bool>,
     /// `proxy.miscellaneous.use_http_10_in_responses_to_client`
     pub http10_to_client: Option<bool>,
+    /// `proxy.miscellaneous.unpack_gzip_deflate_in_responses`
+    pub unpack_responses: Option<bool>,
+    /// `proxy.miscellaneous.unpack_gzip_deflate_in_requests`
+    pub unpack_requests: Option<bool>,
 }
 
 impl ProxySwitches {
@@ -1335,6 +1341,12 @@ impl ProxySwitches {
         if let Some(v) = self.http10_to_client {
             edits.http10_to_client = v;
         }
+        if let Some(v) = self.unpack_responses {
+            edits.unpack_responses = v;
+        }
+        if let Some(v) = self.unpack_requests {
+            edits.unpack_requests = v;
+        }
     }
 }
 
@@ -1343,6 +1355,8 @@ const DISABLE_LOGGING: &str = "disable_logging_to_history_and_site_map";
 const DISABLE_OOS_LOGGING: &str = "disable_out_of_scope_logging_to_history_and_site_map";
 const HTTP10_TO_SERVER: &str = "use_http_10_in_requests_to_server";
 const HTTP10_TO_CLIENT: &str = "use_http_10_in_responses_to_client";
+const UNPACK_RESPONSES: &str = "unpack_gzip_deflate_in_responses";
+const UNPACK_REQUESTS: &str = "unpack_gzip_deflate_in_requests";
 
 const PROXY_KEEP_ALIVE: &str = "use_http1_keep_alive";
 
@@ -1388,6 +1402,8 @@ pub fn add_proxy_switches(options: &mut Value, switches: ProxySwitches) {
         (DISABLE_OOS_LOGGING, switches.disable_out_of_scope_logging),
         (HTTP10_TO_SERVER, switches.http10_to_server),
         (HTTP10_TO_CLIENT, switches.http10_to_client),
+        (UNPACK_RESPONSES, switches.unpack_responses),
+        (UNPACK_REQUESTS, switches.unpack_requests),
     ] {
         let Some(v) = value else { continue };
         let misc = p
@@ -1404,6 +1420,250 @@ fn read_switch(path: &str, value: &Value, slot: &mut Option<bool>, notes: &mut V
         Value::Bool(b) => *slot = Some(*b),
         _ => notes.push(format!("proxy.{path} is not true or false; ignored")),
     }
+}
+
+/// Writes Burp's `proxy.ssl_pass_through` from WebProbe's TLS pass through
+/// host list. A host becomes an anchored regex, as Burp's "Paste URL"
+/// writes it; `*.example.com` (one label) becomes `^[^.]+\.example\.com$`.
+/// The two switches WebProbe does not model are written with Burp's
+/// defaults.
+pub fn add_tls_pass_through_options(options: &mut Value, hosts: &[String]) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let proxy = root
+        .entry("proxy")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(p) = proxy.as_object_mut() else {
+        return;
+    };
+    let rules: Vec<Value> = hosts
+        .iter()
+        .map(|h| {
+            let host = match h.strip_prefix("*.") {
+                Some(rest) => format!("^[^.]+\\.{}$", regex::escape(rest)),
+                None => format!("^{}$", regex::escape(h)),
+            };
+            json!({ "enabled": true, "host": host, "protocol": "any" })
+        })
+        .collect();
+    p.insert(
+        "ssl_pass_through".into(),
+        json!({
+            "apply_to_out_of_scope_items": false,
+            "automatically_add_entries_on_client_ssl_negotiation_failure": false,
+            "rules": rules
+        }),
+    );
+}
+
+/// A regex with every escaped character taken literally, or `None` when
+/// it holds anything but literals.
+fn regex_literal(pattern: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some(n) if !n.is_ascii_alphanumeric() => out.push(n),
+                _ => return None,
+            },
+            '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '^' | '$' => {
+                return None;
+            }
+            _ => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+/// WebProbe's TLS pass through host list from Burp's
+/// `proxy.ssl_pass_through.rules` (`proxy` at the top level or under
+/// `project_options`); `None` when the section is absent. Each enabled
+/// rule's host regex must be a plain host (`^example\.com$`) or one
+/// leading wildcard label (`^[^.]+\.example\.com$`, `^.*\.example\.com$`);
+/// any other rule is named in `notes` and left out. WebProbe passes a
+/// host through on every port.
+pub fn tls_pass_through_from_options(json: &Value, notes: &mut Vec<String>) -> Option<Vec<String>> {
+    let section = json
+        .pointer("/proxy/ssl_pass_through")
+        .or_else(|| json.pointer("/project_options/proxy/ssl_pass_through"))?;
+    let rules = match section.get("rules") {
+        Some(Value::Array(r)) => r,
+        Some(_) => {
+            notes.push("proxy.ssl_pass_through.rules is not a list; ignored".to_string());
+            return None;
+        }
+        None => return None,
+    };
+    for (key, wanted) in [
+        (
+            "automatically_add_entries_on_client_ssl_negotiation_failure",
+            true,
+        ),
+        ("apply_to_out_of_scope_items", true),
+    ] {
+        if section.get(key).and_then(Value::as_bool) == Some(wanted) {
+            notes.push(format!(
+                "proxy.ssl_pass_through.{key} is not supported; ignored"
+            ));
+        }
+    }
+    let mut hosts = Vec::new();
+    for (i, rule) in rules.iter().enumerate() {
+        if rule.get("enabled").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let raw = rule.get("host").and_then(Value::as_str).unwrap_or("");
+        let body = raw.strip_prefix('^').unwrap_or(raw);
+        let body = body.strip_suffix('$').unwrap_or(body);
+        let (wild, rest) = match body
+            .strip_prefix("[^.]+\\.")
+            .or_else(|| body.strip_prefix(".*\\."))
+        {
+            Some(rest) => (true, rest),
+            None => (false, body),
+        };
+        match regex_literal(rest).filter(|h| !h.is_empty() && !h.contains(char::is_whitespace)) {
+            Some(h) => {
+                let h = if wild { format!("*.{h}") } else { h };
+                if !hosts.contains(&h) {
+                    hosts.push(h);
+                }
+            }
+            None => {
+                notes.push(format!(
+                    "proxy.ssl_pass_through.rules[{i}]: host `{raw}` is not a plain host or a *.host pattern; not imported"
+                ));
+                continue;
+            }
+        }
+        let port = rule.get("port").and_then(Value::as_str).unwrap_or("");
+        if !port.is_empty() {
+            notes.push(format!(
+                "proxy.ssl_pass_through.rules[{i}]: port `{port}` is not applied; the host is passed through on every port"
+            ));
+        }
+    }
+    Some(hosts)
+}
+
+/// Writes Burp's `sequencer` section from the Sequencer's token handling
+/// and analysis options. The live-capture settings WebProbe does not
+/// offer are written with Burp's defaults.
+pub fn add_sequencer_options(
+    options: &mut Value,
+    settings: &webprobe_support::seq_bits::Settings,
+    ignore_abnormal_length_tokens: bool,
+) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    root.insert(
+        "sequencer".into(),
+        json!({
+            "live_capture": {
+                "ignore_abnormal_length_tokens": ignore_abnormal_length_tokens,
+                "max_length_deviation": 5,
+                "num_threads": 5,
+                "throttle": 0
+            },
+            "token_analysis": {
+                "compression": settings.compression,
+                "correlation": settings.correlation,
+                "count": settings.count,
+                "fips_long_run": settings.long_run,
+                "fips_monobit": settings.monobit,
+                "fips_poker": settings.poker,
+                "fips_runs": settings.runs,
+                "spectral": settings.spectral,
+                "transitions": settings.transitions
+            },
+            "token_handling": {
+                "base_64_decode_before_analyzing": settings.base64_decode,
+                "pad_short_tokens_at": if settings.pad_at_end { "end" } else { "start" },
+                "pad_with": char::from(settings.pad_byte).to_string()
+            }
+        }),
+    );
+}
+
+/// Takes Burp's `sequencer` section (top level or under `project_options`).
+/// Absent keys keep their value; a value WebProbe cannot use is named in
+/// `notes`. Returns whether the section was present.
+pub fn apply_sequencer_options(
+    json: &Value,
+    settings: &mut webprobe_support::seq_bits::Settings,
+    ignore_abnormal_length_tokens: &mut bool,
+    notes: &mut Vec<String>,
+) -> bool {
+    let Some(section) = json
+        .get("sequencer")
+        .or_else(|| json.pointer("/project_options/sequencer"))
+    else {
+        return false;
+    };
+    let mut set = |slot: &mut bool, path: &str| match section.pointer(path) {
+        Some(Value::Bool(b)) => *slot = *b,
+        Some(_) => notes.push(format!(
+            "sequencer{} is not true or false; ignored",
+            path.replace('/', ".")
+        )),
+        None => {}
+    };
+    set(
+        ignore_abnormal_length_tokens,
+        "/live_capture/ignore_abnormal_length_tokens",
+    );
+    set(&mut settings.compression, "/token_analysis/compression");
+    set(&mut settings.correlation, "/token_analysis/correlation");
+    set(&mut settings.count, "/token_analysis/count");
+    set(&mut settings.long_run, "/token_analysis/fips_long_run");
+    set(&mut settings.monobit, "/token_analysis/fips_monobit");
+    set(&mut settings.poker, "/token_analysis/fips_poker");
+    set(&mut settings.runs, "/token_analysis/fips_runs");
+    set(&mut settings.spectral, "/token_analysis/spectral");
+    set(&mut settings.transitions, "/token_analysis/transitions");
+    set(
+        &mut settings.base64_decode,
+        "/token_handling/base_64_decode_before_analyzing",
+    );
+    match section
+        .pointer("/token_handling/pad_short_tokens_at")
+        .and_then(Value::as_str)
+    {
+        Some("start") => settings.pad_at_end = false,
+        Some("end") => settings.pad_at_end = true,
+        Some(other) => notes.push(format!(
+            "sequencer.token_handling.pad_short_tokens_at `{other}` is not start or end; ignored"
+        )),
+        None => {}
+    }
+    if let Some(pad) = section
+        .pointer("/token_handling/pad_with")
+        .and_then(Value::as_str)
+    {
+        match pad.as_bytes() {
+            [b] => settings.pad_byte = *b,
+            _ => notes.push(format!(
+                "sequencer.token_handling.pad_with `{pad}` is not one single-byte character; ignored"
+            )),
+        }
+    }
+    for (key, default) in [
+        ("max_length_deviation", 5),
+        ("num_threads", 5),
+        ("throttle", 0),
+    ] {
+        if let Some(v) = section.pointer(&format!("/live_capture/{key}"))
+            && v.as_i64() != Some(default)
+        {
+            notes.push(format!(
+                "sequencer.live_capture.{key} is not supported; ignored"
+            ));
+        }
+    }
+    true
 }
 
 /// The [`ProxySwitches`] an options tree names (`proxy` at the top level or
@@ -1450,6 +1710,8 @@ pub fn proxy_switches_from_options(json: &Value, notes: &mut Vec<String>) -> Pro
                     DISABLE_OOS_LOGGING => Some(&mut out.disable_out_of_scope_logging),
                     HTTP10_TO_SERVER => Some(&mut out.http10_to_server),
                     HTTP10_TO_CLIENT => Some(&mut out.http10_to_client),
+                    UNPACK_RESPONSES => Some(&mut out.unpack_responses),
+                    UNPACK_REQUESTS => Some(&mut out.unpack_requests),
                     _ => None,
                 };
                 if let Some(slot) = slot {
@@ -2025,6 +2287,7 @@ pub fn apply_project_options(
                 | "target"
                 | "connections"
                 | "sessions"
+                | "sequencer"
         ) {
             notes.push(format!("unsupported section `{section}` ignored"));
         }
@@ -2759,6 +3022,118 @@ pub fn apply_user_options(json: &Value, api: &mut ApiConfig, notes: &mut Vec<Str
 }
 
 #[cfg(test)]
+mod tls_pass_through_tests {
+    use super::*;
+
+    #[test]
+    fn hosts_round_trip_through_burp_rules() {
+        let hosts = vec!["bank.example".to_string(), "*.pinned.example".to_string()];
+        let mut out = json!({});
+        add_tls_pass_through_options(&mut out, &hosts);
+        let rules = &out["proxy"]["ssl_pass_through"]["rules"];
+        assert_eq!(rules[0]["host"], "^bank\\.example$");
+        assert_eq!(rules[1]["host"], "^[^.]+\\.pinned\\.example$");
+        let mut notes = Vec::new();
+        assert_eq!(tls_pass_through_from_options(&out, &mut notes), Some(hosts));
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn unusable_rules_are_named_and_absent_sections_change_nothing() {
+        assert_eq!(
+            tls_pass_through_from_options(&json!({"proxy": {}}), &mut Vec::new()),
+            None
+        );
+        let burp = json!({"project_options": {"proxy": {"ssl_pass_through": {
+            "apply_to_out_of_scope_items": true,
+            "automatically_add_entries_on_client_ssl_negotiation_failure": false,
+            "rules": [
+                {"enabled": true, "host": "^a\\.example$", "port": "^8443$"},
+                {"enabled": false, "host": "^off\\.example$"},
+                {"enabled": true, "host": "^(a|b)\\.example$"},
+                {"enabled": true, "host": "^.*\\.wide\\.example$"},
+                {"enabled": true, "host": "^\\d+\\.example$"}
+            ]
+        }}}});
+        let mut notes = Vec::new();
+        assert_eq!(
+            tls_pass_through_from_options(&burp, &mut notes),
+            Some(vec!["a.example".to_string(), "*.wide.example".to_string()])
+        );
+        assert_eq!(notes.len(), 4, "{notes:?}");
+        assert!(notes[0].contains("apply_to_out_of_scope_items"));
+        assert!(notes[1].contains("rules[0]") && notes[1].contains("port"));
+        assert!(notes[2].contains("rules[2]"));
+        assert!(notes[3].contains("rules[4]"));
+    }
+}
+
+#[cfg(test)]
+mod sequencer_option_tests {
+    use super::*;
+    use webprobe_support::seq_bits::Settings;
+
+    /// Burp 2026.11.3's default `sequencer` section.
+    fn burp_default() -> Value {
+        json!({
+            "live_capture": {"ignore_abnormal_length_tokens": true, "max_length_deviation": 5, "num_threads": 5, "throttle": 0},
+            "token_analysis": {"compression": true, "correlation": true, "count": true, "fips_long_run": true,
+                "fips_monobit": true, "fips_poker": true, "fips_runs": true, "spectral": true, "transitions": true},
+            "token_handling": {"base_64_decode_before_analyzing": false, "pad_short_tokens_at": "start", "pad_with": "0"}
+        })
+    }
+
+    #[test]
+    fn the_defaults_write_burps_default_section_and_read_back() {
+        let mut out = json!({});
+        add_sequencer_options(&mut out, &Settings::default(), true);
+        assert_eq!(out["sequencer"], burp_default());
+        let mut settings = Settings {
+            spectral: false,
+            pad_at_end: true,
+            ..Settings::default()
+        };
+        let (mut ignore, mut notes) = (false, Vec::new());
+        assert!(apply_sequencer_options(
+            &out,
+            &mut settings,
+            &mut ignore,
+            &mut notes
+        ));
+        assert_eq!(settings, Settings::default());
+        assert!(ignore && notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn changed_values_apply_and_unusable_ones_are_named() {
+        let burp = json!({"project_options": {"sequencer": {
+            "live_capture": {"num_threads": 10},
+            "token_analysis": {"spectral": false, "count": "yes"},
+            "token_handling": {"base_64_decode_before_analyzing": true, "pad_short_tokens_at": "end", "pad_with": "ab"}
+        }}});
+        let mut settings = Settings::default();
+        let (mut ignore, mut notes) = (true, Vec::new());
+        assert!(apply_sequencer_options(
+            &burp,
+            &mut settings,
+            &mut ignore,
+            &mut notes
+        ));
+        assert!(
+            !settings.spectral && settings.count && settings.base64_decode && settings.pad_at_end
+        );
+        assert_eq!(settings.pad_byte, b'0');
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        assert!(!apply_sequencer_options(
+            &json!({}),
+            &mut settings,
+            &mut ignore,
+            &mut notes
+        ));
+    }
+}
+
+#[cfg(test)]
 mod macro_tests {
     use super::*;
 
@@ -3096,7 +3471,7 @@ mod tests {
     #[test]
     fn import_ignores_unknown_and_scan_config_sections() {
         let json = json!({
-            "sequencer": {"live_capture": {}},
+            "dashboard": {"layout": {}},
             "target": {"scope": {"include": []}},
             "scanner": {"issues_reported": {"SQL injection": false}},
             "crawler": {"crawl_limits": {"maximum_unique_locations": 5}},
@@ -3108,7 +3483,7 @@ mod tests {
         apply_project_options(&json, &mut listener, &mut http, &mut notes);
         assert_eq!(listener.port, 9090);
         assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(notes[0].contains("sequencer"));
+        assert!(notes[0].contains("dashboard"));
     }
 
     /// `target.scope` in Burp's key names: advanced rules as they are, and

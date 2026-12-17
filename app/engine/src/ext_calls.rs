@@ -1597,6 +1597,7 @@ pub fn dispatch(
                     serde_json::to_value(rules).unwrap_or_else(|_| json!([])),
                 );
             }
+            crate::burp_config::add_tls_pass_through_options(&mut all, &shared.egress.tls_bypass.lock());
             crate::burp_config::add_proxy_switches(
                 &mut all,
                 crate::burp_config::ProxySwitches {
@@ -1622,6 +1623,8 @@ pub fn dispatch(
                     ),
                     http10_to_server: Some(crate::net::incoming_request_edits(shared).http10_to_server),
                     http10_to_client: Some(crate::net::incoming_request_edits(shared).http10_to_client),
+                    unpack_responses: Some(crate::net::incoming_request_edits(shared).unpack_responses),
+                    unpack_requests: Some(crate::net::incoming_request_edits(shared).unpack_requests),
                 },
             );
             // #633: which tools' traffic updates the cookie jar, and the
@@ -1778,6 +1781,10 @@ pub fn dispatch(
             };
             let switches = crate::burp_config::proxy_switches_from_options(&tree, &mut notes);
             let mut switch_parts = Vec::new();
+            if let Some(hosts) = crate::burp_config::tls_pass_through_from_options(&tree, &mut notes) {
+                switch_parts.push(format!("{} TLS pass through host(s)", hosts.len()));
+                *shared.egress.tls_bypass.lock() = hosts;
+            }
             if let Some(v) = switches.match_replace_in_scope_only {
                 crate::net::set_mr_in_scope_only(shared, v);
                 switch_parts.push(format!("match and replace in-scope only {}", if v { "on" } else { "off" }));
@@ -1799,6 +1806,8 @@ pub fn dispatch(
                 || switches.disable_out_of_scope_logging.is_some()
                 || switches.http10_to_server.is_some()
                 || switches.http10_to_client.is_some()
+                || switches.unpack_responses.is_some()
+                || switches.unpack_requests.is_some()
             {
                 let mut edits = crate::net::incoming_request_edits(shared);
                 let before = edits;
