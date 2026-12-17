@@ -114,3 +114,31 @@ mod mr_scope_tests {
         assert!(!mr_applies(&shared, "other.test", 80, false, outside));
     }
 }
+
+/// Proxy > "Response modification rules" (Burp's
+/// `proxy.response_modification`), kept in the tool state.
+#[derive(Clone, Default)]
+pub struct ResponseModSlot(
+    pub std::sync::Arc<Mutex<webprobe_analysis::response_mod::ResponseModification>>,
+);
+
+pub fn response_modification(
+    shared: &Shared,
+) -> webprobe_analysis::response_mod::ResponseModification {
+    *shared
+        .tool_state
+        .get_or_insert::<ResponseModSlot>()
+        .0
+        .lock()
+}
+
+pub fn set_response_modification(
+    shared: &Shared,
+    value: webprobe_analysis::response_mod::ResponseModification,
+) {
+    *shared
+        .tool_state
+        .get_or_insert::<ResponseModSlot>()
+        .0
+        .lock() = value;
+}

@@ -6228,3 +6228,71 @@ fn a_replayed_grpc_request_keeps_the_trailers() {
     assert!(resp.ends_with(&expected), "{text}");
     assert_eq!(r.protocol, "HTTP/2", "the exchange used h2");
 }
+
+/// Proxy > Response modification rules: the client gets the rewritten
+/// page, history keeps the response as the server sent it as the original.
+#[test]
+fn response_modification_rewrites_what_the_client_gets() {
+    use std::io::{Read, Write};
+    let shared = Shared::in_memory();
+    set_response_modification(
+        &shared,
+        webprobe_analysis::response_mod::ResponseModification {
+            unhide_hidden_form_fields: true,
+            remove_secure_flag_from_cookies: true,
+            ..Default::default()
+        },
+    );
+    let upstream = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let uport = upstream.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((mut s, _)) = upstream.accept() {
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf);
+            let body = r#"<form><input type="hidden" name="csrf" value="1"></form>"#;
+            let _ = s.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nSet-Cookie: s=1; Secure\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                )
+                .as_bytes(),
+            );
+        }
+    });
+    let client_listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let mut client = std::net::TcpStream::connect(client_listener.local_addr().unwrap()).unwrap();
+    let (mut accepted, _) = client_listener.accept().unwrap();
+    let req = format!("GET /x HTTP/1.1\r\nHost: 127.0.0.1:{uport}\r\n\r\n").into_bytes();
+    engine::upstream_and_deliver(
+        &shared,
+        &mut accepted,
+        req,
+        uport,
+        false,
+        ReqState::default(),
+    );
+    drop(accepted);
+    let mut got = String::new();
+    client
+        .set_read_timeout(Some(Duration::from_secs(5)))
+        .unwrap();
+    let _ = client.read_to_string(&mut got);
+    assert!(
+        got.contains(r#"<input type="text" name="csrf" value="1">"#),
+        "{got}"
+    );
+    assert!(got.contains("Set-Cookie: s=1\r\n"), "{got}");
+    let (head, body) = got.split_once("\r\n\r\n").unwrap();
+    assert!(
+        head.contains(&format!("Content-Length: {}", body.len())),
+        "{head}"
+    );
+    let e = shared.history.snapshot().last().cloned().unwrap();
+    let text = |b: &webprobe_support::body::Body| String::from_utf8_lossy(b).into_owned();
+    assert!(text(e.resp_raw.as_ref().unwrap()).contains(r#"type="text""#));
+    let orig = text(e.orig_resp.as_ref().expect("original response kept"));
+    assert!(
+        orig.contains(r#"type="hidden""#) && orig.contains("s=1; Secure"),
+        "{orig}"
+    );
+}

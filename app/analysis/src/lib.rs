@@ -5,4 +5,5 @@
 
 pub mod analysis;
 pub mod burp_checks;
+pub mod response_mod;
 pub mod rules;

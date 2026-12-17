@@ -1018,6 +1018,9 @@ pub fn report_stream_skips(shared: &Shared, host: &str, url: &str, head: &[u8], 
     if shared.mr.response.lock().iter().any(|r| r.enabled) {
         reasons.push("response match and replace rules");
     }
+    if super::response_modification(shared).any() {
+        reasons.push("response modification rules");
+    }
     if !shared.ext_hooks.lock().active_hooks().is_empty() {
         reasons.push("extension response handlers");
     }
@@ -1504,6 +1507,12 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             } else {
                 upstream.clone()
             };
+            // Proxy > Response modification rules, after match and replace
+            // (Burp's order between the two was not measured).
+            let response_mod = super::response_modification(shared);
+            if response_mod.any() {
+                resp = response_mod.apply(&resp);
+            }
             if !shared.ext_handle_response(
                 &webprobe_support::ext::HttpService::new(&host, port, use_tls),
                 &parts.method,

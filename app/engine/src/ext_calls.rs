@@ -1574,6 +1574,10 @@ pub fn dispatch(
                 &mut all,
                 shared.intercept.response_rules.lock().rules(),
             );
+            crate::burp_config::add_response_modification_options(
+                &mut all,
+                &crate::net::response_modification(shared),
+            );
             crate::burp_config::add_ws_intercept_options(
                 &mut all,
                 shared.ws.intercept_client.load(Ordering::SeqCst),
@@ -1727,6 +1731,18 @@ pub fn dispatch(
                     String::new()
                 }
             };
+            let response_mod_line = {
+                let mut m = crate::net::response_modification(shared);
+                if crate::burp_config::apply_response_modification_options(&tree, &mut m, &mut notes) {
+                    crate::net::set_response_modification(shared, m);
+                    format!(
+                        ", response modification {}",
+                        if m.any() { "on" } else { "off" }
+                    )
+                } else {
+                    String::new()
+                }
+            };
             let ws_rules_line = match crate::burp_config::ws_rules_from_options(&tree, &mut notes) {
                 Some(rules) => {
                     let n = rules.len();
@@ -1806,7 +1822,7 @@ pub fn dispatch(
                 crate::ext_host::scope_changed(shared);
             }
             let applied = if notes.is_empty() { String::new() } else { format!("; {}", notes.join("; ")) };
-            shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}{streaming_line}{mr_line}{ws_rules_line}{intercept_rules_line}{response_intercept_line}{oos_line}{ws_line}{switch_line}){applied}", if http.http2_enabled { "on" } else { "off" }));
+            shared.log(&format!("Extension {extension} imported project options (HTTP/2 {}{streaming_line}{mr_line}{ws_rules_line}{intercept_rules_line}{response_intercept_line}{response_mod_line}{oos_line}{ws_line}{switch_line}){applied}", if http.http2_enabled { "on" } else { "off" }));
             Ok(Value::Null)
         }
         // burpSuite().exportUserOptionsAsJson(paths...): the modelled REST

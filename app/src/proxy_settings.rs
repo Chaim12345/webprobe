@@ -476,6 +476,55 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
             crate::net::CompiledResponseInterceptRules::new(r);
     }
     ui.add_space(8.0);
+    heading(ui, "Response modification rules");
+    ui.label(
+        RichText::new("Automatically modify HTML responses on their way to the browser.")
+            .size(12.5)
+            .color(theme::ink_dim()),
+    );
+    {
+        let before = crate::net::response_modification(&app.shared);
+        let mut m = before;
+        ui.checkbox(
+            &mut m.unhide_hidden_form_fields,
+            "Unhide hidden form fields",
+        );
+        ui.indent("response_mod_highlight", |ui| {
+            ui.add_enabled(
+                m.unhide_hidden_form_fields,
+                egui::Checkbox::new(
+                    &mut m.highlight_unhidden_fields,
+                    "Prominently highlight unhidden fields",
+                ),
+            );
+        });
+        ui.checkbox(
+            &mut m.enable_disabled_form_fields,
+            "Enable disabled form fields",
+        );
+        ui.checkbox(
+            &mut m.remove_input_field_length_limits,
+            "Remove input field length limits",
+        );
+        ui.checkbox(
+            &mut m.remove_javascript_form_validation,
+            "Remove JavaScript form validation",
+        );
+        ui.checkbox(&mut m.remove_all_javascript, "Remove all JavaScript");
+        ui.checkbox(&mut m.remove_object_tags, "Remove <object> tags");
+        ui.checkbox(
+            &mut m.convert_https_links_to_http,
+            "Convert HTTPS links to HTTP",
+        );
+        ui.checkbox(
+            &mut m.remove_secure_flag_from_cookies,
+            "Remove secure flag from cookies",
+        );
+        if m != before {
+            crate::net::set_response_modification(&app.shared, m);
+        }
+    }
+    ui.add_space(8.0);
     heading(ui, "TLS pass through");
     ui.label(RichText::new("TLS connections to these hosts are tunnelled without interception (one per line; *.example.com matches subdomains).").size(12.5).color(theme::ink_dim()));
     let mut text = app.shared.egress.tls_bypass.lock().join("\n");

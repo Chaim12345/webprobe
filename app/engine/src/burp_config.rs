@@ -1062,6 +1062,67 @@ pub fn apply_response_intercept_options(
     true
 }
 
+/// `proxy.response_modification` in Burp's key names (#633): the struct's
+/// field names are Burp's keys.
+pub fn add_response_modification_options(
+    options: &mut Value,
+    value: &webprobe_analysis::response_mod::ResponseModification,
+) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let proxy = root
+        .entry("proxy")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let (Some(p), Ok(v)) = (proxy.as_object_mut(), serde_json::to_value(value)) {
+        p.insert("response_modification".into(), v);
+    }
+}
+
+/// Apply `proxy.response_modification` (top level, or under
+/// `project_options`) to `value`. Only the keys present change; a key of
+/// the wrong type and an unknown key are reported and left alone. True
+/// when the tree carries the section as an object.
+pub fn apply_response_modification_options(
+    json: &Value,
+    value: &mut webprobe_analysis::response_mod::ResponseModification,
+    notes: &mut Vec<String>,
+) -> bool {
+    const KEY: &str = "proxy.response_modification";
+    let Some(section) = json
+        .pointer("/proxy/response_modification")
+        .or_else(|| json.pointer("/project_options/proxy/response_modification"))
+    else {
+        return false;
+    };
+    let Some(section) = section.as_object() else {
+        notes.push(format!("{KEY} is not an object; ignored"));
+        return false;
+    };
+    for (key, v) in section {
+        let slot = match key.as_str() {
+            "convert_https_links_to_http" => &mut value.convert_https_links_to_http,
+            "enable_disabled_form_fields" => &mut value.enable_disabled_form_fields,
+            "highlight_unhidden_fields" => &mut value.highlight_unhidden_fields,
+            "remove_all_javascript" => &mut value.remove_all_javascript,
+            "remove_input_field_length_limits" => &mut value.remove_input_field_length_limits,
+            "remove_javascript_form_validation" => &mut value.remove_javascript_form_validation,
+            "remove_object_tags" => &mut value.remove_object_tags,
+            "remove_secure_flag_from_cookies" => &mut value.remove_secure_flag_from_cookies,
+            "unhide_hidden_form_fields" => &mut value.unhide_hidden_form_fields,
+            other => {
+                notes.push(format!("unsupported setting `{KEY}.{other}` ignored"));
+                continue;
+            }
+        };
+        match v {
+            Value::Bool(b) => *slot = *b,
+            _ => notes.push(format!("{KEY}.{key} is not true or false; ignored")),
+        }
+    }
+    true
+}
+
 /// The WebSocket intercept switches an options tree names.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct WsInterceptOptions {
@@ -3888,6 +3949,44 @@ mod intercept_rule_tests {
         assert!(rules.enabled);
         assert_eq!(rules.content_type, "text");
         assert_eq!(notes.len(), 1, "{notes:?}");
+    }
+
+    /// Burp's own `proxy.response_modification` section applies cleanly
+    /// (every key is known) and WebProbe's export has exactly its keys.
+    #[test]
+    fn response_modification_options_use_burps_keys() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-comparison-2026-12-07/mcp/project-options.json"
+        ))
+        .unwrap();
+        let burp: Value = serde_json::from_str(&text).unwrap();
+        let mut value = webprobe_analysis::response_mod::ResponseModification {
+            remove_object_tags: true,
+            ..Default::default()
+        };
+        let mut notes = Vec::new();
+        assert!(apply_response_modification_options(
+            &burp, &mut value, &mut notes
+        ));
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(value, Default::default());
+        let mut tree = json!({});
+        add_response_modification_options(&mut tree, &value);
+        let want = burp
+            .pointer("/proxy/response_modification")
+            .or_else(|| burp.pointer("/project_options/proxy/response_modification"))
+            .unwrap();
+        assert_eq!(&tree["proxy"]["response_modification"], want);
+        let mut notes = Vec::new();
+        apply_response_modification_options(
+            &json!({"proxy": {"response_modification": {
+                "remove_all_javascript": true, "remove_object_tags": 1, "other": true}}}),
+            &mut value,
+            &mut notes,
+        );
+        assert!(value.remove_all_javascript && !value.remove_object_tags);
+        assert_eq!(notes.len(), 2, "{notes:?}");
     }
 
     #[test]
