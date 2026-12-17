@@ -2116,6 +2116,66 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             &mut app.target.site_filter.hide_unrequested,
             "Hide unrequested items",
         );
+        let hidden =
+            app.target.site_filter.rules != webprobe_core::project::SiteFilterRules::show_all();
+        ui.menu_button(
+            if hidden {
+                "Filter settings (hiding some items)"
+            } else {
+                "Filter settings"
+            },
+            |ui| {
+                let r = &mut app.target.site_filter.rules;
+                ui.horizontal_top(|ui| {
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Filter by request type").strong());
+                        ui.checkbox(
+                            &mut r.only_parameterized,
+                            "Show only parameterized requests",
+                        );
+                        ui.checkbox(&mut r.hide_not_found, "Hide not-found items");
+                        ui.add_space(8.0);
+                        ui.label(RichText::new("Filter by status code").strong());
+                        for (i, l) in [
+                            "2xx [success]",
+                            "3xx [redirection]",
+                            "4xx [request error]",
+                            "5xx [server error]",
+                        ]
+                        .iter()
+                        .enumerate()
+                        {
+                            ui.checkbox(&mut r.show_status[i], *l);
+                        }
+                    });
+                    ui.add_space(16.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Filter by MIME type").strong());
+                        ui.checkbox(&mut r.show_html, "HTML");
+                        ui.checkbox(&mut r.show_script, "Script");
+                        ui.checkbox(&mut r.show_xml, "XML");
+                        ui.checkbox(&mut r.show_css, "CSS");
+                        ui.checkbox(&mut r.show_other_text, "Other text");
+                        ui.checkbox(&mut r.show_images, "Images");
+                        ui.checkbox(&mut r.show_flash, "Flash");
+                        ui.checkbox(&mut r.show_other_binary, "Other binary");
+                    });
+                    ui.add_space(16.0);
+                    ui.vertical(|ui| {
+                        ui.label(RichText::new("Filter by file extension").strong());
+                        ui.checkbox(&mut r.hide_specific, "Hide:");
+                        ui.add(egui::TextEdit::singleline(&mut r.hide_items).desired_width(180.0));
+                        ui.add_space(8.0);
+                        if ui.button("Show all").clicked() {
+                            *r = webprobe_core::project::SiteFilterRules::show_all();
+                        }
+                        if ui.button("Restore defaults").clicked() {
+                            *r = Default::default();
+                        }
+                    });
+                });
+            },
+        );
     });
     ui.add_space(4.0);
 
@@ -2126,10 +2186,11 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
     let edits = (app.shared.history.edits(), app.shared.crawl.items.edits());
     let scope_key = app.shared.scope.lock().cache_key();
     let key = format!(
-        "{hist_len}|{crawl_len}|{edits:?}|{}|{}|{}|{scope_key}",
+        "{hist_len}|{crawl_len}|{edits:?}|{}|{}|{}|{:?}|{scope_key}",
         app.target.site_filter.text,
         app.target.site_filter.in_scope_only,
-        app.target.site_filter.hide_unrequested
+        app.target.site_filter.hide_unrequested,
+        app.target.site_filter.rules
     );
     if key != app.target.site_cache_key {
         let mut all: Vec<(bool, net::HistEntry)> = app
@@ -2157,7 +2218,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
             .filter(|(_, e)| {
                 filter.keeps(&history_host(e), &e.path, || {
                     net::in_scope(&shared, &history_url(e))
-                })
+                }) && filter.keeps_entry(e)
             })
             .unzip();
         let links: Vec<(String, String)> = if filter.hide_unrequested {

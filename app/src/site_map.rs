@@ -7,6 +7,9 @@ pub struct SiteFilter {
     pub text: String,
     pub in_scope_only: bool,
     pub hide_unrequested: bool,
+    /// Burp's settings-mode rules (status, MIME type, extension, request
+    /// type), with Burp's defaults.
+    pub rules: webprobe_core::project::SiteFilterRules,
 }
 
 impl SiteFilter {
@@ -19,6 +22,16 @@ impl SiteFilter {
             return false;
         }
         !self.in_scope_only || in_scope()
+    }
+
+    /// Whether a requested item also passes the settings-mode rules.
+    pub fn keeps_entry(&self, e: &crate::net::HistEntry) -> bool {
+        self.rules.keeps(
+            crate::net::burp_mime_of(e),
+            &e.status,
+            &e.extension,
+            e.params,
+        )
     }
 }
 
@@ -64,6 +77,54 @@ mod tests {
         // The scope is not consulted when the text already rules an item out.
         f.text = "zzz".into();
         assert!(!f.keeps("http://a.test", "/", || panic!("scope must not be asked")));
+    }
+
+    /// Burp's defaults (`target.filter` in ProjectDefaults.json): 4xx,
+    /// not-found, CSS, images and other binary items are hidden.
+    #[test]
+    fn the_default_rules_hide_what_burps_defaults_hide() {
+        let r = webprobe_core::project::SiteFilterRules::default();
+        assert!(r.keeps("HTML", "200", "", false));
+        assert!(
+            r.keeps("script", "302", "js", false),
+            "extensions are not hidden by default"
+        );
+        assert!(r.keeps("JSON", "500", "", true));
+        assert!(
+            r.keeps("", "", "", false),
+            "an item without a response stays"
+        );
+        assert!(!r.keeps("HTML", "404", "", false));
+        assert!(!r.keeps("HTML", "403", "", false));
+        assert!(!r.keeps("CSS", "200", "css", false));
+        assert!(!r.keeps("PNG", "200", "png", false));
+        assert!(!r.keeps("app", "200", "", false));
+        let all = webprobe_core::project::SiteFilterRules::show_all();
+        for (m, st) in [
+            ("HTML", "404"),
+            ("CSS", "200"),
+            ("PNG", "200"),
+            ("app", "403"),
+        ] {
+            assert!(all.keeps(m, st, "", false), "{m} {st}");
+        }
+        let mut r = all;
+        r.hide_specific = true;
+        assert!(!r.keeps("script", "200", ".JS", false));
+        r.only_parameterized = true;
+        assert!(!r.keeps("HTML", "200", "", false) && r.keeps("HTML", "200", "", true));
+        r = webprobe_core::project::SiteFilterRules::show_all();
+        r.hide_not_found = true;
+        assert!(!r.keeps("HTML", "404", "", false) && r.keeps("HTML", "403", "", false));
+    }
+
+    /// A project saved before the rules existed loads with Burp's defaults.
+    #[test]
+    fn an_older_project_site_filter_gets_the_default_rules() {
+        let f: webprobe_core::project::ProjectSiteFilter =
+            serde_json::from_str(r#"{"text":"x","in_scope_only":true}"#).unwrap();
+        assert_eq!(f.rules, Default::default());
+        assert!(f.in_scope_only && f.text == "x");
     }
 
     #[test]

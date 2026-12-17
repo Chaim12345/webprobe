@@ -625,6 +625,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             text: app.target.site_filter.text.clone(),
             in_scope_only: app.target.site_filter.in_scope_only,
             hide_unrequested: app.target.site_filter.hide_unrequested,
+            rules: app.target.site_filter.rules.clone(),
         },
         organizer_view: project::ProjectOrganizerView {
             collection: app.org.coll,
@@ -1491,6 +1492,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
     app.target.site_filter.text = data.site_filter.text.clone();
     app.target.site_filter.in_scope_only = data.site_filter.in_scope_only;
     app.target.site_filter.hide_unrequested = data.site_filter.hide_unrequested;
+    app.target.site_filter.rules = data.site_filter.rules.clone();
     // Logger: replace even an empty saved list, otherwise rows from the
     // previous project survive. Reset body-retention bookkeeping as well.
     {

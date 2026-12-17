@@ -2551,6 +2551,109 @@ pub struct ProjectSiteFilter {
     pub in_scope_only: bool,
     #[serde(default)]
     pub hide_unrequested: bool,
+    /// Burp's settings-mode rules; a project saved before they existed
+    /// gets Burp's defaults.
+    #[serde(default)]
+    pub rules: SiteFilterRules,
+}
+
+/// The settings-mode rules of Burp's site map filter (`target.filter`),
+/// with the defaults of Burp 2026.11.3's `ProjectDefaults.json`: 4xx
+/// responses, not-found items, CSS, images and other binary content are
+/// hidden.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SiteFilterRules {
+    /// by_status_code.show_2xx..show_5xx
+    pub show_status: [bool; 4],
+    pub show_html: bool,
+    pub show_script: bool,
+    pub show_xml: bool,
+    pub show_css: bool,
+    pub show_other_text: bool,
+    pub show_images: bool,
+    pub show_flash: bool,
+    pub show_other_binary: bool,
+    /// by_file_extension.hide_specific and hide_items (comma separated).
+    pub hide_specific: bool,
+    pub hide_items: String,
+    /// by_request_type
+    pub hide_not_found: bool,
+    pub only_parameterized: bool,
+}
+
+impl Default for SiteFilterRules {
+    fn default() -> Self {
+        Self {
+            show_status: [true, true, false, true],
+            show_html: true,
+            show_script: true,
+            show_xml: true,
+            show_css: false,
+            show_other_text: true,
+            show_images: false,
+            show_flash: true,
+            show_other_binary: false,
+            hide_specific: false,
+            hide_items: "js,gif,jpg,png,ico,css,woff,woff2,ttf,svg".into(),
+            hide_not_found: true,
+            only_parameterized: false,
+        }
+    }
+}
+
+impl SiteFilterRules {
+    /// Every rule off: nothing is hidden.
+    pub fn show_all() -> Self {
+        Self {
+            show_status: [true; 4],
+            show_css: true,
+            show_images: true,
+            show_other_binary: true,
+            hide_not_found: false,
+            ..Default::default()
+        }
+    }
+
+    /// Whether a requested item passes. `mime` is Burp's MIME family
+    /// ("" without a response), `status` the status code text.
+    pub fn keeps(&self, mime: &str, status: &str, extension: &str, params: bool) -> bool {
+        let shown = match mime {
+            "HTML" => self.show_html,
+            "script" | "JSON" => self.show_script,
+            "XML" => self.show_xml,
+            "CSS" => self.show_css,
+            "text" | "RTF" => self.show_other_text,
+            "PNG" | "JPEG" | "GIF" | "BMP" | "TIFF" | "image" => self.show_images,
+            "flash" => self.show_flash,
+            "app" | "sound" | "video" | "woff" => self.show_other_binary,
+            _ => true,
+        };
+        if !shown {
+            return false;
+        }
+        let status = status.trim();
+        if self.hide_not_found && status.starts_with("404") {
+            return false;
+        }
+        if let Some(d) = status.chars().next().and_then(|c| c.to_digit(10))
+            && (2..=5).contains(&d)
+            && !self.show_status[(d - 2) as usize]
+        {
+            return false;
+        }
+        if self.hide_specific && !extension.is_empty() {
+            let ext = extension.trim_start_matches('.');
+            if self
+                .hide_items
+                .split(',')
+                .any(|x| x.trim().eq_ignore_ascii_case(ext))
+            {
+                return false;
+            }
+        }
+        !self.only_parameterized || params
+    }
 }
 
 /// Organizer view (issue #508): which collection and item are open, the
@@ -4923,6 +5026,11 @@ mod tests {
                 text: "shop".into(),
                 in_scope_only: true,
                 hide_unrequested: true,
+                rules: SiteFilterRules {
+                    show_images: true,
+                    hide_specific: true,
+                    ..Default::default()
+                },
             },
             organizer_view: ProjectOrganizerView {
                 collection: 3,
