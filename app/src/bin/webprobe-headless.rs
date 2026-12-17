@@ -229,6 +229,8 @@ type ConfigScope = (
     Option<Vec<webprobe_core::dns::HostnameOverride>>,
     // `misc.logging` files.
     Option<webprobe_core::traffic_log::TrafficLogging>,
+    // `http.redirections` types.
+    Option<net::Redirections>,
 );
 
 fn load_burp_configs(
@@ -255,6 +257,7 @@ fn load_burp_configs(
     let mut tls_pass_through = None;
     let mut hostname_resolution = None;
     let mut traffic_logging = None;
+    let mut redirections = None;
     let read = |path: &str| -> String {
         std::fs::read_to_string(path).unwrap_or_else(|e| {
             eprintln!("cannot read {path}: {e}");
@@ -286,6 +289,9 @@ fn load_burp_configs(
         }
         if let Some(l) = burp_config::traffic_logging_from_options(&json, &mut notes) {
             traffic_logging = Some(l);
+        }
+        if let Some(r) = burp_config::redirections_from_options(&json, &mut notes) {
+            redirections = Some(r);
         }
         for n in notes {
             eprintln!("{f}: {n}");
@@ -339,6 +345,7 @@ fn load_burp_configs(
             tls_pass_through,
             hostname_resolution,
             traffic_logging,
+            redirections,
         ),
     )
 }
@@ -997,6 +1004,7 @@ fn proxy(mut args: Vec<String>) {
             config_pass_through,
             config_hostnames,
             config_logging,
+            config_redirections,
         ),
     ) = load_burp_configs(&flags);
     // Without a --config-file the headless default stays 8090; with one,
@@ -1109,6 +1117,9 @@ fn proxy(mut args: Vec<String>) {
     }
     if let Some(logging) = config_logging {
         webprobe_core::traffic_log::set(&shared, logging);
+    }
+    if let Some(r) = config_redirections {
+        net::set_redirections(&shared, r);
     }
     if let Some(hosts) = config_pass_through {
         *shared.egress.tls_bypass.lock() = hosts;
@@ -1447,6 +1458,7 @@ fn scan_urls(mut args: Vec<String>) {
             config_pass_through,
             config_hostnames,
             config_logging,
+            config_redirections,
         ),
     ) = load_burp_configs(&flags);
     let crawl = take_flag(&mut args, "--crawl");
@@ -1596,6 +1608,9 @@ fn scan_urls(mut args: Vec<String>) {
     }
     if let Some(logging) = config_logging {
         webprobe_core::traffic_log::set(&shared, logging);
+    }
+    if let Some(r) = config_redirections {
+        net::set_redirections(&shared, r);
     }
     if let Some(hosts) = config_pass_through {
         *shared.egress.tls_bypass.lock() = hosts;

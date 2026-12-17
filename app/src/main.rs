@@ -1028,6 +1028,7 @@ fn main() {
     let mut config_timeouts: Option<webprobe_core::dns::Timeouts> = None;
     let mut config_hostnames: Option<Vec<webprobe_core::dns::HostnameOverride>> = None;
     let mut config_logging: Option<webprobe_core::traffic_log::TrafficLogging> = None;
+    let mut config_redirections: Option<net::Redirections> = None;
     // --config-file's client TLS certificates, resolved now (a file that
     // cannot be used notes itself and is skipped, like the other config
     // keys) and put in front of the project's after the restore.
@@ -1055,6 +1056,9 @@ fn main() {
         }
         if let Some(l) = burp_config::traffic_logging_from_options(&json, &mut notes) {
             config_logging = Some(l);
+        }
+        if let Some(r) = burp_config::redirections_from_options(&json, &mut notes) {
+            config_redirections = Some(r);
         }
         for n in notes {
             eprintln!("{f}: {n}");
@@ -1153,6 +1157,9 @@ fn main() {
         }
         if let Some(logging) = config_logging.clone() {
             webprobe_core::traffic_log::set(&shared, logging);
+        }
+        if let Some(r) = config_redirections {
+            net::set_redirections(&shared, r);
         }
         if !listener.running {
             eprintln!("note: proxy listener disabled by configuration");
@@ -1438,6 +1445,9 @@ fn main() {
         }
         if let Some(logging) = config_logging.clone() {
             webprobe_core::traffic_log::set(&app.shared, logging);
+        }
+        if let Some(r) = config_redirections {
+            net::set_redirections(&app.shared, r);
         }
         app.proj.autosave_sig = autosave_signature(&app);
     }

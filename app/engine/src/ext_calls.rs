@@ -1866,6 +1866,10 @@ pub fn dispatch(
                 switch_parts.push(format!("hostname resolution overrides: {}", rows.len()));
                 webprobe_support::dns::set_hostname_overrides(rows);
             }
+            if let Some(r) = crate::burp_config::redirections_from_options(&tree, &mut notes) {
+                switch_parts.push("redirection types".to_string());
+                crate::net::set_redirections(shared, r);
+            }
             // Not applied from here: it would let whoever sends the options
             // (an extension, an API or MCP caller) have traffic written to
             // a file of their choosing. The desktop import and a headless

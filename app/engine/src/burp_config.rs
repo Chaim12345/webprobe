@@ -1925,6 +1925,41 @@ pub fn add_traffic_logging_options(
     }
 }
 
+/// `http.redirections` of a project options file (top level or under
+/// `project_options`): which redirections the tools understand. None when
+/// the file has no such section, so the current setting stays.
+pub fn redirections_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<crate::net::Redirections> {
+    let section = json
+        .pointer("/http/redirections")
+        .or_else(|| json.pointer("/project_options/http/redirections"))?;
+    match serde_json::from_value(section.clone()) {
+        Ok(r) => Some(r),
+        Err(e) => {
+            notes.push(format!("http.redirections: {e}; ignored"));
+            None
+        }
+    }
+}
+
+/// Write `http.redirections` into a project options export.
+pub fn add_redirections_options(options: &mut Value, redirections: &crate::net::Redirections) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let http = root
+        .entry("http")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(h) = http.as_object_mut() {
+        h.insert(
+            "redirections".into(),
+            serde_json::to_value(redirections).unwrap_or_default(),
+        );
+    }
+}
+
 /// Write `dns.hostname_resolution` into a project options export.
 pub fn add_hostname_resolution_options(
     options: &mut Value,
@@ -4824,5 +4859,41 @@ mod intercept_rule_tests {
         assert!(rules[0].negate);
         assert_eq!(notes.len(), 3, "{notes:?}");
         assert!(request_intercept_rules_from_options(&json!({}), &mut notes).is_none());
+    }
+}
+
+#[cfg(test)]
+mod redirections_options_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn redirection_types_round_trip_and_an_absent_section_stays_none() {
+        let mut notes = Vec::new();
+        assert_eq!(
+            redirections_from_options(&json!({"http": {}}), &mut notes),
+            None
+        );
+        let redirections = crate::net::Redirections {
+            understand_javascript_driven: true,
+            understand_refresh_header: false,
+            ..Default::default()
+        };
+        let mut out = json!({});
+        add_redirections_options(&mut out, &redirections);
+        assert_eq!(
+            out["http"]["redirections"]["understand_javascript_driven"],
+            true
+        );
+        for file in [out.clone(), json!({"project_options": out})] {
+            assert_eq!(
+                redirections_from_options(&file, &mut notes),
+                Some(redirections)
+            );
+        }
+        assert!(notes.is_empty(), "{notes:?}");
+        let bad = redirections_from_options(&json!({"http": {"redirections": 3}}), &mut notes);
+        assert_eq!(bad, None);
+        assert_eq!(notes.len(), 1);
     }
 }

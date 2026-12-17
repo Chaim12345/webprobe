@@ -1530,6 +1530,10 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 &mut json,
                 &webprobe_core::dns::hostname_overrides(),
             );
+            webprobe_core::burp_config::add_redirections_options(
+                &mut json,
+                &webprobe_core::net::redirections(&app.shared),
+            );
             webprobe_core::burp_config::add_traffic_logging_options(
                 &mut json,
                 &webprobe_core::traffic_log::settings(&app.shared),
@@ -1683,6 +1687,11 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                         &app.shared,
                         &mut notes,
                     );
+                    if let Some(r) =
+                        webprobe_core::burp_config::redirections_from_options(&json, &mut notes)
+                    {
+                        webprobe_core::net::set_redirections(&app.shared, r);
+                    }
                     if let Some(logging) =
                         webprobe_core::burp_config::traffic_logging_from_options(&json, &mut notes)
                     {
