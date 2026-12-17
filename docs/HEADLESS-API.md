@@ -104,9 +104,10 @@ started with `--allow-extension-load` (`api`, `mcp`, `tool`, `webprobe-mcp`).
 
 ## Not covered yet
 
-The Logger (its rows are kept by the desktop window only) and Intruder
-beyond one small attack have no tools yet. The settings they depend on can
-still be set with `options_import`.
+The Logger has no tool yet (its rows are kept by the desktop window only).
+`intruder_attack` runs all four attack types with literal payload lists of
+up to 64 payloads a set; Intruder's payload generators, processing rules
+and resource pools are not offered through it.
 
 ## The tools
 
@@ -140,7 +141,7 @@ still be set with `options_import`.
 | `intercept_list` | Held intercept items: id, host, port, kind, method, URL and size. |
 | `intercept_release` | Forward or drop held items. With id, one item (optionally with an edited message); without id, all held items. |
 | `intercept_set` | Turn request/response interception on or off. |
-| `intruder_attack` | Run a small payload attack against one template; each request counts against the send budget. |
+| `intruder_attack` | Run a small Intruder attack against one template (sniper, battering ram, pitchfork or cluster bomb); each request counts against the send budget. |
 | `issue_read` | One issue in full: detail, confidence, and the evidence requests and responses (each bounded). |
 | `issue_set_false_positive` | Mark an issue as a false positive, or clear the mark. |
 | `issues_list` | Issues currently in WebProbe's Issues list. |
