@@ -1846,6 +1846,143 @@ pub fn timeouts_from_options(
     t
 }
 
+/// `dns.hostname_resolution` of a project options file (top level or
+/// under `project_options`; older files keep it under `connections`):
+/// the hostname resolution overrides. None when the file has no such
+/// list; a row that is not usable is noted and left out.
+pub fn hostname_resolution_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<Vec<webprobe_support::dns::HostnameOverride>> {
+    let section = [
+        "/dns/hostname_resolution",
+        "/project_options/dns/hostname_resolution",
+        "/connections/hostname_resolution",
+        "/project_options/connections/hostname_resolution",
+    ]
+    .iter()
+    .find_map(|path| json.pointer(path))?;
+    let Some(rows) = section.as_array() else {
+        notes.push("dns.hostname_resolution is not a list; ignored".to_string());
+        return None;
+    };
+    let mut out = Vec::new();
+    for row in rows {
+        match serde_json::from_value::<webprobe_support::dns::HostnameOverride>(row.clone()) {
+            Ok(r)
+                if webprobe_support::dns::HostnameOverride {
+                    enabled: true,
+                    ..r.clone()
+                }
+                .address()
+                .is_some() =>
+            {
+                out.push(r);
+            }
+            Ok(r) => notes.push(format!(
+                "dns.hostname_resolution: `{}` -> `{}` is not a host and an IP address; ignored",
+                r.hostname, r.ip_address
+            )),
+            Err(_) => {
+                notes.push("dns.hostname_resolution: a row is not an object; ignored".to_string())
+            }
+        }
+    }
+    Some(out)
+}
+
+/// `misc.logging` of a project options file (top level or under
+/// `project_options`): the files traffic is logged to. None when the file
+/// has no such section.
+pub fn traffic_logging_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<crate::traffic_log::TrafficLogging> {
+    let section = json
+        .pointer("/misc/logging")
+        .or_else(|| json.pointer("/project_options/misc/logging"))?;
+    match serde_json::from_value(section.clone()) {
+        Ok(logging) => Some(logging),
+        Err(e) => {
+            notes.push(format!("misc.logging: {e}; ignored"));
+            None
+        }
+    }
+}
+
+/// Write `misc.logging` into a project options export.
+pub fn add_traffic_logging_options(
+    options: &mut Value,
+    logging: &crate::traffic_log::TrafficLogging,
+) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let misc = root
+        .entry("misc")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(m) = misc.as_object_mut() {
+        m.insert(
+            "logging".into(),
+            serde_json::to_value(logging).unwrap_or_default(),
+        );
+    }
+}
+
+/// `http.redirections` of a project options file (top level or under
+/// `project_options`): which redirections the tools understand. None when
+/// the file has no such section, so the current setting stays.
+pub fn redirections_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<crate::net::Redirections> {
+    let section = json
+        .pointer("/http/redirections")
+        .or_else(|| json.pointer("/project_options/http/redirections"))?;
+    match serde_json::from_value(section.clone()) {
+        Ok(r) => Some(r),
+        Err(e) => {
+            notes.push(format!("http.redirections: {e}; ignored"));
+            None
+        }
+    }
+}
+
+/// Write `http.redirections` into a project options export.
+pub fn add_redirections_options(options: &mut Value, redirections: &crate::net::Redirections) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let http = root
+        .entry("http")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(h) = http.as_object_mut() {
+        h.insert(
+            "redirections".into(),
+            serde_json::to_value(redirections).unwrap_or_default(),
+        );
+    }
+}
+
+/// Write `dns.hostname_resolution` into a project options export.
+pub fn add_hostname_resolution_options(
+    options: &mut Value,
+    rows: &[webprobe_support::dns::HostnameOverride],
+) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let dns = root
+        .entry("dns")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(d) = dns.as_object_mut() {
+        d.insert(
+            "hostname_resolution".into(),
+            serde_json::to_value(rows).unwrap_or_default(),
+        );
+    }
+}
+
 /// Write `connections.timeouts` into a project options export.
 pub fn add_timeouts_options(options: &mut Value, t: &webprobe_support::dns::Timeouts) {
     let Some(root) = options.as_object_mut() else {
@@ -2286,6 +2423,8 @@ pub fn apply_project_options(
                 | "project_options"
                 | "target"
                 | "connections"
+                | "dns"
+                | "misc"
                 | "sessions"
                 | "sequencer"
         ) {
@@ -2741,18 +2880,80 @@ pub fn apply_connections(
             *global = UpstreamConfig::default();
         }
     }
-    if connections
-        .pointer("/platform_authentication/credentials")
-        .and_then(Value::as_array)
-        .is_some_and(|l| !l.is_empty())
-    {
-        notes.push("platform_authentication credentials are not supported; ignored".to_string());
+}
+
+/// `platform_authentication` of a `connections` section: the credentials
+/// WebProbe presents to destination servers. None when the section is
+/// absent or unreadable. Burp's password placeholders become empty
+/// passwords with a note, and a row of a kind WebProbe does not perform
+/// (NTLM, digest) is kept and noted.
+pub fn platform_auth_from_connections(
+    connections: &Value,
+    notes: &mut Vec<String>,
+) -> Option<crate::net::platform_auth::PlatformAuth> {
+    let section = connections.get("platform_authentication")?;
+    let mut auth: crate::net::platform_auth::PlatformAuth =
+        match serde_json::from_value(section.clone()) {
+            Ok(auth) => auth,
+            Err(e) => {
+                notes.push(format!("platform_authentication: {e}; ignored"));
+                return None;
+            }
+        };
+    for c in &mut auth.credentials {
+        let what = format!("platform authentication for {}", c.destination_host);
+        c.password = config_password(&c.password, &what, notes);
+        if !c.applied() {
+            notes.push(format!(
+                "{what}: {} authentication is not performed; the row is kept and not used",
+                c.auth_type
+            ));
+        }
     }
+    Some(auth)
+}
+
+/// Put the platform authentication of an options file in force: its
+/// `connections` section under `user_options` or `project_options`, or at
+/// the top level (the first that has one).
+pub fn apply_platform_auth_options(json: &Value, shared: &Shared, notes: &mut Vec<String>) {
+    if let Some(auth) = platform_auth_from_options(json, notes) {
+        crate::net::platform_auth::set(shared, auth);
+    }
+}
+
+/// `connections.platform_authentication` of a user or project options
+/// file, wherever the file keeps its `connections`. None when it has none.
+pub fn platform_auth_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<crate::net::platform_auth::PlatformAuth> {
+    [
+        "/user_options/connections",
+        "/project_options/connections",
+        "/connections",
+    ]
+    .iter()
+    .filter_map(|path| json.pointer(path))
+    .find_map(|conn| platform_auth_from_connections(conn, notes))
+}
+
+/// Burp's `connections.platform_authentication` for the settings in force.
+pub fn export_platform_auth(auth: &crate::net::platform_auth::PlatformAuth) -> Value {
+    let mut out = serde_json::to_value(auth).unwrap_or_default();
+    if let Some(o) = out.as_object_mut() {
+        o.insert(
+            "prompt_on_authentication_failure".into(),
+            Value::Bool(false),
+        );
+    }
+    out
 }
 /// [`apply_connections`] for a whole user options file, straight into
 /// `shared`'s upstream routing. Nothing changes when the file has no
 /// `user_options.connections`.
 pub fn apply_user_connections(json: &Value, shared: &Shared, notes: &mut Vec<String>) {
+    apply_platform_auth_options(json, shared, notes);
     let Some(conn) = json.pointer("/user_options/connections") else {
         return;
     };
@@ -3310,7 +3511,28 @@ mod connections_tests {
         assert_eq!(rules[0].config.password, "");
         assert_eq!(global.password, "");
         assert_eq!(global.kind, UpstreamKind::Socks5);
-        assert_eq!(notes.len(), 6, "{notes:?}");
+        assert_eq!(notes.len(), 5, "{notes:?}");
+        // Platform authentication is read on its own: rows are kept, a
+        // placeholder password is emptied, an unperformed kind is noted.
+        let conn = serde_json::json!({"platform_authentication": {"credentials": [
+            {"destination_host": "h", "username": "u", "password": PROMPT_FOR_PASSWORD},
+            {"destination_host": "n", "auth_type": "NTLM_V2", "username": "u", "password": "p"}
+        ]}});
+        let mut auth_notes = Vec::new();
+        let auth = platform_auth_from_connections(&conn, &mut auth_notes).unwrap();
+        assert_eq!(auth.credentials.len(), 2);
+        assert_eq!(auth.credentials[0].password, "");
+        assert_eq!(auth_notes.len(), 2, "{auth_notes:?}");
+        let out = export_platform_auth(&auth);
+        assert_eq!(out["credentials"][1]["auth_type"], "NTLM_V2");
+        assert_eq!(out["do_platform_authentication"], true);
+        let shared = Shared::in_memory();
+        apply_platform_auth_options(
+            &serde_json::json!({"project_options": {"connections": conn}}),
+            &shared,
+            &mut auth_notes,
+        );
+        assert_eq!(crate::net::platform_auth::settings(&shared), auth);
         assert_eq!(
             config_password(FIXTURE_PASSWORD, "x", &mut notes),
             FIXTURE_PASSWORD
@@ -3324,6 +3546,84 @@ mod tests {
 
     /// `connections.timeouts` is read from either place Burp puts it and
     /// written back in Burp's key names.
+    #[test]
+    fn traffic_logging_round_trips_through_a_project_options_file() {
+        let mut logging = crate::traffic_log::TrafficLogging::default();
+        logging.requests.all_tools = "/tmp/requests.log".into();
+        logging.responses.scanner = "/tmp/scanner.log".into();
+        let mut out = json!({});
+        add_traffic_logging_options(&mut out, &logging);
+        assert_eq!(
+            out["misc"]["logging"]["requests"]["all_tools"],
+            "/tmp/requests.log"
+        );
+        assert_eq!(out["misc"]["logging"]["responses"]["burp_ai"], "");
+        let mut notes = Vec::new();
+        assert_eq!(
+            traffic_logging_from_options(&out, &mut notes),
+            Some(logging.clone())
+        );
+        let nested = json!({"project_options": out});
+        assert_eq!(
+            traffic_logging_from_options(&nested, &mut notes),
+            Some(logging)
+        );
+        assert_eq!(
+            traffic_logging_from_options(&json!({"misc": {}}), &mut notes),
+            None
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        traffic_logging_from_options(&json!({"misc": {"logging": {"requests": 4}}}), &mut notes);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+    }
+
+    #[test]
+    fn hostname_resolution_round_trips_through_a_project_options_file() {
+        use webprobe_support::dns::HostnameOverride;
+        let rows = vec![
+            HostnameOverride {
+                enabled: true,
+                hostname: "app.example".into(),
+                ip_address: "127.0.0.1".into(),
+            },
+            HostnameOverride {
+                enabled: false,
+                hostname: "six.example".into(),
+                ip_address: "::1".into(),
+            },
+        ];
+        let mut out = json!({});
+        add_hostname_resolution_options(&mut out, &rows);
+        assert_eq!(
+            out["dns"]["hostname_resolution"][0]["ip_address"],
+            "127.0.0.1"
+        );
+        let mut notes = Vec::new();
+        assert_eq!(
+            hostname_resolution_from_options(&out, &mut notes),
+            Some(rows.clone())
+        );
+        let nested = json!({"project_options": out});
+        assert_eq!(
+            hostname_resolution_from_options(&nested, &mut notes),
+            Some(rows)
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        // No list: nothing to apply. An unusable row is left out and noted.
+        assert_eq!(
+            hostname_resolution_from_options(&json!({"dns": {}}), &mut notes),
+            None
+        );
+        let odd = json!({"dns": {"hostname_resolution": [
+            {"enabled": true, "hostname": "a.example", "ip_address": "nowhere"},
+            {"enabled": true, "hostname": "b.example", "ip_address": "10.0.0.2"}
+        ]}});
+        let read = hostname_resolution_from_options(&odd, &mut notes).unwrap();
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].hostname, "b.example");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+    }
+
     #[test]
     fn connection_timeouts_round_trip_through_a_project_options_file() {
         let mut notes = Vec::new();
@@ -4571,5 +4871,41 @@ mod intercept_rule_tests {
         assert!(rules[0].negate);
         assert_eq!(notes.len(), 3, "{notes:?}");
         assert!(request_intercept_rules_from_options(&json!({}), &mut notes).is_none());
+    }
+}
+
+#[cfg(test)]
+mod redirections_options_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn redirection_types_round_trip_and_an_absent_section_stays_none() {
+        let mut notes = Vec::new();
+        assert_eq!(
+            redirections_from_options(&json!({"http": {}}), &mut notes),
+            None
+        );
+        let redirections = crate::net::Redirections {
+            understand_javascript_driven: true,
+            understand_refresh_header: false,
+            ..Default::default()
+        };
+        let mut out = json!({});
+        add_redirections_options(&mut out, &redirections);
+        assert_eq!(
+            out["http"]["redirections"]["understand_javascript_driven"],
+            true
+        );
+        for file in [out.clone(), json!({"project_options": out})] {
+            assert_eq!(
+                redirections_from_options(&file, &mut notes),
+                Some(redirections)
+            );
+        }
+        assert!(notes.is_empty(), "{notes:?}");
+        let bad = redirections_from_options(&json!({"http": {"redirections": 3}}), &mut notes);
+        assert_eq!(bad, None);
+        assert_eq!(notes.len(), 1);
     }
 }

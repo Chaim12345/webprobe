@@ -96,12 +96,35 @@ pub fn send_raw_with(
         }
         request = std::borrow::Cow::Owned(owned);
     }
+    // Platform authentication: a server that asked for Basic before gets
+    // the credential from the start.
+    let mut preempted = false;
+    if let Some(authed) = super::platform_auth::preemptive(shared, host, port, false, &request) {
+        request = std::borrow::Cow::Owned(authed);
+        preempted = true;
+    }
     let mut tool_sink = tool_sink(shared, ctx, host, port, false, &request);
-    let mut up = match (sink, tool_sink.as_mut()) {
-        (Some(s), _) => send_from(shared, ctx, host, port, &request, Some(s)),
+    let mut sink = sink;
+    let mut up = match (sink.as_mut(), tool_sink.as_mut()) {
+        (Some(s), _) => send_from(shared, ctx, host, port, &request, Some(&mut **s)),
         (None, Some(t)) => send_from(shared, ctx, host, port, &request, Some(t)),
         (None, None) => send_from(shared, ctx, host, port, &request, None),
     };
+    // And one that asks now is answered, once. A response a sink already
+    // passed on as a streaming one stays as it is; the server is
+    // remembered for the next send either way.
+    if let Some(authed) =
+        super::platform_auth::answer(shared, host, port, false, &request, preempted, &up)
+        && !sink.as_ref().is_some_and(|s| s.streamed())
+    {
+        up = match (sink.as_mut(), tool_sink.as_mut()) {
+            (Some(s), _) => send_from(shared, ctx, host, port, &authed, Some(&mut **s)),
+            (None, Some(t)) => send_from(shared, ctx, host, port, &authed, Some(t)),
+            (None, None) => send_from(shared, ctx, host, port, &authed, None),
+        };
+        request = std::borrow::Cow::Owned(authed);
+        super::platform_auth::resent(shared, host, port, false, &up);
+    }
     if let Some(tool) = hook_tool {
         super::tool_hooks::after_receive(shared, tool, &hook_svc, &request, &mut up, &mut hook_ann);
         up.handled = Some(webprobe_support::ext::HandledExchange {

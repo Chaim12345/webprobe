@@ -424,8 +424,14 @@ fn run(
     // bounds the stages around it, and cancellation is honored before
     // and after.
     let address = (call.target.host.as_str(), call.target.port);
-    let addrs: Vec<std::net::SocketAddr> = match address.to_socket_addrs() {
-        Ok(a) => a.collect(),
+    let overridden = webprobe_support::dns::overridden(address.0)
+        .map(|ip| vec![std::net::SocketAddr::new(ip, address.1)]);
+    let resolved = match overridden {
+        Some(addrs) => Ok(addrs),
+        None => address.to_socket_addrs().map(Iterator::collect),
+    };
+    let addrs: Vec<std::net::SocketAddr> = match resolved {
+        Ok(a) => a,
         Err(e) => {
             return finish(
                 Certainty::NotStarted,

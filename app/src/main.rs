@@ -226,7 +226,31 @@ impl App {
             self.log.seen = 0;
         }
         let mut rows: Vec<HistRow> = Vec::new();
+        let capture = self.log.logger.capture.clone();
+        let filtering = capture.capture_enabled && !capture.is_default();
+        let newest = entries.iter().map(|e| e.id).max().unwrap_or(0);
         for e in &entries {
+            // The capture filter: an exchange it turns away never becomes
+            // a row (and is not looked at again: `seen` moves past it).
+            if filtering && e.id > self.log.seen {
+                let mime = response_mime(e);
+                let captured = capture.accepts(&logger::CaptureRow {
+                    tool: "Proxy",
+                    status: &e.status,
+                    mime: &mime,
+                    in_scope: self
+                        .shared
+                        .scope
+                        .lock()
+                        .in_scope_exchange(e.https, &e.host, e.port, &e.path),
+                    parameterized: e.params,
+                    request: &e.req_raw,
+                    response: e.resp_raw.as_deref().unwrap_or_default(),
+                });
+                if !captured {
+                    continue;
+                }
+            }
             rows.push((
                 e.id,
                 e.ts,
@@ -242,7 +266,24 @@ impl App {
             ));
         }
         mirror_history(&mut self.log.logger, &mut self.log.seen, &rows);
-        let sent = self.shared.ui_events.take_tool_exchanges();
+        self.log.seen = self.log.seen.max(newest);
+        let mut sent = self.shared.ui_events.take_tool_exchanges();
+        if filtering {
+            let scope = self.shared.scope.lock().clone();
+            sent.retain(|t| {
+                capture.accepts(&logger::CaptureRow {
+                    tool: t.tool,
+                    status: &t.status,
+                    mime: &t.mime,
+                    in_scope: scope.in_scope_exchange(t.https, &t.host, t.port, &t.path),
+                    parameterized: t.path.contains('?')
+                        || webprobe_core::util::find_head_end(&t.request)
+                            .is_some_and(|end| end < t.request.len()),
+                    request: &t.request,
+                    response: t.response.as_deref().unwrap_or_default(),
+                })
+            });
+        }
         mirror_tool_log(&mut self.log.logger, sent);
     }
 }
@@ -985,6 +1026,12 @@ fn main() {
     let mut config_scope: Option<net::ScopeRules> = None;
     let mut config_oos: Option<net::OutOfScopeRequests> = None;
     let mut config_timeouts: Option<webprobe_core::dns::Timeouts> = None;
+    let mut config_hostnames: Option<Vec<webprobe_core::dns::HostnameOverride>> = None;
+    let mut config_logging: Option<webprobe_core::traffic_log::TrafficLogging> = None;
+    let mut config_redirections: Option<net::Redirections> = None;
+    // Platform authentication from --config-file, and after it from
+    // --user-config-file: put in force again once a project is restored.
+    let mut config_platform_auth: Option<net::platform_auth::PlatformAuth> = None;
     // --config-file's client TLS certificates, resolved now (a file that
     // cannot be used notes itself and is skipped, like the other config
     // keys) and put in front of the project's after the restore.
@@ -1006,6 +1053,18 @@ fn main() {
         }
         if let Some(t) = burp_config::timeouts_from_options(&json, &mut notes) {
             config_timeouts = Some(t);
+        }
+        if let Some(rows) = burp_config::hostname_resolution_from_options(&json, &mut notes) {
+            config_hostnames = Some(rows);
+        }
+        if let Some(l) = burp_config::traffic_logging_from_options(&json, &mut notes) {
+            config_logging = Some(l);
+        }
+        if let Some(r) = burp_config::redirections_from_options(&json, &mut notes) {
+            config_redirections = Some(r);
+        }
+        if let Some(a) = burp_config::platform_auth_from_options(&json, &mut notes) {
+            config_platform_auth = Some(a);
         }
         for n in notes {
             eprintln!("{f}: {n}");
@@ -1059,6 +1118,9 @@ fn main() {
         if let Ok(json) = serde_json::from_str::<serde_json::Value>(&read_config(f)) {
             let mut notes = Vec::new();
             burp_config::apply_user_connections(&json, &shared, &mut notes);
+            if let Some(a) = burp_config::platform_auth_from_options(&json, &mut Vec::new()) {
+                config_platform_auth = Some(a);
+            }
             for n in notes {
                 eprintln!("{f}: {n}");
             }
@@ -1098,6 +1160,18 @@ fn main() {
         }
         if let Some(t) = config_timeouts {
             webprobe_core::dns::set_project_timeouts(t);
+        }
+        if let Some(rows) = config_hostnames.clone() {
+            webprobe_core::dns::set_hostname_overrides(rows);
+        }
+        if let Some(logging) = config_logging.clone() {
+            webprobe_core::traffic_log::set(&shared, logging);
+        }
+        if let Some(r) = config_redirections {
+            net::set_redirections(&shared, r);
+        }
+        if let Some(a) = config_platform_auth.clone() {
+            net::platform_auth::set(&shared, a);
         }
         if !listener.running {
             eprintln!("note: proxy listener disabled by configuration");
@@ -1377,6 +1451,18 @@ fn main() {
         }
         if let Some(t) = config_timeouts {
             webprobe_core::dns::set_project_timeouts(t);
+        }
+        if let Some(rows) = config_hostnames.clone() {
+            webprobe_core::dns::set_hostname_overrides(rows);
+        }
+        if let Some(logging) = config_logging.clone() {
+            webprobe_core::traffic_log::set(&app.shared, logging);
+        }
+        if let Some(r) = config_redirections {
+            net::set_redirections(&app.shared, r);
+        }
+        if let Some(a) = config_platform_auth.clone() {
+            net::platform_auth::set(&app.shared, a);
         }
         app.proj.autosave_sig = autosave_signature(&app);
     }
@@ -1711,6 +1797,57 @@ mod tests {
         let paths: Vec<&str> = log.entries.iter().map(|e| e.path.as_str()).collect();
         assert_eq!(paths, vec!["/new", "/gap"]);
         assert_eq!(seen, 9);
+    }
+
+    /// The Logger's capture filter: an exchange it turns away never becomes
+    /// a row, and is not looked at again on the next frame.
+    #[test]
+    fn the_capture_filter_keeps_exchanges_out_of_the_logger() {
+        let mut app = App::new(net::Shared::in_memory());
+        let push = |app: &App, id: u64, path: &str, status: &str| {
+            app.shared.push_history(net::HistEntry {
+                id,
+                method: "GET".into(),
+                host: "example.com".into(),
+                port: 80,
+                path: path.into(),
+                status: status.into(),
+                req_raw: format!("GET {path} HTTP/1.1\r\nHost: example.com\r\n\r\n")
+                    .into_bytes()
+                    .into(),
+                resp_raw: Some(
+                    format!("HTTP/1.1 {status} X\r\nContent-Type: text/html\r\n\r\nhi")
+                        .into_bytes()
+                        .into(),
+                ),
+                ..Default::default()
+            });
+        };
+        app.log.logger.capture.by_status_code.capture_4xx = false;
+        push(&app, 1, "/ok", "200");
+        push(&app, 2, "/missing", "404");
+        app.sync_logger();
+        let paths = |app: &App| -> Vec<String> {
+            app.log
+                .logger
+                .entries
+                .iter()
+                .map(|e| e.path.clone())
+                .collect()
+        };
+        assert_eq!(paths(&app), vec!["/ok"]);
+        assert_eq!(app.log.seen, 2, "the turned-away row is not revisited");
+        // Changing the filter applies to traffic from now on only.
+        app.log.logger.capture = logger::CaptureFilter::default();
+        push(&app, 3, "/gone", "410");
+        app.sync_logger();
+        assert_eq!(paths(&app), vec!["/ok", "/gone"]);
+        // Switched off, the rules do nothing.
+        app.log.logger.capture.by_status_code.capture_2xx = false;
+        app.log.logger.capture.capture_enabled = false;
+        push(&app, 4, "/again", "200");
+        app.sync_logger();
+        assert_eq!(paths(&app), vec!["/ok", "/gone", "/again"]);
     }
 
     #[test]

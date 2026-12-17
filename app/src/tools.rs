@@ -900,6 +900,213 @@ pub fn connection_timeouts(ui: &mut Ui) {
     }
 }
 
+/// Settings > Network > Connections > Platform authentication: the
+/// credentials WebProbe itself presents to destination servers.
+pub fn platform_authentication(app: &mut App, ui: &mut Ui) {
+    use webprobe_core::net::platform_auth;
+    ui.label(
+        RichText::new("Platform authentication")
+            .color(theme::ink())
+            .size(14.0)
+            .strong(),
+    );
+    hint(
+        ui,
+        "When a server answers 401 and asks for Basic or digest authentication, a request to a \
+         matching host (exact, * or *.example.com) is sent again with the row's credential, and \
+         later requests to that server carry it from the start. NTLM rows are kept and not \
+         used. Passwords are saved in the project file.",
+    );
+    let before = platform_auth::settings(&app.shared);
+    let mut now = before.clone();
+    ui.checkbox(
+        &mut now.do_platform_authentication,
+        "Do platform authentication",
+    );
+    let mut remove = None;
+    egui::Grid::new("platform_authentication")
+        .num_columns(6)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            for (i, row) in now.credentials.iter_mut().enumerate() {
+                ui.checkbox(&mut row.enabled, "").on_hover_text("Enabled");
+                ui.add(
+                    egui::TextEdit::singleline(&mut row.destination_host)
+                        .hint_text("destination host")
+                        .desired_width(180.0)
+                        .font(egui::TextStyle::Monospace),
+                );
+                egui::ComboBox::from_id_salt(("platform_auth_type", i))
+                    .width(80.0)
+                    .selected_text(row.auth_type.clone())
+                    .show_ui(ui, |ui| {
+                        for kind in ["basic", "NTLM_V2", "NTLM_V1", "digest"] {
+                            ui.selectable_value(&mut row.auth_type, kind.to_string(), kind);
+                        }
+                    });
+                ui.add(
+                    egui::TextEdit::singleline(&mut row.username)
+                        .hint_text("username")
+                        .desired_width(120.0),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut row.password)
+                        .hint_text("password")
+                        .password(true)
+                        .desired_width(120.0),
+                );
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(i);
+                }
+                ui.end_row();
+            }
+        });
+    if let Some(i) = remove {
+        now.credentials.remove(i);
+    }
+    if ui.button("Add").clicked() {
+        now.credentials.push(platform_auth::Credential::default());
+    }
+    if now != before {
+        platform_auth::set(&app.shared, now);
+    }
+}
+
+/// Settings > Project > Logging: the files each tool's requests and
+/// responses are appended to.
+pub fn traffic_logging(app: &mut App, ui: &mut Ui) {
+    use webprobe_core::traffic_log;
+    hint(
+        ui,
+        "Every request or response a tool sends or receives is appended to the file named for \
+         it; \"All tools\" takes every tool's. Leave a field blank to log nothing. The files hold \
+         whatever credentials the traffic carries and are created readable by you only.",
+    );
+    let before = traffic_log::settings(&app.shared);
+    let mut now = before.clone();
+    egui::Grid::new("traffic_logging")
+        .num_columns(3)
+        .spacing([12.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("");
+            ui.label(RichText::new("Requests").size(12.5).strong());
+            ui.label(RichText::new("Responses").size(12.5).strong());
+            ui.end_row();
+            let (rq, rs) = (&mut now.requests, &mut now.responses);
+            let rows: [(&str, &mut String, &mut String); 7] = [
+                ("All tools", &mut rq.all_tools, &mut rs.all_tools),
+                ("Proxy", &mut rq.proxy, &mut rs.proxy),
+                ("Scanner", &mut rq.scanner, &mut rs.scanner),
+                ("Intruder", &mut rq.intruder, &mut rs.intruder),
+                ("Repeater", &mut rq.repeater, &mut rs.repeater),
+                ("Sequencer", &mut rq.sequencer, &mut rs.sequencer),
+                ("Extensions", &mut rq.extender, &mut rs.extender),
+            ];
+            for (label, request, response) in rows {
+                ui.label(RichText::new(label).size(12.5).color(theme::ink_dim()));
+                for file in [request, response] {
+                    ui.add(
+                        egui::TextEdit::singleline(file)
+                            .hint_text("/path/to/file.log")
+                            .desired_width(240.0)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                }
+                ui.end_row();
+            }
+        });
+    if now != before {
+        traffic_log::set(&app.shared, now);
+    }
+}
+
+/// `from` laid over `into`: objects merge key by key, anything else
+/// replaces what was there.
+fn merge_json(into: &mut serde_json::Value, from: &serde_json::Value) {
+    match (into, from) {
+        (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
+            for (k, v) in b {
+                merge_json(a.entry(k.clone()).or_insert(serde_json::Value::Null), v);
+            }
+        }
+        (slot, v) => *slot = v.clone(),
+    }
+}
+
+/// Settings > Network > Connections > Hostname resolution overrides: the
+/// rows that send a host to an address of your choosing instead of DNS's.
+pub fn hostname_resolution(ui: &mut Ui) {
+    use webprobe_core::dns;
+    ui.label(
+        RichText::new("Hostname resolution overrides")
+            .color(theme::ink())
+            .size(14.0)
+            .strong(),
+    );
+    hint(
+        ui,
+        "Requests to a listed hostname connect to its IP address instead of the one DNS gives. \
+         A row applies when it is enabled and its address is a valid IPv4 or IPv6 address.",
+    );
+    let before = dns::hostname_overrides();
+    let mut rows = before.clone();
+    let mut remove = None;
+    egui::Grid::new("hostname_resolution")
+        .num_columns(4)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            for (i, row) in rows.iter_mut().enumerate() {
+                ui.checkbox(&mut row.enabled, "").on_hover_text("Enabled");
+                ui.add(
+                    egui::TextEdit::singleline(&mut row.hostname)
+                        .hint_text("hostname")
+                        .desired_width(220.0)
+                        .font(egui::TextStyle::Monospace),
+                );
+                let valid = row.ip_address.trim().is_empty()
+                    || dns::HostnameOverride {
+                        enabled: true,
+                        hostname: "x".into(),
+                        ip_address: row.ip_address.clone(),
+                    }
+                    .address()
+                    .is_some();
+                ui.add(
+                    egui::TextEdit::singleline(&mut row.ip_address)
+                        .hint_text("IP address")
+                        .desired_width(160.0)
+                        .font(egui::TextStyle::Monospace)
+                        .text_color(if valid {
+                            theme::ink()
+                        } else {
+                            theme::issue_colour("High")
+                        }),
+                )
+                .on_hover_text(if valid {
+                    "The address requests to this host connect to"
+                } else {
+                    "Not an IPv4 or IPv6 address: this row is not applied"
+                });
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(i);
+                }
+                ui.end_row();
+            }
+        });
+    if let Some(i) = remove {
+        rows.remove(i);
+    }
+    if ui.button("Add").clicked() {
+        rows.push(dns::HostnameOverride {
+            enabled: true,
+            ..Default::default()
+        });
+    }
+    if rows != before {
+        dns::set_hostname_overrides(rows);
+    }
+}
+
 /// A timeout field: seconds (fractions allowed) to ms; blank is zero
 /// (never). None for text that is not a number.
 pub(crate) fn parse_timeout_secs(text: &str) -> Option<u64> {
@@ -1319,6 +1526,18 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 &mut json,
                 &webprobe_core::dns::project_timeouts(),
             );
+            webprobe_core::burp_config::add_hostname_resolution_options(
+                &mut json,
+                &webprobe_core::dns::hostname_overrides(),
+            );
+            webprobe_core::burp_config::add_redirections_options(
+                &mut json,
+                &webprobe_core::net::redirections(&app.shared),
+            );
+            webprobe_core::burp_config::add_traffic_logging_options(
+                &mut json,
+                &webprobe_core::traffic_log::settings(&app.shared),
+            );
             webprobe_core::burp_config::add_repeater_options(
                 &mut json,
                 &app.rops.options_snapshot(),
@@ -1383,6 +1602,15 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                         }
                     }}),
                 );
+                // The capture rules, in Burp's key names, beside the limits.
+                if let (Some(section), Ok(serde_json::Value::Object(rules))) = (
+                    root.get_mut("logger")
+                        .and_then(|l| l.get_mut("capture_filter"))
+                        .and_then(serde_json::Value::as_object_mut),
+                    serde_json::to_value(&l.capture),
+                ) {
+                    section.extend(rules);
+                }
             }
             // Burp's layout and printing (sections under project_options).
             webprobe_core::burp_config::nest_project_options(&mut json);
@@ -1449,6 +1677,26 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     {
                         webprobe_core::dns::set_project_timeouts(t);
                     }
+                    if let Some(rows) = webprobe_core::burp_config::hostname_resolution_from_options(
+                        &json, &mut notes,
+                    ) {
+                        webprobe_core::dns::set_hostname_overrides(rows);
+                    }
+                    webprobe_core::burp_config::apply_platform_auth_options(
+                        &json,
+                        &app.shared,
+                        &mut notes,
+                    );
+                    if let Some(r) =
+                        webprobe_core::burp_config::redirections_from_options(&json, &mut notes)
+                    {
+                        webprobe_core::net::set_redirections(&app.shared, r);
+                    }
+                    if let Some(logging) =
+                        webprobe_core::burp_config::traffic_logging_from_options(&json, &mut notes)
+                    {
+                        webprobe_core::traffic_log::set(&app.shared, logging);
+                    }
                     if let Some(f) = json
                         .pointer("/proxy/http_history_display_filter")
                         .or_else(|| json.pointer("/project_options/proxy/http_history_display_filter"))
@@ -1478,6 +1726,16 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                             .pointer("/logger/capture_filter")
                             .or_else(|| json.pointer("/project_options/logger/capture_filter"));
                         let l = &mut app.log.logger;
+                        // The capture rules: the keys the file names
+                        // change, the rest stay as they are.
+                        if let Some(rules) = cf.and_then(serde_json::Value::as_object) {
+                            let mut merged = serde_json::to_value(&l.capture).unwrap_or_default();
+                            merge_json(&mut merged, &serde_json::Value::Object(rules.clone()));
+                            match serde_json::from_value(merged) {
+                                Ok(capture) => l.capture = capture,
+                                Err(e) => notes.push(format!("logger.capture_filter: {e}; rules ignored")),
+                            }
+                        }
                         if let Some(mb) = cf.and_then(|c| c.get("capture_memory_limit_mb")).and_then(serde_json::Value::as_u64) {
                             l.memory_limit = usize::try_from(mb).unwrap_or(usize::MAX / (1024 * 1024)).saturating_mul(1024 * 1024);
                         }
@@ -1575,6 +1833,15 @@ pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 &app.shared.egress.upstream.lock(),
                 &mut conn_notes,
             );
+            let mut connections = connections;
+            if let Some(c) = connections.as_object_mut() {
+                c.insert(
+                    "platform_authentication".to_string(),
+                    webprobe_core::burp_config::export_platform_auth(
+                        &webprobe_core::net::platform_auth::settings(&app.shared),
+                    ),
+                );
+            }
             if let Some(user) = json.get_mut("user_options").and_then(serde_json::Value::as_object_mut) {
                 user.insert("connections".to_string(), connections);
             }
@@ -2039,6 +2306,29 @@ mod save_restore_tests {
     /// < > history, the Logger rows' tool and history link, the Decoder's
     /// conversion stages, the Intruder attack's rows and Repeater's send
     /// options.
+    #[test]
+    fn a_burp_logger_capture_section_lays_over_the_capture_rules() {
+        use crate::logger::CaptureFilter;
+        let mut current = CaptureFilter::default();
+        current.by_status_code.capture_5xx = false;
+        // Burp 2026.11.3's section carries keys beside the rules (limits,
+        // filter mode); they are read elsewhere and ignored here.
+        let burp = serde_json::json!({
+            "by_request_type": {"capture_only_in_scope_items": true},
+            "by_tool": {"dropped": ["Scanner"]},
+            "capture_memory_limit_mb": 100,
+            "limit_request_response_size": {"capture_requests_up_to": "1MB"},
+            "filter_mode": "SETTINGS"
+        });
+        let mut merged = serde_json::to_value(&current).unwrap();
+        merge_json(&mut merged, &burp);
+        let read: CaptureFilter = serde_json::from_value(merged).unwrap();
+        assert!(read.by_request_type.capture_only_in_scope_items);
+        assert_eq!(read.by_tool.dropped, vec!["Scanner"]);
+        assert!(!read.by_status_code.capture_5xx, "an unnamed key stays");
+        assert!(read.by_status_code.capture_2xx && read.capture_enabled);
+    }
+
     #[test]
     fn repeater_history_logger_source_decoder_and_intruder_rows_round_trip() {
         use std::sync::Arc;

@@ -1632,6 +1632,8 @@ pub fn dispatch(
             crate::burp_config::add_cookie_jar_options(&mut all, &shared.session.cookie_jar.lock().update_from);
             // connections.timeouts, as the desktop's project options export.
             crate::burp_config::add_timeouts_options(&mut all, &webprobe_support::dns::project_timeouts());
+            crate::burp_config::add_hostname_resolution_options(&mut all, &webprobe_support::dns::hostname_overrides());
+            crate::burp_config::add_traffic_logging_options(&mut all, &crate::traffic_log::settings(shared));
             // No `repeater` section: Burp's Montoya export has none (the
             // corpus pins it, montoya_runtime_services_match_burp); an
             // import that carries one is still applied.
@@ -1859,6 +1861,23 @@ pub fn dispatch(
                     t.connect_timeout, t.normal_timeout, t.open_ended_response_timeout
                 ));
                 webprobe_support::dns::set_project_timeouts(t);
+            }
+            if let Some(rows) = crate::burp_config::hostname_resolution_from_options(&tree, &mut notes) {
+                switch_parts.push(format!("hostname resolution overrides: {}", rows.len()));
+                webprobe_support::dns::set_hostname_overrides(rows);
+            }
+            if let Some(r) = crate::burp_config::redirections_from_options(&tree, &mut notes) {
+                switch_parts.push("redirection types".to_string());
+                crate::net::set_redirections(shared, r);
+            }
+            // Not applied from here: it would let whoever sends the options
+            // (an extension, an API or MCP caller) have traffic written to
+            // a file of their choosing. The desktop import and a headless
+            // --config-file apply it.
+            if crate::burp_config::traffic_logging_from_options(&tree, &mut notes)
+                .is_some_and(|l| l != crate::traffic_log::settings(shared))
+            {
+                notes.push("misc.logging is not applied by this import; set it in Settings > Project > Logging or a --config-file".to_string());
             }
             {
                 let slot = crate::burp_config::repeater_state(shared);

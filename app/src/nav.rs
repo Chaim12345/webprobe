@@ -40,6 +40,7 @@ pub enum SettingsPane {
     Scope,
     Collaborator,
     Tasks,
+    Logging,
     Network,
     Suite,
     Extensions,

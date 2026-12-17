@@ -151,7 +151,7 @@ and resource pools are not offered through it.
 | `list_findings` | All confirmed findings in this task. |
 | `logger_rows` | What the tools sent (Repeater, Intruder, Scanner, extensions, the API's own sends), oldest first: the last 5000 exchanges a window-less instance keeps for the Logger. In the desktop app the Logger tab collects them, so this is empty there. tool and host filter; with messages true each row carries its request and response text. |
 | `node_detail` | Full detail and evidence for one graph node. |
-| `options_export` | The project settings WebProbe models, as Burp's project options JSON (proxy listener, HTTP, match and replace, scope, interception rules, response modification, sessions, timeouts). paths narrows it, e.g. ["proxy.match_replace_rules"]. |
+| `options_export` | The project settings WebProbe models, as Burp's project options JSON (proxy listener, HTTP, match and replace, scope, interception rules, response modification, sessions, timeouts, hostname resolution overrides, traffic logging files). paths narrows it, e.g. ["proxy.match_replace_rules"]. |
 | `options_import` | Apply Burp project options JSON to this session. Only the keys present change. Returns the event-log lines the import wrote, which name every setting that was applied, skipped or not modelled. |
 | `organizer_add` | Send a proxy history exchange to the Organizer. Returns the new item's id. |
 | `organizer_list` | The Organizer's items: id, name, tool, status, note, host and message sizes. |

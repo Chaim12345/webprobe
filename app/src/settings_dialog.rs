@@ -87,6 +87,13 @@ pub const PAGES: &[PageDef] = &[
         keywords: "scan speed accuracy live passive audit crawl scanner concurrency resource pool delay throttle back-off backoff 429 503",
     },
     PageDef {
+        group: "Project",
+        label: "Logging",
+        pane: SettingsPane::Logging,
+        kind: Kind::Project,
+        keywords: "logging log requests responses file traffic",
+    },
+    PageDef {
         group: "Sessions",
         label: "Sessions",
         pane: SettingsPane::Sessions,
@@ -322,11 +329,19 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
             ui.add_space(10.0);
             scan_configuration(app, ui);
         }
+        SettingsPane::Logging => {
+            title(ui, "Logging");
+            crate::tools::traffic_logging(app, ui);
+        }
         SettingsPane::Network => {
             title(ui, "Connections");
             crate::tools::upstream_options(app, ui);
             ui.add_space(14.0);
             crate::tools::connection_timeouts(ui);
+            ui.add_space(10.0);
+            crate::tools::hostname_resolution(ui);
+            ui.add_space(10.0);
+            crate::tools::platform_authentication(app, ui);
             ui.add_space(14.0);
             title(ui, "TLS");
             crate::tools::client_certificates(app, ui);
@@ -452,7 +467,12 @@ fn manage_menu(app: &mut App, ui: &mut Ui) {
             .map_err(|e| e.to_string())
             .and_then(|settings| {
                 let current = snapshot(app)?;
-                install(app, &crate::project::apply_settings(&current, &settings))
+                // Installing settings resets traffic logging, as opening a
+                // project does; what this session set stays in force.
+                let logging = webprobe_core::traffic_log::settings(&app.shared);
+                let installed = install(app, &crate::project::apply_settings(&current, &settings));
+                webprobe_core::traffic_log::set(&app.shared, logging);
+                installed
             });
         match result {
             Ok(()) => toast(
@@ -942,6 +962,7 @@ mod tests {
                 "Scope",
                 "Collaborator",
                 "Tasks",
+                "Logging",
                 "Sessions",
                 "Connections"
             ]

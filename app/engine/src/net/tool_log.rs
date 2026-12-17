@@ -358,6 +358,22 @@ pub fn log_tool_exchange(
     up: &Upstream,
 ) {
     let Some(tool) = ctx.tool else {
+        // An extension's own send has no tool of the suite; it is still
+        // traffic the log files are asked for.
+        if ctx.extension_send {
+            crate::traffic_log::record(
+                shared,
+                &crate::traffic_log::Exchange {
+                    tool: "Extensions",
+                    https,
+                    host,
+                    port,
+                    ip: "",
+                    request,
+                    response: up.resp.as_deref(),
+                },
+            );
+        }
         return;
     };
     // #1028: live tasks the user added for Repeater or Intruder traffic.
@@ -376,6 +392,18 @@ pub fn log_tool_exchange(
             shared.scan.run().errors.fetch_add(1, Ordering::SeqCst);
         }
     }
+    crate::traffic_log::record(
+        shared,
+        &crate::traffic_log::Exchange {
+            tool,
+            https,
+            host,
+            port,
+            ip: "",
+            request,
+            response: up.resp.as_deref(),
+        },
+    );
     let first = request.split(|b| *b == b'\n').next().unwrap_or_default();
     let first = String::from_utf8_lossy(first);
     let mut words = first.split_whitespace();

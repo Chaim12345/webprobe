@@ -155,6 +155,9 @@ pub fn process_resolver() -> Result<&'static Resolver, ResolveError> {
     RESOLVER
         .get_or_init(|| {
             Resolver::with_lookup(Arc::new(|host, port| {
+                if let Some(ip) = webprobe_support::dns::overridden(host) {
+                    return Ok(vec![std::net::SocketAddr::new(ip, port)]);
+                }
                 (host, port)
                     .to_socket_addrs()
                     .map(|i| i.take(ADDRESSES + 1).collect())

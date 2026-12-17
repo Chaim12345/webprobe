@@ -430,6 +430,15 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             let t = webprobe_core::dns::project_timeouts();
             (t != webprobe_core::dns::Timeouts::default()).then_some(t)
         },
+        hostname_resolution: webprobe_core::dns::hostname_overrides(),
+        platform_authentication: {
+            let auth = webprobe_core::net::platform_auth::settings(&app.shared);
+            (auth != Default::default()).then_some(auth)
+        },
+        traffic_logging: {
+            let logging = webprobe_core::traffic_log::settings(&app.shared);
+            (!logging.is_empty()).then_some(logging)
+        },
         cookie_jar: locked_cookie_jar,
         intercept_rules: locked_intercept_rules,
         session_rules: locked_session_rules,
@@ -621,6 +630,7 @@ pub fn project_snapshot(app: &mut App) -> project::ProjectData {
             status_class: app.log.filter.status_class,
             mime: app.log.filter.mime.clone(),
             logging_on: app.log.on,
+            capture: (!app.log.logger.capture.is_default()).then(|| app.log.logger.capture.clone()),
         },
         site_filter: project::ProjectSiteFilter {
             text: app.target.site_filter.text.clone(),
@@ -1539,6 +1549,7 @@ fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: boo
             .max()
             .unwrap_or(0)
             + 1;
+        app.log.logger.capture = data.logger_filter.capture.clone().unwrap_or_default();
         app.log.seen = app
             .shared
             .history

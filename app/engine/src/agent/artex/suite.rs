@@ -90,7 +90,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         ToolSpec::new(
             "options_export",
-            "The project settings WebProbe models, as Burp's project options JSON (proxy listener, HTTP, match and replace, scope, interception rules, response modification, sessions, timeouts). paths narrows it, e.g. [\"proxy.match_replace_rules\"].",
+            "The project settings WebProbe models, as Burp's project options JSON (proxy listener, HTTP, match and replace, scope, interception rules, response modification, sessions, timeouts, hostname resolution overrides, traffic logging files). paths narrows it, e.g. [\"proxy.match_replace_rules\"].",
             schema(
                 json!({"paths": {"type": "array", "items": {"type": "string"}, "description": "dotted option paths; all when empty"}}),
                 &[],

@@ -999,6 +999,10 @@ impl<W: Write> webprobe_support::streaming::ResponseSink for ProxySink<'_, W> {
         webprobe_support::streaming::BodyMode::Stream
     }
 
+    fn streamed(&self) -> bool {
+        self.head.is_some()
+    }
+
     fn wire(&mut self, bytes: &[u8]) -> std::io::Result<()> {
         if bytes.is_empty() {
             return Ok(());

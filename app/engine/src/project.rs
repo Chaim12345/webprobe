@@ -2541,6 +2541,10 @@ pub struct ProjectLoggerFilter {
     pub mime: String,
     #[serde(default = "yes")]
     pub logging_on: bool,
+    /// The Logger's capture filter (Burp's `logger.capture_filter` rules);
+    /// absent for the defaults, which capture everything.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<webprobe_support::logger::CaptureFilter>,
 }
 
 impl Default for ProjectLoggerFilter {
@@ -2551,6 +2555,7 @@ impl Default for ProjectLoggerFilter {
             status_class: None,
             mime: String::new(),
             logging_on: true,
+            capture: None,
         }
     }
 }
@@ -2779,6 +2784,18 @@ pub struct ProjectData {
     /// (`connections.timeouts`, ms). Absent: Burp's defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub connection_timeouts: Option<webprobe_support::dns::Timeouts>,
+    /// Settings > Network > Connections > Hostname resolution overrides,
+    /// in Burp's key names (`dns.hostname_resolution`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hostname_resolution: Vec<webprobe_support::dns::HostnameOverride>,
+    /// Settings > Network > Connections > Platform authentication
+    /// (`connections.platform_authentication`). Absent: none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform_authentication: Option<crate::net::platform_auth::PlatformAuth>,
+    /// Settings > Project > Logging (`misc.logging`): the files requests
+    /// and responses are appended to, per tool. Absent: nothing is logged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub traffic_logging: Option<crate::traffic_log::TrafficLogging>,
     #[serde(default)]
     pub session_rules: Vec<ProjectSessionRule>,
     /// The session-handling cookie jar; absent in older files, which load
@@ -2925,6 +2942,9 @@ impl Default for ProjectData {
             scope_advanced: Vec::new(),
             out_of_scope_requests: None,
             connection_timeouts: None,
+            hostname_resolution: Vec::new(),
+            traffic_logging: None,
+            platform_authentication: None,
             session_rules: Vec::new(),
             cookie_jar: None,
             intercept_rules: None,
@@ -3178,6 +3198,9 @@ pub fn apply_settings(current: &ProjectData, settings: &ProjectData) -> ProjectD
         upstream: settings.upstream.clone(),
         upstream_rules: settings.upstream_rules.clone(),
         connection_timeouts: settings.connection_timeouts,
+        hostname_resolution: settings.hostname_resolution.clone(),
+        traffic_logging: settings.traffic_logging.clone(),
+        platform_authentication: settings.platform_authentication.clone(),
         listener_port: settings.listener_port,
         scanner: settings.scanner.clone(),
         proxy: settings.proxy.clone(),
@@ -3658,6 +3681,21 @@ pub fn apply_engine_settings(shared: &crate::net::Shared, data: &ProjectData) ->
             .unwrap_or_default(),
     );
     webprobe_support::dns::set_project_timeouts(data.connection_timeouts.unwrap_or_default());
+    webprobe_support::dns::set_hostname_overrides(data.hostname_resolution.clone());
+    // The log files a project names are not written to: opening
+    // someone else's project must not start copying traffic (credentials
+    // included) to paths that file chose. The settings page, an options
+    // import in the desktop app and --config-file put logging in force.
+    crate::traffic_log::set(shared, Default::default());
+    if data.traffic_logging.as_ref().is_some_and(|l| !l.is_empty()) {
+        shared.log(
+            "this project names traffic log files; logging stays off until it is set in Settings > Project > Logging or by --config-file",
+        );
+    }
+    crate::net::platform_auth::set(
+        shared,
+        data.platform_authentication.clone().unwrap_or_default(),
+    );
     *shared.mr.request.lock() = rules_of(&data.match_request, "request");
     *shared.mr.response.lock() = rules_of(&data.match_response, "response");
     *shared.scope.lock() = crate::net::ScopeRules::with_advanced(
@@ -4609,6 +4647,9 @@ mod tests {
         ProjectData {
             out_of_scope_requests: None,
             connection_timeouts: None,
+            hostname_resolution: Vec::new(),
+            traffic_logging: None,
+            platform_authentication: None,
             audit_log: Vec::new(),
             intruder_tabs: Vec::new(),
             intruder_active: None,
@@ -5070,6 +5111,12 @@ mod tests {
                 status_class: Some(4),
                 mime: "json".into(),
                 logging_on: false,
+                capture: Some(webprobe_support::logger::CaptureFilter {
+                    by_tool: webprobe_support::logger::CaptureTool {
+                        dropped: vec!["Scanner".into()],
+                    },
+                    ..Default::default()
+                }),
             },
             site_filter: ProjectSiteFilter {
                 text: "shop".into(),
@@ -6670,6 +6717,41 @@ mod engine_restore_tests {
 
     /// Connection timeouts are saved in Burp's key names, and a file from
     /// before they were saved loads with Burp's defaults.
+    #[test]
+    fn hostname_resolution_overrides_are_saved_and_put_in_force() {
+        let rows = vec![webprobe_support::dns::HostnameOverride {
+            enabled: true,
+            hostname: "saved.override.invalid".into(),
+            ip_address: "192.0.2.9".into(),
+        }];
+        let data = ProjectData {
+            hostname_resolution: rows.clone(),
+            ..Default::default()
+        };
+        let json = serde_json::to_value(&data).unwrap();
+        assert_eq!(json["hostname_resolution"][0]["ip_address"], "192.0.2.9");
+        let back: ProjectData = serde_json::from_value(json).unwrap();
+        assert_eq!(back.hostname_resolution, rows);
+        // A project without any writes no key, and an older file loads.
+        let none = serde_json::to_value(ProjectData::default()).unwrap();
+        assert!(none.get("hostname_resolution").is_none());
+        let settings = apply_settings(&ProjectData::default(), &back);
+        assert_eq!(settings.hostname_resolution, rows);
+    }
+
+    #[test]
+    fn opening_a_project_does_not_start_logging_traffic_to_its_files() {
+        let mut logging = crate::traffic_log::TrafficLogging::default();
+        logging.requests.all_tools = "/tmp/someone-elses-choice.log".into();
+        let data = ProjectData {
+            traffic_logging: Some(logging),
+            ..Default::default()
+        };
+        let shared = crate::net::Shared::in_memory();
+        apply_engine_settings(&shared, &data);
+        assert!(crate::traffic_log::settings(&shared).is_empty());
+    }
+
     #[test]
     fn connection_timeouts_are_saved_and_an_older_file_has_none() {
         let t = webprobe_support::dns::Timeouts {

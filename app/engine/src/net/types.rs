@@ -132,6 +132,11 @@ pub(crate) fn host_ip(shared: &Shared, host: &str) -> HostIp {
         remember(shared, host, &ip);
         return HostIp::Known(ip);
     }
+    // A hostname resolution override is the address the connect uses; it
+    // is not cached, so taking the row out shows DNS's answer again.
+    if let Some(ip) = webprobe_support::dns::overridden(host) {
+        return HostIp::Known(ip.to_string());
+    }
     drain_dns(shared);
     let slot = ip_cache(shared);
     let cache = slot.lock();

@@ -190,6 +190,12 @@ pub trait ResponseSink {
     /// Streaming: what arrived so far was handed over and the reader is
     /// about to wait for more (a moment to show it).
     fn flush(&mut self) {}
+    /// True once this sink has taken a response as a streaming one: what
+    /// it was given has gone on (to the client), so the exchange cannot be
+    /// made again behind its back.
+    fn streamed(&self) -> bool {
+        false
+    }
 }
 
 /// Incremental chunked-body parser with bounded state: chunk data is
@@ -515,6 +521,9 @@ impl ResponseSink for LiveSink<'_> {
     }
     fn wire(&mut self, _: &[u8]) -> std::io::Result<()> {
         Ok(())
+    }
+    fn streamed(&self) -> bool {
+        self.streaming
     }
     fn payload(&mut self, bytes: &[u8]) {
         let room = LIVE_MAX.saturating_sub(self.shown.len());

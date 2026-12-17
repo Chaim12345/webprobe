@@ -778,13 +778,113 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
     logger_view_of(app, ui, None);
 }
 
+/// The Logger's capture filter settings (Burp's "Capture filter" window):
+/// which exchanges become rows at all. Changes apply to traffic from now on;
+/// rows already captured stay.
+fn capture_filter_menu(ui: &mut Ui, f: &mut crate::logger::CaptureFilter) {
+    egui::menu::MenuButton::new("Capture filter")
+        .config(
+            egui::menu::MenuConfig::new()
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+        )
+        .ui(ui, |ui| {
+            ui.set_min_width(300.0);
+            ui.checkbox(&mut f.capture_enabled, "Apply the capture filter");
+            ui.add_enabled_ui(f.capture_enabled, |ui| {
+                ui.separator();
+                ui.label(RichText::new("By request type").strong());
+                let t = &mut f.by_request_type;
+                ui.checkbox(
+                    &mut t.capture_only_in_scope_items,
+                    "Capture only in-scope items",
+                );
+                ui.checkbox(
+                    &mut t.capture_only_parameterized_requests,
+                    "Capture only parameterized requests",
+                );
+                ui.checkbox(
+                    &mut t.discard_items_without_responses,
+                    "Discard items without responses",
+                );
+                ui.separator();
+                ui.label(RichText::new("By MIME type").strong());
+                let m = &mut f.by_mime_type;
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut m.capture_html, "HTML");
+                    ui.checkbox(&mut m.capture_script, "Script");
+                    ui.checkbox(&mut m.capture_xml, "XML");
+                    ui.checkbox(&mut m.capture_css, "CSS");
+                    ui.checkbox(&mut m.capture_other_text, "Other text");
+                    ui.checkbox(&mut m.capture_images, "Images");
+                    ui.checkbox(&mut m.capture_flash, "Flash");
+                    ui.checkbox(&mut m.capture_other_binary, "Other binary");
+                });
+                ui.separator();
+                ui.label(RichText::new("By status code").strong());
+                let s = &mut f.by_status_code;
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut s.capture_2xx, "2xx");
+                    ui.checkbox(&mut s.capture_3xx, "3xx");
+                    ui.checkbox(&mut s.capture_4xx, "4xx");
+                    ui.checkbox(&mut s.capture_5xx, "5xx");
+                });
+                ui.separator();
+                ui.label(RichText::new("By tool").strong());
+                ui.horizontal_wrapped(|ui| {
+                    for tool in [
+                        "Proxy",
+                        "Repeater",
+                        "Intruder",
+                        "Scanner",
+                        "Sequencer",
+                        "Target",
+                        "Session",
+                        "Extensions",
+                    ] {
+                        let at = f
+                            .by_tool
+                            .dropped
+                            .iter()
+                            .position(|t| t.trim().eq_ignore_ascii_case(tool));
+                        let mut captured = at.is_none();
+                        if ui.checkbox(&mut captured, tool).changed() {
+                            match at {
+                                Some(i) => {
+                                    f.by_tool.dropped.remove(i);
+                                }
+                                None => f.by_tool.dropped.push(tool.to_string()),
+                            }
+                        }
+                    }
+                });
+                ui.separator();
+                ui.label(RichText::new("By search term").strong());
+                let q = &mut f.by_search;
+                ui.add(
+                    egui::TextEdit::singleline(&mut q.term)
+                        .hint_text("Capture only items containing")
+                        .desired_width(280.0),
+                );
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut q.regex, "Regex");
+                    ui.checkbox(&mut q.case_sensitive, "Case sensitive");
+                    ui.checkbox(&mut q.negative_search, "Negative search");
+                });
+            });
+            ui.separator();
+            if ui.button("Restore defaults").clicked() {
+                *f = crate::logger::CaptureFilter::default();
+            }
+        });
+}
+
 /// The Logger, or with `task` a scan task's own Logger on the Dashboard:
 /// only the rows that task's Scanner sent, as Burp scopes it.
 pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
     // Burp's Logger (live 52685): a capture-filter bar with the "Logging on"
     // switch, then the log table and the message panes.
     ui.horizontal(|ui| {
-        let w = (ui.available_width() - 670.0).max(120.0);
+        let w = (ui.available_width() - 760.0).max(120.0);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 20.0), egui::Sense::hover());
         ui.painter().rect(
             rect,
@@ -860,6 +960,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                 .desired_width(70.0),
         );
         ui.add_space(6.0);
+        capture_filter_menu(ui, &mut app.log.logger.capture);
         ui.add(crate::history_filter::toggle(&mut app.log.on));
         ui.label(
             RichText::new("Logging on")
