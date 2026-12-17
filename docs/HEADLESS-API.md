@@ -1,0 +1,175 @@
+# Driving WebProbe without the window
+
+Everything below works with no desktop UI: a script, a CI job or an AI
+agent can start WebProbe, send traffic through it, scan, read the results
+and write a report. There is one tool catalog, and four ways to reach it.
+The same tools, with the same names and arguments, are behind all four.
+
+| Way in | Start it | Use it for |
+|---|---|---|
+| REST API | `webprobe-headless api --port 8090 --key-env WEBPROBE_API_KEY --proxy-port 8080` | A long-lived instance that clients call over HTTP. |
+| MCP server | `webprobe-headless mcp` or `webprobe-mcp` | An MCP client (an AI agent host) that speaks JSON-RPC on standard input and output. |
+| CLI | `webprobe-headless tool NAME '{"arg": 1}' --api http://127.0.0.1:8090 --key-env WEBPROBE_API_KEY` | Shell scripts. Without `--api` the tool runs in a session that lasts for the one call. |
+| SDK | Python: `app/sdk/python/webprobe.py`. Rust: the `webprobe-sdk` crate (`app/sdk`). | Programs. Both are thin clients of the REST API. |
+
+`webprobe-headless proxy` and `webprobe-headless scan` remain the one-shot
+commands for a plain proxy run or a CI scan (`docs/HEADLESS-CI.md`).
+
+## REST API
+
+The API listens on 127.0.0.1. The key is the first path segment, as in
+Burp's REST API; a request without it gets 403. Give the key with
+`--key-env NAME` so it is not on the command line. `--insecure` serves
+without a key, on loopback only.
+
+| Method and path | What it does |
+|---|---|
+| `GET /KEY/v0.1/tools` | The tool catalog: name, description and JSON Schema parameters of each tool. |
+| `POST /KEY/v0.1/tools/call` | Call one tool. Body: `{"tool": NAME, "args": {...}, "origins": [URL, ...]}`. |
+| `POST /KEY/v0.1/scan`, `GET /KEY/v0.1/scan/{task_id}` | Burp's scan endpoints. |
+| `GET /KEY/v0.1/dashboard/data` | The dashboard snapshot. |
+| `GET /KEY/v0.1/knowledge_base/issue_definitions` | The issue definitions. |
+| `GET /KEY/v0.1/openapi.json` | This API as an OpenAPI 3 document (`webprobe-headless openapi` prints it). |
+
+A tool call answers `{"ok", "tool", "content", "sends", "history"}`.
+`content` is the tool's result as text, JSON for most tools. `ok` is false
+when the tool reports an error.
+
+Two things to know:
+
+- **Origins bound the sending and reading tools.** `send_one`,
+  `repeater_send`, `intruder_attack`, `exchange_read`, `history_list`,
+  `history_search` and `scanner_passive` only touch hosts inside the
+  `origins` of the call, and with no origins they touch nothing. This is
+  the guard rail the built-in agent runs under. `history_rows` and
+  `history_read` are not bounded by it: they read what was captured and
+  send nothing.
+- **A target on a port other than 80 or 443 needs `scope_add_urls`.** The
+  sending tools reach such a port only through a scope rule that names it,
+  and a plain-text rule from `scope_add` does not. The sending tools also
+  report a refused send (for example `ScopeRejected`) in `content` with
+  `ok` true, so read the text.
+
+## MCP
+
+`webprobe-headless mcp` (or the `webprobe-mcp` binary) serves the catalog
+over MCP's stdio transport: `initialize`, `tools/list`, `tools/call`. A
+call may carry `_origins` (a list of URLs) and `_project` in its arguments;
+they are taken out before the tool sees them. A client configuration:
+
+```json
+{"mcpServers": {"webprobe": {"command": "webprobe-mcp"}}}
+```
+
+The MCP server holds its own session for as long as the client keeps it
+running: start the proxy with `proxy_start`, open a project with
+`project_open`.
+
+## Python SDK
+
+```python
+import os
+from webprobe import WebProbe
+
+wp = WebProbe("http://127.0.0.1:8090", key=os.environ["WEBPROBE_API_KEY"],
+              origins=["http://target.example:8000/"])
+wp.scope_add_urls(urls=["http://target.example:8000/"])
+task = wp.scan_start(urls=["http://target.example:8000/"])
+wp.wait_for_task(task["task_id"])
+for issue in wp.issues_list()["issues"]:
+    print(issue["severity"], issue["name"], issue["host"] + issue["path"])
+wp.report_write(path="/tmp/report.html")
+```
+
+Every tool is a method that takes its parameters as keyword arguments and
+returns the decoded result; a tool error raises `WebProbeError`. The file
+is one module with no dependencies, and `python3 webprobe.py TOOL [JSON]`
+is a small command line over it.
+
+## Who may call what
+
+The catalog is for a client that holds the API key or owns the process.
+The built-in AI agent is given the tools of its role and no others: a
+model that names a tool it was not offered is refused, so a task cannot
+rebind the proxy, replace the settings or write files.
+
+`project_save`, `project_open` and `report_write` read and write files as
+the WebProbe process. Do not expose the API beyond loopback without a key.
+
+## Not covered yet
+
+Extensions (load, unload), Collaborator payloads and polling, the Organizer,
+the Logger and Intruder beyond one small attack have no tools yet. The
+settings they depend on can still be set with `options_import`.
+
+## The tools
+
+| Tool | What it does |
+|---|---|
+| `add_hint` | Record a strategic hint for the planner. |
+| `add_intent` | Emit one exploration intent (a direction, not a finished test). Batch the highest-value directions in one call. |
+| `ca_certificate` | The proxy's CA certificate as PEM, for a client or browser to trust. |
+| `compare` | Compare two history exchanges by status, length and body bytes. |
+| `cookie_jar_clear` | Remove every cookie from the jar. |
+| `cookie_jar_list` | The session cookie jar: every cookie, and which tools update and use it. |
+| `cookie_jar_set` | Store a cookie in the jar from a Set-Cookie header value, as if host had sent it. |
+| `crawl_start` | Queue a crawl (site-map discovery, no auditing) from one or more URLs. Returns the task id. |
+| `decode` | Run Decoder operations (comma-separated, e.g. base64-decode,url-decode) over input. |
+| `encode` | Run Decoder encode operations (comma-separated, e.g. base64-encode,url-encode) over input. |
+| `exchange_read` | Read one proxy exchange by id (bounded, redacted). |
+| `findings_write` | Write one issue into WebProbe's Issues list, citing history exchange ids this task touched. |
+| `get_worker_output` | The last result a worker wrote for one intent. |
+| `graph_overview` | The whole task situation: goals and states, open/running/done intents, recent facts and findings. |
+| `history_annotate` | Set or clear the comment and highlight of one proxy history item. |
+| `history_list` | Proxy history rows in task scope, newest first, metadata only. |
+| `history_read` | One proxy history item in full and unredacted: the request and the response as text, or as base64 with base64 true. max_bytes bounds each. |
+| `history_rows` | Proxy history as JSON, newest first, whatever the call's origins: id, time, method, host, port, path, status, sizes, comment and highlight. q keeps rows whose host or path contains it. |
+| `history_search` | Search request and response text across proxy history in task scope. |
+| `intercept_list` | Held intercept items: id, host, port, kind, method, URL and size. |
+| `intercept_release` | Forward or drop held items. With id, one item (optionally with an edited message); without id, all held items. |
+| `intercept_set` | Turn request/response interception on or off. |
+| `intruder_attack` | Run a small payload attack against one template; each request counts against the send budget. |
+| `issue_read` | One issue in full: detail, confidence, and the evidence requests and responses (each bounded). |
+| `issue_set_false_positive` | Mark an issue as a false positive, or clear the mark. |
+| `issues_list` | Issues currently in WebProbe's Issues list. |
+| `list_assets` | Hosts seen in proxy history and their request counts. |
+| `list_facts` | Facts recorded by workers, newest first. |
+| `list_findings` | All confirmed findings in this task. |
+| `node_detail` | Full detail and evidence for one graph node. |
+| `options_export` | The project settings WebProbe models, as Burp's project options JSON (proxy listener, HTTP, match and replace, scope, interception rules, response modification, sessions, timeouts). paths narrows it, e.g. ["proxy.match_replace_rules"]. |
+| `options_import` | Apply Burp project options JSON to this session. Only the keys present change. Returns the event-log lines the import wrote, which name every setting that was applied, skipped or not modelled. |
+| `project_info` | Project name, task id and counts of history, issues, repeaters and tasks. |
+| `project_open` | Load a project file's history, issues, site map, websockets, audit log and settings into this session. |
+| `project_save` | Save the current history, issues, site map, websockets and audit log to a project file. |
+| `prove_goal` | Mark one goal met, citing the evidence node id. |
+| `proxy_start` | Start the proxy listener on 127.0.0.1, or move a running one to another port. Port 0 asks the system for a free port. Returns the port it listens on. |
+| `proxy_status` | Whether the proxy listener is running, its port, whether interception is on and how many items are held. |
+| `record_fact` | Write one exploration fact back to the graph (summary + detail + confidence + evidence). |
+| `repeater_create` | Create a Repeater tab with a raw request. Returns the tab id. |
+| `repeater_delete` | Delete a Repeater tab by id. |
+| `repeater_list` | Open Repeater tabs and their targets. |
+| `repeater_send` | Send a raw request through the one-shot port under task scope, optionally from an existing Repeater tab. Records history. |
+| `report_finding` | Record a confirmed vulnerability with reproducible evidence. |
+| `report_write` | Write the Issues list as a report file: Burp's HTML report or XML issue export, SARIF 2.1.0, or JUnit XML. The format follows the file extension (.html, .xml, .sarif) unless format says otherwise; JUnit needs format "junit". |
+| `scan_cancel` | Cancel a task and stop its work. |
+| `scan_pause` | Pause a queued or running task. |
+| `scan_remove` | Remove a finished, cancelled or queued task from the list. |
+| `scan_resume` | Resume a paused task. |
+| `scan_start` | Queue an active scan. Pass history_ids to audit captured requests, or urls to fetch and crawl them first (audit_only audits just those URLs). Returns the task id. |
+| `scan_status` | One task's progress by id, or every task when no id is given. |
+| `scanner_passive` | Run the passive checks over one exchange; sends nothing. |
+| `scope_add` | Add a Target scope rule. |
+| `scope_add_urls` | Add URLs to the Target scope as Burp's Scope tab does: one advanced rule per URL (that protocol, host and port, every file under that path), and advanced scope control turned on. Use this for a target on a non-default port: the sending tools only reach such a port through a rule that names it. |
+| `scope_list` | The task scope snapshot. |
+| `scope_remove` | Remove every scope rule whose pattern matches exactly. |
+| `send_one` | Send one exact HTTP request to an in-scope host. Pass the request as "request" (plain text, preferred) or "request_b64" (base64). Every line must end with CRLF; a bare LF inside "request" is fixed for you. |
+| `sequencer_analyze` | Sequencer's analysis of a list of tokens: count, unique tokens, entropy per character, effective alphabet, chi-square and numeric statistics. |
+| `set_constraints` | Record an operation constraint (allow or deny). |
+| `set_goals` | Add goals the task must reach. |
+| `settings_get` | Current scan speed, accuracy, extra checks, concurrency, proxy port and interception state. |
+| `settings_set` | Set scan speed (0-2), accuracy (0-2), extra checks and concurrency. |
+| `sitemap` | Unique host and path entries seen in proxy history. |
+| `target_scope_list` | The Target scope: the simple rules (scope_add, scope_remove), the advanced rules (scope_add_urls) and which of the two lists decides. |
+| `tasks_list` | Scan, crawl and agent tasks with progress. |
+| `websocket_list` | WebSocket history rows, newest first: id, socket, host, direction, opcode and size. |
+| `websocket_read` | One WebSocket message by id (bounded). |

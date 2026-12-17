@@ -20,6 +20,7 @@ pub mod model;
 pub mod ops;
 pub mod roles;
 pub mod session;
+pub mod suite;
 pub mod tools;
 
 #[cfg(test)]

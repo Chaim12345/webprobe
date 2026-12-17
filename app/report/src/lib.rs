@@ -1,5 +1,7 @@
 //! webprobe-report: scan/history report generation (Stage A, issue #37).
 
+#[cfg(feature = "agent")]
+pub mod agent_tools;
 pub mod cvss;
 pub mod diff;
 pub mod junit;

@@ -180,7 +180,23 @@ impl<'a> Session<'a> {
                     return self.finish(ctx, Terminal::Cancelled, last_text);
                 }
                 ctx.sends_left = self.budgets.max_sends.saturating_sub(self.usage.sends);
-                let outcome = tools::execute(ctx, call);
+                // A model gets the tools of its role and no others: a name
+                // it was not offered is refused, whatever the catalog holds
+                // (the catalog also serves the REST API and the MCP server,
+                // which may rebind the proxy or replace the settings).
+                let offered = if settling {
+                    &self.settle_specs
+                } else {
+                    &self.specs
+                };
+                let outcome = if offered.iter().any(|spec| spec.name == call.name) {
+                    tools::execute(ctx, call)
+                } else {
+                    tools::ToolOutcome::err(format!(
+                        "tool {} is not available to this role",
+                        call.name
+                    ))
+                };
                 self.usage.sends += outcome.sends;
                 self.usage.bytes += outcome.content.len() as u64;
                 for id in &outcome.history {

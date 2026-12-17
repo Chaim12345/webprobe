@@ -17,6 +17,7 @@ webprobe-browser = { path = "browser" }
 webprobe-core = { path = "core" }
 webprobe-glenv = { path = "glenv" }
 webprobe-report = { path = "report" }
+webprobe-sdk = { path = "sdk" }
 webprobe-teamclient = { path = "teamclient" }
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "clipboard", "links", "accesskit"] }
 egui_glow = "0.38"
@@ -56,7 +57,7 @@ required-features = ["agent"]
 [features]
 # F-25: the Wasm extension sandbox, on by default (CEO ruling on #1348).
 # CI builds with and without it as a merge gate.
-default = ["wasm-ext"]
+default = ["wasm-ext", "agent"]
 wasm-ext = ["webprobe-core/wasm-ext"]
 # The egui-mcp UI-automation socket is opt-in (QA/CI): `--features mcp`.
 mcp = ["dep:egui-mcp-client", "dep:tokio", "eframe/inspection"]
@@ -67,9 +68,11 @@ test-ca = ["webprobe-core/test-ca"]
 # with it, the desktop offers it and the headless binary resolves project
 # key references through it (#1026); without it both use the in-memory store.
 keychain = ["webprobe-core/keychain"]
-# F-22: the agentic task support (part of #1314). Off by default for the
-# desktop and the headless binary; no new dependencies.
-agent = ["webprobe-core/agent"]
+# F-22: the agentic task support (part of #1314) and the tool catalog behind
+# `webprobe-headless tools|tool|openapi|mcp`, the REST API's tool endpoints
+# and `webprobe-mcp`. On by default (owner request, 2026-12-17): a client
+# must be able to drive WebProbe without the window. No new dependencies.
+agent = ["webprobe-core/agent", "webprobe-report/agent"]
 # F-26 (#1317): team-server item identity at capture and annotation
 # (docs/specs/F-26-collaboration-server-design.md). Off by default.
 f26 = ["webprobe-core/f26", "webprobe-teamclient/f26"]

@@ -600,3 +600,202 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
     assert_eq!(opened["ok"], true, "{opened}");
     let _ = std::fs::remove_file(&path);
 }
+
+/// The suite-control tools: the proxy listener starts and moves, the
+/// settings export and import in Burp's JSON, history annotations, issue
+/// detail and the false-positive mark, the cookie jar, Sequencer and the
+/// CA certificate.
+#[test]
+fn suite_tools_control_the_proxy_settings_and_stores() {
+    let shared = Shared::in_memory();
+    let call = |name: &str, args: serde_json::Value| {
+        let out = super::catalog::call(&shared, 1, "test", "goal", &[], name, args);
+        let content = out["content"].as_str().unwrap_or_default().to_string();
+        (
+            out["ok"] == true,
+            serde_json::from_str::<serde_json::Value>(&content)
+                .unwrap_or(serde_json::Value::String(content)),
+        )
+    };
+
+    // Proxy: start on a free port, ask again (no change), move to another.
+    shared
+        .listen
+        .proxy_port
+        .store(0, std::sync::atomic::Ordering::SeqCst);
+    let (ok, started) = call("proxy_start", json!({"port": 0}));
+    assert!(ok, "{started}");
+    let port = started["port"].as_u64().unwrap();
+    assert!(port > 0 && started["changed"] == true, "{started}");
+    assert!(std::net::TcpStream::connect(("127.0.0.1", port as u16)).is_ok());
+    let (ok, again) = call("proxy_start", json!({}));
+    assert!(
+        ok && again["changed"] == false && again["port"] == port,
+        "{again}"
+    );
+    let (ok, moved) = call("proxy_start", json!({"port": 0}));
+    assert!(ok && moved["changed"] == true, "{moved}");
+    let (ok, bad) = call("proxy_start", json!({"port": 70000}));
+    assert!(!ok, "{bad}");
+
+    // Settings: a switch set by import reads back from the export.
+    let (ok, imported) = call(
+        "options_import",
+        json!({"json": {"proxy": {"miscellaneous": {"use_http_10_in_requests_to_server": true}}}}),
+    );
+    assert!(ok && imported["applied"] == true, "{imported}");
+    assert!(crate::net::incoming_request_edits(&shared).http10_to_server);
+    let (ok, exported) = call("options_export", json!({"paths": ["proxy.miscellaneous"]}));
+    assert!(ok, "{exported}");
+    assert_eq!(
+        exported["proxy"]["miscellaneous"]["use_http_10_in_requests_to_server"], true,
+        "{exported}"
+    );
+    let (ok, refused) = call("options_import", json!({"json": "not json"}));
+    assert!(!ok, "{refused}");
+
+    // History annotations.
+    shared.history.push(crate::net::HistEntry {
+        id: 7,
+        host: "h".into(),
+        ..Default::default()
+    });
+    let (ok, out) = call(
+        "history_annotate",
+        json!({"id": 7, "comment": "look here", "highlight": "RED"}),
+    );
+    assert!(ok, "{out}");
+    let entry = shared.history.get(7).unwrap();
+    assert_eq!(entry.note.as_deref(), Some("look here"));
+    assert_eq!(entry.highlight, Some(0));
+    let (ok, rows) = call("history_rows", json!({"q": "H"}));
+    assert!(
+        ok && rows["total"] == 1 && rows["rows"][0]["comment"] == "look here",
+        "{rows}"
+    );
+    assert_eq!(rows["rows"][0]["highlight"], "RED", "{rows}");
+    assert_eq!(
+        call("history_rows", json!({"before_id": 7})).1["rows"],
+        json!([])
+    );
+    let (ok, read) = call("history_read", json!({"id": 7, "base64": true}));
+    assert!(ok && read["request"]["base64"] == "", "{read}");
+    assert!(!call("history_read", json!({"id": 8})).0);
+    let (ok, scope) = call("target_scope_list", json!({}));
+    assert!(ok && scope["rules"] == json!([]), "{scope}");
+    let (ok, added) = call(
+        "scope_add_urls",
+        json!({"urls": ["http://127.0.0.1:3052/", "not a url"]}),
+    );
+    assert!(
+        ok && added["added"] == 1 && added["not_urls"] == 1,
+        "{added}"
+    );
+    let (_, scope) = call("target_scope_list", json!({}));
+    assert_eq!(scope["advanced_mode"], true, "{scope}");
+    assert_eq!(scope["advanced_rules"][0]["port"], "^3052$", "{scope}");
+    assert!(
+        shared
+            .scope
+            .lock()
+            .include_names_port(false, "127.0.0.1", 3052, "/x")
+    );
+    let (ok, _) = call(
+        "history_annotate",
+        json!({"id": 7, "comment": "", "highlight": "none"}),
+    );
+    let entry = shared.history.get(7).unwrap();
+    assert!(ok && entry.note.is_none() && entry.highlight.is_none());
+    assert!(!call("history_annotate", json!({"id": 8, "comment": "x"})).0);
+    assert!(!call("history_annotate", json!({"id": 7, "highlight": "mauve"})).0);
+
+    // Issues.
+    shared.issues.lock().push(crate::scan::ScanIssue {
+        id: 3,
+        name: "Test issue".into(),
+        sev: "high".into(),
+        detail: "the detail".into(),
+        ..Default::default()
+    });
+    let (ok, issue) = call("issue_read", json!({"id": 3}));
+    assert!(ok && issue["detail"] == "the detail", "{issue}");
+    let (ok, _) = call("issue_set_false_positive", json!({"id": 3}));
+    assert!(ok && shared.issues.lock()[0].false_positive);
+    assert!(!call("issue_read", json!({"id": 4})).0);
+
+    // Cookie jar.
+    let (ok, out) = call(
+        "cookie_jar_set",
+        json!({"host": "example.test", "set_cookie": "sid=abc; Path=/"}),
+    );
+    assert!(ok, "{out}");
+    let (_, jar) = call("cookie_jar_list", json!({}));
+    assert_eq!(jar["cookies"][0]["name"], "sid", "{jar}");
+    let (_, cleared) = call("cookie_jar_clear", json!({}));
+    assert_eq!(cleared["removed"], 1);
+
+    // Sequencer, WebSockets and the CA.
+    let (ok, seq) = call("sequencer_analyze", json!({"tokens": ["aa", "ab", "aa"]}));
+    assert!(
+        ok && seq["token_count"] == 3 && seq["unique_tokens"] == 2,
+        "{seq}"
+    );
+    let (ok, ws) = call("websocket_list", json!({}));
+    assert!(ok && ws["total"] == 0, "{ws}");
+    assert!(!call("websocket_read", json!({"id": 1})).0);
+    let (ok, ca) = call("ca_certificate", json!({}));
+    assert!(
+        ok && ca["pem"].as_str().unwrap().contains("BEGIN CERTIFICATE"),
+        "{ca}"
+    );
+}
+
+/// A tool an upper crate registers is listed and dispatched like any other.
+#[test]
+fn a_registered_extra_tool_is_listed_and_called() {
+    super::suite::register_extra(
+        super::model::ToolSpec::new("test_extra_echo", "Echo.", json!({"type": "object"})),
+        |_, args| Ok(args.to_string()),
+    );
+    assert!(
+        super::catalog::specs()
+            .iter()
+            .any(|spec| spec.name == "test_extra_echo")
+    );
+    let shared = Shared::in_memory();
+    let out = super::catalog::call(
+        &shared,
+        1,
+        "t",
+        "g",
+        &[],
+        "test_extra_echo",
+        json!({"a": 1}),
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(out["content"], "{\"a\":1}");
+}
+
+/// A model gets its role's tools only: a catalog tool it was not offered
+/// (here one that would clear the cookie jar) is refused and does nothing.
+#[test]
+fn a_model_cannot_call_a_tool_outside_its_role() {
+    let shared = Shared::in_memory();
+    shared
+        .session
+        .cookie_jar
+        .lock()
+        .set_cookie("example.test", "/", "sid=abc", 0);
+    let model = ScriptedModel::new(vec![call("cookie_jar_clear", json!({})), say("done")]);
+    let mut coordinator = Coordinator::new(
+        &model,
+        &shared,
+        7,
+        "goal",
+        "test-project",
+        &["http://127.0.0.1:8080/".to_string()],
+    );
+    let outcome = coordinator.main_round("clear the jar");
+    assert_eq!(outcome.terminal, Terminal::Done);
+    assert_eq!(shared.session.cookie_jar.lock().cookies.len(), 1);
+}

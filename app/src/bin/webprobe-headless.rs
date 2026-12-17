@@ -80,6 +80,29 @@
 //!         comes from `--collaborator-token-env NAME` or
 //!         `--collaborator-token-file PATH`, never from the command line.
 //!
+//!     webprobe-headless api [--port N] [--key KEY | --key-env NAME] [--insecure]
+//!                           [--proxy-port N] [--project FILE]
+//!         Serve the REST API on 127.0.0.1 with no window: the tool catalog
+//!         (`GET /KEY/v0.1/tools`, `POST /KEY/v0.1/tools/call`), scans, the
+//!         dashboard snapshot and the OpenAPI document. --proxy-port also
+//!         starts the proxy listener and --project opens a project first;
+//!         a client can do both later with the `proxy_start` and
+//!         `project_open` tools. --key-env reads the key from the
+//!         environment, so it is not on the command line.
+//!
+//!     webprobe-headless tools | tool NAME [JSON] [--api URL [--key KEY | --key-env NAME]]
+//!         List the tool catalog, or call one tool with JSON arguments.
+//!         With --api the call goes to a running `api` (or desktop) instance
+//!         and works on its history, issues and settings; without it the
+//!         tool runs in a session that lasts for the one call.
+//!
+//!     webprobe-headless openapi [--server URL]
+//!         Print the REST API's OpenAPI 3 document.
+//!
+//!     webprobe-headless mcp
+//!         Serve the same tool catalog as a Model Context Protocol server
+//!         on standard input and output (`webprobe-mcp` is the same server).
+//!
 //! Burp's command line flags (R-15), accepted before or after the
 //! subcommand: --config-file FILE (project options JSON, repeatable,
 //! last wins), --user-config-file FILE (user options JSON, repeatable),
@@ -101,7 +124,7 @@ use webprobe_core::decoder_ops;
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--stored-dom] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--api-definition FILE]... [--api-base URL] [--burp-items FILE]... [--static-js] [--static-js-seconds N] [--stored-dom] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]\n  webprobe-headless tools\n  webprobe-headless tool NAME [JSON] [--origins URL]... [--project NAME]\n  webprobe-headless api [--port N] [--key KEY] [--insecure]\n  webprobe-headless openapi [--server URL]\n  webprobe-headless mcp\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--stored-dom] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--api-definition FILE]... [--api-base URL] [--burp-items FILE]... [--static-js] [--static-js-seconds N] [--stored-dom] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]\n  webprobe-headless tools [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless tool NAME [JSON] [--origins URL]... [--project NAME] [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless api [--port N] [--key KEY | --key-env NAME] [--insecure] [--proxy-port N] [--project FILE]\n  webprobe-headless openapi [--server URL]\n  webprobe-headless mcp\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -1869,15 +1892,47 @@ fn decode_cmd(mut args: Vec<String>) {
     }
 }
 
+/// `--api URL [--key KEY | --key-env NAME]`: the running instance a `tools`
+/// or `tool` command talks to, in place of a session of its own.
 #[cfg(feature = "agent")]
-fn tools_cmd() {
+fn remote_client(args: &mut Vec<String>) -> Option<webprobe_sdk::Client> {
+    let base = take_opt(args, "--api")?;
+    let key = match take_opt(args, "--key-env") {
+        Some(name) => std::env::var(&name).unwrap_or_else(|_| {
+            eprintln!("webprobe-headless: the environment variable {name} is not set");
+            std::process::exit(2);
+        }),
+        None => take_opt(args, "--key").unwrap_or_default(),
+    };
+    Some(webprobe_sdk::Client::new(base.trim_end_matches('/'), key))
+}
+
+/// Print a remote call's answer; a transport or HTTP failure exits 1.
+#[cfg(feature = "agent")]
+fn print_remote(result: Result<serde_json::Value, webprobe_sdk::Error>) {
+    match result {
+        Ok(value) => println!("{value}"),
+        Err(e) => {
+            eprintln!("webprobe-headless: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(feature = "agent")]
+fn tools_cmd(mut args: Vec<String>) {
+    if let Some(client) = remote_client(&mut args) {
+        return print_remote(client.tools());
+    }
     println!("{}", webprobe_core::agent::artex::catalog::list());
 }
 
 #[cfg(feature = "agent")]
 fn tool_cmd(mut args: Vec<String>) {
     if args.is_empty() {
-        eprintln!("usage: webprobe-headless tool NAME [JSON] [--origins URL]... [--project NAME]");
+        eprintln!(
+            "usage: webprobe-headless tool NAME [JSON] [--origins URL]... [--project NAME] [--api URL [--key KEY | --key-env NAME]]"
+        );
         std::process::exit(2);
     }
     let name = args.remove(0);
@@ -1885,12 +1940,18 @@ fn tool_cmd(mut args: Vec<String>) {
     while let Some(origin) = take_opt(&mut args, "--origins") {
         origins.push(origin);
     }
+    let remote = remote_client(&mut args);
     let project = take_opt(&mut args, "--project").unwrap_or_else(|| "cli".into());
     let payload = args.first().cloned().unwrap_or_else(|| "{}".into());
     let payload: serde_json::Value = serde_json::from_str(&payload).unwrap_or_else(|e| {
         eprintln!("invalid JSON arguments: {e}");
         std::process::exit(2);
     });
+    // With --api the tool runs in that instance, on its history, issues
+    // and settings; without it, in a session that lasts for this one call.
+    if let Some(client) = remote {
+        return print_remote(client.call_in_scope(&name, payload, &origins));
+    }
     let shared = net::Shared::new();
     let result = webprobe_core::agent::artex::catalog::call(
         &shared,
@@ -1909,8 +1970,21 @@ fn api_cmd(mut args: Vec<String>) {
     let port: u16 = take_opt(&mut args, "--port")
         .map(|p| p.parse().unwrap_or_else(|_| usage()))
         .unwrap_or(8080);
-    let key = take_opt(&mut args, "--key").unwrap_or_default();
+    // --key-env keeps the key off the command line, where other users of
+    // the machine could read it.
+    let key = match take_opt(&mut args, "--key-env") {
+        Some(name) => std::env::var(&name).unwrap_or_else(|_| {
+            usage_because(&format!("the environment variable {name} is not set"))
+        }),
+        None => take_opt(&mut args, "--key").unwrap_or_default(),
+    };
     let insecure = take_flag(&mut args, "--insecure");
+    let proxy_port: Option<u16> =
+        take_opt(&mut args, "--proxy-port").map(|p| p.parse().unwrap_or_else(|_| usage()));
+    let project_file = take_opt(&mut args, "--project");
+    if let Some(problem) = leftover_problem(&args, false) {
+        usage_because(&problem);
+    }
     let api = webprobe_core::burp_config::ApiConfig {
         enabled: true,
         port,
@@ -1923,6 +1997,38 @@ fn api_cmd(mut args: Vec<String>) {
         ..Default::default()
     };
     let shared = net::Shared::new();
+    // The same two steps a client can take later with the project_open and
+    // proxy_start tools, done before the API answers its first request.
+    #[cfg(feature = "agent")]
+    for (tool, args) in [
+        project_file.map(|path| ("project_open", serde_json::json!({ "path": path }))),
+        proxy_port.map(|port| ("proxy_start", serde_json::json!({ "port": port }))),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let out = webprobe_core::agent::artex::catalog::call(
+            &shared,
+            0,
+            "api",
+            "api start",
+            &[],
+            tool,
+            args,
+        );
+        if out["ok"] != true {
+            eprintln!(
+                "webprobe-headless: {}",
+                out["content"].as_str().unwrap_or("failed")
+            );
+            std::process::exit(1);
+        }
+        eprintln!("{tool}: {}", out["content"].as_str().unwrap_or_default());
+    }
+    #[cfg(not(feature = "agent"))]
+    if project_file.is_some() || proxy_port.is_some() {
+        usage_because("--project and --proxy-port need a build with the agent feature");
+    }
     let defs = report::KnowledgeBase::discover().rest_api_definitions();
     match rest_api::start(&shared, &api, defs) {
         Ok(address) => {
@@ -1958,6 +2064,8 @@ fn main() {
     webprobe_core::mr_script::install();
     webprobe_core::diagnostics::init_stderr();
     webprobe_core::register_runtime();
+    #[cfg(feature = "agent")]
+    webprobe_report::agent_tools::register();
     // #1026 (1): built with the `keychain` feature, a headless run uses the
     // same OS key store as the desktop, so a project's key references
     // resolve here too. A default build keeps the in-memory store: a
@@ -1999,7 +2107,7 @@ fn main() {
         "scan" => scan_urls(args),
         "decode" => decode_cmd(args),
         #[cfg(feature = "agent")]
-        "tools" => tools_cmd(),
+        "tools" => tools_cmd(args),
         #[cfg(feature = "agent")]
         "tool" => tool_cmd(args),
         "api" => api_cmd(args),
