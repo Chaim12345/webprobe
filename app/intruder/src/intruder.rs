@@ -472,6 +472,14 @@ pub fn auto_mark(request: &str) -> String {
 /// cannot exhaust memory before the request limit ever sees it.
 pub const MAX_PAYLOADS: usize = 1_000_000;
 
+/// The longest payload the brute forcer and character blocks make, and
+/// the most bytes one character-blocks set holds: a length typed with a
+/// few zeros too many must not take the memory of the machine.
+pub const MAX_GENERATED_LEN: usize = 16 << 20;
+const MAX_BLOCKS_BYTES: usize = 256 << 20;
+/// The most leading zeros a number is padded to.
+const MAX_PAD_DIGITS: usize = 512;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum NumberBase {
     Decimal,
@@ -641,6 +649,8 @@ fn java_number_format(
     min_frac: usize,
     max_frac: usize,
 ) -> String {
+    let min_int = min_int.min(MAX_PAD_DIGITS);
+    let min_frac = min_frac.min(MAX_PAD_DIGITS);
     // NumberFormat raises a maximum to a larger minimum set after it.
     let max_int = max_int.max(min_int);
     let max_frac = max_frac.max(min_frac);
@@ -698,8 +708,9 @@ fn burp_hex(v: i128, min: usize, max: usize) -> String {
     } else {
         format!("{v:x}")
     };
-    while s.len() < min {
-        s.insert(0, '0');
+    let min = min.min(MAX_PAD_DIGITS);
+    if s.len() < min {
+        s.insert_str(0, &"0".repeat(min - s.len()));
     }
     s.truncate(max);
     s
@@ -1526,6 +1537,7 @@ fn case_forms(
 fn brute_force(charset: &str, min_len: usize, max_len: usize) -> Vec<String> {
     let alphabet: Vec<char> = charset.chars().collect();
     let n = alphabet.len() as isize;
+    let max_len = max_len.min(MAX_GENERATED_LEN);
     if n == 0 || max_len == 0 || min_len > max_len {
         return Vec::new();
     }
@@ -1974,14 +1986,17 @@ impl PayloadSource {
                 max_len,
             } => {
                 let n = charset.chars().count();
-                if n == 0 || min_len > max_len {
+                let max_len = (*max_len).min(MAX_GENERATED_LEN);
+                if n == 0 || max_len == 0 || *min_len > max_len {
                     return 0;
                 }
                 let mut total = 0usize;
-                for len in *min_len..=*max_len {
-                    total = total
-                        .saturating_add(n.saturating_pow(len as u32))
-                        .min(MAX_PAYLOADS);
+                for len in *min_len..=max_len {
+                    let of_len = u32::try_from(len).map_or(usize::MAX, |len| n.saturating_pow(len));
+                    total = total.saturating_add(of_len);
+                    if total >= MAX_PAYLOADS {
+                        return MAX_PAYLOADS;
+                    }
                 }
                 total
             }
@@ -2714,12 +2729,19 @@ fn frob(base: &str) -> Vec<String> {
 /// Burp's character blocks: the base bytes repeated and cut to each length.
 fn character_blocks(base: &str, min_len: usize, max_len: usize, step: usize) -> Vec<String> {
     let bytes = latin1_bytes(base);
+    let max_len = max_len.min(MAX_GENERATED_LEN);
     if bytes.is_empty() || step == 0 || min_len > max_len {
         return Vec::new();
     }
+    let mut budget = MAX_BLOCKS_BYTES;
     (min_len..=max_len)
         .step_by(step)
         .take(MAX_PAYLOADS)
+        .take_while(|len| {
+            let fits = *len <= budget;
+            budget = budget.saturating_sub(*len);
+            fits
+        })
         .map(|len| latin1_string(&bytes.iter().copied().cycle().take(len).collect::<Vec<u8>>()))
         .collect()
 }
@@ -6829,5 +6851,41 @@ mod tests {
             }
         );
         assert!(procs.iter().all(String::is_empty));
+    }
+
+    /// Lengths typed with a few zeros too many are counted and built
+    /// within the caps, and the count agrees with what is built.
+    #[test]
+    fn oversized_generator_lengths_stay_within_the_caps() {
+        let brute = |charset: &str, min_len, max_len| PayloadSource::BruteForcer {
+            charset: charset.into(),
+            min_len,
+            max_len,
+        };
+        assert_eq!(brute("ab", 1, usize::MAX).len(), MAX_PAYLOADS);
+        assert_eq!(brute("ab", 4_294_967_296, 4_294_967_296).len(), 0);
+        assert!(
+            brute("a", 2_000_000_000, 2_000_000_000)
+                .generate()
+                .is_empty()
+        );
+        assert_eq!(brute("ab", 0, 0).len(), 0);
+        let small = brute("ab", 0, 2);
+        assert_eq!(small.len(), small.generate().len());
+        let blocks = PayloadSource::CharacterBlocks {
+            base: "A".into(),
+            min_len: 4_000_000_000,
+            max_len: 4_000_000_000,
+            step: 1,
+        };
+        assert_eq!(blocks.len(), 0);
+        let blocks = PayloadSource::CharacterBlocks {
+            base: "A".into(),
+            min_len: MAX_GENERATED_LEN,
+            max_len: usize::MAX,
+            step: 1,
+        };
+        assert_eq!(blocks.generate().len(), 1);
+        assert!(burp_hex(1, usize::MAX, usize::MAX).len() <= 512);
     }
 }
