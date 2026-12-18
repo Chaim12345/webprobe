@@ -198,6 +198,7 @@ pub static REQUEST_CHECKS: &[&dyn RequestCheck] = &[
     &GraphqlDebug,
     &CrossSiteWebSocketHijacking,
     &AuthAttemptsNotRateLimited,
+    &MassAssignment,
 ];
 
 /// Whether `check` audits `ip` under `config`: the point type suits it,

@@ -505,3 +505,15 @@ and the tag is missing, each probe carries a random extra path segment. Both
 twins (`/safe/cx/banner/view` escapes; `/safe/cx/field/view` returns the value
 in a field without markup) are not flagged. On the 26 reflected-XSS requests:
 12 found, 0 missed, 2 known false positives, 65 s.
+
+### 2026-12-18: mass assignment (`/api/users/2`)
+
+With `--extra-checks`, `active.mass-assignment` (request check, Burp's
+"Broken access control" type) takes a JSON object sent with POST, PUT or
+PATCH, reads the same URL with GET, and for up to three privilege-like string
+fields the GET names but the update did not send (`role`, `admin`, `plan` …)
+sends one more update with a random value and reads it back. A field that now
+holds the random value is reported (Firm), and the original value is written
+back at once. `/api/safe/users/2` binds only the declared fields and is not
+flagged. Broken access control and IDOR rows: 10 found, 0 missed, 0 false
+positives, 66 s.
