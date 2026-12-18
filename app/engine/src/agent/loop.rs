@@ -719,6 +719,135 @@ mod tests {
         std::fs::remove_dir_all(t.journal_path.parent().unwrap()).ok();
     }
 
+    /// A lab app for a recursive grep: `GET /?t=X` answers with
+    /// `next:<X>1;` while X is shorter than four characters, and with no
+    /// token after that.
+    fn token_app(n: usize) -> (u16, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        std::thread::spawn(move || {
+            for _ in 0..n {
+                let Ok((mut s, _)) = listener.accept() else {
+                    return;
+                };
+                let mut req = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match s.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(k) => req.extend_from_slice(&buf[..k]),
+                    }
+                }
+                let line = String::from_utf8_lossy(&req)
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string();
+                seen2.lock().push(line.clone());
+                let value = line
+                    .split_once("t=")
+                    .map(|(_, rest)| rest.split(' ').next().unwrap_or(""))
+                    .unwrap_or("");
+                let body = if value.len() < 4 {
+                    format!("<p>next:{value}1;</p>")
+                } else {
+                    "<p>done</p>".to_string()
+                };
+                let _ = s.write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                    .as_bytes(),
+                );
+            }
+        });
+        (port, seen)
+    }
+
+    /// The agent Intruder's `recursive_grep` takes each payload from the
+    /// previous response and stops when nothing is extracted; `copy_other`
+    /// puts another position's payload in its own, and both are refused
+    /// where Burp refuses them.
+    #[test]
+    fn intruder_recursive_grep_and_copy_other_payload() {
+        let (port, seen) = token_app(6);
+        let shared = Shared::in_memory();
+        let recursive = format!("GET /?t=§x§ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let pair = format!("GET /?a=§1§&b=§2§ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let b64 = |t: &str| webprobe_support::util::b64_encode(t.as_bytes());
+        let model = Scripted::new(vec![
+            call_json(
+                "intruder.attack",
+                serde_json::json!({"https": false, "host": "127.0.0.1", "port": port,
+                    "request_b64": b64(&recursive),
+                    "payload_generators": [{"type": "recursive_grep", "initial": "a",
+                        "extract": {"after": "next:", "until": ";"}, "max_requests": 10}]}),
+                "r1",
+            ),
+            call_json(
+                "intruder.attack",
+                serde_json::json!({"https": false, "host": "127.0.0.1", "port": port,
+                    "request_b64": b64(&pair), "attack_type": "pitchfork",
+                    "payload_generators": [{"type": "list", "items": ["x", "y"]},
+                        {"type": "copy_other", "from_position": 1}]}),
+                "c1",
+            ),
+            // Copy other payload is for pitchfork and cluster bomb only.
+            call_json(
+                "intruder.attack",
+                serde_json::json!({"https": false, "host": "127.0.0.1", "port": port,
+                    "request_b64": b64(&pair), "attack_type": "battering_ram",
+                    "payload_generators": [{"type": "copy_other", "from_position": 1}]}),
+                "c2",
+            ),
+            // A recursive grep needs its bound and a usable extract.
+            call_json(
+                "intruder.attack",
+                serde_json::json!({"https": false, "host": "127.0.0.1", "port": port,
+                    "request_b64": b64(&recursive),
+                    "payload_generators": [{"type": "recursive_grep", "initial": "a",
+                        "extract": {"regex": "next:[^;]*"}, "max_requests": 3}]}),
+                "r2",
+            ),
+            call_json(DONE_TOOL, serde_json::json!({}), "d"),
+        ]);
+        let mut t = task(port, "intruder-recursive");
+        let end = run(&shared, &mut t, &model);
+        assert_eq!(end, TerminalState::Done);
+        let out = outcomes(&t);
+        assert_eq!(out[0].result, "ok", "{}", out[0].context);
+        assert_eq!(out[0].sends, Some(4), "{}", out[0].context);
+        assert!(
+            out[0].context.contains("the walk ended"),
+            "{}",
+            out[0].context
+        );
+        assert_eq!(out[1].result, "ok", "{}", out[1].context);
+        assert_eq!(out[1].sends, Some(2));
+        assert_eq!(out[2].result, "rejected:bad_args", "{}", out[2].context);
+        assert_eq!(out[3].result, "rejected:bad_args", "{}", out[3].context);
+        assert!(
+            out[3].context.contains("capture group"),
+            "{}",
+            out[3].context
+        );
+        assert_eq!(
+            seen.lock().clone(),
+            [
+                "GET /?t=a HTTP/1.1",
+                "GET /?t=a1 HTTP/1.1",
+                "GET /?t=a11 HTTP/1.1",
+                "GET /?t=a111 HTTP/1.1",
+                "GET /?a=x&b=x HTTP/1.1",
+                "GET /?a=y&b=y HTTP/1.1",
+            ]
+        );
+        std::fs::remove_dir_all(t.journal_path.parent().unwrap()).ok();
+    }
+
     #[test]
     fn tool_output_content_reaches_the_next_turns_context() {
         // The regression test for the #1354 r1 blocking finding: the

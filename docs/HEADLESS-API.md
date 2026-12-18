@@ -110,10 +110,10 @@ returns none. `intruder_attack` runs all four attack types with up to 64 payload
 given as literal lists or built by `payload_generators` (dates, ECB block shuffler, illegal Unicode, whole numbers, brute
 forcer, character blocks, null payloads, list, case modification, custom
 iterator, character substitution, username generator, character frobber,
-bit flipper), with `payload_processing`
+bit flipper, copy other payload, and recursive grep with a `max_requests`
+bound and one extract rule), with `payload_processing`
 rules (prefix, suffix, match and replace, substring, case, hash, encode,
-skip, unique) applied to every set; dates, recursive grep, the ECB block
-shuffler, illegal Unicode, copy other payload and runtime file, the
+skip, unique) applied to every list made ahead. Runtime file payloads, the
 rules that reach a Collaborator server or an extension, and concurrent
 requests are not offered through it (requests go one at a time, with an
 optional `delay_ms` between them).
