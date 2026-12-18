@@ -2183,12 +2183,15 @@ fn eval_json<T: serde::de::DeserializeOwned>(cdp: &mut Cdp, js: &str) -> Option<
     serde_json::from_str(v.pointer("/result/value")?.as_str()?).ok()
 }
 
+/// What one [`browser_crawl`] observed, or why it could not run.
+pub type BrowserCrawl = Result<Vec<SeenRequest>, String>;
+
 /// Visit `start_url` and the same-origin links each page exposes (depth 4,
 /// 1500 locations) in a headless browser and return every same-origin
 /// request the pages made. The browser can only resolve the target host
 /// (--host-resolver-rules) and its background services are off, so nothing
 /// leaves for other hosts.
-pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> Result<Vec<SeenRequest>, String> {
+pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> BrowserCrawl {
     let bin = webprobe_support::paths::chromium()
         .map_err(|m| m.to_string())?
         .display()
