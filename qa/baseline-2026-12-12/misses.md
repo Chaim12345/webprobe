@@ -422,3 +422,13 @@ positives on those rows. Sweep of every admin/manage path: one
 pre-existing false positive left, from an older check
 (`/idor/safe/products`, cookie removal). Still missed: `/api/users/2`
 (mass assignment).
+
+### Predictable session tokens with other logins in between (2026-12-18)
+
+Other checks log in to the same endpoint while the session check
+collects its four tokens, so the counter's gaps span several steps. The
+step is now the gaps' common divisor, each gap may span up to 1000 steps
+(all in one direction), and the issued token must be a whole number of
+steps after the last one and open the signed-in page. `/session/` rows:
+5 of 5 found in three runs back to back (before: 3 or 4, flaky), 0 false
+positives (random and counter-plus-random twins).
