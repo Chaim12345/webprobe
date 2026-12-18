@@ -352,3 +352,13 @@ Live run against `/gql/api` and `/gql/safe/api` at normal speed: all three were 
 Live result: found on `/wsip/ws/chat` and `/wsip/ws/feed`; not reported on `/wsip/safe/ws/chat` (Origin checked), `/wsip/safe/ws/public` (same greeting without cookies) or `/wsip/safe/ws/token` (ticket).
 
 **Client-side desync** was reported on `/wsip/ws/feed`. That endpoint upgrades whatever the method, so the attack POST got a 101, and the leftover WebSocket frame read as the response to request 2. A 101 leaves HTTP, so there is nothing to desync. A first response of 101 now ends the pass with nothing reported.
+
+### Cross-site request forgery without a token (2026-12-18)
+
+Burp did not report `/fn/csrf/transfer` in the 2026-12-07 baseline: its CSRF check needs an anti-CSRF token parameter to strip, and this form has none. WebProbe now reports the tokenless case as an extra, under extra checks only. It applies to a cookie-carrying form POST that has no token and whose request succeeded, and reports it as Tentative when:
+
+- the replay without cookies is refused (4xx, or a redirect away from the path);
+- the replay with a foreign Origin and Referer succeeds;
+- no cookie the request carries is set back with SameSite Strict or Lax.
+
+The row needs the fixture's session cookie (`session=bsy-runtime-session`) on the request. With it, the check reports `/fn/csrf/transfer` and not `/fn/csrf/transfer-safe` (which reissues the cookie with SameSite=Strict and is single-use). With extra checks off, nothing is reported.
