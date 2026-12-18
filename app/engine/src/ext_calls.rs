@@ -1616,9 +1616,21 @@ pub fn dispatch(
             crate::burp_config::add_hostname_resolution_options(&mut all, &webprobe_support::dns::hostname_overrides());
             crate::burp_config::add_tls_negotiation_options(&mut all, &crate::net::tls_negotiation(shared));
             crate::burp_config::add_traffic_logging_options(&mut all, &crate::traffic_log::settings(shared));
-            // No `repeater` section: Burp's Montoya export has none (the
-            // corpus pins it, montoya_runtime_services_match_burp); an
-            // import that carries one is still applied.
+            {
+                let sequencer = crate::burp_config::sequencer_state(shared).current.lock().clone();
+                crate::burp_config::add_sequencer_options(
+                    &mut all,
+                    &sequencer.settings,
+                    sequencer.ignore_abnormal_length_tokens,
+                );
+            }
+            // `repeater` and `sequencer`, as Burp's Montoya export has them
+            // (qa/burp-captures-2026-12-09/montoya-runtime): read from the
+            // slots the desktop mirrors its settings into each frame.
+            crate::burp_config::add_repeater_options(
+                &mut all,
+                &crate::burp_config::repeater_state(shared).current.lock(),
+            );
             if let Some(s) = all.get_mut("sessions").and_then(Value::as_object_mut) {
                 let macros = shared.session.macros.lock().clone();
                 s.insert("macros".into(), crate::burp_config::export_macros(&macros));
@@ -1895,6 +1907,20 @@ pub fn dispatch(
                         "repeater: follow redirections {}",
                         repeater.follow_redirections.as_str()
                     ));
+                }
+            }
+            {
+                let slot = crate::burp_config::sequencer_state(shared);
+                let mut sequencer = slot.current.lock().clone();
+                if crate::burp_config::apply_sequencer_options(
+                    &tree,
+                    &mut sequencer.settings,
+                    &mut sequencer.ignore_abnormal_length_tokens,
+                    &mut notes,
+                ) {
+                    *slot.current.lock() = sequencer.clone();
+                    *slot.imported.lock() = Some(sequencer);
+                    switch_parts.push("sequencer options".to_string());
                 }
             }
             if crate::resource_pool::apply_to(shared, &tree, &mut notes) {
@@ -2970,9 +2996,10 @@ mod tests {
             let text = dispatch(&shared, "x", "suite.project-options", &json!({})).unwrap();
             serde_json::from_str(text.as_str().unwrap()).unwrap()
         };
-        assert!(
-            export().get("repeater").is_none(),
-            "Burp's Montoya export has no repeater section"
+        assert_eq!(
+            export().pointer("/repeater/follow_redirections"),
+            Some(&json!("never")),
+            "Burp's Montoya export has a repeater section, with Burp's default"
         );
         let text = json!({"repeater": {
             "follow_redirections": "always",
