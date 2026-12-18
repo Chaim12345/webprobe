@@ -86,4 +86,4 @@ Findings:
 - The limit is `MAX_CONNECTIONS` (1024), not the thread model. A 2000-connection level was answered with resets once the cap was reached. A client that trickles header bytes keeps its slot indefinitely, because the read timeout applies to each read rather than to the whole request head.
 - Not measured yet: TLS and HTTP/2 through CONNECT, and a mixed scan, attack and Collaborator workload. Those remain the other F-16 conditions.
 
-So far this does not justify chunk 2 onward: the thread-per-connection model is not the bottleneck at these loads. A deadline on reading the request head, and a higher cap, would address the measured limit without tokio.
+So far this does not justify chunk 2 onward: the thread-per-connection model is not the bottleneck at these loads. The slow-header hold is now fixed without tokio: the request head must arrive within the read timeout, counted from its first byte (`read_request_outcome`). Re-run with 50 trickling clients: all 50 were closed between 120 and 140 s, and threads went back from 54 to 4. `MAX_CONNECTIONS` stays at 1024.

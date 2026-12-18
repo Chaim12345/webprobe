@@ -67,12 +67,30 @@ pub enum ReadOutcome {
 /// With `guard`, a head that `strict_request::inbound_ambiguity` refuses is
 /// returned as `Ambiguous` as soon as it is complete, before any body is
 /// waited for or framed.
+///
+/// The head must arrive within the project's read timeout, counted from
+/// its first byte: the socket timeout applies to each read, so a client
+/// that trickles header bytes would otherwise hold its connection slot
+/// for ever (benchmark in `docs/decisions/TOKIO-MIGRATION-ESTIMATE-2026-12-18.md`).
 pub fn read_request_outcome<R: Read>(
     stream: &mut R,
     pending: &mut Vec<u8>,
     guard: bool,
 ) -> std::io::Result<ReadOutcome> {
+    let deadline = webprobe_support::dns::socket_timeout(webprobe_support::dns::read_timeout_ms());
+    read_request_outcome_within(stream, pending, guard, deadline)
+}
+
+/// [`read_request_outcome`] with the head deadline given: `None` waits as
+/// long as each read is answered.
+pub fn read_request_outcome_within<R: Read>(
+    stream: &mut R,
+    pending: &mut Vec<u8>,
+    guard: bool,
+    head_deadline: Option<std::time::Duration>,
+) -> std::io::Result<ReadOutcome> {
     let mut buf: Vec<u8> = std::mem::take(pending);
+    let mut head_started = (!buf.is_empty()).then(std::time::Instant::now);
     let mut chunk = [0u8; 8192];
     let head_len;
     let mut from = 0usize;
@@ -96,12 +114,21 @@ pub fn read_request_outcome<R: Read>(
                 "request too large",
             ));
         }
+        if let (Some(start), Some(limit)) = (head_started, head_deadline)
+            && start.elapsed() > limit
+        {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "request head not complete within the read timeout",
+            ));
+        }
         from = buf.len().saturating_sub(3);
         let n = stream.read(&mut chunk)?;
         if n == 0 {
             head_len = None;
             break;
         }
+        head_started.get_or_insert_with(std::time::Instant::now);
         buf.extend_from_slice(&chunk[..n]);
     }
     let head_len = match head_len {
@@ -197,4 +224,60 @@ pub fn read_response_head<R: Read>(stream: &mut R) -> std::io::Result<Vec<u8>> {
         }
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod head_deadline_tests {
+    use super::*;
+    use std::time::Duration;
+
+    /// Hands out one header byte per read, after a pause.
+    struct Trickle(std::collections::VecDeque<u8>, Duration);
+    impl Read for Trickle {
+        fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+            std::thread::sleep(self.1);
+            match self.0.pop_front() {
+                Some(b) if !out.is_empty() => {
+                    out[0] = b;
+                    Ok(1)
+                }
+                _ => Ok(0),
+            }
+        }
+    }
+
+    fn trickle(pause_ms: u64) -> Trickle {
+        let head = b"GET http://example.test/ HTTP/1.1\r\nHost: example.test\r\n\r\n";
+        Trickle(
+            head.iter().copied().collect(),
+            Duration::from_millis(pause_ms),
+        )
+    }
+
+    #[test]
+    fn a_trickled_request_head_is_cut_off_at_the_deadline() {
+        let mut pending = Vec::new();
+        let r = read_request_outcome_within(
+            &mut trickle(5),
+            &mut pending,
+            true,
+            Some(Duration::from_millis(60)),
+        );
+        assert_eq!(
+            r.err().map(|e| e.kind()),
+            Some(std::io::ErrorKind::TimedOut)
+        );
+    }
+
+    #[test]
+    fn a_head_that_arrives_in_time_is_read() {
+        let mut pending = Vec::new();
+        let r = read_request_outcome_within(
+            &mut trickle(0),
+            &mut pending,
+            true,
+            Some(Duration::from_secs(30)),
+        );
+        assert!(matches!(r, Ok(ReadOutcome::Message(_))), "{r:?}");
+    }
 }
