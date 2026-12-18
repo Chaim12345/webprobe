@@ -285,6 +285,7 @@ pub static PASSIVE_CHECKS: &[PassiveCheck] = &[
     unit!(CH_SESSION_SAMESITE, session_samesite),
     unit!(pack::CH_JWT_IN_URL, pack::jwt_in_url),
     unit!(pack::CH_DB_CONNECTION_URI, pack::db_connection_uri),
+    unit!(pack::CH_REACT2SHELL_VERSION, pack::react2shell_version),
     unit!(CH_CORS_WILDCARD_CREDS, |cx, v| cors(
         cx,
         v,
@@ -3141,6 +3142,36 @@ mod tests {
                 "{body}"
             );
         }
+    }
+
+    #[test]
+    fn react2shell_version_extra() {
+        let page = |src: &str| ex("/", true, HTML, &format!("<script src=\"{src}\"></script>"));
+        let v = only(
+            &page("/static/js/react-19.1.0.production.min.js"),
+            pack::CH_REACT2SHELL_VERSION,
+        );
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].confidence, "Tentative");
+        assert!(!crate::scan::passive_merge::burp_visible(&v[0]));
+        for safe in [
+            "/static/js/react-19.1.2.production.min.js",
+            "https://unpkg.com/react@18.2.0/umd/react.production.min.js",
+            "/js/preact-19.1.0.js",
+        ] {
+            assert!(
+                only(&page(safe), pack::CH_REACT2SHELL_VERSION).is_empty(),
+                "{safe}"
+            );
+        }
+        assert_eq!(
+            only(
+                &page("https://unpkg.com/react-dom@19.2.0/umd/react-dom.js"),
+                pack::CH_REACT2SHELL_VERSION
+            )
+            .len(),
+            1
+        );
     }
 
     #[test]

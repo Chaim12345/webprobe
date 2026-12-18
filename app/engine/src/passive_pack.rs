@@ -88,6 +88,16 @@ pub const CH_DB_CONNECTION_URI: CheckDef = CheckDef {
     confidence: "Firm",
 };
 
+/// WebProbe extra: the page loads a React build in the version range
+/// affected by the React Server Components RCE (CVE-2025-55182); Burp's
+/// check for the issue is active only.
+pub const CH_REACT2SHELL_VERSION: CheckDef = CheckDef {
+    id: "passive.react2shell-version",
+    name: "React Server Components remote code execution (React2Shell)",
+    sev: "high",
+    confidence: "Tentative",
+};
+
 fn issue(
     c: CheckDef,
     cx: &PassiveCtx,
@@ -490,6 +500,44 @@ pub fn db_connection_uri(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
             t,
         ));
     }
+}
+
+/// The React versions CVE-2025-55182 affects (fixed in 19.0.1, 19.1.2 and
+/// 19.2.1).
+const REACT2SHELL_VERSIONS: [&str; 4] = ["19.0.0", "19.1.0", "19.1.1", "19.2.0"];
+
+/// [`CH_REACT2SHELL_VERSION`]: a script reference or bundle naming React
+/// (`react`, `react-dom` or `react-server-dom-*`) at an affected version.
+/// Hidden unless WebProbe extra checks are on.
+pub fn react2shell_version(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"(?i)\breact(?:-dom|-server-dom-[a-z]+)?[@/.\-]v?(19\.\d+\.\d+)\b")
+            .expect("react version regex")
+    });
+    if cx.binary || !(cx.html || cx.ct.to_ascii_lowercase().contains("javascript")) {
+        return;
+    }
+    let c = CH_REACT2SHELL_VERSION;
+    let Some((whole, version)) = RE
+        .captures_iter(&cx.text)
+        .find(|m| REACT2SHELL_VERSIONS.contains(&&m[1]))
+        .map(|m| (m[0].to_string(), m[1].to_string()))
+    else {
+        return;
+    };
+    let t = format!(
+        "The response references React <b>{}</b> (<b>{}</b>), a version affected by the React Server Components remote code execution vulnerability (CVE-2025-55182, fixed in 19.0.1, 19.1.2 and 19.2.1). Whether the server uses React Server Components is not established by this reference.",
+        util::html_encode(&version),
+        util::html_encode(&whole),
+    );
+    v.push(issue(
+        c,
+        cx,
+        c.sev,
+        c.confidence,
+        format!("{}react|{version}", crate::scan::passive_merge::EXTRA_IDENT),
+        t,
+    ));
 }
 
 // ------------------------------------------------------------ 1. session token in URL
