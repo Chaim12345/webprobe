@@ -6,7 +6,10 @@ use std::net::{IpAddr, TcpStream};
 
 use serde::{Deserialize, Serialize};
 
-use webprobe_support::dns::{connect_timeout_ms, lookup_wait_ms, read_timeout_ms, socket_timeout};
+use webprobe_support::dns::{
+    PROJECT, TaskOverrides, connect_timeout_ms_for, lookup_wait_ms, read_timeout_ms_for,
+    socket_timeout,
+};
 use webprobe_support::util;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,7 +109,7 @@ fn resolve_error(text: String) -> UpstreamError {
     }
 }
 
-fn connect_socket(host: &str, port: u16) -> Result<TcpStream, UpstreamError> {
+fn connect_socket(host: &str, port: u16, task: TaskOverrides) -> Result<TcpStream, UpstreamError> {
     let addrs =
         webprobe_support::dns::resolve(host, port, lookup_wait_ms()).map_err(resolve_error)?;
     if addrs.is_empty() {
@@ -120,7 +123,7 @@ fn connect_socket(host: &str, port: u16) -> Result<TcpStream, UpstreamError> {
     let mut connected = None;
     for addr in &addrs {
         // A connect timeout of zero is none (Burp: never time out).
-        let connected_to = match socket_timeout(connect_timeout_ms()) {
+        let connected_to = match socket_timeout(connect_timeout_ms_for(task)) {
             Some(t) => TcpStream::connect_timeout(addr, t),
             None => TcpStream::connect(addr),
         };
@@ -138,10 +141,10 @@ fn connect_socket(host: &str, port: u16) -> Result<TcpStream, UpstreamError> {
     // 40 ms a time, which a reused connection pays on every request.
     let _ = stream.set_nodelay(true);
     stream
-        .set_read_timeout(socket_timeout(read_timeout_ms()))
+        .set_read_timeout(socket_timeout(read_timeout_ms_for(task)))
         .map_err(|e| UpstreamError::Connect(format!("set read timeout: {e}")))?;
     stream
-        .set_write_timeout(socket_timeout(read_timeout_ms()))
+        .set_write_timeout(socket_timeout(read_timeout_ms_for(task)))
         .map_err(|e| UpstreamError::Connect(format!("set write timeout: {e}")))?;
     Ok(stream)
 }
@@ -275,14 +278,25 @@ fn socks_negotiate(
     Ok(stream)
 }
 
-/// Connect directly or negotiate the configured upstream transport.
+/// Connect directly or negotiate the configured upstream transport, with
+/// the project's timeouts.
 pub fn connect_target(
     config: &UpstreamConfig,
     host: &str,
     port: u16,
 ) -> Result<TcpStream, UpstreamError> {
+    connect_target_for(config, host, port, PROJECT)
+}
+
+/// [`connect_target`] with a task's own timeout overrides.
+pub fn connect_target_for(
+    config: &UpstreamConfig,
+    host: &str,
+    port: u16,
+    task: TaskOverrides,
+) -> Result<TcpStream, UpstreamError> {
     match config.kind {
-        UpstreamKind::None => connect_socket(host, port),
+        UpstreamKind::None => connect_socket(host, port, task),
         UpstreamKind::Http | UpstreamKind::Socks5 => {
             let proxy_port = config
                 .port
@@ -294,10 +308,11 @@ pub fn connect_target(
             }
             // The destination is resolved by the upstream proxy, so a name
             // that does not resolve here is the proxy's own: not reaching it.
-            let stream = connect_socket(config.host.trim(), proxy_port).map_err(|e| match e {
-                UpstreamError::Resolve(text) => UpstreamError::Connect(text),
-                other => other,
-            })?;
+            let stream =
+                connect_socket(config.host.trim(), proxy_port, task).map_err(|e| match e {
+                    UpstreamError::Resolve(text) => UpstreamError::Connect(text),
+                    other => other,
+                })?;
             if config.kind == UpstreamKind::Socks5 {
                 socks_negotiate(stream, config, host, port)
             } else {
@@ -307,13 +322,24 @@ pub fn connect_target(
     }
 }
 
-/// Upgrade an HTTP proxy connection into a TLS tunnel before starting rustls.
+/// Upgrade an HTTP proxy connection into a TLS tunnel before starting
+/// rustls, with the project's timeouts.
 pub fn connect_tls_target(
     config: &UpstreamConfig,
     host: &str,
     port: u16,
 ) -> Result<TcpStream, UpstreamError> {
-    let mut stream = connect_target(config, host, port)?;
+    connect_tls_target_for(config, host, port, PROJECT)
+}
+
+/// [`connect_tls_target`] with a task's own timeout overrides.
+pub fn connect_tls_target_for(
+    config: &UpstreamConfig,
+    host: &str,
+    port: u16,
+    task: TaskOverrides,
+) -> Result<TcpStream, UpstreamError> {
+    let mut stream = connect_target_for(config, host, port, task)?;
     if config.kind != UpstreamKind::Http {
         return Ok(stream);
     }
@@ -538,7 +564,7 @@ mod tests {
     fn every_resolved_address_is_tried() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
-        assert!(connect_socket("localhost", port).is_ok());
+        assert!(connect_socket("localhost", port, PROJECT).is_ok());
     }
 
     #[test]
