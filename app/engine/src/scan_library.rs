@@ -1278,8 +1278,9 @@ mod tests {
         );
         // A scan's sends use them on its thread.
         let _g = got.audit_timeouts.enter();
-        assert_eq!(webprobe_support::dns::connect_timeout_ms(), 10_000);
-        assert_eq!(webprobe_support::dns::read_timeout_ms(), 10_000);
+        let task = crate::net::SendContext::capture().task_timeouts;
+        assert_eq!(webprobe_support::dns::connect_timeout_ms_for(task), 10_000);
+        assert_eq!(webprobe_support::dns::read_timeout_ms_for(task), 10_000);
     }
 
     /// `scanner.error_handling` and `crawler.error_handling` are applied,

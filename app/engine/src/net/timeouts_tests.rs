@@ -15,10 +15,11 @@ fn a_connection_waits_only_the_normal_timeout_in_force() {
         std::thread::sleep(Duration::from_secs(5));
     });
     let _task = crate::net::TaskTimeouts::enter(None, Some(300));
-    let mut stream = webprobe_upstream::upstream::connect_target(
+    let mut stream = webprobe_upstream::upstream::connect_target_for(
         &webprobe_upstream::upstream::UpstreamConfig::default(),
         "127.0.0.1",
         port,
+        crate::net::SendContext::capture().task_timeouts,
     )
     .unwrap();
     let started = std::time::Instant::now();
@@ -44,10 +45,11 @@ fn a_zero_normal_timeout_sets_no_socket_timeout() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let _task = crate::net::TaskTimeouts::enter(None, Some(0));
-    let stream = webprobe_upstream::upstream::connect_target(
+    let stream = webprobe_upstream::upstream::connect_target_for(
         &webprobe_upstream::upstream::UpstreamConfig::default(),
         "127.0.0.1",
         port,
+        crate::net::SendContext::capture().task_timeouts,
     )
     .unwrap();
     assert_eq!(stream.read_timeout().unwrap(), None);
@@ -58,23 +60,25 @@ fn a_zero_normal_timeout_sets_no_socket_timeout() {
 /// hands work to, and end with the guard.
 #[test]
 fn a_task_override_follows_the_send_context_and_ends_with_its_guard() {
+    use webprobe_support::dns::{connect_timeout_ms_for, read_timeout_ms_for};
+    let task = || crate::net::SendContext::capture().task_timeouts;
     let base = (
         webprobe_support::dns::connect_timeout_ms(),
         webprobe_support::dns::read_timeout_ms(),
     );
     {
         let _task = crate::net::TaskTimeouts::enter(Some(10_000), None);
-        assert_eq!(webprobe_support::dns::connect_timeout_ms(), 10_000);
-        assert_eq!(webprobe_support::dns::read_timeout_ms(), base.1);
+        assert_eq!(connect_timeout_ms_for(task()), 10_000);
+        assert_eq!(read_timeout_ms_for(task()), base.1);
         let ctx = crate::net::SendContext::capture();
         let carried = std::thread::spawn(move || {
-            let plain = webprobe_support::dns::connect_timeout_ms();
+            let plain = connect_timeout_ms_for(task());
             let _in = ctx.install();
-            (plain, webprobe_support::dns::connect_timeout_ms())
+            (plain, connect_timeout_ms_for(task()))
         })
         .join()
         .unwrap();
         assert_eq!(carried, (base.0, 10_000));
     }
-    assert_eq!(webprobe_support::dns::connect_timeout_ms(), base.0);
+    assert_eq!(connect_timeout_ms_for(task()), base.0);
 }

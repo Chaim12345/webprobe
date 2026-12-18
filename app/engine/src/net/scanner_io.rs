@@ -83,6 +83,7 @@ struct Metered<'a> {
     shared: &'a Shared,
     permit: &'a BudgetedExecution,
     first: bool,
+    task: webprobe_support::dns::TaskOverrides,
 }
 impl Metered<'_> {
     fn check(&self) -> std::io::Result<Duration> {
@@ -91,7 +92,7 @@ impl Metered<'_> {
         self.permit
             .ledger()
             .remaining(webprobe_support::dns::wait(
-                webprobe_support::dns::read_timeout_ms(),
+                webprobe_support::dns::read_timeout_ms_for(self.task),
             ))
             .map_err(|e| io_error(format!("ledger: {e:?}")))
     }
@@ -194,7 +195,7 @@ pub fn exchange(
             let left = permit
                 .ledger()
                 .remaining(webprobe_support::dns::wait(
-                    webprobe_support::dns::connect_timeout_ms(),
+                    webprobe_support::dns::connect_timeout_ms_for(ctx.task_timeouts),
                 ))
                 .map_err(|e| format!("connect time: {e:?}"))?;
             shared.conn.opened.fetch_add(1, Ordering::SeqCst);
@@ -209,6 +210,7 @@ pub fn exchange(
             shared,
             permit,
             first: true,
+            task: ctx.task_timeouts,
         };
         let request = util::origin_form(request);
         io.write_all(&request).map_err(|e| format!("write: {e}"))?;

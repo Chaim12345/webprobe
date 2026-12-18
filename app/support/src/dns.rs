@@ -15,7 +15,7 @@ use std::sync::mpsc;
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 
 /// Burp's defaults (ProjectDefaults.json `connections.timeouts`), in ms.
 pub const CONNECT_TIMEOUT_MS: u64 = 120000;
@@ -140,33 +140,34 @@ pub fn set_project_timeouts(t: Timeouts) {
     *cache_lock() = None;
 }
 
-/// Where a sending thread's task overrides (connect, normal; ms) are kept:
-/// the engine keeps them with its send context and registers the reader
-/// here, so the transport below it sees them.
-/// A task's (connect, normal) overrides in ms.
+/// A scan or crawl task's own (connect, normal) timeouts in ms
+/// (`*_project_option_overrides`); None keeps the project's. The engine
+/// carries them on its send context and passes them down explicitly.
 pub type TaskOverrides = (Option<u64>, Option<u64>);
 
-static TASK_SOURCE: OnceLock<fn() -> TaskOverrides> = OnceLock::new();
+/// No task overrides: the project's timeouts.
+pub const PROJECT: TaskOverrides = (None, None);
 
-/// Register the reader of the calling thread's task overrides (once; later
-/// calls change nothing).
-pub fn set_task_source(read: fn() -> TaskOverrides) {
-    let _ = TASK_SOURCE.set(read);
-}
-
-fn task() -> TaskOverrides {
-    TASK_SOURCE.get().map_or((None, None), |read| read())
-}
-
-/// The connect timeout for a send from this thread, in ms (0 = never).
+/// The project's connect timeout, in ms (0 = never).
 pub fn connect_timeout_ms() -> u64 {
-    task().0.unwrap_or_else(|| CONNECT.load(Ordering::Relaxed))
+    connect_timeout_ms_for(PROJECT)
 }
 
-/// The normal (read and write) timeout for a send from this thread, in ms
-/// (0 = never).
+/// The project's normal (read and write) timeout, in ms (0 = never).
 pub fn read_timeout_ms() -> u64 {
-    task().1.unwrap_or_else(|| NORMAL.load(Ordering::Relaxed))
+    read_timeout_ms_for(PROJECT)
+}
+
+/// The connect timeout for a send with `task`'s overrides, in ms
+/// (0 = never).
+pub fn connect_timeout_ms_for(task: TaskOverrides) -> u64 {
+    task.0.unwrap_or_else(|| CONNECT.load(Ordering::Relaxed))
+}
+
+/// The normal (read and write) timeout for a send with `task`'s
+/// overrides, in ms (0 = never).
+pub fn read_timeout_ms_for(task: TaskOverrides) -> u64 {
+    task.1.unwrap_or_else(|| NORMAL.load(Ordering::Relaxed))
 }
 
 /// The open-ended response timeout, in ms (0 = never).

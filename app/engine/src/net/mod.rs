@@ -58,8 +58,6 @@ pub struct TaskTimeouts {
 
 impl TaskTimeouts {
     pub fn enter(connect_ms: Option<u64>, normal_ms: Option<u64>) -> Self {
-        // The transport reads them through support's timeout accessors.
-        webprobe_support::dns::set_task_source(task_timeouts);
         let before = TASK_TIMEOUTS.with(|t| t.replace((connect_ms, normal_ms)));
         TaskTimeouts { before }
     }

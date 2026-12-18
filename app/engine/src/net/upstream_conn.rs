@@ -52,12 +52,12 @@ impl ResponseRead for UpstreamConn {
 
 impl UpstreamConn {
     /// Give a connection taken from a pool the timeouts a fresh one would
-    /// get for the calling thread: its task's normal timeout for both
+    /// get for the sender: its task's normal timeout for both
     /// reads and writes, or none when that is unlimited (#1472). What the
     /// last sender left on the socket does not carry over.
-    pub fn apply_caller_timeouts(&self) {
+    pub fn apply_caller_timeouts(&self, task: webprobe_support::dns::TaskOverrides) {
         let normal =
-            webprobe_support::dns::socket_timeout(webprobe_support::dns::read_timeout_ms());
+            webprobe_support::dns::socket_timeout(webprobe_support::dns::read_timeout_ms_for(task));
         let tcp = self.tcp();
         let _ = tcp.set_read_timeout(normal);
         let _ = tcp.set_write_timeout(normal);
