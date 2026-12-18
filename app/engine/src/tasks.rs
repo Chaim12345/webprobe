@@ -533,6 +533,13 @@ pub fn fence_for_project_switch(shared: &Shared, wait: std::time::Duration) -> b
             .filter(|t| t.state.is_open())
             .map(|t| t.id)
             .collect();
+        // Agent tasks have no run; their own writes check the id.
+        shared.scan.fence_task_ids(
+            tasks
+                .iter()
+                .filter(|t| t.state.is_open() && matches!(t.kind, TaskKind::Agent(_)))
+                .map(|t| t.id),
+        );
         (fenced, open)
     };
     for id in open {

@@ -97,7 +97,11 @@ pub fn findings_write(
             .collect(),
         ident: String::new(),
     };
-    crate::scan::add_issues(shared, vec![issue]);
+    // #1482: an agent task of a replaced project reports nothing into the
+    // opened one.
+    if !shared.scan.fenced(Some(task)) {
+        crate::scan::add_issues(shared, vec![issue]);
+    }
     ToolResult {
         result: "ok".into(),
         context: format!(

@@ -275,7 +275,11 @@ fn record_exchange(
     call: &OneShotCall,
     outcome: &OneShotOutcome,
 ) -> Option<u64> {
-    if outcome.bytes_written == 0 && outcome.response.is_none() {
+    // #1482: an agent task of a replaced project leaves no history row in
+    // the opened one.
+    if (outcome.bytes_written == 0 && outcome.response.is_none())
+        || shared.scan.fenced(Some(ctx.task))
+    {
         return None;
     }
     // The shared history id counter, as live capture mints them:
@@ -478,6 +482,48 @@ mod tests {
             "no stray bare LF survives in the head: {:?}",
             String::from_utf8_lossy(&got[..head_end])
         );
+    }
+
+    /// #1482: an agent task of a replaced project leaves no history row in
+    /// the opened one, even for a send already in flight at the switch.
+    #[test]
+    fn a_fenced_agent_task_leaves_no_history_row() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut buf = [0u8; 4096];
+            let _ = s.read(&mut buf).unwrap();
+            let _ =
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        });
+        let shared = Shared::in_memory();
+        shared.scan.fence_task_ids([7]);
+        let scope = crate::agent::r#loop::build_scope(&[format!("http://127.0.0.1:{port}/")]);
+        let log = MemoryIntentLog::default();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let ctx = SendContext {
+            task: 7,
+            project: "p",
+            scope: &scope,
+            cancel: &cancel,
+            deadline: Instant::now() + Duration::from_secs(30),
+            budget: StepBudget {
+                max_response_bytes: 64 * 1024,
+            },
+            log: &log,
+        };
+        let args = serde_json::json!({
+            "https": false,
+            "host": "127.0.0.1",
+            "port": port,
+            "request": format!("GET / HTTP/1.1\nHost: 127.0.0.1:{port}\n\n"),
+        });
+        let out = send_one(&shared, &ctx, &args, "c-fenced");
+        server.join().unwrap();
+        assert_eq!(out.result, "response_received", "{}", out.context);
+        assert!(out.history.is_empty(), "no history id handed out");
+        assert_eq!(shared.history.len(), 0, "no row in the opened project");
     }
 
     #[test]
