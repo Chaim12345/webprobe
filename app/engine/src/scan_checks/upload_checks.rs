@@ -19,7 +19,7 @@ pub struct UploadedFile;
 pub(crate) fn with_file(
     req: &str,
     filename: &str,
-    content_type: &str,
+    content_type: Option<&str>,
     content: &str,
 ) -> Option<String> {
     let head_end = req.find("\r\n\r\n")?;
@@ -67,7 +67,10 @@ pub(crate) fn with_file(
                 &l[end..]
             ));
         } else if ll.starts_with("content-type") {
-            lines.push(format!("Content-Type: {content_type}"));
+            // None keeps the declared type: a server may only accept the
+            // type the original file had.
+            lines
+                .push(content_type.map_or_else(|| l.to_string(), |t| format!("Content-Type: {t}")));
         } else {
             lines.push(l.to_string());
         }
@@ -90,7 +93,22 @@ pub(crate) fn stored_location(resp: &[u8], name: &str) -> Option<String> {
         })
         .map_or(0, |i| i + 1);
     let loc = &text[start..at + name.len()];
-    (loc.starts_with('/') || loc.starts_with("http")).then(|| loc.to_string())
+    loc.contains('/').then(|| loc.to_string())
+}
+
+/// `loc` as a path on the request's host: absolute URLs lose their origin,
+/// relative ones resolve against the directory of `req`'s path.
+pub(crate) fn resolve_location(req: &str, loc: &str) -> String {
+    if let Some(i) = loc.find("://") {
+        return normalise_path(loc[i + 3..].find('/').map_or("/", |j| &loc[i + 3 + j..]));
+    }
+    if loc.starts_with('/') {
+        return normalise_path(loc);
+    }
+    let target = req.split_whitespace().nth(1).unwrap_or("/");
+    let path = target.split(['?', '#']).next().unwrap_or("/");
+    let dir = &path[..path.rfind('/').map_or(0, |i| i + 1)];
+    normalise_path(&format!("{dir}{loc}"))
 }
 
 /// `path` with `.` and `..` segments resolved.
@@ -148,7 +166,7 @@ impl RequestCheck for UploadedFile {
         if cx.stopped() || !crate::scan_config::run_extra_checks(&cx.shared) {
             return;
         }
-        if with_file(&cx.req, "x.txt", "text/plain", "x").is_none() {
+        if with_file(&cx.req, "x.txt", None, "x").is_none() {
             return;
         }
         let rec = Recorder::default();
@@ -172,16 +190,24 @@ impl RequestCheck for UploadedFile {
                 } else {
                     format!("<html><body><script>{marker}</script></body></html>")
                 };
-                let Some(up) = with_file(&cx.req, &name, ct, &content) else {
-                    return;
-                };
-                let Some(resp) = rec.send(cx, &name, up.as_bytes()) else {
-                    return;
-                };
-                let Some(loc) = stored_location(&resp, &name) else {
+                // The declared type first, then the file's own type.
+                let mut loc = None;
+                for declared in [None, Some(ct)] {
+                    let Some(up) = with_file(&cx.req, &name, declared, &content) else {
+                        return;
+                    };
+                    let Some(resp) = rec.send(cx, &name, up.as_bytes()) else {
+                        return;
+                    };
+                    loc = stored_location(&resp, &name);
+                    if loc.is_some() {
+                        break;
+                    }
+                }
+                let Some(loc) = loc else {
                     continue;
                 };
-                let Some(get) = get_of(&cx.req, &loc) else {
+                let Some(get) = get_of(&cx.req, &resolve_location(&cx.req, &loc)) else {
                     continue;
                 };
                 let key = format!("{name} fetch");
@@ -208,7 +234,7 @@ impl RequestCheck for UploadedFile {
             let r = rnd_letters(10);
             let name = format!("../zq{r}.txt");
             let content = format!("zq{r}-content");
-            let Some(up) = with_file(&cx.req, &name, "text/plain", &content) else {
+            let Some(up) = with_file(&cx.req, &name, None, &content) else {
                 return;
             };
             let Some(resp) = rec.send(cx, &name, up.as_bytes()) else {
@@ -217,10 +243,7 @@ impl RequestCheck for UploadedFile {
             let Some(loc) = stored_location(&resp, &name) else {
                 return;
             };
-            let resolved = normalise_path(match loc.find("://") {
-                Some(i) => loc[i + 3..].find('/').map_or("/", |j| &loc[i + 3 + j..]),
-                None => &loc,
-            });
+            let resolved = resolve_location(&cx.req, &loc);
             let Some(get) = get_of(&cx.req, &resolved) else {
                 return;
             };
@@ -256,14 +279,16 @@ mod tests {
 
     #[test]
     fn the_file_part_is_replaced() {
-        let r = with_file(REQ, "zq.html", "text/html", "<p>x</p>").unwrap();
+        let r = with_file(REQ, "zq.html", Some("text/html"), "<p>x</p>").unwrap();
         assert!(
             r.contains("filename=\"zq.html\"\r\nContent-Type: text/html\r\n\r\n<p>x</p>\r\n--B--")
         );
         assert!(!r.contains("hello"));
+        let kept = with_file(REQ, "zq.html", None, "<p>x</p>").unwrap();
+        assert!(kept.contains("filename=\"zq.html\"\r\nContent-Type: text/plain\r\n\r\n<p>x</p>"));
         let body = &r[r.find("\r\n\r\n").unwrap() + 4..];
         assert!(r.contains(&format!("Content-Length: {}", body.len())));
-        assert!(with_file("POST / HTTP/1.1\r\nHost: a\r\n\r\nx=1", "a", "b", "c").is_none());
+        assert!(with_file("POST / HTTP/1.1\r\nHost: a\r\n\r\nx=1", "a", None, "c").is_none());
     }
 
     #[test]
@@ -277,6 +302,16 @@ mod tests {
         assert_eq!(normalise_path("/fu/files/../zqab.txt"), "/fu/zqab.txt");
         assert!(
             stored_location(b"HTTP/1.1 200 OK\r\n\r\nnot stored: zqab.txt", "zqab.txt").is_none()
+        );
+        let dvwa = b"HTTP/1.1 200 OK\r\n\r\n<pre>../../hackable/uploads/zqab.html succesfully uploaded!</pre>";
+        let loc = stored_location(dvwa, "zqab.html").unwrap();
+        assert_eq!(
+            resolve_location("POST /vulnerabilities/upload/ HTTP/1.1\r\n\r\n", &loc),
+            "/hackable/uploads/zqab.html"
+        );
+        assert_eq!(
+            resolve_location("POST /a/b HTTP/1.1\r\n\r\n", "http://h:1/x/../y.txt"),
+            "/y.txt"
         );
     }
 }

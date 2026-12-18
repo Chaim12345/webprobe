@@ -81,3 +81,18 @@ second-order SQL injection check. DVWA high, `session-input.php` plus
 `/vulnerabilities/sqli/`, 66 s: **SQL injection (second order)** on
 `session-input.php`, Tentative (boolean). With Burp checks only it is
 still missed, so high is 8/8 with extra checks and 7/8 without.
+
+## File upload (2026-12-18, `active.uploaded-file`)
+
+With `--extra-checks`, the uploaded-file check resends DVWA's upload form
+with an HTML file and fetches the stored copy from the location the answer
+names (`../../hackable/uploads/<name>`, resolved against the form's
+directory). It keeps the part's declared type first (medium only accepts
+`image/png` or `image/jpeg` as declared), then tries the file's own type.
+
+- low: **Cross-site scripting (stored)** (Firm), the uploaded HTML is served
+  as HTML with its script.
+- medium: **Cross-site scripting (stored)** (Firm), past the declared-type
+  filter.
+- high: not reported, correctly: high checks the extension and decodes the
+  image, so a script never comes back as HTML.
