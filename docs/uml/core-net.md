@@ -324,7 +324,7 @@ classDiagram
         -identity: TlsIdentity
         -roots: RootCertStore
         +capture(shared: &Shared, host: &str) Self
-        +config_with_sender_choice() Arc~rustls::ClientConfig~
+        +config_with_choice(Option~Http2Choice~) Arc~rustls::ClientConfig~
         +key_identity() u64
     }
     class Read {

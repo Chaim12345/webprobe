@@ -508,6 +508,7 @@ pub struct FollowResult {
 fn send_once(
     shared: &net::Shared,
     service: &Service,
+    choice: Option<net::Http2Choice>,
     req: &mut String,
     cancelled: &dyn Fn() -> bool,
     progress: &dyn Fn(&[u8], bool),
@@ -544,10 +545,12 @@ fn send_once(
     );
     let settings = shared.streaming().lock().clone();
     let mut sink = webprobe_core::streaming::LiveSink::new(&url, settings, cancelled, progress);
+    // The hop's protocol choice travels in the send context (chunk 0).
+    let ctx = net::SendContext::capture().with_http2(choice);
     let mut up = if service.https {
         net::send_tls_raw_with(
             shared,
-            &net::SendContext::capture(),
+            &ctx,
             &service.host,
             service.port,
             &bytes,
@@ -556,7 +559,7 @@ fn send_once(
     } else {
         net::send_raw_with(
             shared,
-            &net::SendContext::capture(),
+            &ctx,
             &service.host,
             service.port,
             &bytes,
@@ -614,6 +617,7 @@ pub fn send_following(
         shared,
         req,
         service,
+        None,
         mode,
         process_cookies,
         true,
@@ -622,16 +626,18 @@ pub fn send_following(
     )
 }
 
-/// [`send_following`] with Repeater's "Enforce protocol choice on
-/// cross-domain redirections" setting (see [`hop_choice`]).
+/// [`send_following`] with the tab's protocol choice and Repeater's
+/// "Enforce protocol choice on cross-domain redirections" setting (see
+/// [`hop_choice`]).
 #[expect(
     clippy::too_many_arguments,
-    reason = "the send's settings, as send_following takes them, plus one"
+    reason = "the send's settings, as send_following takes them, plus two"
 )]
 pub fn send_following_with(
     shared: &net::Shared,
     req: &str,
     service: &Service,
+    tab_choice: Option<net::Http2Choice>,
     mode: FollowMode,
     process_cookies: bool,
     enforce_protocol: bool,
@@ -641,15 +647,12 @@ pub fn send_following_with(
     let mut request = req.to_string();
     let mut current = service.clone();
     let mut followed = 0;
-    let tab_choice = net::sender_choice();
     // Whether this hop is a redirection to another service than the one
     // that answered with it.
     let mut cross_domain = false;
     loop {
-        let _hop = hop_choice(tab_choice, cross_domain, enforce_protocol)
-            .filter(|c| Some(*c) != tab_choice)
-            .map(net::http2_scope);
-        let up = send_once(shared, &current, &mut request, cancelled, progress);
+        let choice = hop_choice(tab_choice, cross_domain, enforce_protocol);
+        let up = send_once(shared, &current, choice, &mut request, cancelled, progress);
         let Some(resp) = up.resp else {
             return FollowResult {
                 request,

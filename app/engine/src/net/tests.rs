@@ -2262,15 +2262,15 @@ fn forced_http1_bypasses_the_pooled_h2_connection() {
     crate::scan_config::set_keep_alive(&shared, true);
     let before = shared.conn.opened.load(Ordering::SeqCst);
     let send = |path: &str, want: Option<bool>| {
-        let _scope = crate::net::http2_scope(crate::net::Http2Choice {
+        let ctx = SendContext::capture().with_http2(Some(crate::net::Http2Choice {
             want_h2: want,
             strip_connection: true,
             force_h2: false,
             force_h3: false,
             reuse: Default::default(),
-        });
+        }));
         let req = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
-        send_tls_raw(&shared, "localhost", port, req.as_bytes())
+        send_tls_raw_with(&shared, &ctx, "localhost", port, req.as_bytes(), None)
     };
     let ra = send("/a", None);
     let rb = send("/b", Some(false));
@@ -5162,12 +5162,14 @@ fn a_senders_own_reuse_choice_overrides_the_project_keep_alive() {
             });
         }
     });
-    let send = |path: &str| {
-        let up = send_raw(
+    let send = |path: &str, choice: Option<Http2Choice>| {
+        let up = send_raw_with(
             &shared,
+            &SendContext::capture().with_http2(choice),
             "127.0.0.1",
             port,
             format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n").as_bytes(),
+            None,
         );
         assert!(
             up.resp.is_some_and(|r| r.ends_with(b"ok")),
@@ -5187,11 +5189,8 @@ fn a_senders_own_reuse_choice_overrides_the_project_keep_alive() {
     };
     // The project says no reuse; the sender asks for it.
     crate::scan_config::set_keep_alive(&shared, false);
-    {
-        let _own = http2_scope(choice(true));
-        send("/a");
-        send("/b");
-    }
+    send("/a", Some(choice(true)));
+    send("/b", Some(choice(true)));
     assert_eq!(
         (
             shared.conn.opened.load(Ordering::SeqCst),
@@ -5202,11 +5201,8 @@ fn a_senders_own_reuse_choice_overrides_the_project_keep_alive() {
     );
     // The project says reuse; the sender refuses it.
     crate::scan_config::set_keep_alive(&shared, true);
-    {
-        let _own = http2_scope(choice(false));
-        send("/c");
-        send("/d");
-    }
+    send("/c", Some(choice(false)));
+    send("/d", Some(choice(false)));
     assert_eq!(
         (
             shared.conn.opened.load(Ordering::SeqCst),

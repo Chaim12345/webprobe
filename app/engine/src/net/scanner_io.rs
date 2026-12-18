@@ -920,18 +920,20 @@ mod tests {
                             );
                         }
                         _ => {
-                            let _h2 = http2_scope(Http2Choice {
+                            let h2 = SendContext::capture().with_http2(Some(Http2Choice {
                                 want_h2: Some(true),
                                 strip_connection: true,
                                 force_h2: false,
                                 force_h3: false,
                                 reuse: Default::default(),
-                            });
-                            let _ = send_raw(
+                            }));
+                            let _ = send_raw_with(
                                 &shared,
+                                &h2,
                                 "127.0.0.1",
                                 port,
                                 b"GET / HTTP/1.1\r\nHost: h\r\n\r\n",
+                                None,
                             );
                         }
                     }

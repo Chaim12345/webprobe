@@ -836,18 +836,20 @@ fn repeater_sends_with_the_protocol_the_request_asks_for() {
     Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = tls_client(ca, &[b"h2", b"http/1.1"]);
     let both = || vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let send = |port: u16, line: &str, want: Option<bool>| {
-        let _h2 = crate::net::http2_scope(crate::net::Http2Choice {
+        let ctx = crate::net::SendContext::capture().with_http2(Some(crate::net::Http2Choice {
             want_h2: want,
             strip_connection: true,
             force_h2: false,
             force_h3: false,
             reuse: Default::default(),
-        });
-        let up = crate::net::send_tls_raw(
+        }));
+        let up = crate::net::send_tls_raw_with(
             &shared,
+            &ctx,
             "localhost",
             port,
             format!("{line}\r\nHost: localhost\r\n\r\n").as_bytes(),
+            None,
         );
         let proto = up.protocol;
         (up, proto)

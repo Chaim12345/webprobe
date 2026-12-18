@@ -742,14 +742,15 @@ fn send_with_opts_timed(
     opts: Option<&SendOpts>,
 ) -> Result<crate::ext_host::Sent, SendError> {
     let opts = opts.cloned().unwrap_or_default();
-    let _h2 = opts.mode.map(crate::net::http2_scope);
     let _sni = crate::net::sni_scope_opt(opts.sni.clone());
-    // The timeout travels on an explicit context, not a thread scope.
+    // The timeout and the HTTP mode travel on an explicit context, not a
+    // thread scope.
     let ctx = crate::net::SendContext {
         response_timeout_ms: opts.timeout_ms,
         extension_send: true,
         ..crate::net::SendContext::capture()
-    };
+    }
+    .with_http2(opts.mode);
     let mut svc_cur = svc.clone();
     let mut body = req.to_vec();
     let mut hops = 0;

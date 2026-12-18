@@ -66,38 +66,32 @@ fn a_forced_http2_choice_does_not_reach_session_sends() {
         force_h3: false,
         ..forced
     };
-    let _f = http2_scope(forced);
-    assert_eq!(sender_choice(), Some(forced));
-    assert_eq!(in_session(sender_choice), None);
-    let _p = http2_scope(pinned);
-    assert_eq!(in_session(sender_choice), Some(pinned));
+    let ctx = SendContext::capture().with_http2(Some(forced));
+    assert_eq!(ctx.http2_choice(), Some(forced));
+    let session = SendContext {
+        in_session: true,
+        ..ctx.clone()
+    };
+    assert_eq!(session.http2_choice(), None);
+    let pinned_session = session.with_http2(Some(pinned));
+    assert_eq!(pinned_session.http2_choice(), Some(pinned));
 }
 
+/// The HTTP/2 choice travels only in an explicit context: a context
+/// captured from the thread carries none, even on a thread that installed
+/// one with a choice.
 #[test]
-fn http2_scopes_nest_and_restore_on_drop() {
-    let outer = Http2Choice {
+fn a_captured_context_has_no_ambient_http2_choice() {
+    let choice = Http2Choice {
         want_h2: Some(true),
         strip_connection: false,
         force_h2: false,
         force_h3: false,
         reuse: Default::default(),
     };
-    let inner = Http2Choice {
-        want_h2: Some(false),
-        strip_connection: true,
-        force_h2: false,
-        force_h3: false,
-        reuse: Default::default(),
-    };
-    {
-        let _o = http2_scope(outer);
-        {
-            let _i = http2_scope(inner);
-            assert_eq!(H2_CHOICE.with(|c| c.get()), Some(inner));
-        }
-        assert_eq!(H2_CHOICE.with(|c| c.get()), Some(outer));
-    }
-    assert_eq!(H2_CHOICE.with(|c| c.get()), None);
+    assert_eq!(SendContext::capture().http2_choice(), None);
+    let _installed = SendContext::capture().with_http2(Some(choice)).install();
+    assert_eq!(SendContext::capture().http2_choice(), None);
 }
 
 #[test]
@@ -333,15 +327,7 @@ fn tool_sink_buffers_normal_responses_without_logging() {
 /// own back.
 #[test]
 fn a_captured_send_context_is_installed_on_a_worker_and_restored() {
-    let choice = Http2Choice {
-        want_h2: Some(true),
-        strip_connection: false,
-        force_h2: false,
-        force_h3: false,
-        reuse: Default::default(),
-    };
     let _tool = tool_scope("Scanner");
-    let _http2 = http2_scope(choice);
     let _sni = sni_scope("collab.example");
     let prev_listener_port = LISTENER_PORT.with(|p| p.get());
     LISTENER_PORT.with(|p| p.set(Some(8443)));
@@ -353,12 +339,10 @@ fn a_captured_send_context_is_installed_on_a_worker_and_restored() {
         {
             let _installed = worker.install();
             assert_eq!(TOOL.with(|t| t.get()), Some("Scanner"));
-            assert_eq!(H2_CHOICE.with(|c| c.get()), Some(choice));
             assert_eq!(LISTENER_PORT.with(|p| p.get()), Some(8443));
             assert_eq!(SendContext::capture(), worker);
         }
         assert!(TOOL.with(|t| t.get()).is_none());
-        assert_eq!(H2_CHOICE.with(|c| c.get()), None);
         assert_eq!(SendContext::capture(), empty);
     })
     .join()

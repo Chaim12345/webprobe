@@ -392,25 +392,6 @@ pub fn host_matches(pattern: &str, host: &str) -> bool {
     false
 }
 
-/// The TLS client config for an upstream host: a per-host client certificate
-/// (mTLS) when one is configured, otherwise the shared upstream config.
-pub fn tls_client_config(shared: &Shared, host: &str) -> std::sync::Arc<rustls::ClientConfig> {
-    let base = tls_client_config_base(shared, host);
-    // A sender that chose the protocol (Repeater) offers only that one.
-    match sender_choice().and_then(|c| c.want_h2) {
-        Some(h2) => {
-            let mut c = (*base).clone();
-            c.alpn_protocols = vec![if h2 {
-                b"h2".to_vec()
-            } else {
-                b"http/1.1".to_vec()
-            }];
-            Arc::new(c)
-        }
-        None => base,
-    }
-}
-
 pub fn tls_client_config_base(shared: &Shared, host: &str) -> std::sync::Arc<rustls::ClientConfig> {
     // Through the publish gate, like every lookup (#1112 review).
     if let Some(rule) = client_cert_rule_for(shared, host) {
@@ -603,14 +584,8 @@ impl EffectiveTlsPolicy {
         }
     }
 
-    /// The captured config with the sender's protocol choice (a Repeater
-    /// ALPN pin) applied, mirroring `tls_client_config`.
-    pub fn config_with_sender_choice(&self) -> std::sync::Arc<rustls::ClientConfig> {
-        self.config_with_choice(sender_choice())
-    }
-
-    /// [`config_with_sender_choice`](EffectiveTlsPolicy::config_with_sender_choice)
-    /// for an explicit choice from a send context (AR-04).
+    /// The captured config with a send context's protocol choice (a
+    /// Repeater ALPN pin) applied (AR-04).
     pub fn config_with_choice(
         &self,
         choice: Option<crate::net::Http2Choice>,
