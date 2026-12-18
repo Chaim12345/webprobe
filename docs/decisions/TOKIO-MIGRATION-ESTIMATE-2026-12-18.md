@@ -68,3 +68,22 @@ The inventory counts come from text search, not compilation. Files were assigned
 - **Slice 5 (done, 2026-12-18):** `LISTENER_PORT` is gone. The listener port is read from the client connection (`ProxyIo::conn_addrs`; an HTTP/2 stream carries its connection's addresses) and passed explicitly to `upstream_target`, `capture_unforwardable` and `refuse_ambiguous`. arch-gate `thread_locals` 9 -> 8.
 - **Slice 6 (done, 2026-12-18):** the transport no longer reads a task's timeout overrides from thread state. `support::dns::set_task_source` (a registered callback that read `TASK_TIMEOUTS`) is gone. `connect_target_for`, `connect_tls_target_for`, `connect_timeout_ms_for` and `read_timeout_ms_for` take the overrides from the send context (`SendContext::task_timeouts`). `TASK_TIMEOUTS` is now read only by `SendContext::capture`, so the count is unchanged (8).
 - **Stopped here (2026-12-18).** Merging `TASK_TIMEOUTS` and `TASK_RUN` changes no count: the gate counts `thread_local!` blocks, and they already share one. What is left (`TOOL`, the task scope, `SCANNER_SENDS`, the scanner's expected-response marker and the budget context) is read only by `SendContext::capture`. It goes only when every scan, crawl and tool send site passes an explicit context instead of setting a scope: about 30 `tool_scope` callers, plus the scan checks' send helpers. That is the multi-PR part of chunk 0. Per the recommendation above and the F-16 reopen conditions, it waits for a benchmark that shows the thread-per-connection model is the bottleneck. The full workspace suite passed after slices 1-6 (3180 passed, 0 failed, all features, on `e65ecd8d`).
+
+## Benchmark: idle and slow connections (2026-12-18)
+
+A first measurement towards the F-16 reopen conditions, run in the cloud container against a local BurpSy target (Go, plain HTTP). It used the release `webprobe-headless proxy` and the script `qa/bench-2026-12-18/proxy_conn_bench.py`; raw results are in `qa/bench-2026-12-18/results.jsonl`. At each level the script holds N connections open, either idle after one keep-alive request or trickling one header line every 5 s. It then times 100 sequential requests and 500 requests from 20 concurrent clients, each on a fresh connection.
+
+| Held connections | Proxy threads | RSS (MB) | Sequential p50 / p99 (ms) | Concurrent p50 / p99 (ms) | Concurrent req/s |
+|---|---|---|---|---|---|
+| 0 | 4 | 13.5 | 0.22 / 0.55 | 2.05 / 18.08 | 3546 |
+| 500 idle | 504 | 130.7 | 0.22 / 0.48 | 1.43 / 5.69 | 4168 |
+| 1000 idle | 1004 | 162.8 | 0.25 / 0.65 | 1.93 / 8.20 | 4087 |
+| 1000 slow-header | 1004 | 133.0 | 0.24 / 0.48 | 1.72 / 7.49 | 3837 |
+
+Findings:
+- Latency and throughput do not degrade with 1000 held connections. Each held connection costs one thread and roughly 0.05-0.2 MB of RSS.
+- Idle keep-alive connections are closed after the read timeout (threads went back to 4 within 125 s), so idle clients do not pin slots for long.
+- The limit is `MAX_CONNECTIONS` (1024), not the thread model. A 2000-connection level was answered with resets once the cap was reached. A client that trickles header bytes keeps its slot indefinitely, because the read timeout applies to each read rather than to the whole request head.
+- Not measured yet: TLS and HTTP/2 through CONNECT, and a mixed scan, attack and Collaborator workload. Those remain the other F-16 conditions.
+
+So far this does not justify chunk 2 onward: the thread-per-connection model is not the bottleneck at these loads. A deadline on reading the request head, and a higher cap, would address the measured limit without tokio.
