@@ -116,6 +116,9 @@ pub struct ProjectScanner {
     /// Stored DOM-based variants, when on (off by default).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stored_dom: Option<bool>,
+    /// Test mailbox for the password reset flow checks, when set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_mailbox: Option<String>,
 }
 
 /// `scanner.javascript_analysis.use_dynamic_analysis` and
@@ -542,6 +545,7 @@ impl Default for ProjectScanner {
             maintain_session: None,
             param_moves: None,
             stored_dom: None,
+            reset_mailbox: None,
         }
     }
 }
@@ -780,6 +784,13 @@ pub struct ScanConfig {
     /// page that later embeds it reports the "(stored DOM-based)" issue.
     /// That request can change server-side state.
     pub stored_dom: bool,
+    /// WebProbe's test mailbox for the password reset flow checks (extra
+    /// checks): a URL whose `{identity}` is replaced by the account a reset
+    /// request names, answering with the messages mailed to it. Empty: the
+    /// checks that need the mailed link do not run. They follow the link,
+    /// and the reuse probe sets that account's password, so point it only
+    /// at a test application's inbox.
+    pub reset_mailbox: String,
 }
 
 /// Burp's crawl settings (CrawlDefaults.json): link depth, unique locations,
@@ -938,6 +949,7 @@ impl Default for ScanConfig {
             maintain_session: true,
             param_moves: Default::default(),
             stored_dom: false,
+            reset_mailbox: String::new(),
         }
     }
 }
@@ -1071,6 +1083,7 @@ impl ScanConfig {
             maintain_session: s.maintain_session.unwrap_or(true),
             param_moves: s.param_moves.unwrap_or_default(),
             stored_dom: s.stored_dom.unwrap_or(false),
+            reset_mailbox: s.reset_mailbox.clone().unwrap_or_default(),
         }
         .with_ignored(s.ignored_insertion_points.as_ref())
     }
@@ -1113,6 +1126,7 @@ impl ScanConfig {
         s.maintain_session = Some(self.maintain_session).filter(|m| !*m);
         s.param_moves = Some(self.param_moves).filter(|m| m.any());
         s.stored_dom = Some(self.stored_dom).filter(|on| *on);
+        s.reset_mailbox = Some(self.reset_mailbox.clone()).filter(|m| !m.trim().is_empty());
         s.issues_reported = self.issues.as_ref().and_then(|_| {
             webprobe_support::scan_filter::get_path(
                 &config_to_tree(self, 1, 1),
