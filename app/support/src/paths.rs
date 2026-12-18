@@ -415,6 +415,25 @@ impl Lookup {
         })
     }
 
+    /// The Obscura headless browser for the browser crawl: `$WEBPROBE_OBSCURA`,
+    /// `obscura` on `$PATH` or in `~/.local/bin`, then `~/.local/opt/obscura/`
+    /// (docs/EVAL-OBSCURA.md).
+    pub fn obscura(&self) -> Result<PathBuf, Missing> {
+        let mut looked: Vec<PathBuf> = self.var("WEBPROBE_OBSCURA").into_iter().collect();
+        if let Some(path) = self.var("PATH") {
+            looked.extend(std::env::split_paths(&path).map(|d| d.join("obscura")));
+        }
+        if let Some(home) = self.home() {
+            looked.push(home.join(".local/bin/obscura"));
+            looked.push(home.join(".local/opt/obscura/obscura"));
+        }
+        looked.iter().find(|p| p.is_file()).cloned().ok_or(Missing {
+            what: "the Obscura headless browser",
+            looked,
+            how: "The Obscura browser crawl is skipped. Install Obscura (docs/EVAL-OBSCURA.md), or set WEBPROBE_OBSCURA to its binary.",
+        })
+    }
+
     /// A `java` launcher (11+, it runs the bridge as a source file):
     /// `$WEBPROBE_JAVA`, then `$JAVA_HOME/bin/java`, then `java` on `$PATH`.
     pub fn java(&self) -> Result<PathBuf, Missing> {
@@ -642,6 +661,11 @@ pub fn burp_browser_roots() -> Vec<PathBuf> {
 /// [`Lookup::chromium`] in the process environment.
 pub fn chromium() -> Result<PathBuf, Missing> {
     Lookup::process().chromium()
+}
+
+/// [`Lookup::obscura`] in the process environment.
+pub fn obscura() -> Result<PathBuf, Missing> {
+    Lookup::process().obscura()
 }
 
 /// [`Lookup::java`] in the process environment.

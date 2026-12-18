@@ -1241,6 +1241,14 @@ pub fn crawl_and_audit_collecting(
     crawl_run(shared, start_urls, audit_only, false, collect_gen);
 }
 
+/// Engines `crawl::browser_crawl` drives over DevTools: Chromium (the
+/// default) and Obscura. Other engines render through `headless::js_crawl`.
+fn devtools_engine(engine: &str) -> bool {
+    engine.is_empty()
+        || engine.eq_ignore_ascii_case("chromium")
+        || engine.eq_ignore_ascii_case("obscura")
+}
+
 /// Browsers run at once by [`prefetch_browser_crawls`].
 const PARALLEL_BROWSER_CRAWLS: usize = 4;
 
@@ -1258,8 +1266,7 @@ fn prefetch_browser_crawls(
         let config = config.lock();
         (config.crawl.engine.clone(), config.crawl.fastest())
     };
-    let chromium = engine.is_empty() || engine.eq_ignore_ascii_case("chromium");
-    if audit_only || fastest || !chromium || login || starts.len() < 2 {
+    if audit_only || fastest || !devtools_engine(&engine) || login || starts.len() < 2 {
         return Default::default();
     }
     let next = std::sync::atomic::AtomicUsize::new(0);
@@ -1414,7 +1421,7 @@ fn crawl_run(
                 "Crawl strategy Fastest: static crawl only, no browser-driven crawl",
                 &[],
             );
-        } else if !audit_only && !engine.is_empty() && !engine.eq_ignore_ascii_case("chromium") {
+        } else if !audit_only && !devtools_engine(&engine) {
             // Another headless engine (headless.rs): render through the
             // proxy, then fetch each page it found as a crawl item.
             let js_crawl = crate::scan::browser_crawl()
