@@ -66,6 +66,19 @@ impl Schedule {
         },
         unit: Duration::from_secs(1),
     };
+    /// WebProbe extra for a server that caps its sleep below 20 s: control
+    /// 0 s, attack 4 s, timeout 8 s + baseline.
+    pub const SHORT: Schedule = Schedule {
+        control: Entry {
+            delay_s: 0,
+            timeout_offset_s: 8,
+        },
+        attack: Entry {
+            delay_s: 4,
+            timeout_offset_s: 8,
+        },
+        unit: Duration::from_secs(1),
+    };
     /// OS command (ping counts): control 1 s, attack 21 s, timeout 23 s + baseline.
     pub const OS_PING: Schedule = Schedule {
         control: Entry {

@@ -476,3 +476,20 @@ reports when `]]>><` appended to the value raises a parser error twice, while
 the well-formed `&amp;` control raises none (Tentative). On the 68-request
 SQL injection / XSS / XML batch: 37 found, 4 missed, 3 false positives (the
 known ones), 249 s.
+
+### 2026-12-18: capped sleeps and printed SQL statements (`/ij/jobs`, `/ij/vehicles`)
+
+- `/ij/jobs` caps `pg_sleep` at 5 s, so the 20 s schedule (Burp's) never
+  confirms. With `--extra-checks`, a point whose 20 s attack came back at
+  least 2.5 s late is retried with a 4 s delay against a 0 s control
+  (Tentative). The same payload with its SQL broken by `'"` must then not
+  delay, which drops the `/ij/safe/dialect/jobs` decoy (a job DSL that sleeps
+  on any `sleep(N)` text).
+- `/ij/vehicles` strips quotes but prints the failing statement. With
+  `--extra-checks`, the error check sends `{value}zq{random}` twice and reports
+  (Tentative) when a response line reads as an SQL statement holding it after
+  its FROM/INTO/SET/WHERE clause. The bound twin prints `$1` and is not
+  flagged.
+- On the 40 SQL injection requests: 26 found, 2 missed (`/login` has no body;
+  `/ij/dialect/h2/cars` caches every value it has seen, so only a freshly
+  started target shows it), 1 known false positive (`/ij/net/ping`), 270 s.

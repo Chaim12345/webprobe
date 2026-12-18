@@ -20,7 +20,13 @@ use std::time::Duration;
 struct PointSender<'a> {
     cx: &'a ScanCtx,
     ip: &'a InsertionPoint,
+    /// The longest answer seen, in milliseconds.
+    slowest_ms: u64,
 }
+
+/// A 20 s attack answered at least this much slower than the original
+/// request, but short of a confirmed delay, earns the short-delay retry.
+const PARTIAL_DELAY_MS: u64 = 2500;
 
 impl TimedSend for PointSender<'_> {
     type Evidence = ScanEvidence;
@@ -30,6 +36,9 @@ impl TimedSend for PointSender<'_> {
         }
         let raw = inject_payload(&self.cx.req, self.ip, payload);
         let (up, probe): (_, Probe) = self.cx.exchange_timed(raw.as_bytes(), timeout);
+        if !probe.timed_out {
+            self.slowest_ms = self.slowest_ms.max(probe.elapsed_ms);
+        }
         Some(Sent {
             probe,
             evidence: ScanEvidence::new(raw.as_bytes(), up.resp.as_deref()),
@@ -63,10 +72,39 @@ impl PointCheck for SqlTimeInjection {
         }
         let ip = pt.ip;
         let (speed, cfg) = timing_setup(cx, ip);
-        let mut sender = PointSender { cx, ip };
-        if let Outcome::Hit(hit) =
-            run_sql_time_check(&mut sender, &ip.value, speed, &Schedule::STANDARD, &cfg)
+        let mut sender = PointSender {
+            cx,
+            ip,
+            slowest_ms: 0,
+        };
+        let mut found =
+            run_sql_time_check(&mut sender, &ip.value, speed, &Schedule::STANDARD, &cfg);
+        let mut short = false;
+        // WebProbe extra: a server that caps its sleep (a 20 s attack answered
+        // a few seconds late) is retried with a 4 s delay.
+        if matches!(found, Outcome::Miss)
+            && crate::scan_config::run_extra_checks(&cx.shared)
+            && !cx.stopped()
+            && sender.slowest_ms.saturating_sub(cfg.baseline_ms) >= PARTIAL_DELAY_MS
         {
+            found = run_sql_time_check(&mut sender, &ip.value, speed, &Schedule::SHORT, &cfg);
+            short = true;
+            // A short delay is easy to fake: anything that sleeps on the word
+            // alone (a job DSL, a template) would pass. The same payload with
+            // its SQL broken by a stray quote pair must not delay.
+            if let Outcome::Hit(hit) = &found {
+                let broken = format!("{}'\"{}", ip.value, hit.payload);
+                let timeout = Schedule::SHORT.timeout(&Schedule::SHORT.attack, cfg.baseline_ms);
+                match sender.send(&broken, timeout) {
+                    None => found = Outcome::Stopped,
+                    Some(b) if Schedule::SHORT.delayed(&b.probe, cfg.baseline_ms) => {
+                        found = Outcome::Miss;
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+        if let Outcome::Hit(hit) = found {
             let text = format!(
                 "The {} appears to be vulnerable to SQL injection attacks. The payload <b>{}</b> was submitted in the {}. {}<br><br>The database appears to be {}.",
                 ip.describe_short(true),
@@ -80,8 +118,15 @@ impl PointCheck for SqlTimeInjection {
                 ),
                 hit.db.name(),
             );
+            let text = if short {
+                format!(
+                    "{text}<br><br>The application appears to cap the delay: a 20 second delay did not hold, so a 4 second delay was confirmed against a zero-second control instead."
+                )
+            } else {
+                text
+            };
             let mut i = mk("high", "SQL injection", &cx.entry, text);
-            i.confidence = "Firm".into();
+            i.confidence = if short { "Tentative" } else { "Firm" }.into();
             cx.report(vec![i.with_evidence(vec![hit.sent.evidence])]);
             pt.sqli_reported = true;
         } else if crate::scan_config::run_extra_checks(&cx.shared)
@@ -150,7 +195,11 @@ impl PointCheck for OsCommandTimeInjection {
         }
         let ip = pt.ip;
         let (speed, cfg) = timing_setup(cx, ip);
-        let mut sender = PointSender { cx, ip };
+        let mut sender = PointSender {
+            cx,
+            ip,
+            slowest_ms: 0,
+        };
         if let Outcome::Hit(hit) =
             run_os_time_check(&mut sender, &ip.value, speed, &Schedule::OS_PING, &cfg)
         {
@@ -201,7 +250,11 @@ impl PointCheck for CodeInjectionTime {
         }
         let ip = pt.ip;
         let (speed, cfg) = timing_setup(cx, ip);
-        let mut sender = PointSender { cx, ip };
+        let mut sender = PointSender {
+            cx,
+            ip,
+            slowest_ms: 0,
+        };
         if let Outcome::Hit(hit) = run_code_time_check(
             &mut sender,
             &ip.value,
@@ -269,7 +322,11 @@ impl PointCheck for ServerSideJsInjection {
         };
         let kind = ValueKind::of(&ip.value, crate::scan::insertion::value_is_json);
         let list = ssjs::payloads(&ip.value, speed, kind);
-        let mut sender = PointSender { cx, ip };
+        let mut sender = PointSender {
+            cx,
+            ip,
+            slowest_ms: 0,
+        };
         let mut canary = || crate::scan::active_checks::rnd_alnum(5);
         if let Outcome::Hit(hit) = run_ssjs_check(
             &mut sender,
