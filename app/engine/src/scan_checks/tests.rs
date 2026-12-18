@@ -503,6 +503,7 @@ fn registry_order_is_pinned() {
             ("active.graphql-debug", Scope::Request, None),
             ("active.cswsh", Scope::Request, None),
             ("active.auth-rate-limit", Scope::Request, None),
+            ("active.mass-assignment", Scope::Request, None),
         ]
     );
     let mut ids: Vec<&str> = points
