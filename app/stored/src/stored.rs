@@ -275,6 +275,21 @@ impl StoredInputs {
         true
     }
 
+    /// The item, point and injection exchange a stored token belongs to.
+    pub fn point_of(&self, token: &str) -> Option<Pair> {
+        let g = self.inner.lock();
+        let &idx = g.tokens.get(token)?;
+        let (item, point, req, resp) = g.points.get(idx)?.clone();
+        let item = g.items.get(item)?.clone();
+        Some(Pair {
+            retrieval: item.clone(),
+            item,
+            point,
+            injection: (req, resp),
+            influence: false,
+        })
+    }
+
     /// Every recorded pair, in the order found.
     pub fn pairs(&self) -> Vec<Pair> {
         let g = self.inner.lock();

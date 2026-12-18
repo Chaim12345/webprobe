@@ -139,9 +139,11 @@ pub fn open_admin_verdict(ans: &(String, String)) -> bool {
     success(&ans.0) && !ans.1.trim().is_empty() && !login_form(&ans.1)
 }
 
-fn report(shared: &Arc<Shared>, collect_gen: u64, issues: Vec<ScanIssue>) {
+/// Report from a batch-end stage: issue types Burp lacks only with extra
+/// checks on, and only issue types the scan configuration allows.
+pub(super) fn report(shared: &Arc<Shared>, collect_gen: u64, mut issues: Vec<ScanIssue>) {
     if !crate::scan_config::run_extra_checks(shared) {
-        return;
+        issues.retain(|i| is_burp_issue(&i.name));
     }
     let issues: Vec<ScanIssue> = {
         let slot = crate::scan_config::run_config(shared);

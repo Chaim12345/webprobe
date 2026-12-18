@@ -2898,7 +2898,11 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
         // Evidence caps: values and the page URL are bounded so a hostile
         // page cannot grow a run's stored hits without limit.
         var sv = src === "window.name" ? NTOKEN : src === "document.referrer" ? String(document.referrer) : src === "location.hash" ? String(location.hash) : src === "location.search" ? String(location.search) : src === "stored" ? s : String(location.search) + " " + String(location.hash);
-        window.__wpDomHits.push({ source: src, sink: sink, sourceValue: sv.slice(0, 300), sinkValue: s.slice(0, 300), pageUrl: String(location.href).slice(0, 500) });
+        // A stored value can sit deep in a long sink value (a list built up
+        // with +=): keep the text around its newest occurrence.
+        var at = src === "stored" ? s.lastIndexOf(STOKEN) : 0;
+        var from = at > 100 ? at - 100 : 0;
+        window.__wpDomHits.push({ source: src, sink: sink, sourceValue: sv.slice(from, from + 300), sinkValue: s.slice(from, from + 300), pageUrl: String(location.href).slice(0, 500) });
       }
     } catch (e) {}
   }
