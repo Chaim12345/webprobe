@@ -654,7 +654,22 @@ pub fn jwt_weak_secret_with<'a>(
     candidates: impl Iterator<Item = &'a str> + Clone,
     dedupe: bool,
 ) {
-    for t in webprobe_support::jwt::tokens_in_request(&cx.req, &cx.e.req_raw) {
+    // Tokens the request carries, then tokens the response hands out (a
+    // login or token endpoint's body).
+    let mut tokens = webprobe_support::jwt::tokens_in_request(&cx.req, &cx.e.req_raw);
+    for w in cx
+        .text
+        .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+        .filter(|w| w.starts_with("eyJ"))
+        .take(20)
+    {
+        if let Some(t) = webprobe_support::jwt::Jwt::parse(w)
+            && !tokens.iter().any(|x| x.raw == t.raw)
+        {
+            tokens.push(t);
+        }
+    }
+    for t in tokens {
         if !matches!(t.alg().as_str(), "HS256" | "HS384" | "HS512") || (dedupe && jwt_tried(&t.raw))
         {
             continue;
@@ -667,6 +682,15 @@ pub fn jwt_weak_secret_with<'a>(
 }
 
 fn jwt_private_key(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
+    // A JWK Set in the response that publishes private key material: the
+    // keys tokens are signed with.
+    if cx.ok_status
+        && let Some(private) = super::checks::jwk_set_private_material(cx.body)
+        && !private.is_empty()
+    {
+        v.push(mk_check(CH_JWT_PRIVATE_KEY, cx.e, "The response is a JSON Web Key (JWK) Set that includes private key material (such as the RSA \"d\", \"p\" and \"q\" members). Anyone who reads it can sign arbitrary JWTs that the application will trust."));
+        return;
+    }
     for t in webprobe_support::jwt::tokens_in_request(&cx.req, &cx.e.req_raw) {
         if t.jwk_has_private_key() && find_bytes(cx.resp, t.raw.as_bytes()).is_some() {
             // Burp's text (Zwf7.c) was not recovered: WebProbe's wording.
