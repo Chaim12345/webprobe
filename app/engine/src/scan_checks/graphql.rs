@@ -284,8 +284,45 @@ impl RequestCheck for GraphqlSuggestions {
             )
         {
             cx.report(vec![graphql_issue(cx, self.issue(), "The GraphQL endpoint suggests field names in its error messages, which can disclose its schema even with introspection disabled.".into(), vec![ScanEvidence::new(&req, Some(&resp))])]);
+            return;
+        }
+        if crate::scan_config::run_extra_checks(&cx.shared)
+            && let Some(ev) = graphql_field_suggestion(cx, style)
+        {
+            cx.report(vec![graphql_issue(cx, self.issue(), "The GraphQL endpoint suggests field names in its error messages: a query naming a field that does not exist was answered with an error proposing a real field (\"Did you mean\"), twice with different random names. Suggestions disclose the schema even with introspection disabled.".into(), ev)]);
         }
     }
+}
+
+/// WebProbe extra for [`GraphqlSuggestions`]: Burp's probe matches
+/// graphql-js's wording for a meta field without a selection only. Two
+/// random field names that do not exist; each answer must be a GraphQL
+/// error proposing a field (`Did you mean "...`) that is not the name sent.
+fn graphql_field_suggestion(cx: &ScanCtx, style: GqlStyle) -> Option<Vec<ScanEvidence>> {
+    let mut ev = Vec::new();
+    for _ in 0..2 {
+        if cx.stopped() {
+            return None;
+        }
+        let name = format!("wp{}", rnd_letters(6));
+        let req = graphql_request(cx, &format!("query{{{name}}}"), style);
+        let resp = burp_send(cx, &req)?;
+        let body = String::from_utf8_lossy(status_body(&resp).1).into_owned();
+        let suggested = body
+            .split("Did you mean")
+            .nth(1)
+            .and_then(|rest| {
+                rest.trim_start_matches([' ', '\\', '"'])
+                    .split(['\\', '"', '?', ' '])
+                    .next()
+            })
+            .map(str::to_string)?;
+        if graphql_response(&resp).is_none() || suggested.is_empty() || suggested == name {
+            return None;
+        }
+        ev.push(ScanEvidence::new(&req, Some(&resp)));
+    }
+    Some(ev)
 }
 
 /// GraphQL content type not validated, burp.Zx85 (per request): the query
@@ -2503,9 +2540,47 @@ impl PointCheck for HeaderInjection {
                 )
                 .with_evidence(evidence([rec.last(&hit.payload)])),
             ]);
+        } else if crate::scan_config::run_extra_checks(&cx.shared)
+            && let Some(ev) = narrowed_crlf(cx, ip)
+        {
+            cx.report(vec![
+                mk_point(
+                    "HTTP response header injection",
+                    "high",
+                    "Firm",
+                    &cx.entry,
+                    ip,
+                    "The application removes CR and LF from the value but then writes each character as its low byte: the characters U+560D and U+560A became a CR LF pair in the response headers, and the header line after them was set as a header, twice with different random names.".to_string(),
+                )
+                .with_evidence(ev),
+            ]);
         }
         cx.progress();
     }
+}
+
+/// WebProbe extra for [`HeaderInjection`]: U+560D U+560A (UTF-8 encoded)
+/// before a random header line. A server that strips CR/LF and then
+/// narrows each character to its low byte turns them into CR LF. A hit
+/// needs the random header among the response headers, twice.
+fn narrowed_crlf(cx: &ScanCtx, ip: &InsertionPoint) -> Option<Vec<ScanEvidence>> {
+    let mut ev = Vec::new();
+    for _ in 0..2 {
+        if cx.stopped() {
+            return None;
+        }
+        let (name, value) = (format!("X-Wp{}", rnd_letters(6)), rnd_letters(10));
+        let payload = format!("{}\u{560D}\u{560A}{name}: {value}", ip.value);
+        let raw = crate::scan::insertion::inject_payload_bytes(&cx.req, ip, payload.as_bytes());
+        let resp = cx.send(&raw)?;
+        let set = util::get_header(&util::parse_http(&resp).headers, &name)
+            .is_some_and(|v| v.trim() == value);
+        if !set {
+            return None;
+        }
+        ev.push(ScanEvidence::new(&raw, Some(&resp)));
+    }
+    Some(ev)
 }
 
 /// Open redirection, Burp's own flow (burp.Zuag).
