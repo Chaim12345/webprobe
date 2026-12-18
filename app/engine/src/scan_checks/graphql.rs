@@ -1804,7 +1804,27 @@ impl PointCheck for ReflectedXss {
             let new_req = inject_payload(&cx.req, ip, payload);
             rec.send(cx, payload, new_req.as_bytes())
         };
-        if let Some(hit) = webprobe_xss::run_xss_check(&ip.value, send) {
+        let hit = webprobe_xss::run_xss_check(&ip.value, send);
+        if hit.is_none()
+            && crate::scan_config::run_extra_checks(&cx.shared)
+            && let Some((spelling, key)) = decode_breakout(cx, ip, &rec)
+        {
+            cx.report(vec![
+                mk_point(
+                    "Cross-site scripting (reflected)",
+                    reflected_xss_severity(&ip.kind),
+                    "Firm",
+                    &cx.entry,
+                    ip,
+                    format!(
+                        "The application removes literal angle brackets from the {} but decodes {spelling} afterwards: a tag whose brackets were spelled as {spelling} came back as live markup, twice with different random tag names. A filter that runs before decoding does not stop an attacker who spells the markup in the encoding the application decodes.",
+                        ip.describe_short(false)
+                    ),
+                )
+                .with_evidence(evidence([rec.last(&key)])),
+            ]);
+        }
+        if let Some(hit) = hit {
             // #1185: Burp 2026.7.3 reported the text/plain + nosniff upload
             // preview at Information, not High.
             let unrendered = rec
@@ -1840,6 +1860,73 @@ impl PointCheck for ReflectedXss {
         }
         cx.progress();
     }
+}
+
+/// Angle brackets spelled in an encoding the application may decode after
+/// filtering: HTML entities, backslash hex escapes, overlong two-byte UTF-8,
+/// and three-byte UTF-8 with invalid continuation bytes (decoded only by a
+/// decoder that masks without validating).
+const DECODE_SPELLINGS: [(&str, &[u8], &[u8]); 4] = [
+    ("HTML entities", b"&lt;", b"&gt;"),
+    ("backslash hex escapes", b"\\x3c", b"\\x3e"),
+    ("overlong UTF-8", &[0xC0, 0xBC], &[0xC0, 0xBE]),
+    (
+        "unvalidated three-byte UTF-8",
+        &[0xE0, 0x40, 0x7C],
+        &[0xE0, 0x40, 0x7E],
+    ),
+];
+
+/// WebProbe extra (not in Burp, whose chain sends each payload raw,
+/// %-encoded and NUL-prefixed only): a tag with its brackets spelled in each
+/// [`DECODE_SPELLINGS`] form, appended to the value. A hit needs the
+/// decoded tag `<name>` in an HTML response, twice with fresh random names.
+/// Returns the spelling and the evidence key of the first probe.
+fn decode_breakout(
+    cx: &ScanCtx,
+    ip: &InsertionPoint,
+    rec: &Recorder,
+) -> Option<(&'static str, String)> {
+    'spelling: for (name, lt, gt) in DECODE_SPELLINGS {
+        let mut first = None;
+        for _ in 0..2 {
+            if cx.stopped() {
+                return None;
+            }
+            let tag = format!("wp{}", rnd_letters(8));
+            // A raw `;` splits or drops a URL-encoded pair on many stacks
+            // (Go's query parser drops it); the query encoder leaves `%`
+            // alone, so the entity's `;` goes as `%3B` there.
+            let url_encoded =
+                ip.parent.is_none() && matches!(ip.kind, IpKind::Query | IpKind::Body);
+            let spell = |b: &[u8]| -> Vec<u8> {
+                if url_encoded {
+                    b.iter()
+                        .flat_map(|&c| if c == b';' { b"%3B".to_vec() } else { vec![c] })
+                        .collect()
+                } else {
+                    b.to_vec()
+                }
+            };
+            let mut payload = ip.value.as_bytes().to_vec();
+            payload.extend(spell(lt));
+            payload.extend_from_slice(tag.as_bytes());
+            payload.extend(spell(gt));
+            let raw = crate::scan::insertion::inject_payload_bytes(&cx.req, ip, &payload);
+            let key = format!("decode:{name}:{tag}");
+            let resp = rec.send(cx, &key, &raw)?;
+            let html = util::get_header(&util::parse_http(&resp).headers, "Content-Type")
+                .is_none_or(|ct| ct.to_ascii_lowercase().contains("html"));
+            let (_, body) = status_body(&resp);
+            let live = format!("<{tag}>");
+            if !html || !body.windows(live.len()).any(|w| w == live.as_bytes()) {
+                continue 'spelling;
+            }
+            first.get_or_insert(key);
+        }
+        return first.map(|k| (name, k));
+    }
+    None
 }
 
 /// Cross-site scripting (stored), burp.Zi6p.ZZ.

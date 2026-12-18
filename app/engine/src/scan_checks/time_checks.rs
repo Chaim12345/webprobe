@@ -84,6 +84,25 @@ impl PointCheck for SqlTimeInjection {
             i.confidence = "Firm".into();
             cx.report(vec![i.with_evidence(vec![hit.sent.evidence])]);
             pt.sqli_reported = true;
+        } else if crate::scan_config::run_extra_checks(&cx.shared)
+            && !cx.stopped()
+            && let Outcome::Hit(hit) = crate::scan::timing::sql_heavy::run_sql_heavy_check(
+                &mut sender,
+                &ip.value,
+                cfg.baseline_ms,
+                Duration::from_secs(1),
+            )
+        {
+            let text = crate::scan::timing::sql_heavy::heavy_detail(
+                &hit,
+                &ip.describe_short(true),
+                &ip.describe_short(false),
+                cfg.baseline_ms,
+            );
+            let mut i = mk("high", "SQL injection", &cx.entry, text);
+            i.confidence = "Firm".into();
+            cx.report(vec![i.with_evidence(vec![hit.sent.evidence])]);
+            pt.sqli_reported = true;
         }
         cx.progress();
     }
