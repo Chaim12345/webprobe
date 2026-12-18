@@ -245,9 +245,7 @@ pub fn pattern(tokens: &[String], issued_us: &[u128]) -> Option<Pattern> {
     // Other checks may log in between two of ours, so a gap can span a few
     // steps: the step is the gaps' common divisor, every gap at most
     // MAX_SKIPPED_STEPS of it and all in one direction.
-    if steps.iter().any(|s| *s == 0)
-        || !(steps.iter().all(|s| *s > 0) || steps.iter().all(|s| *s < 0))
-    {
+    if steps.contains(&0) || !(steps.iter().all(|s| *s > 0) || steps.iter().all(|s| *s < 0)) {
         return None;
     }
     let step = steps.iter().fold(0i128, |g, s| gcd(g, s.abs())) * steps[0].signum();
