@@ -101,6 +101,14 @@ Findings:
   | Through WebProbe (TLS intercepted) | 0.81 s, all 200 | 0.69 s, all 200 |
 
   That is about 2,500 requests/s over HTTP/1.1 and 2,900 over HTTP/2 through the intercepting proxy, with 4 threads left after the run.
-- Not measured yet: a mixed scan, attack and Collaborator workload, the last F-16 condition.
+- Proxy traffic during a scan in the same process: `webprobe-headless api --proxy-port`, then a `scan_start` audit of 60 BurpSy URLs, which reported issues throughout. The scan used about 4% of a core and held about 18 upstream connections, because the scanner's default concurrency is low, as in Burp.
+
+  | | Proxy threads | RSS (MB) | Sequential p50 / p99 (ms) | Concurrent p50 / p99 (ms) | Concurrent req/s |
+  |---|---|---|---|---|---|
+  | No scan | 5 | 14.3 | 0.22 / 0.50 | 2.16 / 42.08 | 2945 |
+  | Scan running (1st) | 10 | 93.0 | 0.22 / 0.47 | 1.47 / 6.36 | 3822 |
+  | Scan running (2nd) | 10 | 93.6 | 0.22 / 0.75 | 1.70 / 7.36 | 5450 |
+
+  The scan does not slow proxy traffic. Not measured: Intruder and Collaborator polling at the same time, and a scan at high concurrency.
 
 So far this does not justify chunk 2 onward: the thread-per-connection model is not the bottleneck at these loads. The slow-header hold is now fixed without tokio: the request head must arrive within the read timeout, counted from its first byte (`read_request_outcome`). Re-run with 50 trickling clients: all 50 were closed between 120 and 140 s, and threads went back from 54 to 4. `MAX_CONNECTIONS` stays at 1024.
