@@ -335,3 +335,11 @@ the jQuery row is not in these numbers.
 ## Burp's finds against run 4 (2026-12-18)
 
 Every vulnerable row Burp 2026.7.x found in the 2026-12-07 baseline (78 rows) is also found by WebProbe's run 4, except one: `Vulnerable JavaScript dependency` on `/nt/static/jquery-1.6.1.js`. Run 4's build (`a7318568`) predates `06dd0e03`, which embeds the retire.js repository. A scan of that URL with the current tree reports jquery 1.6.1 at Tentative, so WebProbe now finds a superset of Burp's rows on BurpSy. Rows matched on path without the query string.
+
+## Run 5, extra checks on (2026-12-18)
+
+Same 586 GET seeds and 193 other requests as run 4, plus `--crawl --extra-checks`. Build `be2d9ded`: it has the cookie-prefix and session-SameSite passive extras and the embedded retire.js repository. It predates the active extras merged later that day: weak crypto (#1532), Host header (#1533), NoSQL (#1534), spoofed-IP access (#1535), deserialization (#1536), username enumeration (#1538), parameter pollution (#1539), JWT handling (#1540) and client-IP headers (#1541). Those were each verified on their BurpSy rows on their own; see their pull requests.
+
+- 84 minutes, 344,350 requests through the relay, 657 issues.
+- 115 of 324 vulnerable rows found (run 4: 104). All 104 are still found. The 11 new ones are the seven cookie-prefix rows, the three session-SameSite rows and jQuery 1.6.1.
+- False positives: 5 (run 4: 7). The two `/rm/safe/jwt` rows are gone (fixed in `bdbea7a7`). The five left are those listed above: `/dm/safe/domdata`, Burp's three (`/ij/net/ping`, `/safe/frag/img/inert`, `/wsip/safe/echo-headers`), and `/ij/safe/upload/preview` at Information.
