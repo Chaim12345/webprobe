@@ -316,3 +316,10 @@ Not found alone:
 - Broken access control, `/fn/access/admin`: the request carries no session, so there is nothing to strip and compare.
 - Session token in URL, `/jw/url?t=<JWT>`: Burp's rule goes by the parameter name (`sess`, `token`, `nonce`, `cfid`, `cftoken`); `t` is none of them.
 - Cross-site scripting (stored) and File path traversal, `/fu/upload`, `/fu/filtered/upload`: the stored file is served from its own URL, which no scanned page links to, so neither the stored-input check nor the crawl ever fetches it. (`/nullbyte/comments`, `/frag/comments` and `/st/note` are found, alone and in run 4.)
+
+## Extra checks for the SQL dialect and decode-after-filter XSS rows (2026-12-18)
+
+With `--extra-checks` (WebProbe-only, not in Burp), against the BurpSy target started by `serve-dump`:
+
+- SQL injection, the seven `/ij/dialect/*` rows: all found by a heavy-query check that runs when Burp's sleep list misses. Each engine's own work primitive is bounded by a row count (MySQL `BENCHMARK`, Oracle `DBMS_PIPE.RECEIVE_MESSAGE`, PostgreSQL `GENERATE_SERIES`, SQLite recursive CTE, H2 `SYSTEM_RANGE`, HSQLDB and DB2 self-joins with `LIMIT`/`FETCH FIRST`), and a hit must scale: zero work fast, about 2 s of work slow, about 4 s slower again. Every probe uses a different bound, so H2's result cache never answers a repeat. Neither safe twin (`/ij/safe/dialect/slow`, `/ij/safe/dialect/jobs`) is reported.
+- Cross-site scripting (reflected), `/ij/xss/decode/{html,backslash,overlong,invalid}`: all found by appending a tag whose brackets are spelled as HTML entities, `\xHH`, overlong two-byte UTF-8 or unvalidated three-byte UTF-8; the decoded `<tag>` must come back in an HTML response twice with fresh names. None of the five safe twins (`/ij/xss/safe/decode/*`, `/ij/xss/decode/url/escaped`) is reported.
