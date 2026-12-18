@@ -49,6 +49,10 @@ pub struct TeamState {
     /// The cursor of the page before the oldest row shown, when the
     /// server has one: "Load older" fetches it.
     audit_previous: Option<u64>,
+    /// The user filter the shown rows were loaded with: older pages use
+    /// it, not whatever the field holds now, so two filters' rows never
+    /// mix.
+    audit_loaded_user: String,
     /// Where "Export with audit log" writes the bundle.
     pub export_path: String,
 }
@@ -59,6 +63,8 @@ pub struct TeamState {
 struct AuditLoaded {
     result: Result<(Vec<[String; 5]>, Option<u64>), String>,
     older: bool,
+    /// The user filter the page was asked for.
+    user: String,
 }
 
 /// What the background follower thread reports.
@@ -241,6 +247,7 @@ pub fn connect(app: &mut App, address: &str, token: &str, project_id: &str) -> R
         audit_error: String::new(),
         audit_loading: None,
         audit_previous: None,
+        audit_loaded_user: String::new(),
         export_path: String::new(),
     });
     // The server holds the document; there is no local file to autosave.
@@ -293,9 +300,10 @@ impl TeamState {
         self.audit_loading.is_some()
     }
 
-    /// The server has rows older than the ones shown.
+    /// The server has rows older than the ones shown, for the filter the
+    /// field holds: after an edit, Load starts over instead.
     pub fn audit_has_older(&self) -> bool {
-        self.audit_previous.is_some()
+        self.audit_previous.is_some() && self.audit_user.trim() == self.audit_loaded_user
     }
 
     /// Take a fetched audit page into the view. True when one arrived.
@@ -309,6 +317,7 @@ impl TeamState {
             Err(mpsc::TryRecvError::Disconnected) => AuditLoaded {
                 result: Err("the audit log could not be loaded".into()),
                 older: true,
+                user: self.audit_loaded_user.clone(),
             },
         };
         self.audit_loading = None;
@@ -320,6 +329,7 @@ impl TeamState {
                     self.audit_rows = rows;
                 }
                 self.audit_previous = previous;
+                self.audit_loaded_user = loaded.user;
                 self.audit_error.clear();
             }
             Err(e) => self.audit_error = e,
@@ -353,11 +363,16 @@ pub fn load_audit(app: &mut App, older: bool) {
     if team.audit_loading.is_some() {
         return;
     }
-    let before = if older { team.audit_previous } else { None };
-    if older && before.is_none() {
-        return;
-    }
-    let query = audit_query(team.audit_user.trim(), before);
+    // Older rows continue the shown ones: same filter, the page before.
+    let (user, before) = if older {
+        match team.audit_previous {
+            Some(before) => (team.audit_loaded_user.clone(), Some(before)),
+            None => return,
+        }
+    } else {
+        (team.audit_user.trim().to_string(), None)
+    };
+    let query = audit_query(&user, before);
     let (client, project_id) = (team.client.clone(), team.project_id.clone());
     let (tx, rx) = mpsc::channel();
     let spawned = util::try_spawn_named("team-audit-load", move || {
@@ -365,7 +380,11 @@ pub fn load_audit(app: &mut App, older: bool) {
             .audit(&project_id, &query)
             .map(|page| (audit_rows(&page), page["previous"].as_u64()))
             .map_err(|e| e.to_string());
-        let _ = tx.send(AuditLoaded { result, older });
+        let _ = tx.send(AuditLoaded {
+            result,
+            older,
+            user,
+        });
         shared.wake();
     });
     match spawned {
