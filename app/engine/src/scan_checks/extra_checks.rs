@@ -433,8 +433,117 @@ impl RequestCheck for UsernameEnumeration {
     }
 }
 
+/// Client-IP headers a reverse proxy may set, beyond the X-Forwarded-For
+/// Burp's own check diffs.
+const CLIENT_IP_SHOWN_HEADERS: [&str; 5] = [
+    "X-Real-IP",
+    "True-Client-IP",
+    "X-Client-IP",
+    "CF-Connecting-IP",
+    "X-Cluster-Client-IP",
+];
+
+/// Where `resp` shows `ip` other than on a line that also names `header`
+/// (a page echoing the request's headers reflects the value without using
+/// it as the client's address).
+fn ip_shown(resp: &[u8], ip: &str, header: &str) -> bool {
+    let body = String::from_utf8_lossy(resp);
+    let h = header.to_ascii_lowercase();
+    body.lines()
+        .any(|l| l.contains(ip) && !l.to_ascii_lowercase().contains(&h))
+}
+
+/// Spoofable client IP address, header-reading half (WebProbe extra: Burp
+/// diffs X-Forwarded-For only). Two documentation addresses are sent in
+/// one client-IP header after another; reported when the page shows each
+/// address back as the client's (not on a line naming the header), while
+/// the same address in a header of no meaning is not shown, so a page that
+/// echoes every header does not count.
+pub struct ClientIpHeaderShown;
+
+impl RequestCheck for ClientIpHeaderShown {
+    fn id(&self) -> &'static str {
+        "active.client-ip-header-shown"
+    }
+    fn issue(&self) -> &'static str {
+        "Spoofable client IP address"
+    }
+    fn scope(&self) -> Scope {
+        Scope::Request
+    }
+    fn run(&self, cx: &ScanCtx) {
+        if cx.stopped()
+            || !crate::scan_config::run_extra_checks(&cx.shared)
+            || !cx.runs(self.issue())
+        {
+            return;
+        }
+        let n = |s: &str| {
+            s.bytes()
+                .fold(7u32, |a, b| a.wrapping_mul(31).wrapping_add(b as u32))
+        };
+        let tag = util::rnd_id(6);
+        let a = format!("203.0.113.{}", 10 + n(&tag) % 200);
+        let b = format!("198.51.100.{}", 10 + n(&format!("{tag}b")) % 200);
+        let control = with_request_header(&cx.req, "X-Wp-Unrelated", &a);
+        let Some(cresp) = cx.send(control.as_bytes()) else {
+            return;
+        };
+        if String::from_utf8_lossy(&cresp).contains(&a) {
+            return;
+        }
+        for h in CLIENT_IP_SHOWN_HEADERS {
+            if cx.stopped() {
+                return;
+            }
+            let ra = with_request_header(&cx.req, h, &a);
+            let Some(resp_a) = cx.send(ra.as_bytes()) else {
+                return;
+            };
+            if !ip_shown(&resp_a, &a, h) {
+                continue;
+            }
+            let rb = with_request_header(&cx.req, h, &b);
+            let Some(resp_b) = cx.send(rb.as_bytes()) else {
+                return;
+            };
+            if !ip_shown(&resp_b, &b, h) || String::from_utf8_lossy(&resp_b).contains(&a) {
+                continue;
+            }
+            let mut i = mk(
+                "info",
+                self.issue(),
+                &cx.entry,
+                format!(
+                    "The page shows the address sent in the <b>{h}</b> header as the client's: <b>{a}</b> and then <b>{b}</b> were each shown back, while the same address in a header of no meaning was not. Any client can set this header, so the application's idea of the client's address can be spoofed."
+                ),
+            );
+            i.confidence = "Firm".into();
+            cx.report(vec![i.with_evidence(vec![
+                ScanEvidence::new(ra.as_bytes(), Some(&resp_a)),
+                ScanEvidence::new(rb.as_bytes(), Some(&resp_b)),
+            ])]);
+            return;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn an_echoed_header_line_is_not_the_address_shown() {
+        assert!(ip_shown(
+            b"HTTP/1.1 200 OK\r\n\r\nSigned in from 203.0.113.9",
+            "203.0.113.9",
+            "X-Real-IP"
+        ));
+        assert!(!ip_shown(
+            b"HTTP/1.1 200 OK\r\n\r\nX-Real-Ip: 203.0.113.9\nAccept: */*",
+            "203.0.113.9",
+            "X-Real-IP"
+        ));
+    }
+
     #[test]
     fn login_answers_lose_echoes_and_request_ids() {
         let r = |st: &str, b: &str| {
