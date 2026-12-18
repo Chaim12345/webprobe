@@ -531,6 +531,11 @@ impl RequestCheck for ClientIpHeaderShown {
 pub const RESET_TOKEN_LEAK_ISSUE: &str = "Password reset token disclosed in response";
 pub const RESET_RATE_ISSUE: &str = "Password reset requests not rate limited";
 
+/// A password field.
+pub(super) fn password_field(k: &str) -> bool {
+    PASSWORD_FIELDS.contains(&k.to_ascii_lowercase().as_str())
+}
+
 /// A field naming the account (username, email, ...).
 pub(super) fn reset_user_field(k: &str) -> bool {
     USER_FIELDS.contains(&k.to_ascii_lowercase().as_str())
