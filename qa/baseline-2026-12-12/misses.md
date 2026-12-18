@@ -408,3 +408,17 @@ its original request had itself been throttled by earlier checks; a
 baseline that already says "too many requests" (or is a 429) no longer
 counts. `/pwreset/` rows: 10 of 11 found, 0 false positives, in two runs
 back to back. The plain-HTTP link row needs the lab's HTTPS listener.
+
+### Broken access control across a batch's sessions (2026-12-18)
+
+Extra checks only. A new stage after the stored stage takes each item on
+an administrative path. If it was captured with no credentials, a 2xx
+page that is not a login form is reported. If it was captured with a
+session cookie, the request is replayed with each other value of that
+cookie seen in the batch and without credentials; the same answer for
+the other session, while the anonymous answer differs, is reported.
+BurpSy access-control and IDOR rows: 9 of 10 found (before: 5), 0 false
+positives on those rows. Sweep of every admin/manage path: one
+pre-existing false positive left, from an older check
+(`/idor/safe/products`, cookie removal). Still missed: `/api/users/2`
+(mass assignment).

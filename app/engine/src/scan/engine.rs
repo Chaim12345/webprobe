@@ -222,6 +222,7 @@ pub fn start_active_scan_collecting(
                 // last item is done (`run_stored_stage_claimed`).
                 if !shared.scan.run().stored.in_batch() {
                     checks::run_stored_stage(&shared, collect_gen);
+                    checks::run_access_stage(&shared, collect_gen);
                 }
             }));
             let stopped = run.is_err() || shared.scan.run().stop.load(Ordering::SeqCst);
@@ -645,7 +646,9 @@ fn run_stored_stage_claimed_for(shared: &Arc<Shared>, collect_gen: u64) {
     let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // Pages audited before the item that stored into them.
         checks::sweep_retrievals(shared, collect_gen);
-        checks::run_stored_stage(shared, collect_gen)
+        checks::run_stored_stage(shared, collect_gen);
+        // Sessions of every item are known only now.
+        checks::run_access_stage(shared, collect_gen)
     }));
     if run.is_err() {
         shared.event(
