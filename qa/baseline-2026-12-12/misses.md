@@ -466,3 +466,13 @@ evaluated, is reported as Expression Language injection. `/ij/scripts/*`
 batch there are no other code-injection or EL results (the template
 pages `/greet` and `/note` evaluate `{{}}` and stay with the template
 check).
+
+### 2026-12-18: error-based XML injection (`/ij/catalog`)
+
+Burp's XML-injection markers (`xml.`, `soap:` …) never appear in BurpSy's
+parser message ("XML Parsing Error: not well-formed"), so both scanners missed
+`/ij/catalog`. With `--extra-checks`, `active.xml-injection-error` now also
+reports when `]]>><` appended to the value raises a parser error twice, while
+the well-formed `&amp;` control raises none (Tentative). On the 68-request
+SQL injection / XSS / XML batch: 37 found, 4 missed, 3 false positives (the
+known ones), 249 s.

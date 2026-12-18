@@ -3020,6 +3020,27 @@ impl PointCheck for XmlInjectionError {
                 format!("The {} appears to be vulnerable to XML injection. The payload {XML_INJECTION_PAYLOAD} was appended to the value and XML/SOAP markers that were not in the original response appeared: {}.", ip.describe_short(false), markers.join(", ")),
             )
             .with_evidence(evidence([rec.last(&format!("{}{XML_INJECTION_PAYLOAD}", ip.value))]))]);
+        } else if crate::scan_config::run_extra_checks(&cx.shared) {
+            let send = |payload: &str| -> Option<Vec<u8>> {
+                if cx.stopped() {
+                    return None;
+                }
+                let new_req = inject_payload(&cx.req, ip, payload);
+                rec.send(cx, payload, new_req.as_bytes())
+            };
+            if let Some(errors) =
+                crate::scan::run_xml_parse_error_check(&ip.value, &cx.baseline.raw, send)
+            {
+                cx.report(vec![mk_point(
+                    "XML injection",
+                    "medium",
+                    "Tentative",
+                    &cx.entry,
+                    ip,
+                    format!("The {} appears to be vulnerable to XML injection. Appending {XML_INJECTION_PAYLOAD} to the value made the application return an XML parser error ({}) that the original response did not contain, twice, while appending the well-formed &amp;amp; did not. The value is probably placed into an XML document without escaping.", ip.describe_short(false), errors.join(", ")),
+                )
+                .with_evidence(evidence([rec.last(&format!("{}{XML_INJECTION_PAYLOAD}", ip.value))]))]);
+            }
         }
         cx.progress();
     }
