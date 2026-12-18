@@ -380,3 +380,10 @@ Live result: reported on `/auth/login` and `/auth/otp/verify`; not on `/auth/thr
 **DOM data manipulation** was reported on `/dm/safe/domdata`, where the hash is written to a `div`'s `textContent`. Burp does not report that (2026-12-07 baseline), and BurpSy uses `textContent` as the safe sink for many families. Only a script element's text is now recorded, as `script.text`, including Chromium's own `HTMLScriptElement` setters. The vulnerable `/dm/domdata` row uses an XMLHttpRequest URL sink and was not found before this change either.
 
 **Other not-Burp rows re-scanned** (72 requests: JWT, deserialization, IDOR, SameSite, host header, spoofed IP and others): 28 found, 2 missed, 0 false positives. Both misses depend on another request: `/jw/confusion/der` needs the key disclosed in `/jw/keyring`'s token, and `/jx/session` needs the cookie attributes set by `/jx/login` over HTTPS.
+
+## Influence pairs for unechoed stored values (2026-12-18)
+
+With extra checks on, a stored point whose marker never shows on any page
+is linked to a page that changes with its value and comes back with the
+original value. Only the second-order SQL injection check audits those
+pairs. DVWA high's second-order SQL injection is now found (Tentative).
