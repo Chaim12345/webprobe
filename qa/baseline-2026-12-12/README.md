@@ -331,3 +331,7 @@ The three new false positives:
 
 This build predates the embedded retire.js repository (`06dd0e03`), so
 the jQuery row is not in these numbers.
+
+## Burp's finds against run 4 (2026-12-18)
+
+Every vulnerable row Burp 2026.7.x found in the 2026-12-07 baseline (78 rows) is also found by WebProbe's run 4, except one: `Vulnerable JavaScript dependency` on `/nt/static/jquery-1.6.1.js`. Run 4's build (`a7318568`) predates `06dd0e03`, which embeds the retire.js repository. A scan of that URL with the current tree reports jquery 1.6.1 at Tentative, so WebProbe now finds a superset of Burp's rows on BurpSy. Rows matched on path without the query string.
