@@ -662,8 +662,229 @@ impl RequestCheck for PasswordResetRequest {
     }
 }
 
+pub const AUTH_RATE_ISSUE: &str = "Authentication attempts not rate limited";
+
+/// How many wrong guesses the authentication rate check sends.
+const AUTH_GUESSES: usize = 10;
+/// The longest a guess may take (a tarpit past this is a limit anyway).
+const AUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// A one-time code field: an OTP-like name with a value of 4 to 8 digits.
+fn otp_field(k: &str, v: &str) -> bool {
+    let k = k.to_ascii_lowercase();
+    ["otp", "code", "totp", "mfa", "pin", "token2fa", "2fa"]
+        .iter()
+        .any(|w| k == *w || k.ends_with(&format!("_{w}")) || k.starts_with(&format!("{w}_")))
+        && (4..=8).contains(&v.len())
+        && v.bytes().all(|b| b.is_ascii_digit())
+}
+
+/// The field an authentication rate check guesses: a password next to a
+/// user field, or a one-time code. (name, original value).
+pub fn auth_guess_field(fields: &[(String, String)]) -> Option<(String, String)> {
+    if fields.iter().any(|(k, _)| reset_user_field(k))
+        && let Some((k, v)) = fields.iter().find(|(k, _)| password_field(k))
+    {
+        return Some((k.clone(), v.clone()));
+    }
+    fields
+        .iter()
+        .find(|(k, v)| otp_field(k, v))
+        .map(|(k, v)| (k.clone(), v.clone()))
+}
+
+/// A wrong guess shaped like `original`: digits for a code, letters and
+/// digits for a password; never the original.
+fn wrong_guess(original: &str) -> String {
+    if !original.is_empty() && original.bytes().all(|b| b.is_ascii_digit()) {
+        loop {
+            let g: String = (0..original.len())
+                .map(|_| char::from(b'0' + rand::random::<u8>() % 10))
+                .collect();
+            if g != original {
+                return g;
+            }
+        }
+    }
+    format!("Wp{}7x", rnd_letters(10))
+}
+
+/// Whether a run of wrong-guess answers shows a limit: an answer that
+/// stops matching the first (a lockout, a 429, a CAPTCHA page), a
+/// Retry-After, answers that slow down (the last two at least 150 ms and
+/// twice slower than the quickest of the first three), or failures held
+/// back from the start (every guess at least 500 ms and five times the
+/// original request's `base_ms`: a delay already at its cap).
+pub fn auth_limited(
+    answers: &[(u16, String, String)],
+    retry_after: bool,
+    ms: &[u128],
+    base_ms: u128,
+) -> bool {
+    if retry_after || answers.iter().any(|a| a != &answers[0]) {
+        return true;
+    }
+    let quickest = ms.iter().copied().min().unwrap_or(0);
+    if !ms.is_empty() && quickest >= 500 && quickest >= base_ms.max(1) * 5 {
+        return true;
+    }
+    if ms.len() >= 5 {
+        let first = ms[..3].iter().copied().min().unwrap_or(0);
+        let last = ms[ms.len() - 2..].iter().copied().min().unwrap_or(0);
+        if last >= first + 150 && last >= first * 2 {
+            return true;
+        }
+    }
+    false
+}
+
+/// Authentication attempts not rate limited (WebProbe extra): a login
+/// (user and password fields) or one-time-code request is sent with
+/// [`AUTH_GUESSES`] wrong guesses for the same account. The first wrong
+/// answer must differ from the original's (so the endpoint checks the
+/// value); reported when every later guess is answered the same, with no
+/// Retry-After and no growing delay.
+pub struct AuthAttemptsNotRateLimited;
+
+impl RequestCheck for AuthAttemptsNotRateLimited {
+    fn id(&self) -> &'static str {
+        "active.auth-rate-limit"
+    }
+    fn issue(&self) -> &'static str {
+        AUTH_RATE_ISSUE
+    }
+    fn scope(&self) -> Scope {
+        Scope::Request
+    }
+    fn run(&self, cx: &ScanCtx) {
+        if cx.stopped() || !cx.runs(self.issue()) || !cx.req.starts_with("POST ") {
+            return;
+        }
+        let Some((json, fields)) = body_fields(&cx.req) else {
+            return;
+        };
+        let Some((field, original)) = auth_guess_field(&fields) else {
+            return;
+        };
+        let Some(base) = cx.baseline.resp.as_deref() else {
+            return;
+        };
+        let others: Vec<String> = fields
+            .iter()
+            .filter(|(k, _)| *k != field)
+            .map(|(_, v)| v.clone())
+            .collect();
+        let base_answer = {
+            let mut sent: Vec<&str> = others.iter().map(String::as_str).collect();
+            sent.push(&original);
+            login_answer(base, &sent)
+        };
+        // The original request timed the same way as the guesses: the
+        // stored baseline's time includes waiting behind other requests.
+        let (_, base_probe) = cx.exchange_timed(cx.req.as_bytes(), AUTH_TIMEOUT);
+        let base_ms = u128::from(base_probe.elapsed_ms.min(cx.baseline.elapsed_ms.max(1)));
+        let mut answers = Vec::new();
+        let mut ms = Vec::new();
+        let mut retry_after = false;
+        let mut last = None;
+        for i in 0..AUTH_GUESSES {
+            if cx.stopped() {
+                return;
+            }
+            let guess = wrong_guess(&original);
+            let Some(req) = with_body_field(&cx.req, json, &field, &guess) else {
+                return;
+            };
+            // The transport's own measurement: time spent queued behind the
+            // scan's other requests is not the server's delay.
+            let (up, probe) = cx.exchange_timed(req.as_bytes(), AUTH_TIMEOUT);
+            let Some(r) = up.resp else {
+                return;
+            };
+            ms.push(u128::from(probe.elapsed_ms));
+            let mut sent: Vec<&str> = others.iter().map(String::as_str).collect();
+            sent.push(&guess);
+            let a = login_answer(&r, &sent);
+            // The endpoint must tell a wrong value from the original one.
+            if i == 0 && a == base_answer {
+                return;
+            }
+            retry_after |= util::get_header(&util::parse_http(&r).headers, "Retry-After").is_some();
+            answers.push(a);
+            last = Some((req, r));
+            cx.progress();
+        }
+        if auth_limited(&answers, retry_after, &ms, base_ms) {
+            return;
+        }
+        let Some((req, r)) = last else {
+            return;
+        };
+        let mut i = mk(
+            "low",
+            AUTH_RATE_ISSUE,
+            &cx.entry,
+            format!(
+                "The request was sent {AUTH_GUESSES} times in a row with a wrong value in <b>{}</b> for the same account, and every answer was the same rejection: no lockout, no 429, no Retry-After and no growing delay. Nothing limits how fast an attacker can guess {}.",
+                util::html_encode(&field),
+                if password_field(&field) {
+                    "passwords"
+                } else {
+                    "the one-time code"
+                }
+            ),
+        );
+        i.confidence = "Firm".into();
+        cx.report(vec![
+            i.with_evidence(vec![ScanEvidence::new(req.as_bytes(), Some(&r))]),
+        ]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn auth_rate_limits() {
+        use super::{auth_guess_field, auth_limited, wrong_guess};
+        let f = |v: &[(&str, &str)]| {
+            v.iter()
+                .map(|(a, b)| (a.to_string(), b.to_string()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(
+            auth_guess_field(&f(&[("username", "alice"), ("password", "x")])),
+            Some(("password".into(), "x".into()))
+        );
+        assert_eq!(
+            auth_guess_field(&f(&[("email", "a@b"), ("otp", "424242")])),
+            Some(("otp".into(), "424242".into()))
+        );
+        assert_eq!(auth_guess_field(&f(&[("password", "x")])), None);
+        assert_eq!(auth_guess_field(&f(&[("code", "abc")])), None);
+        let g = wrong_guess("424242");
+        assert!(g.len() == 6 && g.bytes().all(|b| b.is_ascii_digit()) && g != "424242");
+        assert!(wrong_guess("Wonderland").starts_with("Wp"));
+        let no = (200u16, String::new(), "Invalid".to_string());
+        let lock = (429u16, String::new(), "Too many".to_string());
+        let same = vec![no.clone(); 10];
+        let flat = vec![1u128; 10];
+        assert!(!auth_limited(&same, false, &flat, 1));
+        assert!(auth_limited(&same, true, &flat, 1));
+        let mut locked = same.clone();
+        locked[5] = lock;
+        assert!(auth_limited(&locked, false, &flat, 1));
+        let slow: Vec<u128> = (0..10)
+            .map(|k| if k > 2 { 60 * (k - 2) } else { 1 })
+            .collect();
+        assert!(auth_limited(&same, false, &slow, 1));
+        let jitter = vec![20, 25, 22, 30, 28, 40, 35, 30, 45, 38];
+        assert!(!auth_limited(&same, false, &jitter, 20));
+        // A delay already at its cap: every failure 2.4 s, the login 1 ms.
+        assert!(auth_limited(&same, false, &[2400; 10], 1));
+        // A slow server, not a slow failure: the original was as slow.
+        assert!(!auth_limited(&same, false, &[900; 10], 800));
+    }
+
     #[test]
     fn reset_tokens_are_named_values_not_csrf_tokens() {
         let r = |b: &str| {

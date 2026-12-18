@@ -35,8 +35,6 @@ pub const DOM_JS_INJECTION_SINKS: &[&str] = &[
 ];
 pub const DOM_OPEN_REDIRECTION_SINKS: &[&str] = &["window.open"];
 pub const DOM_DATA_MANIPULATION_SINKS: &[&str] = &[
-    "element.textContent",
-    "element.innerText",
     "input.value",
     "document.title",
     "window.name",
@@ -567,7 +565,7 @@ dom_family_check!(
     "Firm",
     "DOM-based data manipulation",
     DOM_DATA_MANIPULATION_SINKS,
-    "DOM data manipulation (DOM-based), KB 00501200, Information: the UI/logic property sinks of burp.Zcwh's data-manipulation family (textContent/innerText, input.value, document.title, window.name, history pushState/replaceState, script.text, anchor.target, setAttribute action/src/data/formaction). script.textContent/innerText collapse onto the element.* sink names (the prototype setters are shared). Confidence Firm (burp.Zwf8.Zd)."
+    "DOM data manipulation (DOM-based), KB 00501200, Information: the UI/logic property sinks of burp.Zcwh's data-manipulation family (input.value, document.title, window.name, history pushState/replaceState, script.text, anchor.target, setAttribute action/src/data/formaction). script.textContent/innerText are recorded as script.text; text written into any other element is display only and not a sink (BurpSy /dm/safe/domdata). Confidence Firm (burp.Zwf8.Zd)."
 );
 dom_family_check!(
     DomLinkManipulation,
