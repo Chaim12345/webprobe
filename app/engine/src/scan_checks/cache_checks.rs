@@ -65,6 +65,10 @@ fn host_request_raw(base: &[u8], path: &str) -> Vec<u8> {
 /// paths: it does not change between them (RV-17: it used to be repeated
 /// for each path, 16 identical requests per item where 2 do). Returns the
 /// index of the path that hit and its evidence.
+///
+/// A baseline that is itself cacheable is still probed: a cache that
+/// stores the dynamic page under a static-looking path serves it to anyone
+/// who opens that path. The caller rates that finding lower.
 fn deception_probe(
     base_req: &[u8],
     base_resp: &[u8],
@@ -73,7 +77,7 @@ fn deception_probe(
     stopped: impl Fn() -> bool,
     send: &mut impl FnMut(&[u8]) -> Option<Vec<u8>>,
 ) -> Option<(usize, Vec<ScanEvidence>)> {
-    if cacheable(base_resp) || status_body(base_resp).0 != 200 {
+    if status_body(base_resp).0 != 200 {
         return None;
     }
     let (_, base_body) = status_body(base_resp);
@@ -577,16 +581,29 @@ impl RequestCheck for WebCacheDeception {
             || cx.stopped(),
             &mut send,
         ) {
+            let base_cacheable = cacheable(&cx.baseline.raw);
+            // An original page that is already public-cacheable gains less
+            // from deception: rated low and tentative.
             let mut issue = mk(
-                "medium",
+                if base_cacheable { "low" } else { "medium" },
                 self.issue(),
                 &cx.entry,
                 format!(
-                    "A static-looking path variant <b>{}</b> returned the dynamic response with cacheability evidence, while the original response was not cacheable.",
-                    util::html_encode(&attacks[hit])
+                    "A static-looking path variant <b>{}</b> returned the dynamic response with cacheability evidence, while the original response was {}.",
+                    util::html_encode(&attacks[hit]),
+                    if base_cacheable {
+                        "also marked cacheable. A cache that stores responses by file extension will keep this page under the static-looking path whatever the application's own caching headers later say"
+                    } else {
+                        "not cacheable"
+                    }
                 ),
             );
-            issue.confidence = "Certain".into();
+            issue.confidence = if base_cacheable {
+                "Tentative"
+            } else {
+                "Certain"
+            }
+            .into();
             cx.report(vec![issue.with_evidence(evidence)]);
         }
     }
@@ -699,5 +716,378 @@ mod tests {
         assert_eq!(hit, 3);
         assert_eq!(base_sends, 2);
         assert_eq!(sent.len(), 4 * 3);
+    }
+}
+
+/// An input the cache may leave out of its key: a query parameter or a
+/// cookie, with its current value.
+#[derive(Clone, Debug, PartialEq)]
+enum Input {
+    Query(String, String),
+    Cookie(String, String),
+}
+
+impl Input {
+    fn name(&self) -> &str {
+        match self {
+            Input::Query(n, _) | Input::Cookie(n, _) => n,
+        }
+    }
+    fn value(&self) -> &str {
+        match self {
+            Input::Query(_, v) | Input::Cookie(_, v) => v,
+        }
+    }
+    fn kind(&self) -> &'static str {
+        match self {
+            Input::Query(..) => "query parameter",
+            Input::Cookie(..) => "cookie",
+        }
+    }
+}
+
+/// The request's query parameters and cookies, in order.
+fn cache_inputs(req: &str) -> Vec<Input> {
+    let mut out = Vec::new();
+    let target = req.split(' ').nth(1).unwrap_or("");
+    if let Some((_, q)) = target.split_once('?') {
+        for pair in q.split('&') {
+            if let Some((n, v)) = pair.split_once('=')
+                && !n.is_empty()
+            {
+                out.push(Input::Query(n.to_string(), util::url_decode(v)));
+            }
+        }
+    }
+    for line in req.split("\r\n").skip(1).take_while(|l| !l.is_empty()) {
+        let Some((k, v)) = line.split_once(':') else {
+            continue;
+        };
+        if !k.trim().eq_ignore_ascii_case("cookie") {
+            continue;
+        }
+        for c in v.split(';') {
+            if let Some((n, v)) = c.trim().split_once('=')
+                && !n.is_empty()
+            {
+                out.push(Input::Cookie(n.to_string(), v.to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// `req` with `input` set to `value` (letters only, so no encoding).
+fn with_input(req: &str, input: &Input, value: &str) -> String {
+    let (head, body) = req.split_once("\r\n\r\n").unwrap_or((req, ""));
+    let mut lines: Vec<String> = head.split("\r\n").map(str::to_string).collect();
+    match input {
+        Input::Query(name, _) => {
+            let mut it = lines[0].splitn(3, ' ');
+            let (m, t, v) = (
+                it.next().unwrap_or(""),
+                it.next().unwrap_or(""),
+                it.next().unwrap_or(""),
+            );
+            let (path, q) = t.split_once('?').unwrap_or((t, ""));
+            let q = q
+                .split('&')
+                .map(|p| match p.split_once('=') {
+                    Some((n, _)) if n == name => format!("{n}={value}"),
+                    _ => p.to_string(),
+                })
+                .collect::<Vec<_>>()
+                .join("&");
+            lines[0] = format!("{m} {path}?{q} {v}");
+        }
+        Input::Cookie(name, _) => {
+            for l in lines.iter_mut().skip(1) {
+                let Some((k, v)) = l.split_once(':') else {
+                    continue;
+                };
+                if !k.trim().eq_ignore_ascii_case("cookie") {
+                    continue;
+                }
+                let v = v
+                    .split(';')
+                    .map(|c| match c.trim().split_once('=') {
+                        Some((n, _)) if n == name => format!("{n}={value}"),
+                        _ => c.trim().to_string(),
+                    })
+                    .collect::<Vec<_>>()
+                    .join("; ");
+                *l = format!("{k}: {v}");
+            }
+        }
+    }
+    format!("{}\r\n\r\n{body}", lines.join("\r\n"))
+}
+
+/// The response says it came from a cache: a hit status or a positive Age.
+fn served_from_cache(resp: &[u8]) -> bool {
+    let parts = util::parse_http(resp);
+    let hit = [
+        "X-Cache",
+        "CF-Cache-Status",
+        "CDN-Cache-Status",
+        "X-CDN-Cache-Status",
+        "X-Cache-Status",
+    ]
+    .iter()
+    .any(|name| {
+        util::get_header(&parts.headers, name)
+            .is_some_and(|v| v.trim().to_ascii_lowercase().starts_with("hit"))
+    });
+    hit || util::get_header(&parts.headers, "Age")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .is_some_and(|age| age > 0)
+}
+
+/// What the probe of one input found.
+#[derive(Debug, PartialEq)]
+enum Unkeyed {
+    /// A canary sent in the input was served back to a request carrying a
+    /// different value: the cache stored a response built from it.
+    Poisoned { canary: String },
+    /// The cache already held a response built from the input's current
+    /// value, and served it to requests carrying other values.
+    Stale,
+}
+
+/// Requests and their responses, kept as evidence.
+type Exchanges = Vec<(String, Vec<u8>)>;
+
+/// Probes one input. `send` returns the response, `None` when stopped.
+/// Needs `baseline` to reflect the input's value.
+fn probe_unkeyed(
+    req: &str,
+    baseline: &[u8],
+    input: &Input,
+    rnd: &mut dyn FnMut() -> String,
+    send: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
+) -> Option<(Unkeyed, Exchanges)> {
+    let orig = input.value();
+    if orig.len() < 3 || !contains(baseline, orig) {
+        return None;
+    }
+    let c1 = rnd();
+    let q1 = with_input(req, input, &c1);
+    let r1 = send(&q1)?;
+    if contains(&r1, &c1) {
+        let mut ev = vec![(q1, r1)];
+        for _ in 0..2 {
+            let c = rnd();
+            let q = with_input(req, input, &c);
+            let r = send(&q)?;
+            if !contains(&r, &c1) || contains(&r, &c) {
+                return None;
+            }
+            ev.push((q, r));
+        }
+        return Some((Unkeyed::Poisoned { canary: c1 }, ev));
+    }
+    if !(served_from_cache(&r1) && contains(&r1, orig)) {
+        return None;
+    }
+    let c2 = rnd();
+    let q2 = with_input(req, input, &c2);
+    let r2 = send(&q2)?;
+    if contains(&r2, &c2) || !contains(&r2, orig) || !served_from_cache(&r2) {
+        return None;
+    }
+    Some((Unkeyed::Stale, vec![(q1, r1), (q2, r2)]))
+}
+
+/// Web cache poisoning through an unkeyed input (Burp's unkeyed parameter
+/// and cookie probes): a query parameter or cookie the response reflects,
+/// which the cache leaves out of its key. Runs only on cacheable responses
+/// that reflect the input's value; at most eight inputs per request.
+///
+/// Unlike the override-header probes this cannot use a cache buster: the
+/// input under test is the thing the cache ignores, so the probe's canary
+/// may be served to other visitors until the entry expires. The canary is
+/// ten random letters.
+pub struct UnkeyedInputPoisoning;
+
+impl RequestCheck for UnkeyedInputPoisoning {
+    fn id(&self) -> &'static str {
+        "active.web-cache-poisoning-unkeyed"
+    }
+    fn issue(&self) -> &'static str {
+        "Web cache poisoning"
+    }
+    fn scope(&self) -> Scope {
+        Scope::Request
+    }
+    fn run(&self, cx: &ScanCtx) {
+        if cx.stopped()
+            || !cx.runs(self.issue())
+            || !cx.entry.method.eq_ignore_ascii_case("GET")
+            || !cacheable(&cx.baseline.raw)
+        {
+            return;
+        }
+        let (_, body) = status_body(&cx.baseline.raw);
+        for input in cache_inputs(&cx.req).iter().take(8) {
+            if cx.stopped() {
+                return;
+            }
+            let mut rnd = || rnd_letters(10).to_ascii_lowercase();
+            let mut send = |raw: &str| burp_send(cx, raw.as_bytes());
+            let Some((found, ev)) = probe_unkeyed(&cx.req, body, input, &mut rnd, &mut send) else {
+                continue;
+            };
+            let name = util::html_encode(input.name());
+            let kind = input.kind();
+            let (how, confidence) = match &found {
+                Unkeyed::Poisoned { canary } => (
+                    format!(
+                        "Burp sent the value {canary} in the {kind}, and the response reflected it. Requests that then carried different values in the {kind} received the same response containing {canary}, so the cache had stored it and served it to them."
+                    ),
+                    "Certain",
+                ),
+                Unkeyed::Stale => (
+                    format!(
+                        "The cache already held a response built from the {kind}'s current value, {}. Requests that carried different values in the {kind} were served that response from the cache.",
+                        util::html_encode(input.value())
+                    ),
+                    "Firm",
+                ),
+            };
+            let detail = format!(
+                "The application reflects the value of the {kind} <b>{name}</b> in its response, and uses a cache that does not include this {kind} in its cache key.<br><br>{how}<br><br>An attacker who sends a request with a malicious value in the {kind} can have the resulting response stored and served to other users of the same URL."
+            );
+            let evidence = ev
+                .iter()
+                .map(|(q, r)| ScanEvidence::new(q.as_bytes(), Some(r)))
+                .collect();
+            let mut i = mk("high", self.issue(), &cx.entry, detail).with_evidence(evidence);
+            i.confidence = confidence.into();
+            cx.report(vec![i]);
+            return;
+        }
+    }
+}
+
+#[cfg(test)]
+mod unkeyed_tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    /// A cache keyed on the path only, or on the full request line and the
+    /// Cookie header; the origin reflects `msg` and the `name` cookie.
+    fn server(key_all: bool) -> impl FnMut(&str) -> Option<Vec<u8>> {
+        let mut store: HashMap<String, Vec<u8>> = HashMap::new();
+        move |req: &str| {
+            let target = req.split(' ').nth(1).unwrap_or("/");
+            let cookie = req
+                .split("\r\n")
+                .find_map(|l| l.strip_prefix("Cookie: "))
+                .unwrap_or("");
+            let key = if key_all {
+                format!("{target}|{cookie}")
+            } else {
+                target.split('?').next().unwrap_or("/").to_string()
+            };
+            if let Some(hit) = store.get(&key) {
+                let mut r = hit.clone();
+                let s = String::from_utf8(r.clone()).unwrap().replacen(
+                    "X-Cache: MISS",
+                    "X-Cache: HIT",
+                    1,
+                );
+                r = s.into_bytes();
+                return Some(r);
+            }
+            let msg = target
+                .split("msg=")
+                .nth(1)
+                .unwrap_or("")
+                .split('&')
+                .next()
+                .unwrap_or("");
+            let name = cookie
+                .split("name=")
+                .nth(1)
+                .unwrap_or("")
+                .split(';')
+                .next()
+                .unwrap_or("");
+            let body = format!("<p>{msg} {name}</p>");
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nCache-Control: public, max-age=60\r\nX-Cache: MISS\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .into_bytes();
+            store.insert(key, resp.clone());
+            Some(resp)
+        }
+    }
+
+    fn letters() -> impl FnMut() -> String {
+        let mut n = 0u8;
+        move || {
+            n += 1;
+            format!("canary{}x", (b'a' + n) as char)
+        }
+    }
+
+    const REQ: &str =
+        "GET /n?msg=hello HTTP/1.1\r\nHost: t\r\nCookie: theme=light; name=alice\r\n\r\n";
+
+    fn run(key_all: bool, warm: bool) -> Vec<Option<Unkeyed>> {
+        let mut send = server(key_all);
+        let base = send(REQ).unwrap();
+        if !warm {
+            // A fresh cache: drop what the baseline stored.
+            send = server(key_all);
+        }
+        let (_, body) = status_body(&base);
+        let body = body.to_vec();
+        cache_inputs(REQ)
+            .iter()
+            .map(|i| probe_unkeyed(REQ, &body, i, &mut letters(), &mut send).map(|(u, _)| u))
+            .collect()
+    }
+
+    #[test]
+    fn inputs_are_read_from_the_query_and_the_cookies() {
+        assert_eq!(
+            cache_inputs(REQ),
+            vec![
+                Input::Query("msg".into(), "hello".into()),
+                Input::Cookie("theme".into(), "light".into()),
+                Input::Cookie("name".into(), "alice".into()),
+            ]
+        );
+        let q = with_input(REQ, &Input::Cookie("name".into(), String::new()), "zz");
+        assert!(q.contains("Cookie: theme=light; name=zz\r\n"), "{q}");
+        let q = with_input(REQ, &Input::Query("msg".into(), String::new()), "zz");
+        assert!(q.starts_with("GET /n?msg=zz HTTP/1.1\r\n"), "{q}");
+    }
+
+    #[test]
+    fn a_path_keyed_cache_is_poisoned_through_the_query() {
+        let got = run(false, false);
+        assert!(matches!(got[0], Some(Unkeyed::Poisoned { .. })), "{got:?}");
+    }
+
+    #[test]
+    fn a_warm_path_keyed_cache_serves_the_stale_value() {
+        let got = run(false, true);
+        assert_eq!(got[0], Some(Unkeyed::Stale));
+        assert_eq!(got[2], Some(Unkeyed::Stale));
+    }
+
+    #[test]
+    fn a_cache_keyed_on_everything_is_safe() {
+        assert!(run(true, true).iter().all(Option::is_none));
+        assert!(run(true, false).iter().all(Option::is_none));
+    }
+
+    #[test]
+    fn an_input_the_page_does_not_reflect_is_skipped() {
+        // `theme=light` is not in the page.
+        assert_eq!(run(false, true)[1], None);
     }
 }
