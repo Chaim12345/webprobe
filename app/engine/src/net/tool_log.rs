@@ -269,7 +269,9 @@ impl SendContext {
             tool: TOOL.with(|t| t.get()),
             http2: None,
             sni: super::sni::sni_override(),
-            in_session: IN_SESSION.with(|s| s.get()),
+            // Set only on the explicit context of a session-handling send
+            // (a macro, a validation request); never carried by a thread.
+            in_session: false,
             listener_port: LISTENER_PORT.with(|p| p.get()),
             response_timeout_ms: None,
             extension_send: false,
@@ -285,6 +287,14 @@ impl SendContext {
         self
     }
 
+    /// This context as a session-handling send's (a macro, a validation
+    /// request): session rules do not run again for it, and a forced
+    /// HTTP/2 choice does not apply to it.
+    pub fn for_session(mut self) -> Self {
+        self.in_session = true;
+        self
+    }
+
     /// The HTTP/2 choice this context's sends make, with the session
     /// filter applied.
     pub fn http2_choice(&self) -> Option<Http2Choice> {
@@ -297,7 +307,6 @@ impl SendContext {
         SendContextGuard {
             _tool: ToolScope(TOOL.with(|t| t.replace(self.tool))),
             _sni: super::sni::sni_scope_opt(self.sni.clone()),
-            in_session: IN_SESSION.with(|s| s.replace(self.in_session)),
             _listener_port: ListenerPortScope(
                 LISTENER_PORT.with(|p| p.replace(self.listener_port)),
             ),
@@ -313,7 +322,6 @@ impl SendContext {
 pub struct SendContextGuard {
     _tool: ToolScope,
     _sni: super::sni::SniScope,
-    in_session: bool,
     _listener_port: ListenerPortScope,
     _task_run: super::TaskRunScope,
     _timeouts: super::TaskTimeouts,
@@ -325,12 +333,6 @@ struct ListenerPortScope(Option<u16>);
 impl Drop for ListenerPortScope {
     fn drop(&mut self) {
         LISTENER_PORT.with(|p| p.set(self.0));
-    }
-}
-
-impl Drop for SendContextGuard {
-    fn drop(&mut self) {
-        IN_SESSION.with(|s| s.set(self.in_session));
     }
 }
 

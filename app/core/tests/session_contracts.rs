@@ -1,5 +1,5 @@
 use webprobe_core::net::{
-    SessionRule, Shared, apply_session_rules_for, expand_placeholders, in_session,
+    SendContext, SessionRule, Shared, apply_session_rules_for, expand_placeholders,
     set_request_cookie,
 };
 use webprobe_core::util;
@@ -25,15 +25,11 @@ fn rule(action: &str, value: &str) -> SessionRule {
 }
 
 fn apply(shared: &Shared) -> Vec<u8> {
-    apply_session_rules_for(
-        shared,
-        &webprobe_core::net::SendContext::capture(),
-        "Repeater",
-        REQUEST,
-        80,
-        false,
-    )
-    .unwrap()
+    apply_with(shared, &SendContext::capture())
+}
+
+fn apply_with(shared: &Shared, ctx: &SendContext) -> Vec<u8> {
+    apply_session_rules_for(shared, ctx, "Repeater", REQUEST, 80, false).unwrap()
 }
 
 #[test]
@@ -298,49 +294,36 @@ fn malformed_and_unknown_actions_leave_request_untouched() {
 }
 
 #[test]
-fn nested_session_suspension_restores_outer_guard_and_then_normal_rules() {
+fn session_rules_are_suspended_for_a_session_handling_send() {
     let shared = shared();
     shared
         .session
         .rules
         .lock()
         .push(rule("set cookie", "sid=active"));
-    let result = in_session(|| {
-        assert_eq!(apply(&shared), REQUEST);
-        assert_eq!(in_session(|| apply(&shared)), REQUEST);
-        apply(&shared)
-    });
-    assert_eq!(result, REQUEST);
+    // A session-handling send (a macro, a validation request) carries the
+    // suspension on its own explicit context.
+    let session = SendContext::capture().for_session();
+    assert_eq!(apply_with(&shared, &session), REQUEST);
     assert_eq!(cookie(&apply(&shared)), "sid=active");
 }
 
 #[test]
-fn session_suspension_is_restored_when_the_closure_panics() {
+fn session_suspension_does_not_leak_to_another_send() {
     let shared = shared();
     shared
         .session
         .rules
         .lock()
         .push(rule("set cookie", "sid=active"));
-    let panic = std::panic::catch_unwind(|| in_session(|| panic!("intentional guard-unwind test")));
-    assert!(panic.is_err());
+    let session = SendContext::capture().for_session();
+    assert_eq!(apply_with(&shared, &session), REQUEST);
+    // Neither a context captured afterwards on this thread nor one on
+    // another thread is suspended: nothing travels through the thread.
     assert_eq!(cookie(&apply(&shared)), "sid=active");
-}
-
-#[test]
-fn session_suspension_does_not_leak_to_another_thread() {
-    let shared = shared();
-    shared
-        .session
-        .rules
-        .lock()
-        .push(rule("set cookie", "sid=active"));
-    in_session(|| {
-        assert_eq!(apply(&shared), REQUEST);
-        let other = shared.clone();
-        assert_eq!(
-            cookie(&std::thread::spawn(move || apply(&other)).join().unwrap()),
-            "sid=active"
-        );
-    });
+    let other = shared.clone();
+    assert_eq!(
+        cookie(&std::thread::spawn(move || apply(&other)).join().unwrap()),
+        "sid=active"
+    );
 }
