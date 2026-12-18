@@ -506,6 +506,20 @@ impl eframe::App for App {
                 self.rops.apply_options(&imported);
             }
             *slot.current.lock() = self.rops.options_snapshot();
+            // The same for Sequencer's options.
+            let slot = webprobe_core::burp_config::sequencer_state(&self.shared);
+            if let Some(imported) = slot.imported.lock().take() {
+                self.sequencer.settings = imported.settings;
+                self.sequencer.ignore_abnormal = imported.ignore_abnormal_length_tokens;
+            }
+            let mirrored = webprobe_core::burp_config::SequencerOptions {
+                settings: self.sequencer.settings.clone(),
+                ignore_abnormal_length_tokens: self.sequencer.ignore_abnormal,
+            };
+            let mut current = slot.current.lock();
+            if *current != mirrored {
+                *current = mirrored;
+            }
         }
         if team_ui::poll(self) {
             ctx.request_repaint();

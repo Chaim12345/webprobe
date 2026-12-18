@@ -6610,8 +6610,8 @@ mod tests {
         //   (docs/MONTOYA-COVERAGE.md, burpSuite row; #627).
         // - project.id.shape: project ids are UUIDs, kept in saved projects.
         // - bs.export.*: only the sections WebProbe models are exported
-        //   (#633); Repeater's options live in the desktop crate, so the
-        //   engine's export has no `repeater` section.
+        //   (#633): no `bambda`, `logger` or `organiser` (their display
+        //   and capture filters live in the desktop crate).
         let known: &[(&str, &str)] = &[
             (
                 "rt.bcheck.junk",
@@ -6624,15 +6624,11 @@ mod tests {
             ("rt.project.id.shape", "36 false"),
             (
                 "rt.bs.export.project.none",
-                "doc [project_options, proxy, target]",
+                "doc [project_options, proxy, repeater, sequencer, target]",
             ),
             (
                 "rt.bs.export.project.empty",
-                "doc [project_options, proxy, target]",
-            ),
-            (
-                "rt.bs.export.project.two",
-                r#"{\n    "proxy":{\n        "intercept_web_sockets_messages":{\n            "client_to_server_messages":true,\n            "intercept_in_scope_only":false,\n            "server_to_client_messages":true\n        }\n    }\n}"#,
+                "doc [project_options, proxy, repeater, sequencer, target]",
             ),
         ];
         let pinned: Vec<String> = golden

@@ -289,6 +289,44 @@ pub fn repeater_state(shared: &Shared) -> RepeaterSlot {
     shared.tool_state.get_or_insert()
 }
 
+/// Sequencer's analysis options and its "ignore abnormal length tokens"
+/// switch, as Burp's `sequencer` section holds them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SequencerOptions {
+    pub settings: webprobe_support::seq_bits::Settings,
+    pub ignore_abnormal_length_tokens: bool,
+}
+
+impl Default for SequencerOptions {
+    fn default() -> Self {
+        Self {
+            settings: webprobe_support::seq_bits::Settings::default(),
+            ignore_abnormal_length_tokens: true,
+        }
+    }
+}
+
+/// Sequencer's settings as the extension bridge sees them, as for
+/// Repeater: the desktop owns the state; each frame it applies an
+/// extension's import (`imported`, taken once) and then mirrors its own
+/// settings into `current`. Without a desktop `current` is what the last
+/// import set, or Burp's defaults.
+#[derive(Default)]
+pub struct SequencerOptionsState {
+    pub current: Mutex<SequencerOptions>,
+    pub imported: Mutex<Option<SequencerOptions>>,
+}
+
+crate::net::tool_slot!(
+    /// [`SequencerOptionsState`] as a tool-state slot of `Shared`.
+    pub SequencerSlot(SequencerOptionsState)
+);
+
+/// The Sequencer settings slot of `shared`.
+pub fn sequencer_state(shared: &Shared) -> SequencerSlot {
+    shared.tool_state.get_or_insert()
+}
+
 /// Project options JSON, Burp's `proxy.request_listeners` and
 /// `http.http2.enable_http2` shapes. WebProbe has one listener, so it is
 /// the single array entry.
