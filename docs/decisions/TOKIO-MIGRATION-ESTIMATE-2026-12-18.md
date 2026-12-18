@@ -58,3 +58,8 @@ Do chunks 0 and 1 now: they pay off in the threaded design and are the prerequis
 ## Not verified
 
 The inventory counts come from text search, not compilation. Files were assigned to chunks by judgement. Effort figures are estimates from size and coupling, not from a prototype.
+
+## Chunk 0 progress
+
+- **Slice 1 (done, 2026-12-18):** the HTTP/2 choice no longer lives in a thread-local (`H2_CHOICE`, `http2_scope`, `sender_choice` removed). It travels only in `SendContext` (`SendContext::with_http2`). Repeater passes the tab's choice and each redirect hop's choice explicitly, and extension sends set their HTTP mode on the context. Two unused functions that read the thread-local (`tls_client_config`, `EffectiveTlsPolicy::config_with_sender_choice`) were removed. The arch-gate `thread_locals` count is unchanged: the same `thread_local!` block still holds `LAST_EXCHANGE_REUSABLE`.
+- **Next slices, in order:** `LAST_EXCHANGE_REUSABLE`, an output side channel that should become a field of `Upstream` (removing it also removes that block); `TASK_TIMEOUTS` (3 sites); `TASK_RUN` (5); `IN_SESSION` (6); `TLS_SNI` (4); `LISTENER_PORT` (12); `TOOL` (11, plus the 31 `tool_scope` callers). Each slice is one PR.

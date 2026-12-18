@@ -1144,14 +1144,14 @@ fn hidden_http2_is_not_reported_for_status_zero() {
     let shared = crate::net::Shared::new();
     let req = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     let up = {
-        let _forced = crate::net::http2_scope(crate::net::Http2Choice {
+        let forced = crate::net::SendContext::capture().with_http2(Some(crate::net::Http2Choice {
             want_h2: Some(true),
             strip_connection: true,
             force_h2: true,
             force_h3: false,
             reuse: Default::default(),
-        });
-        crate::net::send_tls_raw(&shared, "127.0.0.1", port, req.as_bytes())
+        }));
+        crate::net::send_tls_raw_with(&shared, &forced, "127.0.0.1", port, req.as_bytes(), None)
     };
     let resp = up
         .resp
@@ -1187,14 +1187,21 @@ fn forced_http2_send_is_not_pooled() {
     crate::scan_config::set_keep_alive(&shared, true);
     let req = format!("GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
     let up = {
-        let _forced = crate::net::http2_scope(crate::net::Http2Choice {
+        let forced = crate::net::SendContext::capture().with_http2(Some(crate::net::Http2Choice {
             want_h2: Some(true),
             strip_connection: true,
             force_h2: true,
             force_h3: false,
             reuse: Default::default(),
-        });
-        let up = crate::net::send_tls_raw(&shared, "127.0.0.1", port, req.as_bytes());
+        }));
+        let up = crate::net::send_tls_raw_with(
+            &shared,
+            &forced,
+            "127.0.0.1",
+            port,
+            req.as_bytes(),
+            None,
+        );
         assert_eq!(up.protocol, crate::net::HTTP2_WITHOUT_ALPN);
         up
     };

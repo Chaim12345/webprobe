@@ -95,34 +95,14 @@ pub struct ConnReuse {
 /// spoke HTTP/2 although the TLS handshake's ALPN did not select `h2`.
 pub const HTTP2_WITHOUT_ALPN: &str = "HTTP/2 (not selected by ALPN)";
 
-/// The thread's HTTP/2 choice for the send being made. A forced choice
-/// belongs to its one request (Burp attaches FORCE_HTTP2_NON_POOLED to
-/// the request as a burp.Zil7 modifier): session-handling sends made on
-/// its behalf (macros, validation requests) ignore it.
-/// The HTTP/2 choice a captured context carries, with the same
-/// forced-choice session filter as [`sender_choice`].
+/// The HTTP/2 choice a send context carries for the send being made. A
+/// forced choice belongs to its one request (Burp attaches
+/// FORCE_HTTP2_NON_POOLED to the request as a burp.Zil7 modifier):
+/// session-handling sends made on its behalf (macros, validation
+/// requests) ignore it. The choice travels only in the context, never
+/// in a thread-local (ADR 0002 phase 3, chunk 0 of the tokio estimate).
 pub(crate) fn ctx_choice(ctx: &SendContext) -> Option<Http2Choice> {
     ctx.http2.filter(|c| !(c.force_h2 && ctx.in_session))
-}
-
-pub fn sender_choice() -> Option<Http2Choice> {
-    H2_CHOICE
-        .with(|c| c.get())
-        .filter(|c| !(c.force_h2 && IN_SESSION.with(|s| s.get())))
-}
-
-/// Restores the thread's previous HTTP/2 choice when dropped.
-pub struct Http2Scope(Option<Http2Choice>);
-
-impl Drop for Http2Scope {
-    fn drop(&mut self) {
-        H2_CHOICE.with(|c| c.set(self.0));
-    }
-}
-
-/// Use `choice` for sends on this thread until the scope ends.
-pub fn http2_scope(choice: Http2Choice) -> Http2Scope {
-    Http2Scope(H2_CHOICE.with(|c| c.replace(Some(choice))))
 }
 
 /// An HTTP/1.1 request line for a request shown as `HTTP/2` (the
@@ -292,7 +272,7 @@ impl SendContext {
     pub fn capture() -> Self {
         SendContext {
             tool: TOOL.with(|t| t.get()),
-            http2: H2_CHOICE.with(|c| c.get()),
+            http2: None,
             sni: super::sni::sni_override(),
             in_session: IN_SESSION.with(|s| s.get()),
             listener_port: LISTENER_PORT.with(|p| p.get()),
@@ -303,12 +283,24 @@ impl SendContext {
         }
     }
 
+    /// This context with `choice` as the HTTP/2 choice of its sends (a
+    /// Repeater tab's protocol, a check that forces HTTP/2).
+    pub fn with_http2(mut self, choice: Option<Http2Choice>) -> Self {
+        self.http2 = choice;
+        self
+    }
+
+    /// The HTTP/2 choice this context's sends make, with the session
+    /// filter applied.
+    pub fn http2_choice(&self) -> Option<Http2Choice> {
+        ctx_choice(self)
+    }
+
     /// Make this the calling thread's context until the guard is dropped,
     /// which puts back what the thread had.
     pub fn install(&self) -> SendContextGuard {
         SendContextGuard {
             _tool: ToolScope(TOOL.with(|t| t.replace(self.tool))),
-            _http2: Http2Scope(H2_CHOICE.with(|c| c.replace(self.http2))),
             _sni: super::sni::sni_scope_opt(self.sni.clone()),
             in_session: IN_SESSION.with(|s| s.replace(self.in_session)),
             _listener_port: ListenerPortScope(
@@ -325,7 +317,6 @@ impl SendContext {
 /// Restores the thread's own send context when dropped.
 pub struct SendContextGuard {
     _tool: ToolScope,
-    _http2: Http2Scope,
     _sni: super::sni::SniScope,
     in_session: bool,
     _listener_port: ListenerPortScope,

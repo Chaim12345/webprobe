@@ -201,8 +201,8 @@ fn a_forced_http3_send_ignores_the_switch() {
     let (h3_port, _) = webprobe_h3::test_origin::origin();
     let tcp = closed_tcp_port();
     let shared = advertised(tcp, h3_port, false);
-    let _h3 = crate::net::http2_scope(forced_h3());
-    let up = send_tls_raw(&shared, "localhost", tcp, GET);
+    let ctx = crate::net::SendContext::capture().with_http2(Some(forced_h3()));
+    let up = crate::net::send_tls_raw_with(&shared, &ctx, "localhost", tcp, GET, None);
     assert_eq!(up.protocol, "HTTP/3", "{:?}", up.error);
     assert!(up.timing.is_some());
 }
@@ -227,8 +227,8 @@ fn a_forced_http3_send_without_alt_svc_never_falls_back_to_tcp() {
         });
     }
     let shared = Shared::in_memory();
-    let _h3 = crate::net::http2_scope(forced_h3());
-    let up = send_tls_raw(&shared, "127.0.0.1", port, GET);
+    let ctx = crate::net::SendContext::capture().with_http2(Some(forced_h3()));
+    let up = crate::net::send_tls_raw_with(&shared, &ctx, "127.0.0.1", port, GET, None);
     assert!(up.resp.is_none());
     assert!(up.error.is_some());
     assert_eq!(hits.load(Ordering::SeqCst), 0, "fell back to TCP");
@@ -241,8 +241,8 @@ fn a_forced_http3_send_needs_a_direct_route() {
     shared.egress.upstream.lock().kind = webprobe_upstream::upstream::UpstreamKind::Http;
     shared.egress.upstream.lock().host = "127.0.0.1".into();
     shared.egress.upstream.lock().port = closed_tcp_port().to_string();
-    let _h3 = crate::net::http2_scope(forced_h3());
-    let up = send_tls_raw(&shared, "localhost", 443, GET);
+    let ctx = crate::net::SendContext::capture().with_http2(Some(forced_h3()));
+    let up = crate::net::send_tls_raw_with(&shared, &ctx, "localhost", 443, GET, None);
     let err = up.error.expect("refused");
     assert!(err.contains("upstream proxy"), "{err}");
 }
