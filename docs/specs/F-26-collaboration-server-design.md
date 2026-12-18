@@ -506,6 +506,9 @@ Source of truth: the CEO's decision comment on issue #1317 of
    /v1/team/projects/{id}/audit` for any member, filtered by `user`, `op`
    and `item`, paged by `after` (sequence) and `limit` (default 100, at
    most 500), with a `next` cursor; a torn final line is skipped.
+   `order=newest` gives the newest `limit` matches instead (still in
+   sequence order) with a `previous` cursor, and `before` (sequence)
+   takes the page before it (#1471).
    *Desktop view landed:* the attached-team section of the project
    start screen loads the newest 200 records, optionally for one user.
    *Export landed:* `GET .../export?include=audit` (admins) answers

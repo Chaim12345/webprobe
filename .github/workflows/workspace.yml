@@ -105,7 +105,9 @@ jobs:
           for t in \
             f26_capture_assigns_a_fresh_item_uuid \
             f26_push_assigns_and_annotate_backfills_item_uuid; do
-            echo "$listing" | grep -q "$t: test" || { echo "missing f26 test: $t"; exit 1; }
+            # A here-string, not a pipe: with pipefail, grep -q exiting at
+            # its first match breaks the pipe and fails the check.
+            grep -qF "$t: test" <<<"$listing" || { echo "missing f26 test: $t"; exit 1; }
           done
       # F-25 (#1316): wasm-ext is on by default; with it off the extension
       # store must fail closed. The default-features variant is covered by
