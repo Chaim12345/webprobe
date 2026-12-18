@@ -1,0 +1,288 @@
+//! Stored DOM-based issues where the value never shows in an HTTP page:
+//! a page that fetches stored values from a data endpoint and hands them to
+//! a sink (`innerHTML`, `eval`, `document.cookie`, ...). The per-item DOM
+//! probe only recognises its own stored token, submitted to the same URL,
+//! so a value stored by one request and rendered by another page was never
+//! seen.
+//!
+//! Run once a batch's items are audited and the stored tokens are back in
+//! place (after the stored stage), and only with "stored DOM-based
+//! variants" on: each GET page of the batch is loaded once more in the
+//! instrumented browser, watching for any stored-input token at a sink. A
+//! token found names the request and insertion point that stored it, and
+//! the sink names the family; the family's "(stored DOM-based)" issue is
+//! reported on that request and point.
+
+use super::*;
+use std::collections::HashSet;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+/// Pages loaded at most per batch.
+const MAX_PAGES: usize = 60;
+
+/// Each DOM family's sinks, its stored issue and severity.
+pub const STORED_DOM_FAMILIES: &[(&[&str], &str, &str)] = &[
+    (
+        DOM_XSS_SINKS,
+        "Cross-site scripting (stored DOM-based)",
+        "high",
+    ),
+    (
+        DOM_JS_INJECTION_SINKS,
+        "JavaScript injection (stored DOM-based)",
+        "high",
+    ),
+    (
+        DOM_OPEN_REDIRECTION_SINKS,
+        "Open redirection (stored DOM-based)",
+        "low",
+    ),
+    (
+        DOM_DATA_MANIPULATION_SINKS,
+        "DOM data manipulation (stored DOM-based)",
+        "info",
+    ),
+    (
+        DOM_LINK_MANIPULATION_SINKS,
+        "Link manipulation (stored DOM-based)",
+        "low",
+    ),
+    (
+        DOM_WEBSOCKET_POISONING_SINKS,
+        "WebSocket URL poisoning (stored DOM-based)",
+        "high",
+    ),
+    (
+        DOM_DOS_SINKS,
+        "Denial of service (stored DOM-based)",
+        "info",
+    ),
+    (
+        DOM_AJAX_HEADER_SINKS,
+        "Ajax request header manipulation (stored DOM-based)",
+        "low",
+    ),
+    (
+        DOM_STORAGE_MANIPULATION_SINKS,
+        "HTML5 storage manipulation (stored DOM-based)",
+        "info",
+    ),
+    (
+        DOM_JSON_INJECTION_SINKS,
+        "Client-side JSON injection (stored DOM-based)",
+        "low",
+    ),
+    (
+        DOM_LOCAL_FILE_PATH_SINKS,
+        "Local file path manipulation (stored DOM-based)",
+        "high",
+    ),
+    (
+        DOM_XPATH_INJECTION_SINKS,
+        "Client-side XPath injection (stored DOM-based)",
+        "low",
+    ),
+    (
+        DOM_DOCUMENT_DOMAIN_SINKS,
+        "Document domain manipulation (stored DOM-based)",
+        "medium",
+    ),
+    (
+        DOM_COOKIE_MANIPULATION_SINKS,
+        "Cookie manipulation (stored DOM-based)",
+        "low",
+    ),
+    (
+        DOM_WEB_MESSAGE_SINKS,
+        "HTML5 web message manipulation (stored DOM-based)",
+        "info",
+    ),
+];
+
+/// The stored issue and severity of the family `sink` belongs to.
+pub fn stored_dom_family(sink: &str) -> Option<(&'static str, &'static str)> {
+    STORED_DOM_FAMILIES
+        .iter()
+        .find(|(sinks, _, _)| sinks.contains(&sink))
+        .map(|(_, issue, sev)| (*issue, *sev))
+}
+
+fn is_get(item: &webprobe_stored::stored::Item) -> bool {
+    let m = item.req.split_whitespace().next().unwrap_or("");
+    m.eq_ignore_ascii_case("GET")
+}
+
+/// The stage: see the module documentation.
+pub fn run_dom_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
+    let on = crate::scan_config::run_config(shared).lock().stored_dom;
+    let run = shared.scan.run();
+    if !on || !run.stored.has_tokens() || webprobe_support::paths::chromium().is_err() {
+        return;
+    }
+    let stopped = || shared.scan.run().stop.load(Ordering::SeqCst);
+    // Only pages that run scripts can hand a value to a sink: one plain
+    // request each picks them out before any browser starts.
+    let mut seen_urls = HashSet::new();
+    let pages: Vec<webprobe_stored::stored::Item> = run
+        .stored
+        .items()
+        .into_iter()
+        .filter(is_get)
+        .filter(|page| seen_urls.insert(page.url()))
+        .take(MAX_PAGES)
+        .filter(|page| {
+            if stopped() {
+                return false;
+            }
+            let resp = send_one(
+                shared,
+                page.https,
+                &page.host,
+                page.port,
+                page.req.as_bytes(),
+            );
+            bump_progress(shared);
+            resp.is_some_and(|r| runs_scripts(&r))
+        })
+        .collect();
+    let reported: webprobe_support::sync::Mutex<HashSet<(String, String, String)>> =
+        Default::default();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let workers = PARALLEL_PROBES.min(pages.len());
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(page) = pages.get(i) else { break };
+                    if stopped() {
+                        break;
+                    }
+                    let issues = probe_page(shared, page, &reported);
+                    if !issues.is_empty() {
+                        report(shared, collect_gen, issues);
+                    }
+                }
+            });
+        }
+    });
+}
+
+/// Browsers run at once by the stage.
+const PARALLEL_PROBES: usize = 4;
+
+/// An HTML response with a script element.
+fn runs_scripts(resp: &[u8]) -> bool {
+    let p = util::parse_http(resp);
+    let html = util::get_header(&p.headers, "content-type")
+        .is_none_or(|ct| ct.to_ascii_lowercase().contains("html"));
+    html && util::find_sub(&resp[p.head_len.min(resp.len())..], b"<script").is_some()
+}
+
+/// Load one page in the instrumented browser; the stored issues its sinks
+/// show (once per issue, storing request and point).
+fn probe_page(
+    shared: &Arc<Shared>,
+    page: &webprobe_stored::stored::Item,
+    reported: &webprobe_support::sync::Mutex<HashSet<(String, String, String)>>,
+) -> Vec<ScanIssue> {
+    let run = shared.scan.run();
+    let url = page.url();
+    let canary = format!("__proto__[wp{0}]=wp{0}", rnd_letters(10));
+    let probe = crate::crawl::dom_analysis_probe(
+        shared,
+        &url,
+        &canary,
+        &page.req,
+        &page.host,
+        page.port,
+        page.https,
+        webprobe_stored::stored::TOKEN_PREFIX,
+        || Ok(()),
+    );
+    bump_progress(shared);
+    let Ok(probe) = probe else {
+        return Vec::new();
+    };
+    let origin = crate::crawl::origin_of(&url).unwrap_or_default();
+    let mut issues = Vec::new();
+    for hit in probe
+        .hits
+        .iter()
+        .filter(|h| h.source == "stored" && crate::crawl::same_origin(&h.page_url, &origin))
+    {
+        let Some((issue, sev)) = stored_dom_family(&hit.sink) else {
+            continue;
+        };
+        for token in webprobe_stored::stored::find_tokens(hit.sink_value.as_bytes()) {
+            let Some(stored) = run.stored.point_of(&token) else {
+                continue;
+            };
+            let key = (
+                issue.to_string(),
+                stored.item.url(),
+                stored.point.name.clone(),
+            );
+            if !reported.lock().insert(key) {
+                continue;
+            }
+            let detail = format!(
+                "The value <b>{}</b>, submitted in the {} of an earlier request, was later passed to <b>{}</b> by the page <b>{}</b>, which loads it without the value ever appearing in that page's HTML. The sink received <b>{}</b>.",
+                util::html_encode(&token),
+                stored.point.describe_short(false),
+                util::html_encode(&hit.sink),
+                util::html_encode(&url),
+                util::html_encode(&hit.sink_value)
+            );
+            let mut evidence = Vec::new();
+            if !stored.injection.0.is_empty() {
+                evidence.push(ScanEvidence::new(
+                    &stored.injection.0,
+                    stored.injection.1.as_deref(),
+                ));
+            }
+            evidence.push(ScanEvidence::new(
+                page.req.as_bytes(),
+                probe.document_response.as_deref(),
+            ));
+            issues.push(
+                mk_point(
+                    issue,
+                    sev,
+                    "Tentative",
+                    &stored.item.entry,
+                    &stored.point,
+                    detail,
+                )
+                .with_evidence(evidence),
+            );
+        }
+    }
+    issues
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_family_sink_maps_to_one_stored_issue() {
+        assert_eq!(
+            stored_dom_family("element.innerHTML"),
+            Some(("Cross-site scripting (stored DOM-based)", "high"))
+        );
+        assert_eq!(
+            stored_dom_family("document.cookie").map(|f| f.0),
+            Some("Cookie manipulation (stored DOM-based)")
+        );
+        assert_eq!(stored_dom_family("no.such.sink"), None);
+        let mut sinks = HashSet::new();
+        for (family, issue, _) in STORED_DOM_FAMILIES {
+            assert!(issue.ends_with("(stored DOM-based)"));
+            for s in *family {
+                assert!(sinks.insert(*s), "{s} is in two families");
+            }
+        }
+    }
+}

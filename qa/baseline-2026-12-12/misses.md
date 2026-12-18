@@ -432,3 +432,15 @@ step is now the gaps' common divisor, each gap may span up to 1000 steps
 steps after the last one and open the signed-in page. `/session/` rows:
 5 of 5 found in three runs back to back (before: 3 or 4, flaky), 0 false
 positives (random and counter-plus-random twins).
+
+### Stored DOM-based values rendered by another page (2026-12-18)
+
+With `--stored-dom`, a new stage after the stored stage loads each GET
+page of the batch that runs scripts (four browsers at once) and watches
+for any stored-input token at a sink. The token names the storing
+request and point, and the sink names the family. The instrumentation
+now keeps the text around a stored token's newest occurrence, which
+matters for long `+=` lists. BurpSy `/sdm/` rows: 12 of 13 found (before:
+0), 0 false positives on the 13 safe twins, 197 s for 52 requests
+(before: 99 s). Still missed: `/sdm/domdata` (an XHR URL sink, missed
+the same way as the reflected `/dm/domdata` and by Burp).
