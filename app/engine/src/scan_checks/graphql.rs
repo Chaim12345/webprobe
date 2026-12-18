@@ -1851,7 +1851,51 @@ impl PointCheck for ReflectedXss {
             rec.send(cx, payload, new_req.as_bytes())
         };
         let hit = webprobe_xss::run_xss_check(&ip.value, send);
+        // WebProbe extra: a value that must end in a file name (an image
+        // allowlist) may be checked only up to a NUL byte. The original
+        // value, a NUL, then each probe.
+        let nul_hit = if hit.is_none()
+            && crate::scan_config::run_extra_checks(&cx.shared)
+            && file_name_value(&ip.value)
+        {
+            let url_encoded =
+                ip.parent.is_none() && matches!(ip.kind, IpKind::Query | IpKind::Body);
+            let prefix = format!("{}{}", ip.value, if url_encoded { "%00" } else { "\u{0}" });
+            webprobe_xss::run_xss_check("", |payload: &str| {
+                if cx.stopped() {
+                    return None;
+                }
+                let full = format!("{prefix}{payload}");
+                let new_req = inject_payload(&cx.req, ip, &full);
+                rec.send(cx, &full, new_req.as_bytes())
+            })
+            .map(|mut h| {
+                h.payload = format!("{prefix}{}", h.payload);
+                h
+            })
+        } else {
+            None
+        };
+        if let Some(h) = &nul_hit {
+            cx.report(vec![
+                mk_point(
+                    "Cross-site scripting (reflected)",
+                    reflected_xss_severity(&ip.kind),
+                    "Firm",
+                    &cx.entry,
+                    ip,
+                    format!(
+                        "The {} is reflected only when it holds an allowed file name, but the check stops at a NUL byte: payload {:?}, the original value followed by a NUL byte and markup, was reflected unencoded in reflection context {}.",
+                        ip.describe_short(false),
+                        h.payload,
+                        h.context
+                    ),
+                )
+                .with_evidence(evidence([rec.last(&h.payload)])),
+            ]);
+        }
         if hit.is_none()
+            && nul_hit.is_none()
             && crate::scan_config::run_extra_checks(&cx.shared)
             && let Some((spelling, key)) = decode_breakout(cx, ip, &rec)
         {
@@ -1906,6 +1950,15 @@ impl PointCheck for ReflectedXss {
         }
         cx.progress();
     }
+}
+
+/// A value that ends in a file name with a short extension (`owl.jpg`).
+fn file_name_value(value: &str) -> bool {
+    value.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty()
+            && (2..=4).contains(&ext.len())
+            && ext.bytes().all(|b| b.is_ascii_alphanumeric())
+    })
 }
 
 /// Angle brackets spelled in an encoding the application may decode after
@@ -3337,5 +3390,18 @@ mod bac_helper_tests {
             "Acct"
         );
         assert_eq!(page_title(b"no title here"), "");
+    }
+}
+
+#[cfg(test)]
+mod file_name_value_tests {
+    #[test]
+    fn file_names_are_recognised() {
+        assert!(super::file_name_value("owl.jpg"));
+        assert!(super::file_name_value("report.pdf"));
+        assert!(!super::file_name_value("seed"));
+        assert!(!super::file_name_value(".htaccess"));
+        assert!(!super::file_name_value("a.b c"));
+        assert!(!super::file_name_value("archive.backup1"));
     }
 }

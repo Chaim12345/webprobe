@@ -444,3 +444,12 @@ matters for long `+=` lists. BurpSy `/sdm/` rows: 12 of 13 found (before:
 0), 0 false positives on the 13 safe twins, 197 s for 52 requests
 (before: 99 s). Still missed: `/sdm/domdata` (an XHR URL sink, missed
 the same way as the reflected `/dm/domdata` and by Burp).
+
+### Reflected XSS past a NUL byte after a file name (2026-12-18)
+
+Extra checks only. When the reflected XSS check finds nothing and the
+value ends in a file name (`owl.jpg`), it runs again with every probe
+placed after the original value and a NUL byte. `/nullbyte/img` and
+`/nullbyte/gallery` are now found; their safe twins are not reported. The
+`/safe/frag/img/inert` result is the pre-existing one that Burp also
+reports.
