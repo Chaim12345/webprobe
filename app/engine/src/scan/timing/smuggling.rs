@@ -154,11 +154,23 @@ pub fn control(req: &str, t: Technique) -> String {
 /// The attack (`Zx5i`): CL.TE replaces the terminal chunk with an
 /// unfinished one; TE.CL adds one byte after the terminal chunk, which a
 /// Transfer-Encoding front-end drops while Content-Length counts it.
+///
+/// CL.TE's Content-Length stops after the unfinished chunk's data (`Z`):
+/// a front-end that frames by Content-Length forwards the body up to there,
+/// and a chunked back-end waits for the rest of the chunk. A front-end that
+/// honours Transfer-Encoding reads on to `Q`, which is no chunk size, and
+/// refuses at once, so only the disagreeing pair hangs. With Content-Length
+/// covering `Q` too, a CL front-end forwarded it and the back-end refused
+/// it as well: the classic CL.TE pair never hung.
 pub fn attack(control: &str, v: Variant) -> String {
     let (head, body) = control.split_once("\r\n\r\n").unwrap_or((control, ""));
+    let mut framed = None;
     let body = match v {
         Variant::ClTe => match body.strip_suffix("0\r\n\r\n") {
-            Some(rest) => format!("{rest}1\r\nZ\r\nQ\r\n\r\n"),
+            Some(rest) => {
+                framed = Some(rest.len() + "1\r\nZ".len());
+                format!("{rest}1\r\nZ\r\nQ\r\n\r\n")
+            }
             None => body.to_string(),
         },
         Variant::TeCl => format!("{body}X"),
@@ -171,7 +183,7 @@ pub fn attack(control: &str, v: Variant) -> String {
         .split("\r\n")
         .map(|l| {
             if l.to_ascii_lowercase().starts_with("content-length:") {
-                format!("Content-Length: {}", body.len())
+                format!("Content-Length: {}", framed.unwrap_or(body.len()))
             } else {
                 l.to_string()
             }
