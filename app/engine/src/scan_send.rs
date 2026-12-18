@@ -146,7 +146,7 @@ pub fn same_origin_path(
             .eq_ignore_ascii_case(host_header)
             .then(|| path.to_string());
     }
-    if url.contains("://")
+    if webprobe_support::util::is_absolute_url(url)
         || url.to_ascii_lowercase().starts_with("javascript:")
         || url.to_ascii_lowercase().starts_with("data:")
     {

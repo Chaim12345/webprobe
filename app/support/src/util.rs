@@ -360,6 +360,13 @@ pub fn parse_http(raw: &[u8]) -> HttpParts {
     p
 }
 
+/// Whether `s` is an absolute URL (`scheme://...`): the `://` must come
+/// before any query or fragment, so `/go?next=https://x/y` stays relative.
+pub fn is_absolute_url(s: &str) -> bool {
+    let head = s.split(['?', '#']).next().unwrap_or(s);
+    !head.starts_with('/') && head.contains("://")
+}
+
 pub fn get_header(headers: &[(String, String)], name: &str) -> Option<String> {
     headers
         .iter()
@@ -1651,5 +1658,20 @@ mod split_flag_values_tests {
             split_flag_values(s(&["--=x", "-a=b"])),
             s(&["--=x", "-a=b"])
         );
+    }
+}
+
+#[cfg(test)]
+mod is_absolute_url_tests {
+    use super::is_absolute_url;
+
+    #[test]
+    fn a_url_in_the_query_does_not_make_a_path_absolute() {
+        assert!(is_absolute_url("https://a.test/x"));
+        assert!(is_absolute_url("HTTP://a.test"));
+        assert!(!is_absolute_url("/profile?website=https://example.com/x"));
+        assert!(!is_absolute_url("go?next=http://x/"));
+        assert!(!is_absolute_url("#u=http://x"));
+        assert!(!is_absolute_url("/a"));
     }
 }

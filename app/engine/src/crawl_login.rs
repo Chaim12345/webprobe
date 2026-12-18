@@ -256,7 +256,7 @@ fn login_links(page: &str) -> Vec<String> {
         if ["login", "log-in", "signin", "sign-in", "logon", "auth"]
             .iter()
             .any(|k| href.contains(k))
-            && !href.contains("://")
+            && !webprobe_support::util::is_absolute_url(href)
         {
             out.push(page[start..end].to_string());
         }

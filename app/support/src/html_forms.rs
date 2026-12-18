@@ -145,7 +145,7 @@ pub fn resolve_action(base: &str, action: &str) -> String {
     if a.starts_with('?') {
         return format!("{}{a}", base.split(['?', '#']).next().unwrap_or(base));
     }
-    if a.contains("://") {
+    if crate::util::is_absolute_url(a) {
         return a.to_string();
     }
     let (origin, path) = match base
