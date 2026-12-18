@@ -330,3 +330,13 @@ With `--extra-checks` (WebProbe-only, not in Burp), against the BurpSy target st
 - HTTP response header injection, `/crlf/unicode`: the server strips CR/LF and then narrows each character to its low byte. A WebProbe extra fallback sends U+560D U+560A (UTF-8) before a random header line and reports when that header is set, twice. Found; safe twins not reported.
 - React Server Components remote code execution (React2Shell), `/rm/react2shell`: Burp's check is active only (one flight-protocol POST); the page only names a React 19.1.0 build. A WebProbe extra passive check reports a React reference at an affected version (19.0.0, 19.1.0, 19.1.1, 19.2.0) at Tentative confidence, hidden unless extra checks are on. Found.
 - SQL injection, `/gql/api` (`book(title:)` concatenated into a quoted SQL literal): GraphQL string arguments are now nested insertion points under the point holding the document (a JSON `query` value or a `query` parameter), with the payload GraphQL-escaped and then re-encoded by the parent. At Normal speed Burp's own AND-shaped boolean pair (`' and '1276'='1276` / `' and '2433'='2439`) finds it; at Fast speed those shapes are not sent, and the OR shapes and the `''` error control both fail against this fixture, which only accepts an `and` condition. `/gql/safe/api` is not reported.
+
+### GraphQL batching, depth and debug information (2026-12-18)
+
+The three `/gql/api` rows that have no Burp issue type are now covered by WebProbe's own checks, which run only with extra checks on (`engine/src/scan_checks/graphql_extra_checks.rs`):
+
+- **GraphQL query batching enabled:** a JSON array of two `__typename` operations answered with two results.
+- **GraphQL query depth not limited:** a self-referential field found by introspection (here `Category.parent`), nested 12 deep, answered with data and no error.
+- **GraphQL debug information disclosed:** a malformed query whose error carries a stack trace under `extensions`.
+
+Live run against `/gql/api` and `/gql/safe/api` at normal speed: all three were found on the vulnerable endpoint and none on the safe twin. The safe twin refuses batches, refuses depth above 5 and masks errors.

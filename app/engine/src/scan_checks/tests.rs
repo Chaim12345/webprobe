@@ -496,6 +496,9 @@ fn registry_order_is_pinned() {
                 None
             ),
             ("active.race-condition", Scope::Request, None),
+            ("active.graphql-batching", Scope::Request, None),
+            ("active.graphql-depth", Scope::Request, None),
+            ("active.graphql-debug", Scope::Request, None),
         ]
     );
     let mut ids: Vec<&str> = points
@@ -573,6 +576,9 @@ fn check_issue_names_resolve_to_burp_types() {
         "active.forged-client-state",
         "active.server-side-prototype-pollution",
         "active.race-condition",
+        "active.graphql-batching",
+        "active.graphql-depth",
+        "active.graphql-debug",
     ];
     let issues = POINT_CHECKS
         .iter()
