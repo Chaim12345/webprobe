@@ -114,6 +114,7 @@ pub static POINT_CHECKS: &[&dyn PointCheck] = &[
     &NoSqlInjection,
     &DeserializationProbe,
     &ServerSideParameterPollution,
+    &LlmPromptInjection,
 ];
 
 /// Request-level and host-level checks, in run order.

@@ -322,6 +322,7 @@ fn registry_order_is_pinned() {
             "active.nosql-injection",
             "active.insecure-deserialization",
             "active.server-side-parameter-pollution",
+            "active.llm-prompt-injection",
         ]
     );
     // Stage A4 (burp.Zwp6) runs once per stored-input pair.
@@ -560,6 +561,7 @@ fn check_issue_names_resolve_to_burp_types() {
         "active.password-reset-flow",
         "active.session-management",
         "active.idor",
+        "active.llm-prompt-injection",
     ];
     let issues = POINT_CHECKS
         .iter()

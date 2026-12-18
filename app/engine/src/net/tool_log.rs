@@ -45,7 +45,7 @@ pub fn tool_sink<'a>(
     request: &[u8],
 ) -> Option<ToolSink<'a>> {
     let tool = ctx.tool?;
-    if tool == "Proxy" || tool == "Repeater" {
+    if tool == "Proxy" || tool == "Repeater" || ctx.read_streams {
         return None;
     }
     Some(ToolSink {
@@ -259,6 +259,11 @@ pub struct SendContext {
     /// A scan or crawl task's own connect and normal timeouts, in ms
     /// (`*_project_option_overrides`); None keeps the project's.
     pub(crate) task_timeouts: (Option<u64>, Option<u64>),
+    /// Buffer a streaming response (server-sent events) instead of
+    /// keeping its head only. Burp's other tools ignore streaming
+    /// responses; a check that must read what a stream says (LLM prompt
+    /// injection on a streamed chat API) asks for it on its own sends.
+    pub(crate) read_streams: bool,
 }
 
 impl SendContext {
@@ -275,7 +280,15 @@ impl SendContext {
             extension_send: false,
             task_run: super::TASK_RUN.with(|r| r.borrow().clone()),
             task_timeouts: super::task_timeouts(),
+            read_streams: false,
         }
+    }
+
+    /// This context reading streaming responses to their end (see
+    /// [`SendContext::read_streams`]).
+    pub fn reading_streams(mut self) -> Self {
+        self.read_streams = true;
+        self
     }
 
     /// This context with `choice` as the HTTP/2 choice of its sends (a
