@@ -268,7 +268,7 @@ impl SendContext {
         SendContext {
             tool: TOOL.with(|t| t.get()),
             http2: None,
-            sni: super::sni::sni_override(),
+            sni: None,
             // Set only on the explicit context of a session-handling send
             // (a macro, a validation request); never carried by a thread.
             in_session: false,
@@ -284,6 +284,14 @@ impl SendContext {
     /// Repeater tab's protocol, a check that forces HTTP/2).
     pub fn with_http2(mut self, choice: Option<Http2Choice>) -> Self {
         self.http2 = choice;
+        self
+    }
+
+    /// This context with `sni` as the TLS server name of its sends instead
+    /// of the connect host (a Repeater tab's Override SNI, an extension's
+    /// send option, the Collaborator-everywhere SNI probe).
+    pub fn with_sni(mut self, sni: Option<String>) -> Self {
+        self.sni = sni;
         self
     }
 
@@ -306,7 +314,6 @@ impl SendContext {
     pub fn install(&self) -> SendContextGuard {
         SendContextGuard {
             _tool: ToolScope(TOOL.with(|t| t.replace(self.tool))),
-            _sni: super::sni::sni_scope_opt(self.sni.clone()),
             _listener_port: ListenerPortScope(
                 LISTENER_PORT.with(|p| p.replace(self.listener_port)),
             ),
@@ -321,7 +328,6 @@ impl SendContext {
 /// Restores the thread's own send context when dropped.
 pub struct SendContextGuard {
     _tool: ToolScope,
-    _sni: super::sni::SniScope,
     _listener_port: ListenerPortScope,
     _task_run: super::TaskRunScope,
     _timeouts: super::TaskTimeouts,

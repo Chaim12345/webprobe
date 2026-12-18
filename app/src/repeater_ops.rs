@@ -509,6 +509,7 @@ fn send_once(
     shared: &net::Shared,
     service: &Service,
     choice: Option<net::Http2Choice>,
+    sni: Option<String>,
     req: &mut String,
     cancelled: &dyn Fn() -> bool,
     progress: &dyn Fn(&[u8], bool),
@@ -546,7 +547,7 @@ fn send_once(
     let settings = shared.streaming().lock().clone();
     let mut sink = webprobe_core::streaming::LiveSink::new(&url, settings, cancelled, progress);
     // The hop's protocol choice travels in the send context (chunk 0).
-    let ctx = net::SendContext::capture().with_http2(choice);
+    let ctx = net::SendContext::capture().with_http2(choice).with_sni(sni);
     let mut up = if service.https {
         net::send_tls_raw_with(
             shared,
@@ -618,6 +619,7 @@ pub fn send_following(
         req,
         service,
         None,
+        None,
         mode,
         process_cookies,
         true,
@@ -631,13 +633,14 @@ pub fn send_following(
 /// [`hop_choice`]).
 #[expect(
     clippy::too_many_arguments,
-    reason = "the send's settings, as send_following takes them, plus two"
+    reason = "the send's settings, as send_following takes them, plus three"
 )]
 pub fn send_following_with(
     shared: &net::Shared,
     req: &str,
     service: &Service,
     tab_choice: Option<net::Http2Choice>,
+    sni: Option<String>,
     mode: FollowMode,
     process_cookies: bool,
     enforce_protocol: bool,
@@ -652,7 +655,15 @@ pub fn send_following_with(
     let mut cross_domain = false;
     loop {
         let choice = hop_choice(tab_choice, cross_domain, enforce_protocol);
-        let up = send_once(shared, &current, choice, &mut request, cancelled, progress);
+        let up = send_once(
+            shared,
+            &current,
+            choice,
+            sni.clone(),
+            &mut request,
+            cancelled,
+            progress,
+        );
         let Some(resp) = up.resp else {
             return FollowResult {
                 request,

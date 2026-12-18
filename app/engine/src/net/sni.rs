@@ -1,38 +1,9 @@
 //! Custom TLS server-name (SNI) sending (D-12): the Collaborator-everywhere
 //! SNI probe connects to the target but names the Collaborator domain in
-//! the ClientHello (burp.Zs31.ZG, set by Ze2j.issueRequest).
-
-thread_local! {
-    static TLS_SNI: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
-}
-
-/// Restores the thread's previous SNI override when dropped.
-pub struct SniScope(Option<String>);
-
-impl Drop for SniScope {
-    fn drop(&mut self) {
-        let prev = self.0.take();
-        TLS_SNI.with(|s| *s.borrow_mut() = prev);
-    }
-}
-
-/// Send TLS requests on this thread with `sni` as the ClientHello server
-/// name instead of the connect host, until the scope ends (burp.Zs31.ZG,
-/// set by Ze2j.issueRequest for the Collaborator-everywhere SNI probe).
-/// Such connections never come from or go back to the pool: a pooled
-/// connection was negotiated under another name.
-pub fn sni_scope(sni: &str) -> SniScope {
-    SniScope(TLS_SNI.with(|s| s.borrow_mut().replace(sni.to_string())))
-}
-
-/// [`sni_scope`] for an override that may be absent (a captured context).
-pub fn sni_scope_opt(sni: Option<String>) -> SniScope {
-    SniScope(TLS_SNI.with(|s| std::mem::replace(&mut *s.borrow_mut(), sni)))
-}
-
-pub fn sni_override() -> Option<String> {
-    TLS_SNI.with(|s| s.borrow().clone())
-}
+//! the ClientHello (burp.Zs31.ZG, set by Ze2j.issueRequest). The name
+//! travels on the send's explicit context (`SendContext::with_sni`), never
+//! in a thread-local. Such connections never come from or go back to the
+//! pool: a pooled connection was negotiated under another name.
 
 /// burp.Ze89.Zg: a name Burp puts in the SNI extension: only
 /// `[a-zA-Z0-9_.-]`, not starting or ending with `.` or `-`. Burp leaves
@@ -118,9 +89,9 @@ pub fn tls_sni_lab(shared: &super::Shared) -> (u16, SniLog) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::net::{Shared, send_tls_raw};
+    use crate::net::{SendContext, Shared, send_tls_raw, send_tls_raw_with};
 
-    /// D-12: a send under `sni_scope` puts the custom name in the
+    /// D-12: a send whose context names a server puts the custom name in the
     /// ClientHello while connecting to the host, on a connection of its
     /// own: it neither takes the pooled connection nor leaves one behind.
     #[test]
@@ -136,16 +107,15 @@ mod tests {
             get("/a", &format!("localhost:{port}")).as_bytes(),
         );
         assert!(a.resp.is_some(), "{:?}", a.error);
-        {
-            let _sni = sni_scope("sni.oast.test");
-            let b = send_tls_raw(
-                &shared,
-                "localhost",
-                port,
-                get("/b", "sni.oast.test").as_bytes(),
-            );
-            assert!(b.resp.is_some(), "{:?}", b.error);
-        }
+        let b = send_tls_raw_with(
+            &shared,
+            &SendContext::capture().with_sni(Some("sni.oast.test".into())),
+            "localhost",
+            port,
+            get("/b", "sni.oast.test").as_bytes(),
+            None,
+        );
+        assert!(b.resp.is_some(), "{:?}", b.error);
         let c = send_tls_raw(
             &shared,
             "localhost",
@@ -172,8 +142,8 @@ mod tests {
             ],
             "the SNI send opened connection 1; /c reused connection 0"
         );
-        // Outside the scope the override is gone.
-        assert_eq!(sni_override(), None);
+        // A context captured afterwards carries no name of its own.
+        assert_eq!(SendContext::capture().sni, None);
     }
 
     #[test]

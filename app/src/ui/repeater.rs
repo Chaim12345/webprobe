@@ -796,8 +796,6 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
     };
     webprobe_core::util::spawn_contained("ui", move || {
         let _tool = net::tool_scope("Repeater");
-        // #972: the tab's "Override SNI" name in the TLS ClientHello.
-        let _sni = net::sni_scope_opt(sni);
         let t0 = std::time::Instant::now();
         let service = crate::repeater_ops::Service::new(&h, p, https);
         let stale = || !sh.rep.is_current(r#gen);
@@ -820,6 +818,8 @@ pub(crate) fn repeater_send_tab(app: &mut App, tab_id: u64) {
             &request,
             &service,
             Some(h2),
+            // #972: the tab's "Override SNI" name in the TLS ClientHello.
+            sni,
             follow,
             cookies,
             enforce_protocol,
