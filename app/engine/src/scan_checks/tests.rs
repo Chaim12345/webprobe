@@ -468,6 +468,7 @@ fn registry_order_is_pinned() {
             ("active.jwt-handling", Scope::Request, None),
             ("active.client-ip-header-shown", Scope::Request, None),
             ("active.oauth-authorization", Scope::Request, None),
+            ("active.password-reset-request", Scope::Request, None),
         ]
     );
     let mut ids: Vec<&str> = points
@@ -537,6 +538,7 @@ fn check_issue_names_resolve_to_burp_types() {
         "active.server-side-parameter-pollution",
         "active.jwt-handling",
         "active.oauth-authorization",
+        "active.password-reset-request",
     ];
     let issues = POINT_CHECKS
         .iter()

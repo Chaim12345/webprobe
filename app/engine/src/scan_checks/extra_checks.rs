@@ -528,8 +528,149 @@ impl RequestCheck for ClientIpHeaderShown {
     }
 }
 
+pub const RESET_TOKEN_LEAK_ISSUE: &str = "Password reset token disclosed in response";
+pub const RESET_RATE_ISSUE: &str = "Password reset requests not rate limited";
+
+/// A password reset request: a POST to a reset, forgot or recover path with
+/// a username or email field.
+fn reset_request(cx: &ScanCtx) -> bool {
+    let path = cx.entry.path.to_ascii_lowercase();
+    cx.req.starts_with("POST ")
+        && ["reset", "forgot", "recover"]
+            .iter()
+            .any(|w| path.contains(w))
+        && body_fields(&cx.req).is_some_and(|(_, f)| {
+            f.iter()
+                .any(|(k, _)| USER_FIELDS.contains(&k.to_ascii_lowercase().as_str()))
+        })
+}
+
+/// Token-named values in a JSON (or `name=value`) response body, CSRF
+/// tokens left out: (name, value) with a value of 16 or more characters.
+fn token_values(resp: &[u8]) -> Vec<(String, String)> {
+    let p = util::parse_http(resp);
+    let body = String::from_utf8_lossy(&resp[p.head_len.min(resp.len())..]).into_owned();
+    let named = |k: &str| {
+        let k = k.to_ascii_lowercase();
+        k.contains("token") && !k.contains("csrf") && !k.contains("xsrf")
+    };
+    let mut out = Vec::new();
+    if let Ok(serde_json::Value::Object(m)) = serde_json::from_str::<serde_json::Value>(&body) {
+        for (k, v) in m {
+            if let Some(v) = v.as_str()
+                && named(&k)
+                && v.len() >= 16
+            {
+                out.push((k, v.to_string()));
+            }
+        }
+    }
+    out
+}
+
+/// Password reset request checks (WebProbe extras): the reset token in the
+/// request's own response (a token-named value that changes with every
+/// request, CSRF tokens left out), and requests not rate limited (six more
+/// requests all answered like the original one).
+pub struct PasswordResetRequest;
+
+impl RequestCheck for PasswordResetRequest {
+    fn id(&self) -> &'static str {
+        "active.password-reset-request"
+    }
+    fn issue(&self) -> &'static str {
+        RESET_TOKEN_LEAK_ISSUE
+    }
+    fn scope(&self) -> Scope {
+        Scope::Request
+    }
+    fn run(&self, cx: &ScanCtx) {
+        if cx.stopped() || !cx.runs(self.issue()) || !reset_request(cx) {
+            return;
+        }
+        let Some(base) = cx.baseline.resp.as_deref() else {
+            return;
+        };
+        let sent: Vec<String> = body_fields(&cx.req)
+            .map(|(_, f)| f.into_iter().map(|(_, v)| v).collect())
+            .unwrap_or_default();
+        let sent: Vec<&str> = sent.iter().map(String::as_str).collect();
+        let first = token_values(base);
+        let mut issues = Vec::new();
+        let mut answers = Vec::new();
+        for _ in 0..6 {
+            if cx.stopped() {
+                return;
+            }
+            let Some(r) = cx.send(cx.req.as_bytes()) else {
+                return;
+            };
+            answers.push(r);
+        }
+        let again = token_values(&answers[0]);
+        if let Some((name, value)) = first
+            .iter()
+            .find(|(k, v)| again.iter().any(|(k2, v2)| k2 == k && v2 != v))
+        {
+            let mut i = mk(
+                "high",
+                RESET_TOKEN_LEAK_ISSUE,
+                &cx.entry,
+                format!(
+                    "The response to the password reset request carries <b>{}</b> (<b>{}</b>), a value that changes with every request: the reset token itself. Anyone who can send the request for someone else's account gets the token that resets its password.",
+                    util::html_encode(name),
+                    util::html_encode(value)
+                ),
+            );
+            i.confidence = "Firm".into();
+            issues.push(i.with_evidence(vec![ScanEvidence::new(cx.req.as_bytes(), Some(base))]));
+        }
+        let strip = |r: &[u8]| {
+            let mut a = login_answer(r, &sent);
+            for (_, v) in token_values(r) {
+                a.2 = a.2.replace(&v, "");
+            }
+            a
+        };
+        let b = strip(base);
+        if (200..300).contains(&b.0) && answers.iter().all(|r| strip(r) == b) {
+            let mut i = mk(
+                "low",
+                RESET_RATE_ISSUE,
+                &cx.entry,
+                "The password reset request was sent six more times in a row and every answer was the original's: nothing limits how often a reset can be asked for, so an attacker can flood an account's mailbox or try reset tokens at will.".to_string(),
+            );
+            i.confidence = "Firm".into();
+            issues.push(i.with_evidence(vec![ScanEvidence::new(
+                cx.req.as_bytes(),
+                Some(&answers[answers.len() - 1]),
+            )]));
+        }
+        if !issues.is_empty() {
+            cx.report(issues);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn reset_tokens_are_named_values_not_csrf_tokens() {
+        let r = |b: &str| {
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{b}", b.len()).into_bytes()
+        };
+        assert_eq!(
+            token_values(&r(
+                r#"{"message":"sent","resetToken":"2896e5343751be9ada04a5cdbd625a8c"}"#
+            )),
+            vec![(
+                "resetToken".to_string(),
+                "2896e5343751be9ada04a5cdbd625a8c".to_string()
+            )]
+        );
+        assert!(token_values(&r(r#"{"csrfToken":"a57bc161cddf8408095c21789b851872"}"#)).is_empty());
+    }
+
     #[test]
     fn an_echoed_header_line_is_not_the_address_shown() {
         assert!(ip_shown(
