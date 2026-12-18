@@ -72,6 +72,11 @@ pub struct Pair {
     pub retrieval: Item,
     /// The request that carried the token, and its response.
     pub injection: (Vec<u8>, Option<Vec<u8>>),
+    /// Linked because the retrieval page changed with the point's value,
+    /// not because the token came back (see
+    /// [`StoredInputs::link_influence`]). Only checks that read the
+    /// retrieval page for something other than the input itself apply.
+    pub influence: bool,
 }
 
 /// (item, point, request bytes, injected value) of one stored token.
@@ -88,6 +93,8 @@ struct Inner {
     /// (point index, retrieval item) pairs, in the order found.
     pairs: Vec<(usize, usize)>,
     seen: HashSet<(usize, usize)>,
+    /// The pairs of `pairs` linked by influence rather than by a token.
+    influence: HashSet<(usize, usize)>,
 }
 
 #[derive(Default)]
@@ -228,9 +235,44 @@ impl StoredInputs {
                 point,
                 retrieval: g.items[retrieval].clone(),
                 injection: (req, resp),
+                influence: false,
             });
         }
         new
+    }
+
+    /// Points whose token was sent but never came back on any page: (point
+    /// index, item, the request that carried the token). Candidates for
+    /// [`Self::link_influence`].
+    pub fn unpaired_injections(&self) -> Vec<(usize, usize, Vec<u8>)> {
+        let g = self.inner.lock();
+        g.points
+            .iter()
+            .enumerate()
+            .filter(|(idx, (_, _, request, _))| {
+                !request.is_empty() && !g.pairs.iter().any(|(p, _)| p == idx)
+            })
+            .map(|(idx, (item, _, request, _))| (idx, *item, request.clone()))
+            .collect()
+    }
+
+    /// Record that the page of item `retrieval` changes with the value of
+    /// point `point` (an index from [`Self::unpaired_injections`]) although
+    /// the token never shows: a session value used in a lookup, for
+    /// instance. Returns false when the pair is already known or an index
+    /// is out of range.
+    pub fn link_influence(&self, point: usize, retrieval: usize) -> bool {
+        let mut g = self.inner.lock();
+        if point >= g.points.len()
+            || retrieval >= g.items.len()
+            || g.points[point].0 == retrieval
+            || !g.seen.insert((point, retrieval))
+        {
+            return false;
+        }
+        g.pairs.push((point, retrieval));
+        g.influence.insert((point, retrieval));
+        true
     }
 
     /// Every recorded pair, in the order found.
@@ -245,6 +287,7 @@ impl StoredInputs {
                     point,
                     retrieval: g.items[r].clone(),
                     injection: (req, resp),
+                    influence: g.influence.contains(&(pidx, r)),
                 }
             })
             .collect()
@@ -335,6 +378,7 @@ impl StoredInputs {
             point: point.clone(),
             retrieval: retrieval_item.clone(),
             injection: (req.clone(), resp.clone()),
+            influence: g.influence.contains(&(pidx, retrieval)),
         }))
     }
 
@@ -438,6 +482,31 @@ mod tests {
         assert!(s.has_pair(0));
         assert!(s.pair_bounded(1, 1024 * 1024, |_| true).unwrap().is_some());
         assert!(!s.has_pair(2));
+    }
+    #[test]
+    fn influence_links_only_unpaired_points_once() {
+        let s = StoredInputs::default();
+        let a = s.add_item(item("/set"));
+        let b = s.add_item(item("/show"));
+        let echoed = InsertionPoint::new(IpKind::Body, "c", "hi");
+        let silent = InsertionPoint::new(IpKind::Body, "id", "1");
+        let te = s.token(a, &echoed);
+        let ts = s.token(a, &silent);
+        s.note_injection(&te, b"POST /set c=x", None);
+        s.note_injection(&ts, b"POST /set id=y", None);
+        assert_eq!(s.observe(b, b"GET /show", te.as_bytes()).len(), 1);
+        let open = s.unpaired_injections();
+        assert_eq!(open.len(), 1, "the echoed point is already paired");
+        let (point, item, request) = open[0].clone();
+        assert_eq!((item, request.as_slice()), (a, &b"POST /set id=y"[..]));
+        assert!(!s.link_influence(point, a), "not with its own item");
+        assert!(s.link_influence(point, b));
+        assert!(!s.link_influence(point, b), "once");
+        let pairs = s.pairs();
+        assert_eq!(pairs.len(), 2);
+        assert!(!pairs[0].influence && pairs[1].influence);
+        assert_eq!(pairs[1].point.name, "id");
+        assert!(s.unpaired_injections().is_empty());
     }
     #[test]
     fn tokens_pair_once_and_never_with_their_own_request() {

@@ -3987,6 +3987,9 @@ fn guestbook(post_only: bool) -> (u16, std::sync::Arc<std::sync::atomic::AtomicU
     let comments = std::sync::Arc::new(webprobe_support::sync::Mutex::new(Vec::<String>::new()));
     // One stored value, as a session field holds it (POST /prefs, GET /mine).
     let slot = std::sync::Arc::new(webprobe_support::sync::Mutex::new(String::from("hi")));
+    // A session id used in a lookup that prints only a matching row
+    // (POST /session, GET /row: DVWA high's SQL injection page).
+    let sid = std::sync::Arc::new(webprobe_support::sync::Mutex::new(String::from("1")));
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut s) = stream else { continue };
@@ -4034,6 +4037,20 @@ fn guestbook(post_only: bool) -> (u16, std::sync::Arc<std::sync::atomic::AtomicU
                     *slot.lock() = c.split('&').next().unwrap_or("").to_string();
                 }
                 Some("<html><body>saved</body></html>".to_string())
+            } else if head.starts_with("POST /session") {
+                if let Some(id) = field("id=") {
+                    *sid.lock() = id.split('&').next().unwrap_or("").to_string();
+                }
+                Some("<html><body>Session ID updated</body></html>".to_string())
+            } else if head.starts_with("GET /row") {
+                let id = sid.lock().clone();
+                Some(if id.matches('\'').count() % 2 == 1 {
+                    "<html><body>You have an error in your SQL syntax; check the manual that corresponds to your MySQL server version for the right syntax to use near ''' at line 1</body></html>".to_string()
+                } else if id == "1" {
+                    "<html><body><pre>ID: 1<br />First name: admin</pre></body></html>".to_string()
+                } else {
+                    "<html><body></body></html>".to_string()
+                })
             } else if head.starts_with("GET /mine") {
                 Some(format!("<html><body><p>{}</p></body></html>", slot.lock()))
             } else if head.starts_with("GET /recent") {
@@ -4411,6 +4428,46 @@ fn stored_input_pairs_through_a_single_slot_store() {
     );
 }
 
+/// A stored value that is never echoed but picks the row a page shows
+/// (DVWA high's session-input.php and SQL injection page): with extra
+/// checks on, the page changing with the value links the two, and the
+/// second-order SQL injection check finds the error through it. Without
+/// extra checks no pair forms.
+#[test]
+fn an_unechoed_stored_value_is_linked_by_influence() {
+    for extras in [false, true] {
+        let (port, _) = guestbook(false);
+        let shared = Shared::in_memory();
+        shared.scan_cfg.extra_checks.store(extras, Ordering::SeqCst);
+        run_task(
+            &shared,
+            vec![
+                guestbook_entry(port, "POST", "/session", "id=1"),
+                guestbook_entry(port, "GET", "/row", ""),
+            ],
+        );
+        let pairs = last_task(&shared).stored.pairs();
+        let linked = pairs.iter().any(|p| {
+            p.influence
+                && p.point.name == "id"
+                && p.item.url().ends_with("/session")
+                && p.retrieval.url().ends_with("/row")
+        });
+        assert_eq!(linked, extras, "extras {extras}");
+        let found = issues_named(&shared, "SQL injection (second order)");
+        assert_eq!(
+            !found.is_empty(),
+            extras,
+            "extras {extras}: {}",
+            found.len()
+        );
+        assert!(
+            issues_named(&shared, "Input returned in response (stored)").is_empty(),
+            "an influence pair is not stored input"
+        );
+    }
+}
+
 /// A batch that stored nothing asks for nothing more at its end.
 #[test]
 fn a_batch_without_stored_input_sends_no_extra_requests() {
@@ -4465,6 +4522,7 @@ fn stage_a4_finds_the_stored_g11_families() {
             point: InsertionPoint::new(IpKind::Body, "c", "hi"),
             retrieval: item("GET", "/embed", ""),
             injection: (vec![], None),
+            influence: false,
         };
         let cx = checks::PairCtx::new(shared.clone(), pair);
         checks::STORED_CHECKS
@@ -4516,6 +4574,7 @@ fn stage_a4_finds_stored_open_redirection() {
             point: InsertionPoint::new(IpKind::Body, "c", "hi"),
             retrieval: item("GET", retrieval, ""),
             injection: (vec![], None),
+            influence: false,
         };
         let cx = checks::PairCtx::new(shared.clone(), pair);
         checks::STORED_CHECKS
@@ -4577,6 +4636,7 @@ fn stage_a4_finds_stored_dom_xss_by_static_analysis() {
             point: InsertionPoint::new(IpKind::Body, "c", "hi"),
             retrieval: item("GET", retrieval, ""),
             injection: (vec![], None),
+            influence: false,
         };
         let cx = checks::PairCtx::new(shared.clone(), pair);
         checks::STORED_CHECKS
@@ -4637,6 +4697,7 @@ fn stage_a4_finds_second_order_sql_injection() {
             point: InsertionPoint::new(IpKind::Body, "c", "hi"),
             retrieval: item("GET", retrieval, ""),
             injection: (vec![], None),
+            influence: false,
         };
         let cx = checks::PairCtx::new(shared.clone(), pair);
         checks::STORED_CHECKS
@@ -4707,6 +4768,7 @@ fn stored_g11_skips_unsafe_retrieval_and_stops_after_first_family_hit() {
         point: InsertionPoint::new(IpKind::Body, "c", "hi"),
         retrieval: item(method, "/embed", ""),
         injection: (vec![], None),
+        influence: false,
     };
     // The four G.11 families follow stored XSS in the registry.
     let g11 = || checks::STORED_CHECKS.iter().skip(1).take(4);
@@ -5388,6 +5450,7 @@ fn stage_a4_finds_stored_suspicious_input_transformation() {
             point: InsertionPoint::new(IpKind::Body, "c", "hi"),
             retrieval: item("GET", retrieval, ""),
             injection: (vec![], None),
+            influence: false,
         };
         let cx = checks::PairCtx::new(shared.clone(), pair);
         checks::STORED_CHECKS

@@ -71,4 +71,13 @@ SQL injection stage never gets a pair to test. Re-planting one point at
 a time (the change in this PR, for single-slot stores) does not help
 here. Detecting it needs a pairing signal other than an echoed marker,
 for example planting a value that is known to match a row (`1`) and
-watching for the row's text. That is left open.
+watching for the row's text.
+
+Follow-up: with `--extra-checks`, the stored stage now links a point
+whose marker never came back to any page that changes when the point's
+value changes and comes back exactly when the original value is planted
+again ("influence pairs"). Those pairs are audited only by the
+second-order SQL injection check. DVWA high, `session-input.php` plus
+`/vulnerabilities/sqli/`, 66 s: **SQL injection (second order)** on
+`session-input.php`, Tentative (boolean). With Burp checks only it is
+still missed, so high is 8/8 with extra checks and 7/8 without.

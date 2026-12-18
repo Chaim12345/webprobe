@@ -834,6 +834,89 @@ pub fn sweep_retrievals(shared: &Arc<Shared>, collect_gen: u64) {
         replant(None);
         sweep_once(shared, collect_gen);
     }
+    influence_sweep(shared);
+}
+
+/// Pages whose content depends on a stored value that is never echoed: a
+/// session id used in a lookup that prints only the matching row (DVWA
+/// high's SQL injection page). For each point whose token never came back,
+/// with extra checks on: plant the original value and fetch every page
+/// twice (pages that differ between the two are dropped), plant the token
+/// and fetch the stable pages again, then plant the original value once
+/// more and keep the pages that changed with the token and came back
+/// exactly with the original. Those become influence pairs, audited only by
+/// the second-order SQL injection check. Responses are compared by body.
+/// Runs only while unpaired points times pages times three stays within
+/// [`SWEEP_ROUND_BUDGET`]; the original value is planted last.
+fn influence_sweep(shared: &Arc<Shared>) {
+    if !crate::scan_config::run_extra_checks(shared)
+        || !crate::scan_config::run_config(shared)
+            .lock()
+            .check_enabled(SqlInjectionSecondOrder.id())
+    {
+        return;
+    }
+    let run = shared.scan.run();
+    let open = run.stored.unpaired_injections();
+    let items = run.stored.items();
+    let pages: Vec<usize> = (0..items.len())
+        .filter(|&i| retrievable(&items[i]))
+        .collect();
+    if open.is_empty()
+        || pages.is_empty()
+        || open.len().saturating_mul(pages.len()).saturating_mul(3) > SWEEP_ROUND_BUDGET
+    {
+        return;
+    }
+    let stopped = || shared.scan.run().stop.load(Ordering::SeqCst);
+    let send = |item: &webprobe_stored::stored::Item, request: &[u8]| {
+        let response = send_one(shared, item.https, &item.host, item.port, request);
+        bump_progress(shared);
+        response
+    };
+    let fetch = |page: usize| send(&items[page], items[page].req.as_bytes()).map(|r| body_of(&r));
+    for (point, item, request) in open {
+        if stopped() {
+            return;
+        }
+        let owner = &items[item];
+        let candidates: Vec<usize> = pages.iter().copied().filter(|&p| p != item).collect();
+        if candidates.is_empty() {
+            continue;
+        }
+        send(owner, owner.req.as_bytes());
+        let first: Vec<Option<Vec<u8>>> = candidates.iter().map(|&p| fetch(p)).collect();
+        let stable: Vec<(usize, Vec<u8>)> = candidates
+            .iter()
+            .zip(first)
+            .filter_map(|(&p, a)| {
+                let a = a?;
+                (fetch(p).as_ref() == Some(&a)).then_some((p, a))
+            })
+            .collect();
+        if stable.is_empty() || stopped() {
+            continue;
+        }
+        send(owner, &request);
+        let changed: Vec<(usize, Vec<u8>)> = stable
+            .into_iter()
+            .filter(|(p, a)| fetch(*p).is_some_and(|b| &b != a))
+            .collect();
+        send(owner, owner.req.as_bytes());
+        for (p, a) in changed {
+            if fetch(p).as_ref() == Some(&a) {
+                run.stored.link_influence(point, p);
+            }
+        }
+    }
+}
+
+/// The body of a raw HTTP response (everything after the blank line).
+fn body_of(response: &[u8]) -> Vec<u8> {
+    response
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map_or_else(|| response.to_vec(), |at| response[at + 4..].to_vec())
 }
 
 /// Most page requests [`sweep_retrievals`] spends on asking after each
@@ -902,6 +985,9 @@ pub fn run_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
         }
         let cx = PairCtx::new(shared.clone(), pair.clone()).with_collect_gen(collect_gen);
         for check in STORED_CHECKS {
+            if pair.influence && check.id() != SqlInjectionSecondOrder.id() {
+                continue;
+            }
             let runs = (is_burp_issue(check.issue())
                 || crate::scan_config::run_extra_checks(shared))
                 && config.issue_allowed(check.issue(), true);
@@ -999,6 +1085,9 @@ pub fn run_stored_stage_budgeted(
         for (check, enabled) in STORED_CHECKS.iter().zip(enabled) {
             if permit.validate_shared(shared).is_err() || permit.ledger().reserve(&[]).is_err() {
                 return Finish::Incomplete;
+            }
+            if cx.pair.influence && check.id() != SqlInjectionSecondOrder.id() {
+                continue;
             }
             if (is_burp_issue(check.issue()) || crate::scan_config::run_extra_checks(shared))
                 && enabled
