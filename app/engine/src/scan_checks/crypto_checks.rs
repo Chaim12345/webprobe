@@ -105,7 +105,7 @@ fn decoded_tokens(text: &str) -> Vec<Vec<u8>> {
 
 /// Whether `bytes` has two identical 16-byte blocks.
 fn repeats(bytes: &[u8]) -> bool {
-    let blocks: Vec<&[u8]> = bytes.chunks_exact(16).collect();
+    let (blocks, _) = bytes.as_chunks::<16>();
     blocks
         .iter()
         .enumerate()
