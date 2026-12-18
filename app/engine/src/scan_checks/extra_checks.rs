@@ -122,6 +122,100 @@ impl RequestCheck for HostHeaderInjection {
     }
 }
 
+pub const IP_ACL_BYPASS_ISSUE: &str = "Access control bypass via spoofed client IP header";
+
+/// The client-IP headers proxies set, tried in turn.
+const CLIENT_IP_HEADERS: [&str; 8] = [
+    "X-Forwarded-For",
+    "X-Real-IP",
+    "True-Client-IP",
+    "X-Client-IP",
+    "X-Originating-IP",
+    "CF-Connecting-IP",
+    "X-Cluster-Client-IP",
+    "Forwarded",
+];
+
+/// The status code of a response, 0 when it has none.
+fn status_code(resp: &[u8]) -> u16 {
+    util::parse_http(resp)
+        .status
+        .split_whitespace()
+        .next()
+        .and_then(|c| c.parse().ok())
+        .unwrap_or(0)
+}
+
+/// Access control bypass via spoofed client IP header (WebProbe extra):
+/// a request refused with 401 or 403 is let through when a client-IP
+/// header claims a loopback address, and still refused when the same
+/// header claims an outside address (a page served to any request through
+/// a proxy is not a bypass).
+pub struct SpoofedIpAccessBypass;
+
+impl RequestCheck for SpoofedIpAccessBypass {
+    fn id(&self) -> &'static str {
+        "active.spoofed-ip-access-bypass"
+    }
+    fn issue(&self) -> &'static str {
+        IP_ACL_BYPASS_ISSUE
+    }
+    fn scope(&self) -> Scope {
+        Scope::Request
+    }
+    fn run(&self, cx: &ScanCtx) {
+        let refused = |r: &[u8]| matches!(status_code(r), 401 | 403);
+        let Some(base) = cx.baseline.resp.as_deref() else {
+            return;
+        };
+        if cx.stopped() || !cx.runs(self.issue()) || !refused(base) {
+            return;
+        }
+        let value = |h: &str, ip: &str| {
+            if h == "Forwarded" {
+                format!("for={ip}")
+            } else {
+                ip.to_string()
+            }
+        };
+        for h in CLIENT_IP_HEADERS {
+            if cx.stopped() {
+                return;
+            }
+            let local = with_request_header(&cx.req, h, &value(h, "127.0.0.1"));
+            let Some(r1) = cx.send(local.as_bytes()) else {
+                continue;
+            };
+            if !(200..300).contains(&status_code(&r1)) {
+                continue;
+            }
+            let outside = with_request_header(&cx.req, h, &value(h, "203.0.113.7"));
+            let Some(r2) = cx.send(outside.as_bytes()) else {
+                continue;
+            };
+            if !refused(&r2) {
+                continue;
+            }
+            let mut i = mk(
+                "high",
+                self.issue(),
+                &cx.entry,
+                format!(
+                    "The request is refused ({}) as sent, but answered ({}) when the <b>{h}</b> header claims the loopback address 127.0.0.1, and refused again when it claims 203.0.113.7: the access check trusts a client-supplied header.",
+                    status_code(base),
+                    status_code(&r1)
+                ),
+            );
+            i.confidence = "Firm".into();
+            cx.report(vec![i.with_evidence(vec![
+                ScanEvidence::new(local.as_bytes(), Some(&r1)),
+                ScanEvidence::new(outside.as_bytes(), Some(&r2)),
+            ])]);
+            return;
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
