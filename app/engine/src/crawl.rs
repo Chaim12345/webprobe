@@ -3007,7 +3007,7 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
   }
   // Setter-heavy sinks (burp.Zcwh's data-manipulation and
   // link-manipulation families, plus setAttribute's per-attribute split).
-  function wrapSetter(proto, prop, sink) {
+  function wrapSetter(proto, prop, sink, only) {
     try {
       var d = Object.getOwnPropertyDescriptor(proto, prop);
       if (d && d.set && d.configurable) {
@@ -3015,13 +3015,23 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
           configurable: true,
           enumerable: d.enumerable,
           get: d.get,
-          set: function (v) { record(sink, v); return d.set.call(this, v); }
+          set: function (v) {
+            if (!only || only(this)) { record(sink, v); }
+            return d.set.call(this, v);
+          }
         });
       }
     } catch (e) {}
   }
-  wrapSetter(Node.prototype, "textContent", "element.textContent");
-  wrapSetter(HTMLElement.prototype, "innerText", "element.innerText");
+  // Text written into an ordinary element is displayed, not run or sent:
+  // only a script element's text is a sink (Burp's script.text and
+  // script.textContent; BurpSy's safe twins all write textContent).
+  function isScript(n) { return n && n.nodeName === "SCRIPT"; }
+  wrapSetter(Node.prototype, "textContent", "script.text", isScript);
+  wrapSetter(HTMLElement.prototype, "innerText", "script.text", isScript);
+  // Chromium gives script elements setters of their own (Trusted Types).
+  wrapSetter(HTMLScriptElement.prototype, "textContent", "script.text");
+  wrapSetter(HTMLScriptElement.prototype, "innerText", "script.text");
   wrapSetter(HTMLInputElement.prototype, "value", "input.value");
   wrapSetter(Document.prototype, "title", "document.title");
   wrapSetter(HTMLScriptElement.prototype, "text", "script.text");

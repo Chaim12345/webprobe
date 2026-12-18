@@ -362,3 +362,21 @@ Burp did not report `/fn/csrf/transfer` in the 2026-12-07 baseline: its CSRF che
 - no cookie the request carries is set back with SameSite Strict or Lax.
 
 The row needs the fixture's session cookie (`session=bsy-runtime-session`) on the request. With it, the check reports `/fn/csrf/transfer` and not `/fn/csrf/transfer-safe` (which reissues the cookie with SameSite=Strict and is single-use). With extra checks off, nothing is reported.
+
+### Authentication attempts not rate limited; DOM data manipulation through textContent (2026-12-18)
+
+**Authentication attempts not rate limited** is now a WebProbe extra check (`active.auth-rate-limit` in `engine/src/scan_checks/extra_checks.rs`). It applies to a login POST (a user field and a password field) or a one-time-code POST (an OTP-like field holding 4 to 8 digits):
+
+- Ten wrong guesses are sent for the same account. The first wrong answer must differ from the original's, or the endpoint is not checking credentials (BurpSy `/auth/static/form`).
+- The endpoint counts as limited when:
+  - any later answer changes (a lockout or a 429);
+  - a Retry-After header appears;
+  - the answers slow down;
+  - every guess is held back from the start (at least 500 ms, and five times the original request).
+- Timings use the transport's own measurement, and the original request is re-timed the same way. Time spent queued behind the scan's other requests had made the result change from run to run.
+
+Live result: reported on `/auth/login` and `/auth/otp/verify`; not on `/auth/throttled/login`, `/auth/slow/login` (its delay is already at its 2.4 s cap after earlier runs), `/auth/static/form` or `/auth/otp/capped`.
+
+**DOM data manipulation** was reported on `/dm/safe/domdata`, where the hash is written to a `div`'s `textContent`. Burp does not report that (2026-12-07 baseline), and BurpSy uses `textContent` as the safe sink for many families. Only a script element's text is now recorded, as `script.text`, including Chromium's own `HTMLScriptElement` setters. The vulnerable `/dm/domdata` row uses an XMLHttpRequest URL sink and was not found before this change either.
+
+**Other not-Burp rows re-scanned** (72 requests: JWT, deserialization, IDOR, SameSite, host header, spoofed IP and others): 28 found, 2 missed, 0 false positives. Both misses depend on another request: `/jw/confusion/der` needs the key disclosed in `/jw/keyring`'s token, and `/jx/session` needs the cookie attributes set by `/jx/login` over HTTPS.

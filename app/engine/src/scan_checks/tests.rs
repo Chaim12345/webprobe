@@ -500,6 +500,7 @@ fn registry_order_is_pinned() {
             ("active.graphql-depth", Scope::Request, None),
             ("active.graphql-debug", Scope::Request, None),
             ("active.cswsh", Scope::Request, None),
+            ("active.auth-rate-limit", Scope::Request, None),
         ]
     );
     let mut ids: Vec<&str> = points
@@ -581,6 +582,7 @@ fn check_issue_names_resolve_to_burp_types() {
         "active.graphql-depth",
         "active.graphql-debug",
         "active.cswsh",
+        "active.auth-rate-limit",
     ];
     let issues = POINT_CHECKS
         .iter()
@@ -1484,8 +1486,11 @@ fn dom_families_batch4_against_a_live_lab() {
     }
     let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = lab_serve(l, |_method, path, _raw| {
-        let body = if path.starts_with("/datamanip") {
-            "<html><body><script>document.body.textContent = location.hash.slice(1);</script></body></html>"
+        let body = if path.starts_with("/datamanip-text") {
+            // display only: text written into an ordinary element
+            "<html><body><div id=o></div><script>document.getElementById('o').textContent = location.hash.slice(1);</script></body></html>"
+        } else if path.starts_with("/datamanip") {
+            "<html><body><script>var s = document.createElement('script'); s.textContent = location.hash.slice(1);</script></body></html>"
         } else if path.starts_with("/linkmanip") {
             "<html><body><script>var f = document.createElement('form'); f.action = location.hash.slice(1);</script></body></html>"
         } else if path.starts_with("/xss-setattr") {
@@ -1554,6 +1559,16 @@ fn dom_families_batch4_against_a_live_lab() {
         format!("GET /benign5 HTTP/1.1\r\nHost: {host}\r\n\r\n"),
     );
     assert!(got.is_empty(), "{got:?}");
+    // textContent of an ordinary element is display, not a sink
+    // (BurpSy /dm/safe/domdata; Burp does not report it).
+    let got = lab_scan(
+        port,
+        &["active.dom-data-manipulation"],
+        "GET",
+        "/datamanip-text",
+        format!("GET /datamanip-text HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+    );
+    assert!(got.is_empty(), "element.textContent: {got:?}");
     // history.pushState/replaceState: the URL argument is the sink
     let got = lab_scan(
         port,
