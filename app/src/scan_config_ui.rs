@@ -178,6 +178,15 @@ pub(crate) fn scan_config_editor(
         });
         ui.checkbox(&mut config.stored_dom, "Report stored DOM-based variants (sends a token in your session)")
             .on_hover_text("Off by default. On, each DOM probe first requests the page with a random token in the audited session, so a page that later embeds it is reported as the stored DOM-based issue. That request can change server-side state (logs, search history, saved items).");
+        ui.horizontal(|ui| {
+            ui.label("Password reset test mailbox");
+            ui.add(
+                egui::TextEdit::singleline(&mut config.reset_mailbox)
+                    .hint_text("https://app.test/mailbox?to={identity}")
+                    .desired_width(320.0),
+            )
+            .on_hover_text("WebProbe extra checks only. A URL whose {identity} is replaced by the account a password reset request names, answering with the messages sent to it. With it set, the reset flow checks follow the mailed link: token predictability, entropy, expiry and reuse, poisoning, plain-HTTP links and Referer leaks. The reuse probe sets that account's password, so use it only with a test application's inbox.");
+        });
     });
     ui.add_space(8.0);
     ui.horizontal(|ui| {

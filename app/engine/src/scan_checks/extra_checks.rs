@@ -230,7 +230,7 @@ const USER_FIELDS: &[&str] = &[
 const PASSWORD_FIELDS: &[&str] = &["password", "pass", "pwd", "passwd"];
 
 /// The top-level string fields of a form or JSON object body, in order.
-fn body_fields(raw: &str) -> Option<(bool, Vec<(String, String)>)> {
+pub(super) fn body_fields(raw: &str) -> Option<(bool, Vec<(String, String)>)> {
     let (head, body) = raw.split_once("\r\n\r\n")?;
     let json = head.to_ascii_lowercase().contains("application/json");
     if json {
@@ -531,9 +531,14 @@ impl RequestCheck for ClientIpHeaderShown {
 pub const RESET_TOKEN_LEAK_ISSUE: &str = "Password reset token disclosed in response";
 pub const RESET_RATE_ISSUE: &str = "Password reset requests not rate limited";
 
+/// A field naming the account (username, email, ...).
+pub(super) fn reset_user_field(k: &str) -> bool {
+    USER_FIELDS.contains(&k.to_ascii_lowercase().as_str())
+}
+
 /// A password reset request: a POST to a reset, forgot or recover path with
 /// a username or email field.
-fn reset_request(cx: &ScanCtx) -> bool {
+pub(super) fn reset_request(cx: &ScanCtx) -> bool {
     let path = cx.entry.path.to_ascii_lowercase();
     cx.req.starts_with("POST ")
         && ["reset", "forgot", "recover"]
