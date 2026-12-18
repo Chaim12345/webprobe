@@ -1619,6 +1619,9 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
         });
     }
     let mut outcomes = crate::tasks::ItemErrors::default();
+    // The client-side desync pause runs on while the next items are audited;
+    // this waits for it before the batch returns.
+    let _beside = checks::defer_beside_checks(shared);
     for e in audited {
         if shared.scan.run().stop.load(Ordering::SeqCst) || out_of_time(shared) {
             return false;

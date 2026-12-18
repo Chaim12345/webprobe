@@ -525,6 +525,47 @@ fn audit_passive_on_base(cx: &ScanCtx) {
 /// Runs `audit` (the audit's phases) while the checks that run beside it
 /// ([`RequestCheck::beside`]) run on their own thread, with the caller's
 /// send context; returns once both are done.
+/// Batch audits whose beside checks may outlive the item that started
+/// them, keyed by the `Shared`'s address, with the threads still running.
+static DEFERRED: webprobe_support::sync::Mutex<Vec<(usize, Vec<std::thread::JoinHandle<()>>)>> =
+    webprobe_support::sync::Mutex::new(Vec::new());
+
+fn shared_key(shared: &Arc<Shared>) -> usize {
+    Arc::as_ptr(shared) as usize
+}
+
+/// While held, the checks that run beside an item's audit (the client-side
+/// desync pause, about a minute, once per host) are left running when the
+/// item's own audit is done, so the batch goes on to its next item instead
+/// of waiting the pause out: Burp's other items go on during that pause too.
+/// Dropping it waits for every such check, so the batch still ends after
+/// them and their issues are in before it reports.
+pub struct BesideDeferral(usize);
+
+pub fn defer_beside_checks(shared: &Arc<Shared>) -> BesideDeferral {
+    let key = shared_key(shared);
+    let mut d = DEFERRED.lock();
+    if !d.iter().any(|(k, _)| *k == key) {
+        d.push((key, Vec::new()));
+    }
+    BesideDeferral(key)
+}
+
+impl Drop for BesideDeferral {
+    fn drop(&mut self) {
+        let handles = {
+            let mut d = DEFERRED.lock();
+            let Some(i) = d.iter().position(|(k, _)| *k == self.0) else {
+                return;
+            };
+            d.swap_remove(i).1
+        };
+        for h in handles {
+            let _ = h.join();
+        }
+    }
+}
+
 pub fn with_beside_checks<R>(cx: &ScanCtx, audit: impl FnOnce() -> R) -> R {
     let config = crate::scan_config::run_config(&cx.shared).lock().clone();
     let beside: Vec<&dyn RequestCheck> = REQUEST_CHECKS
@@ -536,6 +577,30 @@ pub fn with_beside_checks<R>(cx: &ScanCtx, audit: impl FnOnce() -> R) -> R {
         return audit();
     }
     let context = crate::net::SendContext::capture();
+    let key = shared_key(&cx.shared);
+    {
+        let mut d = DEFERRED.lock();
+        if let Some((_, handles)) = d.iter_mut().find(|(k, _)| *k == key) {
+            let owned = cx.clone();
+            let ids: Vec<&'static str> = beside.iter().map(|c| c.id()).collect();
+            handles.retain(|h| !h.is_finished());
+            handles.push(webprobe_support::util::spawn_contained(
+                "scan-beside",
+                move || {
+                    let _worker = webprobe_support::util::enter_worker("scan-beside");
+                    let _context = context.install();
+                    for check in REQUEST_CHECKS.iter().filter(|c| ids.contains(&c.id())) {
+                        if owned.stopped() {
+                            break;
+                        }
+                        check.run(&owned);
+                    }
+                },
+            ));
+            drop(d);
+            return audit();
+        }
+    }
     std::thread::scope(|scope| {
         scope.spawn(|| {
             let _worker = webprobe_support::util::enter_worker("scan-beside");
