@@ -459,6 +459,7 @@ fn registry_order_is_pinned() {
             ("active.web-cache-deception", Scope::Request, None),
             ("active.client-side-desync", Scope::Host, None),
             ("active.grpc-sql-injection", Scope::Request, None),
+            ("active.host-header-injection", Scope::Request, None),
         ]
     );
     let mut ids: Vec<&str> = points
@@ -520,6 +521,7 @@ fn check_issue_names_resolve_to_burp_types() {
         "active.server-options-methods",
         "active.header-manipulation",
         "active.weak-crypto-of-input",
+        "active.host-header-injection",
     ];
     let issues = POINT_CHECKS
         .iter()
