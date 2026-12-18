@@ -578,6 +578,26 @@ fn token_values(resp: &[u8]) -> Vec<(String, String)> {
     out
 }
 
+/// An answer that already says requests are being limited ("too many
+/// requests", "try again later"): when the original request was itself
+/// throttled, more of the same answer says nothing about a missing limit.
+fn throttle_answer(resp: &[u8]) -> bool {
+    let p = util::parse_http(resp);
+    if p.status.trim() == "429" {
+        return true;
+    }
+    let body = String::from_utf8_lossy(&resp[p.head_len.min(resp.len())..]).to_ascii_lowercase();
+    [
+        "too many",
+        "try again later",
+        "rate limit",
+        "throttl",
+        "slow down",
+    ]
+    .iter()
+    .any(|w| body.contains(w))
+}
+
 /// Password reset request checks (WebProbe extras): the reset token in the
 /// request's own response (a token-named value that changes with every
 /// request, CSRF tokens left out), and requests not rate limited (six more
@@ -643,7 +663,10 @@ impl RequestCheck for PasswordResetRequest {
             a
         };
         let b = strip(base);
-        if (200..300).contains(&b.0) && answers.iter().all(|r| strip(r) == b) {
+        if (200..300).contains(&b.0)
+            && !throttle_answer(base)
+            && answers.iter().all(|r| strip(r) == b)
+        {
             let mut i = mk(
                 "low",
                 RESET_RATE_ISSUE,
@@ -843,6 +866,21 @@ impl RequestCheck for AuthAttemptsNotRateLimited {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn throttled_answers_are_recognised() {
+        let r =
+            |status: &str, body: &str| format!("HTTP/1.1 {status} X\r\n\r\n{body}").into_bytes();
+        assert!(super::throttle_answer(&r("429", "")));
+        assert!(super::throttle_answer(&r(
+            "200",
+            r#"{"error":"Too many reset requests, try again later"}"#
+        )));
+        assert!(!super::throttle_answer(&r(
+            "200",
+            r#"{"message":"If the account exists, a reset link has been sent."}"#
+        )));
+    }
+
     #[test]
     fn auth_rate_limits() {
         use super::{auth_guess_field, auth_limited, wrong_guess};

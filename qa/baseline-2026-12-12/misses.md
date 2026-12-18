@@ -397,3 +397,14 @@ password itself (as sent, HTML- or JSON-escaped) shown only on success is
 reported. The `/crypto/` rows: 6/6 found, 0 false positives on the six
 safe twins (`/crypto/account/login`, `login-legacy` and `login-plain` are
 new).
+
+### Password reset poisoning under concurrent checks; throttled baselines (2026-12-18)
+
+With `--reset-mailbox`, the reset-flow check took the newest new mail as
+its own, but other checks ask for resets for the same account at the
+same time, so the poisoned link was missed. It now prefers the link to
+its made-up host. The rate-limit check reported a throttled endpoint when
+its original request had itself been throttled by earlier checks; a
+baseline that already says "too many requests" (or is a 429) no longer
+counts. `/pwreset/` rows: 10 of 11 found, 0 false positives, in two runs
+back to back. The plain-HTTP link row needs the lab's HTTPS listener.

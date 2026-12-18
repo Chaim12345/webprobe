@@ -269,7 +269,17 @@ impl RequestCheck for PasswordResetFlow {
             // can be mailed twice in the same form.
             let after = read_inbox();
             let new = new_mail(&before, &after);
-            let Some(link) = new.iter().rev().find(|l| token_of(l).is_some()).cloned() else {
+            // Other checks may ask for resets for the same account at the
+            // same time: for the first request, the link to the made-up host
+            // is ours if it came at all.
+            let ours = new.iter().rev().find(|l| {
+                token_of(l).is_some()
+                    && (i != 0 || link_host(l).split(':').next() == Some(evil.as_str()))
+            });
+            let Some(link) = ours
+                .or_else(|| new.iter().rev().find(|l| token_of(l).is_some()))
+                .cloned()
+            else {
                 return;
             };
             if i == 0 {
@@ -277,16 +287,7 @@ impl RequestCheck for PasswordResetFlow {
             }
             links.push(link);
         }
-        let host_of = |l: &str| {
-            l.split_once("://")
-                .map(|(_, r)| {
-                    r.split(['/', '?', '#'])
-                        .next()
-                        .unwrap_or("")
-                        .to_ascii_lowercase()
-                })
-                .unwrap_or_default()
-        };
+        let host_of = link_host;
         let mut issues = Vec::new();
         let mut add = |name: &'static str, sev: &str, conf: &str, detail: String, req: &str| {
             let mut i = mk(sev, name, &cx.entry, detail);
@@ -437,6 +438,18 @@ impl RequestCheck for PasswordResetFlow {
 /// first few, plus the new ones: the smallest such shift that leaves at
 /// least one new link wins. Links are compared in order, not as a set, as a
 /// token that changes once a second can be mailed twice in the same form.
+/// The host (and port) of an absolute link, lowercased.
+fn link_host(l: &str) -> String {
+    l.split_once("://")
+        .map(|(_, r)| {
+            r.split(['/', '?', '#'])
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+        })
+        .unwrap_or_default()
+}
+
 pub fn new_mail<'a>(before: &[String], after: &'a [String]) -> &'a [String] {
     // With old mail, some of it must still be there: an unchanged mailbox
     // would otherwise match with nothing kept and read as all new.
