@@ -242,10 +242,35 @@ pub fn pattern(tokens: &[String], issued_us: &[u128]) -> Option<Pattern> {
         .windows(2)
         .map(|w| w[1] as i128 - w[0] as i128)
         .collect();
-    (steps[0] != 0 && steps.iter().all(|s| *s == steps[0])).then_some(Pattern::Step {
-        index,
-        step: steps[0],
-    })
+    // Other checks may log in between two of ours, so a gap can span a few
+    // steps: the step is the gaps' common divisor, every gap at most
+    // MAX_SKIPPED_STEPS of it and all in one direction.
+    if steps.iter().any(|s| *s == 0)
+        || !(steps.iter().all(|s| *s > 0) || steps.iter().all(|s| *s < 0))
+    {
+        return None;
+    }
+    let step = steps.iter().fold(0i128, |g, s| gcd(g, s.abs())) * steps[0].signum();
+    // Random numbers are almost never a few steps apart every time, so
+    // step 1 with small gaps is a counter too.
+    steps
+        .iter()
+        .all(|s| s / step <= MAX_SKIPPED_STEPS)
+        .then_some(Pattern::Step { index, step })
+}
+
+/// Most steps one gap between our logins may span: other checks log in
+/// between ours (every payload that keeps the login valid). Random numbers
+/// are practically never this close every time.
+const MAX_SKIPPED_STEPS: i128 = 1000;
+
+fn gcd(a: i128, b: i128) -> i128 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// Whether `next` is `last` moved on by one to [`MAX_SKIPPED_STEPS`] steps.
+pub fn follows(last: &str, next: &str, index: usize, step: i128) -> bool {
+    (1..=MAX_SKIPPED_STEPS).any(|k| predict_next(last, index, step * k) == next)
 }
 
 /// The token predicted to follow `last` under a step pattern.
@@ -384,20 +409,22 @@ impl RequestCheck for SessionManagement {
         if toks.len() >= 3 {
             match pattern(&toks[..toks.len() - 1], &times[..times.len() - 1]) {
                 Some(Pattern::Step { index, step }) => {
-                    let predicted = predict_next(&toks[toks.len() - 2], index, step);
-                    if predicted == toks[toks.len() - 1] && names_user(&get(&page, &predicted)) {
+                    let issued = &toks[toks.len() - 1];
+                    if follows(&toks[toks.len() - 2], issued, index, step)
+                        && names_user(&get(&page, issued))
+                    {
                         let mut i = mk(
                             "high",
                             SESSION_PREDICT_ISSUE,
                             &cx.entry,
                             format!(
-                                "Successive logins were given the session tokens {}. The token's number moves by {step} each time, so the next one was predicted as <b>{}</b> before it was issued, and it was the one issued: an attacker can work out other users' session tokens.",
+                                "Successive logins were given the session tokens {}. The token's number moves in steps of {step}, and the next token issued, <b>{}</b>, was one of the few predicted from the last before it was issued (it opens the signed-in page): an attacker can work out other users' session tokens.",
                                 toks[..toks.len() - 1]
                                     .iter()
                                     .map(|t| format!("<b>{}</b>", h(t)))
                                     .collect::<Vec<_>>()
                                     .join(", "),
-                                h(&predicted)
+                                h(issued)
                             ),
                         );
                         i.confidence = "Firm".into();
@@ -513,6 +540,21 @@ mod tests {
             Some(Pattern::Step { index: 0, step: 1 })
         );
         assert_eq!(predict_next("S-4003", 0, 1), "S-4004");
+        // Other logins in between: gaps of one and two steps of 37.
+        assert_eq!(
+            pattern(&s(&["acct-100", "acct-137", "acct-211"]), &t),
+            Some(Pattern::Step { index: 0, step: 37 })
+        );
+        assert!(follows("acct-211", "acct-285", 0, 37));
+        assert!(!follows("acct-211", "acct-290", 0, 37));
+        // A counter with other logins in between.
+        assert_eq!(
+            pattern(&s(&["n-10", "n-11", "n-13"]), &t),
+            Some(Pattern::Step { index: 0, step: 1 })
+        );
+        // Far apart: not a counter.
+        assert_eq!(pattern(&s(&["n-10", "n-11", "n-91300"]), &t), None);
+        assert_eq!(pattern(&s(&["n-10", "n-30", "n-20"]), &t), None);
         let enc = |n: u32| {
             util::b64_encode(format!("acct-{n}").as_bytes())
                 .trim_end_matches('=')
