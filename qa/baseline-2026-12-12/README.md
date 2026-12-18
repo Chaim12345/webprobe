@@ -343,3 +343,24 @@ Same 586 GET seeds and 193 other requests as run 4, plus `--crawl --extra-checks
 - 84 minutes, 344,350 requests through the relay, 657 issues.
 - 115 of 324 vulnerable rows found (run 4: 104). All 104 are still found. The 11 new ones are the seven cookie-prefix rows, the three session-SameSite rows and jQuery 1.6.1.
 - False positives: 5 (run 4: 7). The two `/rm/safe/jwt` rows are gone (fixed in `bdbea7a7`). The five left are those listed above: `/dm/safe/domdata`, Burp's three (`/ij/net/ping`, `/safe/frag/img/inert`, `/wsip/safe/echo-headers`), and `/ij/safe/upload/preview` at Information.
+
+## Run 8 (2026-12-18)
+
+Build `9b094cc2` (after #1579 to #1589), the 586 GET seeds plus the 193 non-plain-GET requests,
+`--crawl --extra-checks --stored-dom`, scored against every manifest row (`score.py MANIFEST REPORT '.*'`).
+
+| run | wall time | requests | rows found | rows missed | false positives |
+|---|---:|---:|---:|---:|---:|
+| run 4 (2026-12-12) | 82 min | n/a | 104 | 225 | 7 |
+| run 8 (2026-12-18) | 34.5 min | 479,712 | 235 | 94 | 4 |
+
+The shorter wall time comes from the adaptive crawl settle (#1588) and from browser-crawling four start URLs
+at a time (#1589). Extra checks and the stored DOM stage add requests, so this run's count is not comparable
+with the per-item counts above; the family split is in `full-breakdown-run8.md`.
+
+False positives:
+- `/ij/net/ping` SQL injection, `/ij/safe/upload/preview` XSS and `/safe/frag/img/inert` XSS were already known.
+- `/wsip/safe/echo-headers` (spoofable client IP) is new.
+
+Most of the 94 misses are rows that need HTTPS, a Collaborator server, or another request first (smuggling,
+subdomain takeover, out-of-band loads, reset-token flows).
