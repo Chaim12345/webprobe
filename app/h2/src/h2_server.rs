@@ -839,34 +839,67 @@ impl Conn {
 /// HTTP/1.1 bytes of the handler, into the stream's frames. The header
 /// block is split to the peer's `max_frame`, as the trailers are (#1480).
 fn feed_response(s: &mut Stream, bytes: &[u8], out: &mut Vec<u8>, max_frame: usize) {
-    if let Resp::Head(buf) = &mut s.resp {
-        buf.extend_from_slice(bytes);
-        let Some(end) = webprobe_support::util::find_head_end(buf) else {
+    let Resp::Head(buf) = &mut s.resp else {
+        feed_body(s, bytes);
+        return;
+    };
+    buf.extend_from_slice(bytes);
+    // A loop, not recursion: an upstream can send any number of interim
+    // responses before the final one.
+    // `start` walks past interim heads without copying what follows them.
+    let mut start = 0;
+    let (head, rest) = loop {
+        let Some(end) = webprobe_support::util::find_head_end(&buf[start..]) else {
+            buf.drain(..start);
             return;
         };
-        let head = buf[..end].to_vec();
-        let rest = buf[end..].to_vec();
-        let kind = webprobe_codec::codec::response_body_kind(&head, &s.method);
-        let left = match kind {
-            webprobe_codec::codec::BodyKind::None => None,
-            webprobe_codec::codec::BodyKind::Length(n) => Some(BodyLeft::Length(n as u64)),
-            webprobe_codec::codec::BodyKind::Chunked => Some(BodyLeft::Chunked(Box::default())),
-            webprobe_codec::codec::BodyKind::UntilEof => Some(BodyLeft::Close),
-        };
-        let block = response_block(&head);
-        let _ = write_header_block(out, s.id, &block, max_frame, left.is_none());
-        match left {
-            None => {
-                s.resp = Resp::Done;
-                s.finished = true;
-                return;
+        let head = &buf[start..start + end];
+        // An interim (1xx) response is not the final one (RFC 9113 8.1):
+        // it goes out as a HEADERS frame without END_STREAM, and the final
+        // response follows on the same stream. 101 has no meaning in
+        // HTTP/2 (8.6) and is not passed on.
+        match interim_status(head) {
+            Some(status) => {
+                if status != 101 {
+                    let block = response_block(head);
+                    let _ = write_header_block(out, s.id, &block, max_frame, false);
+                }
+                start += end;
             }
-            Some(l) => s.resp = Resp::Body(l),
+            None => break (head.to_vec(), buf[start + end..].to_vec()),
         }
-        feed_body(s, &rest);
-        return;
+    };
+    let kind = webprobe_codec::codec::response_body_kind(&head, &s.method);
+    let left = match kind {
+        webprobe_codec::codec::BodyKind::None => None,
+        webprobe_codec::codec::BodyKind::Length(n) => Some(BodyLeft::Length(n as u64)),
+        webprobe_codec::codec::BodyKind::Chunked => Some(BodyLeft::Chunked(Box::default())),
+        webprobe_codec::codec::BodyKind::UntilEof => Some(BodyLeft::Close),
+    };
+    let block = response_block(&head);
+    let _ = write_header_block(out, s.id, &block, max_frame, left.is_none());
+    match left {
+        None => {
+            s.resp = Resp::Done;
+            s.finished = true;
+        }
+        Some(l) => {
+            s.resp = Resp::Body(l);
+            feed_body(s, &rest);
+        }
     }
-    feed_body(s, bytes);
+}
+
+/// The status of an interim (1xx) response head, if `head` is one.
+fn interim_status(head: &[u8]) -> Option<u16> {
+    let line = head.split(|b| *b == b'\n').next()?;
+    let status: u16 = std::str::from_utf8(line)
+        .ok()?
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()?;
+    (100..200).contains(&status).then_some(status)
 }
 
 fn feed_body(s: &mut Stream, input: &[u8]) {
@@ -1129,6 +1162,50 @@ mod trailer_frame_tests {
             );
             assert_eq!(s.finished, body.is_empty());
         }
+    }
+
+    /// An interim response (100 Continue, 103 Early Hints) goes out as a
+    /// HEADERS frame without END_STREAM, and the final response follows on
+    /// the same stream. A 101 is not passed on. Fed in one piece and byte by
+    /// byte.
+    #[test]
+    fn interim_responses_precede_the_final_one() {
+        let wire = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 101 Switching Protocols\r\n\r\nHTTP/1.1 103 Early Hints\r\nLink: </a.css>; rel=preload\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nhi";
+        for split in [false, true] {
+            let mut s = stream("GET");
+            let mut out = Vec::new();
+            if split {
+                for b in wire.as_bytes() {
+                    feed_response(&mut s, std::slice::from_ref(b), &mut out, DEFAULT_MAX_FRAME);
+                }
+            } else {
+                feed_response(&mut s, wire.as_bytes(), &mut out, DEFAULT_MAX_FRAME);
+            }
+            let f = frames(&out);
+            let headers: Vec<_> = f.iter().filter(|x| x.0 == FRAME_HEADERS).collect();
+            assert_eq!(headers.len(), 3, "100, 103 and 200; no 101");
+            assert!(headers.iter().all(|x| x.1 & FLAG_END_STREAM == 0));
+            assert_eq!(
+                headers[0].2,
+                response_block(b"HTTP/1.1 100 Continue\r\n\r\n")
+            );
+            assert_eq!(
+                headers[2].2,
+                response_block(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\n")
+            );
+            assert_eq!(s.pending, b"hi", "the final response's body");
+        }
+    }
+
+    /// Many interim responses in one read do not recurse.
+    #[test]
+    fn a_flood_of_interim_responses_is_handled_in_a_loop() {
+        let mut wire = "HTTP/1.1 100 Continue\r\n\r\n".repeat(200_000);
+        wire.push_str("HTTP/1.1 204 No Content\r\n\r\n");
+        let mut s = stream("GET");
+        let mut out = Vec::new();
+        feed_response(&mut s, wire.as_bytes(), &mut out, DEFAULT_MAX_FRAME);
+        assert!(s.finished);
     }
 
     /// A peer that advertised a smaller frame size gets smaller fragments.
