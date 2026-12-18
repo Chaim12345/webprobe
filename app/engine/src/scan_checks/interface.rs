@@ -112,6 +112,7 @@ pub static POINT_CHECKS: &[&dyn PointCheck] = &[
     // WebProbe extra (no Burp issue type): after every Burp check.
     &WeakCryptoOfInput,
     &NoSqlInjection,
+    &DeserializationProbe,
 ];
 
 /// Request-level and host-level checks, in run order.
