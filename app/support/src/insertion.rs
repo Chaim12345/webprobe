@@ -61,6 +61,14 @@ pub enum IpKind {
     Base64 {
         url: bool,
     },
+    /// A string argument of a GraphQL document held by the parent (a JSON
+    /// `query` value or a `query` parameter): the literal's content, raw
+    /// range `start..end` inside its quotes. Always nested; the payload is
+    /// written GraphQL-escaped.
+    GraphqlArg {
+        start: usize,
+        end: usize,
+    },
 }
 
 /// Where a parameter-name point adds its `1=1` parameter (Zuq.Zp).
@@ -143,6 +151,9 @@ impl IpKind {
             IpKind::EntireBody => PointType::EntireBody,
             IpKind::XmlParam { .. } | IpKind::XmlTag { .. } => PointType::XmlParam,
             IpKind::XmlAttr { .. } => PointType::XmlAttr,
+            // Montoya has no GraphQL type; the argument sits in the JSON
+            // (or URL) value that holds the document.
+            IpKind::GraphqlArg { .. } => PointType::JsonParam,
             IpKind::ParamName(NameSite::Url | NameSite::PhpPathInfo) => PointType::ParamNameUrl,
             IpKind::ParamName(NameSite::Body) => PointType::ParamNameBodyUrlEncoded,
             IpKind::ParamName(NameSite::Multipart) => PointType::ParamNameBodyMultipart,
@@ -320,12 +331,27 @@ pub fn describe_chain(chain: &[&InsertionPoint], value_form: bool, bold: bool) -
     let mut s = String::new();
     for i in (0..n).rev() {
         let t = chain[i].kind.point_type();
-        s.push_str(&point_label(
-            t,
-            &chain[i].name,
-            value_form && i == n - 1,
-            bold,
-        ));
+        if matches!(chain[i].kind, IpKind::GraphqlArg { .. }) {
+            // Not a Burp point type (its Montoya type is JSON parameter):
+            // named for what it is.
+            let name = if bold {
+                format!("<b>{}</b>", util::html_encode(&chain[i].name))
+            } else {
+                chain[i].name.clone()
+            };
+            s.push_str(&if value_form && i == n - 1 {
+                format!("value of the {name} GraphQL argument")
+            } else {
+                format!("{name} GraphQL argument")
+            });
+        } else {
+            s.push_str(&point_label(
+                t,
+                &chain[i].name,
+                value_form && i == n - 1,
+                bold,
+            ));
+        }
         if n > 1 && i > 0 {
             if matches!(t, PointType::Base64 | PointType::Base64Url) {
                 s.push_str(" of the ");
@@ -635,7 +661,7 @@ pub fn insertion_type(kind: &IpKind) -> Option<&'static InsertionType> {
         IpKind::PathFilename(_) => "filename",
         IpKind::EntireBody => "entire_body",
         IpKind::ParamName(_) => "param_name",
-        IpKind::Base64 { .. } => return None,
+        IpKind::Base64 { .. } | IpKind::GraphqlArg { .. } => return None,
     };
     INSERTION_TYPES.iter().find(|t| t.key == key)
 }

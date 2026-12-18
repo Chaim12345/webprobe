@@ -34,6 +34,7 @@ pub fn reflected_xss_severity(kind: &IpKind) -> &'static str {
         IpKind::Query
         | IpKind::Body
         | IpKind::Json(_)
+        | IpKind::GraphqlArg { .. }
         | IpKind::Multipart { .. }
         | IpKind::MultipartFilename { .. }
         | IpKind::PathFolder(_)

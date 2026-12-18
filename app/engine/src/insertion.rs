@@ -833,6 +833,17 @@ fn base64_decoded(s: &str, url: bool) -> Option<String> {
 /// Zuq.ZP's content type: XML, JSON, else URL-encoded per Zi5p).
 fn nested_children(node: &InsertionPoint, array_limit: usize) -> Vec<InsertionPoint> {
     let content = node.nested_content();
+    if node.parent.is_none() && node.name.eq_ignore_ascii_case("query") {
+        let args = graphql_string_args(&content);
+        if !args.is_empty() {
+            return args
+                .into_iter()
+                .map(|(name, start, end, value)| {
+                    InsertionPoint::nested(node, IpKind::GraphqlArg { start, end }, name, value)
+                })
+                .collect();
+        }
+    }
     match sniff(&content) {
         Sniff::Xml => xml_points(&content, Some(node)),
         Sniff::Json => json_points(&content, Some(node), array_limit),
@@ -1111,6 +1122,117 @@ fn open_tag(s: &str, close: usize, end: usize, name: &str, value: &str) -> Strin
 }
 
 /// `value` placed verbatim at a nested point inside its parent's content.
+/// A GraphQL string literal's content: `\\` and `"` escaped, control
+/// characters as `\n`, `\r`, `\t` or `\uXXXX`.
+pub fn graphql_string_escape(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 => out.push_str(&format!("\\u{:04x}", c as u32)),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// The string arguments of a GraphQL document: `(name, start, end,
+/// value)` for each `name: "..."` (an argument or an input object field),
+/// with the raw range inside the quotes and the unescaped value. Empty for
+/// text that does not start like an operation or a selection set. Block
+/// strings and literals that are not argument values are skipped.
+pub fn graphql_string_args(doc: &str) -> Vec<(String, usize, usize, String)> {
+    let t = doc.trim_start();
+    let lead = t
+        .split(|c: char| !c.is_ascii_alphabetic())
+        .next()
+        .unwrap_or("");
+    if !(t.starts_with('{') || matches!(lead, "query" | "mutation" | "subscription")) {
+        return Vec::new();
+    }
+    let b = doc.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'#' {
+            while i < b.len() && b[i] != b'\n' {
+                i += 1;
+            }
+            continue;
+        }
+        if b[i] != b'"' {
+            i += 1;
+            continue;
+        }
+        if doc[i..].starts_with("\"\"\"") {
+            i = doc[i + 3..]
+                .find("\"\"\"")
+                .map_or(b.len(), |e| i + 3 + e + 3);
+            continue;
+        }
+        let start = i + 1;
+        let mut j = start;
+        let mut value = String::new();
+        let mut closed = false;
+        while j < b.len() {
+            match b[j] {
+                b'"' => {
+                    closed = true;
+                    break;
+                }
+                b'\\' if j + 1 < b.len() => {
+                    match b[j + 1] {
+                        b'n' => value.push('\n'),
+                        b'r' => value.push('\r'),
+                        b't' => value.push('\t'),
+                        b'u' if j + 5 < b.len() => {
+                            if let Some(c) = doc
+                                .get(j + 2..j + 6)
+                                .and_then(|h| u32::from_str_radix(h, 16).ok())
+                                .and_then(char::from_u32)
+                            {
+                                value.push(c);
+                            }
+                            j += 4;
+                        }
+                        c => value.push(c as char),
+                    }
+                    j += 2;
+                    continue;
+                }
+                b'\n' => break,
+                _ => {
+                    let c = doc[j..].chars().next().unwrap_or('\0');
+                    value.push(c);
+                    j += c.len_utf8().max(1);
+                    continue;
+                }
+            }
+        }
+        if !closed {
+            break;
+        }
+        // The name before `:` (whitespace allowed on both sides).
+        let before = doc[..i].trim_end();
+        if let Some(head) = before.strip_suffix(':') {
+            let head = head.trim_end();
+            let name_start = head
+                .rfind(|c: char| !(c.is_ascii_alphanumeric() || c == '_'))
+                .map_or(0, |k| k + 1);
+            let name = &head[name_start..];
+            if !name.is_empty() && !name.starts_with(|c: char| c.is_ascii_digit()) {
+                out.push((name.to_string(), start, j, value));
+            }
+        }
+        i = j + 1;
+    }
+    out
+}
+
 fn place_in_content(content: &str, ip: &InsertionPoint, value: &str) -> String {
     match &ip.kind {
         IpKind::Query => replace_param(&format!("?{content}"), &ip.name, value)
@@ -1122,6 +1244,8 @@ fn place_in_content(content: &str, ip: &InsertionPoint, value: &str) -> String {
             splice(content, *start, *end, value)
         }
         IpKind::XmlTag { close, end } => open_tag(content, *close, *end, &ip.name, value),
+        // The value arrives GraphQL-escaped (inject_payload).
+        IpKind::GraphqlArg { start, end } => splice(content, *start, *end, value),
         // burp.Zg16 / Zmqa: the whole content, re-encoded (padded).
         IpKind::Base64 { url } => base64_engine(*url).encode(value.as_bytes()),
         // The builder never nests these kinds.
@@ -1156,6 +1280,8 @@ fn compose_into_parent(req: &str, parent: &InsertionPoint, content: &str) -> Str
         IpKind::Json(_) => inject(req, parent, &json_escape(content)),
         IpKind::Multipart { .. } | IpKind::Base64 { .. } => inject(req, parent, content),
         IpKind::MultipartFilename { .. } => inject(req, parent, &multipart_name_escape(content)),
+        // A GraphQL argument holds no further points.
+        IpKind::GraphqlArg { .. } => inject(req, parent, &graphql_string_escape(content)),
         // Not parents in Burp's builder (no nested pass over them).
         IpKind::PathFolder(_)
         | IpKind::PathFilename(_)
@@ -1181,6 +1307,7 @@ pub fn inject_payload(req: &str, ip: &InsertionPoint, payload: &str) -> String {
             IpKind::XmlParam { .. } | IpKind::XmlTag { .. } => xml_text_escape(payload),
             IpKind::XmlAttr { .. } => xml_attr_escape(payload),
             IpKind::Json(_) => json_escape(payload),
+            IpKind::GraphqlArg { .. } => graphql_string_escape(payload),
             IpKind::Base64 { .. } => payload.to_string(),
             IpKind::MultipartFilename { .. } => multipart_name_escape(payload),
             IpKind::Body
@@ -1203,6 +1330,7 @@ pub fn inject_payload(req: &str, ip: &InsertionPoint, payload: &str) -> String {
             inject(req, ip, &encode_query_payload(payload))
         }
         IpKind::EntireBody | IpKind::Base64 { .. } => inject(req, ip, payload),
+        IpKind::GraphqlArg { .. } => inject(req, ip, &graphql_string_escape(payload)),
         IpKind::XmlParam { .. } | IpKind::XmlTag { .. } => {
             inject(req, ip, &xml_text_escape(payload))
         }
@@ -1343,6 +1471,7 @@ fn encode_payload_bytes(kind: &IpKind, payload: &[u8]) -> Vec<u8> {
             by_runs(&encode_url_param, High::Percent)
         }
         IpKind::Json(_) => escape_text(json_escape),
+        IpKind::GraphqlArg { .. } => escape_text(graphql_string_escape),
         IpKind::XmlParam { .. } | IpKind::XmlTag { .. } => escape_text(xml_text_escape),
         IpKind::XmlAttr { .. } => escape_text(xml_attr_escape),
         IpKind::ParamName(NameSite::Multipart) | IpKind::MultipartFilename { .. } => {
@@ -1405,6 +1534,8 @@ pub fn inject(req: &str, ip: &InsertionPoint, value: &str) -> String {
             rebuild_with_path(req, &with_path_segment(&parts.path, *idx, encoded))
         }
         IpKind::EntireBody => with_body(req, encoded),
+        // Only ever nested (handled above through the parent).
+        IpKind::GraphqlArg { .. } => req.to_string(),
         IpKind::XmlParam { start, end } | IpKind::XmlAttr { start, end } => {
             with_body(req, &splice(body, *start, *end, encoded))
         }
@@ -1714,6 +1845,54 @@ mod tests {
                 .unwrap(),
             b"<p>"
         );
+    }
+
+    #[test]
+    fn graphql_arguments_are_nested_points() {
+        let req = "POST /gql/api HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\nContent-Length: 53\r\n\r\n{\"query\":\"query{book(title:\\\"seed\\\"){title author}}\"}";
+        let pts = audit_points(req, &ScanConfig::default());
+        let arg = pts
+            .iter()
+            .find(|p| matches!(p.kind, IpKind::GraphqlArg { .. }))
+            .expect("a GraphQL argument point");
+        assert_eq!((arg.name.as_str(), arg.value.as_str()), ("title", "seed"));
+        assert_eq!(
+            arg.describe(),
+            "value of the title GraphQL argument within the query JSON parameter"
+        );
+        let out = inject_payload(req, arg, "seed' and \"1\"='1");
+        let body = &out[out.find("\r\n\r\n").unwrap() + 4..];
+        let v: serde_json::Value = serde_json::from_str(body).expect("still JSON");
+        assert_eq!(
+            v["query"].as_str().unwrap(),
+            "query{book(title:\"seed' and \\\"1\\\"='1\"){title author}}"
+        );
+        assert!(out.contains(&format!("Content-Length: {}", body.len())));
+    }
+
+    #[test]
+    fn graphql_string_args_parse() {
+        let doc = r####"query Q { a(x: "1", y: 2) { b(name:"o\"k" z: "\u0041") } c(note: """block""") }"####;
+        let args: Vec<_> = graphql_string_args(doc)
+            .into_iter()
+            .map(|(n, s, e, v)| (n, doc[s..e].to_string(), v))
+            .collect();
+        assert_eq!(
+            args,
+            [
+                ("x".to_string(), "1".to_string(), "1".to_string()),
+                (
+                    "name".to_string(),
+                    r#"o\"k"#.to_string(),
+                    "o\"k".to_string()
+                ),
+                ("z".to_string(), r"\u0041".to_string(), "A".to_string()),
+            ]
+        );
+        assert!(graphql_string_args(r#"not graphql: "x""#).is_empty());
+        assert_eq!(graphql_string_escape("a\"b\\c\n"), r#"a\"b\\c\n"#);
+        // A cut-short \u escape next to a multi-byte character does not panic.
+        let _ = graphql_string_args("{a(x: \"\\u00é\")}");
     }
 
     #[test]

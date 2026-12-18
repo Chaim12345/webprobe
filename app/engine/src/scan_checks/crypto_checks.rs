@@ -26,6 +26,7 @@ fn value_point(ip: &InsertionPoint) -> bool {
         IpKind::Query
         | IpKind::Body
         | IpKind::Json(_)
+        | IpKind::GraphqlArg { .. }
         | IpKind::Multipart { .. }
         | IpKind::Cookie
         | IpKind::XmlParam { .. }

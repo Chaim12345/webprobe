@@ -324,6 +324,7 @@ impl FrequentPoints {
             IpKind::PathFolder(_) => self.url_path_folders,
             IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::XmlParam { .. }
