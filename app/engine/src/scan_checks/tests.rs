@@ -303,6 +303,7 @@ fn registry_order_is_pinned() {
             "active.expression-language-injection",
             "active.xpath-injection",
             "active.static-js-reflected",
+            "active.weak-crypto-of-input",
         ]
     );
     // Stage A4 (burp.Zwp6) runs once per stored-input pair.
@@ -518,6 +519,7 @@ fn check_issue_names_resolve_to_burp_types() {
         "active.server-trace-echo",
         "active.server-options-methods",
         "active.header-manipulation",
+        "active.weak-crypto-of-input",
     ];
     let issues = POINT_CHECKS
         .iter()

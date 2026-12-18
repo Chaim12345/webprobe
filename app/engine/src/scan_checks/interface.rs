@@ -109,6 +109,8 @@ pub static POINT_CHECKS: &[&dyn PointCheck] = &[
     &XPathInjection,
     // S-04: last, so no existing check changes its place in the order.
     &StaticJsReflected,
+    // WebProbe extra (no Burp issue type): after every Burp check.
+    &WeakCryptoOfInput,
 ];
 
 /// Request-level and host-level checks, in run order.

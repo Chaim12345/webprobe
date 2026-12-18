@@ -24,6 +24,7 @@ pub mod cache;
 
 mod collaborator_everywhere;
 mod context;
+mod crypto_checks;
 mod dom;
 mod evidence;
 mod frequent_points;
@@ -38,6 +39,7 @@ mod time_checks;
 
 pub use collaborator_everywhere::*;
 pub use context::*;
+pub use crypto_checks::*;
 pub use dom::*;
 pub use evidence::*;
 pub use frequent_points::*;
