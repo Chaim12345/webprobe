@@ -490,6 +490,12 @@ fn registry_order_is_pinned() {
             ("active.session-management", Scope::Request, None),
             ("active.idor", Scope::Request, None),
             ("active.forged-client-state", Scope::Request, None),
+            (
+                "active.server-side-prototype-pollution",
+                Scope::Request,
+                None
+            ),
+            ("active.race-condition", Scope::Request, None),
         ]
     );
     let mut ids: Vec<&str> = points
@@ -565,6 +571,8 @@ fn check_issue_names_resolve_to_burp_types() {
         "active.idor",
         "active.llm-prompt-injection",
         "active.forged-client-state",
+        "active.server-side-prototype-pollution",
+        "active.race-condition",
     ];
     let issues = POINT_CHECKS
         .iter()

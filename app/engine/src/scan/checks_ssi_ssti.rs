@@ -166,3 +166,108 @@ pub fn run_ssti_check<F: FnMut(&str) -> Option<String>>(
     }
     None
 }
+
+/// Which processor a conditional or comment probe showed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum IncludeKind {
+    /// Server-side includes: an `#if expr` picked the branch its condition
+    /// chose, true and then false.
+    SsiConditional,
+    /// Edge-side includes: a `<!--esi ...-->` comment was unwrapped.
+    EsiComment,
+}
+
+/// WebProbe's probes for processors the echo payload does not reach. `rnd`
+/// returns fresh lowercase tokens. Each needs the literal payload to be
+/// gone from the answer, so a plain reflection never matches.
+pub fn run_include_probes<F: FnMut(&str) -> Option<String>>(
+    value: &str,
+    rnd: &mut dyn FnMut() -> String,
+    mut send: F,
+) -> Option<(IncludeKind, Vec<String>)> {
+    // SSI conditional: the true condition shows only its branch, the false
+    // one only the other.
+    let (a, b, yes, no) = (rnd(), rnd(), rnd(), rnd());
+    let cond = |l: &str, r: &str| {
+        format!("<!--#if expr=\"'{l}' = '{r}'\" -->{yes}<!--#else-->{no}<!--#endif-->")
+    };
+    let p_true = cond(&a, &a);
+    let body = send(&format!("{value}{p_true}"))?;
+    if body.contains(&yes) && !body.contains(&no) && !body.contains("#if expr") {
+        let p_false = cond(&a, &b);
+        let body = send(&format!("{value}{p_false}"))?;
+        if body.contains(&no) && !body.contains(&yes) && !body.contains("#if expr") {
+            return Some((IncludeKind::SsiConditional, vec![p_true, p_false]));
+        }
+    }
+    // ESI comment: an ESI processor unwraps `<!--esi X-->` to X, so the
+    // three tokens come back joined; a filter that drops comments loses X.
+    let (t1, t2, t3) = (rnd(), rnd(), rnd());
+    let p = format!("{t1}<!--esi{t2}-->{t3}");
+    let body = send(&format!("{value}{p}"))?;
+    if body.contains(&format!("{t1}{t2}{t3}")) && !body.contains("<!--esi") {
+        // Once more with fresh tokens.
+        let (u1, u2, u3) = (rnd(), rnd(), rnd());
+        let q = format!("{u1}<!--esi{u2}-->{u3}");
+        let body = send(&format!("{value}{q}"))?;
+        if body.contains(&format!("{u1}{u2}{u3}")) && !body.contains("<!--esi") {
+            return Some((IncludeKind::EsiComment, vec![p, q]));
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod include_probe_tests {
+    use super::*;
+
+    fn tokens() -> impl FnMut() -> String {
+        let mut n = 0;
+        move || {
+            n += 1;
+            format!("tok{n}x")
+        }
+    }
+
+    /// The BurpSy-style fixtures: an `#if expr` evaluator, an ESI comment
+    /// unwrapper, a comment stripper and a plain reflection.
+    fn ssi(v: &str) -> String {
+        let re = regex::Regex::new(
+            r#"(?s)<!--#if expr="([^"]*)" -->(.*?)<!--#else-->(.*?)<!--#endif-->"#,
+        )
+        .unwrap();
+        re.replace_all(v, |c: &regex::Captures| {
+            let (l, r) = c[1].split_once('=').unwrap();
+            if l.trim() == r.trim() {
+                c[2].to_string()
+            } else {
+                c[3].to_string()
+            }
+        })
+        .into_owned()
+    }
+    fn esi(v: &str) -> String {
+        regex::Regex::new(r"(?s)<!--esi(.*?)-->")
+            .unwrap()
+            .replace_all(v, "$1")
+            .into_owned()
+    }
+    fn strip(v: &str) -> String {
+        regex::Regex::new(r"(?s)<!--.*?-->")
+            .unwrap()
+            .replace_all(v, "")
+            .into_owned()
+    }
+
+    #[test]
+    fn each_processor_is_told_apart_from_reflection() {
+        let run = |f: fn(&str) -> String| {
+            run_include_probes("seed", &mut tokens(), |p| Some(f(p))).map(|h| h.0)
+        };
+        assert_eq!(run(ssi), Some(IncludeKind::SsiConditional));
+        assert_eq!(run(esi), Some(IncludeKind::EsiComment));
+        assert_eq!(run(strip), None);
+        assert_eq!(run(|v| v.to_string()), None);
+        assert_eq!(run(webprobe_support::util::html_encode), None);
+    }
+}

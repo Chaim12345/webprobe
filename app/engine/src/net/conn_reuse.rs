@@ -1079,6 +1079,109 @@ impl<S: ResponseRead> ResponseRead for FirstByte<'_, S> {
     }
 }
 
+/// A last-byte-synchronised burst (the HTTP/1 form of the single-packet
+/// attack): each request on its own new connection with all but its last
+/// byte written, then a barrier releases the last bytes together. Answers
+/// in request order, `None` where none came back within `wait`. Requests
+/// out of scope send nothing. At most 20 requests.
+pub fn send_burst(
+    shared: &Shared,
+    https: bool,
+    host: &str,
+    port: u16,
+    requests: &[Vec<u8>],
+    wait: Duration,
+) -> Vec<Option<Vec<u8>>> {
+    let requests = &requests[..requests.len().min(20)];
+    if requests
+        .iter()
+        .any(|r| super::out_of_scope::refuse_out_of_scope(shared, https, host, port, r).is_some())
+    {
+        return vec![None; requests.len()];
+    }
+    #[cfg(test)]
+    if scanner_send_admission(shared).is_err() {
+        return vec![None; requests.len()];
+    }
+    let ctx = SendContext {
+        http2: Some(Http2Choice {
+            want_h2: Some(false),
+            strip_connection: false,
+            force_h2: false,
+            force_h3: false,
+            reuse: ConnReuse {
+                h1: Some(false),
+                h2: None,
+            },
+        }),
+        response_timeout_ms: Some((wait.as_millis() as u64).max(1)),
+        ..SendContext::capture()
+    };
+    let config = shared.upstream_for(host);
+    let gate = std::sync::Barrier::new(requests.len());
+    let (ctx, config, gate) = (&ctx, &config, &gate);
+    std::thread::scope(|s| {
+        let handles: Vec<_> = requests
+            .iter()
+            .map(|request| {
+                s.spawn(move || -> Option<Vec<u8>> {
+                    let request = as_http1(&util::origin_form(request)).into_owned();
+                    let wire = if https {
+                        request
+                    } else {
+                        webprobe_upstream::upstream::absolute_form_request(
+                            config, &request, host, port,
+                        )
+                    };
+                    shared.conn.opened.fetch_add(1, Ordering::SeqCst);
+                    let stream = if https {
+                        let policy = EffectiveTlsPolicy::capture(shared, host);
+                        new_tls_conn(&policy, config, ctx, host, port).ok()
+                    } else {
+                        webprobe_upstream::upstream::connect_target_for(
+                            config,
+                            host,
+                            port,
+                            ctx.task_timeouts,
+                        )
+                        .map(UpstreamConn::Plain)
+                        .ok()
+                    };
+                    let Some(mut stream) = stream.filter(|_| wire.len() > 1) else {
+                        gate.wait();
+                        return None;
+                    };
+                    let _in_flight = super::send_abort::register(shared, ctx, &stream);
+                    let Ok(mut conn) = SendConn::for_send(&mut stream, ctx) else {
+                        gate.wait();
+                        return None;
+                    };
+                    let (prefix, last) = wire.split_at(wire.len() - 1);
+                    let primed = conn.write_all(prefix).and_then(|()| conn.flush()).is_ok();
+                    gate.wait();
+                    if !primed || conn.write_all(last).and_then(|()| conn.flush()).is_err() {
+                        return None;
+                    }
+                    let method = String::from_utf8_lossy(&wire)
+                        .split(' ')
+                        .next()
+                        .unwrap_or_default()
+                        .to_string();
+                    let mut buffer = Vec::new();
+                    webprobe_codec::codec::read_message(&mut conn, &mut buffer, &method, None)
+                        .ok()
+                        .map(|(resp, _)| resp)
+                        .filter(|resp| !resp.is_empty())
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .map(|h| h.join().ok().flatten())
+            .collect()
+    })
+}
+
 /// Both exchanges of a [`send_pair`]: `None` where no complete response came
 /// back within the wait (timed out, closed or failed), the bytes the second
 /// request went out as (after routing), and why nothing was sent at all
