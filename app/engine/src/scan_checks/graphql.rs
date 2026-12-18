@@ -1645,6 +1645,44 @@ impl PointCheck for SsiInjection {
                     rec.last(&format!("{}{}", ip.value, hit.payload))
                 ])),
             ]);
+        } else if crate::scan_config::run_extra_checks(&cx.shared) {
+            // WebProbe's conditional and ESI-comment probes, for processors
+            // that do not implement #set/#echo.
+            let mut rnd = || rnd_letters(10).to_ascii_lowercase();
+            let send = |payload: &str| -> Option<String> {
+                if cx.stopped() {
+                    return None;
+                }
+                let new_req = inject_payload(&cx.req, ip, payload);
+                let resp = rec.send(cx, payload, new_req.as_bytes())?;
+                let rp = util::parse_http(&resp);
+                Some(String::from_utf8_lossy(&resp[rp.head_len.min(resp.len())..]).into_owned())
+            };
+            if let Some((kind, payloads)) =
+                crate::scan::checks_ssi_ssti::run_include_probes(&ip.value, &mut rnd, send)
+            {
+                use crate::scan::checks_ssi_ssti::IncludeKind;
+                let h = util::html_encode;
+                let detail = match kind {
+                    IncludeKind::SsiConditional => format!(
+                        "The server evaluates Server-Side Include directives in this input. The conditional <b>{}</b> rendered only its first branch, and <b>{}</b>, whose condition is false, rendered only its second; the directives themselves were not returned.",
+                        h(&payloads[0]),
+                        h(&payloads[1])
+                    ),
+                    IncludeKind::EsiComment => format!(
+                        "The response passes through an Edge Side Includes processor: the input <b>{}</b> came back with its <code>&lt;!--esi --&gt;</code> comment unwrapped, which only an ESI processor does. ESI tags such as <code>esi:include</code> in this input may also be processed.",
+                        h(&payloads[0])
+                    ),
+                };
+                let ev: Vec<_> = payloads
+                    .iter()
+                    .filter_map(|p| rec.last(&format!("{}{p}", ip.value)))
+                    .collect();
+                cx.report(vec![
+                    mk_point("SSI injection", "high", "Firm", &cx.entry, ip, detail)
+                        .with_evidence(ev),
+                ]);
+            }
         }
         cx.progress();
     }
@@ -2869,6 +2907,9 @@ impl PointCheck for SmtpHeaderInjection {
     fn run(&self, cx: &ScanCtx, _st: &mut ScanState, pt: &mut PointRun) {
         let ip = pt.ip;
         let (name, value) = (&ip.name, &ip.value);
+        if crate::scan_config::run_extra_checks(&cx.shared) {
+            smtp_in_band(cx, ip);
+        }
         let Some(plan) = cx.smtp.iter().find(|p| &p.param == name) else {
             return;
         };
@@ -2900,6 +2941,72 @@ impl PointCheck for SmtpHeaderInjection {
             .with_evidence(vec![ScanEvidence::new(new_req.as_bytes(), resp.as_deref())]);
             cx.shared.oob.register(token.clone(), Some("SMTP"), issue);
         }
+    }
+}
+
+/// WebProbe's in-band SMTP header injection probe (no Collaborator): a
+/// line break and a `Bcc:` header naming an address at a `.invalid` domain.
+/// A mailer that takes the header refuses the recipient, and the refusal
+/// names the address in the answer. The same text with a space instead of
+/// the line break must not bring the address back, nor may the baseline.
+fn smtp_in_band(cx: &ScanCtx, ip: &InsertionPoint) {
+    let rec = Recorder::default();
+    let send = |payload: &str| -> Option<Vec<u8>> {
+        if cx.stopped() {
+            return None;
+        }
+        rec.send(cx, payload, inject_payload(&cx.req, ip, payload).as_bytes())
+    };
+    let shows = |resp: &[u8], needle: &str| {
+        String::from_utf8_lossy(resp)
+            .to_ascii_lowercase()
+            .contains(needle)
+    };
+    for sep in ["\r\n", "\n"] {
+        let local = rnd_letters(10).to_ascii_lowercase();
+        let addr = format!("{local}@{}.invalid", rnd_letters(8).to_ascii_lowercase());
+        if shows(&cx.baseline.raw, &local) {
+            return;
+        }
+        let attack = format!("{}{sep}Bcc: {addr}", ip.value);
+        let Some(resp) = send(&attack) else { return };
+        if !shows(&resp, &local) {
+            continue;
+        }
+        let control = format!("{} Bcc: {addr}", ip.value);
+        let Some(cresp) = send(&control) else { return };
+        if shows(&cresp, &local) {
+            return;
+        }
+        // Once more with a fresh address.
+        let local2 = rnd_letters(10).to_ascii_lowercase();
+        let addr2 = format!("{local2}@{}.invalid", rnd_letters(8).to_ascii_lowercase());
+        let again = format!("{}{sep}Bcc: {addr2}", ip.value);
+        let Some(resp2) = send(&again) else { return };
+        if !shows(&resp2, &local2) {
+            return;
+        }
+        let detail = format!(
+            "The {} appears to be written into an email header without removing line breaks. A line break followed by <b>Bcc: {}</b> was appended to its value, and the response named that address, as a mail server refusing an extra recipient does. The same text with a space instead of the line break did not.",
+            ip.describe_short(true),
+            util::html_encode(&addr)
+        );
+        cx.report(vec![
+            mk_point(
+                "SMTP header injection",
+                "medium",
+                "Firm",
+                &cx.entry,
+                ip,
+                detail,
+            )
+            .with_evidence(evidence([
+                rec.last(&attack),
+                rec.last(&control),
+                rec.last(&again),
+            ])),
+        ]);
+        return;
     }
 }
 
