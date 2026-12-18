@@ -16,12 +16,6 @@ use std::time::{Duration, Instant};
 pub use webprobe_intruder::intruder::{MarkerSeg, parse_markers};
 
 thread_local! {
-    /// Set while a session rule is itself sending (a macro, a validation
-    /// request), so those requests do not trigger the rules again.
-    static IN_SESSION: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-thread_local! {
     static TOOL: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
     /// The scan task run this thread works for (#1428), part of the send
     /// context: [`SendContext::capture`] carries it to the threads a scan

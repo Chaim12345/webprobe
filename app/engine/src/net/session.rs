@@ -113,18 +113,6 @@ impl BrowserRecovery {
     }
 }
 
-/// Run `f` with session handling suspended on this thread.
-pub fn in_session<T>(f: impl FnOnce() -> T) -> T {
-    struct Reset(bool);
-    impl Drop for Reset {
-        fn drop(&mut self) {
-            IN_SESSION.with(|s| s.set(self.0));
-        }
-    }
-    let _reset = Reset(IN_SESSION.with(|s| s.replace(true)));
-    f()
-}
-
 /// Set one cookie of a request to `value`, replacing it if present.
 pub fn set_request_cookie(raw: &[u8], name: &str, value: &str) -> Vec<u8> {
     let p = util::parse_http(raw);
@@ -187,10 +175,7 @@ pub fn run_macro_text(shared: &Shared, text: &str) -> Vec<MacroStepResult> {
         };
         // Explicit context: the guard no longer travels through a
         // thread-local (AR-04), so nested sends cannot lose it.
-        let ctx = SendContext {
-            in_session: true,
-            ..SendContext::capture()
-        };
+        let ctx = SendContext::capture().for_session();
         let up = if https {
             send_tls_raw_with(shared, &ctx, &host, port, &request, None)
         } else {
@@ -408,10 +393,7 @@ pub fn apply_session_rules_for(
                 ));
             }
             "check session" => {
-                let probe_ctx = SendContext {
-                    in_session: true,
-                    ..SendContext::capture()
-                };
+                let probe_ctx = SendContext::capture().for_session();
                 let probe = if https {
                     send_tls_raw_with(shared, &probe_ctx, &host, port, &out, None)
                 } else {
