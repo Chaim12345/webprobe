@@ -187,6 +187,7 @@ pub static REQUEST_CHECKS: &[&dyn RequestCheck] = &[
     &PasswordResetFlow,
     &SessionManagement,
     &InsecureDirectObjectReference,
+    &ForgedClientState,
 ];
 
 /// Whether `check` audits `ip` under `config`: the point type suits it,
