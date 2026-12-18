@@ -4,3 +4,6 @@
 {"mode": "idle", "held": 1000, "threads": 1004, "rss_mb": 162.8, "seq_p50_ms": 0.25, "seq_p99_ms": 0.65, "conc_p50_ms": 1.93, "conc_p99_ms": 8.2, "conc_rps": 4087.3}
 {"mode": "slow", "held": 0, "threads": 4, "rss_mb": 109.3, "seq_p50_ms": 0.23, "seq_p99_ms": 0.45, "conc_p50_ms": 1.62, "conc_p99_ms": 6.42, "conc_rps": 3439.3}
 {"mode": "slow", "held": 1000, "threads": 1004, "rss_mb": 133.0, "seq_p50_ms": 0.24, "seq_p99_ms": 0.48, "conc_p50_ms": 1.72, "conc_p99_ms": 7.49, "conc_rps": 3836.9}
+{"mode": "tls-idle", "held": 0, "threads": 4, "rss_mb": 11.9, "seq_p50_ms": 2.17, "seq_p99_ms": 2.94, "conc_p50_ms": 14.24, "conc_p99_ms": 29.1, "conc_tunnels_per_s": 1080.2}
+{"mode": "tls-idle", "held": 250, "threads": 254, "rss_mb": 107.3, "seq_p50_ms": 2.38, "seq_p99_ms": 2.93, "conc_p50_ms": 14.52, "conc_p99_ms": 36.35, "conc_tunnels_per_s": 1056.9}
+{"mode": "tls-idle", "held": 500, "threads": 504, "rss_mb": 130.2, "seq_p50_ms": 2.42, "seq_p99_ms": 3.82, "conc_p50_ms": 13.9, "conc_p99_ms": 36.59, "conc_tunnels_per_s": 1100.9}
