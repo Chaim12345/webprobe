@@ -36,6 +36,7 @@ mod interface;
 mod nosql_checks;
 mod point_checks;
 mod request_checks;
+mod sspp_checks;
 mod stored_input;
 mod time_checks;
 
@@ -52,6 +53,7 @@ pub use interface::*;
 pub use nosql_checks::*;
 pub use point_checks::*;
 pub use request_checks::*;
+pub use sspp_checks::*;
 pub use stored_input::*;
 pub use time_checks::*;
 
