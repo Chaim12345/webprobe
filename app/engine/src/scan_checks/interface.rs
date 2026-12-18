@@ -179,6 +179,7 @@ pub static REQUEST_CHECKS: &[&dyn RequestCheck] = &[
     &HostHeaderInjection,
     &SpoofedIpAccessBypass,
     &UsernameEnumeration,
+    &JwtHandling,
 ];
 
 /// Whether `check` audits `ip` under `config`: the point type suits it,
