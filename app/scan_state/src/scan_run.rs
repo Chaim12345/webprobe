@@ -377,6 +377,14 @@ impl ScanRun {
         runs
     }
 
+    /// Fence off tasks that have no run of their own (agent tasks): what
+    /// they report for themselves from now on is dropped.
+    pub fn fence_task_ids(&self, ids: impl IntoIterator<Item = u64>) {
+        self.fenced_tasks
+            .lock()
+            .extend(ids.into_iter().filter(|id| *id != 0));
+    }
+
     /// A write for `owner` (the scan task that reported it, if any) from
     /// the calling thread belongs to a fenced run: the thread works for a
     /// fenced task run, or the owner is a fenced task. Writes from threads
