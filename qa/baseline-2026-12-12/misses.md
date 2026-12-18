@@ -453,3 +453,16 @@ placed after the original value and a NUL byte. `/nullbyte/img` and
 `/nullbyte/gallery` are now found; their safe twins are not reported. The
 `/safe/frag/img/inert` result is the pre-existing one that Burp also
 reports.
+
+### Code injection by an evaluated product (2026-12-18)
+
+Extra checks only. A new point check appends a product of two random
+numbers, spliced into a string the way each language does it (PHP
+`'.(A*B).'`, Perl `" . print A*B . "`, Python `'+str(A*B)+'`, Ruby
+`#{A*B}`, JavaScript `${A*B}` and `"+(A*B)+"`), and needs the product in
+the answer twice. `${}` and `#{}` both evaluated, with `{{}}` not
+evaluated, is reported as Expression Language injection. `/ij/scripts/*`
+(5 rows) and `/ij/rewards` are now found. On the 88-request injection
+batch there are no other code-injection or EL results (the template
+pages `/greet` and `/note` evaluate `{{}}` and stay with the template
+check).
