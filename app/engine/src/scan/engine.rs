@@ -1734,6 +1734,10 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
         let parent = shared.scan.run();
         let context = crate::net::SendContext::capture();
         let cut_short = std::sync::atomic::AtomicBool::new(false);
+        // The workers' runs count their own item's requests; the batch's run
+        // shows items done out of items, so its task card still moves.
+        parent.total.store(queue.lock().len(), Ordering::SeqCst);
+        parent.done.store(0, Ordering::SeqCst);
         std::thread::scope(|scope| {
             for _ in 0..workers {
                 scope.spawn(|| {
@@ -1746,6 +1750,7 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
                             break;
                         };
                         let ok = audit_one(e);
+                        parent.done.fetch_add(1, Ordering::SeqCst);
                         parent
                             .errors
                             .fetch_add(child.errors.swap(0, Ordering::SeqCst), Ordering::SeqCst);
