@@ -29,8 +29,13 @@ pub fn passive_merge_key(i: &ScanIssue) -> String {
 /// a Burp KB issue by name, a BCheck issue by its generated-issue type
 /// (BChecks carry the check's own display name, not a KB name), or an
 /// extension-reported issue.
+/// The ident prefix of a WebProbe extra finding reported under a Burp
+/// issue name (a wider rule than Burp's for the same issue): hidden unless
+/// extra checks are on, like the issues Burp has no type for.
+pub const EXTRA_IDENT: &str = "wp-extra|";
+
 pub fn burp_visible(i: &ScanIssue) -> bool {
-    is_burp_issue(&i.name)
+    (is_burp_issue(&i.name) && !i.ident.starts_with(EXTRA_IDENT))
         || i.type_id == webprobe_support::issues::issue_type_id("BCheck generated issue")
         || i.detail.contains("<p>Reported by the extension ")
 }

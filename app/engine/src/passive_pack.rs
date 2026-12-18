@@ -69,6 +69,25 @@ pub const CH_DB_CONNECTION: CheckDef = CheckDef {
     confidence: "Firm",
 };
 
+/// WebProbe extra: a JWT in a URL query parameter whose name Burp's
+/// session-token rule does not know (Burp goes by the name only).
+pub const CH_JWT_IN_URL: CheckDef = CheckDef {
+    id: "passive.jwt-in-url",
+    name: "Session token in URL",
+    sev: "medium",
+    confidence: "Firm",
+};
+
+/// WebProbe extra: a database connection URI with a password
+/// (`mysql://user:pass@host/db`); Burp's rule parses `key=value;` strings
+/// only.
+pub const CH_DB_CONNECTION_URI: CheckDef = CheckDef {
+    id: "passive.db-connection-uri",
+    name: "Database connection string disclosed",
+    sev: "medium",
+    confidence: "Firm",
+};
+
 fn issue(
     c: CheckDef,
     cx: &PassiveCtx,
@@ -386,6 +405,90 @@ pub fn other_domain(a: &str, b: &str) -> bool {
     match (site_label(a), site_label(b)) {
         (Some(x), Some(y)) => x != y,
         _ => true,
+    }
+}
+
+// ------------------------------------------------------------ WebProbe extras
+
+/// [`CH_JWT_IN_URL`]: one issue per parameter name whose value is a JWT,
+/// for names Burp's rule leaves out (those it knows are its own issue).
+/// Hidden unless WebProbe extra checks are on.
+pub fn jwt_in_url(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
+    let c = CH_JWT_IN_URL;
+    let mut names: Vec<String> = Vec::new();
+    for p in request_params(cx)
+        .into_iter()
+        .filter(|p| p.kind == PKind::Url)
+    {
+        if session_like(&p.name, &p.raw) || names.contains(&p.name) {
+            continue;
+        }
+        let value = latin1(&pct_decode(&p.raw));
+        if webprobe_support::jwt::Jwt::parse(&value).is_some() {
+            names.push(p.name);
+        }
+    }
+    let url = page_url(cx.e);
+    for n in names {
+        let t = format!(
+            "The URL in the request carries a JSON Web Token in the <b>{}</b> query parameter:<ul><li>{}</li></ul>A token in the URL is logged by servers and proxies, kept in browser history and sent in the Referer header to other sites.",
+            util::html_encode(&n),
+            util::html_encode(&url)
+        );
+        v.push(issue(
+            c,
+            cx,
+            c.sev,
+            c.confidence,
+            format!("{}jwt|{n}", crate::scan::passive_merge::EXTRA_IDENT),
+            t,
+        ));
+    }
+}
+
+/// [`CH_DB_CONNECTION_URI`]: connection URIs with a user and a password
+/// that is not a placeholder. Hidden unless WebProbe extra checks are on.
+pub fn db_connection_uri(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
+    static RE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(
+            r#"(?i)\b(?:jdbc:)?(mysql|mariadb|postgres(?:ql)?|mongodb(?:\+srv)?|rediss?|mssql|sqlserver|oracle|couchdb|amqps?)://([^\s:/@"'<>]+):([^\s@"'<>/]+)@([^\s/"'<>]+)(/[^\s"'<>]*)?"#,
+        )
+        .expect("db uri regex")
+    });
+    if cx.binary {
+        return;
+    }
+    let c = CH_DB_CONNECTION_URI;
+    let text = latin1(scanned(cx));
+    let mut seen: Vec<String> = Vec::new();
+    for m in RE.captures_iter(&text).take(10) {
+        let pass = &m[3];
+        let placeholder = pass.chars().all(|ch| ch == '*' || ch == 'x' || ch == 'X')
+            || pass.starts_with(['$', '{', '%', '<'])
+            || pass.eq_ignore_ascii_case("redacted");
+        let whole = m[0].to_string();
+        if placeholder || seen.contains(&whole) {
+            continue;
+        }
+        seen.push(whole.clone());
+        let t = format!(
+            "The following database connection URI was disclosed in the response:<ul><li>{}</li></ul>It names the {} server <b>{}</b> and contains a username and a password.",
+            util::html_encode(&whole),
+            util::html_encode(&m[1].to_ascii_lowercase()),
+            util::html_encode(&m[4]),
+        );
+        v.push(issue(
+            c,
+            cx,
+            c.sev,
+            c.confidence,
+            format!(
+                "{}uri|{}",
+                crate::scan::passive_merge::EXTRA_IDENT,
+                whole.to_ascii_lowercase()
+            ),
+            t,
+        ));
     }
 }
 

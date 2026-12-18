@@ -283,6 +283,8 @@ pub static PASSIVE_CHECKS: &[PassiveCheck] = &[
     )),
     unit!(CH_COOKIE_PREFIX, cookie_prefix),
     unit!(CH_SESSION_SAMESITE, session_samesite),
+    unit!(pack::CH_JWT_IN_URL, pack::jwt_in_url),
+    unit!(pack::CH_DB_CONNECTION_URI, pack::db_connection_uri),
     unit!(CH_CORS_WILDCARD_CREDS, |cx, v| cors(
         cx,
         v,
@@ -3093,6 +3095,52 @@ mod tests {
             Some(5)
         );
         assert_eq!(pack::serialized_kind(&[4, 8, b'o', b'\n']), Some(4));
+    }
+
+    #[test]
+    fn jwt_in_url_extra() {
+        let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.c2lnbmF0dXJl";
+        let v = only(
+            &ex(&format!("/jw/url?t={jwt}&x=1"), true, HTML, "<html></html>"),
+            pack::CH_JWT_IN_URL,
+        );
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].name, "Session token in URL");
+        assert_eq!(v[0].ident, "wp-extra|jwt|t");
+        assert!(!crate::scan::passive_merge::burp_visible(&v[0]));
+        // A name Burp's rule knows is Burp's own issue; a value that is not
+        // a JWT is nothing.
+        for path in [format!("/a?token={jwt}"), "/a?t=abc.def.ghi".to_string()] {
+            assert!(only(&ex(&path, true, HTML, "<html></html>"), pack::CH_JWT_IN_URL).is_empty());
+        }
+    }
+
+    #[test]
+    fn db_connection_uri_extra() {
+        let v = only(
+            &ex(
+                "/api/debug",
+                true,
+                "Content-Type: application/json\r\n",
+                r#"{"db":"mysql://user:password@db.internal:3306/shop"}"#,
+            ),
+            pack::CH_DB_CONNECTION_URI,
+        );
+        assert_eq!(v.len(), 1);
+        assert_eq!(v[0].name, "Database connection string disclosed");
+        assert!(v[0].detail.contains("db.internal:3306"));
+        assert!(!crate::scan::passive_merge::burp_visible(&v[0]));
+        for body in [
+            "postgres://app:***@db/x",
+            "mongodb://u:${DB_PASS}@h/x",
+            "https://user:pw@example.com/",
+            "mysql://nouser@h/x",
+        ] {
+            assert!(
+                only(&ex("/e", true, HTML, body), pack::CH_DB_CONNECTION_URI).is_empty(),
+                "{body}"
+            );
+        }
     }
 
     #[test]
