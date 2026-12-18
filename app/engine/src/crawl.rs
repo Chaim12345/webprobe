@@ -606,6 +606,29 @@ pub fn crawl_expanding_in(
 
 #[cfg(test)]
 mod tests {
+    /// The navigated page may end at connection close when it says so
+    /// (DVWA under PHP's built-in server); a stored submission may not.
+    #[test]
+    fn a_close_delimited_page_is_a_complete_navigation_response() {
+        use super::{dom_complete_final_response, dom_complete_navigation_response};
+        let php = b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Type: text/html\r\n\r\n<html>x</html>";
+        assert!(dom_complete_navigation_response(php));
+        assert!(!dom_complete_final_response(php));
+        let old = b"HTTP/1.0 200 OK\r\nContent-Type: text/html\r\n\r\n<p>x</p>";
+        assert!(dom_complete_navigation_response(old));
+        // No close announced on HTTP/1.1: unproven.
+        let open = b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<p>x</p>";
+        assert!(!dom_complete_navigation_response(open));
+        // Empty body: nothing to analyse.
+        let empty = b"HTTP/1.1 200 OK\r\nConnection: close\r\n\r\n";
+        assert!(!dom_complete_navigation_response(empty));
+        // A short Content-Length body is still truncated.
+        let short = b"HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 50\r\n\r\n<p>x</p>";
+        assert!(!dom_complete_navigation_response(short));
+        let whole = b"HTTP/1.1 200 OK\r\nContent-Length: 8\r\n\r\n<p>x</p>";
+        assert!(dom_complete_navigation_response(whole));
+    }
+
     /// A browser that answers the DevTools upgrade later than one 200 ms
     /// poll slice must still connect; afterwards reads return in poll
     /// slices rather than waiting out the handshake deadline.
@@ -1586,7 +1609,7 @@ impl DomRoute {
         let Some(response) = response else {
             return blocked();
         };
-        let response_complete = dom_complete_final_response(&response);
+        let response_complete = dom_complete_navigation_response(&response);
         let response = webprobe_codec::codec::normalize_response(&response);
         let parsed = util::parse_http(&response);
         let status = parsed
@@ -1662,6 +1685,44 @@ pub fn dom_complete_final_response(response: &[u8]) -> bool {
         }
         _ => false,
     }
+}
+
+/// [`dom_complete_final_response`] for the page the probe navigates to,
+/// which also accepts a body that ends at connection close when the
+/// response says so (`Connection: close`, or HTTP/1.0) and is not empty:
+/// PHP's built-in server and many simple servers frame every page that
+/// way, and DOM analysis would otherwise never run on them (DVWA's
+/// `/vulnerabilities/xss_d/`). A page cut short can only lose hits, never
+/// invent one: every hit still has to run in the browser. A stored
+/// submission's acknowledgement stays strict.
+pub fn dom_complete_navigation_response(response: &[u8]) -> bool {
+    if dom_complete_final_response(response) {
+        return true;
+    }
+    let Some(end) = response
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .map(|i| i + 4)
+    else {
+        return false;
+    };
+    let head = &response[..end];
+    let p = util::parse_http(head);
+    let closes = p.first.starts_with("HTTP/1.0 ")
+        || util::get_header(&p.headers, "Connection")
+            .is_some_and(|c| c.split(',').any(|t| t.trim().eq_ignore_ascii_case("close")));
+    closes
+        && response.len() > end
+        && p.first.starts_with("HTTP/")
+        && p.first
+            .split_whitespace()
+            .nth(1)
+            .and_then(|v| v.parse::<u16>().ok())
+            .is_some_and(|v| (200..600).contains(&v))
+        && matches!(
+            webprobe_codec::codec::response_body_kind_strict(head, "GET"),
+            Ok(webprobe_codec::codec::BodyKind::UntilEof)
+        )
 }
 
 /// Monotonic bounded evidence union: later successful empty/reset snapshots
