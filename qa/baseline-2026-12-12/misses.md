@@ -387,3 +387,13 @@ With extra checks on, a stored point whose marker never shows on any page
 is linked to a page that changes with its value and comes back with the
 original value. Only the second-order SQL injection check audits those
 pairs. DVWA high's second-order SQL injection is now found (Tentative).
+
+### Stored passwords shown after a working login (2026-12-18)
+
+Extra checks only. For a password field, the answer to the captured
+(working) login is compared with the answer to a wrong password. An
+unsalted fast digest of the password, a bcrypt hash below cost 10, or the
+password itself (as sent, HTML- or JSON-escaped) shown only on success is
+reported. The `/crypto/` rows: 6/6 found, 0 false positives on the six
+safe twins (`/crypto/account/login`, `login-legacy` and `login-plain` are
+new).
