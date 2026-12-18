@@ -50,6 +50,7 @@ mod collaborator_ui;
 use webprobe_core::decoder_ops;
 mod discovery;
 mod engagement;
+mod export_guard;
 mod ext_menu;
 mod feedback;
 use webprobe_core::interactsh;

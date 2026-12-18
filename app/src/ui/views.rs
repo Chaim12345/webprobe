@@ -995,7 +995,9 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                     350.0,
                     crate::file_chooser::Mode::Save,
                 );
-                if ui.button("Export as CSV").clicked() {
+                if ui.button("Export as CSV").clicked()
+                    && crate::export_guard::may_write(ui.ctx(), "logger", &app.eng.log_export_path)
+                {
                     // L-04/R-16: the export writes the rows the table shows, so a
                     // Bambda filter applies here too.
                     let rows: Vec<crate::logger::LogEntry> = app
@@ -1630,7 +1632,9 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                             ui.label("Save to");
                             crate::file_chooser::path_field(ui, "organizer_export", &mut path, "webprobe-organizer.csv", 350.0, crate::file_chooser::Mode::Save);
                             ui.data_mut(|d| d.insert_temp(path_id, path.clone()));
-                            if ui.button("Export as CSV").clicked() {
+                            if ui.button("Export as CSV").clicked()
+                                && crate::export_guard::may_write(ui.ctx(), "organizer", &path)
+                            {
                                 let q = app.org.search.to_ascii_lowercase();
                                 let organizer_slot = app.shared.organizer();
                                 let org = organizer_slot.lock();

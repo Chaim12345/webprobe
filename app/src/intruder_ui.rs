@@ -1651,6 +1651,11 @@ pub fn attack_window(
                             .button(label)
                             .on_hover_text("Write the results table to the file on the left")
                             .clicked()
+                            && crate::export_guard::may_write(
+                                ui.ctx(),
+                                "intruder-results",
+                                app.intr.x.csv_path.trim(),
+                            )
                         {
                             let mut sorted = state.snapshot_rows();
                             sorted.sort_by_key(|r| r.number);
