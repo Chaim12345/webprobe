@@ -226,7 +226,7 @@ pub use out_of_scope::{
 };
 #[cfg(test)]
 pub use sni::tls_sni_lab;
-pub use sni::{SniScope, effective_server_name_with, sni_name_ok, sni_scope, sni_scope_opt};
+pub use sni::{effective_server_name_with, sni_name_ok};
 
 #[cfg(test)]
 mod intercept_all_tests;

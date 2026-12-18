@@ -328,7 +328,6 @@ fn tool_sink_buffers_normal_responses_without_logging() {
 #[test]
 fn a_captured_send_context_is_installed_on_a_worker_and_restored() {
     let _tool = tool_scope("Scanner");
-    let _sni = sni_scope("collab.example");
     let prev_listener_port = LISTENER_PORT.with(|p| p.get());
     LISTENER_PORT.with(|p| p.set(Some(8443)));
     let captured = SendContext::capture();
