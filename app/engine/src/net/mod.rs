@@ -110,11 +110,6 @@ impl Drop for TaskRunScope {
     }
 }
 
-thread_local! {
-    /// Port of the listener the connection on this thread arrived on.
-    static LISTENER_PORT: std::cell::Cell<Option<u16>> = const { std::cell::Cell::new(None) };
-}
-
 mod types;
 pub use types::*;
 

@@ -323,13 +323,11 @@ fn tool_sink_buffers_normal_responses_without_logging() {
 
 /// AR-04: a send context captured on one thread and installed on another
 /// carries the tool, the HTTP/2 choice, the SNI override, the session
-/// flag and the listener port; dropping the guard gives the worker its
+/// flag and the task run; dropping the guard gives the worker its
 /// own back.
 #[test]
 fn a_captured_send_context_is_installed_on_a_worker_and_restored() {
     let _tool = tool_scope("Scanner");
-    let prev_listener_port = LISTENER_PORT.with(|p| p.get());
-    LISTENER_PORT.with(|p| p.set(Some(8443)));
     let captured = SendContext::capture();
     let empty = std::thread::spawn(SendContext::capture).join().unwrap();
     assert_ne!(captured, empty, "a new thread carries nothing");
@@ -338,7 +336,6 @@ fn a_captured_send_context_is_installed_on_a_worker_and_restored() {
         {
             let _installed = worker.install();
             assert_eq!(TOOL.with(|t| t.get()), Some("Scanner"));
-            assert_eq!(LISTENER_PORT.with(|p| p.get()), Some(8443));
             assert_eq!(SendContext::capture(), worker);
         }
         assert!(TOOL.with(|t| t.get()).is_none());
@@ -348,7 +345,6 @@ fn a_captured_send_context_is_installed_on_a_worker_and_restored() {
     .unwrap();
     // The capturing thread is untouched.
     assert_eq!(SendContext::capture(), captured);
-    LISTENER_PORT.with(|p| p.set(prev_listener_port));
 }
 
 /// A Scanner send carries the scan task that was running, so the task's

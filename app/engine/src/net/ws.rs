@@ -851,7 +851,8 @@ pub fn handle_websocket<C: ProxyIo>(
     }
     // #1101: the handshake follows the listener's redirect, as HTTP
     // requests on the same listener do; the destination is where it goes.
-    let (up_host, up_port) = super::engine::upstream_target(&shared, &host, port);
+    let (up_host, up_port) =
+        super::engine::upstream_target(&shared, listener_port(&client, &shared), &host, port);
     let mut ann = webprobe_support::ext::Annotations {
         listener: super::engine::listener_name(&client, &shared),
         source_ip: super::engine::client_ip(&client),
@@ -929,7 +930,7 @@ pub fn handle_websocket<C: ProxyIo>(
         None,
         default_port,
         false,
-        listener_port(&shared),
+        listener_port(&client, &shared),
         false,
         &Default::default(),
         handshake_originals(&response, &delivered),
@@ -1186,7 +1187,8 @@ pub fn handle_tls_websocket<C: ProxyIo>(
     }
     // #1101: the handshake follows the listener's redirect, as HTTPS
     // requests on the same listener do; the destination is where it goes.
-    let (up_host, up_port) = super::engine::upstream_target(shared, &host, port);
+    let (up_host, up_port) =
+        super::engine::upstream_target(shared, listener_port(&*client, shared), &host, port);
     let mut ann = webprobe_support::ext::Annotations {
         listener: super::engine::listener_name(client, shared),
         source_ip: super::engine::client_ip(client),
@@ -1271,7 +1273,7 @@ pub fn handle_tls_websocket<C: ProxyIo>(
         None,
         443,
         true,
-        listener_port(shared),
+        listener_port(&*client, shared),
         false,
         &Default::default(),
         handshake_originals(&response, &delivered),
