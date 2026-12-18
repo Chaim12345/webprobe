@@ -466,6 +466,7 @@ fn registry_order_is_pinned() {
             ("active.spoofed-ip-access-bypass", Scope::Request, None),
             ("active.username-enumeration", Scope::Request, None),
             ("active.jwt-handling", Scope::Request, None),
+            ("active.client-ip-header-shown", Scope::Request, None),
         ]
     );
     let mut ids: Vec<&str> = points
