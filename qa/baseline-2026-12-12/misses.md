@@ -340,3 +340,15 @@ The three `/gql/api` rows that have no Burp issue type are now covered by WebPro
 - **GraphQL debug information disclosed:** a malformed query whose error carries a stack trace under `extensions`.
 
 Live run against `/gql/api` and `/gql/safe/api` at normal speed: all three were found on the vulnerable endpoint and none on the safe twin. The safe twin refuses batches, refuses depth above 5 and masks errors.
+
+### Cross-site WebSocket hijacking; client-side desync on a 101 (2026-12-18)
+
+**Cross-site WebSocket hijacking** has no Burp issue type, so it is now a WebProbe extra check (`engine/src/scan_checks/cswsh_checks.rs`). It runs on a WebSocket upgrade request that carries cookies:
+
+- The handshake is repeated with a foreign Origin and the request's cookies. A refusal means Origin is checked, and nothing is reported.
+- It is repeated again without cookies or Authorization. A refusal, or a different first message, means the socket serves the session, so it is reported.
+- A secret-looking query parameter (12 or more alphanumeric characters with letters and digits) that the socket needs is a ticket a cross-site page cannot know, so the socket is skipped.
+
+Live result: found on `/wsip/ws/chat` and `/wsip/ws/feed`; not reported on `/wsip/safe/ws/chat` (Origin checked), `/wsip/safe/ws/public` (same greeting without cookies) or `/wsip/safe/ws/token` (ticket).
+
+**Client-side desync** was reported on `/wsip/ws/feed`. That endpoint upgrades whatever the method, so the attack POST got a 101, and the leftover WebSocket frame read as the response to request 2. A 101 leaves HTTP, so there is nothing to desync. A first response of 101 now ends the pass with nothing reported.

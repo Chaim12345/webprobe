@@ -160,6 +160,11 @@ pub fn attack(original: &str, length: usize, body: &str) -> String {
     out
 }
 
+/// A `101 Switching Protocols` response.
+pub fn switched_protocols(response: &[u8]) -> bool {
+    response.starts_with(b"HTTP/1.") && response.get(9..12) == Some(b"101")
+}
+
 /// The request's body is empty (Burp skips a request that has one).
 pub fn has_body(request: &str) -> bool {
     request
@@ -240,6 +245,10 @@ impl<S: PairSend> Run<'_, S> {
             // `Zhao.ZH(Zc58, Duration)`: the second request must be exactly
             // the body length the first one declared.
             Pair::Answered { sent2, .. } if sent2 != o.len() => (None, None),
+            // A 101 switched the connection away from HTTP (a WebSocket
+            // endpoint that upgrades whatever the method): nothing after it
+            // is read as a request, so there is nothing to desync.
+            Pair::Answered { r1, .. } if switched_protocols(&r1) => return Pass::Nothing,
             Pair::Answered { r1, e1, e2, .. } => (Some(r1), Some((e1, e2))),
         };
         let Some(found) = self.gadget() else {
