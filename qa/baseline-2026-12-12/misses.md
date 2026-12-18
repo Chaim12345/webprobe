@@ -493,3 +493,15 @@ known ones), 249 s.
 - On the 40 SQL injection requests: 26 found, 2 missed (`/login` has no body;
   `/ij/dialect/h2/cars` caches every value it has seen, so only a freshly
   started target shows it), 1 known false positive (`/ij/net/ping`), 270 s.
+
+### 2026-12-18: XSS through a cached JSON markup field (`/cx/banner/view`)
+
+The banner is reflected unescaped into a JSON string that the page inserts
+with `innerHTML`, behind a shared cache keyed on the path alone. With
+`--extra-checks`, `active.json-markup-xss` reports (Tentative) a tag that
+comes back raw, after JSON decoding, in a field that already carries markup
+in the original answer, twice with fresh names. When the answer shows a cache
+and the tag is missing, each probe carries a random extra path segment. Both
+twins (`/safe/cx/banner/view` escapes; `/safe/cx/field/view` returns the value
+in a field without markup) are not flagged. On the 26 reflected-XSS requests:
+12 found, 0 missed, 2 known false positives, 65 s.

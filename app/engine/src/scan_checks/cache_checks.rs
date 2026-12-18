@@ -176,7 +176,7 @@ const CACHE_HEADERS: [&str; 9] = [
     "CF-RAY",
 ];
 
-fn shows_cache(resp: &[u8]) -> bool {
+pub(super) fn shows_cache(resp: &[u8]) -> bool {
     let parts = util::parse_http(resp);
     parts.headers.iter().any(|(n, v)| {
         CACHE_HEADERS.iter().any(|h| n.eq_ignore_ascii_case(h))
