@@ -211,6 +211,22 @@ pub fn worker_specs() -> Vec<ToolSpec> {
             ),
         ),
         ToolSpec::new(
+            "websocket_send",
+            "Open a WebSocket to an in-scope origin (WebSocket Repeater), send text messages to the server, and collect what it sends back for a short wait. The upgrade and each message count against the send budget.",
+            schema(
+                json!({
+                    "https": json!({ "type": "boolean", "description": "wss (true) or ws (false)" }),
+                    "host": str_prop("target host"),
+                    "port": int_prop("target port"),
+                    "path": str_prop("request path of the upgrade, default /"),
+                    "headers": json!({ "type": "object", "additionalProperties": { "type": "string" }, "description": "extra upgrade headers, such as Cookie or Origin" }),
+                    "messages": arr_prop("text messages for the server, at most 16", "string"),
+                    "wait_ms": int_prop("how long to collect the server's messages after the last one sent, 0 to 5000 (default 1000)"),
+                }),
+                &["host", "port"],
+            ),
+        ),
+        ToolSpec::new(
             "record_fact",
             "Write one exploration fact back to the graph (summary + detail + confidence + evidence).",
             schema(
@@ -692,7 +708,20 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> ToolOutcome {
             let ct = send_context(ctx);
             from_wp(
                 wp::intruder::attack(ctx.shared, &ct, &call.args, &call.id, ctx.sends_left),
-                false,
+                true,
+            )
+        }
+        "websocket_send" => {
+            let ct = send_context(ctx);
+            from_wp(
+                wp::websocket::websocket_send(
+                    ctx.shared,
+                    &ct,
+                    &call.args,
+                    &call.id,
+                    ctx.sends_left,
+                ),
+                true,
             )
         }
         "findings_write" => {

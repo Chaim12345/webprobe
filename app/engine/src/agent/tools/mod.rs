@@ -8,6 +8,7 @@ pub mod history;
 pub mod intruder;
 pub mod scanner;
 pub mod send;
+pub mod websocket;
 
 /// What a tool run produced.
 #[derive(Clone, Debug, PartialEq, Eq)]

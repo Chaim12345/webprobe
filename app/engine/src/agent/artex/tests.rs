@@ -898,3 +898,155 @@ fn a_model_cannot_call_a_tool_outside_its_role() {
     assert_eq!(outcome.terminal, Terminal::Done);
     assert_eq!(shared.session.cookie_jar.lock().cookies.len(), 1);
 }
+
+/// A WebSocket origin for `websocket_send`: answers the upgrade with 101,
+/// then echoes each client text frame back as `echo:<text>` until the
+/// client closes. Returns its port and the upgrade request it saw.
+fn ws_echo_origin() -> (u16, std::sync::mpsc::Receiver<String>) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let Ok((mut s, _)) = listener.accept() else {
+            return;
+        };
+        let mut head = Vec::new();
+        let mut byte = [0u8; 1];
+        while !head.ends_with(b"\r\n\r\n") && s.read_exact(&mut byte).is_ok() {
+            head.push(byte[0]);
+        }
+        let _ = tx.send(String::from_utf8_lossy(&head).into_owned());
+        let _ = s.write_all(
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n",
+        );
+        let mut buf = Vec::new();
+        let mut chunk = [0u8; 4096];
+        loop {
+            while let Some((opcode, _, payload, used)) = crate::net::parse_ws_frame(&buf) {
+                buf.drain(..used);
+                if opcode == 0x8 {
+                    let _ = s.write_all(&crate::net::ws_close_frame(1000, "", false));
+                    return;
+                }
+                let mut reply = b"echo:".to_vec();
+                reply.extend_from_slice(&payload);
+                let _ = s.write_all(&crate::net::build_ws_frame(0x81, &reply, false));
+            }
+            match s.read(&mut chunk) {
+                Ok(0) | Err(_) => return,
+                Ok(n) => buf.extend_from_slice(&chunk[..n]),
+            }
+        }
+    });
+    (port, rx)
+}
+
+/// `websocket_send` opens a connection of its own, sends the messages,
+/// collects the replies, counts the upgrade and each message as sends,
+/// and is refused out of scope or over budget before anything is sent.
+#[test]
+fn websocket_send_echoes_under_scope_and_budget() {
+    let (port, upgrade) = ws_echo_origin();
+    let shared = Shared::in_memory();
+    let origin = format!("http://127.0.0.1:{port}/");
+    let scope = scope(&[origin.as_str()]);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let intents = MemoryIntentLog::default();
+    let mut graph = Graph::new(1, "goal");
+    let mut touched = BTreeSet::new();
+    let mut ctx = tool_ctx(&shared, &mut graph, &scope, &cancel, &intents, &mut touched);
+    let send = |ctx: &mut ToolCtx<'_>, args: serde_json::Value| {
+        tools::execute(
+            ctx,
+            &ToolCall {
+                id: "call_ws".into(),
+                name: "websocket_send".into(),
+                args,
+            },
+        )
+    };
+    // Five sends needed (upgrade + 4 messages), four left: refused.
+    let over = send(
+        &mut ctx,
+        json!({"host": "127.0.0.1", "port": port, "messages": ["a", "b", "c", "d"]}),
+    );
+    assert!(over.is_error, "{over:?}");
+    assert_eq!(over.sends, 0);
+    // Out of scope: denied.
+    let out = send(
+        &mut ctx,
+        json!({"host": "example.com", "port": 80, "messages": ["a"]}),
+    );
+    assert!(out.is_error, "{out:?}");
+    assert_eq!(out.sends, 0);
+    let ok = send(
+        &mut ctx,
+        json!({"host": "127.0.0.1", "port": port, "path": "/chat",
+            "headers": {"Cookie": "s=1"}, "messages": ["hello", "{\"q\":1}"], "wait_ms": 500}),
+    );
+    assert!(!ok.is_error, "{ok:?}");
+    assert_eq!(ok.sends, 3, "{ok:?}");
+    assert!(ok.content.contains("echo:hello"), "{}", ok.content);
+    assert!(
+        ok.content.contains("2 message(s) received"),
+        "{}",
+        ok.content
+    );
+    let seen = upgrade.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert!(seen.starts_with("GET /chat HTTP/1.1\r\n"), "{seen}");
+    assert!(seen.contains("\r\nCookie: s=1\r\n"), "{seen}");
+    assert!(seen.contains("\r\nSec-WebSocket-Version: 13\r\n"), "{seen}");
+    // A reserved upgrade header cannot be set.
+    let bad = send(
+        &mut ctx,
+        json!({"host": "127.0.0.1", "port": port, "headers": {"Upgrade": "h2c"}}),
+    );
+    assert!(bad.is_error, "{bad:?}");
+}
+
+/// `intruder_attack` through the API counts each request it sent against
+/// the task's sends, as `send_one` does.
+#[test]
+fn intruder_attack_counts_its_requests_as_sends() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok((mut s, _)) = listener.accept() else {
+                return;
+            };
+            let mut req = Vec::new();
+            let mut chunk = [0u8; 1024];
+            while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                match s.read(&mut chunk) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => req.extend_from_slice(&chunk[..n]),
+                }
+            }
+            let _ =
+                s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok");
+        }
+    });
+    let shared = Shared::in_memory();
+    let origin = format!("http://127.0.0.1:{port}/");
+    let scope = scope(&[origin.as_str()]);
+    let cancel = Arc::new(AtomicBool::new(false));
+    let intents = MemoryIntentLog::default();
+    let mut graph = Graph::new(1, "goal");
+    let mut touched = BTreeSet::new();
+    let mut ctx = tool_ctx(&shared, &mut graph, &scope, &cancel, &intents, &mut touched);
+    let outcome = tools::execute(
+        &mut ctx,
+        &ToolCall {
+            id: "call_intruder".into(),
+            name: "intruder_attack".into(),
+            args: json!({"https": false, "host": "127.0.0.1", "port": port,
+                "request": format!("GET /?q=§x§ HTTP/1.1\nHost: 127.0.0.1:{port}\n\n"),
+                "payloads": ["a", "b"]}),
+        },
+    );
+    assert!(!outcome.is_error, "{outcome:?}");
+    assert_eq!(outcome.sends, 2, "{outcome:?}");
+}

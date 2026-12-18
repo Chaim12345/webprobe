@@ -201,3 +201,4 @@ optional `delay_ms` between them).
 | `tasks_list` | Scan, crawl and agent tasks with progress. |
 | `websocket_list` | WebSocket history rows, newest first: id, socket, host, direction, opcode and size. |
 | `websocket_read` | One WebSocket message by id (bounded). |
+| `websocket_send` | Open a WebSocket to an in-scope origin (WebSocket Repeater), send text messages to the server, and collect what it sends back for a short wait. The upgrade and each message count against the send budget. |
