@@ -309,18 +309,25 @@ pub fn read_audit(
         return Err(StoreError::NotFound(project_id.to_string()));
     }
     let path = projects_dir(data_dir).join(project_id).join(AUDIT_FILE);
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
+    // Read line by line: a page holds at most `limit` records however long
+    // the log has grown, so the whole file is never in memory at once.
+    let file = match std::fs::File::open(&path) {
+        Ok(f) => Some(f),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
         Err(e) => return Err(io("read", &path)(e)),
     };
+    let lines = file
+        .map(|f| std::io::BufRead::lines(std::io::BufReader::new(f)))
+        .into_iter()
+        .flatten();
     let field =
         |r: &serde_json::Value, k: &str| r.get(k).and_then(|v| v.as_str()).map(str::to_string);
     let mut out = std::collections::VecDeque::new();
     let mut more = false;
     let mut dropped = false;
-    for line in text.lines() {
-        let Ok(record) = serde_json::from_str::<serde_json::Value>(line) else {
+    for line in lines {
+        let line = line.map_err(io("read", &path))?;
+        let Ok(record) = serde_json::from_str::<serde_json::Value>(&line) else {
             continue;
         };
         let seq = record.get("seq").and_then(|v| v.as_u64()).unwrap_or(0);
