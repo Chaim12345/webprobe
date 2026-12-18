@@ -202,9 +202,270 @@ impl PointCheck for WeakCryptoOfInput {
     }
 }
 
+pub const DESER_ISSUE: &str = "Insecure deserialization";
+
+/// The serialization formats a parameter value can be recognised as.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SerialFormat {
+    /// A Java object stream, base64 (`rO0AB...`).
+    JavaB64,
+    /// PHP `serialize()` text.
+    Php,
+    /// A Python pickle, base64, protocol 2 to 5.
+    PickleB64,
+}
+
+impl SerialFormat {
+    fn name(self) -> &'static str {
+        match self {
+            SerialFormat::JavaB64 => "Java serialized object",
+            SerialFormat::Php => "PHP serialized object",
+            SerialFormat::PickleB64 => "Python pickle",
+        }
+    }
+    /// Error texts the format's deserializer writes.
+    fn signatures(self) -> &'static [&'static str] {
+        match self {
+            SerialFormat::JavaB64 => &[
+                "ClassNotFoundException",
+                "InvalidClassException",
+                "StreamCorruptedException",
+                "java.io.ObjectInputStream",
+            ],
+            SerialFormat::Php => &["__PHP_Incomplete_Class", "unserialize()", "Error at offset"],
+            SerialFormat::PickleB64 => &[
+                "UnpicklingError",
+                "_pickle.",
+                "pickle.loads",
+                "No module named",
+            ],
+        }
+    }
+    /// A value of this format naming a class or module that cannot exist.
+    fn probe(self, tag: &str) -> String {
+        match self {
+            SerialFormat::JavaB64 => {
+                let cls = format!("wp.Probe{tag}");
+                let mut b = vec![0xAC, 0xED, 0x00, 0x05, 0x73, 0x72, 0, cls.len() as u8];
+                b.extend_from_slice(cls.as_bytes());
+                b.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 1, 0x02, 0x00, 0x00, 0x78, 0x70]);
+                util::b64_encode(&b)
+            }
+            SerialFormat::Php => {
+                let cls = format!("WpProbe{tag}");
+                format!("O:{}:\"{cls}\":0:{{}}", cls.len())
+            }
+            SerialFormat::PickleB64 => {
+                let mut b = vec![0x80, 0x04, b'c'];
+                b.extend_from_slice(format!("wp{tag}\nX\n.").as_bytes());
+                util::b64_encode(&b)
+            }
+        }
+    }
+}
+
+/// The serialization format `value` is in, if any.
+pub fn serial_format(value: &str) -> Option<SerialFormat> {
+    let v = util::url_decode(value.trim());
+    let php = v.len() > 4
+        && matches!(v.as_bytes()[0], b'O' | b'a' | b'C')
+        && v.as_bytes()[1] == b':'
+        && v[2..].starts_with(|c: char| c.is_ascii_digit());
+    if php {
+        return Some(SerialFormat::Php);
+    }
+    let raw = util::b64_decode(&v).ok()?;
+    if raw.starts_with(&[0xAC, 0xED, 0x00, 0x05]) {
+        return Some(SerialFormat::JavaB64);
+    }
+    if raw.len() > 2 && raw[0] == 0x80 && (2..=5).contains(&raw[1]) {
+        return Some(SerialFormat::PickleB64);
+    }
+    None
+}
+
+/// Insecure deserialization (WebProbe extra): a parameter whose value is a
+/// serialized object is sent one naming a class that cannot exist; the
+/// deserializer's error, absent from the base response, shows the value
+/// is deserialized. A server that treats the value as an opaque token
+/// (and echoes it) writes no such error.
+pub struct DeserializationProbe;
+
+impl PointCheck for DeserializationProbe {
+    fn id(&self) -> &'static str {
+        "active.insecure-deserialization"
+    }
+    fn issue(&self) -> &'static str {
+        DESER_ISSUE
+    }
+    fn applies_to(&self, ip: &InsertionPoint) -> bool {
+        value_point(ip)
+    }
+    fn server_side(&self) -> bool {
+        true
+    }
+    fn run(&self, cx: &ScanCtx, _st: &mut ScanState, pt: &mut PointRun) {
+        let ip = pt.ip;
+        if cx.stopped() || !cx.runs(self.issue()) {
+            return;
+        }
+        let Some(format) = serial_format(&ip.value) else {
+            if ip.kind == IpKind::Cookie {
+                json_state_probe(cx, ip);
+            }
+            return;
+        };
+        let sigs = format.signatures();
+        if sigs.iter().any(|s| cx.baseline.body.contains(s)) {
+            return;
+        }
+        let probe = format.probe(&util::rnd_id(6));
+        let value = if matches!(ip.kind, IpKind::Query | IpKind::Body) {
+            util::encode_url_param(&probe)
+        } else {
+            probe.clone()
+        };
+        let req = inject_payload(&cx.req, ip, &value);
+        let Some(resp) = cx.send(req.as_bytes()) else {
+            return;
+        };
+        let text = String::from_utf8_lossy(&resp);
+        if let Some(sig) = sigs.iter().find(|s| text.contains(**s)) {
+            cx.report(vec![
+                mk_point(
+                    DESER_ISSUE,
+                    "high",
+                    "Firm",
+                    &cx.entry,
+                    ip,
+                    format!(
+                        "the value is a {}. A value naming a class that cannot exist drew the deserializer's error <b>{}</b>, which the base response does not have: the application deserializes data the client controls.",
+                        format.name(),
+                        util::html_encode(sig)
+                    ),
+                )
+                .with_evidence(vec![ScanEvidence::new(req.as_bytes(), Some(&resp))]),
+            ]);
+        }
+        cx.progress();
+    }
+}
+
+/// The body of `resp` with every echo of `sent` removed, so two answers
+/// that differ only by echoing what was sent compare equal.
+fn answer(resp: &[u8], sent: &[&str]) -> (String, String) {
+    let p = util::parse_http(resp);
+    let mut body = String::from_utf8_lossy(&resp[p.head_len.min(resp.len())..]).into_owned();
+    for s in sent.iter().filter(|s| s.len() > 2) {
+        body = body.replace(*s, "");
+    }
+    (p.status, body)
+}
+
+/// A cookie holding client-side state as base64 JSON. Two probes:
+/// a polymorphic binder builds the class `@class` names, so a class the
+/// runtime has answers differently from one it cannot have, and names it;
+/// an unsigned binder accepts `{}` with an answer of its own while broken
+/// JSON gets the same answer as the original value. A signed or opaque
+/// cookie answers all of these alike.
+fn json_state_probe(cx: &ScanCtx, ip: &InsertionPoint) {
+    let send = |doc: &str| -> Option<(String, Vec<u8>, (String, String))> {
+        let v = util::b64_encode(doc.as_bytes());
+        let req = inject_payload(&cx.req, ip, &v);
+        let resp = cx.send(req.as_bytes())?;
+        let a = answer(&resp, &[&v, &ip.value]);
+        Some((req, resp, a))
+    };
+    let tag = util::rnd_id(6);
+    let known = "java.util.HashMap";
+    let unknown = format!("wp.Probe{tag}");
+    let Some((kreq, kresp, ka)) = send(&format!("{{\"@class\":\"{known}\"}}")) else {
+        return;
+    };
+    let Some((_, _, ua)) = send(&format!("{{\"@class\":\"{unknown}\"}}")) else {
+        return;
+    };
+    let Some(bresp) = cx.baseline.resp.as_deref() else {
+        return;
+    };
+    let base = answer(bresp, &[&ip.value]);
+    if ka != ua && ka.1.contains(known) && !base.1.contains(known) && !ua.1.contains(known) {
+        cx.report(vec![
+            mk_point(
+                DESER_ISSUE,
+                "high",
+                "Firm",
+                &cx.entry,
+                ip,
+                format!(
+                    "the cookie is read as base64 JSON and the class its <b>@class</b> member names is built: <b>{known}</b> was named back in the answer, while a class that cannot exist was refused. The application builds objects of a type the client chooses."
+                ),
+            )
+            .with_evidence(vec![ScanEvidence::new(kreq.as_bytes(), Some(&kresp))]),
+        ]);
+        return;
+    }
+    let Some((oreq, oresp, oa)) = send("{}") else {
+        return;
+    };
+    let Some((_, _, ba)) = send(&format!("{{\"wp{tag}")) else {
+        return;
+    };
+    if oa != base && ba == base && oa.0.starts_with('2') && oa != ua {
+        cx.report(vec![
+            mk_point(
+                DESER_ISSUE,
+                "low",
+                "Tentative",
+                &cx.entry,
+                ip,
+                "the cookie is read as unsigned base64 JSON: an empty object drew an answer of its own, while broken JSON was answered like the original value. Client-held state that is deserialized without a signature can be changed by the client.".to_string(),
+            )
+            .with_evidence(vec![ScanEvidence::new(oreq.as_bytes(), Some(&oresp))]),
+        ]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn answers_that_differ_only_by_an_echo_compare_equal() {
+        let r = |b: &str| {
+            format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{b}", b.len()).into_bytes()
+        };
+        assert_eq!(
+            answer(&r("unknown token: e30="), &["e30="]),
+            answer(&r("unknown token: eyJ3cCI6MX0="), &["eyJ3cCI6MX0="])
+        );
+        assert_ne!(
+            answer(&r("Theme: null"), &["e30="]),
+            answer(&r("Deserialization failed"), &["e30="])
+        );
+    }
+
+    #[test]
+    fn serialized_values_are_recognised() {
+        assert_eq!(
+            serial_format("rO0ABXNyABNjb20uZXhhbXBsZS5Qcm9maWxlAAAAAAAAAAECAAB4cA=="),
+            Some(SerialFormat::JavaB64)
+        );
+        assert_eq!(
+            serial_format("O%3A4%3A%22Cart%22%3A1%3A%7Bs%3A5%3A%22items%22%3Bi%3A3%3B%7D"),
+            Some(SerialFormat::Php)
+        );
+        assert_eq!(serial_format("gARLBS4="), Some(SerialFormat::PickleB64));
+        assert_eq!(serial_format("seed"), None);
+        assert_eq!(serial_format("e30="), None);
+        for f in [
+            SerialFormat::JavaB64,
+            SerialFormat::Php,
+            SerialFormat::PickleB64,
+        ] {
+            assert_eq!(serial_format(&f.probe("x1")), Some(f), "{f:?}");
+        }
+    }
 
     #[test]
     fn digests_of_the_value_sent_are_named() {
