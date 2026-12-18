@@ -1,0 +1,60 @@
+# Moving the proxy from threads to tokio: effort estimate (2026-12-18)
+
+Asked by the owner. This estimates the move, splits it into chunks that each ship as their own pull request (one implementing subagent and one independent reviewer subagent per chunk), and states a recommendation. It does not reverse the F-16 decision (`F16-ASYNC-PHASE-3-DECISION-2026-12-10.md`) or ADR 0002; the owner decides.
+
+## Where the code is today
+
+- **Proxy:** one thread per connection (`engine/src/net/engine.rs:384`, capped at 1,024). Accept waits on OS readiness (PR #89). Blocking rustls `StreamOwned` MITM with rcgen certificates. Pass-through relay is two blocking copy threads.
+- **Already on tokio:** scans and Intruder submit futures to a current-thread runtime (`rt/src/rt.rs`), with semaphores bounding probes and `spawn_blocking` for blocking bodies. h3up runs its own runtime.
+- **Not present:** hyper, hyper-util, tokio-rustls, tokio-util.
+
+Inventory by text search (rg/wc). Not checked by hand, so treat the numbers as sizes, not exact counts:
+
+| Chunk | LOC | Socket uses | Spawn sites | Blocking read/write sites | Related tests |
+|---|---|---|---|---|---|
+| 1 Proxy accept, connection, MITM, relay, upstream proxy | 8,065 | 82 | 24 | 118 | about 180 (net/tests.rs alone: 109, about 86 on real sockets) |
+| 2 Upstream client, pools, one-shot, scanner I/O | 7,818 | 25 | 16 | 53 | about 80 |
+| 3 h2 (client and server) and h3 | 4,673 | 4 | 3 | 20 | about 80 |
+| 4 WebSockets | 2,519 | 3 | 1 | 17 | about 48 |
+| 5 Intercept queue and UI bridge | 2,297 | 0 | 0 | 0 | about 50 |
+| 6 Extensions and sidecar | 17,091 | 14 | 34 | 38 | about 215 |
+| 7 Collaborator, team server, REST/MCP, browser | 16,650 | 90 | 23 | 100+ | about 150 |
+
+Across the scanned test files, 618 of about 893 tests are in files that open real sockets.
+
+## What makes it hard
+
+1. **The send context lives in thread-locals.** `TOOL`, `TASK_RUN`, `TASK_TIMEOUTS`, `IN_SESSION`, `H2_CHOICE`, `LISTENER_PORT`, `TLS_SNI` and others are read at 66 `.with` sites and captured at 78 `SendContext::capture()` sites. None of them survive an `.await` on a multi-thread runtime. They must become an explicit context argument (ADR 0002 phase 3 already plans this) or `tokio::task_local!`.
+2. **Parity needs control at the level of raw bytes.** Smuggling, desync and h2 checks, and Burp's exact wire behaviour, rely on the hand-rolled HTTP/1 reader and h2 framer. hyper normalises exactly what those checks need to break. So the move would change the I/O layer only and keep the parsers; it would not adopt hyper.
+3. **Extension hooks block.** JVM and process sidecars talk over blocking pipes and run inside the proxy pipeline, so they stay on `spawn_blocking`.
+4. **Cancellation is spread out.** Most net code uses its own `AtomicBool` (49 references) rather than the one `CancelToken`, so there is no single token to replace.
+5. **Tests:** about 300 socket tests in chunks 1 to 4 need a tokio harness, or must keep running against blocking test servers.
+
+## Chunks, in order
+
+Each chunk is one or more pull requests to `parity/2026-11-17`. Each is written by its own subagent in an isolated worktree, read by a separate reviewer subagent that gets the diff and not the author's conclusions, and merged on local gates and tests. The critical path runs through chunks 0, 1, 2 and 3; chunks 4 to 7 can run in parallel after chunk 3.
+
+| # | Chunk | PRs | Effort (one engineer) | Useful without the rest? |
+|---|---|---|---|---|
+| 0 | Explicit `SendCtx` in place of the send-context thread-locals | 4–6 | 1.5–2 weeks | Yes: ADR 0002 phase 3 wants it anyway |
+| 1 | One cancellation token plus a connection registry (track every client connection; stopping a listener, shutting down or switching projects can close them) | 2 | 3–4 days | Yes: closes the open-connections gap found on 2026-12-18 |
+| 2 | Multi-thread runtime; accept loop and connection spawn as tokio tasks, each connection's body still blocking under `spawn_blocking` | 2 | about 1 week | Partly: tracking and cancellation, no I/O gain |
+| 3 | Async I/O for the proxy pipeline: `ProxyIo` on `AsyncRead`/`AsyncWrite`, tokio-rustls MITM, async request reader, async upstream client and pools (chunks 1 and 2 of the inventory) | 10–15 | 5–7 weeks | No |
+| 4 | h2 client and server on async I/O, same framer | 3–5 | 2–3 weeks | No |
+| 5 | WebSockets relay and Repeater; intercept queue on `tokio::sync::oneshot` | 3–4 | 1–2 weeks | No |
+| 6 | Collaborator, team server, REST/MCP servers | 6–8 | 2–3 weeks | Optional |
+| — | Extensions | — | — | Stay blocking behind `spawn_blocking` |
+
+**Total: about 30–42 PRs and 3–4 months for one engineer.** With a subagent per chunk running in parallel after chunk 3, wall time is about 7–10 weeks, bounded by chunk 3 and by review. Add 20–30 % for parity regressions found by the BurpSy runs and the Montoya suite.
+
+## Expected gain
+
+None measured. PR #88 found no difference at 64 concurrent clients (936 vs 924 connections/s). PR #89 removed the one latency problem without a runtime change. The likely gains are fewer threads with many idle or slow connections and simpler cancellation, which chunks 0 and 1 deliver on their own.
+
+## Recommendation
+
+Do chunks 0 and 1 now: they pay off in the threaded design and are the prerequisites for everything else. Start chunk 2 onward only once a benchmark meets the F-16 reopen conditions: sustained idle or slow connections, TLS and h2 traffic, and a mixed workload of scanning, attacks and Collaborator, run against owned test servers, with an improvement target named in advance.
+
+## Not verified
+
+The inventory counts come from text search, not compilation. Files were assigned to chunks by judgement. Effort figures are estimates from size and coupling, not from a prototype.
