@@ -172,6 +172,8 @@ pub static REQUEST_CHECKS: &[&dyn RequestCheck] = &[
     &ClientSideDesync,
     // #1318: a WebProbe extra (Burp has no gRPC insertion points).
     &GrpcSqlInjection,
+    // WebProbe extra (no Burp issue type).
+    &HostHeaderInjection,
 ];
 
 /// Whether `check` audits `ip` under `config`: the point type suits it,
