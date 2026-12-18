@@ -170,9 +170,7 @@ mod tests {
         assert!(state.install_queue(tx));
         let (again, _keep) = std::sync::mpsc::sync_channel(1);
         assert!(!state.install_queue(again), "one queue only");
-        let prev_listener_port = LISTENER_PORT.with(|p| p.get());
         let _tool = tool_scope("Proxy");
-        LISTENER_PORT.with(|p| p.set(Some(8443)));
         assert!(state.enqueue(&entry));
         assert!(state.enqueue(&entry));
         assert!(!state.enqueue(&entry), "full: the caller audits");
@@ -182,9 +180,8 @@ mod tests {
         for (_, ctx) in &got {
             let _installed = ctx.install();
             assert_eq!(SendContext::capture(), *ctx);
-            assert_eq!(LISTENER_PORT.with(|p| p.get()), Some(8443));
+            assert_eq!(TOOL.with(|t| t.get()), Some("Proxy"));
         }
-        LISTENER_PORT.with(|p| p.set(prev_listener_port));
         state.finished_one();
         state.finished_one();
         assert!(state.wait_idle(std::time::Duration::from_millis(1)));

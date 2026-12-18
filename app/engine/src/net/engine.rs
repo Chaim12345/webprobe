@@ -393,18 +393,24 @@ pub fn spawn_connection_limited(shared: Arc<Shared>, admitted: bool, stream: Tcp
 
 /// The upstream target for a request on this connection: the listener's
 /// redirect when one is set, otherwise the host the request names.
-/// The listener port of this thread's connection (history "Listener port"),
-/// the main listener when the thread is not serving one.
-pub fn listener_port(shared: &Shared) -> u16 {
-    LISTENER_PORT
-        .with(|p| p.get())
+/// The listener port a client connection came in on (history "Listener
+/// port"): the connection's own local port, read from the stream (an h2
+/// stream carries its connection's), the main listener when the stream has
+/// no address. Read from the connection, not a thread-local (chunk 0).
+pub fn listener_port<S: ProxyIo + ?Sized>(stream: &S, shared: &Shared) -> u16 {
+    stream
+        .conn_addrs()
+        .map(|(local, _)| local.port())
         .unwrap_or_else(|| shared.listen.proxy_port.load(Ordering::SeqCst))
 }
 
-pub fn upstream_target(shared: &Shared, host: &str, port: u16) -> (String, u16) {
-    LISTENER_PORT
-        .with(|p| p.get())
-        .and_then(|lp| shared.listen.redirects.lock().get(&lp).cloned())
+pub fn upstream_target(shared: &Shared, listener: u16, host: &str, port: u16) -> (String, u16) {
+    shared
+        .listen
+        .redirects
+        .lock()
+        .get(&listener)
+        .cloned()
         .unwrap_or_else(|| (host.to_string(), port))
 }
 
@@ -448,7 +454,7 @@ fn proxy_send_context(shared: &Shared) -> SendContext {
 /// framing is ambiguous (see `strict_request::inbound_ambiguity`) gets
 /// 400 and the connection closes before any upstream bytes are sent. The
 /// bytes received go to history verbatim with the reason as the note.
-fn refuse_ambiguous<W: Write>(
+fn refuse_ambiguous<W: ProxyIo>(
     shared: &Shared,
     client: &mut W,
     captured: &[u8],
@@ -472,7 +478,7 @@ fn refuse_ambiguous<W: Write>(
         Some(format!("Rejected before forwarding: {why:?}")),
         default_port,
         https,
-        listener_port(shared),
+        listener_port(&*client, shared),
         false,
         &ann,
         false,
@@ -483,7 +489,14 @@ fn refuse_ambiguous<W: Write>(
 
 /// An incomplete or malformed request is captured for history exactly as
 /// received, with the reason, and never forwarded.
-fn capture_unforwardable(shared: &Shared, bytes: &[u8], default_port: u16, https: bool, why: &str) {
+fn capture_unforwardable(
+    shared: &Shared,
+    listener: u16,
+    bytes: &[u8],
+    default_port: u16,
+    https: bool,
+    why: &str,
+) {
     if bytes.is_empty() {
         return;
     }
@@ -495,7 +508,7 @@ fn capture_unforwardable(shared: &Shared, bytes: &[u8], default_port: u16, https
         Some(why.to_string()),
         default_port,
         https,
-        listener_port(shared),
+        listener,
         false,
         &ann,
         false,
@@ -516,7 +529,6 @@ fn discard_blank(pending: &mut Vec<u8>) {
 }
 
 pub fn handle_conn(shared: Arc<Shared>, stream: TcpStream) {
-    LISTENER_PORT.with(|p| p.set(stream.local_addr().ok().map(|a| a.port())));
     let _ = stream.set_write_timeout(webprobe_support::dns::socket_timeout(
         webprobe_support::dns::read_timeout_ms(),
     ));
@@ -564,11 +576,25 @@ fn serve_plain(shared: Arc<Shared>, mut stream: TcpStream, mut pending: Vec<u8>,
                 return;
             }
             Ok(ReadOutcome::Incomplete(b)) => {
-                capture_unforwardable(&shared, &b, port, false, INCOMPLETE);
+                capture_unforwardable(
+                    &shared,
+                    listener_port(&stream, &shared),
+                    &b,
+                    port,
+                    false,
+                    INCOMPLETE,
+                );
                 return;
             }
             Ok(ReadOutcome::Malformed(b)) => {
-                capture_unforwardable(&shared, &b, port, false, MALFORMED);
+                capture_unforwardable(
+                    &shared,
+                    listener_port(&stream, &shared),
+                    &b,
+                    port,
+                    false,
+                    MALFORMED,
+                );
                 return;
             }
             Ok(ReadOutcome::Eof) | Err(_) => return,
@@ -725,7 +751,7 @@ pub fn handle_connect_pending(
     }
     let config = match shared.mitm.listener_config(
         &host,
-        listener_supports_http2(&shared, SendContext::capture().listener_port),
+        listener_supports_http2(&shared, stream.local_addr().ok().map(|a| a.port())),
     ) {
         Ok(config) => config,
         Err(e) => {
@@ -806,11 +832,25 @@ fn serve_mitm_conn<S: ProxyIo>(
                 return;
             }
             Ok(ReadOutcome::Incomplete(b)) => {
-                capture_unforwardable(&shared, &b, 443, true, INCOMPLETE);
+                capture_unforwardable(
+                    &shared,
+                    listener_port(&tls, &shared),
+                    &b,
+                    443,
+                    true,
+                    INCOMPLETE,
+                );
                 return;
             }
             Ok(ReadOutcome::Malformed(b)) => {
-                capture_unforwardable(&shared, &b, 443, true, MALFORMED);
+                capture_unforwardable(
+                    &shared,
+                    listener_port(&tls, &shared),
+                    &b,
+                    443,
+                    true,
+                    MALFORMED,
+                );
                 return;
             }
             Err(e) => {
@@ -1129,8 +1169,8 @@ fn stream_head_reusable(head: &[u8], method: &str) -> bool {
 /// reached interface, not the shown bind - so the address comes from the
 /// listener set, matched by port. The primary listener binds loopback, so
 /// an unmatched port is "127.0.0.1:<port>". A stream with no socket of its
-/// own (an HTTP/2 stream) falls back to this thread's listener port (#880,
-/// #895 review).
+/// own falls back to the main listener's port (#880, #895 review); an
+/// HTTP/2 stream carries its connection's addresses.
 ///
 /// Two listeners can share a port on different binds: the one whose bind is
 /// the address the connection reached wins, then a wildcard bind on that
@@ -1139,7 +1179,7 @@ pub(crate) fn listener_name<S: ProxyIo>(stream: &S, shared: &Shared) -> String {
     let local = stream.conn_addrs().map(|(local, _)| local);
     let port = local
         .map(|a| a.port())
-        .unwrap_or_else(|| listener_port(shared));
+        .unwrap_or_else(|| shared.listen.proxy_port.load(Ordering::SeqCst));
     let reached = local.map(|a| a.ip().to_canonical());
     // The primary listener (always loopback) and the extra listeners, as
     // (bind, port); the primary is not in `listen.all` (#1095 review).
@@ -1333,7 +1373,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     // Input for InterceptedHttpMessage.listenerInterface (#880),
     // sourceIpAddress and destinationIpAddress (#885). The destination is
     // where the exchange really goes, after a listener redirect.
-    let (up_host, up_port) = upstream_target(shared, &host, port);
+    let (up_host, up_port) = upstream_target(shared, listener_port(&*stream, shared), &host, port);
     let mut ann = webprobe_support::ext::Annotations {
         listener: listener_name(stream, shared),
         source_ip: client_ip(stream),
@@ -1368,7 +1408,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             None,
             default_port,
             use_tls,
-            listener_port(shared),
+            listener_port(&*stream, shared),
             was_edited,
             &ann,
             Originals {
@@ -1395,7 +1435,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                 None,
                 default_port,
                 use_tls,
-                listener_port(shared),
+                listener_port(&*stream, shared),
                 was_edited,
                 &ann,
                 Originals {
@@ -1426,7 +1466,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             None,
             default_port,
             use_tls,
-            listener_port(shared),
+            listener_port(&*stream, shared),
             was_edited,
             &ann,
             Originals {
@@ -1461,7 +1501,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             None,
             default_port,
             use_tls,
-            listener_port(shared),
+            listener_port(&*stream, shared),
             was_edited,
             &ann,
             Originals {
@@ -1532,7 +1572,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             Some(done.note),
             default_port,
             use_tls,
-            listener_port(shared),
+            listener_port(&*stream, shared),
             was_edited,
             &ann,
             done.stored,
@@ -1631,7 +1671,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                     None,
                     default_port,
                     use_tls,
-                    listener_port(shared),
+                    listener_port(&*stream, shared),
                     was_edited,
                     &ann,
                     Originals {
@@ -1690,7 +1730,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                     incomplete_note,
                     default_port,
                     use_tls,
-                    listener_port(shared),
+                    listener_port(&*stream, shared),
                     was_edited,
                     &ann,
                     true,
@@ -1713,7 +1753,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                     None,
                     default_port,
                     use_tls,
-                    listener_port(shared),
+                    listener_port(&*stream, shared),
                     was_edited,
                     &ann,
                     Originals {
@@ -1754,7 +1794,7 @@ pub fn upstream_and_deliver<S: ProxyIo>(
                 Some(note),
                 default_port,
                 use_tls,
-                listener_port(shared),
+                listener_port(&*stream, shared),
                 was_edited,
                 &ann,
                 Originals {

@@ -245,7 +245,6 @@ pub struct SendContext {
     pub(crate) http2: Option<Http2Choice>,
     pub(crate) sni: Option<String>,
     pub(crate) in_session: bool,
-    pub(crate) listener_port: Option<u16>,
     /// A longest wait for response data on an HTTP/1 connection for this one
     /// send, in milliseconds (an extension's `withResponseTimeout`). It is
     /// set on an explicit context only: it is not a thread-local and
@@ -272,7 +271,6 @@ impl SendContext {
             // Set only on the explicit context of a session-handling send
             // (a macro, a validation request); never carried by a thread.
             in_session: false,
-            listener_port: LISTENER_PORT.with(|p| p.get()),
             response_timeout_ms: None,
             extension_send: false,
             task_run: super::TASK_RUN.with(|r| r.borrow().clone()),
@@ -314,9 +312,6 @@ impl SendContext {
     pub fn install(&self) -> SendContextGuard {
         SendContextGuard {
             _tool: ToolScope(TOOL.with(|t| t.replace(self.tool))),
-            _listener_port: ListenerPortScope(
-                LISTENER_PORT.with(|p| p.replace(self.listener_port)),
-            ),
             _task_run: super::TaskRunScope(
                 super::TASK_RUN.with(|r| r.replace(self.task_run.clone())),
             ),
@@ -328,18 +323,8 @@ impl SendContext {
 /// Restores the thread's own send context when dropped.
 pub struct SendContextGuard {
     _tool: ToolScope,
-    _listener_port: ListenerPortScope,
     _task_run: super::TaskRunScope,
     _timeouts: super::TaskTimeouts,
-}
-
-/// Restores the thread's previous listener port when dropped.
-struct ListenerPortScope(Option<u16>);
-
-impl Drop for ListenerPortScope {
-    fn drop(&mut self) {
-        LISTENER_PORT.with(|p| p.set(self.0));
-    }
 }
 
 pub fn log_tool_exchange(

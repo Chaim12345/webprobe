@@ -5280,7 +5280,7 @@ fn listener_name_is_the_listeners_configured_bind() {
     // binds.
     assert_eq!(
         engine::listener_name(&NoSocket, &shared),
-        format!("127.0.0.1:{}", listener_port(&shared))
+        format!("127.0.0.1:{}", listener_port(&NoSocket, &shared))
     );
 }
 
