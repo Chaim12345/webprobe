@@ -753,29 +753,12 @@ fn stop_session_work(app: &mut App) {
     webprobe_core::ws_repeater::forget_all(&app.shared);
     app.eng.compare.stop();
     // Scan tasks still open are dropped in favour of the project's, and a
-    // scan in flight is told to stop and given a moment to: what it finds
-    // after the switch would land in the new project's issue list.
-    let open: Vec<u64> = app
-        .shared
-        .tasks
-        .lock()
-        .iter()
-        .filter(|t| t.state.is_open())
-        .map(|t| t.id)
-        .collect();
-    for id in open {
-        crate::tasks::cancel(&app.shared, id);
-    }
-    if app.shared.scan.is_busy() {
-        app.shared.scan.run().stop.store(true, Ordering::SeqCst);
-        app.shared.scan.run().paused.store(false, Ordering::SeqCst);
-        // Requests blocked on a slow server end now, so the scan does not
-        // outlive the switch (AR-06).
-        crate::net::abort_scanner_sends(&app.shared);
-        if !app.shared.scan.wait_idle(Some(SCAN_STOP_WAIT)) {
-            app.shared
-                .log("Project switch: a scan was still stopping when the project was replaced");
-        }
+    // scan in flight is told to stop and given a moment to. #1482: what a
+    // task still finds after the switch, even past the wait, is dropped
+    // instead of landing in the new project's issues, site map or Logger.
+    if !crate::tasks::fence_for_project_switch(&app.shared, SCAN_STOP_WAIT) {
+        app.shared
+            .log("Project switch: a scan was still stopping when the project was replaced");
     }
 }
 

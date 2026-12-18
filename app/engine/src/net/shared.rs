@@ -267,6 +267,10 @@ impl Shared {
     /// Add crawl-only site map items (Target), bodies in the on-disk store
     /// like Proxy history.
     pub fn add_crawl_items(&self, items: impl IntoIterator<Item = HistEntry>) {
+        // #1482: a replaced project's crawl adds nothing to the opened one.
+        if self.scan.fenced(None) {
+            return;
+        }
         self.crawl.items.extend(items);
     }
 

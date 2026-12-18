@@ -44,6 +44,10 @@ pub fn add_passive_issues(shared: &Shared, issues: Vec<ScanIssue>) {
 /// task's (#1105), so `Audit.issues()` lists them. An issue merged into one
 /// already listed was not new to this task and is not recorded.
 pub fn add_passive_issues_owned(shared: &Shared, mut issues: Vec<ScanIssue>, owner: Option<u64>) {
+    // #1482: a replaced project's scan reports nothing into the opened one.
+    if shared.scan.fenced(owner) {
+        return;
+    }
     // WebProbe-only passive checks (no Burp KnowledgeBase entry) stay off
     // unless Settings > Scanner > "WebProbe extra checks" is on, so the
     // default issue list is the one Burp would produce.

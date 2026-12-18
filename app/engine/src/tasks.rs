@@ -515,6 +515,38 @@ pub fn engine_paused(shared: &Shared) -> bool {
     shared.scan.engine_paused.load(Ordering::SeqCst)
 }
 
+/// End the outgoing project's scan work before another project replaces
+/// it (#1482). Every task run is fenced off first, so whatever a task
+/// still reports after the switch (its issues, crawl items and Logger
+/// rows) is dropped, even when it outlasts `wait`. Then the open tasks are
+/// cancelled, a scan outside the queue is told to stop, blocked sends are
+/// aborted, and the scans are given `wait` to stop. False when one was
+/// still stopping at the end.
+pub fn fence_for_project_switch(shared: &Shared, wait: std::time::Duration) -> bool {
+    let fenced = shared.scan.fence_task_runs();
+    let open: Vec<u64> = shared
+        .tasks
+        .lock()
+        .iter()
+        .filter(|t| t.state.is_open())
+        .map(|t| t.id)
+        .collect();
+    for id in open {
+        cancel(shared, id);
+    }
+    if !shared.scan.is_busy() {
+        return true;
+    }
+    let default = shared.scan.default_run();
+    if default.is_busy() {
+        default.stop.store(true, Ordering::SeqCst);
+        default.paused.store(false, Ordering::SeqCst);
+    }
+    // Requests blocked on a slow server end now (AR-06).
+    crate::net::abort_scanner_sends(shared);
+    shared.scan.wait_runs_idle(&fenced, wait)
+}
+
 /// Remove a finished or cancelled task from the list.
 pub fn remove(shared: &Shared, id: u64) {
     let removed = {
@@ -1930,5 +1962,62 @@ mod tests {
             .unwrap();
         assert_eq!((t.done, t.total), (1, Some(1)));
         assert!(hits.load(Ordering::SeqCst) > 0);
+    }
+
+    /// #1482: a project switch fences off the outgoing task runs. What a
+    /// task's thread still writes after the switch, even past the wait
+    /// (inert fake work holding its run, no network), is dropped, while the
+    /// live audit's writes (no task run) still land.
+    #[test]
+    fn a_fenced_task_run_writes_nothing_after_a_project_switch() {
+        let shared = Shared::in_memory();
+        let issue = |name: &str| webprobe_support::issues::ScanIssue {
+            name: name.into(),
+            ..webprobe_support::issues::ScanIssue::default()
+        };
+        let run = shared.scan.open_task_run(9001);
+        let (held_tx, held_rx) = std::sync::mpsc::channel();
+        let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
+        let worker = {
+            let shared = Arc::clone(&shared);
+            let run = Arc::clone(&run);
+            std::thread::spawn(move || {
+                let _in_run = crate::net::enter_task_run(run);
+                let _claim = webprobe_scan_state::scan_run::try_claim(&shared.scan).expect("claim");
+                crate::scan::add_issues(&shared, vec![issue("before")]);
+                held_tx.send(()).unwrap();
+                // The fake scan ignores its stop and outlives the wait.
+                go_rx.recv().unwrap();
+                crate::scan::add_issues(&shared, vec![issue("after")]);
+                shared.add_crawl_items([HistEntry::default()]);
+            })
+        };
+        held_rx.recv().unwrap();
+        assert!(
+            !fence_for_project_switch(&shared, Duration::from_millis(50)),
+            "the fake scan is still holding its run"
+        );
+        assert!(
+            run.stop.load(Ordering::SeqCst),
+            "the fenced run was told to stop"
+        );
+        // The live proxy audit (a thread with no task run) still reports.
+        crate::scan::add_issues(&shared, vec![issue("live")]);
+        // A Collaborator finding owned by the fenced task is dropped.
+        crate::scan::add_owned_issues(&shared, vec![(issue("oob"), Some(9001))]);
+        go_tx.send(()).unwrap();
+        worker.join().unwrap();
+        let names: Vec<String> = shared
+            .issues
+            .lock()
+            .iter()
+            .map(|i| i.name.clone())
+            .collect();
+        assert_eq!(names, ["before", "live"]);
+        assert!(
+            shared.crawl.items.snapshot().is_empty(),
+            "no crawl item from the fenced run"
+        );
+        assert!(!shared.scan.is_busy());
     }
 }
