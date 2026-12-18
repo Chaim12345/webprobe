@@ -35,6 +35,148 @@ const GENERATOR_ITEM_MAX_BYTES: usize = 64;
 /// The longest text argument of a processing rule.
 const PROCESSING_TEXT_MAX_BYTES: usize = 256;
 
+/// The most requests a recursive grep walk may be asked for: it cannot be
+/// counted ahead, so the caller names a bound.
+const RECURSIVE_MAX_REQUESTS: usize = INTRUDER_MAX_PAYLOADS;
+/// The longest extracted value a recursive grep carries, Burp's default
+/// Grep - Extract cut.
+const RECURSIVE_EXTRACT_MAX_DEFAULT: usize = 100;
+
+/// A payload set that is not a list made ahead: it takes another
+/// position's payload, or it is driven by the responses.
+#[derive(Debug, Clone)]
+enum Special {
+    /// `copy_other`: the payload of another (1-based) position.
+    Copy(usize),
+    /// `recursive_grep`: each payload is extracted from the previous
+    /// response; the walk sends at most `max_requests` requests.
+    Recursive {
+        initial: String,
+        extract: crate::intruder_run::GrepExtract,
+        stop_on_duplicate: bool,
+        max_requests: usize,
+    },
+}
+
+/// `copy_other` (`from_position`, 1-based) or `recursive_grep`
+/// (`initial`, `extract` as `{regex}` with one capture group or
+/// `{after, until}`, optional `case_sensitive`, `exclude_headers`,
+/// `max_len`, `stop_on_duplicate` and the walk's bound `max_requests`).
+/// `None` for every other generator type.
+fn special_set(spec: &serde_json::Value) -> Result<Option<Special>, GeneratorError> {
+    use crate::intruder_run::{ExtractEnd, ExtractItem, ExtractStart, GrepExtract};
+    let text = |v: &serde_json::Value, key: &str| {
+        v.get(key)
+            .and_then(serde_json::Value::as_str)
+            .map(str::to_string)
+    };
+    let flag = |v: &serde_json::Value, key: &str| v.get(key).and_then(serde_json::Value::as_bool);
+    let size = |key: &str| {
+        spec.get(key)
+            .and_then(serde_json::Value::as_u64)
+            .and_then(|n| usize::try_from(n).ok())
+    };
+    match spec.get("type").and_then(serde_json::Value::as_str) {
+        Some("copy_other") => {
+            let from = size("from_position").filter(|n| *n >= 1).ok_or_else(|| {
+                GeneratorError(
+                    "the copy_other generator needs from_position, a position from 1".into(),
+                )
+            })?;
+            Ok(Some(Special::Copy(from)))
+        }
+        Some("recursive_grep") => {
+            let need =
+                |what: &str| GeneratorError(format!("the recursive_grep generator needs {what}"));
+            let initial =
+                text(spec, "initial").ok_or_else(|| need("initial, the first payload"))?;
+            if initial.len() > GENERATED_PAYLOAD_MAX_BYTES {
+                return Err(need(&format!(
+                    "an initial payload of at most {GENERATED_PAYLOAD_MAX_BYTES} bytes"
+                )));
+            }
+            let max_requests = size("max_requests")
+                .filter(|n| (1..=RECURSIVE_MAX_REQUESTS).contains(n))
+                .ok_or_else(|| need(&format!("max_requests, 1 to {RECURSIVE_MAX_REQUESTS}")))?;
+            let extract = spec
+                .get("extract")
+                .filter(|e| e.is_object())
+                .ok_or_else(|| {
+                    need("extract: {regex} with one capture group, or {after, until}")
+                })?;
+            let short =
+                |value: Option<String>, what: &str| -> Result<Option<String>, GeneratorError> {
+                    match value {
+                        Some(v) if v.len() > PROCESSING_TEXT_MAX_BYTES => Err(need(&format!(
+                            "an extract {what} of at most {PROCESSING_TEXT_MAX_BYTES} bytes"
+                        ))),
+                        other => Ok(other),
+                    }
+                };
+            let regex = short(text(extract, "regex"), "regex")?;
+            let after = short(text(extract, "after"), "after")?;
+            let until = short(text(extract, "until"), "until")?;
+            let case_sensitive = flag(extract, "case_sensitive").unwrap_or(false);
+            let item = match (regex, after, until) {
+                (Some(regex), None, None) => {
+                    if regex::Regex::new(&regex)
+                        .map(|r| r.captures_len())
+                        .unwrap_or(0)
+                        < 2
+                    {
+                        return Err(need(
+                            "an extract regex that compiles and has a capture group",
+                        ));
+                    }
+                    ExtractItem {
+                        regex: Some(regex),
+                        case_sensitive,
+                        exclude_headers: flag(extract, "exclude_headers").unwrap_or(false),
+                        ..ExtractItem::default()
+                    }
+                }
+                (None, Some(after), Some(until)) if !after.is_empty() && !until.is_empty() => {
+                    ExtractItem {
+                        start: ExtractStart::After(after),
+                        end: ExtractEnd::Delimiter(until),
+                        regex: None,
+                        case_sensitive,
+                        exclude_headers: flag(extract, "exclude_headers").unwrap_or(false),
+                    }
+                }
+                _ => {
+                    return Err(need(
+                        "extract as either {regex} or non-empty {after, until}, not both",
+                    ));
+                }
+            };
+            let max_len = match extract.get("max_len") {
+                None | Some(serde_json::Value::Null) => RECURSIVE_EXTRACT_MAX_DEFAULT,
+                Some(v) => v
+                    .as_u64()
+                    .and_then(|n| usize::try_from(n).ok())
+                    .filter(|n| (1..=GENERATED_PAYLOAD_MAX_BYTES).contains(n))
+                    .ok_or_else(|| {
+                        need(&format!(
+                            "an extract max_len of 1 to {GENERATED_PAYLOAD_MAX_BYTES}"
+                        ))
+                    })?,
+            };
+            Ok(Some(Special::Recursive {
+                initial,
+                extract: GrepExtract {
+                    enabled: true,
+                    items: vec![item],
+                    max_len,
+                },
+                stop_on_duplicate: flag(spec, "stop_on_duplicate").unwrap_or(true),
+                max_requests,
+            }))
+        }
+        _ => Ok(None),
+    }
+}
+
 /// Why a `payload_generators` entry was refused, in words for the caller.
 #[derive(Debug)]
 struct GeneratorError(String);
@@ -776,6 +918,9 @@ pub fn attack(
         .and_then(serde_json::Value::as_array)
         .map(|a| a.iter().map(strings).collect())
         .unwrap_or_default();
+    // A `copy_other` or `recursive_grep` generator's set, by index; None
+    // for a list made ahead.
+    let mut special: Vec<Option<Special>> = Vec::new();
     // `payload_generators` builds each set here, in place of both.
     if args
         .get("payload_generators")
@@ -794,8 +939,20 @@ pub fn attack(
     {
         sets.clear();
         for spec in generators {
+            match special_set(spec) {
+                Ok(Some(special_set)) => {
+                    sets.push(Vec::new());
+                    special.push(Some(special_set));
+                    continue;
+                }
+                Ok(None) => {}
+                Err(e) => return reject("bad_args", format!("intruder.attack: {e}")),
+            }
             match generated_set(spec) {
-                Ok(set) => sets.push(set),
+                Ok(set) => {
+                    sets.push(set);
+                    special.push(None);
+                }
                 Err(e) => return reject("bad_args", format!("intruder.attack: {e}")),
             }
         }
@@ -810,6 +967,7 @@ pub fn attack(
         }
         sets.push(payloads);
     }
+    special.resize(sets.len(), None);
     if sets.iter().any(|s| s.len() > INTRUDER_MAX_PAYLOADS) {
         return reject(
             "bad_args",
@@ -835,10 +993,27 @@ pub fn attack(
             );
         }
         Some(serde_json::Value::Array(specs)) if specs.len() <= 32 => {
-            sets = match processing_rules(specs).and_then(|rules| processed_sets(sets, &rules)) {
-                Ok(sets) => sets,
-                Err(e) => return reject("bad_args", format!("intruder.attack: {e}")),
-            };
+            // The rules run on the lists made ahead; a copied payload is
+            // the source position's as placed, and a recursive grep's
+            // payloads come from responses.
+            let lists: Vec<Vec<String>> = sets
+                .iter()
+                .zip(&special)
+                .filter(|(_, sp)| sp.is_none())
+                .map(|(set, _)| set.clone())
+                .collect();
+            let mut lists =
+                match processing_rules(specs).and_then(|rules| processed_sets(lists, &rules)) {
+                    Ok(lists) => lists.into_iter(),
+                    Err(e) => return reject("bad_args", format!("intruder.attack: {e}")),
+                };
+            for (set, sp) in sets.iter_mut().zip(&special) {
+                if sp.is_none()
+                    && let Some(next) = lists.next()
+                {
+                    *set = next;
+                }
+            }
         }
         Some(_) => {
             return reject(
@@ -858,20 +1033,61 @@ pub fn attack(
             "the template marks no position: put the value to replace between § marks".into(),
         );
     }
-    let lens: Vec<usize> = sets.iter().map(Vec::len).collect();
-    let needed = match intruder::count(kind, positions, &lens) {
-        Some(n) if sets.len() >= kind.sets_needed(positions) => n,
-        _ => {
-            return reject(
-                "bad_args",
-                format!(
-                    "a {} attack on {positions} position(s) needs {} payload set(s); {} given",
-                    kind.label(),
-                    kind.sets_needed(positions),
-                    sets.len()
-                ),
-            );
-        }
+    if sets.len() < kind.sets_needed(positions) {
+        return reject(
+            "bad_args",
+            format!(
+                "a {} attack on {positions} position(s) needs {} payload set(s); {} given",
+                kind.label(),
+                kind.sets_needed(positions),
+                sets.len()
+            ),
+        );
+    }
+    let sources: Vec<intruder::PayloadSource> = sets
+        .iter()
+        .zip(&special)
+        .map(|(set, sp)| match sp {
+            None => intruder::PayloadSource::SimpleList { items: set.clone() },
+            Some(Special::Copy(from)) => intruder::PayloadSource::CopyOtherPayload {
+                from_position: *from,
+            },
+            Some(Special::Recursive {
+                initial,
+                stop_on_duplicate,
+                ..
+            }) => intruder::PayloadSource::RecursiveGrep {
+                initial: initial.clone(),
+                extract_index: 0,
+                stop_on_duplicate: *stop_on_duplicate,
+            },
+        })
+        .collect();
+    let specs = match intruder::resolve_specs(&parsed, kind, &sources) {
+        Ok(specs) => specs,
+        Err(e) => return reject("bad_args", format!("intruder.attack: {e}")),
+    };
+    // A recursive grep walk cannot be counted ahead: its bound is the
+    // caller's `max_requests`, and the walk can end sooner.
+    let recursive = special.iter().take(specs.len()).find_map(|sp| match sp {
+        Some(Special::Recursive {
+            extract,
+            max_requests,
+            ..
+        }) => Some((extract.clone(), *max_requests)),
+        _ => None,
+    });
+    let needed = match &recursive {
+        Some((_, max_requests)) => *max_requests,
+        None => match intruder::count_specs(kind, positions, &specs) {
+            Some(n) => n,
+            None => {
+                return reject(
+                    "bad_args",
+                    "intruder.attack: the attack is too large to count".into(),
+                );
+            }
+        },
     };
     if needed > remaining_sends as usize {
         return reject(
@@ -882,9 +1098,14 @@ pub fn attack(
             ),
         );
     }
-    let attacks = match intruder::requests(&parsed, kind, &sets, needed) {
-        Ok(a) => a,
-        Err(e) => return reject("bad_args", format!("intruder.attack: {e}")),
+    let mut walk = intruder::RecursiveWalk::new(kind, &specs);
+    let attacks = if walk.is_some() {
+        Vec::new()
+    } else {
+        match intruder::requests_specs(&parsed, kind, &specs, needed) {
+            Ok(a) => a,
+            Err(e) => return reject("bad_args", format!("intruder.attack: {e}")),
+        }
     };
     let grep = args
         .get("grep")
@@ -909,11 +1130,26 @@ pub fn attack(
     let mut rows = String::new();
     let mut history = Vec::new();
     let mut sent = 0u32;
-    for (i, attack) in attacks.iter().enumerate() {
+    for i in 0..needed {
         if ctx.cancel.load(Ordering::SeqCst) {
             rows.push_str("(cancelled: the rest of the attack was not sent)\n");
             break;
         }
+        let attack = match walk.as_mut() {
+            Some(w) => match w.next_attack(&parsed) {
+                Some(a) => a,
+                None => {
+                    rows.push_str(
+                        "(recursive grep: the walk ended: no value extracted, or a repeat)\n",
+                    );
+                    break;
+                }
+            },
+            None => match attacks.get(i) {
+                Some(a) => a.clone(),
+                None => break,
+            },
+        };
         let k = i + 1;
         let request = util::update_content_length(attack.request.as_bytes());
         let out = send_request(
@@ -949,10 +1185,19 @@ pub fn attack(
                 .map(|e| format!(", exchange #{}", e.id))
                 .unwrap_or_default(),
         ));
+        // The next recursive payload is extracted from this response; no
+        // response ends the walk.
+        if let (Some(w), Some((extract, _))) = (walk.as_mut(), &recursive) {
+            let response = entry
+                .as_ref()
+                .and_then(|e| e.resp_raw.as_deref())
+                .unwrap_or_default();
+            w.feed(&crate::intruder_run::extract_all(extract, response));
+        }
         history.extend(out.history);
         // Wait in short slices so a cancel is seen within one of them.
         let until = std::time::Instant::now() + delay;
-        while k < attacks.len() && !ctx.cancel.load(Ordering::SeqCst) {
+        while k < needed && !ctx.cancel.load(Ordering::SeqCst) {
             let left = until.saturating_duration_since(std::time::Instant::now());
             if left.is_zero() {
                 break;
