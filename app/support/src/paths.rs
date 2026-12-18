@@ -226,7 +226,7 @@ impl Lookup {
         looked.iter().find(|p| p.is_file()).cloned().ok_or(Missing {
             what: "Burp's JWT secret list (Scanner/jwt_secrets.txt)",
             looked,
-            how: "\"JWT weak HMAC secret\" is not checked. Extract resources/ from your burpsuite.jar and set WEBPROBE_BURP_RESOURCES, or set WEBPROBE_JWT_SECRETS to the file.",
+            how: "\"JWT weak HMAC secret\" tries only WebProbe's short built-in list. Extract resources/ from your burpsuite.jar and set WEBPROBE_BURP_RESOURCES, or set WEBPROBE_JWT_SECRETS to the file.",
         })
     }
 

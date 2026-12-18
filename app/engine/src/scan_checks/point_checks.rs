@@ -262,20 +262,191 @@ impl PointCheck for JwtAttacks {
                 ),
             ),
         ];
-        for (name, variants, detail) in attacks {
-            if !cx.runs(name)
-                || !crate::scan_config::run_config(&cx.shared)
+        let enabled = |name: &str| {
+            cx.runs(name)
+                && crate::scan_config::run_config(&cx.shared)
                     .lock()
                     .check_enabled(&jwt_issue_id(name))
-            {
+        };
+        let mut reported: Vec<&str> = Vec::new();
+        for (name, variants, detail) in attacks {
+            if !enabled(name) {
                 continue;
             }
             if let Some(v) = variants.iter().find(|v| accepted(v)) {
+                reported.push(name);
                 cx.report(vec![
                     mk_point(name, "high", "Tentative", &cx.entry, ip, detail).with_evidence(
                         evidence([rec.last(v), rec.last(&token.raw), rec.last(&control)]),
                     ),
                 ]);
+            }
+        }
+        // Further forgeries a verifier can fall for, each enough to show the
+        // signature is not checked: no signature at all, HS256 under a random
+        // key, a "kid" that walks to /dev/null (an empty key) or injects SQL
+        // that selects a key, and a token of dots only.
+        use webprobe_support::jwt as jw;
+        let random_hs = jw::hs256_with(&token, &[], None, rnd_letters(32).as_bytes());
+        let random_hs_accepted = accepted(&random_hs);
+        if enabled("JWT signature not verified")
+            && !reported.contains(&"JWT signature not verified")
+        {
+            let sql_key = rnd_letters(12).to_ascii_lowercase();
+            let mut forged: Vec<(String, &str)> = vec![
+                (jw::without_signature(&token), "with its signature removed"),
+                (random_hs.clone(), "re-signed with HS256 under a random key"),
+                ("..".to_string(), "consisting only of separators (\"..\")"),
+            ];
+            if token.header.contains_key("kid") {
+                forged.push((
+                    jw::hs256_with(
+                        &token,
+                        &[("kid", "../../../../../../../../dev/null".into())],
+                        None,
+                        b"",
+                    ),
+                    "with a \"kid\" header naming /dev/null and signed with an empty key",
+                ));
+                forged.push((
+                    jw::hs256_with(
+                        &token,
+                        &[("kid", format!("x' UNION SELECT '{sql_key}'-- -").into())],
+                        None,
+                        sql_key.as_bytes(),
+                    ),
+                    "with a \"kid\" header that injects SQL selecting a chosen key, and signed with that key",
+                ));
+            }
+            for (v, how) in &forged {
+                let ok = if *v == random_hs {
+                    random_hs_accepted
+                } else {
+                    accepted(v)
+                };
+                if ok {
+                    reported.push("JWT signature not verified");
+                    cx.report(vec![
+                        mk_point(
+                            "JWT signature not verified",
+                            "high",
+                            "Tentative",
+                            &cx.entry,
+                            ip,
+                            format!("The signature of the JWT within the {place} does not appear to be verified correctly by the application. A token {how} was accepted."),
+                        )
+                        .with_evidence(evidence([
+                            rec.last(v),
+                            rec.last(&token.raw),
+                            rec.last(&control),
+                        ])),
+                    ]);
+                    break;
+                }
+            }
+        }
+        let extra = crate::scan_config::run_extra_checks(&cx.shared);
+        // Algorithm confusion: an RS/PS/ES token re-signed with HS256 using
+        // the server's public key as the HMAC secret. Only meaningful when an
+        // HS256 token under a random key is refused.
+        if extra
+            && !random_hs_accepted
+            && enabled(JWT_CONFUSION)
+            && !token.alg().to_ascii_uppercase().starts_with("HS")
+            && !token.alg().eq_ignore_ascii_case("none")
+        {
+            let keys = jwt_public_keys(cx, &token);
+            'keys: for (n, e) in &keys {
+                for (i, secret) in jw::confusion_secrets(n, e).iter().enumerate() {
+                    let v = jw::hs256_with(&token, &[], None, secret);
+                    if accepted(&v) {
+                        let form = [
+                            "PEM text",
+                            "PEM text without its final newline",
+                            "DER (SubjectPublicKeyInfo)",
+                        ][i];
+                        cx.report(vec![
+                            mk_point(
+                                JWT_CONFUSION,
+                                "high",
+                                "Firm",
+                                &cx.entry,
+                                ip,
+                                format!("The JWT within the {place} is signed with {}, but the application also accepts it re-signed with HS256 using the server's RSA public key, as {form}, as the HMAC secret. Anyone who has the public key can forge tokens. A token re-signed with HS256 under a random key was refused.", util::html_encode(&token.alg())),
+                            )
+                            .with_evidence(evidence([
+                                rec.last(&v),
+                                rec.last(&token.raw),
+                                rec.last(&random_hs),
+                            ])),
+                        ]);
+                        break 'keys;
+                    }
+                }
+            }
+        }
+        // Expired tokens: the original's own "exp" is past and the server
+        // still serves it as a success while it refuses the control; or a
+        // token re-signed (under a cracked weak secret) with a past "exp" is
+        // accepted like the original.
+        if extra && enabled(JWT_EXPIRED) {
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs() as i64);
+            let ok_status = |r: &[u8]| (200..400).contains(&status_body(r).0);
+            let control_refused = !ok_status(&control_resp);
+            if token.exp().is_some_and(|exp| exp < now - 60)
+                && ok_status(&cx.baseline.raw)
+                && control_refused
+            {
+                cx.report(vec![
+                    mk_point(
+                        JWT_EXPIRED,
+                        "medium",
+                        "Firm",
+                        &cx.entry,
+                        ip,
+                        format!("The JWT within the {place} expired {} seconds ago (its \"exp\" claim is {}), but the application still accepted it. A token with a corrupted payload was refused.", now - token.exp().unwrap_or(now), token.exp().unwrap_or(0)),
+                    )
+                    .with_evidence(
+                        std::iter::once(ScanEvidence::new(
+                            cx.req.as_bytes(),
+                            Some(&cx.baseline.raw),
+                        ))
+                        .chain(rec.last(&control))
+                        .collect(),
+                    ),
+                ]);
+            } else if control_refused
+                && ok_status(&cx.baseline.raw)
+                && let Some(secret) =
+                    jw::weak_secret(&token, jw::secrets().iter().map(String::as_str))
+                && let Some(mut claims) = token.claims()
+            {
+                claims.insert("exp".into(), (now - 3600).into());
+                let key: &[u8] = if secret.is_empty() {
+                    &[0]
+                } else {
+                    secret.as_bytes()
+                };
+                let v = if token.alg() == "HS256" {
+                    Some(jw::hs256_with(&token, &[], Some(&claims), key))
+                } else {
+                    None
+                };
+                if let Some(v) = v.filter(|v| accepted(v)) {
+                    cx.report(vec![
+                        mk_point(
+                            JWT_EXPIRED,
+                            "medium",
+                            "Firm",
+                            &cx.entry,
+                            ip,
+                            format!("The JWT within the {place} is signed with a well-known HMAC secret. Re-signed with an \"exp\" claim an hour in the past, it was still accepted, so the application does not check token expiry."),
+                        )
+                        .with_evidence(evidence([rec.last(&v), rec.last(&token.raw), rec.last(&control)])),
+                    ]);
+                }
             }
         }
         // Zs83: jku / x5u at a Collaborator URL; Zmir.Zl: High, Certain,
@@ -330,6 +501,91 @@ impl PointCheck for JwtAttacks {
         }
         cx.progress();
     }
+}
+
+/// WebProbe's own JWT issues (Burp has none by these names).
+pub const JWT_CONFUSION: &str = "JWT algorithm confusion";
+pub const JWT_EXPIRED: &str = "JWT expired token accepted";
+
+/// RSA public keys the server may verify `token` with: the token's own
+/// "jwk" header, JWK Sets at the usual paths on the host (fetched once per
+/// host), and JWK Sets or tokens with a "jwk" header in the host's history.
+fn jwt_public_keys(cx: &ScanCtx, token: &webprobe_support::jwt::Jwt) -> Vec<(Vec<u8>, Vec<u8>)> {
+    use webprobe_support::jwt as jw;
+    let mut keys: Vec<(Vec<u8>, Vec<u8>)> = Vec::new();
+    let mut add = |k: Vec<(Vec<u8>, Vec<u8>)>| {
+        for k in k {
+            if !keys.contains(&k) {
+                keys.push(k);
+            }
+        }
+    };
+    if let Some(j) = token.header.get("jwk") {
+        add(jw::rsa_keys_in(j));
+    }
+    let from_body = |body: &[u8]| -> Vec<(Vec<u8>, Vec<u8>)> {
+        let mut out = Vec::new();
+        if let Ok(v) = serde_json::from_slice::<serde_json::Value>(body) {
+            out.extend(jw::rsa_keys_in(&v));
+        }
+        let text = String::from_utf8_lossy(body);
+        for w in text.split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')))
+        {
+            if let Some(t) = jw::Jwt::parse(w)
+                && let Some(j) = t.header.get("jwk")
+            {
+                out.extend(jw::rsa_keys_in(j));
+            }
+        }
+        out
+    };
+    let (scheme, _) = origin_of(cx);
+    let origin = format!("{scheme}://{}:{}", cx.host, cx.port);
+    type Keys = Vec<(Vec<u8>, Vec<u8>)>;
+    static FETCHED: std::sync::OnceLock<
+        webprobe_support::sync::Mutex<std::collections::HashMap<String, Keys>>,
+    > = std::sync::OnceLock::new();
+    let fetched = FETCHED.get_or_init(Default::default);
+    let cached = fetched.lock().get(&origin).cloned();
+    let host_keys = match cached {
+        Some(k) => k,
+        None => {
+            let mut k = Vec::new();
+            for path in JWK_SET_PATHS {
+                if cx.stopped() {
+                    break;
+                }
+                if let Some(resp) = burp_send(cx, &host_request(cx, "GET", path, &[], b""))
+                    && status_body(&resp).0 == 200
+                {
+                    k.extend(jw::rsa_keys_in(
+                        &serde_json::from_slice(status_body(&resp).1).unwrap_or_default(),
+                    ));
+                }
+            }
+            fetched.lock().insert(origin, k.clone());
+            k
+        }
+    };
+    add(host_keys);
+    // Proxy history, and the crawl's and the scan's own fetched items.
+    let mut seen = Vec::new();
+    for store in [&cx.shared.history, &cx.shared.crawl.items] {
+        store.with_rows(|rows| {
+            for e in rows.iter().rev().take(5000) {
+                if e.host == cx.entry.host
+                    && e.port == cx.entry.port
+                    && let Some(r) = &e.resp_raw
+                {
+                    let r = r.to_vec();
+                    seen.extend(from_body(status_body(&r).1));
+                }
+            }
+        });
+    }
+    add(seen);
+    keys.truncate(8);
+    keys
 }
 
 /// Each JWT issue can be switched off on its own in the scan configuration.
