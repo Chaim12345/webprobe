@@ -668,7 +668,28 @@ pub fn xpath_boolean_detection(
             &mut positive_send,
             &mut negative_send,
         ) {
-            return Some((positive, negative, attributes));
+            // A true condition worded another way must answer like the
+            // first on every attribute that told true from false. An
+            // endpoint that hashes or transforms its input answers any
+            // two different values differently, and fails here.
+            let alternate = if positive.contains("not(false())") {
+                positive.replacen("not(false())", "true()", 1)
+            } else {
+                positive.replacen("true()", "not(false())", 1)
+            };
+            let Some(first) = positive_send() else {
+                continue;
+            };
+            let Some(second) = send(&alternate).map(|r| strip_reflection(&r, &alternate)) else {
+                continue;
+            };
+            let (a, b) = (
+                webprobe_variations::fingerprint(&first),
+                webprobe_variations::fingerprint(&second),
+            );
+            if attributes.iter().all(|k| a.get(k) == b.get(k)) {
+                return Some((positive, negative, attributes));
+            }
         }
     }
     None

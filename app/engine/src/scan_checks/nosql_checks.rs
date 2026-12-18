@@ -195,14 +195,19 @@ impl PointCheck for NoSqlInjection {
                     );
                 }
                 // 2. Operator differential, confirmed once.
+                // $eq, $ne, $eq again: the two $eq answers must agree, so
+                // an answer that changes by itself (a random IV, a rate
+                // limit that starts refusing) is not taken for an operator.
                 let differs = |tag: &str| {
-                    let ne = probe(&format!("ne{tag}"), "ne", &r)?;
+                    let marks = ["$ne", "$eq", "%24ne", "%24eq"];
                     let eq = probe(&format!("eq{tag}"), "eq", &r)?;
-                    Some(operator_difference(
-                        &ne,
-                        &eq,
-                        &["$ne", "$eq", "%24ne", "%24eq"],
-                    ))
+                    let ne = probe(&format!("ne{tag}"), "ne", &r)?;
+                    let again = probe(&format!("eq{tag}2"), "eq", &r)?;
+                    Some(
+                        !operator_difference(&eq, &again, &marks)
+                            && operator_difference(&ne, &eq, &marks)
+                            && operator_difference(&ne, &again, &marks),
+                    )
                 };
                 if differs("a") == Some(true) && differs("b") == Some(true) {
                     return report(

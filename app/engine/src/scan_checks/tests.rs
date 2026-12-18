@@ -234,11 +234,9 @@ fn xpath_boolean_detection_requires_a_repeated_true_false_difference() {
         webprobe_variations::Accuracy::Normal,
         "1",
         |payload| {
-            let body = if payload.contains("true()") && !payload.contains("not(true())") {
-                "allowed"
-            } else {
-                "denied"
-            };
+            let truth = (payload.contains("true()") && !payload.contains("not(true())"))
+                || payload.contains("not(false())");
+            let body = if truth { "allowed" } else { "denied" };
             Some(xpath_response(body))
         },
     );
@@ -259,6 +257,23 @@ fn xpath_boolean_detection_requires_a_repeated_true_false_difference() {
     assert!(
         reflected.is_none(),
         "payload reflection alone is not an XPath vulnerability: {reflected:?}"
+    );
+    // An endpoint that answers with a digest of its input tells any two
+    // values apart, true()/false() included.
+    let hashed = xpath_boolean_detection(
+        &baseline,
+        webprobe_variations::Accuracy::Normal,
+        "1",
+        |payload| {
+            let h = payload
+                .bytes()
+                .fold(7u64, |h, b| h.wrapping_mul(31).wrapping_add(b as u64));
+            Some(xpath_response(&format!("digest {h:016x}")))
+        },
+    );
+    assert!(
+        hashed.is_none(),
+        "a digest of the input is not XPath: {hashed:?}"
     );
 }
 
