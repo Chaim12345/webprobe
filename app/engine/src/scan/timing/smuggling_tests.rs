@@ -39,9 +39,13 @@ fn each_technique_shapes_the_header_and_each_variant_the_body() {
     let c = control(REQ, Technique::NoModification);
     let a = attack(&c, Variant::ClTe);
     let (ah, ab) = a.split_once("\r\n\r\n").unwrap();
+    // Content-Length stops after the unfinished chunk's `Z`; `Q` follows
+    // on the wire for a Transfer-Encoding front-end to refuse.
+    let framed = ab.len() - "\r\nQ\r\n\r\n".len();
     assert!(
         ab.ends_with("1\r\nZ\r\nQ\r\n\r\n")
-            && ah.contains(&format!("Content-Length: {}", ab.len()))
+            && ah.ends_with(&format!("Content-Length: {framed}"))
+            && ab[..framed].ends_with("1\r\nZ")
     );
     let t = attack(&c, Variant::TeCl);
     let (th, tb) = t.split_once("\r\n\r\n").unwrap();
