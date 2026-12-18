@@ -53,6 +53,7 @@ pub fn vector_for(issue_name: &str) -> Option<&'static str> {
         "Content type is not specified" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:L/I:N/A:N",
         "Cookie scoped to parent domain" => "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:L/A:N",
         "Cookie without HttpOnly flag set" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:C/C:L/I:N/A:N",
+        "Cookie prefix requirements not met" => "CVSS:3.1/AV:N/AC:H/PR:N/UI:R/S:U/C:L/I:L/A:N",
         "Cookie without SameSite attribute" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:L/A:N",
         "Credit card numbers disclosed" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N",
         "Cross-domain POST" => return None,
@@ -96,6 +97,9 @@ pub fn vector_for(issue_name: &str) -> Option<&'static str> {
         "SMTP header injection" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:N/I:L/A:N",
         "SQL injection" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
         "SQL statement in request parameter" => "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H",
+        "Session cookie without SameSite protection" => {
+            "CVSS:3.1/AV:N/AC:L/PR:N/UI:R/S:U/C:N/I:L/A:N"
+        }
         "SameSite=None cookie without Secure attribute" => {
             "CVSS:3.1/AV:N/AC:H/PR:N/UI:N/S:U/C:L/I:N/A:N"
         }

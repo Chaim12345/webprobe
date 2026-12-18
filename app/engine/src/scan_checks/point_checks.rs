@@ -576,6 +576,17 @@ pub fn strip_reflection(response: &[u8], payload: &str) -> Vec<u8> {
     let stripped = forms
         .iter()
         .fold(response.to_vec(), |acc, form| strip(&acc, form.as_bytes()));
+    // An echo can mix encodings (a 404 page that HTML-escapes quotes as
+    // `&#039;` but leaves the URL's `%20`): decode the common entities and
+    // percent escapes, then strip the plain payload again.
+    let decoded = decode_echo(&stripped);
+    let stripped = if decoded == stripped {
+        stripped
+    } else {
+        [payload.to_string(), payload.replace(' ', "+")]
+            .iter()
+            .fold(decoded, |acc, form| strip(&acc, form.as_bytes()))
+    };
     let parts = util::parse_http(&stripped);
     if util::get_header(&parts.headers, "Content-Length").is_none() {
         return stripped;
@@ -591,6 +602,51 @@ pub fn strip_reflection(response: &[u8], payload: &str) -> Vec<u8> {
     }
     out.extend_from_slice(b"\r\n");
     out.extend_from_slice(body);
+    out
+}
+
+/// `bytes` with percent escapes and the HTML entities an escaper writes for
+/// quotes, ampersands and angle brackets decoded (decimal or hex, any
+/// number of leading zeros). For comparing echoes only.
+fn decode_echo(bytes: &[u8]) -> Vec<u8> {
+    fn hex(b: u8) -> Option<u8> {
+        (b as char).to_digit(16).map(|d| d as u8)
+    }
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if b == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(h), Some(l)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+        {
+            out.push(h * 16 + l);
+            i += 3;
+            continue;
+        }
+        if b == b'&'
+            && let Some(len) = bytes[i..].iter().take(12).position(|&c| c == b';')
+        {
+            let ent = String::from_utf8_lossy(&bytes[i + 1..i + len]).to_ascii_lowercase();
+            let ch = match ent.as_str() {
+                "apos" => Some(b'\''),
+                "quot" => Some(b'"'),
+                "amp" => Some(b'&'),
+                "lt" => Some(b'<'),
+                "gt" => Some(b'>'),
+                e if e.starts_with("#x") => u8::from_str_radix(&e[2..], 16).ok(),
+                e if e.starts_with('#') => e[1..].parse::<u8>().ok(),
+                _ => None,
+            };
+            if let Some(c) = ch.filter(u8::is_ascii) {
+                out.push(c);
+                i += len + 1;
+                continue;
+            }
+        }
+        out.push(b);
+        i += 1;
+    }
     out
 }
 
