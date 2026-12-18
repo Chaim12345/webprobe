@@ -171,6 +171,7 @@ pub static REQUEST_CHECKS: &[&dyn RequestCheck] = &[
     &BackupFile,
     &GraphqlEndpointDiscovered,
     &cache::WebCachePoisoning,
+    &cache::UnkeyedInputPoisoning,
     &cache::WebCacheDeception,
     // #1419: last, so no existing check changes its place in the order.
     &ClientSideDesync,
