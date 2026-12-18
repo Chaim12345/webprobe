@@ -3985,6 +3985,8 @@ fn guestbook(post_only: bool) -> (u16, std::sync::Arc<std::sync::atomic::AtomicU
     let hits = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let h = hits.clone();
     let comments = std::sync::Arc::new(webprobe_support::sync::Mutex::new(Vec::<String>::new()));
+    // One stored value, as a session field holds it (POST /prefs, GET /mine).
+    let slot = std::sync::Arc::new(webprobe_support::sync::Mutex::new(String::from("hi")));
     std::thread::spawn(move || {
         for stream in listener.incoming() {
             let Ok(mut s) = stream else { continue };
@@ -4025,6 +4027,15 @@ fn guestbook(post_only: bool) -> (u16, std::sync::Arc<std::sync::atomic::AtomicU
                     comments.lock().push(c);
                 }
                 Some("<html><body>thanks</body></html>".to_string())
+            } else if head.starts_with("POST /prefs") {
+                // Every submission replaces the one stored value with c,
+                // whichever field the scanner changed.
+                if let Some(c) = field("c=") {
+                    *slot.lock() = c.split('&').next().unwrap_or("").to_string();
+                }
+                Some("<html><body>saved</body></html>".to_string())
+            } else if head.starts_with("GET /mine") {
+                Some(format!("<html><body><p>{}</p></body></html>", slot.lock()))
             } else if head.starts_with("GET /recent") {
                 // Only the eight newest comments, as a "latest" box does.
                 let c = comments.lock();
@@ -4368,6 +4379,35 @@ fn stored_input_pairs_through_a_page_that_shows_only_the_newest_entries() {
             .iter()
             .any(|i| i.path == "/comment"),
         "stored XSS from stage A4"
+    );
+}
+
+/// The stored value is a single slot that every submission replaces
+/// (a session field: DVWA high's session-input.php). Putting back the
+/// token of c, then the token of d with c's original value, would leave
+/// the original in the slot; each point is put back and looked for on
+/// its own, so the pair forms.
+#[test]
+fn stored_input_pairs_through_a_single_slot_store() {
+    let (port, _) = guestbook(false);
+    let shared = Shared::in_memory();
+    run_task(
+        &shared,
+        vec![
+            guestbook_entry(port, "POST", "/prefs", "c=hi&d=x"),
+            guestbook_entry(port, "GET", "/mine", ""),
+        ],
+    );
+    let pairs = last_task(&shared).stored.pairs();
+    assert!(
+        pairs.iter().any(|p| p.point.name == "c"
+            && p.item.url().ends_with("/prefs")
+            && p.retrieval.url().ends_with("/mine")),
+        "pairs: {:?}",
+        pairs
+            .iter()
+            .map(|p| (p.item.url(), p.point.name.clone(), p.retrieval.url()))
+            .collect::<Vec<_>>()
     );
 }
 

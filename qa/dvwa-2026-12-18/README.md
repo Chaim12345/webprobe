@@ -60,3 +60,15 @@ Same modules, same build, Burp's checks only (65 and 68 seconds).
 - **Burp column:** needs a Burp run on the same requests.
 - **Juice Shop:** not downloaded or run yet.
 - **AI and broken-access-control modules:** need a model or a second identity.
+
+## Why the high-level second-order SQL injection is still missed
+
+`/vulnerabilities/sqli/` at high reads the id from the session that
+`session-input.php` sets, but prints only rows that match a user. A
+random marker such as `wptok123` therefore never shows up on the page,
+so stored-input tracking cannot link the two pages, and the second-order
+SQL injection stage never gets a pair to test. Re-planting one point at
+a time (the change in this PR, for single-slot stores) does not help
+here. Detecting it needs a pairing signal other than an echoed marker,
+for example planting a value that is known to match a row (`1`) and
+watching for the row's text. That is left open.

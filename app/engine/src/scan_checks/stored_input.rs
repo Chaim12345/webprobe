@@ -806,7 +806,23 @@ pub fn sweep_retrievals(shared: &Arc<Shared>, collect_gen: u64) {
         sweep_once(shared, collect_gen);
         return;
     }
-    if storing.len().saturating_mul(pages) <= SWEEP_ROUND_BUDGET {
+    // One point at a time while affordable: each injection request keeps
+    // the item's other parameters at their original values, so putting back
+    // a second point of the same item rewrites a single-slot store (a
+    // session value, a "last search" field) with the original value and
+    // loses the first point's token (DVWA high's session-input.php).
+    if injections.len().saturating_mul(pages) <= SWEEP_ROUND_BUDGET {
+        for (item, request) in &injections {
+            if shared.scan.run().stop.load(Ordering::SeqCst) {
+                return;
+            }
+            if let Some(item) = shared.scan.run().stored.item(*item) {
+                let _ = send_one(shared, item.https, &item.host, item.port, request);
+                bump_progress(shared);
+            }
+            sweep_once(shared, collect_gen);
+        }
+    } else if storing.len().saturating_mul(pages) <= SWEEP_ROUND_BUDGET {
         for item in storing {
             if shared.scan.run().stop.load(Ordering::SeqCst) {
                 return;
@@ -821,8 +837,9 @@ pub fn sweep_retrievals(shared: &Arc<Shared>, collect_gen: u64) {
 }
 
 /// Most page requests [`sweep_retrievals`] spends on asking after each
-/// storing item (storing items times pages); past it the pages are asked
-/// once, after every token is back.
+/// stored point (points times pages), then after each storing item (items
+/// times pages); past both the pages are asked once, after every token is
+/// back.
 const SWEEP_ROUND_BUDGET: usize = 2000;
 
 fn retrievable(item: &webprobe_stored::stored::Item) -> bool {
