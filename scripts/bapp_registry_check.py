@@ -47,6 +47,8 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
+import urllib.error
 import urllib.request
 
 CURRENTLIST = "https://portswigger.net/bappstore/currentlist"
@@ -63,11 +65,26 @@ def load_registry(path):
     return data["bapps"]
 
 
+def fetch_with_retry(url, tries=4):
+    """GET `url`, retrying a refusal or a dropped connection: the store
+    answers several survey jobs started at once with a 403 now and then."""
+    req = urllib.request.Request(url, headers={"User-Agent": "webprobe-bapp-registry-check"})
+    for attempt in range(tries):
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                return r.read().decode("utf-8", "replace")
+        except (urllib.error.HTTPError, urllib.error.URLError, TimeoutError) as e:
+            if attempt == tries - 1:
+                raise
+            wait = 10 * 2**attempt
+            print(f"store list fetch failed ({e}); retrying in {wait}s", file=sys.stderr)
+            time.sleep(wait)
+
+
 def fetch_currentlist(path=None):
     """Return {uuid: fields} from the store list (base64 entries)."""
     if path is None:
-        with urllib.request.urlopen(CURRENTLIST, timeout=60) as r:
-            raw = r.read().decode("utf-8", "replace")
+        raw = fetch_with_retry(CURRENTLIST)
     else:
         with open(path) as f:
             raw = f.read()
