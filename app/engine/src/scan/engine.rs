@@ -128,7 +128,11 @@ pub fn start_active_scan_collecting(
         Ordering::SeqCst,
     );
     shared.scan.run().done.store(0, Ordering::SeqCst);
-    shared.scan.run().stop.store(false, Ordering::SeqCst);
+    // A parallel item worker's run shares its batch's stop token: clearing
+    // it here could undo a Stop pressed while another item was starting.
+    if shared.scan.run().parent.is_none() {
+        shared.scan.run().stop.store(false, Ordering::SeqCst);
+    }
     shared.scan.direct.store(
         shared.scan.running_task.load(Ordering::SeqCst) == 0,
         Ordering::SeqCst,
@@ -1299,6 +1303,12 @@ fn crawl_run(
     // #1154: a login's landing page joins the start URLs.
     let mut starts: Vec<String> = start_urls.to_vec();
     let mut next = 0;
+    // Every start URL is crawled first, then everything found is audited in
+    // one batch, as Burp's crawl-and-audit task does: the batch can audit
+    // several items at once and lets the client-side desync pause run on
+    // beside the rest, which a batch per start URL (one or two items each)
+    // could not.
+    let mut pending: Vec<HistEntry> = Vec::new();
     while next < starts.len() {
         let url = &starts[next].clone();
         next += 1;
@@ -1455,9 +1465,13 @@ fn crawl_run(
             }
             continue;
         }
-        if !audit_items(shared, items, collect_gen) {
+        pending.extend(items);
+        if shared.scan.run().stop.load(Ordering::SeqCst) {
             return;
         }
+    }
+    if !crawl_only && !audit_items(shared, pending, collect_gen) {
+        return;
     }
     shared.event(
         Level::Info,
@@ -1569,6 +1583,22 @@ fn session_upkeep(shared: &Shared, e: &HistEntry) -> Option<crate::crawl_login::
     (!login_page).then_some(creds)
 }
 
+/// How many items a batch audits at once: a third of the scan's request
+/// limit (Burp's default pool of 10 gives 3), at most 8, never more than
+/// the items. One when the run keeps a login session up, whose re-login
+/// after a lost session assumes one item at a time.
+fn parallel_items(shared: &Shared, items: usize) -> usize {
+    let config = crate::scan_config::run_config(shared);
+    let config = config.lock();
+    if config.crawl.login.is_some() && config.maintain_session {
+        return 1;
+    }
+    drop(config);
+    (shared.scan_cfg.concurrency() / 3)
+        .clamp(1, 8)
+        .min(items.max(1))
+}
+
 /// The crawl and audit time limit is up: logged once per check that stops.
 fn out_of_time(shared: &Shared) -> bool {
     let up = crate::scan_config::run_config(shared)
@@ -1605,7 +1635,7 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
         .iter()
         .map(|e| (e.host.clone(), e.port, e.path.clone()))
         .collect();
-    let mut fetched = known.clone();
+    let fetched = known.clone();
     let audited: Vec<HistEntry> = items
         .into_iter()
         .filter(|e| crate::crawl::auditable(e) || crate::crawl::referenced_static(e, &static_refs))
@@ -1618,11 +1648,14 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
             r.active = Some(super::audit_record::Phase::Queued);
         });
     }
-    let mut outcomes = crate::tasks::ItemErrors::default();
+    let outcomes = webprobe_support::sync::Mutex::new(crate::tasks::ItemErrors::default());
+    let fetched = webprobe_support::sync::Mutex::new(fetched);
     // The client-side desync pause runs on while the next items are audited;
     // this waits for it before the batch returns.
     let _beside = checks::defer_beside_checks(shared);
-    for e in audited {
+    // One item's passive and active audit; false when the run was stopped
+    // or is out of time.
+    let audit_one = |e: HistEntry| -> bool {
         if shared.scan.run().stop.load(Ordering::SeqCst) || out_of_time(shared) {
             return false;
         }
@@ -1632,7 +1665,7 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
         // S-04: the page's external scripts first, so the page is
         // analysed with them.
         let mut passive = Vec::new();
-        for script in missing_scripts(shared, &e, &mut fetched) {
+        for script in missing_scripts(shared, &e, &mut fetched.lock()) {
             passive.extend(passive_check_for(shared, &script));
             shared.add_crawl_items(std::iter::once(script));
         }
@@ -1660,7 +1693,9 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
         start_active_scan_collecting(shared.clone(), e, &oob, &smtp, collect_gen);
         // start_active_scan claims the scanner before it returns.
         shared.scan.wait_idle(None);
-        outcomes.record(shared, shared.scan.current_task(), &again);
+        outcomes
+            .lock()
+            .record(shared, shared.scan.current_task(), &again);
         if let Some(creds) = session
             && !shared.scan.run().stop.load(Ordering::SeqCst)
             && crate::crawl_login::session_lost(shared, &again, &creds)
@@ -1681,7 +1716,52 @@ fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) ->
             start_active_scan_collecting(shared.clone(), retry, &oob, &smtp, collect_gen);
             shared.scan.wait_idle(None);
         }
+        true
+    };
+    let workers = parallel_items(shared, audited.len());
+    if workers <= 1 {
+        for e in audited {
+            if !audit_one(e) {
+                return false;
+            }
+        }
+    } else {
+        // Several items at once, each worker in a run of its own (its own
+        // busy flag, progress and failure flag) that shares the batch's
+        // stop token and stored-input store. The scan request pool still
+        // caps the requests in flight across all of them.
+        let queue = webprobe_support::sync::Mutex::new(std::collections::VecDeque::from(audited));
+        let parent = shared.scan.run();
+        let context = crate::net::SendContext::capture();
+        let cut_short = std::sync::atomic::AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    let _worker = webprobe_support::util::enter_worker("scan-items");
+                    let _context = context.install();
+                    let child = parent.child();
+                    let _run = crate::net::enter_task_run(Arc::clone(&child));
+                    loop {
+                        let Some(e) = queue.lock().pop_front() else {
+                            break;
+                        };
+                        let ok = audit_one(e);
+                        parent
+                            .errors
+                            .fetch_add(child.errors.swap(0, Ordering::SeqCst), Ordering::SeqCst);
+                        if !ok {
+                            cut_short.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        if cut_short.load(Ordering::SeqCst) {
+            return false;
+        }
     }
+    let mut outcomes = outcomes.into_inner();
     // scanner.error_handling.number_of_follow_up_passes: the failed items'
     // active audit again, once the others are done.
     for _ in 0..outcomes.follow_up_passes(shared) {

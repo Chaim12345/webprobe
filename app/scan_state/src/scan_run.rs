@@ -83,7 +83,7 @@ pub struct TaskRun {
     pub done: AtomicUsize,
     /// The stored-input store (pass A4): what this run submitted, to be
     /// looked for in later responses of the same run.
-    pub stored: webprobe_stored::stored::StoredInputs,
+    pub stored: Arc<webprobe_stored::stored::StoredInputs>,
     /// Scanner requests of this run that got no response (#661).
     pub errors: AtomicUsize,
     /// The last audit item this run finished failed
@@ -93,12 +93,38 @@ pub struct TaskRun {
     /// The run belongs to a replaced project (#1482): its threads' writes
     /// (issues, crawl items, Logger rows) are dropped.
     pub fenced: AtomicBool,
+    /// The run this one audits items for, beside its other children (a
+    /// batch auditing several items at once): it shares that run's stop
+    /// token and stored-input store, and that run's pause holds it too.
+    pub parent: Option<Arc<TaskRun>>,
     /// A scan holds this run (one scan per run at a time).
     busy: Mutex<bool>,
     idle: Condvar,
 }
 
 impl TaskRun {
+    /// A run for one of a batch's parallel item workers: the same task, stop
+    /// token and stored-input store, its own busy flag and progress.
+    pub fn child(self: &Arc<Self>) -> Arc<TaskRun> {
+        Arc::new(TaskRun {
+            id: self.id,
+            stop: Arc::clone(&self.stop),
+            stored: Arc::clone(&self.stored),
+            fenced: AtomicBool::new(self.fenced.load(Ordering::SeqCst)),
+            parent: Some(Arc::clone(self)),
+            ..TaskRun::default()
+        })
+    }
+
+    /// This run, or the run it works for, is paused.
+    pub fn is_paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+            || self
+                .parent
+                .as_ref()
+                .is_some_and(|p| p.paused.load(Ordering::SeqCst))
+    }
+
     pub fn is_busy(&self) -> bool {
         *self.busy.lock()
     }
@@ -204,7 +230,7 @@ impl ScanRun {
     /// Scanner requests of the calling thread's run must wait: task
     /// execution is paused, or the run's own task is.
     pub fn held(&self) -> bool {
-        self.engine_paused.load(Ordering::SeqCst) || self.run().paused.load(Ordering::SeqCst)
+        self.engine_paused.load(Ordering::SeqCst) || self.run().is_paused()
     }
 
     /// Task `id` started running; it is also the `running_task` from now.
@@ -552,5 +578,29 @@ mod stale_stop_tests {
         drop(guard);
         scan.clear_stale_stop();
         assert!(!scan.run().stop.load(Ordering::SeqCst));
+    }
+}
+
+#[cfg(test)]
+mod child_run_tests {
+    use super::*;
+
+    #[test]
+    fn a_child_run_shares_stop_and_pause_but_not_busy() {
+        let parent = Arc::new(TaskRun {
+            id: 7,
+            ..TaskRun::default()
+        });
+        let child = parent.child();
+        assert_eq!(child.id, 7);
+        assert!(Arc::ptr_eq(&child.stored, &parent.stored));
+        parent.stop.store(true, Ordering::SeqCst);
+        assert!(child.stop.load(Ordering::SeqCst));
+        parent.paused.store(true, Ordering::SeqCst);
+        assert!(child.is_paused() && !child.paused.load(Ordering::SeqCst));
+        assert!(child.claim());
+        assert!(!parent.is_busy());
+        child.release();
+        assert!(!child.is_busy());
     }
 }
