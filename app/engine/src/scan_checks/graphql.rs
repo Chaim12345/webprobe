@@ -2796,9 +2796,73 @@ impl PointCheck for SqlErrorInjection {
                 rec.next_after(&hit.payload),
             ]))]);
             pt.sqli_reported = true;
+        } else if crate::scan_config::run_extra_checks(&cx.shared) && !cx.stopped() {
+            // WebProbe extra: an error page that prints the failing SQL
+            // statement with the submitted value inside it.
+            let rand = || random_alnum(8);
+            let mut shown = None;
+            for _ in 0..2 {
+                let payload = format!("{}zq{}", ip.value, rand());
+                let Some(body) = send(&payload) else { break };
+                match sql_statement_with(&body, &payload) {
+                    Some(line) => {
+                        shown.get_or_insert((payload, line));
+                    }
+                    _ => {
+                        shown = None;
+                        break;
+                    }
+                }
+            }
+            if let Some((payload, line)) = shown {
+                let text = format!(
+                    "The {} appears to be vulnerable to SQL injection attacks. The value {} was submitted in the {}, and the response printed an SQL statement that holds it as literal text: <b>{}</b>. The value is placed into the statement rather than bound as a parameter. You should review the application's handling of this input to confirm whether a vulnerability is present.",
+                    ip.describe_short(true),
+                    util::html_encode(&payload),
+                    ip.describe_short(false),
+                    util::html_encode(&line),
+                );
+                let mut i = mk("high", "SQL injection", &cx.entry, text);
+                i.confidence = "Tentative".into();
+                cx.report(vec![i.with_evidence(evidence([rec.last(&payload)]))]);
+                pt.sqli_reported = true;
+            }
         }
         cx.progress();
     }
+}
+
+fn random_alnum(n: usize) -> String {
+    use rand::Rng;
+    let mut rng = rand::thread_rng();
+    (0..n)
+        .map(|_| (b'a' + rng.gen_range(0..26)) as char)
+        .collect()
+}
+
+/// The first response line that reads as an SQL statement (a SELECT, INSERT,
+/// UPDATE or DELETE keyword followed by FROM, INTO, SET or WHERE) and holds
+/// `value` after the keyword.
+pub(crate) fn sql_statement_with(body: &str, value: &str) -> Option<String> {
+    if value.is_empty() {
+        return None;
+    }
+    let lower_value = value.to_ascii_lowercase();
+    body.lines().find_map(|line| {
+        let l = line.to_ascii_lowercase();
+        let kw = ["select ", "insert ", "update ", "delete "]
+            .iter()
+            .filter_map(|k| l.find(k))
+            .min()?;
+        let rest = &l[kw..];
+        let clause = [" from ", " into ", " set ", " where "]
+            .iter()
+            .filter_map(|k| rest.find(k))
+            .min()?;
+        rest[clause..]
+            .contains(&lower_value)
+            .then(|| line.trim().chars().take(300).collect())
+    })
 }
 
 /// Boolean SQL injection, Burp's own payloads (burp.Zppj). Skipped (one
@@ -3424,5 +3488,20 @@ mod file_name_value_tests {
         assert!(!super::file_name_value(".htaccess"));
         assert!(!super::file_name_value("a.b c"));
         assert!(!super::file_name_value("archive.backup1"));
+    }
+}
+
+#[cfg(test)]
+mod sql_statement_with_tests {
+    use super::sql_statement_with;
+
+    #[test]
+    fn a_printed_statement_holding_the_value_is_recognised() {
+        let body = "ERROR:  invalid input syntax for type integer: \"1zqab\"\nSTATEMENT:  SELECT name FROM vehicles WHERE id = '1zqab'\n";
+        assert!(sql_statement_with(body, "1zqab").is_some());
+        let bound = "ERROR:  invalid input syntax for type integer: \"1zqab\"\nSTATEMENT:  SELECT name FROM vehicles WHERE id = $1\n";
+        assert!(sql_statement_with(bound, "1zqab").is_none());
+        assert!(sql_statement_with("Please select 1zqab from the list", "1zqab").is_none());
+        assert!(sql_statement_with("You searched for 1zqab", "1zqab").is_none());
     }
 }
