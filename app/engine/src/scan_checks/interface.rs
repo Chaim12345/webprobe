@@ -184,6 +184,7 @@ pub static REQUEST_CHECKS: &[&dyn RequestCheck] = &[
     &OAuthAuthorization,
     &PasswordResetRequest,
     &PasswordResetFlow,
+    &SessionManagement,
 ];
 
 /// Whether `check` audits `ip` under `config`: the point type suits it,

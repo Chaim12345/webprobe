@@ -470,6 +470,7 @@ fn registry_order_is_pinned() {
             ("active.oauth-authorization", Scope::Request, None),
             ("active.password-reset-request", Scope::Request, None),
             ("active.password-reset-flow", Scope::Request, None),
+            ("active.session-management", Scope::Request, None),
         ]
     );
     let mut ids: Vec<&str> = points
@@ -541,6 +542,7 @@ fn check_issue_names_resolve_to_burp_types() {
         "active.oauth-authorization",
         "active.password-reset-request",
         "active.password-reset-flow",
+        "active.session-management",
     ];
     let issues = POINT_CHECKS
         .iter()
