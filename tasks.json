@@ -9,8 +9,8 @@
     "p2": 42,
     "by_status": {
       "done": 162,
-      "rejected": 4,
-      "todo": 11
+      "rejected": 5,
+      "todo": 10
     }
   },
   "tasks": [
@@ -1889,8 +1889,8 @@
       "title": "Split PR #1452",
       "acceptance": "No PR over about 1,500 lines.",
       "effort": "S",
-      "status": "todo",
-      "notes": "GitHub issue #1461 (tracking #1462). Waiting for the owner's OK."
+      "status": "rejected",
+      "notes": "Superseded: PR #1452 was merged whole on 2026-12-17 under the owner's instruction to merge all open PRs; every PR since has stayed small. GitHub issue #1461 (closed; tracking #1462)."
     },
     {
       "id": "GV-2",
