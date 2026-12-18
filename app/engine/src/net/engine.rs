@@ -1482,7 +1482,6 @@ pub fn upstream_and_deliver<S: ProxyIo>(
     // A streaming response (Burp's rule, `streaming::decide`) goes to the
     // client as it arrives, straight from the response reader.
     let mut sink = ProxySink::new(shared, stream, &url);
-    LAST_EXCHANGE_REUSABLE.with(|c| c.set(false));
     // Proxy > Miscellaneous: HTTP/1.0 in requests to the server. Only the
     // bytes on the wire change; history and the hooks keep the request.
     let wire_req = if super::incoming_request_edits(shared).http10_to_server {
@@ -1509,11 +1508,9 @@ pub fn upstream_and_deliver<S: ProxyIo>(
             Some(&mut sink),
         )
     };
-    // Freeze the outer exchange's outcome now: hooks, interception and any
-    // nested sends on this thread must not change it. (The proxy listener
-    // never sets TOOL, so post-request macros do not run on this path; the
-    // flag is also saved/restored around them in `session_after`.)
-    let exchange_reusable = LAST_EXCHANGE_REUSABLE.with(|c| c.get());
+    // The outer exchange's own outcome, returned with it: hooks,
+    // interception and nested sends cannot change it.
+    let exchange_reusable = up.reusable;
     let up_timing = up.timing;
     if let Some(done) = sink.finish() {
         let reusable = client_keeps

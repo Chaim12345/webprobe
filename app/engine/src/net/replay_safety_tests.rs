@@ -187,7 +187,7 @@ impl Origin {
                 None,
             )
         };
-        sent.map(|(response, _protocol, _timing)| response)
+        sent.map(|(response, _protocol, _timing, _reusable)| response)
     }
     fn warm(&self) {
         assert!(

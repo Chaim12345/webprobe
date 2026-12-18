@@ -370,7 +370,6 @@ fn post_request_macros_do_not_change_the_outer_reusable_outcome() {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         l.local_addr().unwrap().port()
     };
-    let flag = || LAST_EXCHANGE_REUSABLE.with(|c| c.get());
     for (macro_port, outer_path, expect) in [
         (port, "/close", false), // inner succeeds (reusable), outer is not
         (dead, "/ka", true),     // inner fails, outer is reusable
@@ -390,9 +389,12 @@ fn post_request_macros_do_not_change_the_outer_reusable_outcome() {
             .push(rule("post-request macro", "login", &["Repeater"]));
         let _t = tool_scope("Repeater");
         let req = format!("GET {outer_path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
-        LAST_EXCHANGE_REUSABLE.with(|c| c.set(!expect));
         let up = send_raw(&shared, "127.0.0.1", port, req.as_bytes());
         assert!(up.resp.is_some());
-        assert_eq!(flag(), expect, "outer {outer_path} macro port {macro_port}");
+        // The outer exchange's own outcome, whatever the macro's was.
+        assert_eq!(
+            up.reusable, expect,
+            "outer {outer_path} macro port {macro_port}"
+        );
     }
 }
