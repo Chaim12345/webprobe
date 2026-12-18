@@ -5,7 +5,7 @@
 // `scan::passive_issues` keep their code and their order, so a response
 // raises the same issues as before; Burp ports added in R-04 follow them.
 //
-// The checks that have no Burp issue type (the 18 WebProbe-only ones) are
+// The checks that have no Burp issue type (the WebProbe-only ones) are
 // registered too and stay hidden unless "WebProbe extra checks" is on
 // (`scan::add_passive_issues`).
 
@@ -281,6 +281,8 @@ pub static PASSIVE_CHECKS: &[PassiveCheck] = &[
         v,
         CH_COOKIE_SAMESITE_NONE
     )),
+    unit!(CH_COOKIE_PREFIX, cookie_prefix),
+    unit!(CH_SESSION_SAMESITE, session_samesite),
     unit!(CH_CORS_WILDCARD_CREDS, |cx, v| cors(
         cx,
         v,
@@ -1020,6 +1022,105 @@ fn cookie_flags(cx: &PassiveCtx, v: &mut Vec<ScanIssue>, which: CheckDef) {
         if hit {
             v.push(mk_check(which, e, val.clone()));
         }
+    }
+}
+
+/// What a cookie's name prefix requires that its Set-Cookie value lacks:
+/// `__Secure-` needs Secure; `__Host-` needs Secure, `Path=/` and no
+/// non-empty Domain. Empty when the name has no prefix or meets it.
+pub(crate) fn prefix_violations(set_cookie: &str) -> Vec<&'static str> {
+    let c = parse_cookie(set_cookie);
+    let low = c.name.to_ascii_lowercase();
+    let host = low.starts_with("__host-");
+    if !host && !low.starts_with("__secure-") {
+        return Vec::new();
+    }
+    let mut out = Vec::new();
+    if !has_flag(&c.attrs, "secure") {
+        out.push("the Secure attribute is missing");
+    }
+    if host {
+        if attr_value(&c.attrs, "path") != Some("/") {
+            out.push("the Path attribute is not /");
+        }
+        if attr_value(&c.attrs, "domain").is_some_and(|d| !d.trim().is_empty()) {
+            out.push("a Domain attribute is set");
+        }
+    }
+    out
+}
+
+/// Cookie prefix requirements not met (WebProbe extra), one issue per
+/// cookie. A deletion counts too: the browser rejects it, so the cookie
+/// it was meant to clear stays set.
+fn cookie_prefix(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
+    for (k, val) in &cx.p.headers {
+        if !k.eq_ignore_ascii_case("Set-Cookie") {
+            continue;
+        }
+        let why = prefix_violations(val);
+        if why.is_empty() {
+            continue;
+        }
+        let name = parse_cookie(val).name.to_string();
+        let mut i = mk_check(
+            CH_COOKIE_PREFIX,
+            cx.e,
+            format!(
+                "The cookie <b>{}</b> has a name prefix the browser enforces, but {}. Browsers reject the cookie, so it is never set (or never cleared).<br>Set-Cookie: {}",
+                util::html_encode(&name),
+                why.join(" and "),
+                util::html_encode(val)
+            ),
+        );
+        i.ident = format!("prefix: {name}");
+        v.push(i);
+    }
+}
+
+/// Why a session cookie's SameSite setting leaves it sent cross-site, if
+/// it does. Deletions and CSRF tokens are not session cookies.
+pub(crate) fn session_samesite_gap(set_cookie: &str) -> Option<&'static str> {
+    let c = parse_cookie(set_cookie);
+    let n = c.name.to_ascii_lowercase();
+    let deleting = c.value.is_empty() || attr_value(&c.attrs, "max-age") == Some("0");
+    if deleting
+        || n.contains("csrf")
+        || n.contains("xsrf")
+        || !looks_session_cookie(c.name, c.value)
+    {
+        return None;
+    }
+    match attr_value(&c.attrs, "samesite").map(str::trim) {
+        None => Some("has no SameSite attribute"),
+        Some("strict" | "lax") => None,
+        Some("none") if has_flag(&c.attrs, "secure") => None,
+        Some("none") => Some("is SameSite=None without Secure, which browsers reject"),
+        Some(_) => Some("has a SameSite value browsers do not recognise"),
+    }
+}
+
+/// Session cookie without SameSite protection (WebProbe extra).
+fn session_samesite(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
+    for (k, val) in &cx.p.headers {
+        if !k.eq_ignore_ascii_case("Set-Cookie") {
+            continue;
+        }
+        let Some(why) = session_samesite_gap(val) else {
+            continue;
+        };
+        let name = parse_cookie(val).name.to_string();
+        let mut i = mk_check(
+            CH_SESSION_SAMESITE,
+            cx.e,
+            format!(
+                "The session cookie <b>{}</b> {why}, so browsers can send it with cross-site requests (cross-site request forgery).<br>Set-Cookie: {}",
+                util::html_encode(&name),
+                util::html_encode(val)
+            ),
+        );
+        i.ident = format!("samesite: {name}");
+        v.push(i);
     }
 }
 

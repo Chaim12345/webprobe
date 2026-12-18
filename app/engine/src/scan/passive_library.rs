@@ -154,6 +154,25 @@ pub const CH_COOKIE_SAMESITE: CheckDef = CheckDef {
     confidence: "Firm",
 };
 
+/// WebProbe extra: a `__Host-` or `__Secure-` cookie (prefix matched
+/// without regard to case, as browsers do) set without what its prefix
+/// requires, so the browser rejects it.
+pub const CH_COOKIE_PREFIX: CheckDef = CheckDef {
+    id: "passive.cookie-prefix-requirements",
+    name: "Cookie prefix requirements not met",
+    sev: "low",
+    confidence: "Certain",
+};
+
+/// WebProbe extra: a session-like cookie whose SameSite attribute is
+/// missing, not one of Strict, Lax or None, or None without Secure.
+pub const CH_SESSION_SAMESITE: CheckDef = CheckDef {
+    id: "passive.session-cookie-samesite",
+    name: "Session cookie without SameSite protection",
+    sev: "low",
+    confidence: "Firm",
+};
+
 pub const CH_COOKIE_SAMESITE_NONE: CheckDef = CheckDef {
     id: "passive.cookie-samesite-none-insecure",
     name: "SameSite=None cookie without Secure attribute",

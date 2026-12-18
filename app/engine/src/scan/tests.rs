@@ -7246,3 +7246,76 @@ fn an_unclosed_quoted_attribute_in_an_earlier_value_hides_later_forms() {
     let contexts = g11_contexts(page.as_bytes(), probe);
     assert!(!contexts.iter().any(g11_form_action_match), "{contexts:?}");
 }
+
+/// The BurpSy shapes of the two cookie extras: every vulnerable row
+/// reported, every safe twin not.
+#[test]
+fn cookie_prefix_and_session_samesite_extras() {
+    use crate::scan::passive_checks::{prefix_violations, session_samesite_gap};
+    for bad in [
+        "__Host-sid=f8; Path=/; HttpOnly; SameSite=Lax",
+        "__Host-sid=f8; Secure; Path=/account; HttpOnly",
+        "__Host-sid=f8; Secure; HttpOnly; SameSite=Lax",
+        "__Host-sid=f8; Secure; Path=/; Domain=takeover.test",
+        "__Secure-sid=f8; Path=/; HttpOnly",
+        "__HOST-sid=f8; Path=/; HttpOnly",
+        "__Host-sid=; Max-Age=0",
+    ] {
+        assert!(!prefix_violations(bad).is_empty(), "{bad}");
+    }
+    for ok in [
+        "__Host-sid=f8; Secure; Path=/; HttpOnly; SameSite=Lax",
+        "__Secure-sid=f8; Secure; Domain=takeover.test; Path=/account",
+        "_Host-sid=f8; Path=/app",
+        "Host-sid=f8; Domain=takeover.test",
+        "__Host-sid=f8; Secure; Path=/; Domain=; HttpOnly",
+    ] {
+        assert!(prefix_violations(ok).is_empty(), "{ok}");
+    }
+    for bad in [
+        "sessionid=8b1a9953c4611296; Path=/; Secure; HttpOnly",
+        "auth_token=8b1a9953c4611296; Path=/; HttpOnly; SameSite=None",
+        "pref=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJhbGljZSJ9.Tq3Xh0cpzY7uAp6d7ZbQe4dJjzGv2lWkXcfmHbRj1Ks; Path=/; Secure; HttpOnly; SameSite=Relaxed",
+    ] {
+        assert!(session_samesite_gap(bad).is_some(), "{bad}");
+    }
+    for ok in [
+        "sessionid=8b1a9953c4611296; Path=/; Secure; HttpOnly; SameSite=Lax",
+        "sessionid=8b1a9953c4611296; Path=/; Secure; HttpOnly; SameSite=None",
+        "theme=dark; Path=/",
+        "consent=yes; Path=/; Max-Age=31536000",
+        "csrftoken=0f3c9a1b; Path=/; Secure",
+        "sessionid=; Path=/; Max-Age=0",
+    ] {
+        assert!(session_samesite_gap(ok).is_none(), "{ok}");
+    }
+}
+
+/// DVWA's 404 page (PHP's built-in server) echoes the requested path with
+/// quotes as `&#039;` and spaces left as `%20`: the true and false XPath
+/// probes then differ only by their own echo, which is not injection.
+#[test]
+fn a_mixed_encoding_echo_of_a_boolean_payload_is_stripped() {
+    use crate::scan::checks::strip_reflection;
+    let page = |echo: &str| {
+        let body = format!(
+            "<p>The requested resource <code class=\"url\">/index.php{echo}</code> was not found</p>"
+        );
+        format!(
+            "HTTP/1.1 404 Not Found\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    };
+    let t = "index.php' and true() and 'x'='x";
+    let f = "index.php' and false() and 'x'='y";
+    let echo = |p: &str| {
+        p.trim_start_matches("index.php")
+            .replace('\'', "&#039;")
+            .replace(' ', "%20")
+    };
+    assert_eq!(
+        strip_reflection(&page(&echo(t)), t),
+        strip_reflection(&page(&echo(f)), f)
+    );
+}
