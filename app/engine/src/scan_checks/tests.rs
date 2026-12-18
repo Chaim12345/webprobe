@@ -323,6 +323,7 @@ fn registry_order_is_pinned() {
             "active.insecure-deserialization",
             "active.server-side-parameter-pollution",
             "active.llm-prompt-injection",
+            "active.code-eval-echo",
         ]
     );
     // Stage A4 (burp.Zwp6) runs once per stored-input pair.

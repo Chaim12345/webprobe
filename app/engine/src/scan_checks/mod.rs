@@ -24,6 +24,7 @@ pub mod cache;
 
 mod access_checks;
 mod client_state_checks;
+mod code_echo_checks;
 mod collaborator_everywhere;
 mod context;
 mod crypto_checks;
@@ -55,6 +56,7 @@ mod time_checks;
 
 pub use access_checks::*;
 pub use client_state_checks::*;
+pub use code_echo_checks::*;
 pub use collaborator_everywhere::*;
 pub use context::*;
 pub use crypto_checks::*;
