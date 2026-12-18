@@ -397,6 +397,38 @@ impl RequestCheck for RequestSmugglingTimeout {
             let mut i = mk("medium", "HTTP request smuggling", &cx.entry, String::new());
             i.confidence = "Tentative".into();
             cx.report(vec![i.with_evidence(vec![hit.control, hit.attack])]);
+        } else if !crate::scan::timing::client_desync::has_body(&cx.req) {
+            // CL.0: the endpoint answers without reading its declared body,
+            // so the body becomes the next request on the connection.
+            let host = cx
+                .req
+                .split("\r\n")
+                .skip(1)
+                .take_while(|l| !l.is_empty())
+                .find_map(|l| {
+                    let (k, v) = l.split_once(':')?;
+                    k.trim()
+                        .eq_ignore_ascii_case("host")
+                        .then(|| v.trim().to_string())
+                })
+                .unwrap_or_else(|| cx.host.clone());
+            let mut rnd = |n| crate::scan::active_checks::rnd_lower(n);
+            if let Some(hit) = crate::scan::timing::cl0::run_cl0(
+                &mut DesyncSender { cx },
+                &cx.req,
+                &host,
+                Duration::from_secs(5),
+                &mut rnd,
+            ) {
+                let path = cx.req.split(' ').nth(1).unwrap_or("/");
+                let detail = format!(
+                    "The server appears to be vulnerable to CL.0 request smuggling. A POST request was sent to the path '{}' with a partial second request as its body. The server answered without reading the body, which was then taken as the start of the next request on the connection: the follow-up request received the response meant for the smuggled one. This was confirmed twice.",
+                    webprobe_support::util::html_encode(path)
+                );
+                let mut i = mk("high", "HTTP request smuggling", &cx.entry, detail);
+                i.confidence = "Firm".into();
+                cx.report(vec![i.with_evidence(vec![hit.e1, hit.e2])]);
+            }
         }
         cx.progress();
     }
