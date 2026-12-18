@@ -143,6 +143,68 @@ where
     Some(last)
 }
 
+/// Parser error messages that show a value reached an XML parser. Lower case.
+pub const XML_PARSE_ERRORS: [&str; 12] = [
+    "xml parsing error",
+    "not well-formed",
+    "xml syntax error",
+    "saxparseexception",
+    "xmlsyntaxerror",
+    "simplexml_load_string",
+    "domdocument::loadxml",
+    "system.xml.xmlexception",
+    "xmlexception:",
+    "lxml.etree",
+    "must be well-formed",
+    "unescaped ]]> not in cdata",
+];
+
+/// The parser error messages present in a response body.
+pub fn xml_parse_errors_in(resp: &[u8]) -> Vec<&'static str> {
+    let p = util::parse_http(resp);
+    let body = String::from_utf8_lossy(&resp[p.head_len.min(resp.len())..]).to_ascii_lowercase();
+    XML_PARSE_ERRORS
+        .iter()
+        .copied()
+        .filter(|m| body.contains(m))
+        .collect()
+}
+
+/// Error-based XML injection (WebProbe extra): the payload appended to the
+/// value raises a parser error the baseline did not show, twice, while a
+/// well-formed control (`&amp;` appended) raises none.
+pub fn run_xml_parse_error_check<P>(
+    value: &str,
+    baseline: &[u8],
+    mut send: P,
+) -> Option<Vec<&'static str>>
+where
+    P: FnMut(&str) -> Option<Vec<u8>>,
+{
+    if value.contains(['<', '>']) {
+        return None;
+    }
+    let before = xml_parse_errors_in(baseline);
+    let fresh = |r: &[u8]| -> Vec<&'static str> {
+        xml_parse_errors_in(r)
+            .into_iter()
+            .filter(|m| !before.contains(m))
+            .collect()
+    };
+    let attack = format!("{value}{XML_INJECTION_PAYLOAD}");
+    let first = fresh(&send(&attack)?);
+    if first.is_empty() {
+        return None;
+    }
+    if !fresh(&send(&format!("{value}&amp;"))?).is_empty() {
+        return None;
+    }
+    if fresh(&send(&attack)?).is_empty() {
+        return None;
+    }
+    Some(first)
+}
+
 pub fn run_ldap_check<F: FnMut(&str) -> Option<Vec<u8>>>(
     value: &str,
     baseline: &[u8],
@@ -195,4 +257,45 @@ pub fn run_ldap_check<F: FnMut(&str) -> Option<Vec<u8>>>(
         }
     }
     None
+}
+
+#[cfg(test)]
+mod xml_parse_error_tests {
+    use super::*;
+
+    fn resp(code: u16, body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 {code} X\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    #[test]
+    fn an_unescaped_value_that_breaks_the_parser_is_reported() {
+        let vulnerable = |v: &str| {
+            if v.contains("]]>") {
+                Some(resp(
+                    500,
+                    "XML Parsing Error: not well-formed (invalid token)",
+                ))
+            } else {
+                Some(resp(200, &format!("accepted: {v}")))
+            }
+        };
+        let base = resp(200, "accepted: seed");
+        assert!(run_xml_parse_error_check("seed", &base, vulnerable).is_some());
+    }
+
+    #[test]
+    fn escaping_or_an_error_on_every_value_is_not_reported() {
+        let base = resp(200, "accepted: seed");
+        let safe = |v: &str| Some(resp(200, &format!("accepted: {}", util::html_encode(v))));
+        assert!(run_xml_parse_error_check("seed", &base, safe).is_none());
+        let always = |_: &str| Some(resp(500, "XML Parsing Error: not well-formed"));
+        assert!(run_xml_parse_error_check("seed", &base, always).is_none());
+        let in_baseline = resp(200, "XML Parsing Error: not well-formed");
+        let echo = |_: &str| Some(resp(500, "XML Parsing Error: not well-formed"));
+        assert!(run_xml_parse_error_check("seed", &in_baseline, echo).is_none());
+    }
 }
