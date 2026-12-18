@@ -175,6 +175,7 @@ pub static REQUEST_CHECKS: &[&dyn RequestCheck] = &[
     &GrpcSqlInjection,
     // WebProbe extra (no Burp issue type).
     &HostHeaderInjection,
+    &SpoofedIpAccessBypass,
 ];
 
 /// Whether `check` audits `ip` under `config`: the point type suits it,
