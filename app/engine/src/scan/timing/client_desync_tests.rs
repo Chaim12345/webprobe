@@ -70,6 +70,10 @@ enum Server {
     /// Answers the first request with `Connection: close`, then half-closes
     /// cleanly (a FIN, no reset) and drains whatever else arrives.
     ClosesAfterAnswer,
+    /// A WebSocket endpoint that upgrades whatever the method (BurpSy's
+    /// `/wsip/ws/feed`): answers the first request at once with 101, one
+    /// text frame and a close frame, then half-closes.
+    Upgrades,
 }
 
 fn serve(kind: Server) -> u16 {
@@ -91,6 +95,18 @@ fn connection(kind: Server, mut s: TcpStream) {
         let _ = s.shutdown(std::net::Shutdown::Write);
         // Read on until the client goes, so closing never resets the
         // connection: the client sees a clean end of stream.
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        while matches!(s.read(&mut chunk), Ok(n) if n > 0) {}
+        return;
+    }
+    if let Server::Upgrades = kind {
+        let mut chunk = [0u8; 4096];
+        let _ = s.read(&mut chunk);
+        let _ = s.write_all(
+            b"HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n\x81\x05hello",
+        );
+        let _ = s.write_all(b"\x88\x00");
+        let _ = s.shutdown(std::net::Shutdown::Write);
         s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
         while matches!(s.read(&mut chunk), Ok(n) if n > 0) {}
         return;
@@ -118,7 +134,7 @@ fn connection(kind: Server, mut s: TcpStream) {
             .unwrap_or(0);
         let mut timed_out = false;
         match kind {
-            Server::IgnoresLength | Server::ClosesAfterAnswer => {}
+            Server::IgnoresLength | Server::ClosesAfterAnswer | Server::Upgrades => {}
             Server::HonoursLength | Server::BodyTimeout(_) => {
                 let wait = match kind {
                     Server::BodyTimeout(ms) => Some(Duration::from_millis(ms)),
@@ -234,6 +250,19 @@ fn a_server_that_closes_after_answering_is_not_reported() {
         let (hit, _) = run(Server::ClosesAfterAnswer);
         assert!(hit.is_none(), "reported against a closing server");
     }
+}
+
+/// A WebSocket endpoint that answers the attack POST with 101 has left
+/// HTTP: what follows on the connection is frames, not a request, so
+/// nothing is reported (a false positive on BurpSy's `/wsip/ws/feed`).
+#[test]
+fn a_server_that_switches_protocols_is_not_reported() {
+    assert!(switched_protocols(
+        b"HTTP/1.1 101 Switching Protocols\r\n\r\n"
+    ));
+    assert!(!switched_protocols(b"HTTP/1.1 200 OK\r\n\r\n"));
+    let (hit, _) = run(Server::Upgrades);
+    assert!(hit.is_none(), "reported against a protocol switch");
 }
 
 /// A server that ignores Content-Length on a keep-alive POST answers both
