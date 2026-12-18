@@ -1415,6 +1415,14 @@ struct Cdp {
     next: u64,
     seen: Vec<SeenRequest>,
     dom_route: Option<DomRoute>,
+    /// The page's load event fired since the last [`Cdp::settle`] began.
+    loaded: bool,
+    /// When the last network event arrived.
+    last_net: std::time::Instant,
+    /// Requests that finished or failed, by id.
+    settled: std::collections::HashSet<String>,
+    /// `seen.len()` when the last navigation or script evaluation was sent.
+    mark: usize,
 }
 
 /// Same-origin GET/HEAD requests one DOM probe may forward through the
@@ -1887,6 +1895,10 @@ impl Cdp {
             next: 1,
             seen: Vec::new(),
             dom_route: None,
+            loaded: false,
+            last_net: std::time::Instant::now(),
+            settled: std::collections::HashSet::new(),
+            mark: 0,
         })
     }
 
@@ -1905,6 +1917,18 @@ impl Cdp {
             return;
         }
 
+        let method = v["method"].as_str().unwrap_or("");
+        if method == "Page.loadEventFired" {
+            self.loaded = true;
+        }
+        if method.starts_with("Network.") {
+            self.last_net = std::time::Instant::now();
+        }
+        if method == "Network.loadingFailed"
+            && let Some(id) = v["params"]["requestId"].as_str()
+        {
+            self.settled.insert(id.to_string());
+        }
         if v["method"] == "Network.requestWillBeSent" {
             let r = &v["params"]["request"];
             let headers = r["headers"]
@@ -1935,6 +1959,7 @@ impl Cdp {
             }
         } else if v["method"] == "Network.loadingFinished" {
             let id = v["params"]["requestId"].as_str().unwrap_or("");
+            self.settled.insert(id.to_string());
             if let Some(r) = self.seen.iter_mut().rev().find(|r| r.id == id) {
                 r.finished = true;
             }
@@ -1997,6 +2022,11 @@ impl Cdp {
     ) -> Result<serde_json::Value, CdpError> {
         let id = self.next;
         self.next += 1;
+        if method == "Page.navigate" || method == "Runtime.evaluate" {
+            // What [`Cdp::settle`] waits for starts here.
+            self.loaded = false;
+            self.mark = self.seen.len();
+        }
         let msg = serde_json::json!({"id": id, "method": method, "params": params}).to_string();
         self.ws
             .send(tungstenite::Message::text(msg))
@@ -2016,6 +2046,34 @@ impl Cdp {
         Err(CdpError::Timeout(method.to_string()))
     }
 
+    /// Like [`Cdp::pump`], but returns as soon as the page has settled:
+    /// (after a navigation) its load event fired, no request it started is
+    /// still in flight, and the network has been quiet for
+    /// [`SETTLE_QUIET_MS`]. Never shorter than [`SETTLE_MIN_MS`] nor longer
+    /// than `max_ms`, the fixed wait this replaces.
+    fn settle(&mut self, max_ms: u64, after_navigation: bool) {
+        let start = std::time::Instant::now();
+        let deadline = start + std::time::Duration::from_millis(max_ms);
+        let first = self.mark;
+        while std::time::Instant::now() < deadline {
+            if let Some(v) = self.read_one() {
+                self.handle_event(&v);
+                continue;
+            }
+            let now = std::time::Instant::now();
+            let in_flight = self.seen[first.min(self.seen.len())..]
+                .iter()
+                .any(|r| !self.settled.contains(&r.id));
+            if (self.loaded || !after_navigation)
+                && !in_flight
+                && now.duration_since(start).as_millis() as u64 >= SETTLE_MIN_MS
+                && now.duration_since(self.last_net).as_millis() as u64 >= SETTLE_QUIET_MS
+            {
+                return;
+            }
+        }
+    }
+
     /// Keep collecting events for `ms` milliseconds (the page settles).
     fn pump(&mut self, ms: u64) {
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(ms);
@@ -2026,6 +2084,11 @@ impl Cdp {
         }
     }
 }
+
+/// The shortest wait after a navigation or an action in the browser crawl.
+const SETTLE_MIN_MS: u64 = 600;
+/// How long the network must stay quiet before a page counts as settled.
+const SETTLE_QUIET_MS: u64 = 400;
 
 /// JavaScript run in each rendered page: absolute URLs of every link,
 /// including Angular/React router links and hash routes.
@@ -2235,7 +2298,7 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> Result<Vec<SeenRe
             {
                 continue;
             }
-            cdp.pump(2500);
+            cdp.settle(2500, true);
             cdp.collect_bodies(&origin);
             pages += 1;
             if depth >= limits.max_depth {
@@ -2301,10 +2364,10 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> Result<Vec<SeenRe
                     {
                         continue;
                     }
-                    cdp.pump(1500);
+                    cdp.settle(1500, true);
                     let js = fill_and_submit_js(f.index, &form_plan(&f, filled, &origin));
                     let _ = cdp.call("Runtime.evaluate", serde_json::json!({"expression": js}));
-                    cdp.pump(1500);
+                    cdp.settle(1500, false);
                     cdp.collect_bodies(&origin);
                     // The page the submission leads to: its links join the
                     // queue (a "thanks, see your comment" page is often the
@@ -2341,7 +2404,7 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> Result<Vec<SeenRe
                 {
                     continue;
                 }
-                cdp.pump(1500);
+                cdp.settle(1500, true);
                 // Re-list on the fresh page and click the same position if it
                 // still carries the same signature.
                 let now: Vec<String> = eval_json(&mut cdp, CLICKABLES_JS).unwrap_or_default();
@@ -2352,7 +2415,7 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> Result<Vec<SeenRe
                     "Runtime.evaluate",
                     serde_json::json!({"expression": format!("window.__wpClick[{idx}].click()")}),
                 );
-                cdp.pump(1500);
+                cdp.settle(1500, false);
                 cdp.collect_bodies(&origin);
                 let here: Option<String> = cdp
                     .call(
