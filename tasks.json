@@ -1716,7 +1716,7 @@
       "acceptance": "Found / missed / false-positive table per app and tool.",
       "effort": "L",
       "status": "todo",
-      "notes": "GitHub issue #609 (tracking #1462). Not Docker: DVWA's source is at /home/user/digininja/dvwa and php and mariadb are installed, but starting DVWA under php -S in this session was refused by the session's permission check (2026-12-12), and Juice Shop would be the same; the owner can allow it. The Burp column needs a Burp run."
+      "notes": "2026-12-18: DVWA (security low) run in this session under php -S with MariaDB, owner allowed. 8 of 8 expected issues found, see qa/dvwa-2026-12-18/README.md; DOM XSS on xss_d needed the close-delimited page fix. Still open: Juice Shop, medium/high levels, the Burp column. GitHub issue #609 (tracking #1462). Not Docker: DVWA's source is at /home/user/digininja/dvwa and php and mariadb are installed, but starting DVWA under php -S in this session was refused by the session's permission check (2026-12-12), and Juice Shop would be the same; the owner can allow it. The Burp column needs a Burp run."
     },
     {
       "id": "RV-12",
