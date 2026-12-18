@@ -357,6 +357,14 @@ pub fn log_tool_exchange(
     request: &[u8],
     up: &Upstream,
 ) {
+    // #1482: a replaced project's task leaves no rows in the opened one.
+    if ctx
+        .task_run
+        .as_ref()
+        .is_some_and(|run| run.0.fenced.load(Ordering::SeqCst))
+    {
+        return;
+    }
     let Some(tool) = ctx.tool else {
         // An extension's own send has no tool of the suite; it is still
         // traffic the log files are asked for.

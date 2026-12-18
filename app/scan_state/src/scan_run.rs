@@ -58,6 +58,11 @@ pub struct ScanRun {
     next_collect_gen: AtomicU64,
     /// Time-based probes run alone on their host (see [`crate::timing_gate`]).
     pub timing_gate: crate::timing_gate::TimingGate,
+    /// The tasks of a replaced project (#1482): what they still report
+    /// after the switch is dropped, so it cannot land in the opened
+    /// project. Task ids are never reused in a process, so the set is
+    /// never cleared.
+    fenced_tasks: Mutex<std::collections::HashSet<u64>>,
 }
 
 /// What belongs to one scan task's run (#1428): its stop token, pause flag
@@ -85,6 +90,9 @@ pub struct TaskRun {
     /// (`scanner.error_handling`): its insertion points were cut short by
     /// requests that got no response.
     pub item_failed: AtomicBool,
+    /// The run belongs to a replaced project (#1482): its threads' writes
+    /// (issues, crawl items, Logger rows) are dropped.
+    pub fenced: AtomicBool,
     /// A scan holds this run (one scan per run at a time).
     busy: Mutex<bool>,
     idle: Condvar,
@@ -343,6 +351,56 @@ impl ScanRun {
     /// A scan runs in any run: the default run or a task's.
     pub fn is_busy(&self) -> bool {
         self.default_run.is_busy() || self.runs.lock().values().any(|r| r.is_busy())
+    }
+
+    /// Fence off every open task run (#1482, a project switch): each is
+    /// told to stop, and anything its threads, or a scan reporting as one
+    /// of those tasks, write from now on is dropped (see [`Self::fenced`]).
+    /// Returns the runs fenced, for [`Self::wait_runs_idle`].
+    pub fn fence_task_runs(&self) -> Vec<Arc<TaskRun>> {
+        let runs: Vec<Arc<TaskRun>> = self.runs.lock().values().cloned().collect();
+        {
+            let mut fenced = self.fenced_tasks.lock();
+            for run in &runs {
+                run.fenced.store(true, Ordering::SeqCst);
+                run.paused.store(false, Ordering::SeqCst);
+                run.stop.store(true, Ordering::SeqCst);
+                fenced.insert(run.id);
+            }
+        }
+        // A fenced task no longer counts as running: a thread with no run
+        // of its own (the live audit) would otherwise report as it and
+        // have its issues dropped.
+        for run in &runs {
+            self.end_task(run.id);
+        }
+        runs
+    }
+
+    /// A write for `owner` (the scan task that reported it, if any) from
+    /// the calling thread belongs to a fenced run: the thread works for a
+    /// fenced task run, or the owner is a fenced task. Writes from threads
+    /// with no task run of their own (the live proxy audit, a direct scan)
+    /// are never fenced: they cannot be told apart from the opened
+    /// project's own.
+    pub fn fenced(&self, owner: Option<u64>) -> bool {
+        if RESOLVER
+            .get()
+            .and_then(|resolve| resolve())
+            .is_some_and(|run| run.fenced.load(Ordering::SeqCst))
+        {
+            return true;
+        }
+        owner.is_some_and(|id| id != 0 && self.fenced_tasks.lock().contains(&id))
+    }
+
+    /// Block until none of `runs` and not the default run is held by a
+    /// scan, or until `timeout` passes in all. True when all are idle.
+    pub fn wait_runs_idle(&self, runs: &[Arc<TaskRun>], timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        runs.iter()
+            .chain(std::iter::once(&self.default_run))
+            .all(|run| run.wait_idle(Some(deadline.saturating_duration_since(Instant::now()))))
     }
 
     /// Clear a stop left over from a cancelled scan. Cancelling sets the

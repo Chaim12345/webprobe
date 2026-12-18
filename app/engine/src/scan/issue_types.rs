@@ -145,7 +145,8 @@ pub fn add_issues(shared: &Shared, issues: Vec<ScanIssue>) {
 /// scan's). The owners are recorded before the issues are visible, so a
 /// reader that sees an issue and then reads the owners finds its owner.
 fn add_issues_owned_by(shared: &Shared, mut issues: Vec<ScanIssue>, owner: Option<u64>) {
-    if issues.is_empty() {
+    // #1482: a replaced project's scan reports nothing into the opened one.
+    if issues.is_empty() || shared.scan.fenced(owner) {
         return;
     }
     let mut iss = shared.issues.lock();

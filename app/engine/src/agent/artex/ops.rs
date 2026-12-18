@@ -446,6 +446,15 @@ fn project_open(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     };
     match crate::project::load(std::path::Path::new(path)) {
         Ok(data) => {
+            // #1482: the outgoing project's scans report nothing into this
+            // one, as in the desktop app.
+            if !crate::tasks::fence_for_project_switch(
+                ctx.shared.as_ref(),
+                std::time::Duration::from_secs(3),
+            ) {
+                ctx.shared
+                    .log("Project switch: a scan was still stopping when the project was replaced");
+            }
             let _ = crate::project::apply_engine_settings(ctx.shared.as_ref(), &data);
             crate::project::apply_engine_content(ctx.shared.as_ref(), &data);
             ToolOutcome::ok(
