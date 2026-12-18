@@ -3309,6 +3309,13 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
     window.RegExp = function (pt) { record("RegExp", pt); return Reflect.construct(OrigRe, arguments); };
     window.RegExp.prototype = OrigRe.prototype;
   }
+  if (typeof XMLHttpRequest === "function" && XMLHttpRequest.prototype.open) {
+    var origOpen = XMLHttpRequest.prototype.open;
+    XMLHttpRequest.prototype.open = function (m, u) {
+      record("xhr.open.url", String(u));
+      return origOpen.apply(this, arguments);
+    };
+  }
   if (typeof XMLHttpRequest === "function" && XMLHttpRequest.prototype.setRequestHeader) {
     var origSrh = XMLHttpRequest.prototype.setRequestHeader;
     XMLHttpRequest.prototype.setRequestHeader = function (n, v) {

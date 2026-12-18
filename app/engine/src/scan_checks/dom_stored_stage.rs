@@ -100,11 +100,17 @@ pub const STORED_DOM_FAMILIES: &[(&[&str], &str, &str)] = &[
     ),
 ];
 
-/// The stored issue and severity of the family `sink` belongs to.
+/// The stored issue and severity of the first family `sink` belongs to.
 pub fn stored_dom_family(sink: &str) -> Option<(&'static str, &'static str)> {
+    stored_dom_families(sink).next()
+}
+
+/// The stored issue and severity of every family `sink` belongs to (an
+/// XHR URL is both an Ajax request and a DOM data manipulation sink).
+pub fn stored_dom_families(sink: &str) -> impl Iterator<Item = (&'static str, &'static str)> + '_ {
     STORED_DOM_FAMILIES
         .iter()
-        .find(|(sinks, _, _)| sinks.contains(&sink))
+        .filter(move |(sinks, _, _)| sinks.contains(&sink))
         .map(|(_, issue, sev)| (*issue, *sev))
 }
 
@@ -212,51 +218,50 @@ fn probe_page(
         .iter()
         .filter(|h| h.source == "stored" && crate::crawl::same_origin(&h.page_url, &origin))
     {
-        let Some((issue, sev)) = stored_dom_family(&hit.sink) else {
-            continue;
-        };
-        for token in webprobe_stored::stored::find_tokens(hit.sink_value.as_bytes()) {
-            let Some(stored) = run.stored.point_of(&token) else {
-                continue;
-            };
-            let key = (
-                issue.to_string(),
-                stored.item.url(),
-                stored.point.name.clone(),
-            );
-            if !reported.lock().insert(key) {
-                continue;
-            }
-            let detail = format!(
-                "The value <b>{}</b>, submitted in the {} of an earlier request, was later passed to <b>{}</b> by the page <b>{}</b>, which loads it without the value ever appearing in that page's HTML. The sink received <b>{}</b>.",
-                util::html_encode(&token),
-                stored.point.describe_short(false),
-                util::html_encode(&hit.sink),
-                util::html_encode(&url),
-                util::html_encode(&hit.sink_value)
-            );
-            let mut evidence = Vec::new();
-            if !stored.injection.0.is_empty() {
+        for (issue, sev) in stored_dom_families(&hit.sink) {
+            for token in webprobe_stored::stored::find_tokens(hit.sink_value.as_bytes()) {
+                let Some(stored) = run.stored.point_of(&token) else {
+                    continue;
+                };
+                let key = (
+                    issue.to_string(),
+                    stored.item.url(),
+                    stored.point.name.clone(),
+                );
+                if !reported.lock().insert(key) {
+                    continue;
+                }
+                let detail = format!(
+                    "The value <b>{}</b>, submitted in the {} of an earlier request, was later passed to <b>{}</b> by the page <b>{}</b>, which loads it without the value ever appearing in that page's HTML. The sink received <b>{}</b>.",
+                    util::html_encode(&token),
+                    stored.point.describe_short(false),
+                    util::html_encode(&hit.sink),
+                    util::html_encode(&url),
+                    util::html_encode(&hit.sink_value)
+                );
+                let mut evidence = Vec::new();
+                if !stored.injection.0.is_empty() {
+                    evidence.push(ScanEvidence::new(
+                        &stored.injection.0,
+                        stored.injection.1.as_deref(),
+                    ));
+                }
                 evidence.push(ScanEvidence::new(
-                    &stored.injection.0,
-                    stored.injection.1.as_deref(),
+                    page.req.as_bytes(),
+                    probe.document_response.as_deref(),
                 ));
+                issues.push(
+                    mk_point(
+                        issue,
+                        sev,
+                        "Tentative",
+                        &stored.item.entry,
+                        &stored.point,
+                        detail,
+                    )
+                    .with_evidence(evidence),
+                );
             }
-            evidence.push(ScanEvidence::new(
-                page.req.as_bytes(),
-                probe.document_response.as_deref(),
-            ));
-            issues.push(
-                mk_point(
-                    issue,
-                    sev,
-                    "Tentative",
-                    &stored.item.entry,
-                    &stored.point,
-                    detail,
-                )
-                .with_evidence(evidence),
-            );
         }
     }
     issues
@@ -267,7 +272,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_family_sink_maps_to_one_stored_issue() {
+    fn every_family_sink_maps_to_its_stored_issues() {
         assert_eq!(
             stored_dom_family("element.innerHTML"),
             Some(("Cross-site scripting (stored DOM-based)", "high"))
@@ -281,8 +286,22 @@ mod tests {
         for (family, issue, _) in STORED_DOM_FAMILIES {
             assert!(issue.ends_with("(stored DOM-based)"));
             for s in *family {
-                assert!(sinks.insert(*s), "{s} is in two families");
+                // The XHR URL is deliberately both an Ajax request and a
+                // DOM data manipulation sink.
+                assert!(
+                    sinks.insert(*s) || *s == "xhr.open.url",
+                    "{s} is in two families"
+                );
             }
         }
+        assert_eq!(
+            stored_dom_families("xhr.open.url")
+                .map(|f| f.0)
+                .collect::<Vec<_>>(),
+            [
+                "DOM data manipulation (stored DOM-based)",
+                "Ajax request header manipulation (stored DOM-based)"
+            ]
+        );
     }
 }

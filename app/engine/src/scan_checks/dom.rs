@@ -35,6 +35,7 @@ pub const DOM_JS_INJECTION_SINKS: &[&str] = &[
 ];
 pub const DOM_OPEN_REDIRECTION_SINKS: &[&str] = &["window.open"];
 pub const DOM_DATA_MANIPULATION_SINKS: &[&str] = &[
+    "xhr.open.url",
     "input.value",
     "document.title",
     "window.name",
@@ -60,8 +61,14 @@ pub const DOM_LINK_MANIPULATION_SINKS: &[&str] = &[
 ];
 pub const DOM_WEBSOCKET_POISONING_SINKS: &[&str] = &["websocket"];
 pub const DOM_DOS_SINKS: &[&str] = &["RegExp"];
-pub const DOM_AJAX_HEADER_SINKS: &[&str] =
-    &["xhr.setRequestHeader.name", "xhr.setRequestHeader.value"];
+/// `XMLHttpRequest.open`'s URL is an Ajax request sink in PortSwigger's
+/// DOM-based vulnerability tables; it is also a DOM data manipulation sink
+/// (BurpSy's `/dm/domdata` and `/sdm/domdata`).
+pub const DOM_AJAX_HEADER_SINKS: &[&str] = &[
+    "xhr.setRequestHeader.name",
+    "xhr.setRequestHeader.value",
+    "xhr.open.url",
+];
 pub const DOM_STORAGE_MANIPULATION_SINKS: &[&str] = &[
     "localStorage.setItem.name",
     "localStorage.setItem.value",

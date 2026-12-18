@@ -517,3 +517,19 @@ holds the random value is reported (Firm), and the original value is written
 back at once. `/api/safe/users/2` binds only the declared fields and is not
 flagged. Broken access control and IDOR rows: 10 found, 0 missed, 0 false
 positives, 66 s.
+
+### 2026-12-18: XMLHttpRequest.open URL sink (`/dm/ajax`, `/dm/domdata`, `/sdm/domdata`)
+
+The DOM instrumentation did not hook `XMLHttpRequest.open`, so every row whose
+sink is an XHR URL was missed. It now records `xhr.open.url`, which belongs to
+both the Ajax request family (PortSwigger lists `open()` there) and the DOM
+data manipulation family (BurpSy expects both for identical code). The stored
+stage reports every family a sink belongs to. `/dm/` XHR rows plus the full
+`/sdm/` set with `--stored-dom`: 15 found, 1 missed, 0 false positives, 245 s.
+
+The miss (`/dm/ajax-reflected`) and the other 11 `/dm/*-reflected` rows use
+`window.name` as the source. They are all detected, but under the
+"(DOM-based)" name: Burp's rule (burp.Zf24) keeps "reflected DOM-based" for a
+token the server echoed into the page's script text, which `window.name` is
+not. Burp found none of these rows (2026-12-07 baseline). WebProbe keeps
+Burp's rule, so these 12 rows stay scored as missed against BurpSy's labels.
