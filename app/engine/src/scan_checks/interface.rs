@@ -111,6 +111,7 @@ pub static POINT_CHECKS: &[&dyn PointCheck] = &[
     &StaticJsReflected,
     // WebProbe extra (no Burp issue type): after every Burp check.
     &WeakCryptoOfInput,
+    &NoSqlInjection,
 ];
 
 /// Request-level and host-level checks, in run order.
