@@ -18,6 +18,96 @@ use webprobe_support::hash_list;
 
 pub const WEAK_HASH_ISSUE: &str = "Weak hash algorithm applied to input";
 pub const PASSWORD_HASH_ISSUE: &str = "Password hash with insufficient computational effort";
+pub const PLAINTEXT_PASSWORD_ISSUE: &str = "Password stored in plaintext";
+
+/// The cost of each bcrypt hash in `text` (`$2a$`, `$2b$`, `$2x$` or
+/// `$2y$`, two cost digits, then 53 characters of bcrypt's base64).
+pub fn bcrypt_costs(text: &str) -> Vec<u32> {
+    let b = text.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while let Some(at) = text[i..].find("$2").map(|k| k + i) {
+        i = at + 2;
+        let Some(h) = b.get(at..at + 60) else { break };
+        let alphabet = |c: &u8| c.is_ascii_alphanumeric() || *c == b'.' || *c == b'/';
+        if matches!(h[2], b'a' | b'b' | b'x' | b'y')
+            && h[3] == b'$'
+            && h[4].is_ascii_digit()
+            && h[5].is_ascii_digit()
+            && h[6] == b'$'
+            && h[7..].iter().all(alphabet)
+            && !b.get(at + 60).is_some_and(alphabet)
+        {
+            out.push(u32::from(h[4] - b'0') * 10 + u32::from(h[5] - b'0'));
+        }
+    }
+    out
+}
+
+/// Lowest bcrypt cost not reported (OWASP's minimum is 10).
+const BCRYPT_MIN_COST: u32 = 10;
+
+/// What a response to a working login says about how the password is
+/// stored, given the password sent (`password`), the answer to it
+/// (`answer`) and the answer to a wrong password (`wrong`, sent as
+/// `wrong_value`). Something only the working login shows: an unsalted
+/// fast digest of the password, a bcrypt hash of low cost, or the password
+/// itself when a wrong password is not echoed (a page that echoes every
+/// input is not storing it). (issue, confidence, detail).
+pub fn stored_password_verdict(
+    password: &str,
+    answer: &str,
+    wrong_value: &str,
+    wrong: &str,
+) -> Option<(&'static str, &'static str, String)> {
+    if password.chars().count() < 6 || answer == wrong {
+        return None;
+    }
+    if let Some(alg) = digest_in(answer, password)
+        && digest_in(wrong, password).is_none()
+    {
+        return Some((
+            PASSWORD_HASH_ISSUE,
+            "Firm",
+            format!(
+                "the response to a working login holds the unsalted {alg} digest of the password that was sent. A fast, unsalted hash lets a stolen hash be cracked quickly; use a slow, salted password hash (bcrypt, scrypt, Argon2)."
+            ),
+        ));
+    }
+    let wrong_costs = bcrypt_costs(wrong);
+    if let Some(cost) = bcrypt_costs(answer)
+        .into_iter()
+        .filter(|c| *c < BCRYPT_MIN_COST && !wrong_costs.contains(c))
+        .min()
+    {
+        return Some((
+            PASSWORD_HASH_ISSUE,
+            "Tentative",
+            format!(
+                "the response to a working login holds a bcrypt hash of cost {cost}, below the minimum of {BCRYPT_MIN_COST}; the answer to a wrong password does not. A low cost lets a stolen hash be cracked quickly."
+            ),
+        ));
+    }
+    // As sent, HTML-escaped, or JSON-escaped the way Go and others write
+    // it (`&`, `<` and `>` as \u escapes).
+    let shown = |text: &str, value: &str| {
+        let json = value
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('&', "\\u0026")
+            .replace('<', "\\u003c")
+            .replace('>', "\\u003e");
+        text.contains(value) || text.contains(&util::html_encode(value)) || text.contains(&json)
+    };
+    if shown(answer, password) && !shown(wrong, password) && !shown(wrong, wrong_value) {
+        return Some((
+            PLAINTEXT_PASSWORD_ISSUE,
+            "Tentative",
+            "the response to a working login shows the password that was sent, while a wrong password is not echoed back: the application appears to keep the password in a recoverable form and return it. Store only a slow, salted hash.".to_string(),
+        ));
+    }
+    None
+}
 pub const ECB_ISSUE: &str = "Block cipher in ECB mode applied to input";
 
 /// The insertion points whose value an application might hash or encrypt.
@@ -177,6 +267,27 @@ impl PointCheck for WeakCryptoOfInput {
                 cx.report(vec![
                     mk_point(hash_issue, "low", "Firm", &cx.entry, ip, detail)
                         .with_evidence(evidence([rec.last(&value)])),
+                ]);
+            }
+        }
+        // A working login's answer (the baseline: the captured password is
+        // presumably right) against a wrong password's.
+        if password_like(&ip.name)
+            && (cx.runs(PASSWORD_HASH_ISSUE) || cx.runs(PLAINTEXT_PASSWORD_ISSUE))
+        {
+            let wrong_value = format!("Wp{}9", util::rnd_id(10));
+            if let Some(wrong) = send(&wrong_value)
+                && let Some((issue, confidence, detail)) =
+                    stored_password_verdict(&ip.value, &cx.baseline.body, &wrong_value, &wrong)
+                && cx.runs(issue)
+            {
+                let original = ScanEvidence::new(cx.req.as_bytes(), cx.baseline.resp.as_deref());
+                cx.report(vec![
+                    mk_point(issue, "medium", confidence, &cx.entry, ip, detail).with_evidence(
+                        std::iter::once(original)
+                            .chain(rec.last(&wrong_value))
+                            .collect(),
+                    ),
                 ]);
             }
         }
@@ -466,6 +577,70 @@ mod tests {
         ] {
             assert_eq!(serial_format(&f.probe("x1")), Some(f), "{f:?}");
         }
+    }
+
+    #[test]
+    fn stored_password_verdicts() {
+        use super::{PASSWORD_HASH_ISSUE, PLAINTEXT_PASSWORD_ISSUE, stored_password_verdict};
+        let pw = "Correct-Horse-9";
+        let sha1 = {
+            let spec = hash_list::by_label("SHA-1").unwrap();
+            hash_list::digest(spec, pw.as_bytes())
+                .unwrap()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        let fail = "<p>Invalid credentials</p>";
+        let issue = |answer: &str, wrong: &str| {
+            stored_password_verdict(pw, answer, "Wpxyz9", wrong).map(|v| (v.0, v.1))
+        };
+        assert_eq!(
+            issue(&format!("{{\"hash\":\"{sha1}\"}}"), fail),
+            Some((PASSWORD_HASH_ISSUE, "Firm"))
+        );
+        let cost = |c: &str| {
+            format!(
+                "{{\"hash\":\"$2b${c}$abcdefghijklmnopqrstuvABCDEFGHIJKLMNOPQRSTUVWXYZ01234\"}}"
+            )
+        };
+        assert_eq!(
+            issue(&cost("04"), fail),
+            Some((PASSWORD_HASH_ISSUE, "Tentative"))
+        );
+        assert_eq!(issue(&cost("12"), fail), None, "cost 12 is fine");
+        assert_eq!(
+            issue("<p>password: Correct-Horse-9</p>", fail),
+            Some((PLAINTEXT_PASSWORD_ISSUE, "Tentative"))
+        );
+        assert_eq!(
+            stored_password_verdict(
+                "Tr0ub4dor&3x",
+                r#"{"passwordInDB":"Tr0ub4dor\u00263x"}"#,
+                "Wpxyz9",
+                fail
+            )
+            .map(|v| v.0),
+            Some(PLAINTEXT_PASSWORD_ISSUE),
+            "JSON-escaped"
+        );
+        // An echo of every input stores nothing.
+        assert_eq!(
+            issue("<p>you sent Correct-Horse-9</p>", "<p>you sent Wpxyz9</p>"),
+            None
+        );
+        // The same answer either way says nothing about the login.
+        assert_eq!(issue(fail, fail), None);
+        assert_eq!(
+            stored_password_verdict("abc", "abc", "Wpxyz9", fail),
+            None,
+            "too short to tell"
+        );
+        assert_eq!(
+            super::bcrypt_costs("x$2y$07$abcdefghijklmnopqrstuvABCDEFGHIJKLMNOPQRSTUVWXYZ01234\""),
+            vec![7]
+        );
+        assert!(super::bcrypt_costs("$2y$07$short").is_empty());
     }
 
     #[test]
