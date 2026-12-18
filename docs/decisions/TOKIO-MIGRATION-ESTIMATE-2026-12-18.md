@@ -84,6 +84,15 @@ Findings:
 - Latency and throughput do not degrade with 1000 held connections. Each held connection costs one thread and roughly 0.05-0.2 MB of RSS.
 - Idle keep-alive connections are closed after the read timeout (threads went back to 4 within 125 s), so idle clients do not pin slots for long.
 - The limit is `MAX_CONNECTIONS` (1024), not the thread model. A 2000-connection level was answered with resets once the cap was reached. A client that trickles header bytes keeps its slot indefinitely, because the read timeout applies to each read rather than to the whole request head.
-- Not measured yet: TLS and HTTP/2 through CONNECT, and a mixed scan, attack and Collaborator workload. Those remain the other F-16 conditions.
+- TLS through CONNECT (`tls_bench.py` against `tls_up.py`, a Python TLS server): each sample is a fresh CONNECT, the client-side TLS handshake with WebProbe's generated certificate, WebProbe's upstream TLS handshake, and one GET.
+
+  | Held TLS tunnels | Proxy threads | RSS (MB) | Sequential p50 / p99 (ms) | Concurrent p50 / p99 (ms) | Tunnels/s (20 clients) |
+  |---|---|---|---|---|---|
+  | 0 | 4 | 11.9 | 2.17 / 2.94 | 14.24 / 29.10 | 1080 |
+  | 250 | 254 | 107.3 | 2.38 / 2.93 | 14.52 / 36.35 | 1057 |
+  | 500 | 504 | 130.2 | 2.42 / 3.82 | 13.90 / 36.59 | 1101 |
+
+  Held tunnels do not slow new ones: p50 is flat and p99 rises by about 7 ms. The tunnel rate is probably bounded by the Python client and upstream (GIL-bound handshakes), not by the proxy.
+- Not measured yet: HTTP/2 through CONNECT, and a mixed scan, attack and Collaborator workload. Those remain the other F-16 conditions.
 
 So far this does not justify chunk 2 onward: the thread-per-connection model is not the bottleneck at these loads. The slow-header hold is now fixed without tokio: the request head must arrive within the read timeout, counted from its first byte (`read_request_outcome`). Re-run with 50 trickling clients: all 50 were closed between 120 and 140 s, and threads went back from 54 to 4. `MAX_CONNECTIONS` stays at 1024.
