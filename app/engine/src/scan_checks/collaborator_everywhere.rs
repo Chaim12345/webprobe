@@ -618,29 +618,74 @@ pub fn with_beside_checks<R>(cx: &ScanCtx, audit: impl FnOnce() -> R) -> R {
 
 /// The request phase: every request-level check once, honouring groups.
 /// Checks that run beside the audit are left to [`with_beside_checks`].
+///
+/// The checks are independent of one another except within a group (the
+/// DOM checks share one render), so each group runs as one unit, in
+/// order, and the units are shared out among up to `scan_cfg.concurrency`
+/// workers. The scan permit pool still caps the requests in flight, so this
+/// keeps the pool busy without loading the target harder than configured.
 pub fn run_request_checks(cx: &ScanCtx) {
-    let mut open: Vec<(&'static str, bool)> = Vec::new();
     let config = crate::scan_config::run_config(&cx.shared).lock().clone();
-    for check in REQUEST_CHECKS {
+    let mut units: Vec<(Option<&'static str>, Vec<&'static dyn RequestCheck>)> = Vec::new();
+    for check in REQUEST_CHECKS.iter().copied() {
         if check.beside()
             || !config.check_enabled(check.id())
             || !cx.runs_check(check.id(), check.issue())
         {
             continue;
         }
-        if let Some(g) = check.group() {
-            let gate = match open.iter().find(|(name, _)| *name == g) {
-                Some((_, o)) => *o,
-                None => {
-                    let o = !cx.stopped();
-                    open.push((g, o));
-                    o
-                }
+        match check.group() {
+            Some(g) => match units.iter_mut().find(|(name, _)| *name == Some(g)) {
+                Some((_, list)) => list.push(check),
+                None => units.push((Some(g), vec![check])),
+            },
+            None => units.push((None, vec![check])),
+        }
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || {
+        loop {
+            let idx = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let Some((group, list)) = units.get(idx) else {
+                break;
             };
-            if !gate && !check.consumes_cached_dom_after_stop() {
-                continue;
+            // A group runs only if the scan was live when it started,
+            // except the checks that read a DOM already rendered.
+            let gate = group.is_none() || !cx.stopped();
+            for check in list {
+                if group.is_some() && !gate && !check.consumes_cached_dom_after_stop() {
+                    continue;
+                }
+                check.run(cx);
             }
         }
-        check.run(cx);
+    };
+    let workers = cx
+        .shared
+        .scan_cfg
+        .concurrency()
+        .clamp(1, 16)
+        .min(units.len());
+    // As in the point phase: an installed execution context (the budgeted
+    // lifecycle engine, test builds only) is bound to this thread.
+    #[cfg(test)]
+    let workers = if crate::scan_lifecycle::captured().is_some() {
+        1
+    } else {
+        workers
+    };
+    if workers <= 1 {
+        work();
+        return;
     }
+    let context = crate::net::SendContext::capture();
+    std::thread::scope(|scope| {
+        for _ in 0..workers {
+            scope.spawn(|| {
+                let _worker = webprobe_support::util::enter_worker("scan-request");
+                let _context = context.install();
+                work();
+            });
+        }
+    });
 }

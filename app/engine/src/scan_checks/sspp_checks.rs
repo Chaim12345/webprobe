@@ -244,6 +244,22 @@ fn rest_path(cx: &ScanCtx, v: &str, base: &[u8], send: &Sender) -> Found {
     ))
 }
 
+/// The response body is JSON holding the member `key: value` somewhere.
+fn has_member(resp: &[u8], key: &str, value: &str) -> bool {
+    fn walk(v: &serde_json::Value, key: &str, value: &str) -> bool {
+        match v {
+            serde_json::Value::Object(m) => m
+                .iter()
+                .any(|(k, x)| (k == key && x.as_str() == Some(value)) || walk(x, key, value)),
+            serde_json::Value::Array(a) => a.iter().any(|x| walk(x, key, value)),
+            _ => false,
+        }
+    }
+    let p = util::parse_http(resp);
+    serde_json::from_slice::<serde_json::Value>(&resp[p.head_len.min(resp.len())..])
+        .is_ok_and(|v| walk(&v, key, value))
+}
+
 fn structured(cx: &ScanCtx, v: &str, send: &Sender) -> Found {
     if cx.stopped() {
         return None;
@@ -264,6 +280,15 @@ fn structured(cx: &ScanCtx, v: &str, send: &Sender) -> Found {
     if a(&c2) != a(&cresp) || a(&b2) != a(&bresp) {
         return None;
     }
+    // The added member was parsed: it is either ignored (the answer is the
+    // plain value's) or returned as a member of its own. An endpoint that
+    // hashes or transforms its input answers every value differently and
+    // shows neither.
+    let (_, plain) = send(v)?;
+    let member = has_member(&cresp, "wpq", "1");
+    if a(&cresp) != a(&plain) && !member {
+        return None;
+    }
     Some((
         SSPP_JSON_ISSUE,
         format!(
@@ -282,6 +307,25 @@ mod tests {
 
     fn page(st: &str, b: &str) -> Vec<u8> {
         format!("HTTP/1.1 {st}\r\nContent-Length: {}\r\n\r\n{b}", b.len()).into_bytes()
+    }
+
+    #[test]
+    fn a_member_is_found_only_in_json() {
+        assert!(has_member(
+            &page("200 OK", r#"{"saved":{"name":"carlos","wpq":"1"}}"#),
+            "wpq",
+            "1"
+        ));
+        assert!(!has_member(
+            &page("200 OK", r#"{"saved":{"name":"carlos\",\"wpq\":\"1"}}"#),
+            "wpq",
+            "1"
+        ));
+        assert!(!has_member(
+            &page("200 OK", "<p>carlos\",\"wpq\":\"1</p>"),
+            "wpq",
+            "1"
+        ));
     }
 
     #[test]
