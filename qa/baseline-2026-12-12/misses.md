@@ -545,3 +545,17 @@ manipulation finding was right but filed under `/x`. The new
 `/profile` is now found. `/note` (every template syntax evaluates) stays
 reported as server-side template injection rather than BurpSy's "Unidentified
 code injection"; Burp did not report it at all.
+
+### 2026-12-18: uploaded files fetched back (`/fu/upload`, `/fu/filtered/upload`)
+
+With `--extra-checks`, `active.uploaded-file` resends a multipart request
+with a file of its own and fetches the stored copy from the location the
+answer names. An `.html` file (then `.hTmL`, `.svg`, `.htm`) that comes back
+with its script as HTML or SVG, not as an attachment, is stored XSS; a file
+named `../<random>.txt` whose content is served from the parent of that
+location is file path traversal. Found: stored XSS on `/fu/upload` and
+`/fu/filtered/upload` (the case-sensitive blocklist lets `.hTmL` through),
+traversal on `/fu/upload`. The attachment-serving and flattening twins are
+not flagged. "File upload functionality" stays a passive finding on the
+page that holds the form, so a batch of the bare POST requests does not show
+it; the crawl does.

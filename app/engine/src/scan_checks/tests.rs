@@ -504,6 +504,7 @@ fn registry_order_is_pinned() {
             ("active.cswsh", Scope::Request, None),
             ("active.auth-rate-limit", Scope::Request, None),
             ("active.mass-assignment", Scope::Request, None),
+            ("active.uploaded-file", Scope::Request, None),
         ]
     );
     let mut ids: Vec<&str> = points
