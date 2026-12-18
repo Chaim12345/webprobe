@@ -722,3 +722,121 @@ pub fn launch_settings(app: &App) -> (webprobe_core::tasks::TaskScanSettings, Ve
         chosen.into_iter().map(|c| c.name).collect(),
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use webprobe_core::net;
+
+    /// One frame of the New scan dialog's library picker with `events`;
+    /// every text shape drawn and where.
+    fn frame(
+        app: &mut App,
+        ctx: &egui::Context,
+        events: Vec<egui::Event>,
+    ) -> Vec<(String, egui::Rect)> {
+        let raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::pos2(0.0, 0.0),
+                egui::vec2(900.0, 700.0),
+            )),
+            events,
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| launch_picker(app, ui));
+        });
+        let mut texts = Vec::new();
+        for cs in &out.shapes {
+            if let egui::epaint::Shape::Text(t) = &cs.shape {
+                texts.push((t.galley.text().to_string(), t.visual_bounding_rect()));
+            }
+        }
+        out.drop_without_applying_deltas();
+        texts
+    }
+
+    /// Click the drawn text `label` (the first one with exactly that text).
+    fn click(app: &mut App, ctx: &egui::Context, label: &str) {
+        let texts = frame(app, ctx, vec![]);
+        let at = texts
+            .iter()
+            .find(|(t, _)| t == label)
+            .unwrap_or_else(|| panic!("{label:?} is not drawn: {texts:?}"))
+            .1
+            .center();
+        let press = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        frame(app, ctx, vec![egui::Event::PointerMoved(at)]);
+        frame(app, ctx, vec![press(true)]);
+        frame(app, ctx, vec![press(false)]);
+        frame(app, ctx, vec![]);
+    }
+
+    /// #1303: the New scan dialog's "Select from library" driven with real
+    /// pointer clicks. Two project configurations are picked in order, the
+    /// order can be changed, and the scan settings applied are the
+    /// configurations in that order over the current ones, the later one
+    /// winning where both set a setting.
+    #[test]
+    fn the_new_scan_library_picker_applies_the_chosen_configurations_in_order() {
+        let mut app = App::new(net::Shared::in_memory());
+        let ctx = egui::Context::default();
+        // Load first (as the dialog does), then add the project's entries.
+        app.dash.scan_lib.ensure_loaded();
+        app.dash.scan_lib.project = vec![
+            LibraryConfig {
+                name: "Deep crawl, fast".into(),
+                tree: serde_json::json!({
+                    "crawler": {"crawl_optimization": {"maximum_link_depth": 9}},
+                    "scanner": {"audit_optimization": {"scan_speed": "fast"}}
+                }),
+                built_in: false,
+            },
+            LibraryConfig {
+                name: "Thorough audit".into(),
+                tree: serde_json::json!({
+                    "scanner": {"audit_optimization": {"scan_speed": "thorough"}}
+                }),
+                built_in: false,
+            },
+        ];
+        for name in ["Deep crawl, fast", "Thorough audit"] {
+            click(&mut app, &ctx, "Select from library");
+            click(&mut app, &ctx, name);
+            assert_eq!(app.dash.scan_lib.launch_pick, name);
+            click(&mut app, &ctx, "Add");
+        }
+        assert_eq!(
+            app.dash.scan_lib.launch,
+            ["Deep crawl, fast", "Thorough audit"]
+        );
+        let texts = frame(&mut app, &ctx, vec![]);
+        assert!(
+            texts.iter().any(|(t, _)| t == "1. Deep crawl, fast"),
+            "{texts:?}"
+        );
+        // Both set the speed: the later one (thorough, 2) wins; the depth
+        // comes from the first.
+        let (settings, applied) = launch_settings(&app);
+        assert_eq!(applied, ["Deep crawl, fast", "Thorough audit"]);
+        assert_eq!(settings.config.crawl.max_depth, 9);
+        assert_eq!(settings.speed, 2);
+        // "Down" on the first entry swaps them: now fast (0) wins.
+        click(&mut app, &ctx, "Down");
+        assert_eq!(
+            app.dash.scan_lib.launch,
+            ["Thorough audit", "Deep crawl, fast"]
+        );
+        let (settings, _) = launch_settings(&app);
+        assert_eq!(settings.speed, 0);
+        assert_eq!(settings.config.crawl.max_depth, 9);
+        // "Remove" drops one; the scan runs with the other alone.
+        click(&mut app, &ctx, "Remove");
+        assert_eq!(app.dash.scan_lib.launch, ["Deep crawl, fast"]);
+    }
+}
