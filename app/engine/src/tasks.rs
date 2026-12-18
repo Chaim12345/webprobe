@@ -523,20 +523,23 @@ pub fn engine_paused(shared: &Shared) -> bool {
 /// aborted, and the scans are given `wait` to stop. False when one was
 /// still stopping at the end.
 pub fn fence_for_project_switch(shared: &Shared, wait: std::time::Duration) -> bool {
-    let fenced = shared.scan.fence_task_runs();
-    let open: Vec<u64> = shared
-        .tasks
-        .lock()
-        .iter()
-        .filter(|t| t.state.is_open())
-        .map(|t| t.id)
-        .collect();
+    // Under the tasks lock, so the runner cannot claim a task (and open
+    // its run) between the fence and the list of tasks to cancel.
+    let (fenced, open) = {
+        let tasks = shared.tasks.lock();
+        let fenced = shared.scan.fence_task_runs();
+        let open: Vec<u64> = tasks
+            .iter()
+            .filter(|t| t.state.is_open())
+            .map(|t| t.id)
+            .collect();
+        (fenced, open)
+    };
     for id in open {
         cancel(shared, id);
     }
-    if !shared.scan.is_busy() {
-        return true;
-    }
+    // No early return when nothing holds the scanner yet: a task still
+    // starting is covered by the wait on its run.
     let default = shared.scan.default_run();
     if default.is_busy() {
         default.stop.store(true, Ordering::SeqCst);
@@ -1976,6 +1979,8 @@ mod tests {
             ..webprobe_support::issues::ScanIssue::default()
         };
         let run = shared.scan.open_task_run(9001);
+        // Running, as the runner marks a claimed task.
+        shared.scan.begin_task(9001);
         let (held_tx, held_rx) = std::sync::mpsc::channel();
         let (go_tx, go_rx) = std::sync::mpsc::channel::<()>();
         let worker = {
@@ -2000,6 +2005,11 @@ mod tests {
         assert!(
             run.stop.load(Ordering::SeqCst),
             "the fenced run was told to stop"
+        );
+        assert_eq!(
+            shared.scan.current_task(),
+            0,
+            "the fenced task no longer runs"
         );
         // The live proxy audit (a thread with no task run) still reports.
         crate::scan::add_issues(&shared, vec![issue("live")]);

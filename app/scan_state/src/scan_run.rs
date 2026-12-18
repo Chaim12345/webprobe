@@ -359,12 +359,20 @@ impl ScanRun {
     /// Returns the runs fenced, for [`Self::wait_runs_idle`].
     pub fn fence_task_runs(&self) -> Vec<Arc<TaskRun>> {
         let runs: Vec<Arc<TaskRun>> = self.runs.lock().values().cloned().collect();
-        let mut fenced = self.fenced_tasks.lock();
+        {
+            let mut fenced = self.fenced_tasks.lock();
+            for run in &runs {
+                run.fenced.store(true, Ordering::SeqCst);
+                run.paused.store(false, Ordering::SeqCst);
+                run.stop.store(true, Ordering::SeqCst);
+                fenced.insert(run.id);
+            }
+        }
+        // A fenced task no longer counts as running: a thread with no run
+        // of its own (the live audit) would otherwise report as it and
+        // have its issues dropped.
         for run in &runs {
-            run.fenced.store(true, Ordering::SeqCst);
-            run.paused.store(false, Ordering::SeqCst);
-            run.stop.store(true, Ordering::SeqCst);
-            fenced.insert(run.id);
+            self.end_task(run.id);
         }
         runs
     }
