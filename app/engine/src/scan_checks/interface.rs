@@ -191,6 +191,9 @@ pub static REQUEST_CHECKS: &[&dyn RequestCheck] = &[
     &ForgedClientState,
     &ServerSidePrototypePollution,
     &RaceCondition,
+    &GraphqlBatching,
+    &GraphqlDepth,
+    &GraphqlDebug,
 ];
 
 /// Whether `check` audits `ip` under `config`: the point type suits it,
