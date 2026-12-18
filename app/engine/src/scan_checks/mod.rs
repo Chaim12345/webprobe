@@ -22,6 +22,7 @@ pub use super::*;
 #[path = "cache_checks.rs"]
 pub mod cache;
 
+mod access_checks;
 mod client_state_checks;
 mod collaborator_everywhere;
 mod context;
@@ -51,6 +52,7 @@ mod sspp_checks;
 mod stored_input;
 mod time_checks;
 
+pub use access_checks::*;
 pub use client_state_checks::*;
 pub use collaborator_everywhere::*;
 pub use context::*;
