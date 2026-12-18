@@ -7319,3 +7319,41 @@ fn a_mixed_encoding_echo_of_a_boolean_payload_is_stripped() {
         strip_reflection(&page(&echo(f)), f)
     );
 }
+
+/// The tokenless CSRF verdict (extra): refused without cookies, accepted
+/// cross-site, and no SameSite-protected session cookie.
+#[test]
+fn tokenless_csrf_verdict() {
+    let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok";
+    let denied = b"HTTP/1.1 401 Unauthorized\r\nContent-Length: 0\r\n\r\n";
+    let login = b"HTTP/1.1 302 Found\r\nLocation: /login?next=/fn/csrf/transfer\r\n\r\n";
+    let strict = b"HTTP/1.1 200 OK\r\nSet-Cookie: session=x; Path=/; SameSite=Strict\r\nContent-Length: 2\r\n\r\nok";
+    let cookies = vec!["session".to_string()];
+    let p = "/fn/csrf/transfer";
+    assert!(tokenless_csrf_hit(ok, denied, ok, &cookies, p));
+    assert!(tokenless_csrf_hit(ok, login, ok, &cookies, p));
+    // Accepted without cookies: not the session's action.
+    assert!(!tokenless_csrf_hit(ok, ok, ok, &cookies, p));
+    // Refused cross-site: Origin or Referer is checked.
+    assert!(!tokenless_csrf_hit(ok, denied, denied, &cookies, p));
+    // The baseline itself failed.
+    assert!(!tokenless_csrf_hit(denied, denied, ok, &cookies, p));
+    // The session cookie is reissued SameSite=Strict.
+    assert!(!tokenless_csrf_hit(strict, denied, ok, &cookies, p));
+    // SameSite on a different cookie does not protect this one.
+    assert!(tokenless_csrf_hit(
+        strict,
+        denied,
+        ok,
+        &["sid".to_string()],
+        p
+    ));
+    assert_eq!(
+        request_cookie_names(&[("Cookie".into(), "a=1; Session=2".into())]),
+        vec!["a".to_string(), "session".to_string()]
+    );
+    assert_eq!(
+        samesite_protected(b"HTTP/1.1 200 OK\r\nSet-Cookie: S=1; SameSite=Lax\r\nSet-Cookie: t=2; SameSite=None; Secure\r\n\r\n"),
+        vec!["s".to_string()]
+    );
+}

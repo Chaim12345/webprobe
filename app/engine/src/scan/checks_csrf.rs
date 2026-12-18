@@ -264,3 +264,83 @@ pub fn is_csrf_hit(
         && !probe_location.is_empty()
         && !redirect_stays_on_path(probe_location, path))
 }
+
+/// Cookies the response sets with `SameSite=Strict` or `Lax` (lowercase
+/// names): a browser does not send those on a cross-site POST.
+pub fn samesite_protected(resp: &[u8]) -> Vec<String> {
+    let p = util::parse_http(resp);
+    p.headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+        .filter_map(|(_, v)| {
+            let lv = v.to_ascii_lowercase();
+            let protected = lv
+                .split(';')
+                .skip(1)
+                .map(str::trim)
+                .any(|a| a == "samesite=strict" || a == "samesite=lax");
+            protected.then(|| {
+                v.split('=')
+                    .next()
+                    .unwrap_or("")
+                    .trim()
+                    .to_ascii_lowercase()
+            })
+        })
+        .collect()
+}
+
+/// The cookie names a request carries (lowercase).
+pub fn request_cookie_names(headers: &[(String, String)]) -> Vec<String> {
+    headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("cookie"))
+        .flat_map(|(_, v)| v.split(';'))
+        .filter_map(|c| c.split('=').next())
+        .map(|n| n.trim().to_ascii_lowercase())
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+/// The status code of a response, as text ("" when unparsable).
+pub fn status_of(resp: &[u8]) -> String {
+    util::parse_http(resp)
+        .first
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("")
+        .to_string()
+}
+
+/// A form POST with no anti-CSRF token, the verdict of the three replays
+/// (WebProbe extra, not a Burp variant): the cookie-less replay refused
+/// (so the action is the session's), the cross-site replay accepted, and
+/// no session cookie the response protects with SameSite.
+pub fn tokenless_csrf_hit(
+    baseline: &[u8],
+    without_cookies: &[u8],
+    cross_site: &[u8],
+    cookies: &[String],
+    path: &str,
+) -> bool {
+    let base = status_of(baseline);
+    if !base.starts_with('2') {
+        return false;
+    }
+    let anon = status_of(without_cookies);
+    let anon_location = util::get_header(&util::parse_http(without_cookies).headers, "Location")
+        .unwrap_or_default();
+    let refused = anon.starts_with('4')
+        || (anon.starts_with('3') && !redirect_stays_on_path(&anon_location, path));
+    if !refused {
+        return false;
+    }
+    let cross = status_of(cross_site);
+    let cross_location =
+        util::get_header(&util::parse_http(cross_site).headers, "Location").unwrap_or_default();
+    if !is_csrf_hit(&base, &cross, &cross_location, path) {
+        return false;
+    }
+    let protected = samesite_protected(baseline);
+    !cookies.iter().any(|c| protected.contains(c))
+}

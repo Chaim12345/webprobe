@@ -668,6 +668,7 @@ impl RequestCheck for CsrfTokenNotEnforced {
         let req_body_str = req_body.to_string();
         let (stripped, removed) = strip_csrf_params(&req_body_str);
         if removed.is_empty() {
+            tokenless_csrf(cx);
             return;
         }
         let mut csrf_reported = false;
@@ -772,6 +773,61 @@ impl RequestCheck for CsrfTokenNotEnforced {
         }
     }
 }
+/// A cookie-authenticated form POST with no anti-CSRF token at all
+/// (WebProbe extra; Burp's check needs a token to strip). Replayed without
+/// cookies (must be refused: the action is the session's) and from a
+/// foreign Origin and Referer (must still succeed); a session cookie the
+/// response sets with SameSite Strict or Lax is not reported.
+fn tokenless_csrf(cx: &ScanCtx) {
+    if cx.stopped() || !crate::scan_config::run_extra_checks(&cx.shared) {
+        return;
+    }
+    let cookies = request_cookie_names(&cx.parts.headers);
+    let Some(baseline) = cx.baseline.resp.as_deref() else {
+        return;
+    };
+    if cookies.is_empty() || !status_of(baseline).starts_with('2') {
+        return;
+    }
+    let req = cx.req.as_bytes();
+    let anon_req = webprobe_support::util::remove_header(req, "Cookie");
+    let Some(anon) = cx.send(&anon_req) else {
+        return;
+    };
+    cx.progress();
+    if cx.stopped() {
+        return;
+    }
+    let origin = format!("https://{}.example", rnd_letters(10).to_ascii_lowercase());
+    let cross_req = webprobe_support::util::replace_or_add_header(req, "Origin", &origin);
+    let cross_req =
+        webprobe_support::util::replace_or_add_header(&cross_req, "Referer", &format!("{origin}/"));
+    let Some(cross) = cx.send(&cross_req) else {
+        return;
+    };
+    cx.progress();
+    if !tokenless_csrf_hit(baseline, &anon, &cross, &cookies, &cx.parts.path) {
+        return;
+    }
+    cx.report(vec![mk_burp(
+        "Cross-site request forgery",
+        "medium",
+        "Tentative",
+        &cx.entry,
+        "",
+        format!(
+            "The request carries no anti-CSRF token. Without its cookies it was refused (status {}), so the action belongs to the user's session; sent with the foreign origin <b>{}</b> and a matching Referer it succeeded again (status {}). No session cookie is protected with SameSite=Strict or Lax in the response. A page on any site can make the user's browser submit this form.",
+            status_of(&anon),
+            util::html_encode(&origin),
+            status_of(&cross)
+        ),
+    )
+    .with_evidence(vec![
+        ScanEvidence::new(&cross_req, Some(&cross[..])),
+        ScanEvidence::new(&anon_req, Some(&anon[..])),
+    ])]);
+}
+
 /// Robots.txt file (per host), burp.Zut6's robots half: fetch /robots.txt
 /// over HTTP/1.1 with Connection: close and report only a 200 whose body
 /// carries both robots markers `user-agent:` and `allow:` (Zut6.java:64-72,
