@@ -40,9 +40,23 @@ Every expected issue was found. Judgement on the other High and Medium issues:
 
 DOM-based XSS on `/vulnerabilities/xss_d/` (`location.href` written with `document.write`) was missed at first. PHP's built-in server ends every page at connection close, with no Content-Length, and the DOM probe accepted only self-delimited responses as the page it navigated to. It now also accepts a close-delimited body when the response announces `Connection: close` or is HTTP/1.0 (`dom_complete_navigation_response`). A stored submission's acknowledgement stays strict.
 
+## Security levels medium and high
+
+Same modules, same build, Burp's checks only (65 and 68 seconds).
+
+- **Medium** (SQL injection modules take a POST): **8 of 8 found.**
+- **High: 7 of 8 found.**
+  - Found despite the high-level filters:
+    - blind SQL injection through the `id` cookie;
+    - reflected and stored XSS past the script-tag regex;
+    - command injection past the blacklist;
+    - file path traversal with a `file` prefix;
+    - open redirection whose target must contain `info.php`;
+    - DOM XSS past the server-side whitelist.
+  - **Missed: second-order SQL injection.** `/vulnerabilities/sqli/session-input.php` stores the id in the session, and `/vulnerabilities/sqli/` uses it in its query. WebProbe has the check (`SqlInjectionSecondOrder`, Burp's "SQL injection (second order)"), but it never linked the two pages, even with both in the scan. The likely cause is that the session holds one value at a time: every audit payload sent to `session-input.php` overwrites the seeded token before `/vulnerabilities/sqli/` is fetched. To be investigated.
+
 ## Not done
 
 - **Burp column:** needs a Burp run on the same requests.
 - **Juice Shop:** not downloaded or run yet.
-- **Security levels medium and high:** not scanned.
 - **AI and broken-access-control modules:** need a model or a second identity.
