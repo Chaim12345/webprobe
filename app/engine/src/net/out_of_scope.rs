@@ -72,10 +72,10 @@ fn request_path(request: &[u8]) -> String {
     let line = String::from_utf8_lossy(&request[..line_end]);
     let target = line.split_whitespace().nth(1).unwrap_or("/");
     match target.split_once("://") {
-        Some((_, rest)) => rest
+        Some((_, rest)) if webprobe_support::util::is_absolute_url(target) => rest
             .find('/')
             .map_or("/".to_string(), |i| rest[i..].to_string()),
-        None => target.to_string(),
+        _ => target.to_string(),
     }
 }
 

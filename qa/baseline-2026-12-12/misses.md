@@ -533,3 +533,15 @@ The miss (`/dm/ajax-reflected`) and the other 11 `/dm/*-reflected` rows use
 token the server echoed into the page's script text, which `window.name` is
 not. Burp found none of these rows (2026-12-07 baseline). WebProbe keeps
 Burp's rule, so these 12 rows stay scored as missed against BurpSy's labels.
+
+### 2026-12-18: a URL in the query string no longer moves the issue (`/profile`)
+
+`fetch_request` (and the out-of-scope path helper, passive URL building, form
+action resolving, login-link finding and the WebSocket URL column) treated any
+target that contained `://` as absolute-form, so
+`/profile?website=https://example.com/x` became the path `/x`: the link
+manipulation finding was right but filed under `/x`. The new
+`util::is_absolute_url` only counts a `://` before the query or fragment.
+`/profile` is now found. `/note` (every template syntax evaluates) stays
+reported as server-side template injection rather than BurpSy's "Unidentified
+code injection"; Burp did not report it at all.

@@ -2947,7 +2947,7 @@ fn painted_row_a11y<'a>(
 /// gives `host/path` with no scheme. `None` when the request has no target.
 fn ws_url(host: &str, upgrade_request: &str, tls: Option<bool>) -> Option<String> {
     let target = upgrade_request.lines().next()?.split_whitespace().nth(1)?;
-    if target.contains("://") {
+    if crate::util::is_absolute_url(target) {
         return Some(target.to_string());
     }
     let authority = upgrade_request

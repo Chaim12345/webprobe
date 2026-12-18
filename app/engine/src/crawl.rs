@@ -124,9 +124,12 @@ pub fn fetch_request(
     let authority = util::get_header(&p.headers, "host").ok_or(BadRequestFile::NoHost)?;
     let (host, port) = net::split_h_p(&authority, if https { 443 } else { 80 });
     // An absolute-form target ("GET http://host/path") keeps only its path.
+    // A URL inside the query (`/go?next=https://x/y`) leaves it relative.
     let path = match target.split_once("://") {
-        Some((_, rest)) => rest.find('/').map_or("/", |i| &rest[i..]),
-        None => target,
+        Some((_, rest)) if util::is_absolute_url(target) => {
+            rest.find('/').map_or("/", |i| &rest[i..])
+        }
+        _ => target,
     };
     let (method, path) = (method.to_string(), path.to_string());
     let id = shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst);

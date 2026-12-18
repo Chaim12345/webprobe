@@ -480,7 +480,7 @@ pub fn page_url(e: &HistEntry) -> String {
     } else {
         format!("{}:{}", e.host, e.port)
     };
-    if e.path.contains("://") {
+    if util::is_absolute_url(&e.path) {
         e.path.clone()
     } else {
         format!("{scheme}://{host}{}", e.path)
