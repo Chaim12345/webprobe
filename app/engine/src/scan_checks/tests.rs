@@ -465,6 +465,7 @@ fn registry_order_is_pinned() {
             ("active.host-header-injection", Scope::Request, None),
             ("active.spoofed-ip-access-bypass", Scope::Request, None),
             ("active.username-enumeration", Scope::Request, None),
+            ("active.jwt-handling", Scope::Request, None),
         ]
     );
     let mut ids: Vec<&str> = points
@@ -532,6 +533,7 @@ fn check_issue_names_resolve_to_burp_types() {
         "active.insecure-deserialization",
         "active.username-enumeration",
         "active.server-side-parameter-pollution",
+        "active.jwt-handling",
     ];
     let issues = POINT_CHECKS
         .iter()
