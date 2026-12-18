@@ -167,12 +167,7 @@ pub fn session_after(shared: &Shared, ctx: &SendContext, host: &str) {
     if let Some(tool) = ctx.tool
         && !shared.session.rules.lock().is_empty()
     {
-        // Macros send requests on this thread; each exchange rewrites the
-        // "last exchange was reusable" flag the proxy engine reads for the
-        // OUTER response. Keep the outer result across them.
-        let outer = LAST_EXCHANGE_REUSABLE.with(|c| c.get());
         run_post_request_rules(shared, ctx, tool, host);
-        LAST_EXCHANGE_REUSABLE.with(|c| c.set(outer));
     }
 }
 

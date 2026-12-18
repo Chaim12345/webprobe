@@ -259,7 +259,7 @@ pub fn send_inner(
             .inspect_err(|_| permit.mark_incomplete())?;
         let outcome = scanner_io::exchange(shared, ctx, &permit, host, port, req);
         return if outcome.status == scanner_io::ExchangeStatus::Complete {
-            Ok((outcome.response, "HTTP/1.1", None))
+            Ok((outcome.response, "HTTP/1.1", None, false))
         } else {
             Err(outcome.diagnostic.unwrap_or_else(|| "incomplete".into()))
         };
@@ -331,7 +331,7 @@ pub fn send_inner(
                 // pooled either: its reply was read without the authoritative
                 // method-aware read_message outcome, so completeness is
                 // unproven. A fresh connection costs one handshake.
-                return Ok((resp, HTTP2_WITHOUT_ALPN, None));
+                return Ok((resp, HTTP2_WITHOUT_ALPN, None, false));
             }
             Ok(None) => {}
             // The upgrade includes the full request, potentially with effects.
@@ -356,7 +356,7 @@ pub fn send_inner(
             shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
         }
     }
-    Ok((resp, "HTTP/1.1", Some(timing)))
+    Ok((resp, "HTTP/1.1", Some(timing), reusable))
 }
 
 pub fn send_tls_raw(shared: &Shared, host: &str, port: u16, request: &[u8]) -> Upstream {
@@ -442,12 +442,13 @@ pub fn send_tls_raw_with(
         (None, None) => send_tls_inner(shared, ctx, host, port, &request, None),
     };
     let upstream_of = |sent| match sent {
-        Ok((resp, protocol, timing)) => Upstream {
+        Ok((resp, protocol, timing, reusable)) => Upstream {
             resp: Some(resp),
             error: None,
             protocol,
             timing,
             handled: None,
+            reusable,
         },
         Err(e) => Upstream {
             resp: None,
@@ -526,14 +527,6 @@ fn restore_after_stream(conn: &mut webprobe_h2::h2::Conn<UpstreamConn>) {
             .get_mut()
             .set_read_timeout_ms(webprobe_support::dns::read_timeout_ms());
     }
-}
-
-/// An HTTP/2 exchange that returned its response read it to the end of
-/// the stream: the outcome is as certain as a complete self-delimited
-/// HTTP/1 response, so the proxy may keep its client's connection open.
-/// (The response the client gets is still checked for a length of its own.)
-fn h2_exchange_complete() {
-    LAST_EXCHANGE_REUSABLE.with(|c| c.set(true));
 }
 
 pub fn send_tls_inner(
@@ -663,8 +656,7 @@ pub fn send_tls_inner(
                     restore_after_stream(&mut conn);
                     shared.egress.h2_pool.lock().insert(h2key, conn);
                 }
-                h2_exchange_complete();
-                return Ok((resp, "HTTP/2", timing));
+                return Ok((resp, "HTTP/2", timing, true));
             }
             Err(e) if e.retryable() || !conn.committed() => {
                 // Proven not processed (typed GOAWAY/REFUSED_STREAM) or the
@@ -754,8 +746,7 @@ pub fn send_tls_inner(
                     restore_after_stream(&mut conn);
                     shared.egress.h2_pool.lock().insert(h2key, conn);
                 }
-                h2_exchange_complete();
-                return Ok((resp, protocol, timing));
+                return Ok((resp, protocol, timing, true));
             }
             Err(e) if e.retryable() => {
                 // The server never processed the stream (GOAWAY/
@@ -787,10 +778,9 @@ pub fn send_tls_inner(
                     }
                     _ => Err(e.message()),
                 };
-                if retried.is_ok() {
-                    h2_exchange_complete();
-                }
-                return retried.map(|(r, timing)| (r, protocol, timing));
+                // A complete h2 exchange is as certain as a self-delimited
+                // HTTP/1 response.
+                return retried.map(|(r, timing)| (r, protocol, timing, true));
             }
             Err(e) => return Err(e.message()),
         }
@@ -811,7 +801,7 @@ pub fn send_tls_inner(
             shared.conn.pool_hits.fetch_add(1, Ordering::SeqCst);
         }
     }
-    Ok((result, protocol, Some(timing)))
+    Ok((result, protocol, Some(timing), reusable))
 }
 
 pub fn new_tls_conn(
@@ -890,7 +880,6 @@ pub fn exchange<S: Read + Write + ResponseRead>(
             .map_err(|e| format!("{READ_ERROR_PREFIX}{e}"))?;
     let end = sent.elapsed();
     let reusable = reusable && buffer.is_empty();
-    LAST_EXCHANGE_REUSABLE.with(|c| c.set(reusable));
     let timing = Timing {
         sent_ms,
         start_nanos: timed.first.map(|t| nanos(t.duration_since(sent))),
@@ -903,7 +892,12 @@ use webprobe_support::hist::Timing;
 
 /// What [`exchange`] and the HTTP/2 sends return: the response, the
 /// protocol the exchange used, and its timing where it was measured.
-pub type Answered = (Vec<u8>, &'static str, Option<Timing>);
+/// An answered exchange: the response, the protocol used, its timing, and
+/// whether it read a complete, self-delimited response with nothing left
+/// over (an h2 stream read to its end counts), so the proxy may keep its
+/// client's connection open. Returned, not written to a thread-local
+/// (chunk 0 of the tokio estimate).
+pub type Answered = (Vec<u8>, &'static str, Option<Timing>, bool);
 
 crate::net::tool_slot!(
     /// The open HTTP/3 connections kept between sends (F-27 slice 3).
@@ -1004,7 +998,7 @@ fn send_h3(
         }
     };
     let Some(sink) = sink else {
-        return H3Send::Answered((resp, "HTTP/3", timing));
+        return H3Send::Answered((resp, "HTTP/3", timing, false));
     };
     // The head as a sink reads it: no framing header. The whole response is
     // in hand, so streaming is one write.
@@ -1022,13 +1016,13 @@ fn send_h3(
             .into_bytes()
     };
     H3Send::Answered(match sink.head(&bare) {
-        webprobe_support::streaming::BodyMode::Buffer => (resp, "HTTP/3", timing),
-        webprobe_support::streaming::BodyMode::HeadOnly => (bare, "HTTP/3", timing),
+        webprobe_support::streaming::BodyMode::Buffer => (resp, "HTTP/3", timing, false),
+        webprobe_support::streaming::BodyMode::HeadOnly => (bare, "HTTP/3", timing, false),
         webprobe_support::streaming::BodyMode::Stream => {
             let ok = sink.wire(&resp).is_ok();
             sink.payload(&resp[end..]);
             sink.end(ok);
-            (bare, "HTTP/3", timing)
+            (bare, "HTTP/3", timing, false)
         }
     })
 }

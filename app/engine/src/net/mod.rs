@@ -22,13 +22,6 @@ thread_local! {
 }
 
 thread_local! {
-    /// The last upstream HTTP/1 exchange on this thread read a complete,
-    /// self-delimited response with nothing left over (the authoritative
-    /// `read_message` outcome). False until an exchange proves it.
-    static LAST_EXCHANGE_REUSABLE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-}
-
-thread_local! {
     static TOOL: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
     /// The scan task run this thread works for (#1428), part of the send
     /// context: [`SendContext::capture`] carries it to the threads a scan

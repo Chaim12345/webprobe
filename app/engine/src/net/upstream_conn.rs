@@ -110,6 +110,10 @@ pub struct Upstream {
     /// For a tool send the extension HTTP handlers saw: the request they
     /// sent and the annotations they left.
     pub handled: Option<webprobe_support::ext::HandledExchange>,
+    /// The exchange read a complete, self-delimited response with nothing
+    /// left over (an h2 stream read to its end counts): the proxy may keep
+    /// its client's connection open. False when unproven.
+    pub reusable: bool,
 }
 
 impl Default for Upstream {
@@ -120,6 +124,7 @@ impl Default for Upstream {
             protocol: "HTTP/1.1",
             timing: None,
             handled: None,
+            reusable: false,
         }
     }
 }

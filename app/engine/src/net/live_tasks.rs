@@ -821,6 +821,7 @@ mod tests {
             protocol: Default::default(),
             timing: None,
             handled: None,
+            reusable: false,
         };
         let send = |shared: &Shared| {
             let _tool = tool_scope("Repeater");
