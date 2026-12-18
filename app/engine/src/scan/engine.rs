@@ -1241,6 +1241,47 @@ pub fn crawl_and_audit_collecting(
     crawl_run(shared, start_urls, audit_only, false, collect_gen);
 }
 
+/// Browsers run at once by [`prefetch_browser_crawls`].
+const PARALLEL_BROWSER_CRAWLS: usize = 4;
+
+/// The browser crawl of each start URL, run [`PARALLEL_BROWSER_CRAWLS`] at a
+/// time; empty when the run would not drive the browser (audit only, the
+/// Fastest strategy, another engine) or must log in first.
+fn prefetch_browser_crawls(
+    shared: &Arc<Shared>,
+    starts: &[String],
+    audit_only: bool,
+    login: bool,
+) -> std::collections::HashMap<String, crate::crawl::BrowserCrawl> {
+    let (engine, fastest) = {
+        let config = crate::scan_config::run_config(shared);
+        let config = config.lock();
+        (config.crawl.engine.clone(), config.crawl.fastest())
+    };
+    let chromium = engine.is_empty() || engine.eq_ignore_ascii_case("chromium");
+    if audit_only || fastest || !chromium || login || starts.len() < 2 {
+        return Default::default();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let out = webprobe_support::sync::Mutex::new(std::collections::HashMap::new());
+    std::thread::scope(|scope| {
+        for _ in 0..PARALLEL_BROWSER_CRAWLS.min(starts.len()) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(url) = starts.get(i) else { break };
+                    if shared.scan.run().stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let crawled = crate::crawl::browser_crawl(shared, url);
+                    out.lock().insert(url.clone(), crawled);
+                }
+            });
+        }
+    });
+    out.into_inner()
+}
+
 fn crawl_run(
     shared: &Arc<Shared>,
     start_urls: &[String],
@@ -1315,6 +1356,12 @@ fn crawl_run(
     // beside the rest, which a batch per start URL (one or two items each)
     // could not.
     let mut pending: Vec<HistEntry> = Vec::new();
+    // The browser crawls of the start URLs are independent of each other
+    // and of the static crawl, and nothing is audited until every start URL
+    // is crawled: run them up front, several browsers at a time, and let the
+    // loop below take each result. Not with a recorded login, whose session
+    // must exist before its origin is crawled.
+    let mut prefetched = prefetch_browser_crawls(shared, &starts, audit_only, login.is_some());
     while next < starts.len() {
         let url = &starts[next].clone();
         next += 1;
@@ -1410,7 +1457,10 @@ fn crawl_run(
                 ),
             }
         } else if !audit_only {
-            match crate::crawl::browser_crawl(shared, url) {
+            let crawled = prefetched
+                .remove(url.as_str())
+                .unwrap_or_else(|| crate::crawl::browser_crawl(shared, url));
+            match crawled {
                 Ok(mut seen) => {
                     shared.event(
                         Level::Info,
