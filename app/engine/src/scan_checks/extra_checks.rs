@@ -216,8 +216,273 @@ impl RequestCheck for SpoofedIpAccessBypass {
     }
 }
 
+pub const USER_ENUM_ISSUE: &str = "Username enumeration";
+
+const USER_FIELDS: &[&str] = &[
+    "username",
+    "user",
+    "login",
+    "email",
+    "user_name",
+    "userid",
+    "account",
+];
+const PASSWORD_FIELDS: &[&str] = &["password", "pass", "pwd", "passwd"];
+
+/// The top-level string fields of a form or JSON object body, in order.
+fn body_fields(raw: &str) -> Option<(bool, Vec<(String, String)>)> {
+    let (head, body) = raw.split_once("\r\n\r\n")?;
+    let json = head.to_ascii_lowercase().contains("application/json");
+    if json {
+        let v: serde_json::Value = serde_json::from_str(body).ok()?;
+        let fields = v
+            .as_object()?
+            .iter()
+            .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+            .collect();
+        return Some((true, fields));
+    }
+    let fields = body
+        .split('&')
+        .filter_map(|kv| kv.split_once('='))
+        .map(|(k, v)| (util::url_decode(k), util::url_decode(v)))
+        .collect();
+    Some((false, fields))
+}
+
+/// `raw` with body field `name` set to `value` (form or JSON object).
+fn with_body_field(raw: &str, json: bool, name: &str, value: &str) -> Option<String> {
+    let (head, body) = raw.split_once("\r\n\r\n")?;
+    let body = if json {
+        let mut v: serde_json::Value = serde_json::from_str(body).ok()?;
+        v.as_object_mut()?.insert(
+            name.to_string(),
+            serde_json::Value::String(value.to_string()),
+        );
+        v.to_string()
+    } else {
+        body.split('&')
+            .map(|kv| match kv.split_once('=') {
+                Some((k, _)) if util::url_decode(k) == name => {
+                    format!("{k}={}", util::encode_url_param(value))
+                }
+                _ => kv.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join("&")
+    };
+    Some(
+        String::from_utf8_lossy(&util::update_content_length(
+            format!("{head}\r\n\r\n{body}").as_bytes(),
+        ))
+        .into_owned(),
+    )
+}
+
+/// What a login or reset answer says, with the submitted values and
+/// per-request ids (runs of six or more hex digits) taken out: status,
+/// Location and body.
+fn login_answer(resp: &[u8], sent: &[&str]) -> (u16, String, String) {
+    let p = util::parse_http(resp);
+    let mut loc = util::get_header(&p.headers, "Location").unwrap_or_default();
+    let mut body = String::from_utf8_lossy(&resp[p.head_len.min(resp.len())..]).into_owned();
+    for s in sent.iter().filter(|s| s.len() > 2) {
+        body = body.replace(*s, "");
+        body = body.replace(&util::encode_url_param(s), "");
+        loc = loc.replace(*s, "");
+    }
+    let ids = |t: &str| {
+        let mut out = String::new();
+        let mut run = String::new();
+        for c in t.chars().chain(std::iter::once(' ')) {
+            if c.is_ascii_hexdigit() {
+                run.push(c);
+                continue;
+            }
+            if run.len() >= 6 && run.chars().any(|c| c.is_ascii_digit()) {
+                out.push('#');
+            } else {
+                out.push_str(&run);
+            }
+            run.clear();
+            out.push(c);
+        }
+        out.pop();
+        out
+    };
+    (status_code(resp), ids(&loc), ids(&body))
+}
+
+/// Username enumeration (WebProbe extra): a login (username and password
+/// fields) or account-recovery request (a username or email field on a
+/// reset/forgot path) is sent with its own username and with one that
+/// cannot exist, a wrong password in both, twice each. When each answer
+/// repeats but the two differ (status, redirect or message), the
+/// application tells an attacker which accounts exist.
+pub struct UsernameEnumeration;
+
+impl RequestCheck for UsernameEnumeration {
+    fn id(&self) -> &'static str {
+        "active.username-enumeration"
+    }
+    fn issue(&self) -> &'static str {
+        USER_ENUM_ISSUE
+    }
+    fn scope(&self) -> Scope {
+        Scope::Request
+    }
+    fn run(&self, cx: &ScanCtx) {
+        if cx.stopped() || !cx.runs(self.issue()) {
+            return;
+        }
+        let Some((json, fields)) = body_fields(&cx.req) else {
+            return;
+        };
+        let find = |names: &[&str]| {
+            fields
+                .iter()
+                .find(|(k, v)| !v.is_empty() && names.contains(&k.to_ascii_lowercase().as_str()))
+                .cloned()
+        };
+        let Some((ufield, known)) = find(USER_FIELDS) else {
+            return;
+        };
+        let pw = find(PASSWORD_FIELDS);
+        let path = cx.entry.path.to_ascii_lowercase();
+        let recovery = ["reset", "forgot", "recover"]
+            .iter()
+            .any(|w| path.contains(w));
+        if pw.is_none() && !recovery {
+            return;
+        }
+        let tag = util::rnd_id(8).to_ascii_lowercase();
+        let unknown = if known.contains('@') {
+            format!("wpnouser{tag}@example.invalid")
+        } else {
+            format!("wpnouser{tag}")
+        };
+        let bad_pw = format!("WpWrong{tag}!");
+        let mut base = cx.req.clone();
+        if let Some((pfield, _)) = &pw {
+            let Some(r) = with_body_field(&base, json, pfield, &bad_pw) else {
+                return;
+            };
+            base = r;
+        }
+        let Some(known_req) = with_body_field(&base, json, &ufield, &known) else {
+            return;
+        };
+        let Some(unknown_req) = with_body_field(&base, json, &ufield, &unknown) else {
+            return;
+        };
+        let sent = [known.as_str(), unknown.as_str(), bad_pw.as_str()];
+        let mut answers = Vec::new();
+        for req in [&known_req, &unknown_req, &known_req, &unknown_req] {
+            if cx.stopped() {
+                return;
+            }
+            let Some(r) = cx.send(req.as_bytes()) else {
+                return;
+            };
+            answers.push((login_answer(&r, &sent), r));
+        }
+        let (k1, u1, k2, u2) = (&answers[0].0, &answers[1].0, &answers[2].0, &answers[3].0);
+        if k1 != k2 || u1 != u2 || k1 == u1 || k1.0 == 429 || u1.0 == 429 {
+            return;
+        }
+        let what = if k1.0 != u1.0 {
+            format!(
+                "status {} for the existing account and {} for one that cannot exist",
+                k1.0, u1.0
+            )
+        } else if k1.1 != u1.1 {
+            format!(
+                "a redirect to <b>{}</b> for the existing account and to <b>{}</b> for one that cannot exist",
+                util::html_encode(&k1.1),
+                util::html_encode(&u1.1)
+            )
+        } else {
+            "a different message for the existing account than for one that cannot exist"
+                .to_string()
+        };
+        let kind = if pw.is_some() {
+            "login"
+        } else {
+            "account recovery request"
+        };
+        let mut i = mk(
+            "medium",
+            self.issue(),
+            &cx.entry,
+            format!(
+                "The {kind} was sent with the username <b>{}</b> and with <b>{}</b>{}, twice each. Each answer repeated, but the two differ: {what}. An attacker can tell which accounts exist.",
+                util::html_encode(&known),
+                util::html_encode(&unknown),
+                if pw.is_some() {
+                    ", with a wrong password in both"
+                } else {
+                    ""
+                }
+            ),
+        );
+        i.confidence = "Firm".into();
+        cx.report(vec![i.with_evidence(vec![
+            ScanEvidence::new(known_req.as_bytes(), Some(&answers[0].1)),
+            ScanEvidence::new(unknown_req.as_bytes(), Some(&answers[1].1)),
+        ])]);
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn login_answers_lose_echoes_and_request_ids() {
+        let r = |st: &str, b: &str| {
+            format!("HTTP/1.1 {st}\r\nContent-Length: {}\r\n\r\n{b}", b.len()).into_bytes()
+        };
+        let sent = ["alice", "wpnouserab12cd34", "WpWrongab12cd34!"];
+        assert_eq!(
+            login_answer(
+                &r(
+                    "200 OK",
+                    r#"{"message":"Invalid username or password for alice","request":"d8b27135fb77b572"}"#
+                ),
+                &sent
+            ),
+            login_answer(
+                &r(
+                    "200 OK",
+                    r#"{"message":"Invalid username or password for wpnouserab12cd34","request":"480176315733afef"}"#
+                ),
+                &sent
+            )
+        );
+        assert_ne!(
+            login_answer(
+                &r("401 Unauthorized", r#"{"error":"BAD_CREDENTIALS"}"#),
+                &sent
+            ),
+            login_answer(
+                &r("401 Unauthorized", r#"{"error":"USER_NOT_FOUND"}"#),
+                &sent
+            )
+        );
+        let form = "POST /l HTTP/1.1\r\nHost: t\r\nContent-Length: 30\r\n\r\nusername=alice&password=secret";
+        let (json, f) = body_fields(form).expect("form");
+        assert!(!json && f[0] == ("username".into(), "alice".into()));
+        let out = with_body_field(form, false, "username", "a b").expect("set");
+        assert!(
+            out.ends_with("username=a%20b&password=secret")
+                || out.ends_with("username=a+b&password=secret")
+        );
+        let j = "POST /l HTTP/1.1\r\nContent-Type: application/json\r\nContent-Length: 17\r\n\r\n{\"email\":\"a@b.c\"}";
+        assert!(
+            with_body_field(j, true, "email", "x@y.z")
+                .expect("json")
+                .ends_with(r#"{"email":"x@y.z"}"#)
+        );
+    }
+
     use super::*;
 
     fn page(head: &str, body: &str) -> Vec<u8> {

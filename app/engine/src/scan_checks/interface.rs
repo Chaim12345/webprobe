@@ -177,6 +177,7 @@ pub static REQUEST_CHECKS: &[&dyn RequestCheck] = &[
     // WebProbe extra (no Burp issue type).
     &HostHeaderInjection,
     &SpoofedIpAccessBypass,
+    &UsernameEnumeration,
 ];
 
 /// Whether `check` audits `ip` under `config`: the point type suits it,
