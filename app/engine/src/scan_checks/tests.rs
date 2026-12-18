@@ -306,6 +306,7 @@ fn registry_order_is_pinned() {
             "active.weak-crypto-of-input",
             "active.nosql-injection",
             "active.insecure-deserialization",
+            "active.server-side-parameter-pollution",
         ]
     );
     // Stage A4 (burp.Zwp6) runs once per stored-input pair.
@@ -530,6 +531,7 @@ fn check_issue_names_resolve_to_burp_types() {
         "active.spoofed-ip-access-bypass",
         "active.insecure-deserialization",
         "active.username-enumeration",
+        "active.server-side-parameter-pollution",
     ];
     let issues = POINT_CHECKS
         .iter()

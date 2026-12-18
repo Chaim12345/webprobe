@@ -113,6 +113,7 @@ pub static POINT_CHECKS: &[&dyn PointCheck] = &[
     &WeakCryptoOfInput,
     &NoSqlInjection,
     &DeserializationProbe,
+    &ServerSideParameterPollution,
 ];
 
 /// Request-level and host-level checks, in run order.
