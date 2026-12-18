@@ -92,7 +92,15 @@ Findings:
   | 250 | 254 | 107.3 | 2.38 / 2.93 | 14.52 / 36.35 | 1057 |
   | 500 | 504 | 130.2 | 2.42 / 3.82 | 13.90 / 36.59 | 1101 |
 
-  Held tunnels do not slow new ones: p50 is flat and p99 rises by about 7 ms. The tunnel rate is probably bounded by the Python client and upstream (GIL-bound handshakes), not by the proxy.
-- Not measured yet: HTTP/2 through CONNECT, and a mixed scan, attack and Collaborator workload. Those remain the other F-16 conditions.
+  Held tunnels do not slow new ones: p50 is flat and p99 rises by about 7 ms. The tunnel rate is bounded by the Python client and upstream, not by the proxy. The Python server does its TLS handshakes on the accepting thread: curl straight to it, with 100 parallel connections, took 122 s for 2,000 requests and 65 failed.
+- HTTP/1.1 and HTTP/2 through CONNECT against a Go TLS server (`qa/bench-2026-12-18/goup/`): curl sent 2,000 GETs with up to 100 in parallel (`-Z --parallel-max 100`), reusing connections.
+
+  | Path | HTTP/1.1 | HTTP/2 |
+  |---|---|---|
+  | Direct to the server | 0.14 s | 0.08 s |
+  | Through WebProbe (TLS intercepted) | 0.81 s, all 200 | 0.69 s, all 200 |
+
+  That is about 2,500 requests/s over HTTP/1.1 and 2,900 over HTTP/2 through the intercepting proxy, with 4 threads left after the run.
+- Not measured yet: a mixed scan, attack and Collaborator workload, the last F-16 condition.
 
 So far this does not justify chunk 2 onward: the thread-per-connection model is not the bottleneck at these loads. The slow-header hold is now fixed without tokio: the request head must arrive within the read timeout, counted from its first byte (`read_request_outcome`). Re-run with 50 trickling clients: all 50 were closed between 120 and 140 s, and threads went back from 54 to 4. `MAX_CONNECTIONS` stays at 1024.
