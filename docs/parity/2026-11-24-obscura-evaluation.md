@@ -89,3 +89,37 @@ One Obscura version, one Linux x86_64 box, loopback labs only. The stealth build
 proxy mode was exercised for `fetch` only. In `egress-and-tls-probe.py` read `nav_err` for the certificate
 result: its `self_signed_https` value can repeat the marker of the page loaded just before. The Chromium self-signed row rests on WebProbe's existing
 live-browser tests rather than the second probe, whose Chromium run was cut short.
+
+## 2026-12-18: Obscura 0.2.9 drives the browser crawl
+
+Re-measured with `qa/obscura-eval/cdp-capability-probe.py PORT obscura-0.2.9 browser` (raw result in
+`qa/obscura-eval/obscura-0.2.9-browser.json`). Release `obscura-x86_64-linux.tar.gz` v0.2.9, sha256
+`c96b3997f6a9993b113d3f680d4c0799583dace51bc6329803b34d9ec9c71b25` (matches the release's `SHA256SUMS`).
+
+| Capability | 0.2.7 | 0.2.9 |
+| --- | --- | --- |
+| Page through `/json/list` | fails | still fails (`No page for session`); `Target.createTarget` + `attachToTarget` (flat sessions) works |
+| Page JS, init-script hooks, Network events | works | works (events still delivered twice) |
+| `postData` on `requestWillBeSent` | absent | still absent; request headers are left out too |
+| `Fetch` interception of sub-resources | scripts went to the server | document, script, `fetch` and XHR are paused; stylesheets still go to the server |
+| `Network.setBypassServiceWorker` | unknown | still unknown |
+
+**What changed in WebProbe.** Setting the crawl engine to Obscura (Settings > Crawl, a config file's
+`crawl_engine`, or `webprobe-headless scan --crawl-engine obscura`) now runs the same DevTools browser crawl
+as Chromium (`crawl::browser_crawl`), not the one-shot `obscura fetch` link dump:
+
+- `obscura serve --allow-private-network --proxy http://127.0.0.1:<port>`, never `--stealth`.
+- The proxy (`engine/src/crawl_confine.rs`) forwards only to the start URL's host and port and refuses
+  every other host with 403, standing in for Chromium's `--host-resolver-rules`.
+- The proxy records each request it forwards; the crawl takes the headers and POST bodies from there,
+  since DevTools leaves them out.
+- Commands go to a flat session (`Cdp::attach_new_page`), and repeated events are dropped.
+
+On 31 BurpSy start URLs the Obscura crawl gives the same 63 (path, issue) pairs as Chromium, in the same
+95 s (116 crawl requests against Chromium's 125).
+
+**Still Chromium only:** the DOM probes (`dom_analysis_probe`, stored DOM). They depend on fail-closed `Fetch`
+routing, and Obscura still lets stylesheets past it. **HTTPS targets:** Obscura reaches them through a
+CONNECT tunnel and checks the target's certificate itself, so a self-signed target fails under Obscura;
+use Chromium for those. Obscura is found at `$WEBPROBE_OBSCURA`, `obscura` on `PATH`,
+`~/.local/bin/obscura`, or `~/.local/opt/obscura/obscura`.

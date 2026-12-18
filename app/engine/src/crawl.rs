@@ -1410,8 +1410,27 @@ pub struct SeenRequest {
     finished: bool,
 }
 
+impl SeenRequest {
+    #[cfg(test)]
+    pub(crate) fn for_test(method: &str, url: &str, body: Option<String>) -> SeenRequest {
+        SeenRequest {
+            method: method.into(),
+            url: url.into(),
+            headers: Vec::new(),
+            body,
+            id: String::new(),
+            resp_head: None,
+            resp_body: None,
+            finished: false,
+        }
+    }
+}
+
 struct Cdp {
     ws: tungstenite::WebSocket<std::net::TcpStream>,
+    /// The flat-mode session every command is sent to, when the browser
+    /// serves pages only through `Target.attachToTarget` (Obscura).
+    session: Option<String>,
     next: u64,
     seen: Vec<SeenRequest>,
     dom_route: Option<DomRoute>,
@@ -1892,6 +1911,7 @@ impl Cdp {
             .ok();
         Ok(Cdp {
             ws,
+            session: None,
             next: 1,
             seen: Vec::new(),
             dom_route: None,
@@ -1902,13 +1922,41 @@ impl Cdp {
         })
     }
 
+    /// One command, addressed to [`Cdp::session`] when there is one.
+    fn frame(&self, id: u64, method: &str, params: serde_json::Value) -> String {
+        let mut msg = serde_json::json!({"id": id, "method": method, "params": params});
+        if let Some(session) = &self.session {
+            msg["sessionId"] = serde_json::Value::String(session.clone());
+        }
+        msg.to_string()
+    }
+
+    /// Open a page through the browser endpoint and send every later command
+    /// to it (flat sessions): Obscura serves no page socket of its own.
+    fn attach_new_page(&mut self) -> Result<(), CdpError> {
+        let target = self.call(
+            "Target.createTarget",
+            serde_json::json!({"url": "about:blank"}),
+        )?;
+        let id = target["targetId"].as_str().unwrap_or("").to_string();
+        let attached = self.call(
+            "Target.attachToTarget",
+            serde_json::json!({"targetId": id, "flatten": true}),
+        )?;
+        let session = attached["sessionId"]
+            .as_str()
+            .ok_or_else(|| CdpError::Protocol("no sessionId from Target.attachToTarget".into()))?;
+        self.session = Some(session.to_string());
+        Ok(())
+    }
+
     fn handle_event(&mut self, v: &serde_json::Value) {
         if v["method"] == "Fetch.requestPaused" {
             if let Some(route) = &mut self.dom_route {
                 let (method, params) = route.reply(&v["params"]);
-                let msg = serde_json::json!({"id": self.next, "method": method, "params": params});
+                let msg = self.frame(self.next, method, params);
                 self.next += 1;
-                let _ = self.ws.send(tungstenite::Message::text(msg.to_string()));
+                let _ = self.ws.send(tungstenite::Message::text(msg));
             }
             return;
         }
@@ -1939,6 +1987,18 @@ impl Cdp {
                         .collect()
                 })
                 .unwrap_or_default();
+            let id = v["params"]["requestId"].as_str().unwrap_or("");
+            let url = r["url"].as_str().unwrap_or("");
+            let method = r["method"].as_str().unwrap_or("GET");
+            // Obscura delivers each event twice; a redirect hop keeps its id
+            // but changes the URL, so only an exact repeat is dropped.
+            if self
+                .seen
+                .iter()
+                .any(|s| s.id == id && s.url == url && s.method == method && !s.finished)
+            {
+                return;
+            }
             self.seen.push(SeenRequest {
                 method: r["method"].as_str().unwrap_or("GET").to_string(),
                 url: r["url"].as_str().unwrap_or("").to_string(),
@@ -2027,7 +2087,7 @@ impl Cdp {
             self.loaded = false;
             self.mark = self.seen.len();
         }
-        let msg = serde_json::json!({"id": id, "method": method, "params": params}).to_string();
+        let msg = self.frame(id, method, params);
         self.ws
             .send(tungstenite::Message::text(msg))
             .map_err(|e| CdpError::Send(e.to_string()))?;
@@ -2183,6 +2243,41 @@ fn eval_json<T: serde::de::DeserializeOwned>(cdp: &mut Cdp, js: &str) -> Option<
     serde_json::from_str(v.pointer("/result/value")?.as_str()?).ok()
 }
 
+/// Fill in what Obscura's DevTools events leave out (the request headers
+/// and POST body) from the requests the proxy forwarded, matching method and
+/// URL in order; each forwarded request is used once. A request DevTools
+/// already reported a body for keeps it.
+fn fill_from_proxy(
+    seen: &mut [crate::crawl::SeenRequest],
+    forwarded: &[crate::crawl_confine::Forwarded],
+) {
+    let mut used = vec![false; forwarded.len()];
+    for r in seen.iter_mut() {
+        let Some(i) = (0..forwarded.len()).find(|&i| {
+            !used[i]
+                && forwarded[i].method.eq_ignore_ascii_case(&r.method)
+                && forwarded[i].url == r.url
+        }) else {
+            continue;
+        };
+        used[i] = true;
+        let f = &forwarded[i];
+        if r.body.is_none() && !f.body.is_empty() {
+            r.body = Some(f.body.clone());
+        }
+        // The headers the browser actually sent, in its order.
+        let mut headers = f.headers.clone();
+        for (k, v) in &r.headers {
+            if !crate::crawl_confine::hop_header(k)
+                && !headers.iter().any(|(h, _)| h.eq_ignore_ascii_case(k))
+            {
+                headers.push((k.clone(), v.clone()));
+            }
+        }
+        r.headers = headers;
+    }
+}
+
 /// What one [`browser_crawl`] observed, or why it could not run.
 pub type BrowserCrawl = Result<Vec<SeenRequest>, String>;
 
@@ -2192,11 +2287,23 @@ pub type BrowserCrawl = Result<Vec<SeenRequest>, String>;
 /// (--host-resolver-rules) and its background services are off, so nothing
 /// leaves for other hosts.
 pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> BrowserCrawl {
-    let bin = webprobe_support::paths::chromium()
-        .map_err(|m| m.to_string())?
-        .display()
-        .to_string();
     let limits = crate::scan_config::run_config(shared).lock().crawl.clone();
+    // Obscura is driven over the same DevTools protocol, behind a proxy that
+    // confines it to the target (crawl_confine.rs).
+    let obscura = limits.engine.eq_ignore_ascii_case("obscura");
+    let bin = if obscura {
+        webprobe_support::paths::obscura()
+    } else {
+        webprobe_support::paths::chromium()
+    }
+    .map_err(|m| m.to_string())?
+    .display()
+    .to_string();
+    let confine = if obscura {
+        Some(crate::crawl_confine::Confine::new(start_url).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
     let started = std::time::Instant::now();
     let (scheme, rest) = start_url.split_once("://").unwrap_or(("http", start_url));
     let authority = rest.split('/').next().unwrap_or("").to_string();
@@ -2215,8 +2322,24 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> BrowserCrawl {
         std::env::temp_dir().join(format!("webprobe-crawl-{}-{dport}", std::process::id()));
     let mut cmd = std::process::Command::new(&bin);
     webprobe_support::util::own_process_group(&mut cmd);
-    let mut child = cmd
-        .args([
+    if let Some(confine) = &confine {
+        // Never --stealth (it fakes the fingerprint and blocks trackers);
+        // private targets need --allow-private-network.
+        cmd.args([
+            "serve",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            &dport.to_string(),
+            "--allow-private-network",
+            "--quiet",
+            "--storage-dir",
+            &profile.display().to_string(),
+            "--proxy",
+            &format!("http://127.0.0.1:{}", confine.port()),
+        ]);
+    } else {
+        cmd.args([
             "--headless=new",
             "--no-sandbox",
             "--disable-gpu",
@@ -2236,27 +2359,36 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> BrowserCrawl {
             &format!("--remote-debugging-port={dport}"),
             &format!("--user-data-dir={}", profile.display()),
             "about:blank",
-        ])
+        ]);
+    }
+    let mut child = cmd
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
         .spawn()
         .map_err(|e| format!("browser start: {e}"))?;
-    let result = (|| {
+    let run = || {
         let mut ws_url = None;
         for _ in 0..75 {
-            if let Some(list) = http_get_local(dport, "/json/list") {
+            if obscura {
+                ws_url = http_get_local(dport, "/json/version")
+                    .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                    .and_then(|v| v["webSocketDebuggerUrl"].as_str().map(str::to_string));
+            } else if let Some(list) = http_get_local(dport, "/json/list") {
                 let v: serde_json::Value = serde_json::from_str(&list).unwrap_or_default();
                 ws_url = v
                     .as_array()
                     .and_then(|a| a.iter().find(|t| t["type"] == "page"))
                     .and_then(|t| t["webSocketDebuggerUrl"].as_str().map(str::to_string));
-                if ws_url.is_some() {
-                    break;
-                }
+            }
+            if ws_url.is_some() {
+                break;
             }
             std::thread::sleep(std::time::Duration::from_millis(200));
         }
         let mut cdp = Cdp::connect(&ws_url.ok_or("browser DevTools endpoint did not come up")?)?;
+        if obscura {
+            cdp.attach_new_page()?;
+        }
         cdp.call("Page.enable", serde_json::json!({}))?;
         cdp.call("Network.enable", serde_json::json!({}))?;
         // #1027: the browser does not load an excluded URL either.
@@ -2450,14 +2582,35 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> BrowserCrawl {
             .cloned()
             .collect();
         Ok(out)
-    })();
-    // The whole browser tree, not just its main process (see kill_process_tree).
-    webprobe_support::util::kill_process_tree(
-        child.id(),
-        Some(&profile.display().to_string()),
-        std::time::Duration::from_secs(2),
-    );
-    let _ = child.wait();
+    };
+    let kill = |child: &mut std::process::Child| {
+        // The whole browser tree, not just its main process (see kill_process_tree).
+        webprobe_support::util::kill_process_tree(
+            child.id(),
+            Some(&profile.display().to_string()),
+            std::time::Duration::from_secs(2),
+        );
+        let _ = child.wait();
+    };
+    let result: BrowserCrawl = match &confine {
+        Some(confine) => std::thread::scope(|scope| {
+            scope.spawn(|| confine.serve());
+            let mut result = run();
+            // The browser goes first, so no tunnel it holds keeps the
+            // proxy's scope open.
+            kill(&mut child);
+            confine.stop();
+            if let Ok(seen) = &mut result {
+                fill_from_proxy(seen, &confine.forwarded());
+            }
+            result
+        }),
+        None => {
+            let result = run();
+            kill(&mut child);
+            result
+        }
+    };
     let _ = std::fs::remove_dir_all(&profile);
     result
 }
@@ -4503,5 +4656,50 @@ mod request_file_tests {
             ("POST", "/api/items?x=1", port)
         );
         assert_eq!(e.status, "200");
+    }
+}
+
+#[cfg(test)]
+mod confine_fill_tests {
+    use super::*;
+
+    #[test]
+    fn headers_and_missing_post_bodies_are_filled_once_each() {
+        let mk =
+            |m: &str, u: &str, b: Option<&str>| SeenRequest::for_test(m, u, b.map(str::to_string));
+        let mut seen = vec![
+            mk("POST", "http://t/x", None),
+            mk("POST", "http://t/x", None),
+            mk("POST", "http://t/y", Some("kept")),
+            mk("GET", "http://t/x", None),
+        ];
+        let fwd = |b: &str| crate::crawl_confine::Forwarded {
+            method: "POST".into(),
+            url: "http://t/x".into(),
+            headers: vec![(
+                "Content-Type".into(),
+                "application/x-www-form-urlencoded".into(),
+            )],
+            body: b.into(),
+        };
+        fill_from_proxy(&mut seen, &[fwd("one"), fwd("two")]);
+        let bodies: Vec<_> = seen.iter().map(|r| r.body.clone()).collect();
+        assert_eq!(
+            bodies,
+            [
+                Some("one".into()),
+                Some("two".into()),
+                Some("kept".into()),
+                None
+            ]
+        );
+        assert_eq!(
+            seen[0].headers,
+            [(
+                "Content-Type".to_string(),
+                "application/x-www-form-urlencoded".to_string()
+            )]
+        );
+        assert!(seen[3].headers.is_empty(), "no forwarded GET to match");
     }
 }
