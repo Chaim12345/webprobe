@@ -352,6 +352,12 @@ pub fn library_page(app: &mut App, ui: &mut Ui) {
             .on_hover_text("Write the selected configuration as Burp JSON")
             .clicked()
             && let Some(c) = entry
+            && (app.dash.scan_lib.path.trim().is_empty()
+                || crate::export_guard::may_write(
+                    ui.ctx(),
+                    "scan-library",
+                    app.dash.scan_lib.path.trim(),
+                ))
         {
             let path = app.dash.scan_lib.path.trim().to_string();
             app.dash.scan_lib.status = if path.is_empty() {
