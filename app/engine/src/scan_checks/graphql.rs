@@ -1026,6 +1026,7 @@ impl PointCheck for LightProbes {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -1094,6 +1095,7 @@ impl PointCheck for OsCommandInjection {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -1299,6 +1301,7 @@ impl PointCheck for PathTraversal {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -1378,6 +1381,7 @@ impl PointCheck for LinkManipulation {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -1448,6 +1452,7 @@ macro_rules! g11_reflected_check {
                     IpKind::Query
                     | IpKind::Body
                     | IpKind::Json(_)
+                    | IpKind::GraphqlArg { .. }
                     | IpKind::Multipart { .. }
                     | IpKind::MultipartFilename { .. }
                     | IpKind::Cookie
@@ -1548,6 +1553,7 @@ impl PointCheck for FilePathManipulation {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -1635,6 +1641,7 @@ impl PointCheck for SsiInjection {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -1741,6 +1748,7 @@ impl PointCheck for TemplateInjection {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -1811,6 +1819,7 @@ impl PointCheck for ReflectedXss {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -1982,6 +1991,7 @@ impl StoredCheck for StoredXss {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -2083,7 +2093,7 @@ macro_rules! g11_stored_check {
                 match &ip.kind {
                     IpKind::Query
                     | IpKind::Body
-                    | IpKind::Json(_)
+                    | IpKind::Json(_) | IpKind::GraphqlArg { .. }
                     | IpKind::Multipart { .. }
                     | IpKind::MultipartFilename { .. }
                     | IpKind::Cookie
@@ -2222,6 +2232,7 @@ impl PointCheck for ClientTemplateInjection {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -2298,6 +2309,7 @@ impl PointCheck for PhpCodeInjection {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Cookie
             | IpKind::Header
             | IpKind::PathFolder(_)
@@ -2408,6 +2420,7 @@ impl PointCheck for InputReflected {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -2495,6 +2508,7 @@ impl PointCheck for HeaderInjection {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -2599,6 +2613,7 @@ impl PointCheck for OpenRedirect {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -2668,6 +2683,7 @@ impl PointCheck for SqlErrorInjection {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -2749,6 +2765,7 @@ impl PointCheck for SqlBooleanInjection {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -2833,6 +2850,7 @@ impl PointCheck for XmlInjectionOob {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -2903,6 +2921,7 @@ impl PointCheck for XmlInjectionError {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -2969,6 +2988,7 @@ impl PointCheck for LdapInjection {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -3051,6 +3071,7 @@ impl PointCheck for SmtpHeaderInjection {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -3194,6 +3215,7 @@ impl PointCheck for StoredEcho {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie

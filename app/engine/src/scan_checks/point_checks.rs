@@ -26,6 +26,7 @@ impl PointCheck for ExternalInteraction {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -139,6 +140,7 @@ impl PointCheck for JwtAttacks {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -666,6 +668,7 @@ impl PointCheck for ExpressionLanguageInjection {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -1606,6 +1609,7 @@ pub fn transformation_request(
                     .then(|| inject(req, ip, &v.replace('%', "%25")));
             }
             IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::EntireBody
@@ -1654,6 +1658,7 @@ impl PointCheck for SuspiciousInputTransformation {
             IpKind::Query
             | IpKind::Body
             | IpKind::Json(_)
+            | IpKind::GraphqlArg { .. }
             | IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie

@@ -127,7 +127,9 @@ impl PointCheck for NoSqlInjection {
     }
     fn applies_to(&self, ip: &InsertionPoint) -> bool {
         match &ip.kind {
-            IpKind::Query | IpKind::Body | IpKind::Json(_) => ip.parent.is_none(),
+            IpKind::Query | IpKind::Body | IpKind::Json(_) | IpKind::GraphqlArg { .. } => {
+                ip.parent.is_none()
+            }
             IpKind::Multipart { .. }
             | IpKind::MultipartFilename { .. }
             | IpKind::Cookie
@@ -239,7 +241,7 @@ impl PointCheck for NoSqlInjection {
                     );
                 }
             }
-            IpKind::Json(_) => {
+            IpKind::Json(_) | IpKind::GraphqlArg { .. } => {
                 let obj = |o: &str| serde_json::json!({ format!("${o}"): r });
                 let differs = |tag: &str| {
                     let ne = send(
