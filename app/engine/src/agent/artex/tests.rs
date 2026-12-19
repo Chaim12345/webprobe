@@ -448,6 +448,7 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
         "identify_technologies",
         "js_recon",
         "fuzz",
+        "bypass_forbidden",
         "scan_status",
         "scan_pause",
         "scan_resume",
@@ -1438,4 +1439,56 @@ fn fuzz_finds_a_page_among_soft_404s() {
         .filter_map(|r| r["word"].as_str())
         .collect();
     assert_eq!(words, vec!["backup"], "{content}");
+}
+
+/// `bypass_forbidden` finds a trailing-slash-dot bypass on a local server.
+#[test]
+fn bypass_forbidden_finds_a_path_trick() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let (status, body) = match path.as_str() {
+                    "/admin" | "/admin/" => ("403 Forbidden", "no"),
+                    "/admin/." => ("200 OK", "<h1>Admin panel</h1><p>secret</p>"),
+                    _ => ("404 Not Found", "nothing"),
+                };
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    let shared = Shared::in_memory();
+    let origin = format!("http://127.0.0.1:{port}");
+    let out = super::catalog::call(
+        &shared,
+        1,
+        "test",
+        "goal",
+        std::slice::from_ref(&origin),
+        "bypass_forbidden",
+        json!({"url": format!("{origin}/admin")}),
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    let content: serde_json::Value = out["content"].as_str().unwrap().parse().unwrap();
+    assert_eq!(content["baseline_status"], 403, "{content}");
+    assert_eq!(
+        content["bypasses"][0]["technique"], "trailing /.",
+        "{content}"
+    );
+    assert_eq!(
+        content["bypasses"].as_array().unwrap().len(),
+        1,
+        "{content}"
+    );
 }

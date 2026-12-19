@@ -177,6 +177,17 @@ pub fn specs() -> Vec<ToolSpec> {
             ),
         ),
         ToolSpec::new(
+            "bypass_forbidden",
+            "401/403 bypass testing (403 Bypasser / byp4xx style): ask for a forbidden URL again with path spellings (/%2e/, /., //, ..;/, ;/, case), override headers (X-Original-URL, X-Forwarded-For: 127.0.0.1, ...) and other methods, and report each variant that gets a different successful answer.",
+            schema(
+                json!({
+                    "url": str_prop("the forbidden URL"),
+                    "headers": arr_prop("headers every request carries, as 'Name: value' (a session cookie, say)", "string"),
+                }),
+                &["url"],
+            ),
+        ),
+        ToolSpec::new(
             "scan_status",
             "One task's progress by id, or every task when no id is given.",
             schema(json!({"id": int_prop("task id")}), &[]),
@@ -345,6 +356,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "identify_technologies" => identify_technologies(ctx, args),
         "js_recon" => js_recon(ctx, args),
         "fuzz" => fuzz(ctx, args),
+        "bypass_forbidden" => bypass_forbidden(ctx, args),
         "scan_status" => scan_status(ctx, args),
         "scan_pause" => task_control(ctx, args, "pause"),
         "scan_resume" => task_control(ctx, args, "resume"),
@@ -823,6 +835,34 @@ fn fuzz(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
                 "requests_sent": done.sent,
                 "calibration": done.calibrated,
                 "stopped": done.stopped,
+            })
+            .to_string(),
+        ),
+        Err(e) => ToolOutcome::err(e.0),
+    }
+}
+
+fn bypass_forbidden(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    use crate::forbidden_bypass as fb;
+    let Some(url) = as_str(args.get("url")) else {
+        return ToolOutcome::err("bypass_forbidden needs url".into());
+    };
+    if !ctx.scope.in_scope_or_unscoped(url) {
+        return ToolOutcome::err(format!("{url} is out of scope"));
+    }
+    let extra: Vec<(String, String)> = string_list(args.get("headers"))
+        .iter()
+        .filter_map(|h| {
+            h.split_once(':')
+                .map(|(k, v)| (k.trim().to_string(), v.trim().to_string()))
+        })
+        .collect();
+    match fb::run_on(ctx.shared.clone(), url, &extra, ctx.cancel) {
+        Ok(done) => ToolOutcome::ok(
+            json!({
+                "baseline_status": done.baseline_status,
+                "bypasses": done.found,
+                "requests_sent": done.sent,
             })
             .to_string(),
         ),
