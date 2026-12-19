@@ -228,6 +228,9 @@ pub(crate) fn original_switch(ui: &mut Ui, what: &str, original: &mut bool) -> f
 }
 
 pub(crate) fn scan_sev_color(sev: &str) -> egui::Color32 {
+    if let Some(c) = theme::severity_override(sev) {
+        return c;
+    }
     match sev {
         "high" => c(theme::BAD),
         "medium" => c(theme::ORANGE),

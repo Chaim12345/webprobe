@@ -164,7 +164,43 @@ impl Tokens {
         if let Some(header) = colors.header {
             self.header_bg = header.color();
         }
+        if let Some(zebra) = colors.zebra {
+            self.zebra = zebra.color();
+        }
+        if let Some(hover) = colors.row_hover {
+            self.row_hover_bg = hover.color();
+        }
         self
+    }
+}
+
+/// The user's colour for a severity (Settings > Appearance), if any.
+pub fn severity_override(sev: &str) -> Option<Color32> {
+    crate::ui_prefs::with(|p| {
+        let s = &p.severity;
+        match sev.to_ascii_lowercase().as_str() {
+            "high" => s.high,
+            "medium" => s.medium,
+            "low" => s.low,
+            "info" | "information" | "informational" => s.info,
+            _ => None,
+        }
+    })
+    .map(|c| c.color())
+}
+
+/// Thickness of the selected tab's underline.
+pub fn tab_underline() -> f32 {
+    crate::ui_prefs::with(|p| p.tab_underline)
+}
+
+/// Colour of a tab label: the accent on the selected tab when the user
+/// asked for it, else the ink.
+pub fn tab_label_ink(selected: bool) -> Color32 {
+    if selected && crate::ui_prefs::with(|p| p.accent_selected_tab) {
+        accent_strong()
+    } else {
+        ink()
     }
 }
 
@@ -319,6 +355,29 @@ pub struct EditorColours {
 }
 
 pub fn editor_colours() -> EditorColours {
+    let mut e = palette_editor_colours();
+    crate::ui_prefs::with(|p| {
+        let s = &p.syntax;
+        let set = |slot: &mut Color32, v: Option<crate::ui_prefs::Rgb>| {
+            if let Some(v) = v {
+                *slot = v.color();
+            }
+        };
+        set(&mut e.first_line, s.first_line);
+        set(&mut e.header_name, s.header_name);
+        set(&mut e.header_value, s.header_value);
+        set(&mut e.param_name, s.param_name);
+        set(&mut e.param_value, s.param_value);
+        set(&mut e.literal_string, s.literal_string);
+        if let Some(t) = p.colors.text {
+            e.text = t.color();
+        }
+    });
+    e
+}
+
+/// The palette's own editor colours, before the user's overrides.
+pub fn palette_editor_colours() -> EditorColours {
     if is_light() {
         EditorColours {
             first_line: c(0x141414),
@@ -354,6 +413,9 @@ pub fn editor_colours() -> EditorColours {
 
 /// ui.issue.* severity colours.
 pub fn issue_colour(sev: &str) -> Color32 {
+    if let Some(c) = severity_override(sev) {
+        return c;
+    }
     let light = is_light();
     match sev.to_ascii_lowercase().as_str() {
         "high" => c(if light { 0xD6213F } else { BAD }),
@@ -622,7 +684,16 @@ pub fn apply_as(ctx: &egui::Context, palette: Palette, density: Density, font_sc
     customize_visuals(&mut sty.visuals, &prefs);
     // egui 0.37 changed these widget defaults; keep the egui 0.29 look.
     // Square corners are the user's choice (Settings > Appearance).
-    let (r2, r3) = if prefs.square_corners { (0, 0) } else { (2, 3) };
+    let radius = if prefs.square_corners {
+        0
+    } else {
+        prefs.feel.corner_radius
+    };
+    let (r2, r3) = if prefs.square_corners {
+        (0, 0)
+    } else {
+        (radius, radius.saturating_add(1))
+    };
     let w = &mut sty.visuals.widgets;
     w.noninteractive.corner_radius = egui::CornerRadius::same(r2);
     w.inactive.corner_radius = egui::CornerRadius::same(r2);
@@ -632,6 +703,9 @@ pub fn apply_as(ctx: &egui::Context, palette: Palette, density: Density, font_sc
     if prefs.square_corners {
         sty.visuals.window_corner_radius = egui::CornerRadius::ZERO;
         sty.visuals.menu_corner_radius = egui::CornerRadius::ZERO;
+    } else if radius != crate::ui_prefs::Feel::default().corner_radius {
+        sty.visuals.window_corner_radius = egui::CornerRadius::same(radius.saturating_mul(2));
+        sty.visuals.menu_corner_radius = egui::CornerRadius::same(radius.saturating_mul(2));
     }
     w.hovered.expansion = 1.0;
     w.active.expansion = 1.0;
@@ -654,7 +728,53 @@ pub fn apply_as(ctx: &egui::Context, palette: Palette, density: Density, font_sc
     // Density applies in every palette.
     let row = density.row_height();
     sty.spacing.interact_size = egui::vec2(row, row);
+    customize_feel(&mut sty, &prefs.feel);
     ctx.set_global_style(sty);
+}
+
+/// The user's shape, spacing and motion choices on egui's style. The
+/// defaults change nothing.
+fn customize_feel(sty: &mut egui::Style, feel: &crate::ui_prefs::Feel) {
+    let v = &mut sty.visuals;
+    if (feel.border_width - 1.0).abs() > f32::EPSILON {
+        let k = feel.border_width;
+        v.window_stroke.width *= k;
+        for w in [
+            &mut v.widgets.noninteractive,
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.open,
+        ] {
+            w.bg_stroke.width *= k;
+        }
+    }
+    if !feel.shadows {
+        v.window_shadow = egui::epaint::Shadow::NONE;
+        v.popup_shadow = egui::epaint::Shadow::NONE;
+    }
+    if !feel.cursor_blink {
+        v.text_cursor.blink = false;
+    }
+    if (feel.cursor_width - 2.0).abs() > f32::EPSILON {
+        v.text_cursor.stroke.width = feel.cursor_width;
+    }
+    if (feel.spacing - 1.0).abs() > f32::EPSILON {
+        sty.spacing.item_spacing *= feel.spacing;
+        sty.spacing.button_padding *= feel.spacing;
+    }
+    if let Some(w) = feel.scrollbar_width {
+        sty.spacing.scroll.bar_width = w;
+    }
+    if feel.floating_scrollbars {
+        sty.spacing.scroll.floating = true;
+    }
+    if !feel.animations {
+        sty.animation_time = 0.0;
+    }
+    if (feel.tooltip_delay - 0.5).abs() > f32::EPSILON {
+        sty.interaction.tooltip_delay = feel.tooltip_delay;
+    }
 }
 
 /// The user's accent and colour overrides on egui's own visuals.
@@ -701,6 +821,18 @@ fn customize_visuals(v: &mut egui::Visuals, prefs: &crate::ui_prefs::UiPrefs) {
     if let Some(accent) = prefs.accent {
         v.widgets.active.bg_fill = accent.color();
         v.hyperlink_color = accent.color();
+    }
+    if let Some(link) = colors.link {
+        v.hyperlink_color = link.color();
+    }
+    if let Some(t) = colors.selected_text {
+        v.selection.stroke.color = t.color();
+    }
+    if let Some(z) = colors.zebra {
+        v.faint_bg_color = z.color();
+    }
+    if let Some(e) = colors.editor_background {
+        v.extreme_bg_color = e.color();
     }
 }
 

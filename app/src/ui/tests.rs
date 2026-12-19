@@ -3014,3 +3014,42 @@ mod site_map_bambda_and_misc_ui_tests {
 fn ui_prefs_tab_names_match_the_tab_row() {
     assert_eq!(super::tab_names(), crate::ui_prefs::TAB_NAMES.to_vec());
 }
+
+/// Every section of the Customize list paints, the new ones included.
+#[test]
+fn the_customize_list_paints_every_section() {
+    let ctx = egui::Context::default();
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 4000.0));
+    let mut texts: Vec<String> = Vec::new();
+    for _ in 0..2 {
+        let raw = egui::RawInput {
+            screen_rect: Some(screen),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw, |ui| {
+            egui::CentralPanel::default().show(ui, |ui| {
+                crate::ui_prefs_ui::settings_ui(ui, &crate::ui_prefs::TAB_NAMES);
+            });
+        });
+        texts.clear();
+        for cs in &out.shapes {
+            if let egui::epaint::Shape::Text(t) = &cs.shape {
+                texts.push(t.galley.text().to_string());
+            }
+        }
+        out.drop_without_applying_deltas();
+    }
+    for want in [
+        "Links",
+        "Issue severity colours",
+        "Message syntax colours",
+        "Corner radius",
+        "Tooltip delay",
+        "Selected tab underline",
+        "Tool bar",
+        "Hide the status bar",
+        "Reset all customizations",
+    ] {
+        assert!(texts.iter().any(|t| t == want), "{want} painted: {texts:?}");
+    }
+}
