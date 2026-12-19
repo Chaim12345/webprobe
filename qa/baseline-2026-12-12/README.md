@@ -389,3 +389,17 @@ keeps only its last 20 values, so the tokens were gone again. The stored DOM
 stage now sends each token's request once more before it loads pages: the
 same `/sdm/*` URLs as crawl seeds with `--crawl --stored-dom` went from 0 to
 13 of 13, 0 false positives.
+
+## Runs 10 to 12 (2026-12-19)
+
+The same run, with the `/desync/*` listener URLs added as seeds from run 10 on.
+
+| Run | Build | Minutes | Requests | Issues | Found | Missed | False positives |
+|---|---|---|---|---|---|---|---|
+| 10 | replant before the stored DOM stage (#1595) | 37.9 | 534,034 | 901 | 242 | 87 | 4 |
+| 11 | report origin per port, page ranking (#1597) | 36.0 | 481,703 | 902 | 243 | 86 | 4 |
+| 12 | stored DOM budget, Juice Shop fixes (#1598) | 47.1 | 534,220 | 907 | 256 | 73 | 4 |
+
+- **Run 10:** desync and smuggling were detected on the five vulnerable listeners and not on the safe ones. Every issue was labelled with one listener's origin, though, because the report writer matched history on host and path without the port. Fixed in #1597. The issues are still scored as missed: the check runs once per host and reports at the first item it audited there (`/robots.txt`), not at the seed path the scorer matches.
+- **Run 11:** the counter session row was found again.
+- **Run 12:** all 13 stored DOM rows found. The stage now has its own browser allowance (see misses.md, 2026-12-19); in runs 10 and 11, 51 of its 60 page loads had failed on the spent run budget. The extra 10 minutes are mostly the rate-limited `/wsip/safe/ratelimit` endpoint at the end of the run (about 7 requests a second) and the stage's 60 page loads.
