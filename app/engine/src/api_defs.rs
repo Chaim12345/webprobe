@@ -4,19 +4,32 @@
 //! request per operation, with example values where the definition gives
 //! none, ready to send for a baseline and audit.
 //!
-//! Not handled: OpenAPI `allOf`/`oneOf` composition beyond taking the first branch, WSDL 2.0,
-//! and Postman pre-request scripts and auth helpers.
+//! A Postman request keeps its `{{variables}}` in headers and bodies, and
+//! carries its own and its folders' scripts and auth: the API workbench
+//! (`api_workbench`) resolves and runs them when the request is sent, so a
+//! value a script sets reaches the requests after it. Variables in the URL
+//! are resolved here, from the collection's and the caller's variables,
+//! since the host must be known.
+//!
+//! Not handled: OpenAPI `allOf`/`oneOf` composition beyond taking the first branch, and WSDL 2.0.
 
 use serde_json::{Map, Value, json};
 
 /// One operation of a definition as a request.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ApiRequest {
     /// "GET /pets/1", "SOAP GetQuote": for logs and task names.
     pub name: String,
     pub https: bool,
     /// The raw HTTP/1.1 request, with Host and (for a body) Content-Length.
     pub raw: Vec<u8>,
+    /// A Postman request's pre-request scripts: its folders', then its own.
+    pub pre_request_script: String,
+    /// A Postman request's post-response (`test`) scripts, in the same order.
+    pub post_response_script: String,
+    /// A Postman request's own auth (or its nearest folder's), as Postman
+    /// writes it; `noauth` and `inherit` are left out.
+    pub auth: Option<Value>,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -87,6 +100,16 @@ fn yaml_to_json(y: yaml_serde::Value) -> Value {
 /// The requests of a definition. `base` (e.g. `https://api.test/v1`)
 /// replaces the definition's own server URL when given.
 pub fn requests(text: &str, base: Option<&str>) -> Result<Vec<ApiRequest>, ApiDefError> {
+    requests_with(text, base, &[])
+}
+
+/// [`requests`], with variables (an environment's, the user's) that win
+/// over a Postman collection's own when its URLs are resolved.
+pub fn requests_with(
+    text: &str,
+    base: Option<&str>,
+    vars: &[(String, String)],
+) -> Result<Vec<ApiRequest>, ApiDefError> {
     let t = text.trim_start_matches('\u{feff}').trim_start();
     let out = if t.starts_with('<') {
         wsdl(t, base)?
@@ -111,7 +134,7 @@ pub fn requests(text: &str, base: Option<&str>) -> Result<Vec<ApiRequest>, ApiDe
         if v.get("openapi").is_some() || v.get("swagger").is_some() {
             openapi(&v, base)?
         } else if v.get("item").is_some() && v.get("info").is_some() {
-            postman(&v, base)?
+            postman(&v, base, vars)?
         } else {
             return Err(ApiDefError::Unknown(
                 "no openapi, swagger or item key".into(),
@@ -184,7 +207,66 @@ fn build(
         name,
         https,
         raw: raw.into_bytes(),
+        ..ApiRequest::default()
     }
+}
+
+/// [`enc`], leaving `{{variable}}` references as they are.
+fn enc_keep_vars(s: &str) -> String {
+    let mut out = String::new();
+    let mut rest = s;
+    while let Some(i) = rest.find("{{") {
+        let Some(j) = rest[i..].find("}}") else { break };
+        out.push_str(&enc(&rest[..i]));
+        out.push_str(&rest[i..i + j + 2]);
+        rest = &rest[i + j + 2..];
+    }
+    out.push_str(&enc(rest));
+    out
+}
+
+/// The source of a Postman item's or collection's script for an event
+/// (`prerequest` or `test`).
+pub fn postman_script(item: &Value, event: &str) -> String {
+    item.get("event")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|e| e.get("listen").and_then(Value::as_str) == Some(event))
+        .filter_map(|e| e.get("script")?.get("exec"))
+        .map(|exec| match exec {
+            Value::Array(lines) => lines
+                .iter()
+                .filter_map(Value::as_str)
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Value::String(s) => s.clone(),
+            _ => String::new(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn item_script(item: &Value, event: &str) -> String {
+    postman_script(item, event)
+}
+
+fn join_script(a: &str, b: &str) -> String {
+    match (a.trim().is_empty(), b.trim().is_empty()) {
+        (true, _) => b.to_string(),
+        (_, true) => a.to_string(),
+        _ => format!("{a}\n{b}"),
+    }
+}
+
+/// A Postman `auth` that decides something (not `inherit`).
+fn own_auth(v: &Value) -> Option<&Value> {
+    v.get("auth").filter(|a| {
+        !matches!(
+            a.get("type").and_then(Value::as_str),
+            None | Some("inherit")
+        )
+    })
 }
 
 fn enc(s: &str) -> String {
@@ -436,8 +518,13 @@ fn subst(s: &str, vars: &[(String, String)]) -> String {
     out
 }
 
-fn postman(doc: &Value, base: Option<&str>) -> Result<Vec<ApiRequest>, ApiDefError> {
-    let vars: Vec<(String, String)> = doc
+fn postman(
+    doc: &Value,
+    base: Option<&str>,
+    extra: &[(String, String)],
+) -> Result<Vec<ApiRequest>, ApiDefError> {
+    let mut vars: Vec<(String, String)> = extra.to_vec();
+    let collection: Vec<(String, String)> = doc
         .get("variable")
         .and_then(Value::as_array)
         .map(|a| {
@@ -451,15 +538,31 @@ fn postman(doc: &Value, base: Option<&str>) -> Result<Vec<ApiRequest>, ApiDefErr
                 .collect()
         })
         .unwrap_or_default();
+    vars.extend(collection);
     let mut out = Vec::new();
-    let mut stack: Vec<&Value> = doc
+    // Each item with the scripts and auth its folders hand down.
+    type Inherited<'a> = (&'a Value, String, String, Option<&'a Value>);
+    let mut stack: Vec<Inherited> = doc
         .get("item")
         .and_then(Value::as_array)
-        .map(|a| a.iter().rev().collect())
+        .map(|a| {
+            a.iter()
+                .rev()
+                .map(|i| (i, String::new(), String::new(), None))
+                .collect()
+        })
         .unwrap_or_default();
-    while let Some(item) = stack.pop() {
+    while let Some((item, pre, post, auth)) = stack.pop() {
+        let pre = join_script(&pre, &item_script(item, "prerequest"));
+        let post = join_script(&post, &item_script(item, "test"));
         if let Some(children) = item.get("item").and_then(Value::as_array) {
-            stack.extend(children.iter().rev());
+            let auth = own_auth(item).or(auth);
+            stack.extend(
+                children
+                    .iter()
+                    .rev()
+                    .map(|c| (c, pre.clone(), post.clone(), auth)),
+            );
             continue;
         }
         let Some(req) = item.get("request") else {
@@ -514,7 +617,10 @@ fn postman(doc: &Value, base: Option<&str>) -> Result<Vec<ApiRequest>, ApiDefErr
                     .filter_map(|h| {
                         Some((
                             h.get("key")?.as_str()?.to_string(),
-                            subst(h.get("value").and_then(Value::as_str).unwrap_or(""), &vars),
+                            h.get("value")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string(),
                         ))
                     })
                     .collect()
@@ -529,10 +635,7 @@ fn postman(doc: &Value, base: Option<&str>) -> Result<Vec<ApiRequest>, ApiDefErr
                             Some(format!(
                                 "{}={}",
                                 enc(p.get("key")?.as_str()?),
-                                enc(&subst(
-                                    p.get("value").and_then(Value::as_str).unwrap_or(""),
-                                    &vars
-                                ))
+                                enc_keep_vars(p.get("value").and_then(Value::as_str).unwrap_or(""))
                             ))
                         })
                         .collect::<Vec<_>>()
@@ -541,7 +644,11 @@ fn postman(doc: &Value, base: Option<&str>) -> Result<Vec<ApiRequest>, ApiDefErr
             };
             match b.get("mode").and_then(Value::as_str)? {
                 "raw" => {
-                    let text = subst(b.get("raw").and_then(Value::as_str).unwrap_or(""), &vars);
+                    let text = b
+                        .get("raw")
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
                     let lang = b
                         .pointer("/options/raw/language")
                         .and_then(Value::as_str)
@@ -568,7 +675,7 @@ fn postman(doc: &Value, base: Option<&str>) -> Result<Vec<ApiRequest>, ApiDefErr
                 _ => None,
             }
         });
-        out.push(build(
+        let mut r = build(
             format!("{method} {name}"),
             https,
             &authority,
@@ -576,7 +683,11 @@ fn postman(doc: &Value, base: Option<&str>) -> Result<Vec<ApiRequest>, ApiDefErr
             &path,
             &headers,
             body,
-        ));
+        );
+        r.pre_request_script = pre;
+        r.post_response_script = post;
+        r.auth = own_auth(req).or(auth).cloned();
+        out.push(r);
     }
     Ok(out)
 }

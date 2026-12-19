@@ -861,6 +861,8 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                     crate::file_chooser::path_field(ui, "new_scan_api", &mut app.dash.new_scan_api_path, "/path/to/openapi.json", 520.0, crate::file_chooser::Mode::Open);
                     ui.label(RichText::new("Base URL (optional; replaces the definition's server)").size(12.5).color(theme::ink_dim()));
                     ui.add(egui::TextEdit::singleline(&mut app.dash.new_scan_api_base).hint_text("https://api.example.com/v1").desired_width(520.0));
+                    let (def, base) = (app.dash.new_scan_api_path.clone(), app.dash.new_scan_api_base.clone());
+                    crate::api_workbench_ui::show(ui, &mut app.dash.api, &def, &base);
                 } else {
                     ui.label(RichText::new("URLs to scan").size(12.5).color(theme::ink_dim()));
                     // #1027: no example host, so nothing is scanned by accident.
@@ -1948,15 +1950,17 @@ pub(crate) fn start_api_scan(
             return false;
         }
     };
-    let reqs =
-        match webprobe_core::api_defs::requests(&text, (!base.is_empty()).then_some(base.as_str()))
-        {
-            Ok(r) => r,
-            Err(e) => {
-                toast(Level::Error, format!("{path}: {e}"));
-                return false;
-            }
-        };
+    let (ops, ws) = match webprobe_core::api_workbench::load_definition(
+        &text,
+        (!base.is_empty()).then_some(base.as_str()),
+        &app.dash.api.ws,
+    ) {
+        Ok(r) => r,
+        Err(e) => {
+            toast(Level::Error, format!("{path}: {e}"));
+            return false;
+        }
+    };
     let label = if config.is_empty() {
         "Current scan settings".to_string()
     } else {
@@ -1967,13 +1971,10 @@ pub(crate) fn start_api_scan(
         .file_name()
         .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
     webprobe_core::util::spawn_contained("api-scan", move || {
-        let mut entries = Vec::new();
-        for r in &reqs {
-            match webprobe_core::crawl::fetch_request(&shared, r.https, &r.raw) {
-                Ok(e) => entries.push(e),
-                Err(why) => shared.log(&format!("API scan of {file}: {}: {why}", r.name)),
-            }
-        }
+        let entries =
+            webprobe_core::api_workbench::run_operations(&shared, &ops, &ws, &mut |line| {
+                shared.log(&format!("API scan of {file}: {line}"));
+            });
         let n = entries.len();
         let id = crate::tasks::enqueue_with(
             &shared,

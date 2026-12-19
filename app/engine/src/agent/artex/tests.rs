@@ -463,6 +463,8 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
         .collect();
     for expected in [
         "scan_start",
+        "api_operations",
+        "api_scan_start",
         "crawl_start",
         "discover_content",
         "discover_params",
@@ -496,6 +498,27 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
     ] {
         assert!(names.contains(&expected), "catalog missing {expected}");
     }
+
+    // API operations from an inline Postman collection, nothing sent.
+    let listed = call(
+        "api_operations",
+        json!({
+            "definition": r#"{"info": {"name": "c", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+              "variable": [{"key": "base", "value": "http://example.com"}],
+              "item": [{"name": "me", "request": {"method": "GET", "url": "{{base}}/me",
+                "header": [{"key": "Authorization", "value": "Bearer {{token}}"}]}}]}"#,
+            "workspace": {"disabled": []}
+        }),
+    );
+    assert_eq!(listed["ok"], true, "{listed}");
+    let body: serde_json::Value = listed["content"].as_str().unwrap().parse().unwrap();
+    assert_eq!(
+        body["operations"][0]["url"], "http://example.com/me",
+        "{body}"
+    );
+    assert_eq!(body["unresolved"], json!(["token"]), "{body}");
+    let bad = call("api_operations", json!({}));
+    assert_eq!(bad["ok"], false, "{bad}");
 
     // Scan lifecycle.
     let started = call(
