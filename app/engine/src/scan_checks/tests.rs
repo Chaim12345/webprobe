@@ -505,6 +505,7 @@ fn registry_order_is_pinned() {
             ("active.auth-rate-limit", Scope::Request, None),
             ("active.mass-assignment", Scope::Request, None),
             ("active.uploaded-file", Scope::Request, None),
+            ("active.tls-deprecated-protocol", Scope::Host, None),
         ]
     );
     let mut ids: Vec<&str> = points
@@ -587,6 +588,7 @@ fn check_issue_names_resolve_to_burp_types() {
         "active.graphql-debug",
         "active.cswsh",
         "active.auth-rate-limit",
+        "active.tls-deprecated-protocol",
     ];
     let issues = POINT_CHECKS
         .iter()

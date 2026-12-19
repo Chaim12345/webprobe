@@ -55,6 +55,7 @@ mod session_checks;
 mod sspp_checks;
 mod stored_input;
 mod time_checks;
+mod tls_protocol_checks;
 mod upload_checks;
 
 pub use access_checks::*;
@@ -89,6 +90,7 @@ pub use session_checks::*;
 pub use sspp_checks::*;
 pub use stored_input::*;
 pub use time_checks::*;
+pub use tls_protocol_checks::*;
 pub use upload_checks::*;
 
 #[cfg(test)]
