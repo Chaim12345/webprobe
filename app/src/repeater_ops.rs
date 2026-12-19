@@ -3541,10 +3541,10 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
     ui.horizontal(|ui| {
         ui.add_space(6.0);
         let (label, colour) = match &state {
-            WsRepState::Connected => ("Connected".to_string(), c(theme::GOOD)),
+            WsRepState::Connected => ("Connected".to_string(), crate::theme::good()),
             WsRepState::Connecting => ("Connecting...".to_string(), theme::ink_dim()),
             WsRepState::Disconnected => ("Not connected".to_string(), theme::ink_dim()),
-            WsRepState::Closed(why) => (format!("Closed: {why}"), c(theme::BAD)),
+            WsRepState::Closed(why) => (format!("Closed: {why}"), crate::theme::bad()),
         };
         let scheme = if session.tls { "wss" } else { "ws" };
         ui.label(

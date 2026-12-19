@@ -24,7 +24,7 @@ use eframe::egui::{self, RichText, Ui};
 use crate::App;
 use crate::feedback;
 use crate::net;
-use crate::theme::{self, c};
+use crate::theme;
 
 #[cfg(test)]
 use webprobe_core::setup_page::{local_response, setup_page};
@@ -153,7 +153,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) -> bool {
                             RichText::new(format!("{}/{} steps done", done, checks.len()))
                                 .size(12.0)
                                 .color(if done == checks.len() {
-                                    c(theme::GOOD)
+                                    crate::theme::good()
                                 } else {
                                     theme::ink_dim()
                                 }),
@@ -170,7 +170,7 @@ pub fn panel(app: &mut App, ui: &mut Ui) -> bool {
     for check in &checks {
         ui.horizontal(|ui| {
             let (mark, colour) = if check.done {
-                ("OK", c(theme::GOOD))
+                ("OK", crate::theme::good())
             } else {
                 ("--", theme::ink_faint())
             };

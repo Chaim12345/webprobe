@@ -8,7 +8,7 @@ use crate::App;
 use crate::feedback::{self, Level};
 use crate::intercept_rules::{InterceptRule, Kind, Operator};
 use crate::net;
-use crate::theme::{self, c};
+use crate::theme;
 
 fn heading(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).color(theme::ink()).size(14.0).strong());
@@ -65,9 +65,9 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
                     theme::ink()
                 };
                 let (word, colour) = if *running {
-                    (theme::icon::CHECK, c(theme::GOOD))
+                    (theme::icon::CHECK, crate::theme::good())
                 } else {
-                    ("stopped", c(theme::BAD))
+                    ("stopped", crate::theme::bad())
                 };
                 cell(ui, W[0], word, colour);
                 if ui
@@ -124,7 +124,11 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
                 ui.end_row();
                 if let Some(err) = error {
                     ui.label("");
-                    ui.label(RichText::new(err.as_str()).size(12.0).color(c(theme::BAD)));
+                    ui.label(
+                        RichText::new(err.as_str())
+                            .size(12.0)
+                            .color(crate::theme::bad()),
+                    );
                     ui.end_row();
                 }
             }

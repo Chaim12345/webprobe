@@ -1698,7 +1698,7 @@ fn audit_log_tab(app: &mut App, ui: &mut Ui) {
                         .horizontal(|ui| {
                             for (k, cell) in [
                                 e.n.to_string(),
-                                history_time(e.ts),
+                                crate::timefmt::display_time(e.ts),
                                 src.clone(),
                                 e.action.label().to_string(),
                                 e.issue.clone(),

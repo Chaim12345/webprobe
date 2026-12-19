@@ -170,7 +170,47 @@ impl Tokens {
         if let Some(hover) = colors.row_hover {
             self.row_hover_bg = hover.color();
         }
+        if let Some(hint) = colors.hint_text {
+            self.ink_hint = hint.color();
+        }
+        if let Some(faint) = colors.secondary_text {
+            self.ink_faint = faint.color();
+        }
+        if let Some(bars) = colors.bars {
+            self.chrome = bars.color();
+            self.chrome_alt = bars.color();
+        }
         self
+    }
+}
+
+/// Success colour: the user's (Settings > Appearance), else Burp's green.
+pub fn good() -> Color32 {
+    crate::ui_prefs::with(|p| p.colors.success).map_or(c(GOOD), |v| v.color())
+}
+
+/// Warning colour: the user's, else Burp's yellow.
+pub fn warn() -> Color32 {
+    crate::ui_prefs::with(|p| p.colors.warning).map_or(c(WARN), |v| v.color())
+}
+
+/// Error colour: the user's, else Burp's red.
+pub fn bad() -> Color32 {
+    crate::ui_prefs::with(|p| p.colors.error).map_or(c(BAD), |v| v.color())
+}
+
+/// Fill of a tab under the pointer: the user's, else the zebra shade.
+pub fn tab_hover() -> Color32 {
+    crate::ui_prefs::with(|p| p.colors.tab_hover).map_or_else(zebra, |v| v.color())
+}
+
+/// Where the selected tab's underline of width `thick` runs in `rect`:
+/// along the bottom, or the top when the user asked for it.
+pub fn tab_underline_y(rect: egui::Rect, thick: f32) -> f32 {
+    if crate::ui_prefs::with(|p| p.tool_tabs.underline_top) {
+        rect.top() + thick / 2.0
+    } else {
+        rect.bottom() - thick / 2.0
     }
 }
 
@@ -369,6 +409,9 @@ pub fn editor_colours() -> EditorColours {
         set(&mut e.param_name, s.param_name);
         set(&mut e.param_value, s.param_value);
         set(&mut e.literal_string, s.literal_string);
+        set(&mut e.line_numbers, p.colors.line_numbers);
+        set(&mut e.gutter_border, p.colors.gutter_border);
+        set(&mut e.search_highlight, p.colors.search_highlight);
         if let Some(t) = p.colors.text {
             e.text = t.color();
         }
@@ -715,6 +758,15 @@ pub fn apply_as(ctx: &egui::Context, palette: Palette, density: Density, font_sc
         w.hovered.weak_bg_fill = Color32::from_gray(70);
         w.active.weak_bg_fill = Color32::from_gray(55);
     }
+    // The user's control colours go on last, over the fills above.
+    if let Some(b) = prefs.colors.button {
+        w.inactive.bg_fill = b.color();
+        w.inactive.weak_bg_fill = b.color();
+    }
+    if let Some(h) = prefs.colors.button_hover {
+        w.hovered.bg_fill = h.color();
+        w.hovered.weak_bg_fill = h.color();
+    }
     // egui 0.29 rasterised glyphs unhinted, at whole-pixel positions, with
     // alpha = coverage^0.55 (matched by ink density against 0.29 shots), and
     // drew hint text in override_text_color (always set here), not dimmed.
@@ -772,9 +824,30 @@ fn customize_feel(sty: &mut egui::Style, feel: &crate::ui_prefs::Feel) {
     if !feel.animations {
         sty.animation_time = 0.0;
     }
-    if (feel.tooltip_delay - 0.5).abs() > f32::EPSILON {
-        sty.interaction.tooltip_delay = feel.tooltip_delay;
+    // Set every frame (the style carries over between frames), so a value
+    // put back to its default takes effect too.
+    sty.interaction.tooltip_delay = feel.tooltip_delay;
+    if feel.hand_cursor {
+        sty.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
     }
+    if !feel.button_frames {
+        sty.visuals.button_frame = false;
+    }
+    if feel.slider_fill {
+        sty.visuals.slider_trailing_fill = true;
+    }
+    sty.spacing.indent = feel.indent;
+    sty.spacing.icon_width = feel.checkbox_size;
+    // egui's inner mark is 8 of 14 px.
+    sty.spacing.icon_width_inner = feel.checkbox_size * 8.0 / 14.0;
+    sty.scroll_animation = if feel.smooth_scrolling {
+        egui::style::ScrollAnimation::default()
+    } else {
+        egui::style::ScrollAnimation::none()
+    };
+    sty.interaction.resize_grab_radius_side = feel.splitter_grab;
+    sty.visuals.widgets.hovered.expansion = feel.hover_grow;
+    sty.visuals.widgets.active.expansion = feel.hover_grow;
 }
 
 /// The user's accent and colour overrides on egui's own visuals.
@@ -834,13 +907,27 @@ fn customize_visuals(v: &mut egui::Visuals, prefs: &crate::ui_prefs::UiPrefs) {
     if let Some(e) = colors.editor_background {
         v.extreme_bg_color = e.color();
     }
+    if let Some(w) = colors.window_background {
+        v.window_fill = w.color();
+    }
+    if let Some(t) = colors.text_cursor {
+        v.text_cursor.stroke.color = t.color();
+    }
+    if let Some(w) = colors.warning {
+        v.warn_fg_color = w.color();
+    }
+    if let Some(e) = colors.error {
+        v.error_fg_color = e.color();
+    }
 }
 
 fn base_text_styles(font_scale: f32) -> std::collections::BTreeMap<egui::TextStyle, egui::FontId> {
+    // The user's per-style sizes (Settings > Appearance), 1x by default.
+    let f = crate::ui_prefs::with(|p| p.fonts.clone());
     [
         (
             egui::TextStyle::Heading,
-            egui::FontId::proportional(FONT_H1 * font_scale),
+            egui::FontId::proportional(FONT_H1 * font_scale * f.heading_scale),
         ),
         (
             egui::TextStyle::Body,
@@ -848,11 +935,11 @@ fn base_text_styles(font_scale: f32) -> std::collections::BTreeMap<egui::TextSty
         ),
         (
             egui::TextStyle::Button,
-            egui::FontId::proportional(FONT_BODY * font_scale),
+            egui::FontId::proportional(FONT_BODY * font_scale * f.button_scale),
         ),
         (
             egui::TextStyle::Small,
-            egui::FontId::proportional(FONT_SMALL * font_scale),
+            egui::FontId::proportional(FONT_SMALL * font_scale * f.small_scale),
         ),
         (
             egui::TextStyle::Monospace,

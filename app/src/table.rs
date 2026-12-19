@@ -404,6 +404,8 @@ where
     // the whole header frame: a click response registered over the frame
     // after its cells would win the pointer and no header would ever sort.
     let mut header_cells: Vec<egui::Response> = Vec::new();
+    // The user's table look (Settings > Appearance).
+    let look = crate::ui_prefs::with(|p| p.tables.clone());
     egui::Frame::NONE.fill(theme::header_bg()).show(ui, |ui| {
         ui.set_min_width(ui.available_width());
         ui.horizontal(|ui| {
@@ -436,7 +438,7 @@ where
                     egui::pos2(rect.left() + 5.0, rect.center().y),
                     egui::Align2::LEFT_CENTER,
                     label,
-                    egui::FontId::proportional(12.5),
+                    egui::FontId::proportional(look.header_font_size),
                     theme::ink(),
                 );
                 if resp.clicked() && state.sortable {
@@ -471,18 +473,20 @@ where
                     state.widths[i] = new_width;
                 }
                 let active = drag.dragged() || drag.hovered();
-                ui.painter().rect_filled(
-                    egui::Rect::from_min_size(
-                        egui::pos2(rect.center().x, rect.top() + 2.0),
-                        egui::vec2(1.0, (row_height - 4.0).max(1.0)),
-                    ),
-                    egui::CornerRadius::ZERO,
-                    if active {
-                        theme::accent()
-                    } else {
-                        theme::line_strong()
-                    },
-                );
+                if active || look.column_dividers {
+                    ui.painter().rect_filled(
+                        egui::Rect::from_min_size(
+                            egui::pos2(rect.center().x, rect.top() + 2.0),
+                            egui::vec2(1.0, (row_height - 4.0).max(1.0)),
+                        ),
+                        egui::CornerRadius::ZERO,
+                        if active {
+                            theme::accent()
+                        } else {
+                            theme::line_strong()
+                        },
+                    );
+                }
             }
             // The empty strip after the last column: a right-click there
             // opens the chooser too, as on the rest of the header.
@@ -599,7 +603,7 @@ where
                     .ctx()
                     .pointer_hover_pos()
                     .is_some_and(|p| rect.contains(p));
-                if pointer_at_row {
+                if pointer_at_row && look.hover_wash {
                     ui.painter()
                         .rect_filled(rect, egui::CornerRadius::ZERO, row_hover_bg());
                 }
@@ -659,7 +663,7 @@ pub fn cell_w(
 ) {
     let text = text.into();
     let rich = RichText::new(text.clone())
-        .size(12.5)
+        .size(crate::ui_prefs::with(|p| p.tables.font_size))
         .color(color.unwrap_or_else(theme::ink_dim));
     // Not selectable: a selectable label senses clicks and drags itself, so a
     // click on a cell's text never reached the row (only clicks on the empty

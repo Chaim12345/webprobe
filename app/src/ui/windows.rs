@@ -101,7 +101,7 @@ pub(crate) fn event_log_table(
                         ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
                     }
                     let colour = match e.kind {
-                        EventType::Critical | EventType::Error => Some(theme::c(theme::BAD)),
+                        EventType::Critical | EventType::Error => Some(crate::theme::bad()),
                         _ => Some(theme::ink_dim()),
                     };
                     let row = ui

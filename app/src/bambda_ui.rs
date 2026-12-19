@@ -407,7 +407,7 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
         ui.heading("Bambda library");
         ui.label("Java filters, custom columns and scan checks (passive and active). Preview here; apply a saved filter or column to the HTTP history, Logger or WebSockets history table from that table's own Bambda row. A scan check can be run on history here, or enabled to run after every scan.");
         ui.add_space(4.0);
-        ui.label(RichText::new("Scripts can access your files and network. Importing or saving never runs code. Only preview code you trust.").color(crate::theme::c(crate::theme::BAD)));
+        ui.label(RichText::new("Scripts can access your files and network. Importing or saving never runs code. Only preview code you trust.").color(crate::theme::bad()));
         ui.add_enabled_ui(!busy, |ui| {
             let dirty = state.editor.as_ref().is_some_and(|editor| !state.scripts.iter().any(|saved| saved == editor));
             if dirty { ui.checkbox(&mut state.confirm_discard, "Discard unsaved editor changes when creating, selecting or importing another script"); }
@@ -582,8 +582,8 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
         });
         if busy { if ui.button("Cancel preview").clicked() { state.cancelled.store(true, std::sync::atomic::Ordering::Relaxed); } ui.horizontal(|ui| { ui.spinner(); ui.label("Compiling/evaluating in a worker. At most 20 recent exchanges, 5 rows / 1 MiB per batch; 60s compile + 10s per batch."); }); }
         if !state.status.is_empty() { ui.label(&state.status); }
-        for error in &state.load_errors { ui.colored_label(crate::theme::c(crate::theme::BAD), error); }
-        if let Some(error) = &state.preview.error { ui.colored_label(crate::theme::c(crate::theme::BAD), error); ui.label("The last successful preview is unchanged."); }
+        for error in &state.load_errors { ui.colored_label(crate::theme::bad(), error); }
+        if let Some(error) = &state.preview.error { ui.colored_label(crate::theme::bad(), error); ui.label("The last successful preview is unchanged."); }
         if !state.preview.label.is_empty() {
             ui.separator();
             ui.strong(format!("Last successful preview: {} ({} rows, {} oversized/skipped)", state.preview.label, state.preview.rows.len(), state.preview.skipped));
