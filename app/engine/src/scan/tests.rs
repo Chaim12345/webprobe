@@ -2070,8 +2070,13 @@ fn cors_wildcard_null_and_reflection_with_credentials() {
     assert!(!has(&v, CH_CORS_REFLECT));
     assert!(!has(&v, CH_CORS_WILDCARD));
     assert!(!has(&v, CH_CORS_NULL));
-    // sanity: the json body itself raises nothing
-    assert!(passive_check(&entry("/api", true, &json)).is_empty());
+    // sanity: the json body itself raises nothing but Burp's cacheable
+    // HTTPS response (no Cache-Control)
+    assert!(
+        passive_check(&entry("/api", true, &json))
+            .iter()
+            .all(|i| i.name == CH_CACHE.name)
+    );
 }
 
 #[test]
@@ -2208,34 +2213,61 @@ fn password_field_without_autocomplete_off() {
 }
 
 #[test]
-fn cacheable_https_response_needs_a_sensitive_body() {
+fn cacheable_https_response_follows_burps_rule() {
     let no_cc: Vec<_> = CLEAN_HEADERS
         .iter()
         .copied()
         .filter(|(k, _)| *k != "Cache-Control")
         .collect();
-    let body = "{\"token\":\"secret-value\"}";
-    let v = passive_check(&entry("/api", true, &resp("200 OK", &no_cc, body)));
-    assert!(has(&v, CH_CACHE));
-    // negative: no-store, and a non-sensitive body
-    let stored = resp("200 OK", &no_cc, "{\"theme\":\"dark\"}");
+    let page = "<html><p>account</p></html>";
+    // Any HTTPS 2xx text-like response with no directive, sensitive or not.
+    assert!(has(
+        &passive_check(&entry("/a", true, &resp("200 OK", &no_cc, page))),
+        CH_CACHE
+    ));
+    let mut public = no_cc.clone();
+    public.push(("Cache-Control", "public, max-age=60"));
+    assert!(has(
+        &passive_check(&entry("/a", true, &resp("200 OK", &public, page))),
+        CH_CACHE
+    ));
+    // Kept out by Cache-Control, Pragma or a meta tag.
     assert!(!has(
-        &passive_check(&entry("/api", true, &stored)),
+        &passive_check(&entry("/a", true, &resp("200 OK", CLEAN_HEADERS, page))),
+        CH_CACHE
+    ));
+    let mut pragma = no_cc.clone();
+    pragma.push(("Pragma", "no-cache"));
+    assert!(!has(
+        &passive_check(&entry("/a", true, &resp("200 OK", &pragma, page))),
+        CH_CACHE
+    ));
+    let meta = "<html><head><meta http-equiv=\"Cache-Control\" content=\"no-store\"></head></html>";
+    assert!(!has(
+        &passive_check(&entry("/a", true, &resp("200 OK", &no_cc, meta))),
+        CH_CACHE
+    ));
+    // Not over plain HTTP, not for a redirect or an error, not for an image.
+    assert!(!has(
+        &passive_check(&entry("/a", false, &resp("200 OK", &no_cc, page))),
         CH_CACHE
     ));
     assert!(!has(
-        &passive_check(&entry("/api", true, &resp("200 OK", CLEAN_HEADERS, body))),
+        &passive_check(&entry("/a", true, &resp("404 Not Found", &no_cc, page))),
         CH_CACHE
     ));
-    // A plain page fetched with a session cookie is the user's own page.
-    let plain = resp("200 OK", &no_cc, "<html><p>account</p></html>");
-    let mut e = entry("/account", true, &plain);
-    e.req_raw = b"GET /account HTTP/1.1\r\nHost: example.com\r\nCookie: sid=abc\r\n\r\n"
-        .to_vec()
-        .into();
-    assert!(has(&passive_check(&e), CH_CACHE));
+    let mut png: Vec<_> = no_cc
+        .iter()
+        .copied()
+        .filter(|(k, _)| *k != "Content-Type")
+        .collect();
+    png.push(("Content-Type", "image/png"));
     assert!(!has(
-        &passive_check(&entry("/account", true, &plain)),
+        &passive_check(&entry(
+            "/i.png",
+            true,
+            &resp("200 OK", &png, "\u{89}PNG\r\n\u{1a}\n")
+        )),
         CH_CACHE
     ));
 }

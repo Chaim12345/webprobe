@@ -1348,36 +1348,71 @@ fn redirect_cookie(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
     }
 }
 
-/// Sensitive HTTPS response that a shared cache may store.
+/// Cacheable HTTPS response (burp.Zma5, issue CACHEABLE_HTTPS_RESPONSE):
+/// an HTTPS response with a 2xx status, stated as HTML, plain text, JSON,
+/// XML, app or an unrecognised type (Burp MIME codes 256, 257, 260, 262,
+/// 1025, 1) or sniffed as one of the first four, that no Cache-Control or
+/// Pragma statement keeps out of caches. Burp collects those statements
+/// from the headers and from `<meta http-equiv>` tags and tests them for
+/// two Cache-Control values and one Pragma value; its strings are
+/// encrypted in the jar. `no-store` is one (BurpSy's safe twin of
+/// /px/cacheable sends only that) and Pragma's only caching value is
+/// `no-cache`. `no-cache` and `private` both count here as the second
+/// Cache-Control value, so the check can only report less than Burp,
+/// never more.
 fn cacheable_https(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
-    if !(cx.ok_status && cx.e.https) {
+    use webprobe_support::mime;
+    let status = cx.p.status.parse::<u16>().unwrap_or(0);
+    // WebProbe's binary gate holds for every passive check.
+    if cx.binary || !cx.e.https || !(200..=299).contains(&status) {
         return;
     }
-    let cc = util::get_header(&cx.p.headers, "Cache-Control")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let set_cookie =
+    let stated = mime::stated_code_all(
         cx.p.headers
             .iter()
-            .any(|(k, _)| k.eq_ignore_ascii_case("Set-Cookie"));
-    // A request sent with credentials gets a response meant for that user,
-    // which is what a shared or local cache must not keep.
-    let credentialed =
-        cx.req.headers.iter().any(|(k, _)| {
-            k.eq_ignore_ascii_case("Cookie") || k.eq_ignore_ascii_case("Authorization")
-        });
-    let low = &cx.low;
-    let sensitive = set_cookie
-        || credentialed
-        || low.contains("\"token\"")
-        || low.contains("password")
-        || low.contains("api_key");
-    let cacheable = cc.is_empty() || (cc.contains("public") && !cc.contains("no-store"));
-    if sensitive && cacheable {
+            .filter(|(k, _)| k.eq_ignore_ascii_case("Content-Type"))
+            .map(|(_, v)| v.as_str()),
+    );
+    let inferred = mime::inferred_code(stated, cx.body);
+    let texty = [256, 257, 260, 262];
+    if !(texty.contains(&stated) || stated == 1 || stated == 1025 || texty.contains(&inferred)) {
+        return;
+    }
+    let mut cache_control = String::new();
+    let mut pragma = String::new();
+    for (k, val) in &cx.p.headers {
+        if k.eq_ignore_ascii_case("Cache-Control") {
+            cache_control.push_str(&val.to_ascii_lowercase());
+        } else if k.eq_ignore_ascii_case("Pragma") {
+            pragma.push_str(&val.to_ascii_lowercase());
+        }
+    }
+    if cx.html {
+        for tag in cx.low.split("<meta").skip(1).take(64) {
+            let tag = tag.split('>').next().unwrap_or("");
+            let content = tag.split("content=").nth(1).unwrap_or("");
+            if tag.contains("http-equiv=\"cache-control\"")
+                || tag.contains("http-equiv='cache-control'")
+                || tag.contains("http-equiv=cache-control")
+            {
+                cache_control.push_str(content);
+            } else if tag.contains("http-equiv=\"pragma\"")
+                || tag.contains("http-equiv='pragma'")
+                || tag.contains("http-equiv=pragma")
+            {
+                pragma.push_str(content);
+            }
+        }
+    }
+    let kept_out = ["no-store", "no-cache", "private"]
+        .iter()
+        .any(|d| cache_control.contains(d))
+        || pragma.contains("no-cache");
+    if !kept_out {
         v.push(mk_check(
             CH_CACHE,
             cx.e,
-            "Sensitive HTTPS response without Cache-Control: no-store/private.",
+            "The HTTPS response has no Cache-Control or Pragma directive that keeps it out of browser and proxy caches.",
         ));
     }
 }
