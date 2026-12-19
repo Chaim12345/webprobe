@@ -806,8 +806,10 @@ pub struct CrawlLimits {
     pub max_minutes: u64,
     /// crawl_limits.maximum_request_count (0: no limit).
     pub max_requests: usize,
-    /// Headless engine for the JavaScript crawl: "" = Chromium over CDP
-    /// (the default), or "Lightpanda" / "Obscura" (headless::js_crawl).
+    /// Headless engine for the JavaScript crawl, driven over DevTools by
+    /// `crawl::browser_crawl`: "" = automatic (the WebProbe build of Obscura
+    /// when installed, else Chromium), "Chromium", "Obscura"; or
+    /// "Lightpanda" (rendered through `headless::js_crawl`).
     pub engine: String,
     /// "Excluded URL prefixes" of a New scan's detailed scope (#1027): a URL
     /// that starts with one of them is never requested by the crawl. A

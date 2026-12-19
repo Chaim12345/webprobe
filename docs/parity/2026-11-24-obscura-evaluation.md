@@ -129,3 +129,9 @@ routing, and Obscura still lets stylesheets past it. **HTTPS targets:** Obscura 
 CONNECT tunnel and checks the target's certificate itself. Upstream Obscura refuses a self-signed target;
 the WebProbe build accepts it. Obscura is found at `$WEBPROBE_OBSCURA`, `obscura` on `PATH`,
 `~/.local/bin/obscura`, or `~/.local/opt/obscura/obscura`.
+
+**Default engine (2026-12-19).** The crawl engine setting's default (`""`, shown as "Automatic") now uses
+the WebProbe build of Obscura when it is installed (recognised by its `--ignore-certificate-errors`), and
+Chromium when it is not, or when an Obscura crawl fails. "Chromium" is now its own choice, in the settings
+list and as `webprobe-headless scan --crawl-engine chromium`; `--crawl-engine auto` selects the default.
+On the 31 BurpSy start URLs the automatic default gives the same 63 issues as Chromium, in 94 s.
