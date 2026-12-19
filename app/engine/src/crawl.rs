@@ -410,6 +410,7 @@ pub fn crawl_expanding_in(
     push(start_path, 0, &mut seen, &mut queue);
     let mut out = Vec::new();
     let mut expanded: BTreeSet<String> = BTreeSet::new();
+    let first_of_origin = extras;
     // request_robots_txt / request_sitemap
     let extras: Vec<&str> = [
         ("/robots.txt", extras && limits.robots),
@@ -473,6 +474,42 @@ pub fn crawl_expanding_in(
             out.push(e);
         }
     }
+    // Extended link discovery: well-known files, once per origin, kept
+    // when the answer is what the file should be.
+    if first_of_origin && limits.extended_links {
+        for (path, ct_word) in crate::crawl_extended::KNOWN_FILES {
+            let url = format!(
+                "{}://{authority}{path}",
+                if https { "https" } else { "http" }
+            );
+            if limits.excluded(&url) || !seen.insert(limits.crawl_key(path)) {
+                continue;
+            }
+            let e = fetch(
+                shared,
+                https,
+                &host,
+                port,
+                authority,
+                path,
+                shared.ids.next_crawl.fetch_add(1, Ordering::SeqCst),
+            );
+            if let Some(resp) = e
+                .resp_raw
+                .as_ref()
+                .filter(|r| crate::crawl_extended::known_file_found(r, ct_word))
+            {
+                for link in webprobe_crawl::crawl::resolve_links(
+                    &origin,
+                    path,
+                    crate::crawl_extended::extra_targets(resp),
+                ) {
+                    push(link, 1, &mut seen, &mut queue);
+                }
+                out.push(e);
+            }
+        }
+    }
     // Whether this crawl reached everything it was going to (#828).
     let mut complete = true;
     let mut followed: Vec<(String, usize)> = Vec::new();
@@ -526,6 +563,15 @@ pub fn crawl_expanding_in(
             followed.push((id, depth_left));
             for link in crawl_links(&origin, &path, resp) {
                 push(link, depth + 1, &mut seen, &mut queue);
+            }
+            if limits.extended_links {
+                for link in webprobe_crawl::crawl::resolve_links(
+                    &origin,
+                    &path,
+                    crate::crawl_extended::extra_targets(resp),
+                ) {
+                    push(link, depth + 1, &mut seen, &mut queue);
+                }
             }
         }
         out.push(e);

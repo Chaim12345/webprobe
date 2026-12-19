@@ -355,7 +355,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         ToolSpec::new(
             "settings_set",
-            "Set scan speed (0-2), accuracy (0-2), extra checks, concurrency, and whether crawls discover content and guess hidden parameters first.",
+            "Set scan speed (0-2), accuracy (0-2), extra checks, concurrency, whether crawls discover content and guess hidden parameters first, and extended link discovery.",
             schema(
                 json!({
                     "speed": int_prop("0 fast, 1 normal, 2 thorough"),
@@ -364,6 +364,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "concurrency": int_prop("insertion points audited at once"),
                     "discover_content": bool_prop("brute-force common files and directories on each start URL's site before crawling (WebProbe; off by default)"),
                     "discover_params": bool_prop("guess hidden query parameters on crawled pages and audit the names found (WebProbe; off by default)"),
+                    "extended_crawl": bool_prop("static crawl also follows srcset/data-* attributes, script endpoints, source maps, JSON URLs and well-known files (WebProbe; off by default)"),
                 }),
                 &[],
             ),
@@ -1338,6 +1339,7 @@ fn settings_get(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
             "concurrency": ctx.shared.scan_cfg.concurrency(),
             "discover_content": crate::scan_config::shared_config(ctx.shared).lock().crawl.discover_content,
             "discover_params": crate::scan_config::shared_config(ctx.shared).lock().crawl.discover_params,
+            "extended_crawl": crate::scan_config::shared_config(ctx.shared).lock().crawl.extended_links,
             "proxy_port": ctx.shared.listen.proxy_port.load(Ordering::SeqCst),
             "proxy_running": ctx.shared.listen.running.load(Ordering::SeqCst),
             "intercept": ctx.shared.intercept.on.load(Ordering::SeqCst),
@@ -1370,6 +1372,12 @@ fn settings_set(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             .lock()
             .crawl
             .discover_params = on;
+    }
+    if let Some(on) = args.get("extended_crawl").and_then(Value::as_bool) {
+        crate::scan_config::shared_config(ctx.shared)
+            .lock()
+            .crawl
+            .extended_links = on;
     }
     if let Some(extra) = args.get("extra_checks").and_then(Value::as_bool) {
         ctx.shared

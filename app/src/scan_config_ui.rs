@@ -60,6 +60,11 @@ pub(crate) fn scan_config_editor(
         "Guess hidden parameters before auditing (WebProbe)",
     )
     .on_hover_text("Try thousands of common query parameter names on each crawled page (Param Miner / x8 style) and audit the names that change the answer. Burp does not do this.");
+    ui.checkbox(
+        &mut config.crawl.extended_links,
+        "Extended link discovery (WebProbe)",
+    )
+    .on_hover_text("The static crawl also follows srcset and data-* attributes, endpoints quoted in scripts, source maps, URLs in JSON answers and well-known files such as security.txt and openapi.json (Katana style). Burp does not do this.");
     ui.horizontal(|ui| {
         ui.label("JavaScript crawl engine");
         const AUTO: &str = "Automatic (Obscura if installed, else Chromium)";

@@ -160,6 +160,19 @@ fn readable_body(resp: &[u8]) -> Option<String> {
     Some(String::from_utf8_lossy(&resp[head_end..end]).into_owned())
 }
 
+/// Endpoint strings quoted in `text` (a script, or HTML with inline
+/// scripts), as written, without the noise [`Collector`] also drops.
+pub fn endpoints_in(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = endpoint_re()
+        .captures_iter(text)
+        .filter_map(|c| c.get(1).map(|m| m.as_str().to_string()))
+        .filter(|v| !noise(v))
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// Collects over many responses.
 #[derive(Default)]
 pub struct Collector {
