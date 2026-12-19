@@ -24,6 +24,7 @@ pub mod keystore;
 pub mod macros;
 pub mod mr_script;
 pub mod net;
+pub mod param_discovery;
 pub mod project;
 pub mod project_files;
 pub mod resource_pool;

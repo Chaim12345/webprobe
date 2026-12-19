@@ -1,0 +1,1027 @@
+//! Hidden parameter discovery, in the manner of x8 and Burp's Param Miner:
+//! guessed names are added to a request in large batches with unique
+//! values, a batch that changes the response is split in halves until the
+//! names that change it are left, and a name whose value comes back in the
+//! response is reported as reflected.
+//!
+//! Shared by `webprobe-headless params`, the `discover_params` agent tool
+//! and the desktop app's "Guess parameters" action.
+
+use std::collections::BTreeSet;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use crate::discovery::Sender;
+
+/// Where guessed parameters go.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ParamLocation {
+    /// The URL query string.
+    Query,
+    /// A form-encoded body.
+    Body,
+    /// Keys of a JSON object body.
+    Json,
+    /// Request headers.
+    Header,
+}
+
+impl ParamLocation {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.to_ascii_lowercase().as_str() {
+            "query" | "url" | "get" => Some(Self::Query),
+            "body" | "form" | "post" => Some(Self::Body),
+            "json" => Some(Self::Json),
+            "header" | "headers" => Some(Self::Header),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Query => "query",
+            Self::Body => "body",
+            Self::Json => "json",
+            Self::Header => "header",
+        }
+    }
+
+    /// How many names one request carries by default (x8's defaults are
+    /// of this size; headers are kept smaller because servers cap them).
+    pub fn default_batch(self) -> usize {
+        match self {
+            Self::Query | Self::Body | Self::Json => 128,
+            Self::Header => 32,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct ParamConfig {
+    pub location: ParamLocation,
+    pub words: Vec<String>,
+    /// Names per request; 0 means the location's default.
+    pub batch: usize,
+    /// Batches in flight at once.
+    pub threads: usize,
+    /// Cap on requests; 0 means none.
+    pub max_requests: usize,
+    /// Add a fresh `wpcb` query parameter to every request, baselines
+    /// included, so a cache in front of the page answers each one from the
+    /// application (Param Miner's cache buster). On by default.
+    pub cache_buster: bool,
+}
+
+impl Default for ParamConfig {
+    fn default() -> Self {
+        Self {
+            location: ParamLocation::Query,
+            words: Vec::new(),
+            batch: 0,
+            threads: 8,
+            max_requests: 0,
+            cache_buster: true,
+        }
+    }
+}
+
+/// One name found.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct ParamHit {
+    pub name: String,
+    pub location: ParamLocation,
+    /// What changed: "reflected", "status 200 -> 302", "body 120 -> 340 words".
+    pub reason: String,
+    #[serde(skip)]
+    pub request: Vec<u8>,
+    #[serde(skip)]
+    pub response: Vec<u8>,
+}
+
+/// How a run finished.
+#[derive(Clone, Debug)]
+pub struct ParamRun {
+    pub hits: Vec<ParamHit>,
+    pub sent: usize,
+    pub stopped: Option<String>,
+}
+
+/// Why a run could not start.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParamError(pub String);
+
+impl std::fmt::Display for ParamError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// SecLists' parameter names (MIT; see data/wordlists/README.md).
+pub fn default_param_words() -> &'static [&'static str] {
+    static WORDS: std::sync::LazyLock<Vec<&'static str>> = std::sync::LazyLock::new(|| {
+        include_str!("../data/wordlists/parameter-names.txt")
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .collect()
+    });
+    &WORDS
+}
+
+/// Headers that change what servers and caches do, for `Header` runs
+/// without a list of their own (WebProbe's own list).
+pub const DEFAULT_HEADER_WORDS: &[&str] = &[
+    "X-Forwarded-Host",
+    "X-Forwarded-For",
+    "X-Forwarded-Proto",
+    "X-Forwarded-Port",
+    "X-Forwarded-Scheme",
+    "X-Forwarded-Server",
+    "X-Forwarded-Prefix",
+    "X-Original-URL",
+    "X-Rewrite-URL",
+    "X-Original-Host",
+    "X-Host",
+    "X-HTTP-Host-Override",
+    "Forwarded",
+    "X-Real-IP",
+    "X-Client-IP",
+    "True-Client-IP",
+    "CF-Connecting-IP",
+    "X-Remote-IP",
+    "X-Remote-Addr",
+    "X-Originating-IP",
+    "X-Cluster-Client-IP",
+    "Client-IP",
+    "X-HTTP-Method-Override",
+    "X-HTTP-Method",
+    "X-Method-Override",
+    "X-Debug",
+    "X-Debug-Mode",
+    "Debug",
+    "X-Api-Version",
+    "Api-Version",
+    "X-Version",
+    "X-Env",
+    "X-Environment",
+    "X-Requested-With",
+    "X-Custom-IP-Authorization",
+    "X-Admin",
+    "X-Internal",
+    "X-Auth-Token",
+    "X-Api-Key",
+    "X-User",
+    "X-User-Id",
+    "X-Username",
+    "X-Role",
+    "X-Tenant",
+    "X-Tenant-Id",
+    "X-Account",
+    "X-Wap-Profile",
+    "X-Device",
+    "X-Mobile",
+    "X-Language",
+    "Accept-Version",
+    "X-Feature",
+    "X-Features",
+    "X-Beta",
+    "X-Preview",
+    "X-Test",
+    "X-Cache-Key",
+    "X-Request-Id",
+    "X-Correlation-Id",
+    "X-Trace",
+    "X-Original-Method",
+    "X-Override-URL",
+    "Origin",
+    "Referer",
+];
+
+/// What a response is compared on. The injected values are removed from
+/// the body first, so an echo of the request does not count as a change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Shape {
+    status: u16,
+    words: usize,
+    lines: usize,
+}
+
+fn status_of(resp: &[u8]) -> u16 {
+    let line = resp.split(|b| *b == b'\n').next().unwrap_or(&[]);
+    String::from_utf8_lossy(line)
+        .split_whitespace()
+        .nth(1)
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0)
+}
+
+fn body(resp: &[u8]) -> String {
+    let head = webprobe_support::util::find_head_end(resp).unwrap_or(resp.len());
+    String::from_utf8_lossy(&resp[head..]).into_owned()
+}
+
+fn shape(resp: &[u8], values: &[String]) -> Shape {
+    let mut b = body(resp);
+    for v in values {
+        if b.contains(v.as_str()) {
+            b = b.replace(v.as_str(), "");
+        }
+    }
+    Shape {
+        status: status_of(resp),
+        words: b.split_whitespace().count(),
+        lines: b.lines().count(),
+    }
+}
+
+/// The baseline and how much it moves between two identical requests.
+#[derive(Clone, Copy, Debug)]
+struct Baseline {
+    shape: Shape,
+    word_slack: usize,
+    line_slack: usize,
+}
+
+impl Baseline {
+    fn differs(&self, s: Shape) -> Option<String> {
+        if s.status != self.shape.status {
+            return Some(format!("status {} -> {}", self.shape.status, s.status));
+        }
+        if s.words.abs_diff(self.shape.words) > self.word_slack {
+            return Some(format!("body {} -> {} words", self.shape.words, s.words));
+        }
+        if s.lines.abs_diff(self.shape.lines) > self.line_slack {
+            return Some(format!("body {} -> {} lines", self.shape.lines, s.lines));
+        }
+        None
+    }
+}
+
+/// A value nothing else in a page is likely to contain.
+fn value_for(i: usize, salt: u32) -> String {
+    format!("wp{salt:05x}{i:05}z")
+}
+
+fn url_encode(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+fn split_req(req: &[u8]) -> (String, Vec<u8>) {
+    let head = webprobe_support::util::find_head_end(req).unwrap_or(req.len());
+    (
+        String::from_utf8_lossy(&req[..head]).into_owned(),
+        req[head..].to_vec(),
+    )
+}
+
+/// `head` without its trailing blank line, so headers can be added.
+fn head_lines(head: &str) -> Vec<String> {
+    head.trim_end_matches(['\r', '\n'])
+        .split("\r\n")
+        .flat_map(|l| l.split('\n'))
+        .map(str::to_string)
+        .collect()
+}
+
+fn join(lines: &[String], body: &[u8]) -> Vec<u8> {
+    let mut out = lines.join("\r\n").into_bytes();
+    out.extend_from_slice(b"\r\n\r\n");
+    out.extend_from_slice(body);
+    webprobe_support::util::update_content_length(&out)
+}
+
+fn has_header(lines: &[String], name: &str) -> bool {
+    lines.iter().skip(1).any(|l| {
+        l.split_once(':')
+            .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case(name))
+    })
+}
+
+/// Names the request already carries at `loc`, which are not guessed again.
+pub fn existing_names(req: &[u8], loc: ParamLocation) -> BTreeSet<String> {
+    let (head, body) = split_req(req);
+    let lines = head_lines(&head);
+    let pairs = |s: &str| -> BTreeSet<String> {
+        s.split('&')
+            .filter_map(|kv| kv.split('=').next())
+            .filter(|k| !k.is_empty())
+            .map(str::to_string)
+            .collect()
+    };
+    match loc {
+        ParamLocation::Query => {
+            let target = lines
+                .first()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .unwrap_or("");
+            target
+                .split_once('?')
+                .map(|(_, q)| pairs(q))
+                .unwrap_or_default()
+        }
+        ParamLocation::Body => pairs(&String::from_utf8_lossy(&body)),
+        ParamLocation::Json => serde_json::from_slice::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| v.as_object().map(|o| o.keys().cloned().collect()))
+            .unwrap_or_default(),
+        ParamLocation::Header => lines
+            .iter()
+            .skip(1)
+            .filter_map(|l| {
+                l.split_once(':')
+                    .map(|(k, _)| k.trim().to_ascii_lowercase())
+            })
+            .collect(),
+    }
+}
+
+/// `req` with `names` added at `loc`, the `i`th taking `values[i]`.
+pub fn inject(req: &[u8], loc: ParamLocation, names: &[&str], values: &[String]) -> Vec<u8> {
+    let (head, body) = split_req(req);
+    let mut lines = head_lines(&head);
+    let enc = || {
+        names
+            .iter()
+            .zip(values)
+            .map(|(n, v)| format!("{}={}", url_encode(n), url_encode(v)))
+            .collect::<Vec<_>>()
+            .join("&")
+    };
+    match loc {
+        ParamLocation::Query => {
+            if let Some(first) = lines.first_mut() {
+                let mut parts: Vec<String> = first.split(' ').map(str::to_string).collect();
+                if parts.len() >= 2 && !names.is_empty() {
+                    let sep = if parts[1].contains('?') { "&" } else { "?" };
+                    parts[1] = format!("{}{sep}{}", parts[1], enc());
+                    *first = parts.join(" ");
+                }
+            }
+            join(&lines, &body)
+        }
+        ParamLocation::Body => {
+            let mut b = body.clone();
+            if !names.is_empty() {
+                if !b.is_empty() {
+                    b.push(b'&');
+                }
+                b.extend_from_slice(enc().as_bytes());
+            }
+            if !has_header(&lines, "Content-Type") {
+                lines.push("Content-Type: application/x-www-form-urlencoded".into());
+            }
+            if !has_header(&lines, "Content-Length") {
+                lines.push("Content-Length: 0".into());
+            }
+            join(&lines, &b)
+        }
+        ParamLocation::Json => {
+            let mut obj = serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| v.as_object().cloned())
+                .unwrap_or_default();
+            for (n, v) in names.iter().zip(values) {
+                obj.insert((*n).to_string(), serde_json::Value::String(v.clone()));
+            }
+            if !has_header(&lines, "Content-Type") {
+                lines.push("Content-Type: application/json".into());
+            }
+            if !has_header(&lines, "Content-Length") {
+                lines.push("Content-Length: 0".into());
+            }
+            let b = serde_json::to_vec(&serde_json::Value::Object(obj)).unwrap_or_default();
+            join(&lines, &b)
+        }
+        ParamLocation::Header => {
+            for (n, v) in names.iter().zip(values) {
+                lines.push(format!("{n}: {v}"));
+            }
+            join(&lines, &body)
+        }
+    }
+}
+
+/// The name of the cache buster, which is never guessed.
+pub const CACHE_BUSTER: &str = "wpcb";
+
+static BUST: AtomicUsize = AtomicUsize::new(0);
+
+/// `req` with a fresh cache-buster query parameter.
+fn add_buster(req: &[u8]) -> Vec<u8> {
+    let n = BUST.fetch_add(1, Ordering::Relaxed);
+    inject(
+        req,
+        ParamLocation::Query,
+        &[CACHE_BUSTER],
+        &[format!("{n:x}")],
+    )
+}
+
+struct Ctx<'a> {
+    base: &'a [u8],
+    loc: ParamLocation,
+    send: &'a Sender,
+    baseline: Baseline,
+    salt: u32,
+    sent: AtomicUsize,
+    max: usize,
+    stop: &'a AtomicBool,
+    cache_buster: bool,
+    capped: AtomicBool,
+}
+
+struct Answer {
+    req: Vec<u8>,
+    resp: Vec<u8>,
+    values: Vec<String>,
+}
+
+impl Ctx<'_> {
+    fn bust(&self, req: &[u8]) -> Vec<u8> {
+        if self.cache_buster {
+            add_buster(req)
+        } else {
+            req.to_vec()
+        }
+    }
+
+    fn send(&self, names: &[&str], offset: usize) -> Option<Answer> {
+        if self.stop.load(Ordering::SeqCst) {
+            return None;
+        }
+        let n = self.sent.fetch_add(1, Ordering::SeqCst);
+        if self.max != 0 && n >= self.max {
+            self.sent.fetch_sub(1, Ordering::SeqCst);
+            self.capped.store(true, Ordering::SeqCst);
+            return None;
+        }
+        let values: Vec<String> = (0..names.len())
+            .map(|i| value_for(offset + i, self.salt))
+            .collect();
+        let req = inject(self.base, self.loc, names, &values);
+        let resp = (self.send)(&self.bust(&req)).ok()?;
+        Some(Answer { req, resp, values })
+    }
+
+    /// The names of `names` (numbered from `offset`) that change the
+    /// response; `known` is an answer already in hand for exactly these.
+    fn search(
+        &self,
+        names: &[&str],
+        offset: usize,
+        known: Option<Answer>,
+        out: &mut Vec<ParamHit>,
+    ) {
+        if names.is_empty() {
+            return;
+        }
+        let Some(a) = known.or_else(|| self.send(names, offset)) else {
+            return;
+        };
+        // Headers count too: a value set into a header or a cookie is a
+        // reflection as much as one printed in the page.
+        let text = String::from_utf8_lossy(&a.resp);
+        let reflected: Vec<usize> = a
+            .values
+            .iter()
+            .enumerate()
+            .filter(|(_, v)| text.contains(v.as_str()))
+            .map(|(i, _)| i)
+            .collect();
+        // Most of a batch reflected is an echo of the whole request (a page
+        // printing its URL), not a sign of any one name.
+        let echo = names.len() > 2 && reflected.len() * 2 > names.len();
+        if !echo {
+            for &i in &reflected {
+                out.push(ParamHit {
+                    name: names[i].to_string(),
+                    location: self.loc,
+                    reason: "reflected".into(),
+                    request: a.req.clone(),
+                    response: a.resp.clone(),
+                });
+            }
+        }
+        let Some(why) = self.baseline.differs(shape(&a.resp, &a.values)) else {
+            return;
+        };
+        let rest: Vec<(usize, &str)> = names
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| echo || !reflected.contains(i))
+            .map(|(i, n)| (i, *n))
+            .collect();
+        if rest.is_empty() {
+            return;
+        }
+        if names.len() == 1 {
+            // Confirm a lone name once: a flaky page changes on its own.
+            let Some(again) = self.send(names, offset) else {
+                return;
+            };
+            if self
+                .baseline
+                .differs(shape(&again.resp, &again.values))
+                .is_some()
+            {
+                out.push(ParamHit {
+                    name: names[0].to_string(),
+                    location: self.loc,
+                    reason: why,
+                    request: a.req,
+                    response: a.resp,
+                });
+            }
+            return;
+        }
+        let (l, r) = names.split_at(names.len() / 2);
+        self.search(l, offset, None, out);
+        self.search(r, offset + l.len(), None, out);
+    }
+}
+
+fn plausible_name(n: &str) -> bool {
+    !n.is_empty()
+        && n.len() <= 40
+        && n.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_-.[]".contains(&b))
+}
+
+/// Every `x` in `text` that follows `open` and runs up to one of `ends`.
+fn spans<'t>(text: &'t str, open: &str, ends: &[char]) -> Vec<&'t str> {
+    let mut out = Vec::new();
+    let mut rest = text;
+    while let Some(i) = rest.find(open) {
+        rest = &rest[i + open.len()..];
+        let end = rest.find(ends).unwrap_or(rest.len());
+        out.push(&rest[..end]);
+    }
+    out
+}
+
+/// Names a page itself suggests, as Param Miner and x8 read them: form
+/// field names and ids, query keys in its links and JSON keys. They are
+/// tried before the word list.
+pub fn names_in_response(resp: &[u8]) -> Vec<String> {
+    let text = body(resp);
+    let mut out = BTreeSet::new();
+    for q in ['"', '\''] {
+        for attr in ["name=", "id="] {
+            out.extend(spans(&text, &format!("{attr}{q}"), &[q]));
+        }
+    }
+    for open in ["?", "&amp;", "&"] {
+        for n in spans(&text, open, &['=', '&', '"', '\'', ' ', '#', '<']) {
+            if text.contains(&format!("{open}{n}=")) {
+                out.insert(n);
+            }
+        }
+    }
+    // JSON keys: a quoted string followed by a colon.
+    let mut rest = text.as_str();
+    while let Some(i) = rest.find('"') {
+        rest = &rest[i + 1..];
+        let Some(end) = rest.find('"') else { break };
+        if rest[end + 1..].trim_start().starts_with(':') {
+            out.insert(&rest[..end]);
+        }
+        rest = &rest[end + 1..];
+    }
+    out.into_iter()
+        .filter(|n| plausible_name(n))
+        .map(str::to_string)
+        .collect()
+}
+
+/// Parameter names already seen on `host` in captured traffic (query keys
+/// and form fields), which Param Miner also tries first.
+pub fn observed_names(entries: &[crate::net::HistEntry], host: &str) -> Vec<String> {
+    let mut out = BTreeSet::new();
+    for e in entries.iter().filter(|e| e.host.eq_ignore_ascii_case(host)) {
+        out.extend(existing_names(&e.req_raw, ParamLocation::Query));
+        let (head, _) = split_req(&e.req_raw);
+        if head
+            .to_ascii_lowercase()
+            .contains("application/x-www-form-urlencoded")
+        {
+            out.extend(existing_names(&e.req_raw, ParamLocation::Body));
+        }
+        if head.to_ascii_lowercase().contains("application/json") {
+            out.extend(existing_names(&e.req_raw, ParamLocation::Json));
+        }
+    }
+    out.into_iter().filter(|n| plausible_name(n)).collect()
+}
+
+/// Guess the parameters `cfg.words` names on `base` (a raw request), after
+/// the names the page itself suggests.
+pub fn run(
+    base: &[u8],
+    cfg: &ParamConfig,
+    send: &Sender,
+    stop: &AtomicBool,
+) -> Result<ParamRun, ParamError> {
+    let existing = existing_names(base, cfg.location);
+    let mut seen = BTreeSet::new();
+    let bust = |r: &[u8]| {
+        if cfg.cache_buster {
+            add_buster(r)
+        } else {
+            r.to_vec()
+        }
+    };
+    let first =
+        send(&bust(base)).map_err(|e| ParamError(format!("baseline request failed: {e}")))?;
+    let mined = if cfg.location == ParamLocation::Header {
+        Vec::new()
+    } else {
+        names_in_response(&first)
+    };
+    let words: Vec<&str> = mined
+        .iter()
+        .chain(cfg.words.iter())
+        .map(|w| w.trim())
+        .filter(|w| !w.is_empty())
+        .filter(|w| {
+            let key = if cfg.location == ParamLocation::Header {
+                w.to_ascii_lowercase()
+            } else {
+                w.to_string()
+            };
+            key != CACHE_BUSTER && !existing.contains(&key) && seen.insert(key)
+        })
+        .filter(|w| cfg.location != ParamLocation::Header || is_token(w))
+        .collect();
+    let a = first;
+    let b = send(&bust(base)).map_err(|e| ParamError(format!("baseline request failed: {e}")))?;
+    let (sa, sb) = (shape(&a, &[]), shape(&b, &[]));
+    if sa.status != sb.status {
+        return Err(ParamError(format!(
+            "the page is not stable: two identical requests answered {} and {}",
+            sa.status, sb.status
+        )));
+    }
+    let baseline = Baseline {
+        shape: sa,
+        word_slack: sa.words.abs_diff(sb.words) * 2,
+        line_slack: sa.lines.abs_diff(sb.lines) * 2,
+    };
+    let salt = (webprobe_support::util::now_secs() as u32) & 0xfffff;
+    let cx = Ctx {
+        base,
+        loc: cfg.location,
+        send,
+        baseline,
+        salt,
+        sent: AtomicUsize::new(2),
+        max: cfg.max_requests,
+        stop,
+        cache_buster: cfg.cache_buster,
+        capped: AtomicBool::new(false),
+    };
+    let size = if cfg.batch == 0 {
+        cfg.location.default_batch()
+    } else {
+        cfg.batch
+    };
+    let chunks: Vec<(usize, &[&str])> = words
+        .chunks(size.max(1))
+        .enumerate()
+        .map(|(i, c)| (i * size.max(1), c))
+        .collect();
+    let next = AtomicUsize::new(0);
+    let hits = webprobe_support::sync::Mutex::new(Vec::new());
+    std::thread::scope(|s| {
+        for _ in 0..cfg.threads.clamp(1, 64).min(chunks.len().max(1)) {
+            s.spawn(|| {
+                let _tool = crate::net::tool_scope("Target");
+                loop {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    let Some((offset, names)) = chunks.get(i) else {
+                        break;
+                    };
+                    let mut out = Vec::new();
+                    cx.search(names, *offset, None, &mut out);
+                    hits.lock().extend(out);
+                }
+            });
+        }
+    });
+    let mut hits = hits.into_inner();
+    hits.sort_by(|a, b| a.name.cmp(&b.name));
+    hits.dedup_by(|a, b| a.name == b.name);
+    let stopped = if cx.capped.load(Ordering::SeqCst) {
+        Some(format!("Request cap of {} reached", cfg.max_requests))
+    } else if stop.load(Ordering::SeqCst) {
+        Some("Stopped".into())
+    } else {
+        None
+    };
+    Ok(ParamRun {
+        hits,
+        sent: cx.sent.load(Ordering::SeqCst),
+        stopped,
+    })
+}
+
+fn is_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b))
+}
+
+/// A GET request for `url` (`scheme://host[:port]/path?query`), with the
+/// origin it goes to.
+pub fn request_for_url(url: &str) -> Option<(String, Vec<u8>)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    if authority.is_empty() {
+        return None;
+    }
+    let req = format!(
+        "GET {path} HTTP/1.1\r\nHost: {authority}\r\nUser-Agent: Mozilla/5.0 (WebProbe)\r\nAccept: */*\r\nConnection: close\r\n\r\n"
+    );
+    Some((format!("{scheme}://{authority}"), req.into_bytes()))
+}
+
+/// A request file saved with bare `\n` line ends, given `\r\n` in its
+/// head (the body is left as it is).
+pub fn crlf_head(raw: &[u8]) -> Vec<u8> {
+    if raw.windows(4).any(|w| w == b"\r\n\r\n") {
+        return raw.to_vec();
+    }
+    let text = String::from_utf8_lossy(raw);
+    let Some((head, body)) = text.split_once("\n\n") else {
+        return format!("{}\r\n\r\n", text.trim_end().replace('\n', "\r\n")).into_bytes();
+    };
+    let mut out = head
+        .replace("\r\n", "\n")
+        .replace('\n', "\r\n")
+        .into_bytes();
+    out.extend_from_slice(b"\r\n\r\n");
+    out.extend_from_slice(body.as_bytes());
+    out
+}
+
+/// The origin a raw request goes to, from its Host header.
+pub fn origin_of_request(req: &[u8], https: bool) -> Option<String> {
+    let (head, _) = split_req(req);
+    let host = head_lines(&head).into_iter().skip(1).find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim()
+            .eq_ignore_ascii_case("host")
+            .then(|| v.trim().to_string())
+    })?;
+    (!host.is_empty()).then(|| format!("{}://{host}", if https { "https" } else { "http" }))
+}
+
+/// Run against `origin` over the engine's upstream stack (proxy, TLS
+/// settings, client certificates), for the command line and the agent API.
+pub fn run_on(
+    shared: std::sync::Arc<crate::net::Shared>,
+    origin: &str,
+    base: &[u8],
+    cfg: &ParamConfig,
+    stop: &AtomicBool,
+) -> Result<ParamRun, ParamError> {
+    let (https, host, port, _) = crate::discovery::parse_origin(origin)
+        .ok_or_else(|| ParamError(format!("not an origin: {origin}")))?;
+    let send = crate::discovery::sender_for(shared, https, host, port);
+    run(base, cfg, &send, stop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+
+    fn page(body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    fn query_of(req: &[u8]) -> Vec<(String, String)> {
+        let line = String::from_utf8_lossy(req)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .to_string();
+        let target = line.split_whitespace().nth(1).unwrap_or("").to_string();
+        target
+            .split_once('?')
+            .map(|(_, q)| {
+                q.split('&')
+                    .filter_map(|kv| kv.split_once('='))
+                    .map(|(k, v)| (k.to_string(), v.to_string()))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    /// A page with a hidden `debug` switch and a reflected `q`.
+    fn app() -> (Sender, Arc<AtomicUsize>) {
+        let n = Arc::new(AtomicUsize::new(0));
+        let c = n.clone();
+        let send: Sender = Arc::new(move |req: &[u8]| {
+            c.fetch_add(1, Ordering::SeqCst);
+            let q = query_of(req);
+            let mut body = String::from("<html><body><p>Welcome to the shop</p>");
+            if q.iter().any(|(k, _)| k == "debug") {
+                body.push_str("<pre>debug mode on\nuser=admin\nsql=SELECT 1</pre>");
+            }
+            if let Some((_, v)) = q.iter().find(|(k, _)| k == "q") {
+                body.push_str(&format!("<p>Results for {v}</p>"));
+            }
+            body.push_str("</body></html>");
+            Ok(page(&body))
+        });
+        (send, n)
+    }
+
+    fn words(extra: &[&str]) -> Vec<String> {
+        let mut w: Vec<String> = (0..500).map(|i| format!("name{i}")).collect();
+        w.extend(extra.iter().map(|s| s.to_string()));
+        w
+    }
+
+    #[test]
+    fn finds_a_switch_and_a_reflected_name_in_few_requests() {
+        let (send, n) = app();
+        let cfg = ParamConfig {
+            words: words(&["debug", "q"]),
+            ..Default::default()
+        };
+        let base = b"GET /shop HTTP/1.1\r\nHost: example.test\r\n\r\n";
+        let got = run(base, &cfg, &send, &AtomicBool::new(false)).unwrap();
+        let names: Vec<(&str, &str)> = got
+            .hits
+            .iter()
+            .map(|h| (h.name.as_str(), h.reason.as_str()))
+            .collect();
+        assert!(names.iter().any(|(k, _)| *k == "debug"), "{names:?}");
+        assert!(names.contains(&("q", "reflected")), "{names:?}");
+        assert_eq!(names.len(), 2, "{names:?}");
+        // 502 names in batches of 128 is 4 requests, plus the search.
+        let sent = n.load(Ordering::SeqCst);
+        assert!(sent < 40, "{sent} requests");
+        assert_eq!(got.sent, sent);
+    }
+
+    #[test]
+    fn a_page_that_echoes_its_url_reports_nothing() {
+        let send: Sender = Arc::new(|req: &[u8]| {
+            let line = String::from_utf8_lossy(req)
+                .lines()
+                .next()
+                .unwrap_or("")
+                .to_string();
+            Ok(page(&format!("<p>You asked for {line}</p>")))
+        });
+        let cfg = ParamConfig {
+            words: words(&[]),
+            ..Default::default()
+        };
+        let got = run(
+            b"GET / HTTP/1.1\r\nHost: x\r\n\r\n",
+            &cfg,
+            &send,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert!(got.hits.is_empty(), "{:?}", got.hits);
+    }
+
+    #[test]
+    fn injects_into_each_location() {
+        let v = vec!["v1".to_string(), "v 2".to_string()];
+        let q = inject(
+            b"GET /a?x=1 HTTP/1.1\r\nHost: h\r\n\r\n",
+            ParamLocation::Query,
+            &["k", "m"],
+            &v,
+        );
+        assert!(q.starts_with(b"GET /a?x=1&k=v1&m=v%202 HTTP/1.1\r\n"));
+        let b = inject(
+            b"POST /a HTTP/1.1\r\nHost: h\r\n\r\nx=1",
+            ParamLocation::Body,
+            &["k", "m"],
+            &v,
+        );
+        let t = String::from_utf8_lossy(&b);
+        assert!(t.ends_with("\r\n\r\nx=1&k=v1&m=v%202"), "{t}");
+        assert!(t.contains("Content-Length: 16"), "{t}");
+        let j = inject(
+            b"POST /a HTTP/1.1\r\nHost: h\r\nContent-Type: application/json\r\n\r\n{\"x\":1}",
+            ParamLocation::Json,
+            &["k"],
+            &v,
+        );
+        assert!(String::from_utf8_lossy(&j).contains("\"k\":\"v1\""));
+        let h = inject(
+            b"GET / HTTP/1.1\r\nHost: h\r\n\r\n",
+            ParamLocation::Header,
+            &["X-Debug"],
+            &v,
+        );
+        assert!(String::from_utf8_lossy(&h).contains("\r\nX-Debug: v1\r\n\r\n"));
+        assert!(
+            existing_names(
+                b"GET /a?x=1&y=2 HTTP/1.1\r\nHost: h\r\n\r\n",
+                ParamLocation::Query
+            )
+            .contains("y")
+        );
+    }
+
+    #[test]
+    fn the_request_cap_stops_the_run() {
+        let (send, _) = app();
+        let cfg = ParamConfig {
+            words: words(&["debug"]),
+            batch: 4,
+            threads: 1,
+            max_requests: 10,
+            ..Default::default()
+        };
+        let got = run(
+            b"GET / HTTP/1.1\r\nHost: x\r\n\r\n",
+            &cfg,
+            &send,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        assert_eq!(got.sent, 10);
+        assert!(got.stopped.unwrap().contains("cap"));
+    }
+
+    #[test]
+    fn names_come_from_forms_links_and_json() {
+        let page = page(
+            "<form><input name=\"csrf_token\"><select id='sort_col'></form>\
+             <a href=\"/p?view=1&amp;lang=en\">x</a><script>var c={\"apiVersion\": 2}</script>",
+        );
+        let got = names_in_response(&page);
+        for n in ["csrf_token", "sort_col", "view", "lang", "apiVersion"] {
+            assert!(got.iter().any(|g| g == n), "{n} in {got:?}");
+        }
+    }
+
+    #[test]
+    fn a_value_reflected_in_a_header_counts() {
+        let send: Sender = Arc::new(|req: &[u8]| {
+            let q = query_of(req);
+            let echo = q
+                .iter()
+                .find(|(k, _)| k == "msg")
+                .map(|(_, v)| format!("X-Echo: {v}\r\n"))
+                .unwrap_or_default();
+            Ok(format!("HTTP/1.1 200 OK\r\n{echo}Content-Length: 6\r\n\r\nechoed").into_bytes())
+        });
+        let cfg = ParamConfig {
+            words: words(&["msg"]),
+            ..Default::default()
+        };
+        let got = run(
+            b"GET /echo HTTP/1.1\r\nHost: x\r\n\r\n",
+            &cfg,
+            &send,
+            &AtomicBool::new(false),
+        )
+        .unwrap();
+        let names: Vec<&str> = got.hits.iter().map(|h| h.name.as_str()).collect();
+        assert_eq!(names, vec!["msg"]);
+    }
+
+    #[test]
+    fn request_files_with_bare_newlines_get_crlf_heads() {
+        let r = crlf_head(b"POST /a HTTP/1.1\nHost: h:81\n\nx=1\n");
+        assert_eq!(r, b"POST /a HTTP/1.1\r\nHost: h:81\r\n\r\nx=1\n");
+        assert_eq!(origin_of_request(&r, true).as_deref(), Some("https://h:81"));
+    }
+
+    #[test]
+    fn bundled_names_load() {
+        assert!(default_param_words().len() > 6000);
+        assert!(default_param_words().contains(&"debug"));
+        assert!(
+            request_for_url("https://h:8443/p?a=1")
+                .unwrap()
+                .1
+                .starts_with(b"GET /p?a=1 HTTP/1.1\r\nHost: h:8443\r\n")
+        );
+    }
+}

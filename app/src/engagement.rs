@@ -27,6 +27,8 @@ pub struct State {
     /// Loaded on first report.
     pub kb: Option<crate::report::KnowledgeBase>,
     pub find: Option<FindResults>,
+    /// "Guess parameters" running in the background.
+    pub params: Option<ParamsJob>,
     pub discovery: crate::discovery::DiscoveryUi,
     /// "Compare site maps" wizard and results.
     pub compare: crate::sitemap_compare_ui::CompareUi,
@@ -40,6 +42,107 @@ pub struct State {
     pub log_export_path: String,
     /// "Create an issue" / "Add to an issue" (Record an issue submenu).
     pub manual_issue: crate::manual_issue_ui::State,
+}
+
+/// A hidden parameter discovery run (x8 / Param Miner style) started from
+/// the site map; its names land in the Find results window.
+pub struct ParamsJob {
+    pub url: String,
+    pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub out: std::sync::Arc<
+        crate::sync::Mutex<Option<Result<webprobe_core::param_discovery::ParamRun, String>>>,
+    >,
+}
+
+impl ParamsJob {
+    pub fn start(shared: std::sync::Arc<crate::net::Shared>, url: String) -> Option<Self> {
+        use webprobe_core::param_discovery as pd;
+        let (origin, base) = pd::request_for_url(&url)?;
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let out = std::sync::Arc::new(crate::sync::Mutex::new(None));
+        let (s, o) = (stop.clone(), out.clone());
+        webprobe_core::util::spawn_contained("guess-params", move || {
+            // Names already seen on this host first, then the word list.
+            let host = webprobe_core::discovery::parse_origin(&origin)
+                .map(|o| o.1)
+                .unwrap_or_default();
+            let mut words = shared
+                .history
+                .with_rows(|rows| pd::observed_names(rows, &host));
+            words.extend(pd::default_param_words().iter().map(|w| w.to_string()));
+            let cfg = pd::ParamConfig {
+                words,
+                ..Default::default()
+            };
+            let r = pd::run_on(shared, &origin, &base, &cfg, &s).map_err(|e| e.to_string());
+            *o.lock() = Some(r);
+        });
+        Some(Self { url, stop, out })
+    }
+}
+
+/// The running "Guess parameters" job: a small window with a Stop button,
+/// replaced by the Find results window when it ends.
+fn params_window(app: &mut crate::App, ctx: &egui::Context) {
+    let Some(job) = app.eng.params.as_ref() else {
+        return;
+    };
+    let done = job.out.lock().take();
+    if let Some(r) = done {
+        let url = job.url.clone();
+        app.eng.params = None;
+        let rows = match r {
+            Ok(run) => {
+                let mut rows: Vec<(String, String)> = run
+                    .hits
+                    .iter()
+                    .map(|h| {
+                        let sep = if url.contains('?') { '&' } else { '?' };
+                        (
+                            format!("{url}{sep}{}=", h.name),
+                            format!(
+                                "{} ({})\n\n{}",
+                                h.name,
+                                h.reason,
+                                String::from_utf8_lossy(&h.response)
+                            ),
+                        )
+                    })
+                    .collect();
+                if rows.is_empty() {
+                    rows.push((
+                        url.clone(),
+                        format!("No hidden parameters found ({} requests).", run.sent),
+                    ));
+                }
+                rows
+            }
+            Err(e) => vec![(url.clone(), e)],
+        };
+        app.eng.find = Some(FindResults {
+            title: format!("Guessed parameters | {url}"),
+            column: "Parameter",
+            rows,
+            sel: None,
+        });
+        return;
+    }
+    let mut stop = false;
+    egui::Window::new("Guess parameters")
+        .default_pos(crate::theme::window_pos(ctx))
+        .id(egui::Id::unique("engagement_params"))
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(format!("Guessing parameters on {}", job.url));
+            });
+            stop = ui.button("Stop").clicked();
+        });
+    if stop {
+        job.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    ctx.request_repaint_after(std::time::Duration::from_millis(200));
 }
 
 /// A Find comments / Find scripts / Find references result window.
@@ -550,6 +653,18 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             app.eng.discovery.open_for(origin, branch);
             ui.close();
         }
+        if ui
+            .add_enabled(
+                app.eng.params.is_none(),
+                egui::Button::new("Guess parameters"),
+            )
+            .on_hover_text("Find hidden query parameters (x8 / Param Miner style)")
+            .clicked()
+        {
+            let path = if branch.is_empty() { "/" } else { branch };
+            app.eng.params = ParamsJob::start(app.shared.clone(), format!("{origin}{path}"));
+            ui.close();
+        }
     });
     if ui.button("Compare site maps").clicked() {
         app.eng.compare.open_for(origin, branch);
@@ -637,6 +752,7 @@ pub fn windows(app: &mut crate::App, ctx: &egui::Context) {
     crate::recovery::prompt_window(app, ctx);
     crate::report::report_window(app, ctx);
     find_window(app, ctx);
+    params_window(app, ctx);
     crate::discovery::discovery_window(app, ctx);
     crate::sitemap_compare_ui::window(app, ctx);
     browser_recovery_window(app, ctx);

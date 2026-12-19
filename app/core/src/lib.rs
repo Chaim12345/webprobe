@@ -34,6 +34,7 @@ pub use webprobe_engine::ext_ai;
 pub use webprobe_engine::ext_calls;
 pub use webprobe_engine::ext_host;
 pub use webprobe_engine::mr_script;
+pub use webprobe_engine::param_discovery;
 pub use webprobe_ext_process::ext_process;
 pub use webprobe_session::cookie_jar;
 pub mod ext_store;
