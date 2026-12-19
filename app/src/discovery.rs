@@ -38,6 +38,8 @@ pub struct DiscoveryUi {
     pub threads: String,
     pub max_depth: String,
     pub max_requests: String,
+    pub rate_limit: String,
+    pub time_limit: String,
     pub short_files: bool,
     pub long_files: bool,
     pub short_dirs: bool,
@@ -64,6 +66,8 @@ impl Default for DiscoveryUi {
             threads: cfg.threads.to_string(),
             max_depth: cfg.max_depth.to_string(),
             max_requests: cfg.max_requests.to_string(),
+            rate_limit: cfg.rate_limit.to_string(),
+            time_limit: cfg.time_limit_secs.to_string(),
             cfg,
             short_files: true,
             long_files: false,
@@ -115,6 +119,8 @@ fn start_from_ui(app: &mut crate::App) {
     cfg.max_depth = d.max_depth.trim().parse().unwrap_or(16).max(1);
     // Blank or 0: no cap.
     cfg.max_requests = d.max_requests.trim().parse().unwrap_or(0);
+    cfg.rate_limit = d.rate_limit.trim().parse().unwrap_or(0);
+    cfg.time_limit_secs = d.time_limit.trim().parse().unwrap_or(0);
     let mut files = Vec::new();
     let mut dirs = Vec::new();
     let mut sources = Vec::new();
@@ -286,6 +292,12 @@ pub fn discovery_window(app: &mut crate::App, ctx: &egui::Context) {
                         ui.label("Request limit (0 = none):");
                         ui.add(egui::TextEdit::singleline(&mut d.max_requests).desired_width(60.0));
                     });
+                    ui.horizontal(|ui| {
+                        ui.label("Requests per second (0 = no limit):");
+                        ui.add(egui::TextEdit::singleline(&mut d.rate_limit).desired_width(50.0));
+                        ui.label("Time limit in seconds (0 = none):");
+                        ui.add(egui::TextEdit::singleline(&mut d.time_limit).desired_width(50.0));
+                    });
                     ui.checkbox(
                         &mut d.cfg.extract_links,
                         "Follow links found in responses (feroxbuster's --extract-links)",
@@ -454,6 +466,36 @@ mod tests {
             }
         });
         port
+    }
+
+    #[test]
+    fn rate_and_time_limits_bound_the_run() {
+        let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = sent.clone();
+        let send: Sender = Arc::new(move |_req: &[u8]| {
+            n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(b"HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\nnope".to_vec())
+        });
+        let words: Vec<String> = (0..5000).map(|i| format!("w{i}")).collect();
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let mut c = cfg(&words, &[]);
+        c.rate_limit = 40;
+        c.time_limit_secs = 1;
+        let t0 = std::time::Instant::now();
+        let p = start(c, "example.test".into(), send);
+        wait(&p);
+        let took = t0.elapsed();
+        let n = sent.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(took < std::time::Duration::from_secs(4), "{took:?}");
+        // About 40 requests in one second, never the whole list.
+        assert!((10..=60).contains(&n), "{n} requests");
+        assert!(
+            p.error
+                .lock()
+                .as_deref()
+                .unwrap_or("")
+                .contains("Time limit")
+        );
     }
 
     #[test]
@@ -633,6 +675,7 @@ mod tests {
         assert!(seclists_files().len() > 17_000);
         let c = DiscoveryConfig::default();
         assert_eq!((c.threads, c.max_requests), (50, 0));
+        assert_eq!((c.rate_limit, c.time_limit_secs), (0, 0));
     }
 
     #[test]

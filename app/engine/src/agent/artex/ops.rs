@@ -72,6 +72,8 @@ pub fn specs() -> Vec<ToolSpec> {
                     "max_depth": int_prop("directory depth limit (default 16)"),
                     "threads": int_prop("requests at once, 1-512 (default 50)"),
                     "max_requests": int_prop("request cap; 0 or absent means none (scan_cancel-style cancellation still stops it)"),
+                    "rate_limit": int_prop("most requests per second; 0 or absent means no limit"),
+                    "time_limit_seconds": int_prop("stop after this many seconds; 0 or absent means no limit"),
                     "one_request_per_word": bool_prop("feroxbuster's pattern: try each word once, finding directories from redirects and links, instead of also trying word/ (default false)"),
                     "extract_links": bool_prop("follow links found in results (default true, as in feroxbuster)"),
                     "head_first": bool_prop("probe with HEAD, falling back to GET when refused (default false)"),
@@ -378,6 +380,8 @@ fn discover_content(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     cfg.max_depth = num("max_depth", 16).max(1);
     cfg.threads = num("threads", 50).clamp(1, discovery::MAX_THREADS);
     cfg.max_requests = num("max_requests", 0);
+    cfg.rate_limit = num("rate_limit", 0).min(u32::MAX as usize) as u32;
+    cfg.time_limit_secs = num("time_limit_seconds", 0) as u64;
     cfg.extract_links = flag("extract_links", true);
     cfg.slash_probe = !flag("one_request_per_word", false);
     cfg.match_status = nums("match_status").into_iter().map(|n| n as u16).collect();
