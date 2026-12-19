@@ -332,9 +332,9 @@ fn variables(ui: &mut Ui, v: &mut ApiWorkbenchView) {
                 ui.end_row();
                 for (i, var) in v.ws.variables.iter_mut().enumerate() {
                     ui.checkbox(&mut var.enabled, "");
-                    ui.add(egui::TextEdit::singleline(&mut var.name).desired_width(150.0));
-                    ui.add(egui::TextEdit::singleline(&mut var.value).desired_width(280.0));
-                    if ui.small_button("✕").on_hover_text("Remove").clicked() {
+                    ui.add_sized([150.0, 20.0], egui::TextEdit::singleline(&mut var.name));
+                    ui.add_sized([280.0, 20.0], egui::TextEdit::singleline(&mut var.value));
+                    if ui.small_button("Remove").clicked() {
                         remove = Some(i);
                     }
                     ui.end_row();
@@ -452,22 +452,37 @@ fn auth(ui: &mut Ui, a: &mut ApiAuth) {
                 egui::ComboBox::from_id_salt("api_jwt_alg")
                     .selected_text(algorithm.as_str())
                     .show_ui(ui, |ui| {
-                        for a in ["HS256", "HS384", "HS512"] {
+                        for a in [
+                            "HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "PS256", "PS384",
+                            "PS512", "ES256", "ES384",
+                        ] {
                             ui.selectable_value(algorithm, a.to_string(), a);
                         }
                     });
                 ui.end_row();
-                let hidden = !secret.contains("{{");
-                ui.label("Secret");
-                ui.add(
-                    egui::TextEdit::singleline(secret)
-                        .password(hidden)
-                        .desired_width(260.0),
-                );
-                ui.end_row();
-                ui.label("");
-                ui.checkbox(secret_base64, "Secret is base64 encoded");
-                ui.end_row();
+                if algorithm.starts_with("HS") {
+                    let hidden = !secret.contains("{{");
+                    ui.label("Secret");
+                    ui.add(
+                        egui::TextEdit::singleline(secret)
+                            .password(hidden)
+                            .desired_width(260.0),
+                    );
+                    ui.end_row();
+                    ui.label("");
+                    ui.checkbox(secret_base64, "Secret is base64 encoded");
+                    ui.end_row();
+                } else {
+                    ui.label("Private key");
+                    ui.add(
+                        egui::TextEdit::multiline(secret)
+                            .code_editor()
+                            .hint_text("-----BEGIN PRIVATE KEY-----  or {{private_key}}")
+                            .desired_rows(4)
+                            .desired_width(360.0),
+                    );
+                    ui.end_row();
+                }
                 ui.label("Payload");
                 ui.add(
                     egui::TextEdit::multiline(payload)

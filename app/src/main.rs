@@ -1505,6 +1505,17 @@ fn main() {
     }
     app.shell.port_txt = port_txt;
     app.diag.screenshot = screenshot;
+    // QA hook: WEBPROBE_NEW_SCAN_API=<definition file>[#tab] opens New scan
+    // as an API-only scan with that definition's operations loaded, on the
+    // workbench tab given (0-4; used by the screenshot checks).
+    if let Ok(spec) = std::env::var("WEBPROBE_NEW_SCAN_API") {
+        let (path, tab) = spec.rsplit_once('#').unwrap_or((spec.as_str(), "0"));
+        app.dash.new_scan_open = true;
+        app.dash.new_scan_type = 3;
+        app.dash.new_scan_api_path = path.to_string();
+        app.dash.api.load(path, "");
+        app.dash.api.tab = tab.parse().unwrap_or(0).min(4);
+    }
 
     // Reopen the project as Burp reopens its project file: history, issues,
     // Repeater tabs and rules come back after a restart.

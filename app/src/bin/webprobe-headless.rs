@@ -64,7 +64,9 @@
 //!         HTML report or XML issue export, by the file's extension.
 //!         --junit FILE writes the run's issues as JUnit XML: an issue at
 //!         or above the --fail-on severity (High when --fail-on is absent)
-//!         fails its test case; a false positive is skipped. --fail-on
+//!         fails its test case; a false positive is skipped. API scan
+//!         pm.test results follow as a second suite, webprobe-api-tests.
+//!         --fail-on
 //!         high|medium|low|info exits 4 when the run found an issue at or
 //!         above that severity (0 clean, 1 error, 2 usage); the check runs
 //!         last, after the project and report files are written.
@@ -1931,6 +1933,7 @@ fn scan_urls(mut args: Vec<String>) {
     }
     sent.extend(burp_items);
     let mut api_tests_failed = 0;
+    let mut api_test_cases: Vec<webprobe_report::junit::ApiTestCase> = Vec::new();
     for (file, ops, ws) in &api_requests {
         let run = webprobe_core::api_workbench::run_operations(&shared, ops, ws, &mut |line| {
             eprintln!("{file}: {line}")
@@ -1944,6 +1947,21 @@ fn scan_urls(mut args: Vec<String>) {
             );
         }
         api_tests_failed += run.failed();
+        api_test_cases.extend(run.tests.iter().map(|t| {
+            use webprobe_core::api_workbench::TestOutcome;
+            webprobe_report::junit::ApiTestCase {
+                classname: format!("{file}: {}", t.operation),
+                name: t.name.clone(),
+                failure: match &t.outcome {
+                    TestOutcome::Failed(why) => Some(why.clone()),
+                    _ => None,
+                },
+                skipped: match &t.outcome {
+                    TestOutcome::NotRun(why) => Some(why.clone()),
+                    _ => None,
+                },
+            }
+        }));
         sent.extend(run.entries);
     }
     vulnerable_js_note(&shared);
@@ -2066,7 +2084,11 @@ fn scan_urls(mut args: Vec<String>) {
             report::KnowledgeBase::default()
         });
         let items = report::build_report_issues(&chosen, &known, &kb);
-        let text = webprobe_report::junit::junit_report(&items, fail_on.unwrap_or(0));
+        let text = webprobe_report::junit::junit_report_with_tests(
+            &items,
+            fail_on.unwrap_or(0),
+            &api_test_cases,
+        );
         match std::fs::write(&path, text) {
             Ok(()) => eprintln!("JUnit report of {} issue(s) written to {path}", items.len()),
             Err(e) => {

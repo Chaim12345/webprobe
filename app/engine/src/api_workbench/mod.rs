@@ -67,9 +67,12 @@ pub enum ApiAuth {
     /// is JSON whose variables are resolved first, so `"iat":
     /// {{$timestamp}}` gives a fresh token each time.
     Jwt {
-        /// HS256, HS384 or HS512.
+        /// HS256, HS384, HS512, RS256, RS384, RS512, PS256, PS384, PS512,
+        /// ES256 or ES384.
         #[serde(default = "hs256")]
         algorithm: String,
+        /// The HMAC secret, or for RS/PS/ES the PEM private key (PKCS#8,
+        /// or PKCS#1 for RSA).
         secret: String,
         #[serde(default)]
         secret_base64: bool,
@@ -113,13 +116,22 @@ pub fn sign_jwt(algorithm: &str, secret: &[u8], payload: &str) -> Result<String,
         b64url(header.to_string().as_bytes()),
         b64url(claims.to_string().as_bytes())
     );
-    let sig = webprobe_support::jwt::hmac_for(&alg, secret, signing_input.as_bytes()).ok_or_else(
-        || {
-            ScriptErr(format!(
-                "{alg} is not an HMAC algorithm (HS256, HS384, HS512)"
-            ))
-        },
-    )?;
+    let sig = if alg.starts_with("HS") {
+        webprobe_support::jwt::hmac_for(&alg, secret, signing_input.as_bytes()).ok_or_else(
+            || {
+                ScriptErr(format!(
+                    "{alg} is not a supported HMAC algorithm (HS256, HS384, HS512)"
+                ))
+            },
+        )?
+    } else {
+        webprobe_support::jwt::sign_asymmetric(
+            &alg,
+            &String::from_utf8_lossy(secret),
+            signing_input.as_bytes(),
+        )
+        .map_err(|e| ScriptErr(e.0))?
+    };
     Ok(format!("{signing_input}.{}", b64url(&sig)))
 }
 

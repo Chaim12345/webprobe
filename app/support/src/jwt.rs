@@ -515,3 +515,112 @@ mod forge_tests {
         assert_eq!(rsa_keys_in(&set).len(), 1);
     }
 }
+
+/// Why a JWT could not be signed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignError(pub String);
+
+impl std::fmt::Display for SignError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SignError {}
+
+impl From<&str> for SignError {
+    fn from(s: &str) -> SignError {
+        SignError(s.to_string())
+    }
+}
+
+impl From<String> for SignError {
+    fn from(s: String) -> SignError {
+        SignError(s)
+    }
+}
+
+/// The DER inside a PEM block (`-----BEGIN ...-----` lines dropped), or the
+/// text itself base64-decoded when it has no armour.
+fn pem_der(pem: &str) -> Option<(Vec<u8>, bool)> {
+    let pkcs1 = pem.contains("BEGIN RSA PRIVATE KEY");
+    let body: String = pem
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.starts_with("-----") && !l.is_empty())
+        .collect();
+    crate::util::b64_decode(&body).ok().map(|d| (d, pkcs1))
+}
+
+/// A JWS signature over `data` with an asymmetric algorithm (RS256/384/512,
+/// PS256/384/512, ES256, ES384) and a PEM private key (PKCS#8, or PKCS#1
+/// for RSA). `Err` says what is wrong.
+pub fn sign_asymmetric(alg: &str, pem: &str, data: &[u8]) -> Result<Vec<u8>, SignError> {
+    use ring::signature as sig;
+    let rng = ring::rand::SystemRandom::new();
+    let (der, pkcs1) = pem_der(pem).ok_or("the private key is not PEM or base64")?;
+    let rsa: Option<&'static dyn sig::RsaEncoding> = match alg {
+        "RS256" => Some(&sig::RSA_PKCS1_SHA256),
+        "RS384" => Some(&sig::RSA_PKCS1_SHA384),
+        "RS512" => Some(&sig::RSA_PKCS1_SHA512),
+        "PS256" => Some(&sig::RSA_PSS_SHA256),
+        "PS384" => Some(&sig::RSA_PSS_SHA384),
+        "PS512" => Some(&sig::RSA_PSS_SHA512),
+        _ => None,
+    };
+    if let Some(padding) = rsa {
+        let key = if pkcs1 {
+            sig::RsaKeyPair::from_der(&der)
+        } else {
+            sig::RsaKeyPair::from_pkcs8(&der)
+        }
+        .map_err(|e| SignError(format!("not an RSA private key: {e}")))?;
+        let mut out = vec![0; key.public().modulus_len()];
+        key.sign(padding, &rng, data, &mut out)
+            .map_err(|_| SignError::from("RSA signing failed"))?;
+        return Ok(out);
+    }
+    let ec: &'static sig::EcdsaSigningAlgorithm = match alg {
+        "ES256" => &sig::ECDSA_P256_SHA256_FIXED_SIGNING,
+        "ES384" => &sig::ECDSA_P384_SHA384_FIXED_SIGNING,
+        other => return Err(format!("{other} is not a supported signing algorithm").into()),
+    };
+    let key = sig::EcdsaKeyPair::from_pkcs8(ec, &der, &rng)
+        .map_err(|e| SignError(format!("not a PKCS#8 EC private key for {alg}: {e}")))?;
+    key.sign(&rng, data)
+        .map(|s| s.as_ref().to_vec())
+        .map_err(|_| SignError::from("ECDSA signing failed"))
+}
+
+#[cfg(test)]
+mod sign_tests {
+    use super::*;
+    use ring::signature::{self as sig, KeyPair};
+
+    #[test]
+    fn an_es256_signature_verifies_and_bad_keys_are_refused() {
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 =
+            sig::EcdsaKeyPair::generate_pkcs8(&sig::ECDSA_P256_SHA256_FIXED_SIGNING, &rng).unwrap();
+        let pem = format!(
+            "-----BEGIN PRIVATE KEY-----\n{}\n-----END PRIVATE KEY-----\n",
+            crate::util::b64_encode(pkcs8.as_ref())
+        );
+        let got = sign_asymmetric("ES256", &pem, b"a.b").unwrap();
+        let key = sig::EcdsaKeyPair::from_pkcs8(
+            &sig::ECDSA_P256_SHA256_FIXED_SIGNING,
+            pkcs8.as_ref(),
+            &rng,
+        )
+        .unwrap();
+        sig::UnparsedPublicKey::new(&sig::ECDSA_P256_SHA256_FIXED, key.public_key().as_ref())
+            .verify(b"a.b", &got)
+            .unwrap();
+        assert!(
+            sign_asymmetric("RS256", &pem, b"x").is_err(),
+            "an EC key is not an RSA key"
+        );
+        assert!(sign_asymmetric("ES256", "not a key", b"x").is_err());
+        assert!(sign_asymmetric("EdDSA", &pem, b"x").is_err());
+    }
+}
