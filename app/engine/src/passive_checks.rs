@@ -259,6 +259,7 @@ pub static PASSIVE_CHECKS: &[PassiveCheck] = &[
     )),
     unit!(CH_OPENAPI_PASSIVE, openapi),
     unit!(CH_GRAPHQL_ENDPOINT_FOUND, graphql_endpoint_found),
+    unit!(CH_API_SENSITIVE_FIELDS, api_sensitive_fields),
     unit!(CH_CLEARTEXT, unencrypted),
     unit!(CH_FRAME, frameable),
     unit!(CH_HSTS, hsts),
@@ -610,6 +611,113 @@ fn graphql_endpoint_found(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
             "The request and response identify a GraphQL endpoint.",
         ));
     }
+}
+
+/// WebProbe's own (Akto's "excessive data exposure", OWASP API3): a JSON
+/// response with fields that should never leave the server, filled in.
+pub const CH_API_SENSITIVE_FIELDS: CheckDef = CheckDef {
+    id: "passive.api-sensitive-fields",
+    name: "Sensitive fields in API response",
+    sev: "low",
+    confidence: "Firm",
+};
+
+/// Field names (lower case, `_` and `-` dropped) that should not be in an
+/// API response.
+const SENSITIVE_FIELDS: &[&str] = &[
+    "password",
+    "passwd",
+    "passwordhash",
+    "hashedpassword",
+    "passwordsalt",
+    "pwdhash",
+    "clientsecret",
+    "apisecret",
+    "secretkey",
+    "privatekey",
+    "awssecretaccesskey",
+    "ssn",
+    "socialsecuritynumber",
+    "creditcard",
+    "creditcardnumber",
+    "cardnumber",
+    "ccnumber",
+    "cvv",
+    "cvc",
+    "cardcvv",
+    "pincode",
+    "mfasecret",
+    "totpsecret",
+    "otpsecret",
+    "resettoken",
+    "passwordresettoken",
+];
+
+/// The JSON paths of filled-in sensitive fields in `v` (at most `cap`).
+pub fn sensitive_paths(v: &serde_json::Value, path: &str, out: &mut Vec<String>, cap: usize) {
+    if out.len() >= cap {
+        return;
+    }
+    match v {
+        serde_json::Value::Object(m) => {
+            for (k, child) in m {
+                let here = format!("{path}.{k}");
+                let norm: String = k
+                    .chars()
+                    .filter(|c| *c != '_' && *c != '-')
+                    .collect::<String>()
+                    .to_ascii_lowercase();
+                let filled = match child {
+                    serde_json::Value::String(s) => {
+                        !s.trim().is_empty()
+                            && !s.chars().all(|c| matches!(c, '*' | 'x' | 'X' | '•' | '-'))
+                    }
+                    serde_json::Value::Number(_) => true,
+                    _ => false,
+                };
+                if SENSITIVE_FIELDS.contains(&norm.as_str()) && filled {
+                    out.push(here);
+                    if out.len() >= cap {
+                        return;
+                    }
+                } else {
+                    sensitive_paths(child, &here, out, cap);
+                }
+            }
+        }
+        serde_json::Value::Array(a) => {
+            for (i, child) in a.iter().enumerate().take(50) {
+                sensitive_paths(child, &format!("{path}[{i}]"), out, cap);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn api_sensitive_fields(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
+    if !cx.ok_status || !cx.ct.contains("json") {
+        return;
+    }
+    let Ok(doc) = serde_json::from_slice::<serde_json::Value>(cx.body) else {
+        return;
+    };
+    let mut paths = Vec::new();
+    sensitive_paths(&doc, "$", &mut paths, 10);
+    if paths.is_empty() {
+        return;
+    }
+    v.push(mk_check(
+        CH_API_SENSITIVE_FIELDS,
+        cx.e,
+        format!(
+            "The JSON response fills in fields that should not leave the server: {}. An API should return only what its client needs (OWASP API3: excessive data exposure); secrets, password hashes and full card or identity numbers are worth an attacker's time even when the client does not show them.",
+            paths
+                .iter()
+                .map(|p| format!("<b>{}</b>", util::html_encode(p)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+    ));
 }
 
 /// burp.Zblw (PPR_JwtWeakHmacSecret; Zmir.Zn: Certain, High): an HS256/384/
@@ -3687,5 +3795,32 @@ mod static_js_tests {
         run(&state, &script);
         state.clear();
         assert!(run(&state, &page).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod api_sensitive_tests {
+    use super::sensitive_paths;
+
+    #[test]
+    fn filled_in_sensitive_fields_are_found_at_any_depth() {
+        let doc: serde_json::Value = serde_json::from_str(
+            r#"{"user": {"name": "a", "password_hash": "$2b$10$x", "card": {"cardNumber": "4111111111111111", "cvv": "***"}},
+                "items": [{"ssn": 123456789}], "password": "", "clientSecret": null}"#,
+        )
+        .unwrap();
+        let mut out = Vec::new();
+        sensitive_paths(&doc, "$", &mut out, 10);
+        assert_eq!(
+            out,
+            [
+                "$.items[0].ssn",
+                "$.user.card.cardNumber",
+                "$.user.password_hash"
+            ]
+        );
+        let mut capped = Vec::new();
+        sensitive_paths(&doc, "$", &mut capped, 1);
+        assert_eq!(capped.len(), 1);
     }
 }

@@ -589,8 +589,8 @@ plain text.
 
 ## API checks (extra checks)
 
-With extra checks on, two API checks in the manner of Akto's OWASP API
-Top 10 tests run on every audited request.
+With extra checks on, three API checks in the manner of Akto's OWASP API
+Top 10 tests run on every audited request (one of them passively).
 
 - **API authentication not enforced** (`active.api-auth-not-enforced`,
   Medium):
@@ -604,6 +604,13 @@ Top 10 tests run on every audited request.
     the server checks credentials only when they are given, and the issue
     is Firm. Otherwise the operation may be meant to be public, and the
     issue is Tentative.
+- **Sensitive fields in API response** (`passive.api-sensitive-fields`,
+  Low, Firm, passive): a successful JSON response that fills in fields
+  that should not leave the server, at any depth. Examples are
+  `password`, `password_hash`, `client_secret`, `private_key`, `ssn`,
+  `cardNumber`, `cvv` and `reset_token`. Masked values (`***`) do not
+  count. The JSON paths are listed. This is Akto's "excessive data
+  exposure" (OWASP API3).
 - **Older API version still served** (`active.api-old-version`, Low,
   Firm):
   - It applies to a path with a version segment (`/api/v3/...`).
