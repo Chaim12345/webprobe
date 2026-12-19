@@ -450,6 +450,7 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
         "fuzz",
         "bypass_forbidden",
         "enumerate_subdomains",
+        "recon",
         "scan_status",
         "scan_pause",
         "scan_resume",
@@ -1492,4 +1493,75 @@ fn bypass_forbidden_finds_a_path_trick() {
         1,
         "{content}"
     );
+}
+
+/// `recon` on a URL fingerprints the site and reads its script; a target
+/// outside the scope is refused before any request.
+#[test]
+fn recon_reads_a_live_site_and_respects_scope() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let (ctype, body) = if path == "/main.js" {
+                    (
+                        "application/javascript",
+                        "fetch('/api/v1/users');".to_string(),
+                    )
+                } else {
+                    (
+                        "text/html",
+                        "<html><title>Panel</title><script src=\"/main.js\"></script></html>"
+                            .to_string(),
+                    )
+                };
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nServer: nginx/1.25.3\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    let shared = Shared::in_memory();
+    let origin = format!("http://127.0.0.1:{port}");
+    let out = super::catalog::call(
+        &shared,
+        1,
+        "test",
+        "goal",
+        std::slice::from_ref(&origin),
+        "recon",
+        json!({"target": format!("{origin}/")}),
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    let content: serde_json::Value = out["content"].as_str().unwrap().parse().unwrap();
+    let host = &content["hosts"][0];
+    assert_eq!(host["title"], "Panel", "{content}");
+    assert_eq!(host["technologies"][0]["name"], "Nginx", "{content}");
+    assert!(
+        host["endpoints"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|e| e == "/api/v1/users"),
+        "{content}"
+    );
+    let out = super::catalog::call(
+        &shared,
+        1,
+        "test",
+        "goal",
+        std::slice::from_ref(&origin),
+        "recon",
+        json!({"target": "elsewhere.example.test"}),
+    );
+    assert_eq!(out["ok"], false, "{out}");
 }
