@@ -527,3 +527,11 @@ Source of truth: the CEO's decision comment on issue #1317 of
    single-host tool: clients on other hosts are not supported. Resume
    with TLS (rustls, already in the tree) and a Host check against the
    configured name in place of the loopback-only Host rule.
+   *2026-12-19 (#1466):* TLS landed. `webprobe-server serve --tls-cert
+   CERT.pem --tls-key KEY.pem [--listen 0.0.0.0:8722]` serves HTTPS and
+   may bind any address; without TLS the loopback-only bind and Host
+   rule stay. Over TLS the loopback Host rule is skipped, because a
+   rebound name fails certificate validation. Clients connect to an
+   `https://host:port` address and check the server certificate against
+   the public roots plus `WEBPROBE_EXTRA_CA` (a private CA). Retention
+   and the hash chain are still open.

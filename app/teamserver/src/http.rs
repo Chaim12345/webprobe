@@ -4,8 +4,8 @@
 //! §8: no cleartext network mode; a non-loopback bind without TLS is
 //! refused outright in this slice).
 
-use std::io::Read;
-use std::net::{SocketAddr, TcpListener, TcpStream};
+use std::io::{Read, Write};
+use std::net::{SocketAddr, TcpListener};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -83,6 +83,40 @@ pub fn bind(address: SocketAddr, data_dir: &std::path::Path) -> Result<TcpListen
 }
 
 pub fn accept_loop(listener: TcpListener, state: Arc<ServerState>) {
+    accept_loop_with(listener, state, None);
+}
+
+/// Bind for TLS: any address, since TLS protects history bodies and bearer
+/// tokens on the wire (design §8). The accounts file must exist, as for
+/// [`bind`].
+pub fn bind_tls(
+    address: SocketAddr,
+    data_dir: &std::path::Path,
+) -> Result<TcpListener, ServeError> {
+    let accounts = data_dir.join(crate::accounts::ACCOUNTS_FILE_NAME);
+    if !accounts.exists() {
+        return Err(ServeError::NoAccountsFile(accounts));
+    }
+    TcpListener::bind(address).map_err(|e| ServeError::Listen {
+        address,
+        reason: e.to_string(),
+    })
+}
+
+/// [`accept_loop`] over TLS with `config`.
+pub fn accept_loop_tls(
+    listener: TcpListener,
+    state: Arc<ServerState>,
+    config: Arc<rustls::ServerConfig>,
+) {
+    accept_loop_with(listener, state, Some(config));
+}
+
+fn accept_loop_with(
+    listener: TcpListener,
+    state: Arc<ServerState>,
+    tls: Option<Arc<rustls::ServerConfig>>,
+) {
     let active = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming().flatten() {
         // Bound the number of client threads so unauthenticated sockets
@@ -92,9 +126,27 @@ pub fn accept_loop(listener: TcpListener, state: Arc<ServerState>) {
             continue;
         }
         let (state, slot) = (Arc::clone(&state), Arc::clone(&active));
+        let tls = tls.clone();
         spawn_named("teamserver-client", move || {
             let _slot = ClientSlot(slot);
-            handle(stream, &state);
+            let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
+            let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
+            match tls {
+                None => handle(&mut { stream }, &state, true),
+                Some(config) => {
+                    let Ok(conn) = rustls::ServerConnection::new(config) else {
+                        return;
+                    };
+                    // The handshake runs on the first read; a failed one
+                    // reads as a closed connection.
+                    let mut tls = rustls::StreamOwned::new(conn, stream);
+                    handle(&mut tls, &state, false);
+                    // The body runs to the end of the connection, so the
+                    // client needs a clean TLS close to tell it from a cut.
+                    tls.conn.send_close_notify();
+                    let _ = tls.flush();
+                }
+            }
         });
     }
 }
@@ -123,30 +175,31 @@ impl Drop for ClientSlot {
 
 /// One request per connection (`Connection: close`). The ops feed
 /// (serve_event_stream below) is the one long-lived response.
-fn handle(mut stream: TcpStream, state: &ServerState) {
-    let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
-    let _ = stream.set_write_timeout(Some(WRITE_TIMEOUT));
-    match read_request(&mut stream) {
+/// `loopback_host` asks for the DNS-rebinding guard, which a plaintext
+/// loopback listener needs; over TLS a rebound name fails certificate
+/// validation instead.
+fn handle<S: Read + Write>(stream: &mut S, state: &ServerState, loopback_host: bool) {
+    match read_request(stream) {
         RequestRead::Closed => {}
         RequestRead::TooLarge => respond(
-            &mut stream,
+            stream,
             &Response::json_error(413, "the upload exceeds this server's 64 MiB cap"),
         ),
         RequestRead::Request(request) => {
             // DNS rebinding: a page loaded from another origin can point
             // this host at the loopback listener. Reject any Host that is
             // not loopback before anything else (the REST API's rule).
-            if !host_is_loopback(&request.headers) {
+            if loopback_host && !host_is_loopback(&request.headers) {
                 respond(
-                    &mut stream,
+                    stream,
                     &Response::json_error(400, "the Host header must name a loopback address"),
                 );
                 return;
             }
             match routes::event_stream_target(&request, state) {
                 Some(Ok((id, since))) => serve_event_stream(stream, state, &id, since),
-                Some(Err(response)) => respond(&mut stream, &response),
-                None => respond(&mut stream, &routes::dispatch(&request, state)),
+                Some(Err(response)) => respond(stream, &response),
+                None => respond(stream, &routes::dispatch(&request, state)),
             }
         }
     }
@@ -162,7 +215,7 @@ enum RequestRead {
 /// (the REST API's reader, with the team server's upload cap). Chunked
 /// bodies are not part of the contract. A body shorter than Content-Length
 /// is a truncated request and is rejected.
-fn read_request(stream: &mut TcpStream) -> RequestRead {
+fn read_request(stream: &mut impl Read) -> RequestRead {
     let mut buf = Vec::new();
     let mut chunk = [0u8; 8192];
     let header_end = loop {
@@ -259,8 +312,7 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-fn respond(stream: &mut TcpStream, response: &Response) {
-    use std::io::Write;
+fn respond(stream: &mut impl Write, response: &Response) {
     let head = format!(
         "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
         response.status,
@@ -292,19 +344,18 @@ impl Drop for FeedSlot<'_> {
 /// queue meet exactly at the subscribe: nothing is missed and nothing is
 /// sent twice. The copy is a memory clone bounded by the op-log cap, not
 /// the disk read that r2 finding 1 moved out of the lock.
-fn serve_event_stream(mut stream: TcpStream, state: &ServerState, id: &str, since: u64) {
-    use std::io::Write;
+fn serve_event_stream(stream: &mut impl Write, state: &ServerState, id: &str, since: u64) {
     if !acquire_slot(&state.feeds, MAX_FEEDS) {
         let response = Response::json_error(
             503,
             &format!("this server already serves {MAX_FEEDS} live feeds; retry later"),
         );
-        respond(&mut stream, &response);
+        respond(stream, &response);
         return;
     }
     let _slot = FeedSlot(&state.feeds);
     if let Err(response) = routes::ensure_runtime(state, id) {
-        respond(&mut stream, &response);
+        respond(stream, &response);
         return;
     }
     let (receiver, backlog) = {
@@ -329,18 +380,17 @@ fn serve_event_stream(mut stream: TcpStream, state: &ServerState, id: &str, sinc
     }
     let tail = records.last().map(|record| record.seq).unwrap_or(since);
     for record in &records {
-        if write_op_frame(&mut stream, record).is_err() {
+        if write_op_frame(stream, record).is_err() {
             return;
         }
     }
-    pump(&mut stream, &receiver, tail);
+    pump(stream, &receiver, tail);
 }
 
 /// Stream queued ops past the replay tail. A commit that raced the disk
 /// read lands in the replay AND the queue; skipping seq <= tail keeps
 /// delivery exactly-once, and the queue's order is the seq order (§9, R2).
-fn pump(stream: &mut TcpStream, receiver: &std::sync::mpsc::Receiver<ops::OpRecord>, tail: u64) {
-    use std::io::Write;
+fn pump(stream: &mut impl Write, receiver: &std::sync::mpsc::Receiver<ops::OpRecord>, tail: u64) {
     loop {
         match receiver.recv_timeout(SSE_KEEPALIVE) {
             Ok(record) => {
@@ -366,8 +416,7 @@ fn pump(stream: &mut TcpStream, receiver: &std::sync::mpsc::Receiver<ops::OpReco
 
 /// One SSE frame per op: `id` is the sequence (the client sends it back
 /// as `since` after a reconnect), the data line is the sequenced record.
-fn write_op_frame(stream: &mut TcpStream, record: &ops::OpRecord) -> std::io::Result<()> {
-    use std::io::Write;
+fn write_op_frame(stream: &mut impl Write, record: &ops::OpRecord) -> std::io::Result<()> {
     let data = serde_json::to_vec(record).expect("a sequenced op serializes");
     stream.write_all(b"id: ")?;
     stream.write_all(record.seq.to_string().as_bytes())?;
@@ -379,6 +428,7 @@ fn write_op_frame(stream: &mut TcpStream, record: &ops::OpRecord) -> std::io::Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::net::TcpStream;
 
     fn highlight_record(seq: u64) -> ops::OpRecord {
         ops::OpRecord {
@@ -442,7 +492,7 @@ mod tests {
         let server = Arc::clone(&state);
         let worker = spawn_named("teamserver-feed-cap-test", move || {
             let (stream, _) = listener.accept().expect("accept");
-            serve_event_stream(stream, &server, "no-such-project", 0);
+            serve_event_stream(&mut { stream }, &server, "no-such-project", 0);
         });
         let mut client = TcpStream::connect(addr).expect("connect");
         client
