@@ -390,7 +390,7 @@ fn api_props() -> Value {
         "definition": str_prop("the definition document itself"),
         "definition_path": str_prop("or a path to it on the machine running WebProbe"),
         "base_url": str_prop("replaces the definition's server URL, e.g. https://api.test/v1"),
-        "workspace": {"type": "object", "description": "the API workspace, as webprobe-headless --api-workspace reads it: {variables: [{name, value, enabled}], auth: {type: none|bearer|basic|api_key|jwt|cookie, token | username, password | name, value, in_query | algorithm (HS256/384/512 with a shared secret, RS/PS256/384/512 or ES256/384 with a PEM private key in secret), secret, secret_base64, payload, prefix | cookies}, params: \"id=42\\n...\", headers: \"X-A: 1\\n...\", pre_request_script, post_response_script (Postman pm subset), disabled: [operation names]}"},
+        "workspace": {"type": "object", "description": "the API workspace, as webprobe-headless --api-workspace reads it: {variables: [{name, value, enabled}], auth: {type: none|bearer|basic|api_key|jwt|cookie, token | username, password | name, value, in_query | algorithm (HS256/384/512 with a shared secret, RS/PS256/384/512 or ES256/384 with a PEM private key in secret), secret, secret_base64, payload, prefix | cookies}, params: \"id=42\\n...\", headers: \"X-A: 1\\n...\", pre_request_script, post_response_script (Postman pm subset), disabled: [operation names], session: {operations: [names that log in again], on_status: [401], every_secs, off} (an expired credential is refreshed during the audit)}"},
         "name": str_prop("task name (api_scan_start)"),
     })
 }
@@ -491,6 +491,7 @@ fn api_scan_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         .map(crate::api_workbench::TestResult::line)
         .collect();
     let (passed, failed) = (run.passed(), run.failed());
+    crate::api_workbench::session::install(ctx.shared, &ops, &ws, &run, &mut |l| log.push(l));
     let entries = run.entries;
     if entries.is_empty() {
         return ToolOutcome::err(format!("no operation could be sent: {}", log.join("; ")));

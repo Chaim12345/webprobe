@@ -429,3 +429,204 @@ pm.expect(pm.response.json().id).to.eql(2);
     assert_eq!(got.len(), 6);
     assert!(notes.is_empty(), "{notes:?}");
 }
+
+/// A token that expires mid-audit: the scanner's refused request logs in
+/// again and is resent; a later request with the old token gets the new
+/// one without another login; a forged token is left alone.
+#[test]
+fn an_expired_token_is_refreshed_for_the_scanner() {
+    use crate::net::Shared;
+    use std::io::{Read, Write};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let logins = Arc::new(AtomicU32::new(0));
+    let served = logins.clone();
+    std::thread::spawn(move || {
+        for socket in listener.incoming() {
+            let Ok(mut socket) = socket else { break };
+            let mut req = Vec::new();
+            let mut buf = [0u8; 4096];
+            while !req.windows(4).any(|w| w == b"\r\n\r\n") {
+                match socket.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => req.extend_from_slice(&buf[..n]),
+                }
+            }
+            let text = String::from_utf8_lossy(&req).to_string();
+            let (status, body) = if text.starts_with("POST /login") {
+                let n = served.fetch_add(1, Ordering::SeqCst) + 1;
+                ("200 OK", format!("{{\"token\":\"t{n}\"}}"))
+            } else {
+                // Only the newest token is good.
+                let good = format!("Bearer t{}", served.load(Ordering::SeqCst));
+                let auth = text
+                    .lines()
+                    .find_map(|l| l.strip_prefix("Authorization: "))
+                    .unwrap_or("");
+                if auth == good {
+                    ("200 OK", "{\"ok\":true}".to_string())
+                } else {
+                    ("401 Unauthorized", "{}".to_string())
+                }
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = socket.write_all(resp.as_bytes());
+        }
+    });
+
+    let host = format!("127.0.0.1:{port}");
+    let ops = vec![
+        Operation {
+            name: "POST login".into(),
+            raw: format!("POST /login HTTP/1.1\r\nHost: {host}\r\nContent-Length: 0\r\n\r\n")
+                .into_bytes(),
+            post_response_script: "pm.environment.set(\"token\", pm.response.json().token);".into(),
+            ..Operation::default()
+        },
+        Operation {
+            name: "GET data".into(),
+            raw: format!("GET /data HTTP/1.1\r\nHost: {host}\r\n\r\n").into_bytes(),
+            ..Operation::default()
+        },
+    ];
+    let ws = ApiWorkspace {
+        auth: ApiAuth::Bearer {
+            token: "{{token}}".into(),
+        },
+        ..ApiWorkspace::default()
+    };
+    assert_eq!(
+        session::login_operations(&ops, &ws)
+            .iter()
+            .map(|o| o.name.as_str())
+            .collect::<Vec<_>>(),
+        ["POST login"]
+    );
+    let shared = Shared::in_memory();
+    let run = run_operations(&shared, &ops, &ws, &mut |_| {});
+    assert_eq!(run.vars.get("token"), Some("t1"));
+    let mut log = Vec::new();
+    session::install(&shared, &ops, &ws, &run, &mut |l| log.push(l));
+    assert!(log[0].contains("POST login"), "{log:?}");
+
+    let status =
+        |up: &crate::net::Upstream| util::parse_http(up.resp.as_deref().unwrap_or_default()).status;
+    let old = format!("GET /data HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer t1\r\n\r\n");
+    // The token expires: a second login elsewhere makes t1 stale.
+    crate::crawl::fetch_request(&shared, false, &ops[0].raw).expect("login");
+    assert_eq!(logins.load(Ordering::SeqCst), 2);
+    let _scanner = crate::net::tool_scope("Scanner");
+    let up = crate::net::send_raw(&shared, "127.0.0.1", port, old.as_bytes());
+    assert_eq!(
+        status(&up),
+        "200",
+        "refused request resent with a fresh token"
+    );
+    assert_eq!(
+        logins.load(Ordering::SeqCst),
+        3,
+        "one login for the refresh"
+    );
+    let up = crate::net::send_raw(&shared, "127.0.0.1", port, old.as_bytes());
+    assert_eq!(status(&up), "200", "an old token gets the current one");
+    assert_eq!(logins.load(Ordering::SeqCst), 3, "no further login");
+    let forged = old.replace("Bearer t1", "Bearer forged");
+    let up = crate::net::send_raw(&shared, "127.0.0.1", port, forged.as_bytes());
+    assert_eq!(status(&up), "401", "a forged token is left alone");
+    let bare = format!("GET /data HTTP/1.1\r\nHost: {host}\r\n\r\n");
+    let up = crate::net::send_raw(&shared, "127.0.0.1", port, bare.as_bytes());
+    assert_eq!(
+        status(&up),
+        "401",
+        "a request without the credential stays without"
+    );
+    assert_eq!(logins.load(Ordering::SeqCst), 3);
+    crate::net::clear_api_sessions(&shared);
+}
+
+#[test]
+fn a_session_refresh_setting_round_trips_and_defaults_stay_out() {
+    let ws = ApiWorkspace::default();
+    assert!(
+        !serde_json::to_string(&ws)
+            .expect("json")
+            .contains("session")
+    );
+    let ws: ApiWorkspace = serde_json::from_str(
+        r#"{"session": {"operations": ["POST login"], "on_status": [401, 403], "every_secs": 600}}"#,
+    )
+    .expect("parse");
+    assert_eq!(ws.session.on_status, [401, 403]);
+    assert_eq!(ws.session.every_secs, 600);
+    // The caller's setting survives merging with a collection.
+    let coll = r#"{"info": {"schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"}, "item": [{"name": "a", "request": {"method": "GET", "url": "http://h/a"}}]}"#;
+    let (_, merged) = load_definition(coll, None, &ws).expect("collection");
+    assert_eq!(merged.session, ws.session);
+}
+
+#[test]
+fn a_requests_own_noauth_keeps_the_workspace_auth_off() {
+    let op = Operation {
+        name: "POST login".into(),
+        raw: b"POST /login HTTP/1.1\r\nHost: h\r\nContent-Length: 0\r\n\r\n".to_vec(),
+        auth: Some(ApiAuth::None),
+        ..Operation::default()
+    };
+    let ws = ApiWorkspace {
+        auth: ApiAuth::Bearer {
+            token: "abc".into(),
+        },
+        ..ApiWorkspace::default()
+    };
+    let mut v = Vars::default();
+    let raw = prepare(&op, &ws, &mut v, &mut Vec::new());
+    assert!(!text(&raw).contains("Authorization"), "{}", text(&raw));
+    let inherit = Operation { auth: None, ..op };
+    let raw = prepare(&inherit, &ws, &mut v, &mut Vec::new());
+    assert!(text(&raw).contains("Authorization: Bearer abc"));
+}
+
+/// An endpoint that refuses even a fresh credential costs one login.
+#[test]
+fn an_endpoint_that_refuses_a_fresh_token_is_not_refreshed_for_again() {
+    use crate::net::{AuthRefresher, Shared};
+    let ops = vec![Operation {
+        name: "GET data".into(),
+        raw: b"GET /data HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n".to_vec(),
+        ..Operation::default()
+    }];
+    let ws = ApiWorkspace {
+        auth: ApiAuth::Jwt {
+            algorithm: "HS256".into(),
+            secret: "k".into(),
+            secret_base64: false,
+            payload: r#"{"jti": "{{$guid}}"}"#.into(),
+            prefix: "Bearer".into(),
+        },
+        ..ApiWorkspace::default()
+    };
+    let shared = Shared::in_memory();
+    let mut vars = Vars::default();
+    let sent = prepare(&ops[0], &ws, &mut vars, &mut Vec::new());
+    let entry = crate::net::HistEntry {
+        host: "127.0.0.1".into(),
+        req_raw: sent.clone().into(),
+        ..Default::default()
+    };
+    let s = session::ApiSession::new(&shared, &ops, &ws, vars, &[entry]).expect("session");
+    let again = s.refreshed(&sent, 401).expect("a fresh JWT");
+    assert_ne!(again, sent);
+    s.resent(&again, 401);
+    std::thread::sleep(session::MIN_GAP);
+    assert!(
+        s.refreshed(&again, 401).is_none(),
+        "not again for the same endpoint"
+    );
+    assert!(s.refreshed(&again, 500).is_none(), "500 is not an expiry");
+}

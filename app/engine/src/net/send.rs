@@ -98,6 +98,9 @@ pub fn send_raw_with(
     }
     // Platform authentication: a server that asked for Basic before gets
     // the credential from the start.
+    if let Some(fresh) = super::api_auth::preemptive(shared, ctx, host, &request) {
+        request = std::borrow::Cow::Owned(fresh);
+    }
     let mut preempted = false;
     if let Some(authed) = super::platform_auth::preemptive(shared, host, port, false, &request) {
         request = std::borrow::Cow::Owned(authed);
@@ -124,6 +127,17 @@ pub fn send_raw_with(
         };
         request = std::borrow::Cow::Owned(authed);
         super::platform_auth::resent(shared, host, port, false, &up);
+    }
+    if let Some(again) = super::api_auth::answer(shared, ctx, host, &request, &up)
+        && !sink.as_ref().is_some_and(|s| s.streamed())
+    {
+        up = match (sink.as_mut(), tool_sink.as_mut()) {
+            (Some(s), _) => send_from(shared, ctx, host, port, &again, Some(&mut **s)),
+            (None, Some(t)) => send_from(shared, ctx, host, port, &again, Some(t)),
+            (None, None) => send_from(shared, ctx, host, port, &again, None),
+        };
+        super::api_auth::resent(shared, ctx, host, &again, &up);
+        request = std::borrow::Cow::Owned(again);
     }
     if let Some(tool) = hook_tool {
         super::tool_hooks::after_receive(shared, tool, &hook_svc, &request, &mut up, &mut hook_ann);

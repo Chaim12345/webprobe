@@ -26,6 +26,8 @@ use serde_json::{Map, Value};
 use std::collections::{BTreeMap, BTreeSet};
 use webprobe_support::util;
 
+pub mod session;
+
 /// One user variable. A disabled one is kept but not used.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ApiVar {
@@ -200,6 +202,34 @@ pub struct ApiWorkspace {
     /// Names of the operations left out of the scan ("GET /pets/{id}").
     #[serde(default)]
     pub disabled: BTreeSet<String>,
+    /// Keeping the credential fresh during the audit: see [`session`].
+    #[serde(default, skip_serializing_if = "SessionRefresh::is_default")]
+    pub session: SessionRefresh,
+}
+
+/// How an API scan keeps its credential fresh while the audit runs.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionRefresh {
+    /// The operations that log in again, by name. Empty: the operations
+    /// whose own post-response script sets a variable the auth uses.
+    #[serde(default)]
+    pub operations: Vec<String>,
+    /// The statuses that mean the credential has expired. Empty: 401.
+    #[serde(default)]
+    pub on_status: Vec<u16>,
+    /// Also log in again (or re-sign a JWT) this often, in seconds; 0: only
+    /// on those statuses.
+    #[serde(default)]
+    pub every_secs: u64,
+    /// Turn the refresh off.
+    #[serde(default)]
+    pub off: bool,
+}
+
+impl SessionRefresh {
+    fn is_default(&self) -> bool {
+        *self == SessionRefresh::default()
+    }
 }
 
 /// The variables in force while requests run.
@@ -710,7 +740,8 @@ pub struct Operation {
     /// The operation's own scripts (a Postman item's and its folders').
     pub pre_request_script: String,
     pub post_response_script: String,
-    /// The operation's own auth, which wins over the workspace's.
+    /// The operation's own auth, which wins over the workspace's; Some(None)
+    /// is a Postman request's explicit `noauth`.
     pub auth: Option<ApiAuth>,
 }
 
@@ -761,11 +792,8 @@ pub fn prepare(
         }));
     }
     let mut raw = resolve(&String::from_utf8_lossy(&raw), vars).into_bytes();
-    let auth = op
-        .auth
-        .as_ref()
-        .filter(|a| **a != ApiAuth::None)
-        .unwrap_or(&ws.auth);
+    // A request's own auth wins, a Postman `noauth` (None) included.
+    let auth = op.auth.as_ref().unwrap_or(&ws.auth);
     let mut auth_notes = Vec::new();
     raw = apply_auth_noted(&raw, auth, vars, &mut auth_notes);
     notes.extend(auth_notes.into_iter().map(|n| format!("{}: {n}", op.name)));
@@ -820,6 +848,8 @@ pub struct ApiRun {
     pub entries: Vec<crate::net::HistEntry>,
     /// Every post-response `pm.test`, in order.
     pub tests: Vec<TestResult>,
+    /// The variables as the last operation left them.
+    pub vars: Vars,
 }
 
 impl ApiRun {
@@ -886,6 +916,7 @@ pub fn run_operations(
         }
         notes.into_iter().for_each(&mut *log);
     }
+    out.vars = vars;
     out
 }
 
@@ -917,6 +948,7 @@ pub fn load_definition(
     merged.params = ws.params.clone();
     merged.headers = ws.headers.clone();
     merged.disabled = ws.disabled.clone();
+    merged.session = ws.session.clone();
     let url_vars: Vec<(String, String)> = merged
         .variables
         .iter()

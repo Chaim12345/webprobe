@@ -1946,6 +1946,9 @@ fn scan_urls(mut args: Vec<String>) {
                 run.tests.len() - run.passed() - run.failed()
             );
         }
+        webprobe_core::api_workbench::session::install(&shared, ops, ws, &run, &mut |line| {
+            eprintln!("{file}: {line}")
+        });
         api_tests_failed += run.failed();
         api_test_cases.extend(run.tests.iter().map(|t| {
             use webprobe_core::api_workbench::TestOutcome;

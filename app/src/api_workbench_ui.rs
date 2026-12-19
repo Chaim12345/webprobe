@@ -171,7 +171,11 @@ pub fn show(ui: &mut Ui, v: &mut ApiWorkbenchView, def_path: &str, base: &str) {
     match v.tab {
         0 => operations(ui, v),
         1 => variables(ui, v),
-        2 => auth(ui, &mut v.ws.auth),
+        2 => {
+            auth(ui, &mut v.ws.auth);
+            ui.add_space(8.0);
+            session_refresh(ui, &mut v.ws.session);
+        }
         3 => {
             ui.label(
                 RichText::new("Bulk parameters")
@@ -531,6 +535,64 @@ fn auth(ui: &mut Ui, a: &mut ApiAuth) {
     hint(
         ui,
         "Applied to every request, replacing its Authorization header (or the key's header or parameter). Values may use {{variables}}, such as a token a login script sets. A Postman collection's own auth is used when this is left at No auth.",
+    );
+}
+
+/// Keeping the credential fresh during the audit.
+fn session_refresh(ui: &mut Ui, r: &mut webprobe_core::api_workbench::SessionRefresh) {
+    let mut on = !r.off;
+    ui.checkbox(&mut on, "Refresh an expired credential during the audit");
+    r.off = !on;
+    if r.off {
+        return;
+    }
+    egui::Grid::new("api_session_refresh")
+        .num_columns(2)
+        .show(ui, |ui| {
+            ui.label("Login operations");
+            let mut names = r.operations.join(", ");
+            if ui
+                .add_sized(
+                    [360.0, 20.0],
+                    egui::TextEdit::singleline(&mut names)
+                        .hint_text("automatic: those whose script sets the token"),
+                )
+                .changed()
+            {
+                r.operations = names
+                    .split(',')
+                    .map(|n| n.trim().to_string())
+                    .filter(|n| !n.is_empty())
+                    .collect();
+            }
+            ui.end_row();
+            ui.label("Expired when the status is");
+            let mut statuses = r
+                .on_status
+                .iter()
+                .map(u16::to_string)
+                .collect::<Vec<_>>()
+                .join(", ");
+            if ui
+                .add_sized(
+                    [160.0, 20.0],
+                    egui::TextEdit::singleline(&mut statuses).hint_text("401"),
+                )
+                .changed()
+            {
+                r.on_status = statuses
+                    .split(',')
+                    .filter_map(|n| n.trim().parse().ok())
+                    .collect();
+            }
+            ui.end_row();
+            ui.label("Also refresh every (seconds)");
+            ui.add(egui::DragValue::new(&mut r.every_secs).range(0..=86_400));
+            ui.end_row();
+        });
+    hint(
+        ui,
+        "A scanner request that carries a credential this scan issued gets the current one. A refused request (401 unless set here) runs the login operations again and is sent once more. A check that removed or forged the credential keeps its own. 0 seconds: refresh only when refused.",
     );
 }
 
