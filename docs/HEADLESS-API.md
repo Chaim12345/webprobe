@@ -403,7 +403,11 @@ are captured. The page is then reloaded, so the form and click passes start
 clean. The browser crawl also reads the responses it receives (scripts
 included) the way the static extended crawl does, and loads what they name.
 So a route found only in a router table is opened in the browser, where its
-view sends its own requests, and those are audited.
+view sends its own requests, and those are audited. Page timers are fast-forwarded,
+as crawlergo does: `setTimeout` waits at most 50 ms and `setInterval`
+repeats at most every 200 ms. So a request a page delays by seconds is sent
+while the crawl is still watching. Engines that cannot inject a script
+before the page's own keep real timers.
 
 Where to set it:
 - desktop: the crawl options

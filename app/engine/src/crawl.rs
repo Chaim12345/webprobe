@@ -2244,6 +2244,16 @@ const CLICKABLES_JS: &str = r#"(() => {
 
 const MAX_CLICKS_PER_PAGE: usize = 12;
 
+/// JavaScript run before each page's own scripts with the extended crawl
+/// on: `setTimeout` waits at most 50 ms and `setInterval` repeats at most
+/// every 200 ms, as crawlergo's timer hooks do, so delayed requests are
+/// sent while the crawl watches the page.
+const TIMERS_JS: &str = r#"(() => {
+  const st = window.setTimeout, si = window.setInterval;
+  window.setTimeout = function (f, d, ...a) { return st.call(this, f, Math.min(Number(d) || 0, 50), ...a); };
+  window.setInterval = function (f, d, ...a) { return si.call(this, f, Math.min(Math.max(Number(d) || 0, 10), 200), ...a); };
+})();"#;
+
 /// JavaScript, run with the extended crawl on (crawlergo's event
 /// triggering): records the URLs the page hands to `window.open`,
 /// `history.pushState`/`replaceState` and `location.assign`/`replace`
@@ -2531,6 +2541,16 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
         }
         cdp.call("Page.enable", serde_json::json!({}))?;
         cdp.call("Network.enable", serde_json::json!({}))?;
+        // Extended crawl: page timers are fast-forwarded (crawlergo), so a
+        // request a page delays with setTimeout or setInterval is sent
+        // within the settle window. An engine without the method keeps
+        // real timers.
+        if limits.extended_links {
+            let _ = cdp.call(
+                "Page.addScriptToEvaluateOnNewDocument",
+                serde_json::json!({"source": TIMERS_JS}),
+            );
+        }
         // #1027: the browser does not load an excluded URL either.
         let blocked: Vec<String> = crate::scan_config::run_config(shared)
             .lock()
