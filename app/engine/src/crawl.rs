@@ -3862,6 +3862,9 @@ fn seeded_token(prefix: &str, fragment_token: &str) -> String {
 pub struct DomProbeResult {
     pub hits: Vec<DomHit>,
     pub document_response: Option<Vec<u8>>,
+    /// The page's rendered text (`innerText`, at most 200,000 characters)
+    /// when the watch finished cleanly.
+    pub rendered_text: Option<String>,
     pub complete: bool,
     pub cancelled: bool,
     pub diagnostic: String,
@@ -4157,6 +4160,14 @@ fn dom_probe_with_binary(
             }
         }
         let cancelled = shared.scan.run().stop.load(Ordering::SeqCst);
+        let rendered_text = if cancelled || evaluation_failed {
+            None
+        } else {
+            eval_json::<String>(
+                &mut cdp,
+                "JSON.stringify(String(((document.body || document.documentElement || {}).innerText) || '').slice(0, 200000))",
+            )
+        };
         let response = cdp
             .dom_route
             .as_ref()
@@ -4179,6 +4190,7 @@ fn dom_probe_with_binary(
         Ok(DomProbeResult {
             hits,
             document_response: response,
+            rendered_text,
             complete,
             cancelled,
             diagnostic,

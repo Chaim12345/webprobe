@@ -476,6 +476,22 @@ Burp):
   Burp's rule lets `default-src` stand in, but `form-action` does not fall
   back to `default-src` (CSP Level 3), so forms may still post anywhere.
 
+## Client-side template injection through the URL fragment (extra check)
+
+With `--extra-checks` (or Settings > Scanner > "WebProbe extra checks"),
+the browser navigation that DOM analysis already makes carries a template
+expression `{{A*B}}`, with random operands, in its URL fragment. After the
+page has run its scripts, a page whose rendered text shows the product,
+while the server's response does not, evaluated the expression in the
+browser. It is reported as "Client-side template injection" (High, Firm),
+with check id `active.dom-template-injection`.
+
+The fragment is never sent to the server, so the check adds no request and
+no navigation. Burp's own check reports only input that the server echoes
+inside an AngularJS `ng-app` element, so it cannot see a page that copies
+`location.hash` into a template. Without extra checks the fragment is the
+same as Burp's.
+
 ## In-band server-side request forgery (extra check)
 
 Burp finds SSRF out of band, through a Collaborator ("Out-of-band resource

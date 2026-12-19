@@ -204,6 +204,10 @@ pub static REQUEST_CHECKS: &[&dyn RequestCheck] = &[
     &DeprecatedTlsProtocol,
     &ApiAuthNotEnforced,
     &OldApiVersion,
+    // WebProbe extra: client-side template injection via the fragment
+    // (rides the shared DOM probe; no request of its own). Last, so no
+    // existing check changes its place in the order.
+    &DomTemplateInjection,
 ];
 
 /// Whether `check` audits `ip` under `config`: the point type suits it,
