@@ -2560,6 +2560,8 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
         let mut pages = 0;
         let mut form_keys: BTreeSet<String> = BTreeSet::new();
         let mut clicked: BTreeSet<String> = BTreeSet::new();
+        // How far into `cdp.seen` the extended crawl has read responses.
+        let mut extracted_upto = 0usize;
         while let Some((url, depth)) = queue.pop_front() {
             if shared.scan.run().stop.load(Ordering::SeqCst)
                 || pages >= limits.max_locations
@@ -2599,6 +2601,46 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                     && seen.insert(l.clone())
                 {
                     queue.push_back((l, depth + 1));
+                }
+            }
+            // Extended crawl (WebProbe only): the responses the browser has
+            // received so far (scripts included) are read like the static
+            // crawl reads them, so router-table routes, comment paths and
+            // the like are loaded in the browser too, where their views
+            // send their own requests.
+            if limits.extended_links {
+                let mut found = Vec::new();
+                for r in cdp.seen.iter().skip(extracted_upto) {
+                    let (Some(head), Some(body)) = (&r.resp_head, &r.resp_body) else {
+                        continue;
+                    };
+                    let mut resp = head.clone().into_bytes();
+                    resp.extend_from_slice(body);
+                    let req_path = r
+                        .url
+                        .split_once("://")
+                        .and_then(|(_, x)| x.find('/').map(|i| x[i..].to_string()))
+                        .unwrap_or_else(|| "/".into());
+                    found.extend(webprobe_crawl::crawl::resolve_links(
+                        &origin,
+                        &req_path,
+                        crate::crawl_extended::extra_targets(&resp),
+                    ));
+                }
+                extracted_upto = cdp.seen.len();
+                for l in found {
+                    let l = if l.starts_with('/') {
+                        format!("{origin}{l}")
+                    } else {
+                        l
+                    };
+                    let l = l.trim_end_matches('#').to_string();
+                    if same_origin(&l, &origin)
+                        && seen.len() < limits.max_locations
+                        && seen.insert(l.clone())
+                    {
+                        queue.push_back((l, depth + 1));
+                    }
                 }
             }
             // Extended crawl (WebProbe only): fire the page's inline event
