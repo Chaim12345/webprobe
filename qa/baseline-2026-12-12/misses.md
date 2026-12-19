@@ -644,3 +644,13 @@ this lab lacks):
   keyring route signs with `jw-rs-2`). The target answers "invalid token" to
   the original request, so there is nothing to confuse.
   `/jw/confusion/der`, which uses the keyring token, is found.
+
+### 2026-12-19: request smuggling and client-side desync rows (`/desync/*`)
+
+Not scanner misses. BurpSy serves each `/desync/*` row from a two-tier
+listener of its own on a random loopback port (the demo-target prints it at
+start, "on http://127.0.0.1:N"); the main port answers those paths with its
+generic page. The full-run harness sent them to the main port. Scanned at
+their listeners (build `a6015d6a`): HTTP request smuggling CL.TE, TE.CL,
+obfuscated TE and CL.0, and Client-side desync, 5 of 5 found, 0 false
+positives on the four safe twins, 39 s.
