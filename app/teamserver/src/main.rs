@@ -1,8 +1,10 @@
 //! `webprobe-server`: the F-26 (#1317) team server (design D2), self-hosted.
 //!
 //!     webprobe-server serve --data-dir DIR [--listen 127.0.0.1:8722]
-//!         Serve /v1/team. Loopback only in this slice: a non-loopback bind
-//!         is refused until TLS lands (design §8, hardening slice).
+//!                           [--tls-cert CERT.pem --tls-key KEY.pem]
+//!         Serve /v1/team. Without TLS only a loopback bind is allowed
+//!         (design §8); with --tls-cert and --tls-key the server speaks
+//!         HTTPS and may bind any address.
 //!
 //!     webprobe-server account add NAME --data-dir DIR
 //!     webprobe-server account revoke NAME --data-dir DIR
@@ -45,7 +47,7 @@ fn usage() {
     let _ = writeln!(err, "usage:");
     let _ = writeln!(
         err,
-        "  webprobe-server serve --data-dir DIR [--listen 127.0.0.1:8722]"
+        "  webprobe-server serve --data-dir DIR [--listen 127.0.0.1:8722] [--tls-cert CERT.pem --tls-key KEY.pem]"
     );
     let _ = writeln!(
         err,
@@ -65,6 +67,8 @@ fn fail(message: &str) -> i32 {
 struct Cli {
     data_dir: PathBuf,
     listen: Option<String>,
+    tls_cert: Option<String>,
+    tls_key: Option<String>,
     positional: Vec<String>,
 }
 
@@ -77,6 +81,8 @@ enum CliError {
 fn parse(args: &[String]) -> Result<Cli, CliError> {
     let mut data_dir = None;
     let mut listen = None;
+    let mut tls_cert = None;
+    let mut tls_key = None;
     let mut positional = Vec::new();
     let mut it = args.iter();
     while let Some(arg) = it.next() {
@@ -94,6 +100,17 @@ fn parse(args: &[String]) -> Result<Cli, CliError> {
                         .to_string(),
                 )
             }
+            "--tls-cert" | "--tls-key" => {
+                let value = it
+                    .next()
+                    .ok_or_else(|| CliError::Usage(format!("{arg} needs a value")))?
+                    .to_string();
+                if arg == "--tls-cert" {
+                    tls_cert = Some(value);
+                } else {
+                    tls_key = Some(value);
+                }
+            }
             other if other.starts_with("--") => {
                 return Err(CliError::Usage(format!("unknown option {other}")));
             }
@@ -105,6 +122,8 @@ fn parse(args: &[String]) -> Result<Cli, CliError> {
     Ok(Cli {
         data_dir: PathBuf::from(data_dir),
         listen,
+        tls_cert,
+        tls_key,
         positional,
     })
 }
@@ -126,7 +145,26 @@ fn serve(args: &[String]) -> i32 {
         Ok(address) => address,
         Err(e) => return fail(&format!("--listen: {e}")),
     };
-    let listener = match http::bind(address, &cli.data_dir) {
+    let tls = match (&cli.tls_cert, &cli.tls_key) {
+        (None, None) => None,
+        (Some(cert), Some(key)) => {
+            let read = |p: &str| std::fs::read_to_string(p).map_err(|e| format!("{p}: {e}"));
+            let pems = read(cert).and_then(|c| read(key).map(|k| (c, k)));
+            match pems.and_then(|(c, k)| {
+                webprobe_support::tls::server_config_from_pem(&c, &k).map_err(|e| e.to_string())
+            }) {
+                Ok(config) => Some(config),
+                Err(e) => return fail(&format!("TLS: {e}")),
+            }
+        }
+        _ => return fail("--tls-cert and --tls-key go together"),
+    };
+    let bound_listener = if tls.is_some() {
+        http::bind_tls(address, &cli.data_dir)
+    } else {
+        http::bind(address, &cli.data_dir)
+    };
+    let listener = match bound_listener {
         Ok(listener) => listener,
         Err(e) => return fail(&e.to_string()),
     };
@@ -138,9 +176,14 @@ fn serve(args: &[String]) -> i32 {
     tracing::info!(
         %bound,
         data_dir = %cli.data_dir.display(),
-        "webprobe-server serving /v1/team (loopback only)"
+        tls = tls.is_some(),
+        "webprobe-server serving /v1/team"
     );
-    http::accept_loop(listener, Arc::new(ServerState::new(cli.data_dir)));
+    let state = Arc::new(ServerState::new(cli.data_dir));
+    match tls {
+        Some(config) => http::accept_loop_tls(listener, state, config),
+        None => http::accept_loop(listener, state),
+    }
     0
 }
 

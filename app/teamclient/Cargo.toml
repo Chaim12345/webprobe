@@ -12,11 +12,13 @@ workspace = true
 [dependencies]
 webprobe-support = { path = "../support" }
 webprobe-teamserver = { path = "../teamserver" }
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror = "2"
 
 [dev-dependencies]
+rcgen.workspace = true
 # The acceptance test's fixture upload builds a real project document.
 webprobe-engine = { path = "../engine" }
 

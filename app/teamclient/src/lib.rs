@@ -9,7 +9,7 @@
 //! shown; there is no offline edit queue.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
 // Re-exported so the desktop root crate needs only this crate: the op
@@ -51,6 +51,10 @@ fn io_error(context: &'static str) -> impl Fn(std::io::Error) -> ClientError {
     move |e| ClientError::Io(format!("{context}: {e}"))
 }
 
+/// A connection to the server: plain TCP, or TLS over it.
+trait Conn: Read + Write + Send {}
+impl<T: Read + Write + Send> Conn for T {}
+
 /// One HTTP/1.1 response (`Connection: close`: the server writes and
 /// closes, so the body runs to EOF).
 struct RawResponse {
@@ -72,6 +76,9 @@ pub enum Feed {
 pub struct TeamClient {
     address: String,
     token: String,
+    /// The TLS client config for an `https://` address (default: the
+    /// public roots plus WEBPROBE_EXTRA_CA).
+    tls_config: Option<std::sync::Arc<rustls::ClientConfig>>,
 }
 
 impl TeamClient {
@@ -79,23 +86,72 @@ impl TeamClient {
         TeamClient {
             address: address.into(),
             token: token.into(),
+            tls_config: None,
         }
     }
 
-    fn socket(&self) -> Result<TcpStream, ClientError> {
-        let addr: SocketAddr = self.address.parse().map_err(|_| ClientError::Connect {
+    /// Check an `https://` server's certificate with `config` instead of
+    /// the public roots and WEBPROBE_EXTRA_CA (a pinned private CA).
+    pub fn with_tls_config(mut self, config: std::sync::Arc<rustls::ClientConfig>) -> Self {
+        self.tls_config = Some(config);
+        self
+    }
+
+    /// Whether the address asks for TLS (`https://host:port`).
+    fn tls(&self) -> bool {
+        self.address.trim().starts_with("https://")
+    }
+
+    /// `host:port`, without any scheme or trailing slash: the Host header
+    /// and what is connected to.
+    fn authority(&self) -> &str {
+        let a = self.address.trim();
+        a.strip_prefix("https://")
+            .or_else(|| a.strip_prefix("http://"))
+            .unwrap_or(a)
+            .trim_end_matches('/')
+    }
+
+    fn socket(&self) -> Result<Box<dyn Conn>, ClientError> {
+        let connect_error = |reason: String| ClientError::Connect {
             address: self.address.clone(),
-            reason: "expected an IP:port address such as 127.0.0.1:8722".to_string(),
-        })?;
-        let stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT).map_err(|e| {
-            ClientError::Connect {
-                address: self.address.clone(),
-                reason: e.to_string(),
-            }
-        })?;
+            reason,
+        };
+        let authority = self.authority();
+        let addr = authority
+            .to_socket_addrs()
+            .ok()
+            .and_then(|mut a| a.next())
+            .ok_or_else(|| {
+                connect_error(
+                    "expected an address such as 127.0.0.1:8722 or https://team.example:8722"
+                        .to_string(),
+                )
+            })?;
+        let stream = TcpStream::connect_timeout(&addr, CONNECT_TIMEOUT)
+            .map_err(|e| connect_error(e.to_string()))?;
         let _ = stream.set_read_timeout(Some(READ_TIMEOUT));
         let _ = stream.set_write_timeout(Some(READ_TIMEOUT));
-        Ok(stream)
+        if !self.tls() {
+            return Ok(Box::new(stream));
+        }
+        // The server's certificate is checked against the public roots and
+        // any private CA in WEBPROBE_EXTRA_CA.
+        let host = authority
+            .rsplit_once(':')
+            .map_or(authority, |(h, _)| h)
+            .trim_start_matches('[')
+            .trim_end_matches(']');
+        let name = rustls::pki_types::ServerName::try_from(host.to_string())
+            .map_err(|e| connect_error(format!("bad server name {host}: {e}")))?;
+        let config = match &self.tls_config {
+            Some(config) => config.clone(),
+            None => webprobe_support::tls::verified_service_config()
+                .map_err(|e| connect_error(e.to_string()))?,
+        };
+        let conn = rustls::ClientConnection::new(config, name)
+            .map_err(|e| connect_error(e.to_string()))?;
+        Ok(Box::new(rustls::StreamOwned::new(conn, stream)))
     }
 
     /// One request, one response. The server speaks HTTP/1.1 with
@@ -105,7 +161,7 @@ impl TeamClient {
         let head = format!(
             "{method} {path} HTTP/1.1\r\nHost: {}\r\nAuthorization: Bearer {}\r\n\
              Content-Length: {}\r\nConnection: close\r\n\r\n",
-            self.address,
+            self.authority(),
             self.token,
             body.len()
         );
@@ -415,7 +471,7 @@ impl Attached {
              Authorization: Bearer {}\r\n\r\n",
             self.project_id,
             self.seq(),
-            self.client.address,
+            self.client.authority(),
             self.client.token
         );
         stream
@@ -608,6 +664,76 @@ mod tests {
         });
         let client = TeamClient::new(addr.to_string(), "tok");
         assert!(matches!(client.list_projects(), Err(ClientError::Io(_))));
+    }
+
+    /// Over TLS (#1466) the server binds a non-loopback-capable listener,
+    /// the client checks its certificate against a private CA, and an
+    /// attach and a post work; a client that does not trust the CA is
+    /// refused at the handshake.
+    #[test]
+    fn a_client_talks_to_the_server_over_tls() {
+        use std::sync::Arc;
+
+        use webprobe_teamserver::{accounts, http, routes};
+
+        let dir = test_dir("tls");
+        let ana = accounts::add(&dir.join(accounts::ACCOUNTS_FILE_NAME), "ana").expect("add ana");
+        let state = Arc::new(webprobe_teamserver::ServerState::new(dir.clone()));
+        let mut data = webprobe_engine::project::ProjectData::new_project();
+        let entry = webprobe_support::hist::HistEntry {
+            item_uuid: Some("item-a".to_string()),
+            ..Default::default()
+        };
+        data.history
+            .push(webprobe_engine::project::ProjectHistory::from_entry(&entry));
+        let created = routes::dispatch(
+            &routes::IncomingRequest {
+                method: "POST".to_string(),
+                path: "/v1/team/projects".to_string(),
+                headers: vec![
+                    ("Host".to_string(), "127.0.0.1".to_string()),
+                    ("Authorization".to_string(), format!("Bearer {ana}")),
+                ],
+                body: serde_json::to_vec(&data).expect("doc"),
+            },
+            &state,
+        );
+        let body: serde_json::Value = serde_json::from_slice(&created.body).expect("json");
+        let id = body["project_id"].as_str().expect("id").to_string();
+
+        // A private CA and a leaf for "localhost".
+        let ca_key = rcgen::KeyPair::generate().expect("ca key");
+        let mut ca_params = rcgen::CertificateParams::new(Vec::<String>::new()).expect("params");
+        ca_params.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+        let ca = ca_params.self_signed(&ca_key).expect("ca");
+        let leaf_key = rcgen::KeyPair::generate().expect("leaf key");
+        let leaf = rcgen::CertificateParams::new(vec!["localhost".to_string()])
+            .expect("params")
+            .signed_by(&leaf_key, &ca, &ca_key)
+            .expect("leaf");
+        let server_config =
+            webprobe_support::tls::server_config_from_pem(&leaf.pem(), &leaf_key.serialize_pem())
+                .expect("server config");
+
+        let listener = http::bind_tls("127.0.0.1:0".parse().expect("addr"), &dir).expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        webprobe_support::util::spawn_named("teamclient-tls-serve", move || {
+            http::accept_loop_tls(listener, state, server_config);
+        });
+        let trusting = webprobe_support::tls::verified_service_config_from(Some(&ca.pem()))
+            .expect("client config");
+        let address = format!("https://localhost:{port}");
+        let client = TeamClient::new(address.clone(), ana.as_str()).with_tls_config(trusting);
+        let listed = client.list_projects().expect("list over TLS");
+        assert!(listed.to_string().contains(&id), "{listed}");
+        let mut attached = client.attach(&id).expect("attach over TLS");
+        attached
+            .add_comment("item-a", "over tls")
+            .expect("post over TLS");
+
+        let untrusting = webprobe_support::tls::verified_service_config_from(None).expect("config");
+        let stranger = TeamClient::new(address, ana.as_str()).with_tls_config(untrusting);
+        assert!(matches!(stranger.list_projects(), Err(ClientError::Io(_))));
     }
 
     fn test_dir(tag: &str) -> std::path::PathBuf {

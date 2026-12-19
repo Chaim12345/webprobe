@@ -7421,6 +7421,8 @@ dependencies = [
 name = "webprobe-teamclient"
 version = "0.1.0"
 dependencies = [
+ "rcgen",
+ "rustls",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
@@ -7434,6 +7436,7 @@ name = "webprobe-teamserver"
 version = "0.1.0"
 dependencies = [
  "rand 0.8.8",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",

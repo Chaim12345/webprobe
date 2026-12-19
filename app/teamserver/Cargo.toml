@@ -13,6 +13,7 @@ workspace = true
 webprobe-engine = { path = "../engine" }
 webprobe-support = { path = "../support" }
 rand.workspace = true
+rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

@@ -1136,6 +1136,35 @@ pub fn client_auth_config_with(
     Ok(Arc::new(config))
 }
 
+/// Why [`server_config_from_pem`] could not build a config.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerIdentityError(pub String);
+
+impl std::fmt::Display for ServerIdentityError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A server config presenting `cert_pem` (leaf first, then any chain) with
+/// `key_pem`, for a WebProbe service that serves TLS itself (the team
+/// server). HTTP/1.1 only.
+pub fn server_config_from_pem(
+    cert_pem: &str,
+    key_pem: &str,
+) -> Result<Arc<ServerConfig>, ServerIdentityError> {
+    let (chain, key) = client_identity(cert_pem, key_pem).map_err(ServerIdentityError)?;
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| ServerIdentityError(e.to_string()))?
+        .with_no_client_auth()
+        .with_single_cert(chain, key)
+        .map_err(|e| ServerIdentityError(format!("configure server certificate: {e}")))?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Arc::new(config))
+}
+
 /// Largest key or certificate file read from a recorded path.
 pub const PEM_FILE_MAX: u64 = 1 << 20;
 
