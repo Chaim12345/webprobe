@@ -74,6 +74,27 @@ pub fn server_hello_version(first: &[u8]) -> Option<u16> {
     Some(u16::from_be_bytes([first[9], first[10]]))
 }
 
+/// Why a probe concluded nothing.
+#[derive(Debug)]
+enum ProbeError {
+    /// No connection through the route.
+    Connect(webprobe_upstream::upstream::UpstreamError),
+    /// The ClientHello could not be written.
+    Write(std::io::Error),
+    /// The server did not answer in time.
+    NoAnswer,
+}
+
+impl std::fmt::Display for ProbeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ProbeError::Connect(e) => write!(f, "connect: {e}"),
+            ProbeError::Write(e) => write!(f, "write: {e}"),
+            ProbeError::NoAnswer => f.write_str("no answer"),
+        }
+    }
+}
+
 /// One probe. `Ok(true)` when the server chose `version`, `Ok(false)` when
 /// it refused, `Err` when nothing could be concluded (no connection, a
 /// timeout).
@@ -82,9 +103,9 @@ fn probe(
     host: &str,
     port: u16,
     version: u16,
-) -> Result<bool, String> {
+) -> Result<bool, ProbeError> {
     let mut s = webprobe_upstream::upstream::connect_target_for(route, host, port, (None, None))
-        .map_err(|e| e.to_string())?;
+        .map_err(ProbeError::Connect)?;
     let wait = Some(std::time::Duration::from_secs(5));
     let _ = s.set_read_timeout(wait);
     let _ = s.set_write_timeout(wait);
@@ -98,7 +119,7 @@ fn probe(
         *b = (seed >> ((i % 16) * 8)) as u8 ^ (i as u8).wrapping_mul(37);
     }
     s.write_all(&client_hello(version, sni, random))
-        .map_err(|e| e.to_string())?;
+        .map_err(ProbeError::Write)?;
     let mut buf = [0u8; 16];
     let mut got = 0;
     while got < 11 {
@@ -111,7 +132,7 @@ fn probe(
                     std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
                 ) && got == 0 =>
             {
-                return Err("no answer".into());
+                return Err(ProbeError::NoAnswer);
             }
             Err(_) => break,
         }
