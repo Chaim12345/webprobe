@@ -117,6 +117,7 @@ pub static POINT_CHECKS: &[&dyn PointCheck] = &[
     &LlmPromptInjection,
     &CodeEvalEcho,
     &JsonMarkupXss,
+    &SsrfInBand,
 ];
 
 /// Request-level and host-level checks, in run order.
