@@ -1,0 +1,294 @@
+From 1abebd269590d520a59e418d557f4f648299c7bc Mon Sep 17 00:00:00 2001
+From: WebProbe <webprobe@localhost>
+Date: Sat, 19 Dec 2026 00:30:19 +0000
+Subject: [PATCH 2/2] WebProbe: postData and request headers in
+ Network.requestWillBeSent
+
+NetworkEvent and JsNetworkEvent carry the request body (lossy UTF-8) and the
+page's request headers; requestWillBeSent reports them as postData /
+hasPostData and headers, for JavaScript fetch/XHR and for form POST
+navigations (with their Content-Type). Chromium reports both; WebProbe's
+crawler audits crawled POSTs from them.
+---
+ crates/obscura-browser/src/page.rs            | 20 ++++++++++++++---
+ crates/obscura-cdp/src/domains/page.rs        | 22 ++++++++++---------
+ .../obscura-cdp/src/partial_document_tests.rs |  2 +-
+ crates/obscura-js/src/module_loader.rs        |  4 ++--
+ crates/obscura-js/src/ops.rs                  | 18 ++++++++++-----
+ 5 files changed, 45 insertions(+), 21 deletions(-)
+
+diff --git a/crates/obscura-browser/src/page.rs b/crates/obscura-browser/src/page.rs
+index 57c1b618..37bf00fe 100644
+--- a/crates/obscura-browser/src/page.rs
++++ b/crates/obscura-browser/src/page.rs
+@@ -187,6 +187,9 @@ pub struct NetworkEvent {
+     pub body_size: usize,
+     pub timestamp: f64,
+     pub error_text: Option<String>,
++    /// WebProbe fork: the request body (lossy UTF-8), reported as
++    /// `postData` in `Network.requestWillBeSent`.
++    pub post_data: Option<String>,
+ }
+ 
+ #[derive(Debug, Clone)]
+@@ -2807,7 +2810,7 @@ impl Page {
+                         }
+                         Err(error) => ("GET".into(), 0, Default::default(), 0, Some(error.to_string())),
+                     };
+-                    self.network_events.push(NetworkEvent { request_id: id, intercepted: true,
++                    self.network_events.push(NetworkEvent { post_data: None, request_id: id, intercepted: true,
+                         url: url.clone(), method, resource_type: "Script".into(), status,
+                         headers: Default::default(), response_headers: Arc::new(response_headers),
+                         body_size, timestamp, error_text });
+@@ -4007,6 +4010,16 @@ impl Page {
+             &response.headers,
+             response.body.len(),
+         );
++        // WebProbe fork: a form POST's body and content type, for
++        // Network.requestWillBeSent.
++        if method == "POST" {
++            if let Some(event) = self.network_events.last_mut() {
++                event.post_data = Some(String::from_utf8_lossy(body).into_owned());
++                if let Some(content_type) = content_type {
++                    event.headers.insert("Content-Type".into(), content_type.to_string());
++                }
++            }
++        }
+         self.store_response_body_with(request_id, response.body.len(), || {
+             CachedNetworkResponseBody::raw(&response.body, response.content_type())
+         });
+@@ -4928,11 +4941,12 @@ impl Page {
+                 method: ev.method,
+                 resource_type: ev.resource_type,
+                 status: ev.status,
+-                headers: std::collections::HashMap::new(),
++                headers: ev.request_headers,
+                 response_headers: Arc::new(ev.response_headers),
+                 body_size: ev.body_size,
+                 timestamp: ev.timestamp,
+                 error_text: ev.error_text,
++                post_data: ev.post_data,
+             });
+         }
+     }
+@@ -5277,7 +5291,7 @@ impl Page {
+             .duration_since(std::time::UNIX_EPOCH)
+             .unwrap_or_default()
+             .as_secs_f64();
+-        self.network_events.push(NetworkEvent {
++        self.network_events.push(NetworkEvent { post_data: None,
+             request_id: request_id.clone(),
+             intercepted: false,
+             url: url.to_string(),
+diff --git a/crates/obscura-cdp/src/domains/page.rs b/crates/obscura-cdp/src/domains/page.rs
+index bafdf307..4c86a5e3 100644
+--- a/crates/obscura-cdp/src/domains/page.rs
++++ b/crates/obscura-cdp/src/domains/page.rs
+@@ -929,7 +929,7 @@ pub fn emit_navigation_events(
+         if !net_event.intercepted {
+         ctx.pending_events.push(CdpEvent {
+             method: "Network.requestWillBeSent".into(),
+-            params: json!({"requestId": rid, "loaderId": loader_id, "documentURL": page_url, "request": {"url": net_event.url, "method": net_event.method, "headers": net_event.headers}, "timestamp": net_event.timestamp, "wallTime": net_event.timestamp, "initiator": {"type": "other"}, "type": net_event.resource_type, "frameId": frame_id}),
++            params: json!({"requestId": rid, "loaderId": loader_id, "documentURL": page_url, "request": {"url": net_event.url, "method": net_event.method, "headers": net_event.headers, "postData": net_event.post_data, "hasPostData": net_event.post_data.is_some()}, "timestamp": net_event.timestamp, "wallTime": net_event.timestamp, "initiator": {"type": "other"}, "type": net_event.resource_type, "frameId": frame_id}),
+             session_id: es.clone(),
+         });
+         }
+@@ -970,7 +970,7 @@ pub fn emit_navigation_events(
+         if Some(i) != nav_idx && !net_event.intercepted {
+             ctx.pending_events.push(CdpEvent {
+                 method: "Network.requestWillBeSent".into(),
+-                params: json!({"requestId": rid, "loaderId": loader_id, "documentURL": page_url, "request": {"url": net_event.url, "method": net_event.method, "headers": net_event.headers}, "timestamp": net_event.timestamp, "wallTime": net_event.timestamp, "initiator": {"type": "other"}, "type": net_event.resource_type, "frameId": frame_id}),
++                params: json!({"requestId": rid, "loaderId": loader_id, "documentURL": page_url, "request": {"url": net_event.url, "method": net_event.method, "headers": net_event.headers, "postData": net_event.post_data, "hasPostData": net_event.post_data.is_some()}, "timestamp": net_event.timestamp, "wallTime": net_event.timestamp, "initiator": {"type": "other"}, "type": net_event.resource_type, "frameId": frame_id}),
+                 session_id: es.clone(),
+             });
+         }
+@@ -1205,6 +1205,8 @@ pub(crate) fn emit_runtime_network_events(
+                         "url": network_event.url,
+                         "method": network_event.method,
+                         "headers": network_event.headers,
++                        "postData": network_event.post_data,
++                        "hasPostData": network_event.post_data.is_some(),
+                     },
+                     "timestamp": network_event.timestamp,
+                     "wallTime": network_event.timestamp,
+@@ -2140,7 +2142,7 @@ mod tests {
+         }
+         let events = [("document-internal", "Document", "https://example.test/", 200),
+             ("script-1", "Script", "https://example.test/app.js", 404)]
+-            .into_iter().map(|(id, kind, url, status)| obscura_browser::NetworkEvent {
++            .into_iter().map(|(id, kind, url, status)| obscura_browser::NetworkEvent { post_data: None,
+                 request_id: if kind == "Document" { format!("{page}.1") } else { id.into() },
+                 intercepted: false, url: url.into(), method: "GET".into(),
+                 resource_type: kind.into(), status, headers: Default::default(),
+@@ -2552,7 +2554,7 @@ mod tests {
+             .insert(session_id.clone().unwrap(), page_id.clone());
+         ctx.current_loader_ids
+             .insert(page_id.clone(), "loader-current".into());
+-        let event = obscura_browser::NetworkEvent {
++        let event = obscura_browser::NetworkEvent { post_data: None,
+             request_id: "fetch-7".into(),
+             intercepted: false,
+             url: "https://example.test/data.json".into(),
+@@ -2594,7 +2596,7 @@ mod tests {
+         // Live interception already sent requestWillBeSent/requestPaused.
+         // Replaying either leaves Playwright waiting for a second request.
+         ctx.pending_events.clear();
+-        let event = obscura_browser::NetworkEvent { intercepted: true, ..event };
++        let event = obscura_browser::NetworkEvent { post_data: None, intercepted: true, ..event };
+         emit_runtime_network_events(
+             &mut ctx, &session_id, "frame-1", "https://example.test/", &page_id,
+             std::slice::from_ref(&event),
+@@ -2616,7 +2618,7 @@ mod tests {
+             ["Network.responseReceived", "Network.loadingFinished"]);
+         assert!(network.iter().all(|e| e.params["requestId"] == "fetch-7"));
+ 
+-        let failed = obscura_browser::NetworkEvent {
++        let failed = obscura_browser::NetworkEvent { post_data: None,
+             intercepted: false, status: 0, error_text: Some("net::ERR_ABORTED".into()), ..event
+         };
+         ctx.pending_events.clear();
+@@ -2649,7 +2651,7 @@ mod tests {
+         ]
+         .into_iter()
+         .enumerate()
+-        .map(|(index, (url, kind))| obscura_browser::NetworkEvent {
++        .map(|(index, (url, kind))| obscura_browser::NetworkEvent { post_data: None,
+             request_id: format!("finished-{index}"),
+             intercepted: false,
+             url: url.into(),
+@@ -2705,7 +2707,7 @@ mod tests {
+         let session_id = Some(format!("{page_id}-session"));
+         ctx.sessions.insert(session_id.clone().unwrap(), page_id.clone());
+         let url = "https://example.test/";
+-        let document = obscura_browser::NetworkEvent {
++        let document = obscura_browser::NetworkEvent { post_data: None,
+             request_id: format!("{page_id}.1"), intercepted: true,
+             url: url.into(), method: "GET".into(), resource_type: "Document".into(),
+             status: 200, headers: Default::default(),
+@@ -2713,7 +2715,7 @@ mod tests {
+                 ("content-type".into(), "text/html".into()),
+             ])), body_size: 0, timestamp: 42.0, error_text: None,
+         };
+-        let frame = obscura_browser::NetworkEvent {
++        let frame = obscura_browser::NetworkEvent { post_data: None,
+             request_id: "fetch-1".into(),
+             response_headers: std::sync::Arc::new(std::collections::HashMap::from([
+                 ("content-type".into(), "image/png".into()),
+@@ -2738,7 +2740,7 @@ mod tests {
+             .insert(session_id.clone().unwrap(), page_id.clone());
+         ctx.fetch_intercept.enabled = true;
+         let page_url = "https://example.test/";
+-        let event = obscura_browser::NetworkEvent {
++        let event = obscura_browser::NetworkEvent { post_data: None,
+             request_id: format!("{page_id}.1"),
+             intercepted: false,
+             url: page_url.into(),
+diff --git a/crates/obscura-cdp/src/partial_document_tests.rs b/crates/obscura-cdp/src/partial_document_tests.rs
+index c7370c24..58654015 100644
+--- a/crates/obscura-cdp/src/partial_document_tests.rs
++++ b/crates/obscura-cdp/src/partial_document_tests.rs
+@@ -38,7 +38,7 @@ async fn old_page(url: &str) -> (CdpContext, String, String, i64, u64, String) {
+ }
+ 
+ fn stale_intercepted_document(ctx: &mut CdpContext, page: &str, url: &str) {
+-    ctx.get_page_mut(page).unwrap().network_events.push(obscura_browser::NetworkEvent {
++    ctx.get_page_mut(page).unwrap().network_events.push(obscura_browser::NetworkEvent { post_data: None,
+         request_id: format!("{page}.99999"), intercepted: true, url: url.into(),
+         method: "GET".into(), resource_type: "Document".into(), status: 200,
+         headers: Default::default(), response_headers: Arc::new(Default::default()),
+diff --git a/crates/obscura-js/src/module_loader.rs b/crates/obscura-js/src/module_loader.rs
+index b1438da1..e495e7bb 100644
+--- a/crates/obscura-js/src/module_loader.rs
++++ b/crates/obscura-js/src/module_loader.rs
+@@ -375,7 +375,7 @@ async fn fetch_module(
+     // same Network listeners as ordinary fetch/XHR failures.
+     let mut network_guard = page_state.as_ref().map(|state| FetchNetworkGuard {
+         state: state.clone(), cancel: None,
+-        event: Some(JsNetworkEvent {
++        event: Some(JsNetworkEvent { request_headers: Default::default(), post_data: None,
+             request_id: request_id.clone(), intercepted: false,
+             url: url.clone(), method: "GET".to_string(),
+             resource_type: "Script".to_string(), status: 0,
+@@ -454,7 +454,7 @@ async fn fetch_module(
+             let mut state = state.try_borrow_mut().map_err(|_| {
+                 io_err("Module loader page state is already borrowed".to_string())
+             })?;
+-            record_network_completion(&mut state, JsNetworkEvent {
++            record_network_completion(&mut state, JsNetworkEvent { request_headers: Default::default(), post_data: None,
+                 request_id, intercepted: false,
+                 url: resp.url.to_string(), method: "GET".to_string(),
+                 resource_type: "Script".to_string(), status: resp.status,
+diff --git a/crates/obscura-js/src/ops.rs b/crates/obscura-js/src/ops.rs
+index e1c518ed..f87c6807 100644
+--- a/crates/obscura-js/src/ops.rs
++++ b/crates/obscura-js/src/ops.rs
+@@ -161,6 +161,10 @@ pub struct JsNetworkEvent {
+     pub body_size: usize,
+     pub timestamp: f64,
+     pub error_text: Option<String>,
++    /// WebProbe fork: the request headers the page asked for, and the request
++    /// body (lossy UTF-8), for `Network.requestWillBeSent`.
++    pub request_headers: HashMap<String, String>,
++    pub post_data: Option<String>,
+ }
+ 
+ #[cfg(feature = "render")]
+@@ -1174,7 +1178,7 @@ mod retained_body_tests {
+     use super::*;
+ 
+     fn event(id: &str, size: usize) -> JsNetworkEvent {
+-        JsNetworkEvent {
++        JsNetworkEvent { request_headers: Default::default(), post_data: None,
+             request_id: id.into(), intercepted: false, url: "https://example.test/body".into(),
+             method: "GET".into(), resource_type: "Fetch".into(), status: 200,
+             response_headers: HashMap::new(), body_size: size, timestamp: 0.0, error_text: None,
+@@ -2304,7 +2308,7 @@ impl RenderResourceFetcher {
+             if interception.tx.send(InterceptedRequest { request_id: request_id.clone(), page_id: interception.page_id.clone(),
+                 url: url.to_string(), method: method.clone(), headers: request_headers,
+                 resource_type: kind.into(), resolver }).is_ok() {
+-                event = Some(JsNetworkEvent { request_id, intercepted: true, url: url.to_string(), method: method.clone(),
++                event = Some(JsNetworkEvent { request_headers: Default::default(), post_data: None, request_id, intercepted: true, url: url.to_string(), method: method.clone(),
+                     resource_type: kind.into(), status: 0, response_headers: HashMap::new(), body_size: 0,
+                     timestamp: std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64(),
+                     error_text: Some("net::ERR_FAILED".into()) });
+@@ -4839,6 +4843,10 @@ async fn fetch_url_inner(
+     let internal_load = matches!(resource_type,
+         ResourceType::Script | ResourceType::Stylesheet | ResourceType::Document);
+     let body = body.to_vec();
++    // WebProbe fork: what Network.requestWillBeSent reports for this request.
++    let js_request_headers: HashMap<String, String> =
++        serde_json::from_str(&headers_json).unwrap_or_default();
++    let js_post_data = (!body.is_empty()).then(|| String::from_utf8_lossy(&body).into_owned());
+     tracing::debug!(
+         "op_fetch_url called: {} {} (intercept check pending)",
+         method,
+@@ -4929,7 +4937,7 @@ async fn fetch_url_inner(
+     let _page_in_flight = PageInFlightGuard(page_in_flight);
+     let mut network_guard = FetchNetworkGuard {
+         state: Rc::downgrade(state.borrow().borrow::<SharedState>()),
+-        event: Some(JsNetworkEvent {
++        event: Some(JsNetworkEvent { request_headers: js_request_headers.clone(), post_data: js_post_data.clone(),
+             request_id: request_id.clone(), intercepted: false,
+             url: url.clone(), method: method.clone(), status: 0,
+             resource_type: resource_type_name.to_string(),
+@@ -4975,7 +4983,7 @@ async fn fetch_url_inner(
+                     // responses, including exact binary bodies and bounded retention.
+                     let encoded = !bb.is_empty();
+                     let body_size = if encoded { bb.trim_end_matches('=').len() * 3 / 4 } else { b.len() };
+-                    record_js_network_completion(&state, JsNetworkEvent {
++                    record_js_network_completion(&state, JsNetworkEvent { request_headers: js_request_headers.clone(), post_data: js_post_data.clone(),
+                         request_id: request_id.clone(), intercepted: true,
+                         error_text: None,
+                         url: url.clone(), method: method.clone(), status,
+@@ -5507,7 +5515,7 @@ async fn fetch_url_inner(
+             }
+         }
+         if let Some(state) = body_state.upgrade() {
+-            record_js_network_completion(&state, JsNetworkEvent {
++            record_js_network_completion(&state, JsNetworkEvent { request_headers: js_request_headers.clone(), post_data: js_post_data.clone(),
+                 request_id, intercepted: was_intercepted,
+                 error_text: None,
+                 url: current_url, method: current_method.as_str().to_string(), status,
+-- 
+2.43.0
+

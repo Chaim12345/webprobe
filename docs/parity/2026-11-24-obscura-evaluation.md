@@ -118,8 +118,14 @@ as Chromium (`crawl::browser_crawl`), not the one-shot `obscura fetch` link dump
 On 31 BurpSy start URLs the Obscura crawl gives the same 63 (path, issue) pairs as Chromium, in the same
 95 s (116 crawl requests against Chromium's 125).
 
+**WebProbe build of Obscura (2026-12-19).** `third_party/obscura/` keeps a fork as a patch series on
+v0.2.9, with a `build.sh` that installs it to `~/.local/opt/obscura`. It adds `--ignore-certificate-errors`
+(WebProbe passes it when `obscura --help` lists it, so self-signed HTTPS targets are crawled), reports
+`postData` and request headers in `requestWillBeSent` (so HTTPS form and `fetch` POSTs keep their bodies;
+the proxy only sees a tunnel there), and accepts `Network.setBypassServiceWorker`.
+
 **Still Chromium only:** the DOM probes (`dom_analysis_probe`, stored DOM). They depend on fail-closed `Fetch`
 routing, and Obscura still lets stylesheets past it. **HTTPS targets:** Obscura reaches them through a
-CONNECT tunnel and checks the target's certificate itself, so a self-signed target fails under Obscura;
-use Chromium for those. Obscura is found at `$WEBPROBE_OBSCURA`, `obscura` on `PATH`,
+CONNECT tunnel and checks the target's certificate itself. Upstream Obscura refuses a self-signed target;
+the WebProbe build accepts it. Obscura is found at `$WEBPROBE_OBSCURA`, `obscura` on `PATH`,
 `~/.local/bin/obscura`, or `~/.local/opt/obscura/obscura`.

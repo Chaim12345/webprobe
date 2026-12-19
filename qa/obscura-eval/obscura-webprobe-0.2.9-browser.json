@@ -1,0 +1,148 @@
+{
+ "label": "obscura-webprobe",
+ "json_list_page_target": true,
+ "mode": "browser",
+ "Page.enable": true,
+ "Network.enable": true,
+ "Network.setBypassServiceWorker": true,
+ "Page.addScriptToEvaluateOnNewDocument": true,
+ "Page.navigate": true,
+ "events_seen": {
+  "Network.requestWillBeSent": 10,
+  "Page.lifecycleEvent": 6,
+  "Page.frameNavigated": 1,
+  "Network.responseReceived": 10,
+  "Network.loadingFinished": 10,
+  "Page.domContentEventFired": 1,
+  "Page.loadEventFired": 1,
+  "Page.frameStoppedLoading": 1,
+  "Target.targetInfoChanged": 1
+ },
+ "lab_hits_plain_nav": [
+  [
+   "GET",
+   "/?q=1"
+  ],
+  [
+   "GET",
+   "/s.css"
+  ],
+  [
+   "GET",
+   "/app.js"
+  ],
+  [
+   "POST",
+   "/xhr"
+  ],
+  [
+   "GET",
+   "/api?x=1"
+  ]
+ ],
+ "requestWillBeSent_urls": [
+  [
+   "GET",
+   "/?q=1#%3Cimg%20src=x%20onerror=1%3E&__proto__[tokh]=tokh",
+   false
+  ],
+  [
+   "GET",
+   "/s.css",
+   false
+  ],
+  [
+   "GET",
+   "/app.js",
+   false
+  ],
+  [
+   "GET",
+   "/?q=1#%3Cimg%20src=x%20onerror=1%3E&__proto__[tokh]=tokh",
+   false
+  ],
+  [
+   "GET",
+   "/s.css",
+   false
+  ],
+  [
+   "GET",
+   "/app.js",
+   false
+  ],
+  [
+   "POST",
+   "/xhr",
+   true
+  ],
+  [
+   "POST",
+   "/xhr",
+   true
+  ],
+  [
+   "GET",
+   "/api?x=1",
+   false
+  ],
+  [
+   "GET",
+   "/api?x=1",
+   false
+  ]
+ ],
+ "Network.getResponseBody(document)": true,
+ "Runtime.evaluate(page state)": {
+  "hook": 1,
+  "sinks": [
+   "<img src=x onerror=1>&__proto__[tokh]=tokh"
+  ],
+  "polluted": "tokh",
+  "app": 1,
+  "api": "{\"ok\":true}",
+  "links": [
+   "http://127.0.0.1:45509/next?a=1"
+  ],
+  "forms": [
+   "http://127.0.0.1:45509/login post"
+  ]
+ },
+ "Fetch.enable": true,
+ "Network.setBlockedURLs": true,
+ "Fetch.requestPaused": [
+  [
+   "Document",
+   "GET",
+   "/?probe=2#x&__proto__[tok2]=tok2"
+  ],
+  [
+   "Script",
+   "GET",
+   "/app.js"
+  ],
+  [
+   "Fetch",
+   "GET",
+   "/api?x=1"
+  ],
+  [
+   "XHR",
+   "POST",
+   "/xhr"
+  ]
+ ],
+ "lab_hits_during_interception (must be empty for fail-closed)": [
+  [
+   "GET",
+   "/s.css"
+  ]
+ ],
+ "Runtime.evaluate(after interception)": {
+  "a": "FULFILLED",
+  "app": "fulfilled",
+  "polluted": "tok2",
+  "hook": 1,
+  "sinks": 1
+ }
+}

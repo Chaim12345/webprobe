@@ -2278,6 +2278,25 @@ fn fill_from_proxy(
     }
 }
 
+/// Whether this Obscura binary has the WebProbe build's
+/// `--ignore-certificate-errors` (asked once per binary path).
+fn obscura_ignores_cert_errors(bin: &str) -> bool {
+    static KNOWN: std::sync::OnceLock<webprobe_support::sync::Mutex<BTreeMap<String, bool>>> =
+        std::sync::OnceLock::new();
+    let known = KNOWN.get_or_init(Default::default);
+    if let Some(&v) = known.lock().get(bin) {
+        return v;
+    }
+    let v = std::process::Command::new(bin)
+        .arg("--help")
+        .stdin(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("--ignore-certificate-errors"));
+    known.lock().insert(bin.to_string(), v);
+    v
+}
+
 /// What one [`browser_crawl`] observed, or why it could not run.
 pub type BrowserCrawl = Result<Vec<SeenRequest>, String>;
 
@@ -2338,6 +2357,12 @@ pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> BrowserCrawl {
             "--proxy",
             &format!("http://127.0.0.1:{}", confine.port()),
         ]);
+        // The WebProbe build of Obscura (third_party/obscura) accepts the
+        // self-signed and internal-CA certificates test targets present, as
+        // Chromium does with --ignore-certificate-errors; upstream refuses them.
+        if obscura_ignores_cert_errors(&bin) {
+            cmd.arg("--ignore-certificate-errors");
+        }
     } else {
         cmd.args([
             "--headless=new",

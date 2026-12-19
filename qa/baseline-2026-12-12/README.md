@@ -360,7 +360,7 @@ with the per-item counts above; the family split is in `full-breakdown-run8.md`.
 
 False positives:
 - `/ij/net/ping` SQL injection, `/ij/safe/upload/preview` XSS and `/safe/frag/img/inert` XSS were already known.
-- `/wsip/safe/echo-headers` (spoofable client IP) is new.
+- `/wsip/safe/echo-headers` (spoofable client IP) is new to this run, but Burp reports it too (`burp_false_positives` in `qa/baseline-2026-12-07/compare.json`).
 
 Most of the 94 misses are rows that need HTTPS, a Collaborator server, or another request first (smuggling,
 subdomain takeover, out-of-band loads, reset-token flows).
