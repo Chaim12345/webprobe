@@ -156,13 +156,14 @@ fn a_post_response_script_hands_a_token_to_the_next_request() {
     let mut notes = Vec::new();
     let sent = prepare(&login, &ws, &mut v, &mut notes);
     let resp = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"auth\":{\"token\":\"abc\"},\"users\":[{\"id\":9}]}";
-    after(&login, &ws, &mut v, &sent, resp, &mut notes);
+    let results = after(&login, &ws, &mut v, &sent, resp, &mut notes);
+    notes.extend(results.iter().map(TestResult::line));
     assert_eq!(v.get("token"), Some("abc"));
     assert_eq!(v.get("uid"), Some("9"));
     let next = text(&prepare(&me, &ws, &mut v, &mut notes));
     assert!(next.starts_with("GET /users/9 HTTP/1.1\r\n"), "{next}");
     assert!(next.contains("Authorization: Bearer abc\r\n"), "{next}");
-    assert_eq!(notes, ["POST login: 1 test assertion(s) not run (pm.test)"]);
+    assert_eq!(notes, ["PASS POST login: ok"]);
 }
 
 #[test]
@@ -208,6 +209,7 @@ fn response_headers_code_and_legacy_calls() {
     let resp = b"HTTP/1.1 201 Created\r\nX-Csrf: c1\r\nTransfer-Encoding: chunked\r\n\r\n4\r\nab=1\r\n0\r\n\r\n";
     let mut run = ScriptRun {
         vars: &mut v,
+        tests: Vec::new(),
         request: Some(&mut req),
         response: Some(resp),
     };
@@ -366,4 +368,64 @@ fn a_jwt_is_signed_per_request_and_cookies_merge() {
         &v,
     ));
     assert!(c.contains("Cookie: a=1; sid=bob; lang=en\r\n"), "{c}");
+}
+
+#[test]
+fn pm_tests_pass_fail_or_are_not_run() {
+    let op = Operation {
+        name: "GET u".into(),
+        ..Operation::default()
+    };
+    let ws = ApiWorkspace {
+        post_response_script: r#"
+pm.test("status is 200", function () {
+    pm.response.to.have.status(200);
+    pm.response.to.be.ok;
+    pm.response.to.have.header("Content-Type");
+    pm.response.to.be.json;
+});
+pm.test("user fields", () => {
+    const u = pm.response.json();
+    pm.expect(u.name).to.eql("bob");
+    pm.expect(u.roles).to.include("admin");
+    pm.expect(u.age).to.be.above(18).and.below(99);
+    pm.expect(u).to.have.property("id");
+    pm.expect(u.name).to.be.a("string");
+    pm.expect(u.missing).to.not.exist;
+    pm.expect(u.roles).to.have.lengthOf(2);
+});
+pm.test("fails", function () { pm.expect(pm.response.code).to.equal(201); });
+pm.test("not 404", function () { pm.response.to.not.be.notFound; });
+pm.test("odd", function () { pm.response.to.have.jsonSchema({}); });
+pm.expect(pm.response.json().id).to.eql(2);
+"#
+        .into(),
+        ..ApiWorkspace::default()
+    };
+    let resp = b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n\r\n{\"id\":1,\"name\":\"bob\",\"age\":30,\"roles\":[\"user\",\"admin\"]}";
+    let mut v = Vars::default();
+    let mut notes = Vec::new();
+    let got = after(
+        &op,
+        &ws,
+        &mut v,
+        b"GET /u HTTP/1.1\r\n\r\n",
+        resp,
+        &mut notes,
+    );
+    let lines: Vec<String> = got.iter().map(TestResult::line).collect();
+    assert_eq!(lines[0], "PASS GET u: status is 200");
+    assert_eq!(lines[1], "PASS GET u: user fields");
+    assert!(
+        lines[2].starts_with("FAIL GET u: fails: AssertionError: expected 200 to equal 201"),
+        "{lines:?}"
+    );
+    assert_eq!(lines[3], "PASS GET u: not 404");
+    assert!(lines[4].starts_with("NOT RUN GET u: odd:"), "{lines:?}");
+    assert!(
+        lines[5].starts_with("FAIL GET u: pm.expect(pm.response.json().id).to.eql(2)"),
+        "{lines:?}"
+    );
+    assert_eq!(got.len(), 6);
+    assert!(notes.is_empty(), "{notes:?}");
 }

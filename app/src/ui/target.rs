@@ -1971,10 +1971,20 @@ pub(crate) fn start_api_scan(
         .file_name()
         .map_or_else(|| path.clone(), |n| n.to_string_lossy().into_owned());
     webprobe_core::util::spawn_contained("api-scan", move || {
-        let entries =
-            webprobe_core::api_workbench::run_operations(&shared, &ops, &ws, &mut |line| {
-                shared.log(&format!("API scan of {file}: {line}"));
-            });
+        let run = webprobe_core::api_workbench::run_operations(&shared, &ops, &ws, &mut |line| {
+            shared.log(&format!("API scan of {file}: {line}"));
+        });
+        if !run.tests.is_empty() {
+            let failed = run.failed();
+            toast(
+                if failed > 0 { Level::Warn } else { Level::Info },
+                format!(
+                    "API scan of {file}: tests {} passed, {failed} failed (details in the event log)",
+                    run.passed()
+                ),
+            );
+        }
+        let entries = run.entries;
         let n = entries.len();
         let id = crate::tasks::enqueue_with(
             &shared,

@@ -484,7 +484,14 @@ fn api_scan_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         return ToolOutcome::err(format!("{} ({}) is out of scope", op.name, op_url(op)));
     }
     let mut log = Vec::new();
-    let entries = crate::api_workbench::run_operations(ctx.shared, &ops, &ws, &mut |l| log.push(l));
+    let run = crate::api_workbench::run_operations(ctx.shared, &ops, &ws, &mut |l| log.push(l));
+    let tests: Vec<String> = run
+        .tests
+        .iter()
+        .map(crate::api_workbench::TestResult::line)
+        .collect();
+    let (passed, failed) = (run.passed(), run.failed());
+    let entries = run.entries;
     if entries.is_empty() {
         return ToolOutcome::err(format!("no operation could be sent: {}", log.join("; ")));
     }
@@ -492,7 +499,14 @@ fn api_scan_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let sent = entries.len();
     let id = tasks::enqueue(ctx.shared, name, TaskKind::Audit(entries));
     ToolOutcome::ok(
-        json!({"task_id": id, "name": name, "operations_sent": sent, "log": log}).to_string(),
+        json!({
+            "task_id": id,
+            "name": name,
+            "operations_sent": sent,
+            "tests": {"passed": passed, "failed": failed, "results": tests},
+            "log": log,
+        })
+        .to_string(),
     )
 }
 
