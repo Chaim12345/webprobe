@@ -27,6 +27,19 @@ pub const CRAWL_MAX_UNIQUE_LOCATIONS: usize = 1500;
 /// header injection check (simple and `>`-enclosed payloads, burp.Zrok).
 /// It is empty unless a public Collaborator (interactsh) is active, as Burp
 /// runs the check only with Collaborator enabled (burp.Zgcg.Zw: Za.Ze()).
+/// #1467 (WebProbe extra): a gRPC request is audited through its JSON view
+/// (`webprobe_support::grpc_view`), so every point check runs against its
+/// protobuf fields; `ScanCtx` turns each request back into gRPC as it is
+/// sent. Without extra checks the request is audited as it is, as Burp does.
+fn grpc_view(shared: &Shared, mut entry: HistEntry) -> HistEntry {
+    if crate::scan_config::run_extra_checks(shared)
+        && let Some(view) = webprobe_support::grpc_view::view_request(&entry.req_raw)
+    {
+        entry.req_raw = view.into();
+    }
+    entry
+}
+
 pub fn start_active_scan(
     shared: Arc<Shared>,
     entry: HistEntry,
@@ -57,6 +70,7 @@ pub fn start_active_scan_collecting(
         );
         return;
     }
+    let entry = grpc_view(&shared, entry);
     let req = String::from_utf8_lossy(&entry.req_raw).into_owned();
     let parts = util::parse_http(&entry.req_raw);
     let host_header = util::get_header(&parts.headers, "Host").unwrap_or_default();
@@ -403,6 +417,7 @@ impl ExperimentalEngine {
     ) -> Result<AcceptedAudit, crate::scan_lifecycle::AdmissionError> {
         use crate::scan_lifecycle::{AdmissionError, ExecutionContext};
         let shared = &self.shared;
+        let entry = grpc_view(shared, entry);
         let parts = util::parse_http(&entry.req_raw);
         let host_header = util::get_header(&parts.headers, "Host")
             .filter(|h| !h.is_empty())

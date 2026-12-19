@@ -252,6 +252,9 @@ impl ScanCtx {
     /// [`ScanCtx::exchange_with`] without taking the timing gate: the caller
     /// holds it.
     fn exchange_ungated(&self, raw: &[u8], ctx: &crate::net::SendContext) -> crate::net::Upstream {
+        // #1467: a gRPC request audited through its JSON view leaves as gRPC.
+        let grpc = webprobe_support::grpc_view::unview_request(raw);
+        let raw = grpc.as_deref().unwrap_or(raw);
         let up = crate::scan_send::exchange_one_gated_with(
             &self.shared,
             ctx,
@@ -260,6 +263,12 @@ impl ScanCtx {
             self.port,
             raw,
         );
+        let mut up = up;
+        if grpc.is_some()
+            && let Some(r) = up.resp.as_mut()
+        {
+            *r = webprobe_support::grpc_view::view_response(r);
+        }
         if let Some(r) = &up.resp {
             for pair in self.shared.scan.run().stored.observe(self.item, raw, r) {
                 if self.stored_report {

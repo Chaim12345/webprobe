@@ -499,6 +499,33 @@ server echoes there, so the two checks never report the same page. The
 check id is `active.dom-template-injection`. It adds no request and no
 navigation, and without extra checks the URL is the same as Burp's.
 
+## gRPC fields as insertion points (extra checks)
+
+Burp has no gRPC insertion points. With `--extra-checks`, WebProbe audits a
+gRPC request (`application/grpc` or `application/grpc+...`, one
+uncompressed message) through a JSON view of its protobuf message, so
+every point check runs against its fields. Each field is a JSON member
+named by its field number (`"1"`; `"1~2"` for a repeated field's second
+value):
+- text becomes a string;
+- a nested message becomes an object;
+- a varint becomes a number;
+- other wire types become tagged objects (`{"$fixed32": n}`,
+  `{"$fixed64": n}`, `{"$hex": "..."}`).
+
+Every probe is encoded back into protobuf, framed and sent as gRPC with
+the original content type, so the server only sees gRPC. The checks read
+the reply as text: `grpc-status`, the decoded `grpc-message` trailer and
+the reply's messages decoded without a schema. A payload in a numeric
+field turns that field into a string, as a JSON insertion point does.
+
+Issues found this way show the JSON view as their request; the
+`Content-Type` names the view
+(`application/x-webprobe-grpc-view+json; grpc=<original type>`).
+Without `--extra-checks`, gRPC requests are audited as they are, as Burp
+does. gRPC-Web, compressed messages and streams of several messages are
+not viewed.
+
 ## In-band server-side request forgery (extra check)
 
 Burp finds SSRF out of band, through a Collaborator ("Out-of-band resource

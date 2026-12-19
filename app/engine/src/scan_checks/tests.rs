@@ -5870,6 +5870,73 @@ fn a_grpc_request_is_scanned_end_to_end_against_a_grpc_server() {
     );
 }
 
+/// #1467: with extra checks on, a gRPC request is audited through its JSON
+/// view, so Burp's own error-based SQL injection check (not the gRPC one)
+/// finds the injectable field and leaves the safe one alone; each probe
+/// reaches the server as gRPC. With extra checks off, nothing is reported.
+#[test]
+fn a_point_check_finds_sql_injection_in_a_grpc_field_through_the_json_view() {
+    let port = grpc_sql_lab();
+    let scan = |extra: bool| {
+        let shared = crate::net::Shared::in_memory();
+        shared
+            .scan_cfg
+            .extra_checks
+            .store(extra, std::sync::atomic::Ordering::SeqCst);
+        let mut cfg = crate::scan_config::ScanConfig::default();
+        for (id, ..) in crate::scan::check_catalogue() {
+            if id != "active.sql-injection-error" {
+                cfg.disabled_checks.insert(id.into());
+            }
+        }
+        *crate::scan_config::shared_config(&shared).lock() = cfg;
+        let mut msg = vec![0x0a, 5];
+        msg.extend_from_slice(b"alice");
+        msg.extend_from_slice(&[0x12, 4]);
+        msg.extend_from_slice(b"note");
+        let body = webprobe_support::grpc::frame_message(&msg);
+        let mut raw = format!(
+            "POST /shop.Orders/Find HTTP/2\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/grpc\r\nTE: trailers\r\nContent-Length: {}\r\n\r\n",
+            body.len()
+        )
+        .into_bytes();
+        raw.extend_from_slice(&body);
+        let mut e = crate::net::HistEntry {
+            method: "POST".into(),
+            host: "127.0.0.1".into(),
+            port,
+            path: "/shop.Orders/Find".into(),
+            https: true,
+            ..Default::default()
+        };
+        e.req_raw = raw.into();
+        crate::scan::start_active_scan(shared.clone(), e, &[], &[]);
+        let t0 = std::time::Instant::now();
+        while shared.scan.is_busy() && t0.elapsed() < std::time::Duration::from_secs(120) {
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        assert!(!shared.scan.is_busy(), "scan did not finish");
+        shared.issues.lock().clone()
+    };
+    let on = scan(true);
+    let sqli: Vec<_> = on.iter().filter(|i| i.name == "SQL injection").collect();
+    assert_eq!(
+        sqli.len(),
+        1,
+        "{:?}",
+        on.iter()
+            .map(|i| (&i.name, &i.insertion_point))
+            .collect::<Vec<_>>()
+    );
+    assert!(
+        sqli[0].insertion_point.contains('1') && !sqli[0].insertion_point.contains('2'),
+        "{}",
+        sqli[0].insertion_point
+    );
+    let off = scan(false);
+    assert!(off.iter().all(|i| i.name != "SQL injection"));
+}
+
 /// The confirming send (two quotes) that gets no answer is sent once more,
 /// so a dropped connection does not lower the finding to Tentative.
 #[test]
