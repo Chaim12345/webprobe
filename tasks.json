@@ -3,12 +3,12 @@
   "generated": "2026-11-18",
   "source": "TASKS.md",
   "summary": {
-    "total": 200,
+    "total": 205,
     "p0": 71,
-    "p1": 64,
-    "p2": 65,
+    "p1": 66,
+    "p2": 68,
     "by_status": {
-      "done": 185,
+      "done": 190,
       "rejected": 5,
       "todo": 10
     }
@@ -2197,7 +2197,57 @@
       "acceptance": "Works from the desktop app, webprobe-headless and the agent where it is a setting; live A/B recorded in the PR.",
       "effort": "S",
       "status": "done",
-      "notes": "#1635. /ssrf/preview found through the 0.0.0.0 bypass; safe twins clean; image-extension-only fetchers are a documented limit."
+      "notes": "#1635, #1637. /ssrf/preview found through the 0.0.0.0 bypass; /ssrf/thumbnail (image URLs only) found since #1637 with a made-up path of the original extension; safe twins clean."
+    },
+    {
+      "id": "AW-1",
+      "epic": "AW — API scan workbench (owner request 2026-12-19)",
+      "priority": "P1",
+      "title": "Postman-style API workspace: variables, auth, bulk parameters and headers, pre/post scripts, operation selection",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent; tests and a live run recorded in the PR.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1640. Desktop New scan > API-only scan tabs, headless --api-workspace/--api-env/--api-var/--api-var-env/--api-list, agent api_operations/api_scan_start. Live: a login script's token reached the next request and XSS behind auth was found."
+    },
+    {
+      "id": "AW-2",
+      "epic": "AW — API scan workbench (owner request 2026-12-19)",
+      "priority": "P1",
+      "title": "Akto-style API checks: authentication not enforced, older API version served",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent; tests and a live run recorded in the PR.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1641. Extras; live A/B on a local API: profile Firm, items not flagged, v1 reported once."
+    },
+    {
+      "id": "AW-3",
+      "epic": "AW — API scan workbench (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "curl commands as API scan input; JWT and cookie auth",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent; tests and a live run recorded in the PR.",
+      "effort": "S",
+      "status": "done",
+      "notes": "#1642. HS256 signature checked independently with Python hmac; live curl file run."
+    },
+    {
+      "id": "AW-4",
+      "epic": "AW — API scan workbench (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Run Postman pm.test assertions; --api-fail-on-test",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent; tests and a live run recorded in the PR.",
+      "effort": "S",
+      "status": "done",
+      "notes": "#1643. PASS/FAIL/NOT RUN per test; exit code 5; agent returns results."
+    },
+    {
+      "id": "AW-5",
+      "epic": "AW — API scan workbench (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Excessive data exposure passive check; workbench render test",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent; tests and a live run recorded in the PR.",
+      "effort": "S",
+      "status": "done",
+      "notes": "Sensitive fields in API response (extras), and a render test of every workbench tab."
     }
   ],
   "order_note": "2026-11-18 (user): core features before deferrable extension work. Order after R-05/R-06: R-07, R-09, R-10, R-11, R-12, R-17, R-15, R-13, R-18, R-19, D-12, R-01 remainder; then the deferred extension items R-20, R-14, R-16."

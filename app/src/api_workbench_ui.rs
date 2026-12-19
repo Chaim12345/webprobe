@@ -554,6 +554,77 @@ fn scripts(ui: &mut Ui, ws: &mut ApiWorkspace) {
 mod tests {
     use super::*;
 
+    fn painted(v: &mut ApiWorkbenchView, def: &str) -> Vec<String> {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 1600.0));
+        let mut texts = Vec::new();
+        for _ in 0..2 {
+            let raw = egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            };
+            let out = ctx.run_ui(raw, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| show(ui, v, def, ""));
+            });
+            texts.clear();
+            for cs in &out.shapes {
+                if let egui::epaint::Shape::Text(t) = &cs.shape {
+                    texts.push(t.galley.text().to_string());
+                }
+            }
+            out.drop_without_applying_deltas();
+        }
+        texts
+    }
+
+    /// Every tab draws, and loading a Postman collection lists its
+    /// operations and brings in its variables and auth.
+    #[test]
+    fn the_workbench_tabs_draw_and_a_collection_loads() {
+        let dir = std::env::temp_dir().join(format!("wp-apiws-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let def = dir.join("c.json");
+        std::fs::write(
+            &def,
+            r#"{"info": {"name": "c", "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json"},
+              "variable": [{"key": "base", "value": "http://api.test"}],
+              "auth": {"type": "bearer", "bearer": [{"key": "token", "value": "{{token}}"}]},
+              "item": [{"name": "list", "request": {"method": "GET", "url": "{{base}}/items"}},
+                       {"name": "drop", "request": {"method": "DELETE", "url": "{{base}}/items/1"}}]}"#,
+        )
+        .unwrap();
+        let def = def.to_string_lossy().into_owned();
+        let mut v = ApiWorkbenchView::default();
+        let none = painted(&mut v, &def);
+        assert!(
+            none.iter().any(|t| t.contains("Load operations to choose")),
+            "{none:?}"
+        );
+        v.load(&def, "");
+        assert_eq!(v.ops, ["GET list", "DELETE drop"]);
+        assert_eq!(v.ws.variables[0].name, "base");
+        assert_eq!(v.ws.auth.kind(), "bearer");
+        v.ws.disabled.insert("DELETE drop".into());
+        let ops = painted(&mut v, &def);
+        assert!(ops.iter().any(|t| t == "1 of 2 selected"), "{ops:?}");
+        assert!(ops.iter().any(|t| t == "GET list"), "{ops:?}");
+        for (tab, want) in [
+            (1, "Variable"),
+            (2, "Token"),
+            (3, "Bulk parameters"),
+            (4, "Pre-request script"),
+        ] {
+            v.tab = tab;
+            let texts = painted(&mut v, &def);
+            assert!(texts.iter().any(|t| t == want), "tab {tab}: {texts:?}");
+        }
+        v.tab = 1;
+        v.vars_bulk = Some(vars_to_bulk(&v.ws.variables));
+        let bulk = painted(&mut v, &def);
+        assert!(bulk.iter().any(|t| t == "Key-value edit"), "{bulk:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn variables_survive_a_bulk_edit_round_trip() {
         let vars = vec![
