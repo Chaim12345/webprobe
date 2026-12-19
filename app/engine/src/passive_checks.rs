@@ -1245,8 +1245,15 @@ fn cacheable_https(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
         cx.p.headers
             .iter()
             .any(|(k, _)| k.eq_ignore_ascii_case("Set-Cookie"));
+    // A request sent with credentials gets a response meant for that user,
+    // which is what a shared or local cache must not keep.
+    let credentialed =
+        cx.req.headers.iter().any(|(k, _)| {
+            k.eq_ignore_ascii_case("Cookie") || k.eq_ignore_ascii_case("Authorization")
+        });
     let low = &cx.low;
     let sensitive = set_cookie
+        || credentialed
         || low.contains("\"token\"")
         || low.contains("password")
         || low.contains("api_key");

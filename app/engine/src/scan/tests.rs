@@ -2227,6 +2227,17 @@ fn cacheable_https_response_needs_a_sensitive_body() {
         &passive_check(&entry("/api", true, &resp("200 OK", CLEAN_HEADERS, body))),
         CH_CACHE
     ));
+    // A plain page fetched with a session cookie is the user's own page.
+    let plain = resp("200 OK", &no_cc, "<html><p>account</p></html>");
+    let mut e = entry("/account", true, &plain);
+    e.req_raw = b"GET /account HTTP/1.1\r\nHost: example.com\r\nCookie: sid=abc\r\n\r\n"
+        .to_vec()
+        .into();
+    assert!(has(&passive_check(&e), CH_CACHE));
+    assert!(!has(
+        &passive_check(&entry("/account", true, &plain)),
+        CH_CACHE
+    ));
 }
 
 #[test]
