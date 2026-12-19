@@ -360,10 +360,16 @@ pub fn run_point_checks(cx: &ScanCtx, points: &[InsertionPoint]) -> bool {
             for check in POINT_CHECKS.iter().filter(|_| !quick_only) {
                 if check_applies(*check, ip, &config) && cx.runs_check(check.id(), check.issue()) {
                     let before = crate::net::scanner_sends();
+                    let started = std::time::Instant::now();
                     check.run(&point_cx, &mut st, &mut pt);
                     let after = crate::net::scanner_sends();
                     let (sent, bad) = (after.0 - before.0, after.1 - before.1);
-                    crate::net::check_stats::record(&cx.shared, check.id(), sent);
+                    crate::net::check_stats::record(
+                        &cx.shared,
+                        check.id(),
+                        sent,
+                        started.elapsed(),
+                    );
                     if sent > 0 {
                         if bad * 2 > sent {
                             failed_checks += 1;
