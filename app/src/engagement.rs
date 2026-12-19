@@ -215,6 +215,48 @@ impl ToolJob {
         )
     }
 
+    /// Passive subdomain enumeration (subfinder / httpx style) of the
+    /// domain of `origin`'s host.
+    pub fn find_subdomains(shared: std::sync::Arc<crate::net::Shared>, origin: &str) -> Self {
+        use webprobe_core::subdomains as sd;
+        let host = webprobe_core::port_scan::host_of(origin);
+        let domain = webprobe_core::vhost_discovery::domain_of(&host).unwrap_or(host);
+        let d = domain.clone();
+        Self::start(
+            format!("Finding subdomains of {domain} (asks Cert Spotter and crt.sh)"),
+            format!("Subdomains | {domain}"),
+            "Answer",
+            move |stop| match sd::run_on(shared, &d, &sd::SubdomainConfig::default(), stop) {
+                Ok(run) => {
+                    let mut rows: Rows = run
+                        .found
+                        .iter()
+                        .map(|s| {
+                            (
+                                s.url.clone().unwrap_or_else(|| s.name.clone()),
+                                format!(
+                                    "{} {} {}\n\nAddresses: {}",
+                                    s.name,
+                                    s.status
+                                        .map(|x| x.to_string())
+                                        .unwrap_or_else(|| "-".into()),
+                                    s.title.clone().unwrap_or_default(),
+                                    s.addresses.join(", ")
+                                ),
+                            )
+                        })
+                        .collect();
+                    rows.insert(
+                        0,
+                        (d.clone(), format!("Sources: {}", run.sources.join(", "))),
+                    );
+                    rows
+                }
+                Err(e) => vec![(d.clone(), e.to_string())],
+            },
+        )
+    }
+
     /// TCP port scan (RustScan style) of `origin`'s host.
     pub fn scan_ports(shared: std::sync::Arc<crate::net::Shared>, origin: &str) -> Self {
         use webprobe_core::port_scan as ps;
@@ -806,6 +848,14 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             .clicked()
         {
             app.eng.job = Some(ToolJob::scan_ports(app.shared.clone(), origin));
+            ui.close();
+        }
+        if ui
+            .add_enabled(app.eng.job.is_none(), egui::Button::new("Find subdomains"))
+            .on_hover_text("Names under this host's domain from certificate-transparency logs, resolved and probed (subfinder / httpx style). Sends the domain to Cert Spotter and crt.sh.")
+            .clicked()
+        {
+            app.eng.job = Some(ToolJob::find_subdomains(app.shared.clone(), origin));
             ui.close();
         }
         if ui

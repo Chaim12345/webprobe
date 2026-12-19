@@ -188,6 +188,18 @@ pub fn specs() -> Vec<ToolSpec> {
             ),
         ),
         ToolSpec::new(
+            "enumerate_subdomains",
+            "Passive subdomain enumeration and live-host probing (subfinder / httpx style): names from certificate-transparency logs (Cert Spotter, crt.sh), resolved, and probed over HTTPS and HTTP for status and title. Sends the domain to those two services.",
+            schema(
+                json!({
+                    "domain": str_prop("the domain, e.g. example.com"),
+                    "words": arr_prop("extra names to try under the domain", "string"),
+                    "probe": bool_prop("probe resolving names over HTTPS/HTTP (default true)"),
+                }),
+                &["domain"],
+            ),
+        ),
+        ToolSpec::new(
             "scan_status",
             "One task's progress by id, or every task when no id is given.",
             schema(json!({"id": int_prop("task id")}), &[]),
@@ -357,6 +369,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "js_recon" => js_recon(ctx, args),
         "fuzz" => fuzz(ctx, args),
         "bypass_forbidden" => bypass_forbidden(ctx, args),
+        "enumerate_subdomains" => enumerate_subdomains(ctx, args),
         "scan_status" => scan_status(ctx, args),
         "scan_pause" => task_control(ctx, args, "pause"),
         "scan_resume" => task_control(ctx, args, "resume"),
@@ -866,6 +879,50 @@ fn bypass_forbidden(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             })
             .to_string(),
         ),
+        Err(e) => ToolOutcome::err(e.0),
+    }
+}
+
+fn enumerate_subdomains(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    use crate::subdomains::{self as sd, SubdomainConfig};
+    let Some(domain) = as_str(args.get("domain")) else {
+        return ToolOutcome::err("enumerate_subdomains needs domain".into());
+    };
+    if !ctx
+        .scope
+        .in_scope_or_unscoped(&format!("https://{domain}/"))
+        && !ctx.scope.in_scope_or_unscoped(&format!("http://{domain}/"))
+    {
+        return ToolOutcome::err(format!("{domain} is out of scope"));
+    }
+    let cfg = SubdomainConfig {
+        extra: string_list(args.get("words")),
+        probe: args.get("probe").and_then(Value::as_bool).unwrap_or(true),
+        ..Default::default()
+    };
+    match sd::run_on(ctx.shared.clone(), domain, &cfg, ctx.cancel) {
+        Ok(done) => {
+            // Probes only report names whose site is in scope.
+            let found: Vec<_> = done
+                .found
+                .into_iter()
+                .map(|mut s| {
+                    if s.url
+                        .as_deref()
+                        .is_some_and(|u| !ctx.scope.in_scope_or_unscoped(u))
+                    {
+                        s.url = None;
+                        s.status = None;
+                        s.title = None;
+                    }
+                    s
+                })
+                .collect();
+            ToolOutcome::ok(
+                json!({"domain": done.domain, "subdomains": found, "sources": done.sources})
+                    .to_string(),
+            )
+        }
         Err(e) => ToolOutcome::err(e.0),
     }
 }
