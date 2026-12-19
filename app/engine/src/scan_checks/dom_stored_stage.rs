@@ -136,6 +136,7 @@ pub fn run_dom_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
     // last 20 values, a single slot) loses them again. Each token's request
     // is sent once more, the same bytes as before, so the pages render the
     // tokens when the browser loads them.
+    let mut storing: Vec<(String, u16, String)> = Vec::new();
     for (item, request) in run.stored.injections() {
         if stopped() {
             return;
@@ -143,6 +144,7 @@ pub fn run_dom_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
         if let Some(item) = run.stored.item(item) {
             let _ = send_one(shared, item.https, &item.host, item.port, &request);
             bump_progress(shared);
+            storing.push((item.host.clone(), item.port, item_path(&item)));
         }
     }
     // Only pages that run scripts can hand a value to a sink. The audited
@@ -152,7 +154,7 @@ pub fn run_dom_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
     // ones that render stored values.
     let mut seen_urls = HashSet::new();
     let mut plain_requests = 0usize;
-    let pages: Vec<webprobe_stored::stored::Item> = run
+    let mut pages: Vec<webprobe_stored::stored::Item> = run
         .stored
         .items()
         .into_iter()
@@ -179,8 +181,13 @@ pub fn run_dom_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
             bump_progress(shared);
             resp.is_some_and(|r| runs_scripts(&r))
         })
-        .take(MAX_PAGES)
         .collect();
+    // The cap keeps the pages nearest a storing request: a value stored
+    // through `/sdm/comment` usually renders under `/sdm/`, not on the
+    // first script page of an unrelated part of the site. The sort is
+    // stable, so equally near pages keep their order.
+    pages.sort_by_key(|page| std::cmp::Reverse(nearness(page, &storing)));
+    pages.truncate(MAX_PAGES);
     shared.event(
         webprobe_support::diagnostics::Level::Info,
         "scan.stored_dom.started",
@@ -211,6 +218,34 @@ pub fn run_dom_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
             });
         }
     });
+}
+
+/// An item's path without its query string.
+fn item_path(item: &webprobe_stored::stored::Item) -> String {
+    let path = util::parse_http(item.req.as_bytes()).path;
+    path.split(['?', '#']).next().unwrap_or("").to_string()
+}
+
+/// How near a page is to the requests that stored tokens: the most leading
+/// path segments it shares with one of them on the same host and port, plus
+/// one for being on that host and port at all. Zero for other hosts.
+fn nearness(page: &webprobe_stored::stored::Item, storing: &[(String, u16, String)]) -> usize {
+    let path = item_path(page);
+    storing
+        .iter()
+        .filter(|(h, p, _)| h.eq_ignore_ascii_case(&page.host) && *p == page.port)
+        .map(|(_, _, s)| shared_segments(&path, s) + 1)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Leading path segments two paths share (`/a/b/c` and `/a/b/d`: 2).
+fn shared_segments(a: &str, b: &str) -> usize {
+    a.split('/')
+        .filter(|s| !s.is_empty())
+        .zip(b.split('/').filter(|s| !s.is_empty()))
+        .take_while(|(x, y)| x == y)
+        .count()
 }
 
 /// Browsers run at once by the stage.
@@ -341,5 +376,41 @@ mod tests {
                 "Ajax request header manipulation (stored DOM-based)"
             ]
         );
+    }
+
+    #[test]
+    fn pages_nearest_a_storing_request_sort_first() {
+        let page = |host: &str, port: u16, path: &str| webprobe_stored::stored::Item {
+            entry: Default::default(),
+            req: format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n\r\n"),
+            host: host.into(),
+            port,
+            https: false,
+        };
+        let storing = vec![("lab".to_string(), 3130, "/sdm/comment".to_string())];
+        let mut pages = [
+            page("lab", 3130, "/other/page"),
+            page("elsewhere", 3130, "/sdm/view"),
+            page("lab", 3131, "/sdm/view"),
+            page("lab", 3130, "/sdm/view?id=1"),
+            page("lab", 3130, "/sdm/comment"),
+        ];
+        pages.sort_by_key(|p| std::cmp::Reverse(nearness(p, &storing)));
+        let order: Vec<String> = pages
+            .iter()
+            .map(|p| format!("{}:{}{}", p.host, p.port, item_path(p)))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                "lab:3130/sdm/comment",
+                "lab:3130/sdm/view",
+                "lab:3130/other/page",
+                "elsewhere:3130/sdm/view",
+                "lab:3131/sdm/view",
+            ]
+        );
+        assert_eq!(shared_segments("/a/b/c", "/a/b/d"), 2);
+        assert_eq!(shared_segments("/", "/a"), 0);
     }
 }
