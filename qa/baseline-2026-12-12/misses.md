@@ -637,3 +637,10 @@ this lab lacks):
 - JWT algorithm confusion, Out-of-band resource load, Subdomain takeover,
   JWT credential insufficiently protected: need the public key from
   another response, a Collaborator, DNS CNAMEs or HTTPS respectively.
+- JWT algorithm confusion, `/jw/confusion`: not testable with a freshly
+  started target. Its token is signed with `jw-rs-1`, whose key pair the
+  target generates at start; `endpoints.json` holds a token from the process
+  it was dumped from, and no route hands out a fresh `jw-rs-1` token (the
+  keyring route signs with `jw-rs-2`). The target answers "invalid token" to
+  the original request, so there is nothing to confuse.
+  `/jw/confusion/der`, which uses the keyring token, is found.
