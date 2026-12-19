@@ -36,3 +36,17 @@ Not reported, and Burp did not report them either: directory listing for `/ftp`,
 - **Backup file on `/ftp/quarantine`.** `/ftp/quarantine_bak` falls through to the single-page app's home page, while the control name gets a 403. Before reporting, the candidate is now compared with the response for `/`. A candidate that matches the home page is not a file.
 
 The two backup-file fixes are covered by unit tests. The full Juice scan was not repeated after them.
+
+## Run 6, after the backup-file and cacheability fixes (#1599, #1601)
+
+24.5 min (requests that raise a `$where` error get no response, so each waits out its timeout). 212 issues:
+
+| Issue | Locations |
+|---|---|
+| SQL injection | `/rest/products/search`, `/rest/user/login` |
+| Open redirection (reflected) | `/redirect` |
+| Cross-origin resource sharing / arbitrary origin trusted | 55 / 54 |
+| Input returned in response (reflected) | 24 |
+| OpenAPI definition found, Robots.txt, Unencrypted communications, Path-relative style sheet import, DOM data manipulation (DOM-based) | 1 each |
+
+There is no Backup file, Web cache deception or Broken access control any more. The DOM data manipulation finding is Angular's hash router passing `location.hash` to `history.replaceState`.
