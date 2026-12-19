@@ -1906,19 +1906,33 @@ impl PointCheck for ReflectedXss {
         } else {
             None
         };
+        // #1185: a text/plain (or other non-markup) response with nosniff
+        // is reported at Information whichever variant reflected the markup.
+        let unrendered_note = |key: &str| {
+            rec.last(key)
+                .and_then(|e| e.response)
+                .and_then(|r| unrendered_media_type(&r))
+                .map(|mt| {
+                    format!(
+                        " However, the response states the content type {mt} with X-Content-Type-Options: nosniff, so modern browsers are unlikely to render it as markup."
+                    )
+                })
+        };
         if let Some(h) = &nul_hit {
+            let note = unrendered_note(&h.payload);
             cx.report(vec![
                 mk_point(
                     "Cross-site scripting (reflected)",
-                    reflected_xss_severity(&ip.kind),
+                    if note.is_some() { "info" } else { reflected_xss_severity(&ip.kind) },
                     "Firm",
                     &cx.entry,
                     ip,
                     format!(
-                        "The {} is reflected only when it holds an allowed file name, but the check stops at a NUL byte: payload {:?}, the original value followed by a NUL byte and markup, was reflected unencoded in reflection context {}.",
+                        "The {} is reflected only when it holds an allowed file name, but the check stops at a NUL byte: payload {:?}, the original value followed by a NUL byte and markup, was reflected unencoded in reflection context {}.{}",
                         ip.describe_short(false),
                         h.payload,
-                        h.context
+                        h.context,
+                        note.as_deref().unwrap_or("")
                     ),
                 )
                 .with_evidence(evidence([rec.last(&h.payload)])),
@@ -1929,16 +1943,18 @@ impl PointCheck for ReflectedXss {
             && crate::scan_config::run_extra_checks(&cx.shared)
             && let Some((spelling, key)) = decode_breakout(cx, ip, &rec)
         {
+            let note = unrendered_note(&key);
             cx.report(vec![
                 mk_point(
                     "Cross-site scripting (reflected)",
-                    reflected_xss_severity(&ip.kind),
+                    if note.is_some() { "info" } else { reflected_xss_severity(&ip.kind) },
                     "Firm",
                     &cx.entry,
                     ip,
                     format!(
-                        "The application removes literal angle brackets from the {} but decodes {spelling} afterwards: a tag whose brackets were spelled as {spelling} came back as live markup, twice with different random tag names. A filter that runs before decoding does not stop an attacker who spells the markup in the encoding the application decodes.",
-                        ip.describe_short(false)
+                        "The application removes literal angle brackets from the {} but decodes {spelling} afterwards: a tag whose brackets were spelled as {spelling} came back as live markup, twice with different random tag names. A filter that runs before decoding does not stop an attacker who spells the markup in the encoding the application decodes.{}",
+                        ip.describe_short(false),
+                        note.as_deref().unwrap_or("")
                     ),
                 )
                 .with_evidence(evidence([rec.last(&key)])),
@@ -1947,17 +1963,8 @@ impl PointCheck for ReflectedXss {
         if let Some(hit) = hit {
             // #1185: Burp 2026.7.3 reported the text/plain + nosniff upload
             // preview at Information, not High.
-            let unrendered = rec
-                .last(&hit.payload)
-                .and_then(|e| e.response)
-                .and_then(|r| unrendered_media_type(&r));
-            let (severity, note) = match &unrendered {
-                Some(mt) => (
-                    "info",
-                    format!(
-                        " However, the response states the content type {mt} with X-Content-Type-Options: nosniff, so modern browsers are unlikely to render it as markup."
-                    ),
-                ),
+            let (severity, note) = match unrendered_note(&hit.payload) {
+                Some(note) => ("info", note),
                 None => (
                     reflected_xss_severity(&ip.kind),
                     " A browser that renders the response as markup would run it; the response type may stop it from rendering.".to_string(),
