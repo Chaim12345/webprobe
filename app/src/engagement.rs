@@ -130,6 +130,53 @@ impl ToolJob {
         ))
     }
 
+    /// Virtual-host discovery (gobuster vhost style) on `origin`'s server.
+    pub fn discover_vhosts(shared: std::sync::Arc<crate::net::Shared>, origin: &str) -> Self {
+        use webprobe_core::vhost_discovery as vd;
+        let url = format!("{}/", origin.trim_end_matches('/'));
+        let u = url.clone();
+        Self::start(
+            format!("Discovering virtual hosts on {origin}"),
+            format!("Virtual hosts | {origin}"),
+            "Answer",
+            move |stop| {
+                let cfg = vd::VhostConfig {
+                    words: vd::default_vhost_words()
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect(),
+                    ..Default::default()
+                };
+                match vd::run_on(shared, &u, cfg, stop) {
+                    Ok(run) if run.found.is_empty() => vec![(
+                        u.clone(),
+                        format!("No other virtual hosts found ({} requests).", run.sent),
+                    )],
+                    Ok(run) => run
+                        .found
+                        .iter()
+                        .map(|v| {
+                            (
+                                v.host.clone(),
+                                format!(
+                                    "{} {} bytes{}\n\n{}",
+                                    v.status,
+                                    v.length,
+                                    v.location
+                                        .as_ref()
+                                        .map(|l| format!(" -> {l}"))
+                                        .unwrap_or_default(),
+                                    String::from_utf8_lossy(&v.response)
+                                ),
+                            )
+                        })
+                        .collect(),
+                    Err(e) => vec![(u.clone(), e.to_string())],
+                }
+            },
+        )
+    }
+
     /// TCP port scan (RustScan style) of `origin`'s host.
     pub fn scan_ports(shared: std::sync::Arc<crate::net::Shared>, origin: &str) -> Self {
         use webprobe_core::port_scan as ps;
@@ -721,6 +768,19 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             .clicked()
         {
             app.eng.job = Some(ToolJob::scan_ports(app.shared.clone(), origin));
+            ui.close();
+        }
+        if ui
+            .add_enabled(
+                app.eng.job.is_none(),
+                egui::Button::new("Discover virtual hosts"),
+            )
+            .on_hover_text(
+                "Try common names in the Host header against this server (gobuster vhost style)",
+            )
+            .clicked()
+        {
+            app.eng.job = Some(ToolJob::discover_vhosts(app.shared.clone(), origin));
             ui.close();
         }
     });

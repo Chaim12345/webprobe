@@ -117,6 +117,21 @@ pub fn specs() -> Vec<ToolSpec> {
             ),
         ),
         ToolSpec::new(
+            "discover_vhosts",
+            "Virtual-host discovery (gobuster vhost / ffuf Host fuzzing): send requests to one server with Host: word.domain and report names whose answer differs from a made-up name's, finding sites with no public DNS record behind a shared address.",
+            schema(
+                json!({
+                    "url": str_prop("the server to ask, e.g. https://203.0.113.7/ or https://www.example.com/"),
+                    "domain": str_prop("domain to put names under (default: the URL host's domain; required for an IP address)"),
+                    "words": arr_prop("names to try (default: SecLists' 5,000 most common subdomains)", "string"),
+                    "threads": int_prop("requests at once, 1-256 (default 32)"),
+                    "max_requests": int_prop("request cap; 0 or absent means none"),
+                    "hide_status": arr_prop("never report these statuses", "integer"),
+                }),
+                &["url"],
+            ),
+        ),
+        ToolSpec::new(
             "scan_status",
             "One task's progress by id, or every task when no id is given.",
             schema(json!({"id": int_prop("task id")}), &[]),
@@ -281,6 +296,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "discover_content" => discover_content(ctx, args),
         "discover_params" => discover_params(ctx, args),
         "scan_ports" => scan_ports(ctx, args),
+        "discover_vhosts" => discover_vhosts(ctx, args),
         "scan_status" => scan_status(ctx, args),
         "scan_pause" => task_control(ctx, args, "pause"),
         "scan_resume" => task_control(ctx, args, "resume"),
@@ -580,6 +596,44 @@ fn scan_ports(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
                 "address": done.addr,
                 "open": done.open,
                 "ports_tried": done.tried,
+                "stopped": done.stopped,
+            })
+            .to_string(),
+        ),
+        Err(e) => ToolOutcome::err(e.0),
+    }
+}
+
+fn discover_vhosts(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    use crate::vhost_discovery::{self as vd, VhostConfig};
+    let Some(url) = as_str(args.get("url")) else {
+        return ToolOutcome::err("discover_vhosts needs url".into());
+    };
+    if !ctx.scope.in_scope_or_unscoped(url) {
+        return ToolOutcome::err(format!("{url} is out of scope"));
+    }
+    let mut words = string_list(args.get("words"));
+    if words.is_empty() {
+        words = vd::default_vhost_words()
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+    }
+    let cfg = VhostConfig {
+        domain: as_str(args.get("domain")).unwrap_or("").to_string(),
+        words,
+        threads: as_u64(args.get("threads")).unwrap_or(32).clamp(1, 256) as usize,
+        max_requests: as_u64(args.get("max_requests")).unwrap_or(0) as usize,
+        hide_status: id_list(args.get("hide_status"))
+            .into_iter()
+            .map(|n| n as u16)
+            .collect(),
+    };
+    match vd::run_on(ctx.shared.clone(), url, cfg, ctx.cancel) {
+        Ok(done) => ToolOutcome::ok(
+            json!({
+                "hosts": done.found,
+                "requests_sent": done.sent,
                 "stopped": done.stopped,
             })
             .to_string(),

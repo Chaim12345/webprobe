@@ -207,6 +207,29 @@ upstream proxy. The agent tool only tries ports whose `http://` or
 All 65,535 ports of 127.0.0.1 took 3.2 s at `--concurrency 1024
 --timeout-ms 300`, with 45 open ports identified.
 
+## Virtual-host discovery
+
+`webprobe-headless vhosts URL [--domain DOMAIN]`, the `discover_vhosts`
+agent tool and the desktop's site-map item **Engagement tools > Discover
+virtual hosts** work like `gobuster vhost`: every request goes to the URL's
+server with `Host: word.domain`. A name whose answer differs from that of
+two made-up names is reported, with its status, length and any redirect
+target. If the two made-up names got the same page, only that exact page
+counts as unknown; otherwise their difference sets how much noise is
+allowed. The requested name is removed from each body before comparing, so
+a page that prints its host name does not count. The domain defaults to the
+URL host's (`www.shop.example` gives `shop.example`), and an IP address
+needs `--domain`.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--domain DOMAIN` | the URL host's | Names are tried as `word.DOMAIN`. |
+| `--wordlist FILE` | SecLists' 5,000 most common subdomains | Names to try (repeatable). |
+| `--threads N` | 32 | Requests at once, up to 256. |
+| `--max-requests N` | 0 (no cap) | Stop after N requests. |
+| `--hide-status LIST` | none | Never report these statuses. |
+| `--json` | off | One JSON object per host. |
+
 ## Not covered yet
 
 `logger_rows` reads the tool traffic a window-less instance keeps (the last
