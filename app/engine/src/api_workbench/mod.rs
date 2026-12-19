@@ -732,14 +732,21 @@ pub fn prepare(
         }
         let mut run = ScriptRun {
             vars: &mut *vars,
+            tests: Vec::new(),
             request: Some(&mut raw),
             response: None,
         };
-        notes.extend(
-            run_script(script, &mut run)
-                .into_iter()
-                .map(|n| format!("{}: {n}", op.name)),
-        );
+        let said = run_script(script, &mut run);
+        let tests = std::mem::take(&mut run.tests);
+        notes.extend(said.into_iter().map(|n| format!("{}: {n}", op.name)));
+        notes.extend(tests.into_iter().map(|(name, outcome)| {
+            TestResult {
+                operation: op.name.clone(),
+                name,
+                outcome,
+            }
+            .line()
+        }));
     }
     let mut raw = resolve(&String::from_utf8_lossy(&raw), vars).into_bytes();
     let auth = op
@@ -761,7 +768,8 @@ pub fn prepare(
     util::update_content_length(&raw)
 }
 
-/// Run the post-response scripts of `op` on `response`.
+/// Run the post-response scripts of `op` on `response`. Their `pm.test`
+/// results are returned.
 pub fn after(
     op: &Operation,
     ws: &ApiWorkspace,
@@ -769,7 +777,8 @@ pub fn after(
     request: &[u8],
     response: &[u8],
     notes: &mut Vec<String>,
-) {
+) -> Vec<TestResult> {
+    let mut results = Vec::new();
     for script in [&ws.post_response_script, &op.post_response_script] {
         if script.trim().is_empty() {
             continue;
@@ -777,14 +786,42 @@ pub fn after(
         let mut req = request.to_vec();
         let mut run = ScriptRun {
             vars: &mut *vars,
+            tests: Vec::new(),
             request: Some(&mut req),
             response: Some(response),
         };
-        notes.extend(
-            run_script(script, &mut run)
-                .into_iter()
-                .map(|n| format!("{}: {n}", op.name)),
-        );
+        let said = run_script(script, &mut run);
+        results.extend(run.tests.drain(..).map(|(name, outcome)| TestResult {
+            operation: op.name.clone(),
+            name,
+            outcome,
+        }));
+        notes.extend(said.into_iter().map(|n| format!("{}: {n}", op.name)));
+    }
+    results
+}
+
+/// What [`run_operations`] did.
+#[derive(Default)]
+pub struct ApiRun {
+    /// The operations' baselines, ready to audit.
+    pub entries: Vec<crate::net::HistEntry>,
+    /// Every post-response `pm.test`, in order.
+    pub tests: Vec<TestResult>,
+}
+
+impl ApiRun {
+    pub fn failed(&self) -> usize {
+        self.tests
+            .iter()
+            .filter(|t| matches!(t.outcome, TestOutcome::Failed(_)))
+            .count()
+    }
+    pub fn passed(&self) -> usize {
+        self.tests
+            .iter()
+            .filter(|t| t.outcome == TestOutcome::Passed)
+            .count()
     }
 }
 
@@ -805,9 +842,9 @@ pub fn run_operations(
     ops: &[Operation],
     ws: &ApiWorkspace,
     log: &mut dyn FnMut(String),
-) -> Vec<crate::net::HistEntry> {
+) -> ApiRun {
     let mut vars = Vars::from_workspace(ws);
-    let mut out = Vec::new();
+    let mut out = ApiRun::default();
     for op in enabled(ops, ws) {
         let mut notes = Vec::new();
         let raw = prepare(op, ws, &mut vars, &mut notes);
@@ -827,9 +864,11 @@ pub fn run_operations(
             Ok(entry) => {
                 if let Some(resp) = entry.resp_raw.as_deref() {
                     let sent = entry.req_raw.to_vec();
-                    after(op, ws, &mut vars, &sent, resp, &mut notes);
+                    let results = after(op, ws, &mut vars, &sent, resp, &mut notes);
+                    notes.extend(results.iter().map(TestResult::line));
+                    out.tests.extend(results);
                 }
-                out.push(entry);
+                out.entries.push(entry);
             }
             Err(why) => log(format!("{}: {why}", op.name)),
         }
@@ -903,6 +942,8 @@ type Res<T> = std::result::Result<T, ScriptErr>;
 /// What a script can see and change.
 pub struct ScriptRun<'a> {
     pub vars: &'a mut Vars,
+    /// The `pm.test`s run, with how each ended.
+    pub tests: Vec<(String, TestOutcome)>,
     /// The request: editable before it is sent, read-only after.
     pub request: Option<&'a mut Vec<u8>>,
     /// The response, for a post-response script.
@@ -1055,6 +1096,57 @@ fn statements(src: &str) -> Vec<String> {
 enum V {
     Data(Value),
     Obj(String),
+    /// `pm.expect(value)` and the chain after it; `neg` after `.not`.
+    Expect(Value, bool),
+    /// `pm.response.to` and the chain after it.
+    RespExpect(bool),
+}
+
+/// Words of a chai chain that change nothing.
+const CHAIN_WORDS: &[&str] = &[
+    "to", "be", "been", "is", "that", "which", "and", "has", "have", "with", "at", "of", "same",
+    "but", "does", "still", "deep", "nested", "own", "itself",
+];
+
+fn assert_err(neg: bool, what: String) -> ScriptErr {
+    ScriptErr(format!(
+        "AssertionError: expected {}{what}",
+        if neg { "not " } else { "" }
+    ))
+}
+
+fn show(v: &Value) -> String {
+    let t = v.to_string();
+    if t.chars().count() > 60 {
+        format!("{}...", t.chars().take(60).collect::<String>())
+    } else {
+        t
+    }
+}
+
+fn as_f64(v: &Value) -> f64 {
+    v.as_f64()
+        .unwrap_or_else(|| to_text(v).trim().parse().unwrap_or(f64::NAN))
+}
+
+fn includes(hay: &Value, needle: &Value) -> bool {
+    match (hay, needle) {
+        (Value::Array(a), n) => a.contains(n),
+        (Value::Object(o), Value::Object(n)) => n.iter().all(|(k, v)| o.get(k) == Some(v)),
+        (Value::Object(o), n) => o.contains_key(&to_text(n)),
+        (h, n) => to_text(h).contains(&to_text(n)),
+    }
+}
+
+fn type_name(v: &Value) -> &'static str {
+    match v {
+        Value::Null => "null",
+        Value::Bool(_) => "boolean",
+        Value::Number(_) => "number",
+        Value::String(_) => "string",
+        Value::Array(_) => "array",
+        Value::Object(_) => "object",
+    }
 }
 
 const OBJECTS: &[&str] = &[
@@ -1215,7 +1307,211 @@ impl Interp<'_, '_> {
                 )),
                 other => Err(format!("{other} is not a value").into()),
             },
+            V::Expect(..) | V::RespExpect(_) => Ok(Value::Null),
         }
+    }
+
+    fn expect_prop(&mut self, val: Value, neg: bool, name: &str) -> Res<V> {
+        if CHAIN_WORDS.contains(&name) {
+            return Ok(V::Expect(val, neg));
+        }
+        let (pass, what) = match name {
+            "not" => return Ok(V::Expect(val, !neg)),
+            "true" => (val == Value::Bool(true), "true".to_string()),
+            "false" => (val == Value::Bool(false), "false".to_string()),
+            "null" | "undefined" => (val.is_null(), name.to_string()),
+            "exist" | "exists" => (!val.is_null(), "to exist".to_string()),
+            "ok" => (truthy(&val), "a truthy value".to_string()),
+            "empty" => (
+                match &val {
+                    Value::String(s) => s.is_empty(),
+                    Value::Array(a) => a.is_empty(),
+                    Value::Object(o) => o.is_empty(),
+                    Value::Null => true,
+                    _ => false,
+                },
+                "empty".to_string(),
+            ),
+            "NaN" => (as_f64(&val).is_nan(), "NaN".to_string()),
+            _ => return Err(format!("the assertion .{name} is not supported").into()),
+        };
+        if pass == neg {
+            return Err(assert_err(neg, format!("{} to be {what}", show(&val))));
+        }
+        Ok(V::Expect(val, neg))
+    }
+
+    fn expect_call(&mut self, val: Value, neg: bool, name: &str, args: &[Value]) -> Res<V> {
+        let arg = args.first().cloned().unwrap_or(Value::Null);
+        let (pass, what) = match name {
+            "eql" | "equal" | "equals" | "eq" => (val == arg, format!("to equal {}", show(&arg))),
+            "include" | "includes" | "contain" | "contains" => {
+                (includes(&val, &arg), format!("to include {}", show(&arg)))
+            }
+            "above" | "gt" | "greaterThan" => (
+                as_f64(&val) > as_f64(&arg),
+                format!("to be above {}", show(&arg)),
+            ),
+            "below" | "lt" | "lessThan" => (
+                as_f64(&val) < as_f64(&arg),
+                format!("to be below {}", show(&arg)),
+            ),
+            "least" | "gte" => (
+                as_f64(&val) >= as_f64(&arg),
+                format!("to be at least {}", show(&arg)),
+            ),
+            "most" | "lte" => (
+                as_f64(&val) <= as_f64(&arg),
+                format!("to be at most {}", show(&arg)),
+            ),
+            "oneOf" => (
+                arg.as_array().is_some_and(|a| a.contains(&val)),
+                format!("to be one of {}", show(&arg)),
+            ),
+            "property" => {
+                let key = to_text(&arg);
+                let got = val.get(&key);
+                let pass = match args.get(1) {
+                    Some(want) => got == Some(want),
+                    None => got.is_some(),
+                };
+                (pass, format!("to have property {key}"))
+            }
+            "a" | "an" => {
+                let want = to_text(&arg).to_ascii_lowercase();
+                (type_name(&val) == want, format!("to be a {want}"))
+            }
+            "lengthOf" | "length" => {
+                let n = match &val {
+                    Value::String(s) => s.chars().count(),
+                    Value::Array(a) => a.len(),
+                    Value::Object(o) => o.len(),
+                    _ => 0,
+                };
+                (
+                    serde_json::Number::from(n).as_f64() == Some(as_f64(&arg)),
+                    format!("to have length {}", show(&arg)),
+                )
+            }
+            "match" => {
+                let pattern = to_text(&arg);
+                let pattern = pattern.trim_start_matches('/');
+                let pattern = pattern.rsplit_once('/').map_or(pattern, |(p, _)| p);
+                let re = regex::Regex::new(pattern)
+                    .map_err(|e| ScriptErr(format!("bad pattern: {e}")))?;
+                (re.is_match(&to_text(&val)), format!("to match {pattern}"))
+            }
+            _ => return Err(format!("the assertion .{name}() is not supported").into()),
+        };
+        if pass == neg {
+            return Err(assert_err(neg, format!("{} {what}", show(&val))));
+        }
+        Ok(V::Expect(val, neg))
+    }
+
+    fn resp_prop(&mut self, neg: bool, name: &str) -> Res<V> {
+        if CHAIN_WORDS.contains(&name) {
+            return Ok(V::RespExpect(neg));
+        }
+        let code = self.status();
+        let (pass, what) = match name {
+            "not" => return Ok(V::RespExpect(!neg)),
+            "ok" | "success" => ((200..300).contains(&code), "a 2xx status"),
+            "error" => (code >= 400, "an error status"),
+            "clientError" => ((400..500).contains(&code), "a 4xx status"),
+            "serverError" => (code >= 500, "a 5xx status"),
+            "info" => ((100..200).contains(&code), "a 1xx status"),
+            "redirection" => ((300..400).contains(&code), "a 3xx status"),
+            "badRequest" => (code == 400, "status 400"),
+            "unauthorized" => (code == 401, "status 401"),
+            "forbidden" => (code == 403, "status 403"),
+            "notFound" => (code == 404, "status 404"),
+            "rateLimited" => (code == 429, "status 429"),
+            "json" => (
+                serde_json::from_slice::<Value>(&self.response_body()).is_ok(),
+                "a JSON body",
+            ),
+            _ => {
+                return Err(format!("the assertion pm.response.to.{name} is not supported").into());
+            }
+        };
+        if pass == neg {
+            return Err(assert_err(
+                neg,
+                format!("the response ({code}) to be {what}"),
+            ));
+        }
+        Ok(V::RespExpect(neg))
+    }
+
+    fn resp_call(&mut self, neg: bool, name: &str, args: &[Value]) -> Res<V> {
+        let arg = args.first().cloned().unwrap_or(Value::Null);
+        let code = self.status();
+        let resp = self.run.response.unwrap_or_default().to_vec();
+        let (pass, what) = match name {
+            "status" => match &arg {
+                Value::Number(_) => (
+                    as_f64(&arg) == f64::from(code),
+                    format!("status {}", show(&arg)),
+                ),
+                other => {
+                    let first = util::parse_http(&resp).first;
+                    let reason = first.splitn(3, ' ').nth(2).unwrap_or("").to_string();
+                    (
+                        reason.eq_ignore_ascii_case(&to_text(other)),
+                        format!("status {}", show(other)),
+                    )
+                }
+            },
+            "header" => {
+                let got = util::get_header(&util::parse_http(&resp).headers, &to_text(&arg));
+                let pass = match args.get(1) {
+                    Some(want) => got.as_deref() == Some(to_text(want).as_str()),
+                    None => got.is_some(),
+                };
+                (pass, format!("header {}", show(&arg)))
+            }
+            "body" => {
+                let body = String::from_utf8_lossy(&self.response_body()).into_owned();
+                let pass = if arg.is_null() {
+                    !body.is_empty()
+                } else {
+                    body == to_text(&arg)
+                };
+                (pass, "the body".to_string())
+            }
+            "jsonBody" => {
+                let doc = serde_json::from_slice::<Value>(&self.response_body()).ok();
+                let pass = match (&doc, args.first()) {
+                    (None, _) => false,
+                    (Some(_), None) => true,
+                    (Some(d), Some(Value::String(path))) => {
+                        let found = path.split('.').try_fold(d, |cur, k| match cur {
+                            Value::Array(a) => k.parse::<usize>().ok().and_then(|i| a.get(i)),
+                            _ => cur.get(k),
+                        });
+                        match args.get(1) {
+                            Some(want) => found == Some(want),
+                            None => found.is_some(),
+                        }
+                    }
+                    (Some(d), Some(want)) => includes(d, want),
+                };
+                (pass, format!("a JSON body with {}", show(&arg)))
+            }
+            _ => {
+                return Err(
+                    format!("the assertion pm.response.to.{name}() is not supported").into(),
+                );
+            }
+        };
+        if pass == neg {
+            return Err(assert_err(
+                neg,
+                format!("the response ({code}) to have {what}"),
+            ));
+        }
+        Ok(V::RespExpect(neg))
     }
 
     fn args(&mut self, p: &mut Parser) -> Res<Vec<Value>> {
@@ -1384,6 +1680,9 @@ impl Interp<'_, '_> {
 
     fn prop(&mut self, v: V, name: &str) -> Res<V> {
         match v {
+            V::Expect(val, neg) => self.expect_prop(val, neg, name),
+            V::RespExpect(neg) => self.resp_prop(neg, name),
+            V::Obj(path) if path == "pm.response" && name == "to" => Ok(V::RespExpect(false)),
             V::Obj(path) => {
                 let full = format!("{path}.{name}");
                 if OBJECTS.contains(&full.as_str()) {
@@ -1438,6 +1737,14 @@ impl Interp<'_, '_> {
 
     fn call(&mut self, v: V, name: &str, args: Vec<Value>) -> Res<V> {
         let path = match v {
+            V::Expect(val, neg) => return self.expect_call(val, neg, name, &args),
+            V::RespExpect(neg) => return self.resp_call(neg, name, &args),
+            V::Obj(path) if path == "pm" && name == "expect" => {
+                return Ok(V::Expect(
+                    args.into_iter().next().unwrap_or(Value::Null),
+                    false,
+                ));
+            }
             V::Obj(path) => path,
             V::Data(d) => {
                 return Ok(V::Data(match name {
@@ -1684,24 +1991,88 @@ pub fn run_script(src: &str, run: &mut ScriptRun) -> Vec<String> {
         locals: BTreeMap::new(),
     };
     let mut notes = Vec::new();
-    let mut tests = 0usize;
     for s in statements(src) {
-        if s.starts_with("pm.test") || s.starts_with("pm.expect") || s.starts_with("tests[") {
-            tests += 1;
-            continue;
-        }
         if s == "}" || s == "{" || s.starts_with("});") || s == "})" {
             continue;
         }
+        if let Some((name, body)) = split_test(&s) {
+            let mut outcome = TestOutcome::Passed;
+            for st in statements(&body) {
+                if let Err(why) = it.statement(&st) {
+                    outcome = if why.0.starts_with("AssertionError") {
+                        TestOutcome::Failed(why.0)
+                    } else {
+                        TestOutcome::NotRun(why.0)
+                    };
+                    break;
+                }
+            }
+            it.run.tests.push((name, outcome));
+            continue;
+        }
+        if s.starts_with("pm.test") || s.starts_with("tests[") {
+            it.run.tests.push((
+                s.chars().take(40).collect(),
+                TestOutcome::NotRun("not understood".into()),
+            ));
+            continue;
+        }
         if let Err(why) = it.statement(&s) {
-            let short: String = s.chars().take(80).collect();
-            notes.push(format!("skipped `{short}`: {why}"));
+            if why.0.starts_with("AssertionError") {
+                it.run
+                    .tests
+                    .push((s.chars().take(60).collect(), TestOutcome::Failed(why.0)));
+            } else {
+                let short: String = s.chars().take(80).collect();
+                notes.push(format!("skipped `{short}`: {why}"));
+            }
         }
     }
-    if tests > 0 {
-        notes.push(format!("{tests} test assertion(s) not run (pm.test)"));
-    }
     notes
+}
+
+/// How a `pm.test` ended.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TestOutcome {
+    Passed,
+    /// An assertion failed, with its message.
+    Failed(String),
+    /// A statement in it was not understood, so it could not be judged.
+    NotRun(String),
+}
+
+/// One `pm.test` of one operation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TestResult {
+    pub operation: String,
+    pub name: String,
+    pub outcome: TestOutcome,
+}
+
+impl TestResult {
+    /// One line for a log: `PASS`, `FAIL` or `NOT RUN`, the operation and
+    /// the test's name.
+    pub fn line(&self) -> String {
+        match &self.outcome {
+            TestOutcome::Passed => format!("PASS {}: {}", self.operation, self.name),
+            TestOutcome::Failed(why) => format!("FAIL {}: {}: {why}", self.operation, self.name),
+            TestOutcome::NotRun(why) => format!("NOT RUN {}: {}: {why}", self.operation, self.name),
+        }
+    }
+}
+
+/// `pm.test("name", function () { body })` (or an arrow function): the
+/// name and the body.
+fn split_test(s: &str) -> Option<(String, String)> {
+    let rest = s.strip_prefix("pm.test")?.trim_start().strip_prefix('(')?;
+    let toks = lex(rest.split_once(',')?.0).ok()?;
+    let name = match toks.as_slice() {
+        [Tok::Str(n)] | [Tok::Template(n)] => n.clone(),
+        _ => return None,
+    };
+    let open = s.find('{')?;
+    let close = s.rfind('}')?;
+    (close > open).then(|| (name, s[open + 1..close].to_string()))
 }
 
 #[cfg(test)]

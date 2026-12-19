@@ -533,9 +533,26 @@ Postman:
     `Date.now()`, `new Date().toISOString()`, `Math.*` and
     `crypto.randomUUID()`.
 
-  Not run: `pm.test` and `pm.expect` assertions (counted in the log),
-  `pm.sendRequest`, `if`, loops and functions. A statement that is not
-  understood is skipped and named in the log.
+  Not run: `pm.sendRequest`, `if`, loops and functions. A statement that
+  is not understood is skipped and named in the log.
+- **Tests.** `pm.test("name", function () { ... })`, or an arrow
+  function, runs, and its result goes to the log as `PASS`, `FAIL` (with
+  the assertion's message) or `NOT RUN` (a statement in it was not
+  understood). A summary line follows the results. The assertions
+  understood are:
+  - `pm.expect(x)` with chai's chain words, `.not` and `.and`, then
+    `.eql`/`.equal`, `.include`/`.contain`, `.above`, `.below`, `.least`,
+    `.most`, `.oneOf`, `.property`, `.a`/`.an`, `.lengthOf`, `.match`,
+    `.true`, `.false`, `.null`, `.exist`, `.ok` and `.empty`;
+  - `pm.response.to.have.status(200 | "OK")`, `.header(name[, value])`,
+    `.body(text)`, `.jsonBody([path[, value]])`, and
+    `pm.response.to.be.ok`, `.success`, `.error`, `.clientError`,
+    `.serverError`, `.notFound`, `.unauthorized`, `.forbidden` and
+    `.json`.
+
+  With `--api-fail-on-test`, the run ends with exit code 5 when a test
+  failed. It is checked after the reports are written, and before
+  `--fail-on`. `api_scan_start` returns the results under `tests`.
 - **Operations left out**, by name.
 
 | Option | What it does |
@@ -545,6 +562,7 @@ Postman:
 | `--api-var NAME=VALUE` | One variable. Repeatable. |
 | `--api-var-env NAME=ENVVAR` | One variable read from an environment variable, so a secret stays off the command line. |
 | `--api-list` | Print the operations' names (`off` after a left-out one) and exit. |
+| `--api-fail-on-test` | Exit with code 5 when a `pm.test` failed. |
 
 Later options win: the workspace, then each `--api-env`, then each
 `--api-var` and `--api-var-env`. All of them win over a Postman
