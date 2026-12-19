@@ -984,6 +984,13 @@ fn mime(cx: &PassiveCtx, v: &mut Vec<ScanIssue>, which: CheckDef) {
         issue.confidence = "Certain".into();
         v.push(issue);
     }
+    if let Some(detail) = crate::scan::passive_library::mime_extra(cx.resp, which.id) {
+        // WebProbe extra: cases Burp's rule reads as one stated type.
+        let mut issue = mk_check(which, cx.e, detail);
+        issue.confidence = "Certain".into();
+        issue.ident = format!("{}{}", crate::scan::passive_merge::EXTRA_IDENT, which.id);
+        v.push(issue);
+    }
 }
 
 /// OpenAPI definition found (passive scan check), burp.Zge_.
@@ -3211,6 +3218,63 @@ mod tests {
             Some(5)
         );
         assert_eq!(pack::serialized_kind(&[4, 8, b'o', b'\n']), Some(4));
+    }
+
+    #[test]
+    fn content_type_and_sid_extras_are_hidden_unless_extras_are_on() {
+        // An empty Content-Type value and a comma list of types.
+        let empty = only(
+            &ex("/a", false, "Content-Type: \r\n", "<html>x</html>"),
+            CH_CT_MISSING,
+        );
+        assert_eq!(empty.len(), 1);
+        assert!(empty[0].ident.starts_with("wp-extra|"));
+        assert!(!crate::scan::passive_merge::burp_visible(&empty[0]));
+        let list = only(
+            &ex(
+                "/b",
+                false,
+                "Content-Type: text/html, application/json\r\n",
+                "<html>x</html>",
+            ),
+            CH_CT_MULTI,
+        );
+        assert_eq!(list.len(), 1);
+        assert!(!crate::scan::passive_merge::burp_visible(&list[0]));
+        // Burp's own cases stay Burp's, with no extra beside them.
+        let two = only(
+            &ex(
+                "/c",
+                false,
+                "Content-Type: text/html\r\nContent-Type: application/json\r\n",
+                "<html>x</html>",
+            ),
+            CH_CT_MULTI,
+        );
+        assert_eq!(two.len(), 1);
+        assert!(crate::scan::passive_merge::burp_visible(&two[0]));
+        assert!(only(&ex("/d", false, HTML, "<html>x</html>"), CH_CT_MULTI).is_empty());
+        // sid: a token-like value only.
+        let sid = only(
+            &ex("/s?sid=abc123def456", false, HTML, "<html></html>"),
+            pack::CH_SESSION_TOKEN_URL,
+        );
+        assert_eq!(sid.len(), 1);
+        assert_eq!(sid[0].ident, "wp-extra|1|sid");
+        assert!(
+            only(
+                &ex("/s?sid=42", false, HTML, "<html></html>"),
+                pack::CH_SESSION_TOKEN_URL
+            )
+            .is_empty()
+        );
+        assert!(
+            only(
+                &ex("/s?sid=english", false, HTML, "<html></html>"),
+                pack::CH_SESSION_TOKEN_URL
+            )
+            .is_empty()
+        );
     }
 
     #[test]

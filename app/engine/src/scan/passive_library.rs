@@ -388,6 +388,41 @@ fn content_type_essences(cts: &[&String]) -> std::collections::BTreeSet<String> 
         .collect()
 }
 
+/// WebProbe extras beside [`mime_issues`], for the check `id`: a
+/// Content-Type header with an empty value on a response with a body
+/// ("Content type is not specified"), and one value listing several media
+/// types separated by commas ("Multiple content types specified"). Burp
+/// reads each as one stated type and reports neither; the browser has to
+/// guess either way. Only when Burp's own rule did not report the type.
+pub fn mime_extra(resp: &[u8], id: &str) -> Option<&'static str> {
+    let p = util::parse_http(resp);
+    let status = status_code(&p);
+    if (300..400).contains(&status) || status == 204 {
+        return None;
+    }
+    if mime_issues(resp).iter().any(|c| c.id == id) {
+        return None;
+    }
+    let body = &resp[p.head_len.min(resp.len())..];
+    let cts = content_types(&p);
+    if id == CH_CT_MISSING.id {
+        (!cts.is_empty() && !body.is_empty() && cts.iter().all(|v| v.trim().is_empty())).then_some(
+            "The response has a Content-Type header with no value, so the browser has to guess the content type.",
+        )
+    } else if id == CH_CT_MULTI.id {
+        cts.iter()
+            .any(|v| {
+                let essence = v.split(';').next().unwrap_or("");
+                essence.split(',').filter(|t| t.contains('/')).count() > 1
+            })
+            .then_some(
+                "The response's Content-Type header lists several media types in one value, so the browser has to choose one.",
+            )
+    } else {
+        None
+    }
+}
+
 /// burp.Zf9p: content-type and charset statements of one response.
 pub fn mime_issues(resp: &[u8]) -> Vec<CheckDef> {
     let p = util::parse_http(resp);
