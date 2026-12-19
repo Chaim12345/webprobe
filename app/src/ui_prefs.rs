@@ -562,6 +562,30 @@ mod tests {
     }
 
     #[test]
+    fn an_exported_theme_reads_back_from_disk() {
+        let dir = std::env::temp_dir().join(format!("wp-theme-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("t.json");
+        let path = path.to_str().expect("utf-8 path");
+        let mut theme = ThemeFile {
+            kind: THEME_KIND.into(),
+            palette: "light".into(),
+            accent: Some(Rgb([0x8E, 0x44, 0xAD])),
+            square_corners: false,
+            ..Default::default()
+        };
+        theme.severity.high = Some(Rgb([0, 0, 0]));
+        theme.feel = Some(Feel {
+            corner_radius: 9,
+            ..Default::default()
+        });
+        write_theme(path, &theme).expect("write");
+        assert_eq!(read_theme(path).expect("read"), theme);
+        assert!(read_theme(&format!("{path}.missing")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn a_theme_file_must_say_it_is_one() {
         let theme = ThemeFile {
             kind: THEME_KIND.into(),
