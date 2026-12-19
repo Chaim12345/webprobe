@@ -3,12 +3,12 @@
   "generated": "2026-11-18",
   "source": "TASKS.md",
   "summary": {
-    "total": 177,
+    "total": 185,
     "p0": 71,
     "p1": 64,
-    "p2": 42,
+    "p2": 50,
     "by_status": {
-      "done": 162,
+      "done": 170,
       "rejected": 5,
       "todo": 10
     }
@@ -1968,6 +1968,86 @@
       "effort": "M",
       "status": "rejected",
       "notes": "Parked 2026-12-11: beyond Burp parity; recorded in docs/specs/F-26-collaboration-server-design.md section 13 slice 5. The server stays loopback-only."
+    },
+    {
+      "id": "RT-1",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Content discovery modelled on feroxbuster: rate and time limits",
+      "acceptance": "--rate-limit and --time-limit on CLI discover, rate_limit/time_limit_seconds on agent discover_content, and the desktop dialog.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1608. Test rate_and_time_limits_bound_the_run."
+    },
+    {
+      "id": "RT-2",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Hidden parameter discovery (x8 / Param Miner style)",
+      "acceptance": "Batches with binary search, reflection in body and headers, page-mined and observed names, cache buster; desktop, CLI params and agent discover_params.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1609. Finds q, msg, doc, host, tpl on BurpSy in 53 requests per page."
+    },
+    {
+      "id": "RT-3",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "TCP port scanning with service identification (RustScan style)",
+      "acceptance": "Concurrent connects, banner/HTTP/HTTPS identification, URLs out; desktop, CLI ports and agent scan_ports (scope-limited ports).",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1610. 65,535 loopback ports in 3.2 s."
+    },
+    {
+      "id": "RT-4",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Virtual-host discovery (gobuster vhost style)",
+      "acceptance": "Host-header fuzzing with made-up-name baselines; desktop, CLI vhosts and agent discover_vhosts.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1611. Found jenkins.corp.test among 5,000 names in 2.7 s."
+    },
+    {
+      "id": "RT-5",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Technology fingerprinting and JavaScript recon (Wappalyzer, LinkFinder, gitleaks style)",
+      "acceptance": "Own rule set over captured traffic or fetched pages; endpoints and masked secrets; desktop, CLI tech/jsrecon and agent identify_technologies/js_recon.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1612."
+    },
+    {
+      "id": "RT-6",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Keyword fuzzing (ffuf style)",
+      "acceptance": "FUZZ templates, matchers, filters, auto-calibration; CLI fuzz and agent fuzz (desktop: Intruder).",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1613. DVWA: 3,004 requests in 0.4 s, six real files."
+    },
+    {
+      "id": "RT-7",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "401/403 bypass testing (403 Bypasser style)",
+      "acceptance": "About 40 variants, made-up-path baseline; desktop, CLI bypass and agent bypass_forbidden.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1615. BurpSy /wsip/admin and /wsip/tci/admin bypassed, safe twin not."
+    },
+    {
+      "id": "RT-8",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Subdomain enumeration and probing (subfinder / httpx style)",
+      "acceptance": "Certificate-transparency names resolved and probed; desktop, CLI subdomains and agent enumerate_subdomains; third-party disclosure stated.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1616. example.com: 7 names, 2 live."
     }
   ],
   "order_note": "2026-11-18 (user): core features before deferrable extension work. Order after R-05/R-06: R-07, R-09, R-10, R-11, R-12, R-17, R-15, R-13, R-18, R-19, D-12, R-01 remainder; then the deferred extension items R-20, R-14, R-16."
