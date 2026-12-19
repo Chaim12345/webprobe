@@ -42,8 +42,8 @@ pub enum ServeError {
     #[error("cannot read the bound address: {0}")]
     LocalAddress(String),
     #[error(
-        "refused to bind {0}: the team server is loopback-only until TLS lands (design §8); \
-         a non-loopback bind without TLS would expose history bodies and bearer tokens"
+        "refused to bind {0} without TLS (design §8): a non-loopback bind needs \
+         --tls-cert and --tls-key, since cleartext would expose history bodies and bearer tokens"
     )]
     NonLoopback(SocketAddr),
     #[error(
@@ -53,9 +53,8 @@ pub enum ServeError {
     NoAccountsFile(PathBuf),
 }
 
-/// Fail closed (design §8): this slice has no TLS, so only a loopback
-/// socket may serve. TLS-required non-loopback binds arrive with the
-/// hardening slice.
+/// Fail closed (design §8): a listener without TLS serves only on a
+/// loopback socket; [`bind_tls`] is the way to any other address.
 pub fn check_bound(address: SocketAddr) -> Result<(), ServeError> {
     if address.ip().is_loopback() {
         Ok(())
