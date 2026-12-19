@@ -54,6 +54,11 @@ Same modules, same build, Burp's checks only (65 and 68 seconds).
     - open redirection whose target must contain `info.php`;
     - DOM XSS past the server-side whitelist.
   - **Missed: second-order SQL injection.** `/vulnerabilities/sqli/session-input.php` stores the id in the session, and `/vulnerabilities/sqli/` uses it in its query. WebProbe has the check (`SqlInjectionSecondOrder`, Burp's "SQL injection (second order)"), but it never linked the two pages, even with both in the scan. The likely cause is that the session holds one value at a time: every audit payload sent to `session-input.php` overwrites the seeded token before `/vulnerabilities/sqli/` is fetched. To be investigated.
+  - **2026-12-19, resolved.** The high-level request set held `POST session-input.php` and `GET /vulnerabilities/sqli_blind/`, but not `GET /vulnerabilities/sqli/`, the page that uses the stored id. So there was no page to pair the stored input with. With that page added (same build family, `--speed normal`):
+    - **Burp's checks only:** not found, by Burp's rule. A random token matches no user row, so `/sqli/` never echoes it ("ID: …" is printed only for a matching row), and echo-based pairing has nothing to link. Burp's check works from echoed tokens too.
+    - **With `--extra-checks`:** found, as *SQL injection (second order)* (High, Tentative) on the `id` parameter of `session-input.php`. WebProbe's influence sweep plants the original value, then the token, then the original again, and keeps the pages that change with the token. Here `/sqli/` answers "Something went wrong." for a single quote, which the general error rule matches, and the error disappears for two quotes.
+
+  So at high: 7 of 8 with Burp's checks, and 8 of 8 with extra checks.
 
 ## Not done
 
