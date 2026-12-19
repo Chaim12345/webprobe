@@ -131,6 +131,20 @@ pub fn run_dom_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
         return;
     }
     let stopped = || shared.scan.run().stop.load(Ordering::SeqCst);
+    // The stored stage's own probes (stored input transformation, the
+    // sweeps) run after it put the tokens back, and a short history (the
+    // last 20 values, a single slot) loses them again. Each token's request
+    // is sent once more, the same bytes as before, so the pages render the
+    // tokens when the browser loads them.
+    for (item, request) in run.stored.injections() {
+        if stopped() {
+            return;
+        }
+        if let Some(item) = run.stored.item(item) {
+            let _ = send_one(shared, item.https, &item.host, item.port, &request);
+            bump_progress(shared);
+        }
+    }
     // Only pages that run scripts can hand a value to a sink. The audited
     // response picks them out where the item has one; otherwise one plain
     // request does, before any browser starts. The browser cap applies to
@@ -167,6 +181,15 @@ pub fn run_dom_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
         })
         .take(MAX_PAGES)
         .collect();
+    shared.event(
+        webprobe_support::diagnostics::Level::Info,
+        "scan.stored_dom.started",
+        "Scanner: stored DOM stage",
+        &[
+            webprobe_support::diagnostics::Field::Count("get_pages", seen_urls.len() as u64),
+            webprobe_support::diagnostics::Field::Count("script_pages", pages.len() as u64),
+        ],
+    );
     let reported: webprobe_support::sync::Mutex<HashSet<(String, String, String)>> =
         Default::default();
     let next = std::sync::atomic::AtomicUsize::new(0);

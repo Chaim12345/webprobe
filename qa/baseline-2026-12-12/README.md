@@ -364,3 +364,28 @@ False positives:
 
 Most of the 94 misses are rows that need HTTPS, a Collaborator server, or another request first (smuggling,
 subdomain takeover, out-of-band loads, reset-token flows).
+
+## Run 9 (2026-12-19, build `bfd14bbb`)
+
+Same seeds and requests as run 8, plus `--reset-mailbox`, with the DOM
+open-redirection fix (#1593), the stored DOM page cap fix (#1594) and the
+Obscura crawl as the automatic engine. 33.7 min, 476,223 requests, 890 issues.
+
+| Run | Found | Missed | False positives |
+|---|---|---|---|
+| 8 | 235 | 94 | 4 |
+| 9 | 242 | 87 | 4 |
+
+New finds: Open redirection (DOM-based) `/dom/redirect`; six password-reset
+rows (poisoning, Referer leak x2, insufficient entropy, no expiry, reusable;
+`--reset-mailbox`). Lost: Predictable session token `/session/counter/login`,
+found when scanned alone (load-dependent; the request counts to the variant
+are the same as in run 8).
+
+The 13 `/sdm/*` stored DOM-based rows were still missed. The stage did load
+the render pages, but the stored stage's own probes (stored input
+transformation) run after it puts the tokens back, and each `/sdm/*` store
+keeps only its last 20 values, so the tokens were gone again. The stored DOM
+stage now sends each token's request once more before it loads pages: the
+same `/sdm/*` URLs as crawl seeds with `--crawl --stored-dom` went from 0 to
+13 of 13, 0 false positives.
