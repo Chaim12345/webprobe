@@ -63,6 +63,94 @@ pub enum ApiAuth {
         #[serde(default)]
         in_query: bool,
     },
+    /// A JWT signed on each request (Postman's "JWT Bearer"): the payload
+    /// is JSON whose variables are resolved first, so `"iat":
+    /// {{$timestamp}}` gives a fresh token each time.
+    Jwt {
+        /// HS256, HS384 or HS512.
+        #[serde(default = "hs256")]
+        algorithm: String,
+        secret: String,
+        #[serde(default)]
+        secret_base64: bool,
+        #[serde(default)]
+        payload: String,
+        /// Put before the token in the Authorization header.
+        #[serde(default = "bearer")]
+        prefix: String,
+    },
+    /// `name=value; name2=value2`, merged into the Cookie header.
+    Cookie { cookies: String },
+}
+
+fn hs256() -> String {
+    "HS256".into()
+}
+
+fn bearer() -> String {
+    "Bearer".into()
+}
+
+fn b64url(data: &[u8]) -> String {
+    util::b64_encode(data)
+        .trim_end_matches('=')
+        .replace('+', "-")
+        .replace('/', "_")
+}
+
+/// A signed JWT; an error names what is wrong with the settings.
+pub fn sign_jwt(algorithm: &str, secret: &[u8], payload: &str) -> Result<String, ScriptErr> {
+    let claims: Value = if payload.trim().is_empty() {
+        Value::Object(Map::new())
+    } else {
+        serde_json::from_str(payload)
+            .map_err(|e| ScriptErr(format!("the JWT payload is not JSON: {e}")))?
+    };
+    let alg = algorithm.trim().to_ascii_uppercase();
+    let header = serde_json::json!({"alg": alg, "typ": "JWT"});
+    let signing_input = format!(
+        "{}.{}",
+        b64url(header.to_string().as_bytes()),
+        b64url(claims.to_string().as_bytes())
+    );
+    let sig = webprobe_support::jwt::hmac_for(&alg, secret, signing_input.as_bytes()).ok_or_else(
+        || {
+            ScriptErr(format!(
+                "{alg} is not an HMAC algorithm (HS256, HS384, HS512)"
+            ))
+        },
+    )?;
+    Ok(format!("{signing_input}.{}", b64url(&sig)))
+}
+
+/// `raw` with `cookies` merged into its Cookie header (a cookie of the same
+/// name is replaced).
+fn merge_cookies(raw: &[u8], cookies: &str) -> Vec<u8> {
+    let p = util::parse_http(raw);
+    let mut jar: Vec<(String, String)> = util::get_header(&p.headers, "cookie")
+        .unwrap_or_default()
+        .split(';')
+        .filter_map(|c| {
+            let (k, v) = c.split_once('=')?;
+            Some((k.trim().to_string(), v.trim().to_string()))
+        })
+        .collect();
+    for c in cookies.split(';') {
+        if let Some((k, v)) = c.split_once('=') {
+            let k = k.trim().to_string();
+            jar.retain(|(o, _)| *o != k);
+            jar.push((k, v.trim().to_string()));
+        }
+    }
+    if jar.is_empty() {
+        return raw.to_vec();
+    }
+    let header = jar
+        .iter()
+        .map(|(k, v)| format!("{k}={v}"))
+        .collect::<Vec<_>>()
+        .join("; ");
+    util::replace_or_add_header(raw, "Cookie", &header)
 }
 
 impl ApiAuth {
@@ -73,6 +161,8 @@ impl ApiAuth {
             ApiAuth::Bearer { .. } => "bearer",
             ApiAuth::Basic { .. } => "basic",
             ApiAuth::ApiKey { .. } => "api_key",
+            ApiAuth::Jwt { .. } => "jwt",
+            ApiAuth::Cookie { .. } => "cookie",
         }
     }
 }
@@ -218,6 +308,17 @@ pub fn postman_auth(auth: &Value) -> ApiAuth {
         "basic" => ApiAuth::Basic {
             username: field("username"),
             password: field("password"),
+        },
+        "jwt" => ApiAuth::Jwt {
+            algorithm: Some(field("algorithm"))
+                .filter(|a| !a.is_empty())
+                .unwrap_or_else(hs256),
+            secret: field("secret"),
+            secret_base64: field("isSecretBase64Encoded") == "true",
+            payload: field("payload"),
+            prefix: Some(field("headerPrefix"))
+                .filter(|a| !a.is_empty())
+                .unwrap_or_else(bearer),
         },
         "apikey" => ApiAuth::ApiKey {
             name: field("key"),
@@ -500,9 +601,59 @@ fn set_query(raw: &[u8], name: &str, value: &str) -> Vec<u8> {
     out
 }
 
-/// `raw` with the auth applied, its values resolved.
+/// `raw` with the auth applied, its values resolved. A JWT that cannot be
+/// signed leaves the request as it is and says why in `notes`.
+pub fn apply_auth_noted(
+    raw: &[u8],
+    auth: &ApiAuth,
+    vars: &Vars,
+    notes: &mut Vec<String>,
+) -> Vec<u8> {
+    match auth {
+        ApiAuth::Jwt {
+            algorithm,
+            secret,
+            secret_base64,
+            payload,
+            prefix,
+        } => {
+            let secret = resolve(secret, vars);
+            let key = if *secret_base64 {
+                match util::b64_decode(secret.trim()) {
+                    Ok(k) => k,
+                    Err(_) => {
+                        notes.push("the JWT secret is not base64".into());
+                        return raw.to_vec();
+                    }
+                }
+            } else {
+                secret.into_bytes()
+            };
+            match sign_jwt(algorithm, &key, &resolve(payload, vars)) {
+                Ok(token) => {
+                    let value = if prefix.trim().is_empty() {
+                        token
+                    } else {
+                        format!("{} {token}", prefix.trim())
+                    };
+                    util::replace_or_add_header(raw, "Authorization", &value)
+                }
+                Err(e) => {
+                    notes.push(e.0);
+                    raw.to_vec()
+                }
+            }
+        }
+        other => apply_auth(raw, other, vars),
+    }
+}
+
+/// `raw` with the auth applied, its values resolved (a JWT that cannot be
+/// signed leaves it as it is; [`apply_auth_noted`] says why).
 pub fn apply_auth(raw: &[u8], auth: &ApiAuth, vars: &Vars) -> Vec<u8> {
     match auth {
+        ApiAuth::Jwt { .. } => apply_auth_noted(raw, auth, vars, &mut Vec::new()),
+        ApiAuth::Cookie { cookies } => merge_cookies(raw, &resolve(cookies, vars)),
         ApiAuth::None => raw.to_vec(),
         ApiAuth::Bearer { token } => util::replace_or_add_header(
             raw,
@@ -596,7 +747,9 @@ pub fn prepare(
         .as_ref()
         .filter(|a| **a != ApiAuth::None)
         .unwrap_or(&ws.auth);
-    raw = apply_auth(&raw, auth, vars);
+    let mut auth_notes = Vec::new();
+    raw = apply_auth_noted(&raw, auth, vars, &mut auth_notes);
+    notes.extend(auth_notes.into_iter().map(|n| format!("{}: {n}", op.name)));
     for (k, v) in parse_headers(&ws.headers) {
         raw = util::replace_or_add_header(&raw, &k, &resolve(&v, vars));
     }

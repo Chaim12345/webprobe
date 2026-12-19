@@ -376,6 +376,8 @@ fn auth(ui: &mut Ui, a: &mut ApiAuth) {
         ("bearer", "Bearer token"),
         ("basic", "Basic auth"),
         ("api_key", "API key"),
+        ("jwt", "JWT Bearer (signed per request)"),
+        ("cookie", "Cookies"),
     ];
     let mut kind = a.kind();
     egui::ComboBox::from_id_salt("api_auth_kind")
@@ -399,6 +401,16 @@ fn auth(ui: &mut Ui, a: &mut ApiAuth) {
                 name: "X-Api-Key".into(),
                 value: String::new(),
                 in_query: false,
+            },
+            "jwt" => ApiAuth::Jwt {
+                algorithm: "HS256".into(),
+                secret: String::new(),
+                secret_base64: false,
+                payload: "{\"sub\": \"{{user}}\", \"iat\": {{$timestamp}}}".into(),
+                prefix: "Bearer".into(),
+            },
+            "cookie" => ApiAuth::Cookie {
+                cookies: "session={{session}}".into(),
             },
             _ => ApiAuth::None,
         };
@@ -426,6 +438,54 @@ fn auth(ui: &mut Ui, a: &mut ApiAuth) {
                     egui::TextEdit::singleline(password)
                         .password(true)
                         .desired_width(260.0),
+                );
+                ui.end_row();
+            }
+            ApiAuth::Jwt {
+                algorithm,
+                secret,
+                secret_base64,
+                payload,
+                prefix,
+            } => {
+                ui.label("Algorithm");
+                egui::ComboBox::from_id_salt("api_jwt_alg")
+                    .selected_text(algorithm.as_str())
+                    .show_ui(ui, |ui| {
+                        for a in ["HS256", "HS384", "HS512"] {
+                            ui.selectable_value(algorithm, a.to_string(), a);
+                        }
+                    });
+                ui.end_row();
+                let hidden = !secret.contains("{{");
+                ui.label("Secret");
+                ui.add(
+                    egui::TextEdit::singleline(secret)
+                        .password(hidden)
+                        .desired_width(260.0),
+                );
+                ui.end_row();
+                ui.label("");
+                ui.checkbox(secret_base64, "Secret is base64 encoded");
+                ui.end_row();
+                ui.label("Payload");
+                ui.add(
+                    egui::TextEdit::multiline(payload)
+                        .code_editor()
+                        .desired_rows(3)
+                        .desired_width(360.0),
+                );
+                ui.end_row();
+                ui.label("Header prefix");
+                ui.add(egui::TextEdit::singleline(prefix).desired_width(120.0));
+                ui.end_row();
+            }
+            ApiAuth::Cookie { cookies } => {
+                ui.label("Cookies");
+                ui.add(
+                    egui::TextEdit::singleline(cookies)
+                        .hint_text("session={{sid}}; lang=en")
+                        .desired_width(360.0),
                 );
                 ui.end_row();
             }

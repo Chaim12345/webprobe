@@ -310,3 +310,60 @@ fn environment_files_and_plain_objects() {
         ["GET b"]
     );
 }
+
+#[test]
+fn a_jwt_is_signed_per_request_and_cookies_merge() {
+    // The RFC 7515 / jwt.io HS256 example key and claims.
+    let tok = sign_jwt(
+        "HS256",
+        b"your-256-bit-secret",
+        r#"{"sub":"1234567890","name":"John Doe","iat":1516239022}"#,
+    )
+    .unwrap();
+    let parts: Vec<&str> = tok.split('.').collect();
+    assert_eq!(parts.len(), 3);
+    let claims =
+        util::b64_decode(&parts[1].replace('-', "+").replace('_', "/")).unwrap_or_default();
+    let claims = String::from_utf8_lossy(&claims).into_owned();
+    assert!(claims.contains("John Doe"), "{claims}");
+    let again = sign_jwt(
+        "hs256",
+        b"your-256-bit-secret",
+        r#"{"sub":"1234567890","name":"John Doe","iat":1516239022}"#,
+    )
+    .unwrap();
+    assert_eq!(tok, again);
+    assert!(sign_jwt("RS256", b"k", "{}").is_err());
+    assert!(sign_jwt("HS256", b"k", "{nope").is_err());
+    let auth = ApiAuth::Jwt {
+        algorithm: "HS512".into(),
+        secret: "{{key}}".into(),
+        secret_base64: false,
+        payload: r#"{"sub": "{{user}}", "iat": {{$timestamp}}}"#.into(),
+        prefix: "Bearer".into(),
+    };
+    let v = vars(&[("key", "s3cret"), ("user", "bob")]);
+    let out = text(&apply_auth(b"GET / HTTP/1.1\r\nHost: h\r\n\r\n", &auth, &v));
+    assert!(out.contains("Authorization: Bearer eyJ"), "{out}");
+    let mut notes = Vec::new();
+    let bad = ApiAuth::Jwt {
+        algorithm: "HS256".into(),
+        secret: "x".into(),
+        secret_base64: false,
+        payload: "[".into(),
+        prefix: String::new(),
+    };
+    let same = apply_auth_noted(b"GET / HTTP/1.1\r\nHost: h\r\n\r\n", &bad, &v, &mut notes);
+    assert!(
+        !text(&same).contains("Authorization") && notes.len() == 1,
+        "{notes:?}"
+    );
+    let c = text(&apply_auth(
+        b"GET / HTTP/1.1\r\nHost: h\r\nCookie: a=1; sid=old\r\n\r\n",
+        &ApiAuth::Cookie {
+            cookies: "sid={{user}}; lang=en".into(),
+        },
+        &v,
+    ));
+    assert!(c.contains("Cookie: a=1; sid=bob; lang=en\r\n"), "{c}");
+}
