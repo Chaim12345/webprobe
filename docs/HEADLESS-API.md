@@ -131,6 +131,8 @@ proxies, TLS settings, client certificates (`--client-cert`) and
 | `--threads N` | 50 | Requests at once, up to 512. |
 | `--depth N`, `--no-recurse` | 16, recursion on | How deep directories are walked. |
 | `--max-requests N` | 0 (no cap) | Stop after N requests. |
+| `--rate-limit N` | 0 (none) | At most N requests per second across all threads (agent tool: `rate_limit`). |
+| `--time-limit S` | 0 (none) | Stop after S seconds (agent tool: `time_limit_seconds`). |
 | `--one-request-per-word` | off | feroxbuster's pattern: try `word` only, finding directories from redirects to `word/` and from links. Halves the requests. |
 | `--no-extract-links` | links followed | Links in results (href, src, action, same-host URLs, robots.txt rules) are tried under the start directory. |
 | `--head` | off | Probe with HEAD, falling back to GET on 405, 501 or no answer; hits are fetched again with GET for evidence. |

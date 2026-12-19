@@ -90,6 +90,12 @@ pub struct DiscoveryConfig {
     pub hide_status: Vec<u16>,
     /// Never report a response whose body has one of these lengths.
     pub hide_lengths: Vec<usize>,
+    /// Most requests per second across all threads; 0 means no limit
+    /// (feroxbuster's `--rate-limit`).
+    pub rate_limit: u32,
+    /// Stop the run after this many seconds; 0 means no limit
+    /// (feroxbuster's `--time-limit`).
+    pub time_limit_secs: u64,
 }
 
 impl Default for DiscoveryConfig {
@@ -122,6 +128,8 @@ impl Default for DiscoveryConfig {
             match_status: Vec::new(),
             hide_status: Vec::new(),
             hide_lengths: Vec::new(),
+            rate_limit: 0,
+            time_limit_secs: 0,
         }
     }
 }
@@ -514,6 +522,57 @@ struct Run {
     host_header: String,
     send: Sender,
     prog: Arc<Progress>,
+    pace: Pacer,
+}
+
+/// Spreads requests evenly for a rate limit and ends the run at its time
+/// limit. Each request takes the next free slot, so the limit holds across
+/// all threads.
+struct Pacer {
+    interval: Option<std::time::Duration>,
+    next: Mutex<std::time::Instant>,
+    deadline: Option<std::time::Instant>,
+}
+
+impl Pacer {
+    fn new(rate: u32, time_limit_secs: u64) -> Self {
+        let now = std::time::Instant::now();
+        Self {
+            interval: (rate > 0).then(|| std::time::Duration::from_secs_f64(1.0 / f64::from(rate))),
+            next: Mutex::new(now),
+            deadline: (time_limit_secs > 0)
+                .then(|| now + std::time::Duration::from_secs(time_limit_secs)),
+        }
+    }
+
+    fn expired(&self) -> bool {
+        self.deadline
+            .is_some_and(|d| std::time::Instant::now() >= d)
+    }
+
+    /// Wait for this request's slot. False once the time limit has passed.
+    fn wait(&self) -> bool {
+        if self.expired() {
+            return false;
+        }
+        let Some(step) = self.interval else {
+            return true;
+        };
+        let slot = {
+            let mut next = self.next.lock();
+            let now = std::time::Instant::now();
+            let slot = (*next).max(now);
+            *next = slot + step;
+            slot
+        };
+        loop {
+            let now = std::time::Instant::now();
+            if now >= slot {
+                return !self.expired();
+            }
+            std::thread::park_timeout(slot - now);
+        }
+    }
 }
 
 impl Run {
@@ -525,6 +584,15 @@ impl Run {
     /// One request, counted against the cap. None once stopped or capped.
     fn probe(&self, path: &str) -> Option<(Sig, Vec<u8>, Vec<u8>)> {
         if self.prog.stop.load(Ordering::SeqCst) {
+            return None;
+        }
+        if !self.pace.wait() {
+            if !self.prog.stop.swap(true, Ordering::SeqCst) {
+                *self.prog.error.lock() = Some(format!(
+                    "Time limit of {}s reached",
+                    self.cfg.time_limit_secs
+                ));
+            }
             return None;
         }
         let n = self.prog.sent.fetch_add(1, Ordering::SeqCst);
@@ -1010,6 +1078,7 @@ pub fn start(cfg: DiscoveryConfig, host_header: String, send: Sender) -> Arc<Pro
     webprobe_support::util::spawn_contained("discovery", move || {
         let _tool = crate::net::tool_scope("Target");
         let run = Run {
+            pace: Pacer::new(cfg.rate_limit, cfg.time_limit_secs),
             cfg,
             host_header,
             send,
