@@ -18,8 +18,9 @@ code, and a reusable GitHub Action.
   at or above that severity.
 - `--check-stats FILE.json` — how many requests each scan check sent and
   how often it ran, heaviest first, with the run's total and the part no
-  single check sent (crawl, stages, threads a check starts itself). For
-  tuning scan load.
+  single check sent (crawl, stages, threads a check starts itself), and
+  `millis`, the time spent in each check summed over its runs (parallel
+  runs overlap). For tuning scan load and scan time.
 
 ## Exit codes
 

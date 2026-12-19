@@ -12,8 +12,9 @@ use std::collections::BTreeMap;
 use super::Shared;
 
 super::tool_slot!(
-    /// Check id -> (runs, requests sent on the check's own thread).
-    CheckRequests(webprobe_support::sync::Mutex<BTreeMap<&'static str, (u64, u64)>>)
+    /// Check id -> (runs, requests sent on the check's own thread,
+    /// milliseconds spent in the check summed over its runs).
+    CheckRequests(webprobe_support::sync::Mutex<BTreeMap<&'static str, (u64, u64, u64)>>)
 );
 
 super::tool_slot!(
@@ -49,21 +50,28 @@ pub fn report(shared: &Shared) -> Report {
     }
 }
 
-/// Count one run of `check` that sent `sent` requests.
-pub fn record(shared: &Shared, check: &'static str, sent: u64) {
+/// Count one run of `check` that sent `sent` requests and took `elapsed`.
+pub fn record(shared: &Shared, check: &'static str, sent: u64, elapsed: std::time::Duration) {
     let slot: CheckRequests = shared.tool_state.get_or_insert();
     let mut map = slot.lock();
-    let e = map.entry(check).or_insert((0, 0));
+    let e = map.entry(check).or_insert((0, 0, 0));
     e.0 += 1;
     e.1 += sent;
+    e.2 += elapsed.as_millis() as u64;
 }
 
 /// Run `f` as one run of `check`, counting the requests it sends on this
-/// thread.
+/// thread and the time it takes.
 pub fn counted<T>(shared: &Shared, check: &'static str, f: impl FnOnce() -> T) -> T {
     let before = super::scanner_sends().0;
+    let started = std::time::Instant::now();
     let out = f();
-    record(shared, check, super::scanner_sends().0 - before);
+    record(
+        shared,
+        check,
+        super::scanner_sends().0 - before,
+        started.elapsed(),
+    );
     out
 }
 
@@ -73,6 +81,9 @@ pub struct CheckStat {
     pub check: &'static str,
     pub runs: u64,
     pub requests: u64,
+    /// Time spent in the check, summed over its runs (runs on parallel
+    /// threads overlap, so the sum can exceed the scan's wall time).
+    pub millis: u64,
 }
 
 /// The totals so far, heaviest first.
@@ -81,10 +92,11 @@ pub fn snapshot(shared: &Shared) -> Vec<CheckStat> {
     let mut rows: Vec<CheckStat> = slot
         .lock()
         .iter()
-        .map(|(check, (runs, requests))| CheckStat {
+        .map(|(check, (runs, requests, millis))| CheckStat {
             check,
             runs: *runs,
             requests: *requests,
+            millis: *millis,
         })
         .collect();
     rows.sort_by(|a, b| b.requests.cmp(&a.requests).then(a.check.cmp(b.check)));
@@ -98,9 +110,10 @@ mod tests {
     #[test]
     fn runs_and_requests_add_up_per_check_heaviest_first() {
         let shared = Shared::in_memory();
-        record(&shared, "a", 3);
-        record(&shared, "b", 10);
-        record(&shared, "a", 4);
+        let ms = std::time::Duration::from_millis;
+        record(&shared, "a", 3, ms(5));
+        record(&shared, "b", 10, ms(1));
+        record(&shared, "a", 4, ms(7));
         let rows = snapshot(&shared);
         assert_eq!(
             rows,
@@ -108,12 +121,14 @@ mod tests {
                 CheckStat {
                     check: "b",
                     runs: 1,
-                    requests: 10
+                    requests: 10,
+                    millis: 1,
                 },
                 CheckStat {
                     check: "a",
                     runs: 2,
-                    requests: 7
+                    requests: 7,
+                    millis: 12,
                 },
             ]
         );
