@@ -283,6 +283,21 @@ filtered as a soft 404. Other flags: `-t` threads (40), `--rate` requests per
 second, `--max-requests`, `--json`. The desktop covers the same ground in
 Intruder.
 
+## 401/403 bypass testing
+
+`webprobe-headless bypass URL [-H 'Name: value']...`, the `bypass_forbidden`
+agent tool and the desktop's site-map item **Engagement tools > Try 403
+bypasses** work like Burp's 403 Bypasser extension and byp4xx. A forbidden
+URL is asked for again in about 40 variants:
+- path spellings: `/.`, `//`, `/%2e/`, `..;/`, `;/`, `%20`, `%09`, `%23`,
+  `.json`, `/*`, `%2f` and upper case
+- override headers: `X-Original-URL`, `X-Rewrite-URL`, client-IP headers
+  set to 127.0.0.1, `X-Forwarded-Host: localhost`, `Referer`
+- other methods, and `X-HTTP-Method-Override` on POST
+
+A variant counts as a bypass when its answer is a 2xx (not HEAD or OPTIONS)
+that differs from the original answer and from the answer to a made-up path.
+
 ## Not covered yet
 
 `logger_rows` reads the tool traffic a window-less instance keeps (the last
@@ -310,6 +325,7 @@ optional `delay_ms` between them).
 | `collaborator_interactions` | The DNS, HTTP and SMTP interactions seen so far for the given payload ids. |
 | `collaborator_payload` | A fresh Collaborator payload (a host name to plant in a request). Needs a Collaborator server configured; returns its id for collaborator_interactions. |
 | `compare` | Compare two history exchanges by status, length and body bytes. |
+| `bypass_forbidden` | 401/403 bypass testing (403 Bypasser style): path tricks, override headers and methods on a forbidden URL. |
 | `cookie_jar_clear` | Remove every cookie from the jar. |
 | `cookie_jar_list` | The session cookie jar: every cookie, and which tools update and use it. |
 | `cookie_jar_set` | Store a cookie in the jar from a Set-Cookie header value, as if host had sent it. |

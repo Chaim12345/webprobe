@@ -33,6 +33,7 @@ pub use webprobe_engine::discovery;
 pub use webprobe_engine::ext_ai;
 pub use webprobe_engine::ext_calls;
 pub use webprobe_engine::ext_host;
+pub use webprobe_engine::forbidden_bypass;
 pub use webprobe_engine::fuzz;
 pub use webprobe_engine::js_recon;
 pub use webprobe_engine::mr_script;

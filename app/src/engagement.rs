@@ -177,6 +177,44 @@ impl ToolJob {
         )
     }
 
+    /// 401/403 bypass testing (403 Bypasser style) on `url`.
+    pub fn bypass_forbidden(shared: std::sync::Arc<crate::net::Shared>, url: String) -> Self {
+        use webprobe_core::forbidden_bypass as fb;
+        let u = url.clone();
+        Self::start(
+            format!("Trying 403 bypasses on {url}"),
+            format!("403 bypasses | {url}"),
+            "Answer",
+            move |stop| match fb::run_on(shared, &u, &[], stop) {
+                Ok(run) if run.found.is_empty() => vec![(
+                    u.clone(),
+                    format!(
+                        "No bypass of the {} answer found ({} requests).",
+                        run.baseline_status, run.sent
+                    ),
+                )],
+                Ok(run) => run
+                    .found
+                    .iter()
+                    .map(|b| {
+                        (
+                            format!("{u} [{}]", b.technique),
+                            format!(
+                                "{} {} bytes via {}\n\n{}\n\n{}",
+                                b.status,
+                                b.length,
+                                b.technique,
+                                String::from_utf8_lossy(&b.request),
+                                String::from_utf8_lossy(&b.response)
+                            ),
+                        )
+                    })
+                    .collect(),
+                Err(e) => vec![(u.clone(), e.to_string())],
+            },
+        )
+    }
+
     /// TCP port scan (RustScan style) of `origin`'s host.
     pub fn scan_ports(shared: std::sync::Arc<crate::net::Shared>, origin: &str) -> Self {
         use webprobe_core::port_scan as ps;
@@ -768,6 +806,18 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             .clicked()
         {
             app.eng.job = Some(ToolJob::scan_ports(app.shared.clone(), origin));
+            ui.close();
+        }
+        if ui
+            .add_enabled(app.eng.job.is_none(), egui::Button::new("Try 403 bypasses"))
+            .on_hover_text("Ask for this item again with path tricks, override headers and other methods (403 Bypasser style)")
+            .clicked()
+        {
+            let path = if branch.is_empty() { "/" } else { branch };
+            app.eng.job = Some(ToolJob::bypass_forbidden(
+                app.shared.clone(),
+                format!("{origin}{path}"),
+            ));
             ui.close();
         }
         if ui
