@@ -363,6 +363,7 @@ pub fn run_point_checks(cx: &ScanCtx, points: &[InsertionPoint]) -> bool {
                     check.run(&point_cx, &mut st, &mut pt);
                     let after = crate::net::scanner_sends();
                     let (sent, bad) = (after.0 - before.0, after.1 - before.1);
+                    crate::net::check_stats::record(&cx.shared, check.id(), sent);
                     if sent > 0 {
                         if bad * 2 > sent {
                             failed_checks += 1;
@@ -593,7 +594,9 @@ pub fn with_beside_checks<R>(cx: &ScanCtx, audit: impl FnOnce() -> R) -> R {
                         if owned.stopped() {
                             break;
                         }
-                        check.run(&owned);
+                        crate::net::check_stats::counted(&owned.shared, check.id(), || {
+                            check.run(&owned)
+                        });
                     }
                 },
             ));
@@ -609,7 +612,7 @@ pub fn with_beside_checks<R>(cx: &ScanCtx, audit: impl FnOnce() -> R) -> R {
                 if cx.stopped() {
                     break;
                 }
-                check.run(cx);
+                crate::net::check_stats::counted(&cx.shared, check.id(), || check.run(cx));
             }
         });
         audit()
@@ -656,7 +659,7 @@ pub fn run_request_checks(cx: &ScanCtx) {
                 if group.is_some() && !gate && !check.consumes_cached_dom_after_stop() {
                     continue;
                 }
-                check.run(cx);
+                crate::net::check_stats::counted(&cx.shared, check.id(), || check.run(cx));
             }
         }
     };

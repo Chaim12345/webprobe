@@ -108,6 +108,7 @@ impl Drop for TaskRunScope {
     }
 }
 
+pub mod check_stats;
 mod types;
 pub use types::*;
 
