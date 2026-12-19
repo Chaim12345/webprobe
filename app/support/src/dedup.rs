@@ -172,10 +172,29 @@ pub struct DomProbeOutcome {
     pub cancelled: bool,
     pub diagnostic: String,
     /// The page's rendered text after the watch (WebProbe extra checks
-    /// only), and the product of the template expression the fragment
-    /// carried: a page that shows the product evaluated it client-side.
+    /// only).
     pub rendered_text: Option<String>,
-    pub template_product: Option<String>,
+    /// The template markers the probe URL carried (WebProbe extra checks
+    /// only).
+    pub template: Option<TemplateProbe>,
+}
+
+/// What a client-side template engine would make of the probe's markers,
+/// `{{A*B}}X{{!wp}}Y`: one in the fragment, another appended to each query
+/// value. An expression engine renders the product A*B; a logic-less one
+/// (Mustache, Handlebars) drops the comment and renders XY.
+#[derive(Clone, Debug, Default)]
+pub struct TemplateProbe {
+    /// (product, joined tokens) of the fragment's marker.
+    pub fragment: (String, String),
+    /// (product, joined tokens) of the query's marker.
+    pub query: (String, String),
+    /// The navigation response already held one of them: nothing then
+    /// shows the browser evaluated anything.
+    pub served: bool,
+    /// The navigation response has an AngularJS `ng-app` scope: input the
+    /// server echoed there is Burp's own check's case.
+    pub angular_scope: bool,
 }
 
 pub type DomCache =
