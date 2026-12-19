@@ -590,3 +590,50 @@ Check: 100 other GET requests followed by the 26 `/sdm/*` plant requests and
 the 26 render pages, `--stored-dom`, on two separate targets. Run 8's build
 found 0 of 13 (243 s); the new build found 13 of 13 with no false positives
 (342 s).
+
+### 2026-12-19: run 8 misses re-scanned one group at a time
+
+61 requests of the run 8 misses with no explanation above, scanned alone with
+`--extra-checks` (7 of 29 found; the rest follow Burp's rules or need what
+this lab lacks):
+
+- Content security policy: allows form hijacking, `/an/csp/form-hijack`: the
+  policy is `default-src 'self'`. Burp's directive lookup (`Zupz.Zw`, ported)
+  falls back to `default-src` for `form-action`, so the policy counts as
+  covering it.
+- Content security policy: allows clickjacking, `/hd/csp-click`: found, then
+  absorbed. Nine `/an/csp/*` pages raised it first, and at the tenth location
+  Burp's pervasive-issue rule (`Zeb6`, ported) folds the type into one issue
+  at `/an`; later locations add nothing.
+- Content security policy: not enforced, `/hd/csp-none`: the page sends no
+  policy at all. Burp reports "not enforced" only for a Report-Only or blank
+  header (`Zifp.ZH`); without one it reports no CSP issue.
+- ASP.NET debugging enabled, `/rf/aspnet`: Burp's check (`Zihl`, ported)
+  sends `DEBUG /Default.aspx` and needs a 500 (or 401) with the protocol's
+  message. The fixture answers 200.
+- ASP.NET tracing enabled, `/rf/aspnet/trace`: found, at `/trace.axd`, the
+  host-level URL the fixture serves the trace viewer from.
+- Open redirection (stored), `/st/bookmark`: the stored value lands in an
+  `<a href>`, which is reported as Link manipulation (stored). BurpSy's own
+  note says one sighting cannot tell the two apart; Burp's open-redirection
+  rule needs a redirect.
+- Password returned in later response, `/st/account/password`: Burp's rule
+  (`Zcn0`, ported) tracks passwords submitted through a form's password
+  field. A bare `password=` query parameter is not one.
+- SQL injection (second order), `/st/support/ticket`: the later page lists
+  the subject with no SQL behaviour (no error, no boolean or time
+  difference), so there is nothing for Burp's rule (`Zg_c`, ported) to see.
+- File upload functionality, `/fu/upload`: Burp's rule (`Zbjr`, ported) is
+  passive and needs an HTML form with a file input. The fixture is a bare
+  multipart endpoint with no form page.
+- Private key disclosed, JWKS disclosed, Directory listing, ViewState
+  without MAC, Serialized object and Base64 data (`/an/disclosure/*`,
+  `/an/viewstate`, `/an/serialized`, `/an/b64-param`): the fixture bodies do
+  not pass Burp's decoders (a PEM body that is not base64, a JWKS at a
+  path Burp does not request, a plain-text "Index of" page, a 6-byte
+  ViewState, a Java magic inside a non-parameter body, a token that does
+  not decode to text). These were already scored as misses for Burp in
+  earlier baselines.
+- JWT algorithm confusion, Out-of-band resource load, Subdomain takeover,
+  JWT credential insufficiently protected: need the public key from
+  another response, a Collaborator, DNS CNAMEs or HTTPS respectively.
