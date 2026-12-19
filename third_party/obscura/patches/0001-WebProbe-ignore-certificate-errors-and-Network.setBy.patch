@@ -1,0 +1,113 @@
+From 8a9f2297868cb1f95919c183812a515431d26538 Mon Sep 17 00:00:00 2001
+From: WebProbe <webprobe@localhost>
+Date: Sat, 19 Dec 2026 00:07:33 +0000
+Subject: [PATCH 1/2] WebProbe: --ignore-certificate-errors and
+ Network.setBypassServiceWorker
+
+--ignore-certificate-errors (or OBSCURA_IGNORE_CERT_ERRORS=1) accepts invalid
+upstream TLS certificates on the page loader and the JS fetch/XHR client, like
+Chromium's switch of the same name; strict by default.
+Network.setBypassServiceWorker is accepted: no service workers run here.
+---
+ crates/obscura-cdp/src/domains/network.rs |  3 +++
+ crates/obscura-cli/src/main.rs            | 14 ++++++++++++++
+ crates/obscura-js/src/ops.rs              |  4 +++-
+ crates/obscura-net/src/client.rs          |  5 ++++-
+ crates/obscura-net/src/lib.rs             |  7 +++++++
+ 5 files changed, 31 insertions(+), 2 deletions(-)
+
+diff --git a/crates/obscura-cdp/src/domains/network.rs b/crates/obscura-cdp/src/domains/network.rs
+index f2c57eef..e8fb4cbf 100644
+--- a/crates/obscura-cdp/src/domains/network.rs
++++ b/crates/obscura-cdp/src/domains/network.rs
+@@ -142,6 +142,9 @@ pub async fn handle(
+                 None => Err(format!("No response body found for requestId {}", request_id)),
+             }
+         }
++        // WebProbe fork: no service workers run here, so bypassing them is
++        // already the behaviour; accept the call as Chromium does.
++        "setBypassServiceWorker" => Ok(json!({})),
+         _ => Err(format!("Unknown Network method: {}", method)),
+     }
+ }
+diff --git a/crates/obscura-cli/src/main.rs b/crates/obscura-cli/src/main.rs
+index b3eaf752..bef2e85a 100644
+--- a/crates/obscura-cli/src/main.rs
++++ b/crates/obscura-cli/src/main.rs
+@@ -75,6 +75,13 @@ struct Args {
+     #[arg(long, global = true)]
+     allow_private_network: bool,
+ 
++    /// WebProbe fork: accept invalid upstream TLS certificates (self-signed,
++    /// expired, internal CA), like Chromium's `--ignore-certificate-errors`.
++    /// For security testing of hosts you are authorised to test only.
++    /// Equivalent to `OBSCURA_IGNORE_CERT_ERRORS=1`.
++    #[arg(long, global = true)]
++    ignore_certificate_errors: bool,
++
+     /// Pass raw flags to V8, in the same form V8/Chromium/Node accept
+     /// (e.g. `"--max-old-space-size=4096 --max-semi-space-size=64 --expose-gc"`).
+     /// Applied once at startup before any isolate is created.
+@@ -695,6 +702,13 @@ async fn run_cli() -> anyhow::Result<()> {
+     // directly for its SSRF gate. Mirror the CLI flag into the env var so
+     // iframe loads and JS fetch() see the same policy the http_client layer
+     // already uses (issue #33).
++    if args.ignore_certificate_errors {
++        // SAFETY: as for OBSCURA_ALLOW_PRIVATE_NETWORK below, before any
++        // thread reads the environment.
++        unsafe {
++            std::env::set_var("OBSCURA_IGNORE_CERT_ERRORS", "1");
++        }
++    }
+     if args.allow_private_network {
+         // SAFETY: set_var is unsafe in newer rustc; this runs before any
+         // spawned thread inspects the env, so it's effectively single
+diff --git a/crates/obscura-js/src/ops.rs b/crates/obscura-js/src/ops.rs
+index 07c00395..e1c518ed 100644
+--- a/crates/obscura-js/src/ops.rs
++++ b/crates/obscura-js/src/ops.rs
+@@ -4357,7 +4357,9 @@ fn build_request_client(proxy_url: Option<&str>) -> Result<reqwest::Client, Stri
+         // workloads where the same origin is hit dozens of times across
+         // a navigation. Keep connections warm longer.
+         .pool_idle_timeout(std::time::Duration::from_secs(300))
+-        .tcp_keepalive(std::time::Duration::from_secs(60));
++        .tcp_keepalive(std::time::Duration::from_secs(60))
++        // WebProbe fork: see obscura_net::ignore_certificate_errors.
++        .danger_accept_invalid_certs(obscura_net::ignore_certificate_errors());
+     if let Some(proxy) = proxy_url {
+         let p = obscura_net::reqwest_proxy(proxy).map_err(|e| e.to_string())?;
+         builder = builder.proxy(p);
+diff --git a/crates/obscura-net/src/client.rs b/crates/obscura-net/src/client.rs
+index 8775b095..dcfb15fd 100644
+--- a/crates/obscura-net/src/client.rs
++++ b/crates/obscura-net/src/client.rs
+@@ -1276,7 +1276,10 @@ impl ObscuraHttpClient {
+             let mut builder = Client::builder()
+                 .redirect(Policy::none())
+                 .timeout(self.timeout)
+-                .danger_accept_invalid_certs(false)
++                // WebProbe fork: security-testing targets routinely present
++                // self-signed or internal-CA certificates. Strict unless the
++                // operator opts in for this process.
++                .danger_accept_invalid_certs(crate::ignore_certificate_errors())
+                 // Read a folded header line (obs-fold) as browsers do instead of
+                 // failing the response.
+                 .http1_allow_obsolete_multiline_headers_in_responses(true)
+diff --git a/crates/obscura-net/src/lib.rs b/crates/obscura-net/src/lib.rs
+index 7f625339..00e12a7b 100644
+--- a/crates/obscura-net/src/lib.rs
++++ b/crates/obscura-net/src/lib.rs
+@@ -34,3 +34,10 @@ pub use wreq_client::{
+ 
+ mod operator_hint;
+ pub use operator_hint::private_network_error_hint;
++
++/// WebProbe fork: `OBSCURA_IGNORE_CERT_ERRORS=1` (set by `--ignore-certificate-errors`)
++/// accepts invalid upstream certificates on every transport of this process,
++/// like Chromium's `--ignore-certificate-errors`. Strict by default.
++pub fn ignore_certificate_errors() -> bool {
++    std::env::var("OBSCURA_IGNORE_CERT_ERRORS").is_ok_and(|v| v == "1")
++}
+-- 
+2.43.0
+
