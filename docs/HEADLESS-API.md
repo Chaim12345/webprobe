@@ -342,6 +342,21 @@ sends nothing to a third party. The agent tool refuses an out-of-scope
 target and looks only at live sites in scope. `--json` prints the whole
 report.
 
+## Content discovery inside a scan
+
+The crawl setting **Discover content before crawling** (WebProbe; not in
+Burp, so off by default) runs a quick content pass, the same one `recon
+--discover` uses (up to 4,000 requests per origin), on each start URL's
+origin after the start URLs are crawled. Each hit the crawl has not
+covered yet is crawled statically, and what that finds is audited with
+the rest. Pages that nothing links to, such as an unlinked `/admin/`, then
+get audited too. Where to set it:
+- desktop: the scan configuration editor, under the crawl options
+- `webprobe-headless scan --discover-content`
+- the agent's `settings_set` tool, with `discover_content`
+
+It is saved in the project as `crawl_discover_content`.
+
 ## Not covered yet
 
 `logger_rows` reads the tool traffic a window-less instance keeps (the last

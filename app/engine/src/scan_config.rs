@@ -94,6 +94,10 @@ pub struct ProjectScanner {
     /// crawler.crawl_optimization.crawl_strategy when not "normal".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub crawl_strategy: Option<String>,
+    /// WebProbe: discover content (a quick feroxbuster-style pass) on each
+    /// start URL's origin before crawling it. Off unless turned on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub crawl_discover_content: bool,
     /// scanner.frequently_occurring_insertion_points when not Burp's
     /// defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -543,6 +547,7 @@ impl Default for ProjectScanner {
             dynamic_js: None,
             max_task_minutes: None,
             crawl_strategy: None,
+            crawl_discover_content: false,
             maintain_session: None,
             param_moves: None,
             stored_dom: None,
@@ -830,6 +835,10 @@ pub struct CrawlLimits {
     /// and "most complete" tell pages of one path apart by parameter values
     /// ([`Self::crawl_key`]). "faster" crawls as "normal" does.
     pub strategy: String,
+    /// WebProbe: brute-force common files and directories on each start
+    /// URL's origin before crawling, and crawl what is found as more start
+    /// URLs. Not in Burp, so off by default.
+    pub discover_content: bool,
     /// When the running crawl and audit must stop
     /// (scanner.audit_optimization.maximum_crawl_and_audit_time): set for
     /// the run only, never saved.
@@ -855,6 +864,7 @@ impl Default for CrawlLimits {
             timeouts: TimeoutOverrides::default(),
             errors: CrawlErrorHandling::default(),
             strategy: "normal".into(),
+            discover_content: false,
             deadline: None,
         }
     }
@@ -1061,6 +1071,7 @@ impl ScanConfig {
                 timeouts: s.crawl_timeouts.unwrap_or_default(),
                 errors: s.crawl_errors.unwrap_or_default(),
                 strategy: s.crawl_strategy.clone().unwrap_or_else(|| "normal".into()),
+                discover_content: s.crawl_discover_content,
                 deadline: None,
             },
             issues: s.issues_reported.as_ref().and_then(|ir| {
@@ -1121,6 +1132,7 @@ impl ScanConfig {
         s.audit_errors = Some(self.audit_errors).filter(|e| *e != AuditErrorHandling::default());
         s.crawl_errors = Some(self.crawl.errors).filter(|e| *e != CrawlErrorHandling::default());
         s.crawl_strategy = Some(self.crawl.strategy.clone()).filter(|v| v != "normal");
+        s.crawl_discover_content = self.crawl.discover_content;
         s.frequent_points = Some(self.frequent_points).filter(|f| *f != FrequentPoints::default());
         s.audit_optimization =
             Some(self.audit_optimization).filter(|o| *o != AuditOptimization::default());
@@ -1524,6 +1536,7 @@ mod tests {
                 pause_after_percent: 0,
             },
             strategy: "fastest".into(),
+            discover_content: true,
             deadline: None,
         };
         c.max_task_minutes = 15;
@@ -1701,6 +1714,29 @@ mod concurrency_setting_tests {
             .concurrency
             .store(0, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(settings.concurrency(), 1, "never below one");
+    }
+
+    #[test]
+    fn discover_content_round_trips_and_is_off_in_old_projects() {
+        let default_json = serde_json::to_string(&ProjectScanner::default()).unwrap();
+        assert!(!default_json.contains("discover"), "{default_json}");
+        let old: ProjectScanner = serde_json::from_str(r#"{"speed":1,"accuracy":1}"#).unwrap();
+        assert!(
+            !crate::scan_config::ScanConfig::from_saved(&old)
+                .crawl
+                .discover_content
+        );
+        let mut c = crate::scan_config::ScanConfig::default();
+        c.crawl.discover_content = true;
+        let mut saved = ProjectScanner::default();
+        c.save_into(&mut saved);
+        let back: ProjectScanner =
+            serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
+        assert!(
+            crate::scan_config::ScanConfig::from_saved(&back)
+                .crawl
+                .discover_content
+        );
     }
 }
 

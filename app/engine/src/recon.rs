@@ -217,6 +217,30 @@ pub fn run(
     Ok(report)
 }
 
+/// A quick content pass on `origin`: the heads of the bundled lists, which
+/// are ordered by how common a name is, two levels deep, at most
+/// `max_requests` requests (0: no cap).
+pub fn quick_discover(
+    shared: std::sync::Arc<crate::net::Shared>,
+    origin: &str,
+    max_requests: usize,
+) -> Vec<crate::discovery::Found> {
+    let (mut files, mut dirs, _) = crate::discovery::default_words();
+    files.truncate(QUICK_FILES);
+    dirs.truncate(QUICK_DIRS);
+    let dc = crate::discovery::DiscoveryConfig {
+        file_words: files,
+        dir_words: dirs,
+        test_variants: false,
+        max_depth: 2,
+        max_requests,
+        ..Default::default()
+    };
+    crate::discovery::run_to_end(shared, origin, dc, |_| {})
+        .map(|f| f.found)
+        .unwrap_or_default()
+}
+
 /// [`run`] over the engine's upstream stack.
 pub fn run_on(
     shared: std::sync::Arc<crate::net::Shared>,
@@ -234,27 +258,10 @@ pub fn run_on(
     };
     let max = cfg.discover_max_requests;
     let discover = move |origin: &str| -> Vec<String> {
-        // The bundled lists are ordered by how common a name is, so their
-        // heads make a quick pass that fits a recon budget.
-        let (mut files, mut dirs, _) = crate::discovery::default_words();
-        files.truncate(QUICK_FILES);
-        dirs.truncate(QUICK_DIRS);
-        let dc = crate::discovery::DiscoveryConfig {
-            file_words: files,
-            dir_words: dirs,
-            test_variants: false,
-            max_depth: 2,
-            max_requests: max,
-            ..Default::default()
-        };
-        crate::discovery::run_to_end(shared.clone(), origin, dc, |_| {})
-            .map(|f| {
-                f.found
-                    .iter()
-                    .map(|x| format!("{} {}", x.status, x.path))
-                    .collect()
-            })
-            .unwrap_or_default()
+        quick_discover(shared.clone(), origin, max)
+            .iter()
+            .map(|x| format!("{} {}", x.status, x.path))
+            .collect()
     };
     run(
         target,

@@ -50,6 +50,11 @@ pub(crate) fn scan_config_editor(
         ui.checkbox(&mut config.crawl.robots, "Request robots.txt");
         ui.checkbox(&mut config.crawl.sitemap, "Request sitemap.xml");
     });
+    ui.checkbox(
+        &mut config.crawl.discover_content,
+        "Discover content before crawling (WebProbe)",
+    )
+    .on_hover_text("Brute-force the commonest file and directory names on each start URL's site (feroxbuster style) and crawl what is found too. Burp does not do this.");
     ui.horizontal(|ui| {
         ui.label("JavaScript crawl engine");
         const AUTO: &str = "Automatic (Obscura if installed, else Chromium)";
