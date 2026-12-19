@@ -147,6 +147,23 @@ pub fn run_dom_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
             storing.push((item.host.clone(), item.port, item_path(&item)));
         }
     }
+    // Every injected point counts as storing in a full scan, so nearness
+    // to them sorts nothing. The pairs the stored stage confirmed (a token
+    // that came back on another page) name the parts of the site that
+    // persist values: rank by those where there are any.
+    let confirmed: Vec<(String, u16, String)> = run
+        .stored
+        .pairs()
+        .into_iter()
+        .filter(|pair| !pair.influence)
+        .flat_map(|pair| [pair.item, pair.retrieval])
+        .map(|item| (item.host.clone(), item.port, item_path(&item)))
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    if !confirmed.is_empty() {
+        storing = confirmed;
+    }
     // Only pages that run scripts can hand a value to a sink. The audited
     // response picks them out where the item has one; otherwise one plain
     // request does, before any browser starts. The browser cap applies to
@@ -154,6 +171,7 @@ pub fn run_dom_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
     // ones that render stored values.
     let mut seen_urls = HashSet::new();
     let mut plain_requests = 0usize;
+    let mut loads_data: HashSet<String> = HashSet::new();
     let mut pages: Vec<webprobe_stored::stored::Item> = run
         .stored
         .items()
@@ -164,8 +182,14 @@ pub fn run_dom_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
             if stopped() {
                 return false;
             }
+            let mut keep = |resp: &[u8]| {
+                if fetches_data(resp) {
+                    loads_data.insert(page.url());
+                }
+                runs_scripts(resp)
+            };
             if let Some(resp) = page.entry.resp_raw.as_ref().filter(|r| !r.is_empty()) {
-                return runs_scripts(resp);
+                return keep(resp);
             }
             if plain_requests >= MAX_PLAIN_REQUESTS {
                 return false;
@@ -179,15 +203,24 @@ pub fn run_dom_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
                 page.req.as_bytes(),
             );
             bump_progress(shared);
-            resp.is_some_and(|r| runs_scripts(&r))
+            resp.is_some_and(|r| keep(&r))
         })
         .collect();
     // The cap keeps the pages nearest a storing request: a value stored
     // through `/sdm/comment` usually renders under `/sdm/`, not on the
     // first script page of an unrelated part of the site. The sort is
     // stable, so equally near pages keep their order.
-    pages.sort_by_key(|page| std::cmp::Reverse(nearness(page, &storing)));
+    //
+    // A stored value reaches a DOM sink through the markup (which the
+    // stored stage already reads) or through data the page's scripts fetch
+    // after it loads, so pages that fetch data go first.
+    pages.sort_by_key(|page| {
+        std::cmp::Reverse((loads_data.contains(&page.url()), nearness(page, &storing)))
+    });
     pages.truncate(MAX_PAGES);
+    // The audit's DOM analysis may have spent the run's browser budget;
+    // these pages are bounded by MAX_PAGES and get their own allowance.
+    shared.scan_dedup().dom_budget.allow_more(pages.len());
     shared.event(
         webprobe_support::diagnostics::Level::Info,
         "scan.stored_dom.started",
@@ -218,6 +251,27 @@ pub fn run_dom_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
             });
         }
     });
+}
+
+/// A response whose scripts fetch data once the page has loaded: `fetch`,
+/// `XMLHttpRequest`, jQuery's Ajax helpers, axios, a WebSocket or an
+/// EventSource.
+fn fetches_data(resp: &[u8]) -> bool {
+    let p = util::parse_http(resp);
+    let body = &resp[p.head_len.min(resp.len())..];
+    [
+        &b"fetch("[..],
+        b"XMLHttpRequest",
+        b"$.get",
+        b"$.ajax",
+        b"$.post",
+        b"$.getJSON",
+        b"axios",
+        b"new WebSocket",
+        b"new EventSource",
+    ]
+    .iter()
+    .any(|needle| util::find_sub(body, needle).is_some())
 }
 
 /// An item's path without its query string.
@@ -281,10 +335,28 @@ fn probe_page(
         || Ok(()),
     );
     bump_progress(shared);
-    let Ok(probe) = probe else {
-        return Vec::new();
+    let probe = match probe {
+        Ok(probe) => probe,
+        Err(e) => {
+            tracing::warn!(
+                target: "webprobe",
+                event_code = "scan.stored_dom.page_failed",
+                url = %url,
+                error = %e.to_string().chars().take(300).collect::<String>(),
+                "Scanner: stored DOM stage could not load a page"
+            );
+            return Vec::new();
+        }
     };
     let origin = crate::crawl::origin_of(&url).unwrap_or_default();
+    tracing::info!(
+        target: "webprobe",
+        event_code = "scan.stored_dom.page",
+        url = %url,
+        sink_hits = probe.hits.len(),
+        stored_hits = probe.hits.iter().filter(|h| h.source == "stored").count(),
+        "Scanner: stored DOM stage page"
+    );
     let mut issues = Vec::new();
     for hit in probe
         .hits
@@ -412,5 +484,25 @@ mod tests {
         );
         assert_eq!(shared_segments("/a/b/c", "/a/b/d"), 2);
         assert_eq!(shared_segments("/", "/a"), 0);
+    }
+
+    #[test]
+    fn pages_that_fetch_data_are_recognised() {
+        let page = |body: &str| {
+            format!("HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n{body}").into_bytes()
+        };
+        assert!(fetches_data(&page(
+            "<script>fetch(\"/sdm/xss/data\")</script>"
+        )));
+        assert!(fetches_data(&page(
+            "<script>var x = new XMLHttpRequest();</script>"
+        )));
+        assert!(!fetches_data(&page(
+            "<script>document.body.innerHTML = window.name;</script>"
+        )));
+        // A header naming fetch is not the page's script.
+        assert!(!fetches_data(
+            b"HTTP/1.1 200 OK\r\nX-Note: fetch(\r\n\r\n<p>hi</p>"
+        ));
     }
 }

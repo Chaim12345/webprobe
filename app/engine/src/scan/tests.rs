@@ -7423,6 +7423,30 @@ fn a_mixed_encoding_echo_of_a_boolean_payload_is_stripped() {
     );
 }
 
+/// Two JSON answers that differ only in the order id they echo (and so in
+/// their entity tags) are the same once the echo is stripped (Juice Shop's
+/// /rest/track-order, 2026-12-19).
+#[test]
+fn an_echoed_name_does_not_survive_in_the_entity_tag() {
+    let page = |id: &str, etag: &str| {
+        let body = format!("{{\"status\":\"success\",\"data\":[{{\"orderId\":\"{id}\"}}]}}");
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nETag: W/\"{etag}\"\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    };
+    let a = "bak_5267-f9cd5882f54c75a3";
+    let b = "bak_iqrxreghhb";
+    assert_eq!(
+        crate::scan::checks::strip_reflection(&page(a, "45-kII4"), a),
+        crate::scan::checks::strip_reflection(&page(b, "3a-kZu8"), b)
+    );
+    // Nothing echoed: the entity tag stays.
+    let kept = crate::scan::checks::strip_reflection(&page("other", "1-x"), a);
+    assert!(String::from_utf8_lossy(&kept).contains("ETag: W/\"1-x\""));
+}
+
 /// The tokenless CSRF verdict (extra): refused without cookies, accepted
 /// cross-site, and no SameSite-protected session cookie.
 #[test]

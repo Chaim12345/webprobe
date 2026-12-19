@@ -630,6 +630,13 @@ impl RequestCheck for BrokenAccessControl {
         if !method.eq_ignore_ascii_case("GET") {
             return;
         }
+        // Burp runs this check on in-session requests only. A request with
+        // no Authorization header and no session-like cookie (a language
+        // preference, a dismissed banner, a forwarding header) has no
+        // session to remove, and removing what it has proves nothing.
+        if !carries_session(&cx.req) {
+            return;
+        }
         let base = util::parse_http(&cx.baseline.raw);
         let status: u16 = base
             .first
@@ -676,6 +683,18 @@ impl RequestCheck for BrokenAccessControl {
         i.confidence = "Tentative".into();
         cx.report(vec![i]);
     }
+}
+
+/// Whether a request carries session material: an Authorization header or
+/// a cookie whose name looks like a session's.
+fn carries_session(req: &str) -> bool {
+    let head = req.split("\r\n\r\n").next().unwrap_or("");
+    head.split("\r\n").skip(1).any(|l| {
+        l.split_once(':')
+            .is_some_and(|(k, _)| k.trim().eq_ignore_ascii_case("authorization"))
+    }) || super::access_checks::request_cookies(req)
+        .iter()
+        .any(|(name, _)| super::access_checks::session_cookie(name))
 }
 
 /// burp.Zxly.java:34-45: does this User-Agent look mobile?
@@ -967,10 +986,13 @@ impl RequestCheck for BackupFile {
                     &host_request(cx, "GET", &format!("{dir}{generic_name}"), &[], b""),
                 )
             });
+            // A server echoes the name as it decoded it ("Copy of x" for
+            // `Copy%20of%20x`); the decoded name also covers its encodings.
+            let echo_of = |n: &str| util::url_decode(n);
             if let Some(g) = generic.as_deref()
                 && !webprobe_variations::Comparator::new(
-                    &fp(&strip_reflection(&resp, &name)),
-                    &fp(&strip_reflection(g, &generic_name)),
+                    &fp(&strip_reflection(&resp, &echo_of(&name))),
+                    &fp(&strip_reflection(g, &echo_of(&generic_name))),
                 )
                 .distinguishable()
             {
@@ -982,8 +1004,8 @@ impl RequestCheck for BackupFile {
             };
             // A server that prints the requested path answers every name
             // differently; compare with each name's own echo removed.
-            let own = |r: &[u8]| fp(&strip_reflection(r, &name));
-            let ctl = |r: &[u8]| fp(&strip_reflection(r, &control_name));
+            let own = |r: &[u8]| fp(&strip_reflection(r, &echo_of(&name)));
+            let ctl = |r: &[u8]| fp(&strip_reflection(r, &echo_of(&control_name)));
             let mut c = webprobe_variations::Comparator::new(&own(&resp), &ctl(&cresp));
             if !c.distinguishable() {
                 continue;
@@ -994,6 +1016,14 @@ impl RequestCheck for BackupFile {
             c.add_a(&own(&again));
             c.add_b(&ctl(&cagain));
             if !c.distinguishable() {
+                continue;
+            }
+            // A single-page application answers an unrouted path with its
+            // home page while the control name hits a route that refuses
+            // it: the candidate is the site's home page, not a file.
+            if let Some(home) = burp_send(cx, &host_request(cx, "GET", "/", &[], b""))
+                && !webprobe_variations::Comparator::new(&own(&resp), &fp(&home)).distinguishable()
+            {
                 continue;
             }
             // Reported on the file that was audited, as Burp does (build

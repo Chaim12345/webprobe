@@ -2775,6 +2775,19 @@ fn r10_broken_access_control_against_a_live_lab() {
     let req = format!("GET /open HTTP/1.1\r\nHost: {host}\r\n\r\n");
     let got = lab_scan(port, &["active.broken-access-control"], "GET", "/open", req);
     assert!(got.is_empty(), "{got:?}");
+    // Only a preference cookie and an x- header, no session: not run.
+    let req = format!(
+        "GET /open HTTP/1.1\r\nHost: {host}\r\nCookie: language=en\r\nX-User-Email: a@b\r\n\r\n"
+    );
+    let got = lab_scan(port, &["active.broken-access-control"], "GET", "/open", req);
+    assert!(got.is_empty(), "{got:?}");
+    // A bearer token is session material: reported.
+    let req = format!("GET /open HTTP/1.1\r\nHost: {host}\r\nAuthorization: Bearer t\r\n\r\n");
+    let got = lab_scan(port, &["active.broken-access-control"], "GET", "/open", req);
+    assert!(
+        got.iter().any(|(i, _, _)| i == "Broken access control"),
+        "{got:?}"
+    );
 }
 
 #[test]
@@ -5170,6 +5183,47 @@ fn a_server_that_echoes_the_path_has_no_backup_file() {
         !got.iter().any(|(issue, _, _)| issue == "Backup file"),
         "{got:?}"
     );
+}
+
+/// Juice Shop, 2026-12-19: names that start like a routed directory fall
+/// through to the single-page application's home page, other names get a
+/// 403, and an API echoes the decoded name it was asked for. Neither is a
+/// backup copy.
+#[test]
+fn a_home_page_fallback_or_a_decoded_echo_is_no_backup_file() {
+    let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = lab_serve(l, |_method, path, _raw| {
+        let home =
+            "<html><head><title>shop</title></head><body><app-root></app-root></body></html>";
+        let (status, ctype, body) = if path == "/" || path.starts_with("/ftp/quarantine") {
+            ("200 OK", "text/html", home.to_string())
+        } else if let Some(id) = path.strip_prefix("/rest/track-order/") {
+            let id = webprobe_support::util::url_decode(id);
+            (
+                "200 OK",
+                "application/json",
+                format!("{{\"status\":\"success\",\"data\":[{{\"orderId\":\"{id}\"}}]}}"),
+            )
+        } else {
+            (
+                "403 Forbidden",
+                "text/html",
+                "<html>Only .md and .pdf files are allowed</html>".to_string(),
+            )
+        };
+        format!(
+            "HTTP/1.1 {status}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+    });
+    for path in ["/ftp/quarantine", "/rest/track-order/5267-f9cd5882f54c75a3"] {
+        let req = format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let got = lab_scan(port, &["active.backup-file"], "GET", path, req);
+        assert!(
+            !got.iter().any(|(issue, _, _)| issue == "Backup file"),
+            "{path}: {got:?}"
+        );
+    }
 }
 
 /// A real backup copy on a server that answers every other name with one

@@ -56,7 +56,10 @@ pub const DOM_MAX_PROBES_PER_RUN: usize = 100;
 #[derive(Debug)]
 pub struct DomRunBudget {
     max_concurrent: usize,
-    max_probes: usize,
+    max_probes: AtomicUsize,
+    /// The cap a fresh run starts with (`max_probes` grows by
+    /// [`DomRunBudget::allow_more`]).
+    base_probes: usize,
     slots: Mutex<usize>,
     slot_free: Condvar,
     probes_spent: AtomicUsize,
@@ -86,7 +89,8 @@ impl DomRunBudget {
     pub fn with_limits(max_concurrent: usize, max_probes: usize) -> Self {
         Self {
             max_concurrent,
-            max_probes,
+            max_probes: AtomicUsize::new(max_probes),
+            base_probes: max_probes,
             slots: Mutex::new(0),
             slot_free: Condvar::new(),
             probes_spent: AtomicUsize::new(0),
@@ -97,7 +101,17 @@ impl DomRunBudget {
     /// run's navigation budget is already spent: the caller skips the
     /// probe entirely (fail-closed, no browser launched).
     pub fn spend_probe(&self) -> bool {
-        self.probes_spent.fetch_add(1, Ordering::SeqCst) < self.max_probes
+        self.probes_spent.fetch_add(1, Ordering::SeqCst) < self.max_probes.load(Ordering::SeqCst)
+    }
+
+    /// Allow `n` more navigations than this run has already spent: a later
+    /// stage with its own bounded page list (the stored DOM stage) is not
+    /// left without browsers by the audit that ran before it.
+    pub fn allow_more(&self, n: usize) {
+        let spent = self.probes_spent.load(Ordering::SeqCst);
+        let max = self.max_probes.load(Ordering::SeqCst);
+        self.max_probes
+            .store(max.max(spent).saturating_add(n), Ordering::SeqCst);
     }
 
     /// A browser slot, waiting (in bounded slices so a scan stop is seen)
@@ -123,6 +137,7 @@ impl DomRunBudget {
 
     fn reset(&self) {
         self.probes_spent.store(0, Ordering::SeqCst);
+        self.max_probes.store(self.base_probes, Ordering::SeqCst);
     }
 }
 
@@ -172,6 +187,23 @@ mod tests {
         assert!(b.spend_probe());
         assert!(b.spend_probe());
         assert!(!b.spend_probe(), "fourth probe is over budget");
+    }
+
+    #[test]
+    fn a_later_stage_gets_its_own_allowance_and_a_reset_restores_the_cap() {
+        let b = DomRunBudget::with_limits(2, 2);
+        assert!(b.spend_probe());
+        assert!(b.spend_probe());
+        assert!(!b.spend_probe());
+        // Three refused attempts or not, two more navigations are allowed.
+        b.allow_more(2);
+        assert!(b.spend_probe());
+        assert!(b.spend_probe());
+        assert!(!b.spend_probe());
+        b.reset();
+        assert!(b.spend_probe());
+        assert!(b.spend_probe());
+        assert!(!b.spend_probe(), "the original cap is back");
     }
 
     #[test]

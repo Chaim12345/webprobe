@@ -654,3 +654,11 @@ generic page. The full-run harness sent them to the main port. Scanned at
 their listeners (build `a6015d6a`): HTTP request smuggling CL.TE, TE.CL,
 obfuscated TE and CL.0, and Client-side desync, 5 of 5 found, 0 false
 positives on the four safe twins, 39 s.
+
+## 2026-12-19: why the stored DOM rows stayed missed in full runs
+
+In runs 10 and 11, the stored DOM stage picked 60 script pages but found none of the 13 `/sdm` rows. The cause was not the page cap. The run's browser budget (`DOM_MAX_PROBES_PER_RUN`, 100 navigations) was already spent by the audit's DOM analysis, so 51 of the stage's 60 page loads failed with "DOM run probe budget spent", and the failures were not logged. The stage now gets its own allowance of one navigation per page it picked (`DomRunBudget::allow_more`), and it logs every page it loads or fails to load (`scan.stored_dom.page`, `scan.stored_dom.page_failed`). It also ranks pages that fetch data after load (fetch, XHR, jQuery Ajax, axios, WebSocket, EventSource) first, then pages nearest a confirmed stored pair.
+
+Test batch: 144 positional URLs (`/sdm`, `/dm`, `/dom`, `/st`, `/cx`) with `--crawl --stored-dom`. Stored DOM rows went from 0/13 to 13/13 with 0 false positives. The whole batch went from 32 to 45 found, still 0 false positives, and took 697 s instead of 508 s.
+
+Positional URLs and `--request` files are separate batches in `webprobe-headless scan`, and stored tokens do not carry across batches. A plant URL and its render page must be in the same batch.
