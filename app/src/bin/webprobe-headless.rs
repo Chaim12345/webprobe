@@ -124,7 +124,7 @@ use webprobe_core::decoder_ops;
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--api-definition FILE]... [--api-base URL] [--burp-items FILE]... [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--crawl-engine auto|chromium|obscura|lightpanda] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]\n  webprobe-headless tools [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless tool NAME [JSON] [--origins URL]... [--project NAME] [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless api [--port N] [--key KEY | --key-env NAME] [--insecure] [--proxy-port N] [--project FILE] [--allow-extension-load]\n  webprobe-headless openapi [--server URL]\n  webprobe-headless mcp [--allow-extension-load]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan [URL...] [--request FILE]... [--https] [--api-definition FILE]... [--api-base URL] [--burp-items FILE]... [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--crawl-engine auto|chromium|obscura|lightpanda] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]\n  webprobe-headless [--config-file FILE]... discover URL [--wordlist FILE]... [--dir-wordlist FILE]... [--extensions LIST] [--threads N] [--depth N] [--no-recurse] [--files-only | --dirs-only] [--no-variants] [--max-requests N (0 = none, the default)] [--head] [--no-extract-links] [--one-request-per-word] [--match-status LIST] [--hide-status LIST] [--hide-length LIST] [--json] [--client-cert ...]... [--export-ca DIR]\n  webprobe-headless tools [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless tool NAME [JSON] [--origins URL]... [--project NAME] [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless api [--port N] [--key KEY | --key-env NAME] [--insecure] [--proxy-port N] [--project FILE] [--allow-extension-load]\n  webprobe-headless openapi [--server URL]\n  webprobe-headless mcp [--allow-extension-load]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -2023,6 +2023,167 @@ fn read_decode_input(source: impl std::io::Read, what: &str) -> Result<String, S
 }
 
 /// `decode OP[,OP...] [--input TEXT | --file PATH]` (#985).
+/// `discover`: content discovery (Burp's Engagement tools > Discover
+/// content) from the command line, on the same engine as the desktop
+/// dialog. Prints one line per result (`STATUS LENGTH URL`, `/` ending a
+/// directory) or JSON lines with `--json`.
+fn discover_cmd(mut args: Vec<String>) {
+    let flags = take_burp_flags(&mut args);
+    let mut cfg = webprobe_core::discovery::DiscoveryConfig::default();
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
+    let read_list = |path: &str| -> Vec<String> {
+        std::fs::read_to_string(path)
+            .map(|t| webprobe_core::discovery::parse_wordlist(&t))
+            .unwrap_or_else(|e| {
+                eprintln!("webprobe-headless: discover: cannot read {path}: {e}");
+                std::process::exit(1)
+            })
+    };
+    // A --wordlist feeds both sides, as in feroxbuster and ffuf.
+    while let Some(p) = take_opt(&mut args, "--wordlist") {
+        let w = read_list(&p);
+        files.extend(w.iter().cloned());
+        dirs.extend(w);
+    }
+    while let Some(p) = take_opt(&mut args, "--dir-wordlist") {
+        dirs.extend(read_list(&p));
+    }
+    let list = |v: String| -> Vec<String> {
+        v.split([',', ' '])
+            .map(|x| x.trim().trim_start_matches('.').to_string())
+            .filter(|x| !x.is_empty())
+            .collect()
+    };
+    let nums = |name: &str, v: String| -> Vec<u64> {
+        list(v)
+            .iter()
+            .map(|x| {
+                x.parse()
+                    .unwrap_or_else(|_| usage_because(&format!("{name} takes numbers, not '{x}'")))
+            })
+            .collect()
+    };
+    let num = |name: &str, v: String| -> usize {
+        v.parse()
+            .unwrap_or_else(|_| usage_because(&format!("{name} takes a number, not '{v}'")))
+    };
+    if let Some(v) = take_opt(&mut args, "--extensions") {
+        cfg.extensions = list(v);
+    }
+    if let Some(v) = take_opt(&mut args, "--threads") {
+        cfg.threads = num("--threads", v).clamp(1, webprobe_core::discovery::MAX_THREADS);
+    }
+    if let Some(v) = take_opt(&mut args, "--depth") {
+        cfg.max_depth = num("--depth", v).max(1);
+    }
+    if let Some(v) = take_opt(&mut args, "--max-requests") {
+        cfg.max_requests = num("--max-requests", v);
+    }
+    if let Some(v) = take_opt(&mut args, "--match-status") {
+        cfg.match_status = nums("--match-status", v)
+            .into_iter()
+            .map(|n| n as u16)
+            .collect();
+    }
+    if let Some(v) = take_opt(&mut args, "--hide-status") {
+        cfg.hide_status = nums("--hide-status", v)
+            .into_iter()
+            .map(|n| n as u16)
+            .collect();
+    }
+    if let Some(v) = take_opt(&mut args, "--hide-length") {
+        cfg.hide_lengths = nums("--hide-length", v)
+            .into_iter()
+            .map(|n| n as usize)
+            .collect();
+    }
+    cfg.recurse = !take_flag(&mut args, "--no-recurse");
+    cfg.test_variants = !take_flag(&mut args, "--no-variants");
+    cfg.head_first = take_flag(&mut args, "--head");
+    // As in feroxbuster, links in results are followed unless turned off.
+    cfg.extract_links = !take_flag(&mut args, "--no-extract-links");
+    // feroxbuster's request pattern: one request per word, directories from
+    // redirects and links.
+    cfg.slash_probe = !take_flag(&mut args, "--one-request-per-word");
+    let files_only = take_flag(&mut args, "--files-only");
+    let dirs_only = take_flag(&mut args, "--dirs-only");
+    if files_only && dirs_only {
+        usage_because("discover takes --files-only or --dirs-only, not both");
+    }
+    if files_only {
+        cfg.mode = webprobe_core::discovery::DiscoverMode::FilesOnly;
+    } else if dirs_only {
+        cfg.mode = webprobe_core::discovery::DiscoverMode::DirectoriesOnly;
+    }
+    let json = take_flag(&mut args, "--json");
+    let export = take_opt(&mut args, "--export-ca");
+    let certs = take_client_certs(&mut args);
+    if let Some(flag) = args.iter().find(|a| a.starts_with("--")) {
+        usage_because(&format!("unknown option '{flag}'"));
+    }
+    if args.len() != 1 {
+        usage_because("discover takes one URL, such as https://example.test/app/");
+    }
+    let url = args.remove(0);
+    let Some((scheme, rest)) = url.split_once("://") else {
+        usage_because(&format!("not a URL: {url}"))
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    cfg.start_dir = match path.split(['?', '#']).next().unwrap_or("/").rfind('/') {
+        Some(i) => path[..=i].to_string(),
+        None => "/".into(),
+    };
+    let origin = format!("{scheme}://{authority}");
+    if files.is_empty() && dirs.is_empty() {
+        let (f, d, src) = webprobe_core::discovery::default_words();
+        eprintln!("webprobe-headless: discover: word lists: {src}");
+        files = f;
+        dirs = d;
+    } else if dirs.is_empty() {
+        dirs = files.clone();
+    }
+    cfg.file_words = files;
+    cfg.dir_words = dirs;
+    let shared = net::Shared::new();
+    apply_config_message_options(&shared, &flags.config_files);
+    add_client_certs(&shared, certs);
+    if let Some(dir) = export {
+        export_ca(&shared, &dir);
+    }
+    let start = Instant::now();
+    let result = webprobe_core::discovery::run_to_end(shared.clone(), &origin, cfg, |f| {
+        let url = format!("{origin}{}", f.path);
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({"url": url, "path": f.path, "status": f.status,
+                    "length": f.length, "directory": f.is_dir})
+            );
+        } else {
+            println!("{} {:>8} {url}", f.status, f.length);
+        }
+    });
+    match result {
+        Ok(done) => {
+            eprintln!(
+                "webprobe-headless: discover: {} result(s) from {} request(s) in {:.1}s{}",
+                done.found.len(),
+                done.sent,
+                start.elapsed().as_secs_f64(),
+                done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+            );
+        }
+        Err(e) => {
+            eprintln!("webprobe-headless: discover: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
 fn decode_cmd(mut args: Vec<String>) {
     if take_flag(&mut args, "--list") {
         println!("{}", decode_op_list());
@@ -2308,6 +2469,7 @@ fn main() {
         "proxy" => proxy(args),
         "scan" => scan_urls(args),
         "decode" => decode_cmd(args),
+        "discover" => discover_cmd(args),
         #[cfg(feature = "agent")]
         "tools" => tools_cmd(args),
         #[cfg(feature = "agent")]

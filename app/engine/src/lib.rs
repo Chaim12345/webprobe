@@ -13,6 +13,7 @@ pub mod ca_export;
 pub mod crawl;
 pub mod crawl_confine;
 pub mod crawl_login;
+pub mod discovery;
 pub mod ext_ai;
 pub mod ext_calls;
 pub mod ext_host;
