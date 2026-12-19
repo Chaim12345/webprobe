@@ -124,7 +124,10 @@ impl RequestCheck for GrpcSqlInjection {
         {
             return;
         }
+        // #1467: a scan with extra checks audits the JSON view of a gRPC
+        // request; this check edits the protobuf itself.
         let raw: Vec<u8> = cx.entry.req_raw.to_vec();
+        let raw = webprobe_support::grpc_view::unview_request(&raw).unwrap_or(raw);
         let Some((split, framed)) = grpc_request(&raw) else {
             return;
         };
