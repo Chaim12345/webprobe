@@ -1947,8 +1947,11 @@ mod tests {
             .len(),
             1
         );
-        // Burp lets default-src stand in for form-action (Zupz.Zw).
-        assert!(only(&page("default-src 'self'"), csp::CSP_FORM_HIJACKING).is_empty());
+        // Burp lets default-src stand in for form-action (Zupz.Zw); WebProbe
+        // reports it as an extra, hidden unless extra checks are on.
+        let fallback = only(&page("default-src 'self'"), csp::CSP_FORM_HIJACKING);
+        assert_eq!(fallback.len(), 1);
+        assert!(!crate::scan::passive_merge::burp_visible(&fallback[0]));
         assert_eq!(
             only(&page("form-action *"), csp::CSP_FORM_HIJACKING).len(),
             1

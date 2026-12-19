@@ -471,6 +471,10 @@ Burp):
 - "Session token in URL" for a `sid` query parameter whose value looks
   like a token (8 or more letters, digits, `-`, `_` or `.`, with both
   letters and digits).
+- "Content security policy: allows form hijacking" for a policy with no
+  `form-action` directive whose `default-src` would otherwise cover it.
+  Burp's rule lets `default-src` stand in, but `form-action` does not fall
+  back to `default-src` (CSP Level 3), so forms may still post anywhere.
 
 ## In-band server-side request forgery (extra check)
 
