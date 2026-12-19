@@ -55,7 +55,7 @@
 //!         (`hash:SHA-384`). `decode --list` prints every name. A step that
 //!         fails exits 1 and names the step; nothing is printed to stdout.
 //!
-//!     webprobe-headless scan [URL...] [--request FILE]... [--https] [--api-definition FILE]... [--api-base URL] [--burp-items FILE]... [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--disable-check ID[,ID...]]... [--list-checks] [--parallel-timing] [--discover-content] [--discover-params] [--extended-crawl] [--crawl-engine auto|chromium|obscura|lightpanda] [--scan-concurrency N]
+//!     webprobe-headless scan [URL...] [--request FILE]... [--https] [--api-definition FILE]... [--api-base URL] [--api-workspace FILE] [--api-env FILE]... [--api-var NAME=VALUE]... [--api-var-env NAME=ENVVAR]... [--api-list] [--burp-items FILE]... [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--disable-check ID[,ID...]]... [--list-checks] [--parallel-timing] [--discover-content] [--discover-params] [--extended-crawl] [--crawl-engine auto|chromium|obscura|lightpanda] [--scan-concurrency N]
 //!                           [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--check-stats FILE.json] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]
 //!         Audit the given URLs (crawl first with --crawl) and print each
 //!         issue this run found as one JSON object per line. Issues already
@@ -126,7 +126,7 @@ use webprobe_core::decoder_ops;
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--keep-alive] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--keep-alive] scan [URL...] [--request FILE]... [--https] [--api-definition FILE]... [--api-base URL] [--burp-items FILE]... [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--disable-check ID[,ID...]]... [--list-checks] [--parallel-timing] [--discover-content] [--discover-params] [--extended-crawl] [--crawl-engine auto|chromium|obscura|lightpanda] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--check-stats FILE.json] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]\n  webprobe-headless [--config-file FILE]... discover URL [--wordlist FILE]... [--dir-wordlist FILE]... [--extensions LIST] [--threads N] [--depth N] [--no-recurse] [--files-only | --dirs-only] [--no-variants] [--max-requests N (0 = none, the default)] [--rate-limit N/s] [--time-limit SECONDS] [--head] [--no-extract-links] [--one-request-per-word] [--match-status LIST] [--hide-status LIST] [--hide-length LIST] [--json] [--client-cert ...]... [--export-ca DIR]\n  webprobe-headless [--config-file FILE]... params (URL | --request FILE [--https]) [--location query|body|json|header] [--wordlist FILE]... [--batch N] [--threads N] [--max-requests N] [--no-cache-buster] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... ports HOST|URL [--ports LIST|top|top100|all] [--concurrency N] [--timeout-ms N] [--no-identify] [--json | --urls] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... vhosts URL [--domain DOMAIN] [--wordlist FILE]... [--threads N] [--max-requests N] [--hide-status LIST] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... tech URL... [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... jsrecon URL... [--no-scripts] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... fuzz (-u URL | --request FILE [--https]) -w FILE... [-X METHOD] [-H 'Name: value']... [-d DATA] [-t N] [--rate N] [--max-requests N] [--mc LIST] [--fc LIST] [--fs LIST] [--fw LIST] [--fl LIST] [--mr REGEX] [--fr REGEX] [--ac] [--json]   (FUZZ marks the spots)\n  webprobe-headless [--config-file FILE]... bypass URL [-H 'Name: value']... [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... subdomains DOMAIN [--wordlist FILE]... [--threads N] [--no-probe] [--no-resolve] [--alive] [--json]   (sends DOMAIN to Cert Spotter and crt.sh)\n  webprobe-headless [--config-file FILE]... recon DOMAIN|URL [--no-subdomains] [--discover] [--max-hosts N] [--discover-max-requests N] [--threads N] [--json] [--client-cert ...]...   (a domain is sent to Cert Spotter and crt.sh)\n  webprobe-headless tools [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless tool NAME [JSON] [--origins URL]... [--project NAME] [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless api [--port N] [--key KEY | --key-env NAME] [--insecure] [--proxy-port N] [--project FILE] [--allow-extension-load]\n  webprobe-headless openapi [--server URL]\n  webprobe-headless mcp [--allow-extension-load]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--keep-alive] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--keep-alive] scan [URL...] [--request FILE]... [--https] [--api-definition FILE]... [--api-base URL] [--api-workspace FILE] [--api-env FILE]... [--api-var NAME=VALUE]... [--api-var-env NAME=ENVVAR]... [--api-list] [--burp-items FILE]... [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--disable-check ID[,ID...]]... [--list-checks] [--parallel-timing] [--discover-content] [--discover-params] [--extended-crawl] [--crawl-engine auto|chromium|obscura|lightpanda] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--check-stats FILE.json] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]\n  webprobe-headless [--config-file FILE]... discover URL [--wordlist FILE]... [--dir-wordlist FILE]... [--extensions LIST] [--threads N] [--depth N] [--no-recurse] [--files-only | --dirs-only] [--no-variants] [--max-requests N (0 = none, the default)] [--rate-limit N/s] [--time-limit SECONDS] [--head] [--no-extract-links] [--one-request-per-word] [--match-status LIST] [--hide-status LIST] [--hide-length LIST] [--json] [--client-cert ...]... [--export-ca DIR]\n  webprobe-headless [--config-file FILE]... params (URL | --request FILE [--https]) [--location query|body|json|header] [--wordlist FILE]... [--batch N] [--threads N] [--max-requests N] [--no-cache-buster] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... ports HOST|URL [--ports LIST|top|top100|all] [--concurrency N] [--timeout-ms N] [--no-identify] [--json | --urls] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... vhosts URL [--domain DOMAIN] [--wordlist FILE]... [--threads N] [--max-requests N] [--hide-status LIST] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... tech URL... [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... jsrecon URL... [--no-scripts] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... fuzz (-u URL | --request FILE [--https]) -w FILE... [-X METHOD] [-H 'Name: value']... [-d DATA] [-t N] [--rate N] [--max-requests N] [--mc LIST] [--fc LIST] [--fs LIST] [--fw LIST] [--fl LIST] [--mr REGEX] [--fr REGEX] [--ac] [--json]   (FUZZ marks the spots)\n  webprobe-headless [--config-file FILE]... bypass URL [-H 'Name: value']... [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... subdomains DOMAIN [--wordlist FILE]... [--threads N] [--no-probe] [--no-resolve] [--alive] [--json]   (sends DOMAIN to Cert Spotter and crt.sh)\n  webprobe-headless [--config-file FILE]... recon DOMAIN|URL [--no-subdomains] [--discover] [--max-hosts N] [--discover-max-requests N] [--threads N] [--json] [--client-cert ...]...   (a domain is sent to Cert Spotter and crt.sh)\n  webprobe-headless tools [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless tool NAME [JSON] [--origins URL]... [--project NAME] [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless api [--port N] [--key KEY | --key-env NAME] [--insecure] [--proxy-port N] [--project FILE] [--allow-extension-load]\n  webprobe-headless openapi [--server URL]\n  webprobe-headless mcp [--allow-extension-load]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -594,22 +594,89 @@ fn take_static_js(args: &mut Vec<String>) -> StaticJsOptions {
     }
 }
 
-/// The requests of each `--api-definition` file, with the file they came
-/// from. A file that cannot be read or parsed ends the run with the reason.
+/// The API workbench set up from the command line: `--api-workspace FILE`
+/// (JSON), then each `--api-env FILE` (a Postman environment or a JSON
+/// object), then each `--api-var NAME=VALUE` and `--api-var-env
+/// NAME=ENVVAR` (the value read from that environment variable, so a token
+/// stays off the command line). Later ones win.
+fn api_workspace_from_args(
+    args: &mut Vec<String>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<webprobe_core::api_workbench::ApiWorkspace, String> {
+    use webprobe_core::api_workbench::{ApiVar, ApiWorkspace, environment_vars};
+    let mut ws = match take_opt(args, "--api-workspace") {
+        Some(path) => {
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("could not read {path}: {e}"))?;
+            serde_json::from_str::<ApiWorkspace>(&text).map_err(|e| format!("{path}: {e}"))?
+        }
+        None => ApiWorkspace::default(),
+    };
+    let set = |ws: &mut ApiWorkspace, v: ApiVar| {
+        ws.variables.retain(|o| o.name != v.name);
+        ws.variables.push(v);
+    };
+    while let Some(path) = take_opt(args, "--api-env") {
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("could not read {path}: {e}"))?;
+        for v in environment_vars(&text).map_err(|e| format!("{path}: {e}"))? {
+            set(&mut ws, v);
+        }
+    }
+    while let Some(pair) = take_opt(args, "--api-var") {
+        let (name, value) = pair
+            .split_once('=')
+            .ok_or_else(|| format!("--api-var {pair}: expected NAME=VALUE"))?;
+        set(
+            &mut ws,
+            ApiVar {
+                name: name.to_string(),
+                value: value.to_string(),
+                enabled: true,
+            },
+        );
+    }
+    while let Some(pair) = take_opt(args, "--api-var-env") {
+        let (name, var) = pair
+            .split_once('=')
+            .ok_or_else(|| format!("--api-var-env {pair}: expected NAME=ENVVAR"))?;
+        let value = env(var).ok_or_else(|| format!("--api-var-env: {var} is not set"))?;
+        set(
+            &mut ws,
+            ApiVar {
+                name: name.to_string(),
+                value,
+                enabled: true,
+            },
+        );
+    }
+    Ok(ws)
+}
+
+/// The operations of each `--api-definition` file, with the file they came
+/// from and the workbench they run with (the file's own Postman variables,
+/// auth and scripts under the command line's). A file that cannot be read
+/// or parsed ends the run with the reason.
 fn api_definition_requests(
     files: &[String],
     base: Option<&str>,
-) -> Vec<(String, webprobe_core::api_defs::ApiRequest)> {
+    ws: &webprobe_core::api_workbench::ApiWorkspace,
+) -> Vec<(
+    String,
+    Vec<webprobe_core::api_workbench::Operation>,
+    webprobe_core::api_workbench::ApiWorkspace,
+)> {
     let mut out = Vec::new();
     for path in files {
         let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
             eprintln!("could not read {path}: {e}");
             std::process::exit(1);
         });
-        match webprobe_core::api_defs::requests(&text, base) {
-            Ok(reqs) => {
-                eprintln!("{path}: {} operation(s) to audit", reqs.len());
-                out.extend(reqs.into_iter().map(|r| (path.clone(), r)));
+        match webprobe_core::api_workbench::load_definition(&text, base, ws) {
+            Ok((ops, merged)) => {
+                let on = webprobe_core::api_workbench::enabled(&ops, &merged).count();
+                eprintln!("{path}: {on} of {} operation(s) to audit", ops.len());
+                out.push((path.clone(), ops, merged));
             }
             Err(e) => {
                 eprintln!("{path}: {e}");
@@ -1659,6 +1726,9 @@ fn scan_urls(mut args: Vec<String>) {
         api_files.push(path);
     }
     let api_base = take_opt(&mut args, "--api-base");
+    let api_list = take_flag(&mut args, "--api-list");
+    let api_ws = api_workspace_from_args(&mut args, |k| std::env::var(k).ok())
+        .unwrap_or_else(|why| usage_because(&why));
     // G-6: items Burp saved as XML (Save items) are audited as they are.
     let mut burp_item_files = Vec::new();
     while let Some(path) = take_opt(&mut args, "--burp-items") {
@@ -1674,7 +1744,20 @@ fn scan_urls(mut args: Vec<String>) {
     ) {
         usage_because(&problem);
     }
-    let api_requests = api_definition_requests(&api_files, api_base.as_deref());
+    let api_requests = api_definition_requests(&api_files, api_base.as_deref(), &api_ws);
+    if api_list {
+        for (_, ops, ws) in &api_requests {
+            for op in ops {
+                let off = if ws.disabled.contains(&op.name) {
+                    "\toff"
+                } else {
+                    ""
+                };
+                println!("{}{off}", op.name);
+            }
+        }
+        return;
+    }
     let burp_items: Vec<webprobe_core::net::HistEntry> = burp_item_files
         .iter()
         .flat_map(|path| {
@@ -1846,11 +1929,13 @@ fn scan_urls(mut args: Vec<String>) {
         }
     }
     sent.extend(burp_items);
-    for (file, r) in &api_requests {
-        match webprobe_core::crawl::fetch_request(&shared, r.https, &r.raw) {
-            Ok(e) => sent.push(e),
-            Err(why) => eprintln!("{file}: {}: {why}", r.name),
-        }
+    for (file, ops, ws) in &api_requests {
+        sent.extend(webprobe_core::api_workbench::run_operations(
+            &shared,
+            ops,
+            ws,
+            &mut |line| eprintln!("{file}: {line}"),
+        ));
     }
     vulnerable_js_note(&shared);
     if !sent.is_empty() {

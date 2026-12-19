@@ -23,6 +23,7 @@ mod search_view;
 use search_view::SearchView;
 #[cfg(feature = "agent")]
 mod agent_card;
+mod api_workbench_ui;
 mod dash_view;
 mod event_log_view;
 use dash_view::DashView;

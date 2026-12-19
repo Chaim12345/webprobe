@@ -50,6 +50,16 @@ pub fn specs() -> Vec<ToolSpec> {
             ),
         ),
         ToolSpec::new(
+            "api_operations",
+            "Read an API definition (OpenAPI/Swagger JSON or YAML, Postman collection, SOAP WSDL) and list its operations, the variables in force (a Postman collection's own plus the workspace's) and any {{variable}} no value answers. Nothing is sent.",
+            schema(api_props(), &[]),
+        ),
+        ToolSpec::new(
+            "api_scan_start",
+            "Burp's API-only scan with a Postman-style workspace: each enabled operation is sent in definition order (variables resolved, auth, bulk parameters and headers applied, pre-request and post-response scripts run, so a login's script can hand a token on), then all of them are queued as one audit task. Returns the task id and the run's log.",
+            schema(api_props(), &[]),
+        ),
+        ToolSpec::new(
             "crawl_start",
             "Queue a crawl (site-map discovery, no auditing) from one or more URLs. Returns the task id.",
             schema(
@@ -375,11 +385,124 @@ pub fn specs() -> Vec<ToolSpec> {
     ]
 }
 
+fn api_props() -> Value {
+    json!({
+        "definition": str_prop("the definition document itself"),
+        "definition_path": str_prop("or a path to it on the machine running WebProbe"),
+        "base_url": str_prop("replaces the definition's server URL, e.g. https://api.test/v1"),
+        "workspace": {"type": "object", "description": "the API workspace, as webprobe-headless --api-workspace reads it: {variables: [{name, value, enabled}], auth: {type: none|bearer|basic|api_key, token | username, password | name, value, in_query}, params: \"id=42\\n...\", headers: \"X-A: 1\\n...\", pre_request_script, post_response_script (Postman pm subset), disabled: [operation names]}"},
+        "name": str_prop("task name (api_scan_start)"),
+    })
+}
+
+/// The definition and workspace a call names, loaded.
+fn api_load(
+    args: &Value,
+) -> Result<
+    (
+        Vec<crate::api_workbench::Operation>,
+        crate::api_workbench::ApiWorkspace,
+    ),
+    String,
+> {
+    let text = match (
+        as_str(args.get("definition")),
+        as_str(args.get("definition_path")),
+    ) {
+        (Some(t), _) => t.to_string(),
+        (None, Some(path)) => {
+            webprobe_support::util::read_text_file_capped(std::path::Path::new(path), 32 << 20)
+                .map_err(|e| format!("could not read {path}: {e}"))?
+        }
+        (None, None) => return Err("give definition or definition_path".into()),
+    };
+    let ws: crate::api_workbench::ApiWorkspace = match args.get("workspace") {
+        Some(v) if !v.is_null() => {
+            serde_json::from_value(v.clone()).map_err(|e| format!("workspace: {e}"))?
+        }
+        _ => Default::default(),
+    };
+    crate::api_workbench::load_definition(&text, as_str(args.get("base_url")), &ws)
+        .map_err(|e| e.to_string())
+}
+
+/// An operation's URL, for the scope check.
+fn op_url(op: &crate::api_workbench::Operation) -> String {
+    let p = webprobe_support::util::parse_http(&op.raw);
+    let target = p.first.split_whitespace().nth(1).unwrap_or("/").to_string();
+    let host = webprobe_support::util::get_header(&p.headers, "host").unwrap_or_default();
+    format!(
+        "{}://{host}{target}",
+        if op.https { "https" } else { "http" }
+    )
+}
+
+fn api_operations(_ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let (ops, ws) = match api_load(args) {
+        Ok(r) => r,
+        Err(e) => return ToolOutcome::err(e),
+    };
+    let vars = crate::api_workbench::Vars::from_workspace(&ws);
+    let mut missing: Vec<String> = Vec::new();
+    for op in &ops {
+        for m in crate::api_workbench::unresolved(&String::from_utf8_lossy(&op.raw), &vars) {
+            if !missing.contains(&m) {
+                missing.push(m);
+            }
+        }
+    }
+    let rows: Vec<Value> = ops
+        .iter()
+        .map(|o| {
+            json!({
+                "name": o.name,
+                "url": op_url(o),
+                "enabled": !ws.disabled.contains(&o.name),
+                "has_scripts": !o.pre_request_script.trim().is_empty() || !o.post_response_script.trim().is_empty(),
+            })
+        })
+        .collect();
+    ToolOutcome::ok(
+        json!({
+            "operations": rows,
+            "variables": ws.variables.iter().map(|v| &v.name).collect::<Vec<_>>(),
+            "auth": ws.auth.kind(),
+            "unresolved": missing,
+        })
+        .to_string(),
+    )
+}
+
+fn api_scan_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    let (ops, ws) = match api_load(args) {
+        Ok(r) => r,
+        Err(e) => return ToolOutcome::err(e),
+    };
+    if let Some(op) = crate::api_workbench::enabled(&ops, &ws)
+        .find(|o| !ctx.scope.in_scope_or_unscoped(&op_url(o)))
+    {
+        return ToolOutcome::err(format!("{} ({}) is out of scope", op.name, op_url(op)));
+    }
+    let mut log = Vec::new();
+    let entries = crate::api_workbench::run_operations(ctx.shared, &ops, &ws, &mut |l| log.push(l));
+    if entries.is_empty() {
+        return ToolOutcome::err(format!("no operation could be sent: {}", log.join("; ")));
+    }
+    let name = as_str(args.get("name")).unwrap_or("api scan");
+    let sent = entries.len();
+    let id = tasks::enqueue(ctx.shared, name, TaskKind::Audit(entries));
+    ToolOutcome::ok(
+        json!({"task_id": id, "name": name, "operations_sent": sent, "log": log}).to_string(),
+    )
+}
+
 /// Handle one of [`specs`]' tools; `None` means another module owns the name.
 pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
     let args = &call.args;
     Some(match call.name.as_str() {
         "scan_start" => scan_start(ctx, args),
+        "api_operations" => api_operations(ctx, args),
+        "api_scan_start" => api_scan_start(ctx, args),
         "crawl_start" => crawl_start(ctx, args),
         "discover_content" => discover_content(ctx, args),
         "discover_params" => discover_params(ctx, args),

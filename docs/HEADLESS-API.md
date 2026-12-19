@@ -483,6 +483,83 @@ Limits:
 - A fetcher that returns nothing of what it fetched (blind SSRF) still needs
   the Collaborator check.
 
+## API scans with a Postman-style workspace
+
+`webprobe-headless scan --api-definition FILE` is Burp's API-only scan. Each
+operation of an OpenAPI or Swagger document (JSON or YAML), a Postman
+collection (v2.0 or v2.1) or a SOAP WSDL becomes a request. Each request is
+sent for its baseline and audited. The desktop app has the same scan:
+Dashboard > New scan > API-only scan. Agents have it as the `api_scan_start`
+tool, and `api_operations` lists the operations without sending anything.
+
+Around the definition, a workspace sets up what a tester would set up in
+Postman:
+
+- **Variables.** `{{name}}` anywhere in a request (URL, headers, body, auth)
+  is replaced when the request is sent. Postman's dynamic variables also
+  work: `{{$guid}}`, `{{$randomUUID}}`, `{{$timestamp}}`,
+  `{{$isoTimestamp}}`, `{{$randomInt}}`, `{{$randomEmail}}`. A name no
+  variable answers is left as it is and listed in the log.
+- **Auth.** Bearer token, Basic, or an API key in a header or the query
+  string, applied to every request. Its values may use variables. A
+  collection's own auth, and a folder's or request's, is used when the
+  workspace sets none. A request's `noauth` is kept.
+- **Bulk parameters.** `name=value` or `name:value` lines. Each sets that
+  parameter wherever it appears: the query string, a form body, or a JSON
+  body at any depth. A line starting with `//` or `#` is off.
+- **Bulk headers.** `Name: value` lines, added to every request.
+- **Pre-request and post-response scripts**, in part of Postman's `pm`
+  API. The workspace's scripts run first, then the collection's, then the
+  folders', then the request's own, in definition order. A variable a
+  script sets reaches every request after it, so a login's post-response
+  script can hand its token on. The scripts understand:
+  - `pm.environment`, `pm.variables`, `pm.collectionVariables` and
+    `pm.globals`: `.get`, `.set`, `.unset`, `.has`, `.replaceIn`;
+  - the old `postman.setEnvironmentVariable` family;
+  - `pm.response.json()` (with `.a.b[0]` after it), `.text()`, `.code`,
+    `.status` and `.headers.get()`;
+  - `responseBody`;
+  - `pm.request.headers` `.add`, `.upsert`, `.remove` and `.get`;
+  - `const`, `let` and `var`, template strings, `+`, `===`, `&&`, `||`
+    and `? :`;
+  - `btoa`, `atob`, `encodeURIComponent`, `JSON.parse`, `JSON.stringify`,
+    `Date.now()`, `new Date().toISOString()`, `Math.*` and
+    `crypto.randomUUID()`.
+
+  Not run: `pm.test` and `pm.expect` assertions (counted in the log),
+  `pm.sendRequest`, `if`, loops and functions. A statement that is not
+  understood is skipped and named in the log.
+- **Operations left out**, by name.
+
+| Option | What it does |
+| --- | --- |
+| `--api-workspace FILE` | The workspace as JSON (below). The desktop app saves the same file. |
+| `--api-env FILE` | A Postman environment export, or a JSON object of names to values. Repeatable. |
+| `--api-var NAME=VALUE` | One variable. Repeatable. |
+| `--api-var-env NAME=ENVVAR` | One variable read from an environment variable, so a secret stays off the command line. |
+| `--api-list` | Print the operations' names (`off` after a left-out one) and exit. |
+
+Later options win: the workspace, then each `--api-env`, then each
+`--api-var` and `--api-var-env`. All of them win over a Postman
+collection's own variables.
+
+```json
+{
+  "variables": [{"name": "user", "value": "alice", "enabled": true}],
+  "auth": {"type": "bearer", "token": "{{token}}"},
+  "params": "page=1\nuser_id={{uid}}",
+  "headers": "X-Tenant: acme",
+  "pre_request_script": "pm.request.headers.add({key: 'X-Ts', value: Date.now() + ''})",
+  "post_response_script": "",
+  "disabled": ["DELETE /users/{id}"]
+}
+```
+
+The other auth types are `{"type": "basic", "username": ..., "password":
+...}`, `{"type": "api_key", "name": "X-Api-Key", "value": ..., "in_query":
+false}` and `{"type": "none"}`. Secrets in a workspace file are stored in
+plain text.
+
 ## Connection reuse
 
 By default every scan, Repeater and Intruder request opens its own

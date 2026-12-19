@@ -55,6 +55,9 @@ pub struct DashView {
     /// replaces the definition's server.
     pub new_scan_api_path: String,
     pub new_scan_api_base: String,
+    /// API-only scan: variables, auth, bulk parameters, scripts and the
+    /// operations to include (Postman style).
+    pub api: crate::api_workbench_ui::ApiWorkbenchView,
     /// New scan > Protocol settings (#1027): true is Burp's default "Scan
     /// using HTTP & HTTPS", false "Scan using my specified protocols".
     pub new_scan_both_protocols: bool,
@@ -110,6 +113,7 @@ impl Default for DashView {
             new_scan_type: 0,
             new_scan_api_path: String::new(),
             new_scan_api_base: String::new(),
+            api: Default::default(),
             new_scan_both_protocols: true,
             new_scan_new_pool: false,
             new_scan_pool_concurrency: webprobe_core::net::DEFAULT_SCAN_CONCURRENCY,

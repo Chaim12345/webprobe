@@ -17,6 +17,7 @@ pub use webprobe_engine::agent;
 #[cfg(feature = "agent")]
 pub mod agent_tools;
 pub use webprobe_engine::api_defs;
+pub use webprobe_engine::api_workbench;
 pub use webprobe_engine::audit_plan;
 #[cfg(feature = "agent")]
 pub mod mcp_server;
