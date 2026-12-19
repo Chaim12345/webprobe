@@ -365,6 +365,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "discover_content": bool_prop("brute-force common files and directories on each start URL's site before crawling (WebProbe; off by default)"),
                     "discover_params": bool_prop("guess hidden query parameters on crawled pages and audit the names found (WebProbe; off by default)"),
                     "extended_crawl": bool_prop("static crawl also follows srcset/data-* attributes, script endpoints, source maps, JSON URLs and well-known files (WebProbe; off by default)"),
+                    "parallel_timing": bool_prop("time-based probes run beside the host's other scan requests instead of alone (WebProbe; faster, off by default as in Burp)"),
                     "keep_alive": bool_prop("reuse HTTP/1 connections (Burp's http.http1.enable_keep_alive; off by default)"),
                     "disabled_checks": {"type": "array", "items": {"type": "string"}, "description": "check ids to leave out (replaces the list; [] runs every check), e.g. active.client-side-desync"},
                 }),
@@ -1343,6 +1344,7 @@ fn settings_get(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
             "discover_params": crate::scan_config::shared_config(ctx.shared).lock().crawl.discover_params,
             "extended_crawl": crate::scan_config::shared_config(ctx.shared).lock().crawl.extended_links,
             "keep_alive": crate::scan_config::keep_alive(ctx.shared),
+            "parallel_timing": crate::scan_config::shared_config(ctx.shared).lock().parallel_timing,
             "disabled_checks": crate::scan_config::shared_config(ctx.shared).lock().disabled_checks.iter().cloned().collect::<Vec<_>>(),
             "proxy_port": ctx.shared.listen.proxy_port.load(Ordering::SeqCst),
             "proxy_running": ctx.shared.listen.running.load(Ordering::SeqCst),
@@ -1399,6 +1401,11 @@ fn settings_set(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         crate::scan_config::shared_config(ctx.shared)
             .lock()
             .disabled_checks = ids;
+    }
+    if let Some(on) = args.get("parallel_timing").and_then(Value::as_bool) {
+        crate::scan_config::shared_config(ctx.shared)
+            .lock()
+            .parallel_timing = on;
     }
     if let Some(on) = args.get("keep_alive").and_then(Value::as_bool) {
         crate::scan_config::set_keep_alive(ctx.shared, on);

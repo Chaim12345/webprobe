@@ -227,7 +227,13 @@ impl ScanCtx {
         let key = self.gate_key();
         loop {
             crate::tasks::wait_while_paused(&self.shared);
-            let guard = if exclusive {
+            // With the WebProbe "parallel timing" setting, a timed probe
+            // shares the gate like an ordinary request.
+            let guard = if exclusive
+                && !crate::scan_config::run_config(&self.shared)
+                    .lock()
+                    .parallel_timing
+            {
                 gate.exclusive(&key)
             } else {
                 gate.shared(&key)

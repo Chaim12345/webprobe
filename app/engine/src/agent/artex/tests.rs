@@ -422,7 +422,7 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
     // under load can be after a later `settings_set`.
     let set = call(
         "settings_set",
-        json!({"speed": 2, "concurrency": 3, "keep_alive": true}),
+        json!({"speed": 2, "concurrency": 3, "keep_alive": true, "parallel_timing": true}),
     );
     assert_eq!(set["ok"], true, "{set}");
     let settings = set["content"]
@@ -433,6 +433,7 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
     assert_eq!(settings["speed"], 2);
     assert_eq!(settings["concurrency"], 3);
     assert_eq!(settings["keep_alive"], true);
+    assert_eq!(settings["parallel_timing"], true);
     assert!(crate::scan_config::keep_alive(&shared));
     let set = call(
         "settings_set",

@@ -180,3 +180,39 @@ fn dynamic_analysis_off_runs_no_dom_probe() {
         Duration::from_secs(1)
     );
 }
+
+/// With the WebProbe "parallel timing" setting, an ordinary request is not
+/// held back by a timed probe to the same host.
+#[test]
+fn with_parallel_timing_an_ordinary_request_goes_beside_a_timed_probe() {
+    let (port, log) = server();
+    let shared = crate::net::Shared::in_memory();
+    crate::scan_config::shared_config(&shared)
+        .lock()
+        .parallel_timing = true;
+    let timed_cx = ctx(&shared, port);
+    let other_cx = ctx(&shared, port);
+    let timed = std::thread::spawn(move || {
+        let raw = format!("GET /slow HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+        let (up, probe) = timed_cx.exchange_timed(raw.as_bytes(), Duration::from_secs(5));
+        assert!(up.resp.is_some());
+        assert!(probe.elapsed_ms >= 400, "{probe:?}");
+    });
+    std::thread::sleep(Duration::from_millis(100));
+    let raw = format!("GET /fast HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    assert!(other_cx.exchange(raw.as_bytes()).resp.is_some());
+    timed.join().unwrap();
+    let log = log.lock().unwrap();
+    let slow = log
+        .iter()
+        .find(|r| r.0.contains("/slow"))
+        .expect("slow seen");
+    let fast = log
+        .iter()
+        .find(|r| r.0.contains("/fast"))
+        .expect("fast seen");
+    assert!(
+        fast.1 < slow.2,
+        "the ordinary request waited for the timed probe"
+    );
+}
