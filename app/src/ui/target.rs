@@ -39,37 +39,45 @@ fn discover_body(app: &mut App, ui: &mut Ui) {
     ui.add_space((hero.bottom() - hero_text.response.rect.bottom()).max(0.0) + 24.0);
     // Each card is a control that does what it names (#272).
     let mut picked = None;
-    ui.horizontal(|ui| {
-        for (i, (glyph, title, sub)) in [
-            (
-                theme::icon::BOOK_OPEN,
-                "Documentation",
-                "Burp Suite desktop documentation (opens the browser)",
-            ),
-            (
-                theme::icon::KEYBOARD,
-                "Keyboard shortcuts",
-                "Settings > Hotkeys",
-            ),
-            (theme::icon::TERMINAL, "Command palette", "Ctrl+K"),
-        ]
-        .into_iter()
-        .enumerate()
-        {
-            ui.add_space(40.0);
-            ui.label(RichText::new(glyph).size(28.0).color(theme::ink_dim()));
-            ui.vertical(|ui| {
-                if ui
-                    .link(RichText::new(title).strong().size(13.0).color(theme::ink()))
-                    .clicked()
-                {
-                    picked = Some(i);
-                }
-                ui.label(RichText::new(sub).size(12.0).color(theme::ink_faint()));
-            });
-            ui.add_space(60.0);
-        }
-    });
+    // Wrapped, so a narrow window moves a card to the next line instead of
+    // widening the page past the window (that pushed the setup panel's
+    // Hide button off the right edge, #1639).
+    ui.with_layout(
+        egui::Layout::left_to_right(egui::Align::Min).with_main_wrap(true),
+        |ui| {
+            for (i, (glyph, title, sub)) in [
+                (
+                    theme::icon::BOOK_OPEN,
+                    "Documentation",
+                    "Burp Suite desktop documentation (opens the browser)",
+                ),
+                (
+                    theme::icon::KEYBOARD,
+                    "Keyboard shortcuts",
+                    "Settings > Hotkeys",
+                ),
+                (theme::icon::TERMINAL, "Command palette", "Ctrl+K"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Min), |ui| {
+                    ui.add_space(40.0);
+                    ui.label(RichText::new(glyph).size(28.0).color(theme::ink_dim()));
+                    ui.vertical(|ui| {
+                        if ui
+                            .link(RichText::new(title).strong().size(13.0).color(theme::ink()))
+                            .clicked()
+                        {
+                            picked = Some(i);
+                        }
+                        ui.label(RichText::new(sub).size(12.0).color(theme::ink_faint()));
+                    });
+                    ui.add_space(60.0);
+                });
+            }
+        },
+    );
     match picked {
         Some(0) => ui.ctx().open_url(egui::OpenUrl::new_tab(
             "https://portswigger.net/burp/documentation/desktop",

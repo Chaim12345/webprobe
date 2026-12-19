@@ -242,10 +242,15 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
             _ => "Word",
         };
         let title = format!(
-            "{unit_name} compare of #{} and #{} ({} differences)",
+            "{unit_name} compare of #{} and #{} ({} {})",
             a + 1,
             b + 1,
-            result.differences
+            result.differences,
+            if result.differences == 1 {
+                "difference"
+            } else {
+                "differences"
+            }
         );
         egui::Window::new(title.clone())
             .default_pos(crate::theme::window_pos(ui.ctx()))

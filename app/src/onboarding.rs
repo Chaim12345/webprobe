@@ -125,26 +125,43 @@ pub fn panel(app: &mut App, ui: &mut Ui) -> bool {
     let checks = checks(app);
     let done = checks.iter().filter(|c| c.done).count();
 
+    // The button is laid out first, from the right, so a narrow window
+    // shortens the labels instead of clipping the button's text.
+    // At most as wide as what is on screen, so the button stays visible
+    // even when something above widened the page.
+    let width = ui
+        .available_width()
+        .min(ui.clip_rect().right() - ui.cursor().left())
+        .max(80.0);
     let hide = ui
-        .horizontal(|ui| {
-            ui.label(
-                RichText::new("Set up WebProbe")
-                    .size(14.0)
-                    .strong()
-                    .color(theme::ink()),
-            );
-            ui.add_space(6.0);
-            ui.label(
-                RichText::new(format!("{}/{} steps done", done, checks.len()))
-                    .size(12.0)
-                    .color(if done == checks.len() {
-                        c(theme::GOOD)
-                    } else {
-                        theme::ink_dim()
-                    }),
-            );
+        .allocate_ui(egui::vec2(width, 22.0), |ui| {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.small_button("Hide").clicked()
+                let hide = ui.small_button("Hide").clicked();
+                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new("Set up WebProbe")
+                                .size(14.0)
+                                .strong()
+                                .color(theme::ink()),
+                        )
+                        .truncate(),
+                    );
+                    ui.add_space(6.0);
+                    ui.add(
+                        egui::Label::new(
+                            RichText::new(format!("{}/{} steps done", done, checks.len()))
+                                .size(12.0)
+                                .color(if done == checks.len() {
+                                    c(theme::GOOD)
+                                } else {
+                                    theme::ink_dim()
+                                }),
+                        )
+                        .truncate(),
+                    );
+                });
+                hide
             })
             .inner
         })
