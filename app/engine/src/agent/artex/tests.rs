@@ -444,6 +444,7 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
         "discover_content",
         "discover_params",
         "scan_ports",
+        "discover_vhosts",
         "scan_status",
         "scan_pause",
         "scan_resume",
@@ -1244,4 +1245,59 @@ fn scan_ports_finds_a_web_port() {
     let content: serde_json::Value = out["content"].as_str().unwrap().parse().unwrap();
     assert_eq!(content["open"][0]["service"], "http", "{content}");
     assert_eq!(content["open"][0]["url"], format!("{origin}/"), "{content}");
+}
+
+/// `discover_vhosts` finds a name-based site on a local server and refuses
+/// an out-of-scope URL.
+#[test]
+fn discover_vhosts_finds_a_hidden_site() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let body = if req.contains("Host: dev.example.test\r\n") {
+                    "<h1>Developer portal</h1><p>build 7</p>"
+                } else {
+                    "<p>default</p>"
+                };
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    let shared = Shared::in_memory();
+    let origin = format!("http://127.0.0.1:{port}");
+    let denied = super::catalog::call(
+        &shared,
+        1,
+        "test",
+        "goal",
+        std::slice::from_ref(&origin),
+        "discover_vhosts",
+        json!({"url": "http://elsewhere.test/", "domain": "example.test"}),
+    );
+    assert_eq!(denied["ok"], false, "{denied}");
+    let out = super::catalog::call(
+        &shared,
+        1,
+        "test",
+        "goal",
+        std::slice::from_ref(&origin),
+        "discover_vhosts",
+        json!({"url": format!("{origin}/"), "domain": "example.test",
+            "words": ["www", "dev", "mail"]}),
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    let content: serde_json::Value = out["content"].as_str().unwrap().parse().unwrap();
+    assert_eq!(content["hosts"][0]["host"], "dev.example.test", "{content}");
+    assert_eq!(content["hosts"].as_array().unwrap().len(), 1, "{content}");
 }
