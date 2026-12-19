@@ -154,6 +154,29 @@ pub fn specs() -> Vec<ToolSpec> {
             ),
         ),
         ToolSpec::new(
+            "fuzz",
+            "Keyword fuzzing (ffuf style): every FUZZ in a URL, headers or body is replaced by each word, requests go out in parallel, and answers are kept by status, size, words, lines or regex; auto_calibrate drops answers shaped like nonsense words' (soft 404s).",
+            schema(
+                json!({
+                    "url": str_prop("URL with FUZZ, e.g. https://host/FUZZ or https://host/api?id=FUZZ"),
+                    "method": str_prop("HTTP method (default GET)"),
+                    "headers": arr_prop("extra headers as 'Name: value'; may contain FUZZ", "string"),
+                    "data": str_prop("request body; may contain FUZZ"),
+                    "words": arr_prop("the words", "string"),
+                    "threads": int_prop("requests at once, 1-512 (default 40)"),
+                    "max_requests": int_prop("request cap; 0 or absent means none"),
+                    "match_status": arr_prop("keep only these statuses (default: all but 404)", "integer"),
+                    "filter_status": arr_prop("drop these statuses", "integer"),
+                    "filter_size": arr_prop("drop these body sizes", "integer"),
+                    "filter_words": arr_prop("drop these word counts", "integer"),
+                    "match_regex": str_prop("keep only answers matching this regex"),
+                    "filter_regex": str_prop("drop answers matching this regex"),
+                    "auto_calibrate": bool_prop("drop soft-404 shapes found with nonsense words (default true)"),
+                }),
+                &["url", "words"],
+            ),
+        ),
+        ToolSpec::new(
             "scan_status",
             "One task's progress by id, or every task when no id is given.",
             schema(json!({"id": int_prop("task id")}), &[]),
@@ -321,6 +344,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "discover_vhosts" => discover_vhosts(ctx, args),
         "identify_technologies" => identify_technologies(ctx, args),
         "js_recon" => js_recon(ctx, args),
+        "fuzz" => fuzz(ctx, args),
         "scan_status" => scan_status(ctx, args),
         "scan_pause" => task_control(ctx, args, "pause"),
         "scan_resume" => task_control(ctx, args, "resume"),
@@ -742,6 +766,68 @@ fn js_recon(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         return ToolOutcome::err("js_recon needs origin or urls".into());
     };
     ToolOutcome::ok(serde_json::to_string(&recon).unwrap_or_default())
+}
+
+fn fuzz(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    use crate::fuzz::{self as fz, Filters, FuzzConfig};
+    let Some(url) = as_str(args.get("url")) else {
+        return ToolOutcome::err("fuzz needs url".into());
+    };
+    if !ctx
+        .scope
+        .in_scope_or_unscoped(&url.replace(fz::KEYWORD, "x"))
+    {
+        return ToolOutcome::err(format!("{url} is out of scope"));
+    }
+    let words = string_list(args.get("words"));
+    if words.is_empty() {
+        return ToolOutcome::err("fuzz needs words".into());
+    }
+    let headers = string_list(args.get("headers"));
+    let (origin, template) = match fz::template_from(
+        url,
+        as_str(args.get("method")).unwrap_or("GET"),
+        &headers,
+        as_str(args.get("data")),
+    ) {
+        Ok(t) => t,
+        Err(e) => return ToolOutcome::err(e.0),
+    };
+    let ids = |k: &str| id_list(args.get(k));
+    let cfg = FuzzConfig {
+        words,
+        threads: as_u64(args.get("threads")).unwrap_or(40).clamp(1, 512) as usize,
+        rate_limit: 0,
+        max_requests: as_u64(args.get("max_requests")).unwrap_or(0) as usize,
+        auto_calibrate: args
+            .get("auto_calibrate")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        filters: Filters {
+            match_status: ids("match_status").into_iter().map(|n| n as u16).collect(),
+            filter_status: ids("filter_status").into_iter().map(|n| n as u16).collect(),
+            filter_size: ids("filter_size").into_iter().map(|n| n as usize).collect(),
+            filter_words: ids("filter_words")
+                .into_iter()
+                .map(|n| n as usize)
+                .collect(),
+            filter_lines: Vec::new(),
+            match_regex: as_str(args.get("match_regex")).map(str::to_string),
+            filter_regex: as_str(args.get("filter_regex")).map(str::to_string),
+        },
+    };
+    match fz::run_on(ctx.shared.clone(), &origin, &template, &cfg, ctx.cancel) {
+        Ok(done) => ToolOutcome::ok(
+            json!({
+                "results": done.hits,
+                "requests_sent": done.sent,
+                "calibration": done.calibrated,
+                "stopped": done.stopped,
+            })
+            .to_string(),
+        ),
+        Err(e) => ToolOutcome::err(e.0),
+    }
 }
 
 fn task_json(task: &webprobe_support::tasks::ScanTask) -> Value {

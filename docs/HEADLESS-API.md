@@ -266,6 +266,23 @@ masked (first and last four characters). The desktop and the agent tool
 command line and the agent tool also fetch the scripts each page loads, up
 to 200 responses (`--no-scripts` turns that off).
 
+## Keyword fuzzing
+
+`webprobe-headless fuzz` and the `fuzz` agent tool work like ffuf. Every
+`FUZZ` in the URL, headers (`-H`) or body (`-d`) is replaced by each word
+(percent-encoded in the request line), or every `FUZZ` in a saved request
+(`--request FILE [--https]`). Requests go out in parallel and answers are
+kept or dropped with ffuf's flags:
+- `--mc` keeps only these statuses (default: all but 404)
+- `--fc`, `--fs`, `--fw`, `--fl` drop by status, size, words or lines
+- `--mr`, `--fr` keep or drop by regular expression
+
+`--ac` (on by default in the agent tool) auto-calibrates: four nonsense
+words go out first, and a size, or else a word count, that they share is
+filtered as a soft 404. Other flags: `-t` threads (40), `--rate` requests per
+second, `--max-requests`, `--json`. The desktop covers the same ground in
+Intruder.
+
 ## Not covered yet
 
 `logger_rows` reads the tool traffic a window-less instance keeps (the last

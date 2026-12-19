@@ -447,6 +447,7 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
         "discover_vhosts",
         "identify_technologies",
         "js_recon",
+        "fuzz",
         "scan_status",
         "scan_pause",
         "scan_resume",
@@ -1388,4 +1389,53 @@ fn js_recon_reads_captured_scripts() {
         content["secrets"][0]["kind"], "AWS access key id",
         "{content}"
     );
+}
+
+/// `fuzz` finds a page among soft 404s on a local server.
+#[test]
+fn fuzz_finds_a_page_among_soft_404s() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let body = if path == "/backup" {
+                    "<h1>Index of /backup</h1>".to_string()
+                } else {
+                    format!("<p>No page called {path} here</p>")
+                };
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    let shared = Shared::in_memory();
+    let origin = format!("http://127.0.0.1:{port}");
+    let out = super::catalog::call(
+        &shared,
+        1,
+        "test",
+        "goal",
+        std::slice::from_ref(&origin),
+        "fuzz",
+        json!({"url": format!("{origin}/FUZZ"), "words": ["a", "bb", "backup", "cccc"]}),
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    let content: serde_json::Value = out["content"].as_str().unwrap().parse().unwrap();
+    let words: Vec<&str> = content["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["word"].as_str())
+        .collect();
+    assert_eq!(words, vec!["backup"], "{content}");
 }
