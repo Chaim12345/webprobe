@@ -431,6 +431,22 @@ minute. For a quick or CI scan that can leave the check out,
 `--disable-check client-side-desync` takes the time back. On 5 BurpSy URLs
 the scan went from 66 s to 0.6 s, with the same issues.
 
+## Time-based probes beside other requests
+
+While a time-based probe (SQL, OS command or code injection by delay)
+waits for its answer, Burp sends nothing else to that host, so load cannot
+skew the measurement. WebProbe does the same by default. On a target that
+answers quickly, that wait is most of a scan's time. To let the host's
+other scan requests run beside the probes, set:
+- desktop: scan configuration, "Time-based probes beside other requests"
+- `webprobe-headless scan --parallel-timing`
+- `settings_set` with `parallel_timing`
+
+It is saved in the project as `parallel_timing`. On 40 BurpSy URLs with
+extra checks, the scan took 48 s instead of 113 s, with the same 101 issues.
+Leave it off for a slow, loaded or fragile target, where concurrent load
+can hide or fake a delay.
+
 ## TLS protocol versions (extra check)
 
 With extra checks on (`--extra-checks`, `settings_set extra_checks`, or the

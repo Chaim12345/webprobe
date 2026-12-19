@@ -26,6 +26,10 @@ pub struct ProjectScanner {
     /// Check ids switched off in the scan configuration.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disabled_checks: Vec<String>,
+    /// WebProbe: time-based probes run beside the host's other requests
+    /// instead of alone (off: Burp's behaviour).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub parallel_timing: bool,
     /// S-04: "Use static JavaScript analysis" (off unless turned on).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub static_js_analysis: bool,
@@ -528,6 +532,7 @@ impl Default for ProjectScanner {
             concurrency: None,
             resource_pool: None,
             disabled_checks: Vec::new(),
+            parallel_timing: false,
             static_js_analysis: false,
             static_js_seconds: None,
             disabled_insertion_points: Vec::new(),
@@ -736,6 +741,12 @@ pub const NESTED_LABEL: &str = "Use nested insertion points";
 pub struct ScanConfig {
     /// Check ids (see `scan::check_catalogue`) that do not run.
     pub disabled_checks: BTreeSet<String>,
+    /// WebProbe only: time-based probes do not take the host's timing gate
+    /// alone, so the host's other scan requests keep going beside them.
+    /// Off by default: Burp sends nothing else to a host while a timed
+    /// probe is in flight, which keeps the measurement clean on a slow or
+    /// loaded target.
+    pub parallel_timing: bool,
     /// S-04: "Use static JavaScript analysis". Off unless the user turns
     /// it on (Burp's `use_static_analysis`); it gates every check whose id
     /// starts with [`webprobe_js_static::js_static::report::ID_PREFIX`].
@@ -962,6 +973,7 @@ impl Default for ScanConfig {
     fn default() -> Self {
         ScanConfig {
             disabled_checks: BTreeSet::new(),
+            parallel_timing: false,
             static_js: false,
             static_js_seconds: webprobe_js_static::js_static::report::DEFAULT_SECONDS,
             disabled_insertion: BTreeSet::new(),
@@ -1069,6 +1081,7 @@ impl ScanConfig {
         let d = CrawlLimits::default();
         ScanConfig {
             disabled_checks: s.disabled_checks.iter().cloned().collect(),
+            parallel_timing: s.parallel_timing,
             static_js: s.static_js_analysis,
             static_js_seconds: s
                 .static_js_seconds
@@ -1134,6 +1147,7 @@ impl ScanConfig {
     /// Write this configuration into a project's scanner section.
     pub fn save_into(&self, s: &mut ProjectScanner) {
         s.disabled_checks = self.disabled_checks.iter().cloned().collect();
+        s.parallel_timing = self.parallel_timing;
         s.static_js_analysis = self.static_js;
         s.static_js_seconds = Some(self.static_js_seconds)
             .filter(|n| *n != webprobe_js_static::js_static::report::DEFAULT_SECONDS);
@@ -1538,6 +1552,7 @@ mod tests {
     fn round_trips_through_a_project_file() {
         let mut c = ScanConfig::default();
         c.disabled_checks.insert("passive.ssn-disclosed".into());
+        c.parallel_timing = true;
         c.disabled_insertion.insert("header".into());
         c.disabled_insertion.insert(NESTED_KEY.into());
         c.crawl = CrawlLimits {

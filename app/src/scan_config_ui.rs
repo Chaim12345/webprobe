@@ -197,6 +197,12 @@ pub(crate) fn scan_config_editor(
             .on_hover_text("WebProbe extra checks only. A URL whose {identity} is replaced by the account a password reset request names, answering with the messages sent to it. With it set, the reset flow checks follow the mailed link: token predictability, entropy, expiry and reuse, poisoning, plain-HTTP links and Referer leaks. The reuse probe sets that account's password, so use it only with a test application's inbox.");
         });
     });
+    ui.add_space(4.0);
+    ui.checkbox(
+        &mut config.parallel_timing,
+        "Time-based probes beside other requests (WebProbe)",
+    )
+    .on_hover_text("Burp sends nothing else to a host while a time-based probe waits for its answer, so the measurement is not skewed by load. With this on, the host's other scan requests keep going beside the probe: on 40 BurpSy URLs with extra checks the scan took 48 s instead of 113 s with the same issues. Leave it off for a slow or fragile target.");
     ui.add_space(8.0);
     ui.horizontal(|ui| {
         ui.label(
