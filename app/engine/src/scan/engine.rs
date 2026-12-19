@@ -1550,6 +1550,19 @@ fn crawl_run(
             return;
         }
     }
+    if !audit_only
+        && !crawl_only
+        && crate::scan_config::run_config(shared)
+            .lock()
+            .crawl
+            .discover_params
+    {
+        let found = guessed_param_items(shared, &pending, &mut audited);
+        pending.extend(found);
+        if shared.scan.run().stop.load(Ordering::SeqCst) {
+            return;
+        }
+    }
     if !crawl_only && !audit_items(shared, pending, collect_gen) {
         return;
     }
@@ -1611,6 +1624,77 @@ fn discovered_content_items(
             let (items, pages) = crate::crawl::crawl_expanding_in(shared, &url, false, memory);
             expanded.extend(pages);
             out.extend(first_seen_items(audited, items));
+        }
+    }
+    out
+}
+
+/// Pages the parameter guess runs on per scan.
+const DISCOVER_PARAMS_MAX_PAGES: usize = 50;
+/// Requests the parameter guess may send per page.
+const DISCOVER_PARAMS_MAX_REQUESTS: usize = 400;
+
+/// Crawl setting "Guess hidden parameters before auditing" (WebProbe):
+/// Param Miner-style guessing of query parameter names on each distinct
+/// successful GET page, and for a page where names are found, the page
+/// again with them added, to be audited as an item of its own.
+fn guessed_param_items(
+    shared: &Arc<Shared>,
+    items: &[HistEntry],
+    audited: &mut std::collections::BTreeSet<String>,
+) -> Vec<HistEntry> {
+    use crate::param_discovery as pd;
+    let mut pages = std::collections::BTreeSet::new();
+    let words: Vec<String> = pd::default_param_words()
+        .iter()
+        .map(|w| w.to_string())
+        .collect();
+    let mut out = Vec::new();
+    let mut tried = 0;
+    for e in items {
+        if tried >= DISCOVER_PARAMS_MAX_PAGES || shared.scan.run().stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let ok = e.method == "GET" && e.status.starts_with('2');
+        let page = (
+            e.https,
+            e.host.clone(),
+            e.port,
+            e.path.split('?').next().unwrap_or("/").to_string(),
+        );
+        if !ok || !pages.insert(page) {
+            continue;
+        }
+        tried += 1;
+        let origin = format!(
+            "{}://{}:{}",
+            if e.https { "https" } else { "http" },
+            e.host,
+            e.port
+        );
+        let cfg = pd::ParamConfig {
+            words: words.clone(),
+            max_requests: DISCOVER_PARAMS_MAX_REQUESTS,
+            ..Default::default()
+        };
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let Ok(run) = pd::run_on(shared.clone(), &origin, &e.req_raw, &cfg, &stop) else {
+            continue;
+        };
+        if run.hits.is_empty() {
+            continue;
+        }
+        let names: Vec<&str> = run.hits.iter().map(|h| h.name.as_str()).collect();
+        let values: Vec<String> = names.iter().map(|_| "1".to_string()).collect();
+        let req = pd::inject(&e.req_raw, pd::ParamLocation::Query, &names, &values);
+        shared.event(
+            Level::Info,
+            "crawl.params.found",
+            "Hidden parameters found before auditing",
+            &[Field::Count("names", names.len() as u64)],
+        );
+        if let Ok(item) = crate::crawl::fetch_request(shared, e.https, &req) {
+            out.extend(first_seen_items(audited, vec![item]));
         }
     }
     out

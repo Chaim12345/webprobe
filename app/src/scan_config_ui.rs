@@ -55,6 +55,11 @@ pub(crate) fn scan_config_editor(
         "Discover content before crawling (WebProbe)",
     )
     .on_hover_text("Brute-force the commonest file and directory names on each start URL's site (feroxbuster style) and crawl what is found too. Burp does not do this.");
+    ui.checkbox(
+        &mut config.crawl.discover_params,
+        "Guess hidden parameters before auditing (WebProbe)",
+    )
+    .on_hover_text("Try thousands of common query parameter names on each crawled page (Param Miner / x8 style) and audit the names that change the answer. Burp does not do this.");
     ui.horizontal(|ui| {
         ui.label("JavaScript crawl engine");
         const AUTO: &str = "Automatic (Obscura if installed, else Chromium)";

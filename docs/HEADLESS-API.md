@@ -357,6 +357,19 @@ get audited too. Where to set it:
 
 It is saved in the project as `crawl_discover_content`.
 
+A second WebProbe crawl setting, **Guess hidden parameters before
+auditing** (off by default), runs the `params` engine on each distinct
+successful GET page the crawl found: up to 50 pages, and up to 400
+requests per page, with the bundled 6,453 names. For a page where names
+are found, the page is fetched again with those names added (value `1`),
+and that request is audited as an item of its own, so the hidden
+parameters get insertion points. Where to set it:
+- desktop: the same crawl options
+- `webprobe-headless scan --discover-params`
+- `settings_set` with `discover_params`
+
+It is saved in the project as `crawl_discover_params`.
+
 ## Not covered yet
 
 `logger_rows` reads the tool traffic a window-less instance keeps (the last
