@@ -257,6 +257,71 @@ impl ToolJob {
         )
     }
 
+    /// Recon of one site: technologies, endpoints and secrets in its page
+    /// and scripts, and a quick content pass.
+    pub fn recon_site(shared: std::sync::Arc<crate::net::Shared>, origin: &str) -> Self {
+        use webprobe_core::recon as rc;
+        let url = format!("{}/", origin.trim_end_matches('/'));
+        let u = url.clone();
+        Self::start(
+            format!("Recon of {url}"),
+            format!("Recon | {url}"),
+            "Finding",
+            move |stop| {
+                let cfg = rc::ReconConfig {
+                    discover: true,
+                    ..Default::default()
+                };
+                match rc::run_on(shared, &u, &cfg, &|_| true, stop) {
+                    Ok(r) => {
+                        let mut rows: Rows = Vec::new();
+                        for h in &r.hosts {
+                            rows.push((
+                                h.url.clone(),
+                                format!(
+                                    "{} {}",
+                                    h.status.map_or("-".to_string(), |s| s.to_string()),
+                                    h.title.clone().unwrap_or_default()
+                                ),
+                            ));
+                            for t in &h.technologies {
+                                rows.push((
+                                    h.url.clone(),
+                                    format!(
+                                        "Technology: {}{} ({})",
+                                        t.name,
+                                        t.version
+                                            .as_ref()
+                                            .map(|v| format!(" {v}"))
+                                            .unwrap_or_default(),
+                                        t.evidence
+                                    ),
+                                ));
+                            }
+                            for e in &h.endpoints {
+                                rows.push((h.url.clone(), format!("Endpoint: {e}")));
+                            }
+                            for x in &h.secrets {
+                                rows.push((
+                                    x.source.clone(),
+                                    format!("Secret: {} {}", x.kind, x.masked),
+                                ));
+                            }
+                            for c in &h.content {
+                                rows.push((h.url.clone(), format!("Content: {c}")));
+                            }
+                        }
+                        if rows.is_empty() {
+                            rows.push((u.clone(), "No answer from the site.".into()));
+                        }
+                        rows
+                    }
+                    Err(e) => vec![(u.clone(), e.to_string())],
+                }
+            },
+        )
+    }
+
     /// TCP port scan (RustScan style) of `origin`'s host.
     pub fn scan_ports(shared: std::sync::Arc<crate::net::Shared>, origin: &str) -> Self {
         use webprobe_core::port_scan as ps;
@@ -848,6 +913,14 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             .clicked()
         {
             app.eng.job = Some(ToolJob::scan_ports(app.shared.clone(), origin));
+            ui.close();
+        }
+        if ui
+            .add_enabled(app.eng.job.is_none(), egui::Button::new("Recon this site"))
+            .on_hover_text("Technologies, endpoints and secrets in this site's page and scripts, and a quick content discovery pass, in one run")
+            .clicked()
+        {
+            app.eng.job = Some(ToolJob::recon_site(app.shared.clone(), origin));
             ui.close();
         }
         if ui

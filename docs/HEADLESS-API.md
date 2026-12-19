@@ -319,6 +319,29 @@ third party; the probes go to the subdomains themselves. Options:
 The agent tool refuses an out-of-scope domain and drops probe results for
 sites outside scope.
 
+## Recon pipeline
+
+`webprobe-headless recon DOMAIN|URL`, the `recon` agent tool and the
+desktop's site-map item **Engagement tools > Recon this site** chain the
+recon tools the way a subfinder | httpx | wappalyzer | linkfinder |
+feroxbuster pipeline does:
+1. For a domain, subdomains come from certificate-transparency logs and are
+   resolved and probed, as in `subdomains`. `--no-subdomains` probes only
+   the domain itself. A URL skips this step.
+2. Each live site (up to `--max-hosts`, default 50; 8 at once, `--threads`)
+   has its page fetched. Technologies are fingerprinted from the page and
+   its same-site scripts, and the page and up to 20 scripts are read for
+   endpoints and masked secrets.
+3. With `--discover`, each site gets a quick content pass: the 700
+   commonest directory names and 300 commonest file names from the bundled
+   lists, two levels deep, capped at `--discover-max-requests` (default
+   2000; 0 means no cap). The desktop item always runs this pass.
+
+**A domain is sent to Cert Spotter and crt.sh**, as in `subdomains`; a URL
+sends nothing to a third party. The agent tool refuses an out-of-scope
+target and looks only at live sites in scope. `--json` prints the whole
+report.
+
 ## Not covered yet
 
 `logger_rows` reads the tool traffic a window-less instance keeps (the last
@@ -396,6 +419,7 @@ optional `delay_ms` between them).
 | `prove_goal` | Mark one goal met, citing the evidence node id. |
 | `proxy_start` | Start the proxy listener on 127.0.0.1, or move a running one to another port. Port 0 asks the system for a free port. Returns the port it listens on. |
 | `proxy_status` | Whether the proxy listener is running, its port, whether interception is on and how many items are held. |
+| `recon` | Subdomains, live sites, technologies, endpoints, secrets and (optionally) content in one run. A domain is sent to Cert Spotter and crt.sh. |
 | `record_fact` | Write one exploration fact back to the graph (summary + detail + confidence + evidence). |
 | `repeater_create` | Create a Repeater tab with a raw request. Returns the tab id. |
 | `repeater_delete` | Delete a Repeater tab by id. |

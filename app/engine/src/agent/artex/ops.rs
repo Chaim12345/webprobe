@@ -200,6 +200,20 @@ pub fn specs() -> Vec<ToolSpec> {
             ),
         ),
         ToolSpec::new(
+            "recon",
+            "One-shot recon of a domain or URL (subfinder | httpx | wappalyzer | linkfinder | feroxbuster pipeline): for a domain, certificate-transparency names are resolved and probed; each live, in-scope site is fingerprinted and its page and scripts read for endpoints and masked secrets, and with discover on its content is brute-forced. A domain is sent to Cert Spotter and crt.sh.",
+            schema(
+                json!({
+                    "target": str_prop("a domain (example.com) or a URL (https://example.com/)"),
+                    "subdomains": bool_prop("enumerate subdomains of a domain (default true)"),
+                    "discover": bool_prop("brute-force content on each live site (default false)"),
+                    "max_hosts": int_prop("most live sites to look at (default 50)"),
+                    "discover_max_requests": int_prop("request cap per site for content discovery (default 2000)"),
+                }),
+                &["target"],
+            ),
+        ),
+        ToolSpec::new(
             "scan_status",
             "One task's progress by id, or every task when no id is given.",
             schema(json!({"id": int_prop("task id")}), &[]),
@@ -370,6 +384,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "fuzz" => fuzz(ctx, args),
         "bypass_forbidden" => bypass_forbidden(ctx, args),
         "enumerate_subdomains" => enumerate_subdomains(ctx, args),
+        "recon" => recon(ctx, args),
         "scan_status" => scan_status(ctx, args),
         "scan_pause" => task_control(ctx, args, "pause"),
         "scan_resume" => task_control(ctx, args, "resume"),
@@ -922,6 +937,62 @@ fn enumerate_subdomains(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
                 json!({"domain": done.domain, "subdomains": found, "sources": done.sources})
                     .to_string(),
             )
+        }
+        Err(e) => ToolOutcome::err(e.0),
+    }
+}
+
+fn recon(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    use crate::recon::{self as rc, ReconConfig};
+    let Some(target) = as_str(args.get("target")) else {
+        return ToolOutcome::err("recon needs target".into());
+    };
+    let probe = if target.contains("://") {
+        target.to_string()
+    } else {
+        format!("https://{target}/")
+    };
+    if !ctx.scope.in_scope_or_unscoped(&probe)
+        && !ctx
+            .scope
+            .in_scope_or_unscoped(&probe.replacen("https://", "http://", 1))
+    {
+        return ToolOutcome::err(format!("{target} is out of scope"));
+    }
+    let d = ReconConfig::default();
+    let num = |k: &str, dflt: usize| {
+        args.get(k)
+            .and_then(Value::as_u64)
+            .map_or(dflt, |v| v as usize)
+    };
+    let cfg = ReconConfig {
+        subdomains: args
+            .get("subdomains")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+        discover: args
+            .get("discover")
+            .and_then(Value::as_bool)
+            .unwrap_or(false),
+        max_hosts: num("max_hosts", d.max_hosts).clamp(1, 500),
+        discover_max_requests: num("discover_max_requests", d.discover_max_requests),
+        ..d
+    };
+    let scope = &ctx.scope;
+    let in_scope = |u: &str| scope.in_scope_or_unscoped(u);
+    match rc::run_on(ctx.shared.clone(), target, &cfg, &in_scope, ctx.cancel) {
+        Ok(mut r) => {
+            for s in &mut r.subdomains {
+                if s.url
+                    .as_deref()
+                    .is_some_and(|u| !scope.in_scope_or_unscoped(u))
+                {
+                    s.url = None;
+                    s.status = None;
+                    s.title = None;
+                }
+            }
+            ToolOutcome::ok(serde_json::to_string(&r).unwrap_or_default())
         }
         Err(e) => ToolOutcome::err(e.0),
     }

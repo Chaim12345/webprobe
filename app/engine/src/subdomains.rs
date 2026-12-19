@@ -182,7 +182,7 @@ pub fn passive(domain: &str, fetch: &Fetch<'_>) -> (BTreeSet<String>, Vec<String
     (all, notes)
 }
 
-fn title_of(body: &[u8]) -> Option<String> {
+pub(crate) fn title_of(body: &[u8]) -> Option<String> {
     let text = String::from_utf8_lossy(&body[..body.len().min(64 * 1024)]);
     let low = text.to_ascii_lowercase();
     let i = low.find("<title")?;

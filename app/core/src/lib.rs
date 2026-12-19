@@ -39,6 +39,7 @@ pub use webprobe_engine::js_recon;
 pub use webprobe_engine::mr_script;
 pub use webprobe_engine::param_discovery;
 pub use webprobe_engine::port_scan;
+pub use webprobe_engine::recon;
 pub use webprobe_engine::subdomains;
 pub use webprobe_engine::tech_detect;
 pub use webprobe_engine::vhost_discovery;
