@@ -22,7 +22,7 @@ One run logged 17 such exceptions, all from `$where`. A request that triggers on
 | Input returned in response (reflected) | 23 | |
 | OpenAPI definition found, Robots.txt, Unencrypted communications, Path-relative style sheet import | 1 each | Also in Burp's crawl-only Juice scan (qa/parity-2026-11-18) |
 | DOM data manipulation (DOM-based), Firm | `/` | Not checked |
-| Web cache deception, Tentative | `/` | Not checked |
+| Web cache deception, Tentative | `/` | False positive, fixed: the index is `Cache-Control: public, max-age=0`, which a cache must revalidate before every reuse. Zero lifetimes and `no-cache` no longer count as cacheable |
 | Backup file | 2 (before the backup-file fix) | False positives, fixed (see below) |
 
 Burp's crawl-only Juice scan from `/` (scan 7, kept as counts in qa/parity-2026-11-18/SUMMARY.md) reported no SQL injection: its crawl never sent the login or search API requests. This run seeds them.

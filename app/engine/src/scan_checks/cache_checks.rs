@@ -17,7 +17,25 @@ fn cacheable(resp: &[u8]) -> bool {
     if control.contains("no-store") || control.contains("private") {
         return false;
     }
-    if ["max-age", "s-maxage", "immutable", "public"]
+    // A lifetime of zero, or no-cache, means a cache may keep the response
+    // but must ask the origin again before every reuse (RFC 9111 5.2.2.4,
+    // 4.2.4): nothing is served from it. The shared-cache lifetime wins
+    // over the general one.
+    let lifetime = |name: &str| {
+        control.split(',').find_map(|d| {
+            let (k, v) = d.trim().split_once('=')?;
+            (k.trim() == name).then(|| v.trim().trim_matches('"').parse::<u64>().ok())?
+        })
+    };
+    match lifetime("s-maxage").or_else(|| lifetime("max-age")) {
+        Some(0) => return false,
+        Some(_) => return true,
+        None => {}
+    }
+    if control.split(',').any(|d| d.trim().starts_with("no-cache")) {
+        return false;
+    }
+    if ["immutable", "public"]
         .iter()
         .any(|token| control.contains(token))
     {
@@ -620,6 +638,21 @@ mod tests {
             ""
         };
         format!("HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\n{control}Content-Length: {}\r\n\r\n{body}", body.len()).into_bytes()
+    }
+
+    #[test]
+    fn a_zero_lifetime_or_no_cache_is_not_cacheable() {
+        let with =
+            |cc: &str| format!("HTTP/1.1 200 OK\r\nCache-Control: {cc}\r\n\r\n").into_bytes();
+        // Juice Shop's static index: stored but revalidated on every use.
+        assert!(!cacheable(&with("public, max-age=0")));
+        assert!(!cacheable(&with("no-cache")));
+        assert!(!cacheable(&with("public, no-cache")));
+        assert!(!cacheable(&with("max-age=600, s-maxage=0")));
+        assert!(cacheable(&with("public, max-age=60")));
+        assert!(cacheable(&with("max-age=0, s-maxage=300")));
+        assert!(cacheable(&with("public")));
+        assert!(!cacheable(&with("private, max-age=600")));
     }
 
     #[test]
