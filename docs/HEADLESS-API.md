@@ -458,6 +458,28 @@ the certificate check does. A host that accepts either version is reported
 as "Deprecated TLS protocol version supported" (Low, Certain). Its id is
 `active.tls-deprecated-protocol`. Burp does not have this check.
 
+## In-band server-side request forgery (extra check)
+
+Burp finds SSRF out of band, through a Collaborator ("Out-of-band resource
+load"). With extra checks on, WebProbe also looks for it in band, with no
+Collaborator. A parameter that carries a URL, or whose name says it does
+(`url`, `src`, `link`, `image`, `callback` and so on), is set to a URL of the
+target itself:
+- first under the target's own host name;
+- then under loopback spellings that slip past filters refusing only
+  `127.0.0.1` and `localhost`: `0.0.0.0`, `127.1`, `[::1]` and `2130706433`.
+
+The page pointed at is the target's `/robots.txt`, or else its home page.
+If a line of it that the original response lacked comes back (also inside a
+JSON string), the issue is reported as "Server-side request forgery
+(in-band)" (High, Firm). Its id is `active.ssrf-in-band`.
+
+Limits:
+- A fetcher that accepts only certain paths (image extensions, say) is not
+  found, because the canary pages do not match.
+- A fetcher that returns nothing of what it fetched (blind SSRF) still needs
+  the Collaborator check.
+
 ## Connection reuse
 
 By default every scan, Repeater and Intruder request opens its own
