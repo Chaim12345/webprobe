@@ -560,6 +560,30 @@ The other auth types are `{"type": "basic", "username": ..., "password":
 false}` and `{"type": "none"}`. Secrets in a workspace file are stored in
 plain text.
 
+## API checks (extra checks)
+
+With extra checks on, two API checks in the manner of Akto's OWASP API
+Top 10 tests run on every audited request.
+
+- **API authentication not enforced** (`active.api-auth-not-enforced`,
+  Medium):
+  - It applies to a request that carries credentials in a header and no
+    cookie. The headers are `Authorization`, or an API-key header such as
+    `X-Api-Key`, `X-Auth-Token` or `X-Access-Token`.
+  - The request is sent again without them. A successful answer that
+    matches the original (same status, and the same JSON keys or a length
+    within a tenth) is reported.
+  - A made-up credential is also tried. When it is refused (401 or 403),
+    the server checks credentials only when they are given, and the issue
+    is Firm. Otherwise the operation may be meant to be public, and the
+    issue is Tentative.
+- **Older API version still served** (`active.api-old-version`, Low,
+  Firm):
+  - It applies to a path with a version segment (`/api/v3/...`).
+  - The three versions below the current one are tried. One that succeeds,
+    while a made-up `v987` does not, is reported.
+  - It runs once per host and path prefix.
+
 ## Connection reuse
 
 By default every scan, Repeater and Intruder request opens its own

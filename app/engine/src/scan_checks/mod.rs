@@ -23,6 +23,7 @@ pub use super::*;
 pub mod cache;
 
 mod access_checks;
+mod api_checks;
 mod client_state_checks;
 mod code_echo_checks;
 mod collaborator_everywhere;
@@ -60,6 +61,7 @@ mod tls_protocol_checks;
 mod upload_checks;
 
 pub use access_checks::*;
+pub use api_checks::*;
 pub use client_state_checks::*;
 pub use code_echo_checks::*;
 pub use collaborator_everywhere::*;

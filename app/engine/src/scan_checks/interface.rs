@@ -202,6 +202,8 @@ pub static REQUEST_CHECKS: &[&dyn RequestCheck] = &[
     &MassAssignment,
     &UploadedFile,
     &DeprecatedTlsProtocol,
+    &ApiAuthNotEnforced,
+    &OldApiVersion,
 ];
 
 /// Whether `check` audits `ip` under `config`: the point type suits it,
