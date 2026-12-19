@@ -136,6 +136,43 @@ fn comment_urls(html: &str) -> Vec<String> {
     out
 }
 
+/// Client-side routes from single-page-app router tables, as Katana's
+/// jsluice mode reads them: Angular and Vue `{ path: 'users/list' }`,
+/// React Router `<Route path="/users">` / `path="/users"` and
+/// `createBrowserRouter([{ path: ... }])`. A route with a parameter
+/// (`:id`), a wildcard or nothing in it is skipped; one without a leading
+/// slash is taken from the site root (where these routers mount by
+/// default). The browser crawl then loads each route like any other page.
+fn spa_routes(text: &str) -> Vec<String> {
+    static RE: std::sync::OnceLock<regex::Regex> = std::sync::OnceLock::new();
+    let re = RE.get_or_init(|| {
+        regex::Regex::new(r#"(?:\bpath\s*:\s*|<Route\b[^>]*?\bpath\s*=\s*\{?\s*)["'`]([A-Za-z0-9_\-./]{1,100})["'`]"#)
+            .expect("route pattern")
+    });
+    let mut out = Vec::new();
+    for c in re.captures_iter(text) {
+        let Some(route) = c.get(1).map(|m| m.as_str()) else {
+            continue;
+        };
+        let route = route.trim_start_matches("./");
+        if route.is_empty()
+            || route == "/"
+            || route.contains("..")
+            || route.contains("//")
+            || route.ends_with(".js")
+            || route.ends_with(".css")
+        {
+            continue;
+        }
+        out.push(if route.starts_with('/') {
+            route.to_string()
+        } else {
+            format!("/{route}")
+        });
+    }
+    out
+}
+
 /// URL-looking string values anywhere in a JSON document.
 fn json_urls(v: &serde_json::Value, out: &mut Vec<String>) {
     match v {
@@ -175,8 +212,10 @@ pub fn extra_targets(resp: &[u8]) -> Vec<String> {
         }
         out.extend(crate::js_recon::endpoints_in(&text));
         out.extend(comment_urls(&text));
+        out.extend(spa_routes(&text));
     } else if ct.contains("javascript") || ct.contains("ecmascript") {
         out.extend(crate::js_recon::endpoints_in(&text));
+        out.extend(spa_routes(&text));
     } else if ct.contains("json")
         && let Ok(v) = serde_json::from_str::<serde_json::Value>(&text)
     {
@@ -204,6 +243,28 @@ mod tests {
 
     fn resolved(resp: &[u8]) -> Vec<String> {
         webprobe_crawl::crawl::resolve_links("http://h.test", "/app/page", extra_targets(resp))
+    }
+
+    #[test]
+    fn spa_router_routes_are_found() {
+        let got = resolved(
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\n\r\nconst routes=[{path:'users/list',component:A},{ path: \"admin\" },{path:'item/:id'},{path:'**'},{path:''}];\nh(Route,{path:\"/reports/daily\"});\nconst el=<Route path=\"/settings/profile\" element={x}/>;",
+        );
+        for want in [
+            "/users/list",
+            "/admin",
+            "/reports/daily",
+            "/settings/profile",
+        ] {
+            assert!(
+                got.iter().any(|g| g.ends_with(want)),
+                "{want} not in {got:?}"
+            );
+        }
+        assert!(
+            !got.iter().any(|g| g.contains(":id") || g.contains("**")),
+            "{got:?}"
+        );
     }
 
     #[test]

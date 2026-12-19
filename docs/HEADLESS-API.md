@@ -379,6 +379,9 @@ links, as Katana, gospider and hakrawler do:
   Angular `routerlink`, SVG `xlink:href`, `background`, `lowsrc`,
   `longdesc`, `cite`, `ping`, `manifest`, `codebase` and `archive`;
 - paths and URLs left in HTML comments (`<!-- moved: /old/search.php -->`);
+- client-side routes from single-page-app router tables (Angular and Vue
+  `{ path: 'users/list' }`, React Router `<Route path="/users">`); routes
+  with parameters or wildcards are skipped;
 - endpoints quoted in script files and inline scripts (`fetch('/api/…')`);
 - `sourceMappingURL` comments;
 - URL strings in JSON answers;
@@ -397,7 +400,10 @@ into empty ones. URLs the page hands to `window.open`,
 `history.pushState`/`replaceState` or `location.assign`/`replace` are
 recorded and queued instead of followed, and the requests the handlers send
 are captured. The page is then reloaded, so the form and click passes start
-clean.
+clean. The browser crawl also reads the responses it receives (scripts
+included) the way the static extended crawl does, and loads what they name.
+So a route found only in a router table is opened in the browser, where its
+view sends its own requests, and those are audited.
 
 Where to set it:
 - desktop: the crawl options
