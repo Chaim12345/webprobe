@@ -384,6 +384,7 @@ pub fn log_tool_exchange(
     }
     if tool == "Scanner" {
         shared.scan.count_send();
+        crate::net::check_stats::count_request(shared);
         // A dropped connection reads as an empty response on plain HTTP;
         // either way no response came back.
         super::count_scanner_send(up.resp.as_ref().is_none_or(|r| r.is_empty()));

@@ -16,6 +16,10 @@ code, and a reusable GitHub Action.
   issue classified as a false positive shows as skipped.
 - `--fail-on high|medium|low|info` — exit 4 when the run found an issue
   at or above that severity.
+- `--check-stats FILE.json` — how many requests each scan check sent and
+  how often it ran, heaviest first, with the run's total and the part no
+  single check sent (crawl, stages, threads a check starts itself). For
+  tuning scan load.
 
 ## Exit codes
 
