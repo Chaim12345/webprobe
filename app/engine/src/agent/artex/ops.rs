@@ -366,6 +366,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "discover_params": bool_prop("guess hidden query parameters on crawled pages and audit the names found (WebProbe; off by default)"),
                     "extended_crawl": bool_prop("static crawl also follows srcset/data-* attributes, script endpoints, source maps, JSON URLs and well-known files (WebProbe; off by default)"),
                     "keep_alive": bool_prop("reuse HTTP/1 connections (Burp's http.http1.enable_keep_alive; off by default)"),
+                    "disabled_checks": {"type": "array", "items": {"type": "string"}, "description": "check ids to leave out (replaces the list; [] runs every check), e.g. active.client-side-desync"},
                 }),
                 &[],
             ),
@@ -1342,6 +1343,7 @@ fn settings_get(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
             "discover_params": crate::scan_config::shared_config(ctx.shared).lock().crawl.discover_params,
             "extended_crawl": crate::scan_config::shared_config(ctx.shared).lock().crawl.extended_links,
             "keep_alive": crate::scan_config::keep_alive(ctx.shared),
+            "disabled_checks": crate::scan_config::shared_config(ctx.shared).lock().disabled_checks.iter().cloned().collect::<Vec<_>>(),
             "proxy_port": ctx.shared.listen.proxy_port.load(Ordering::SeqCst),
             "proxy_running": ctx.shared.listen.running.load(Ordering::SeqCst),
             "intercept": ctx.shared.intercept.on.load(Ordering::SeqCst),
@@ -1380,6 +1382,23 @@ fn settings_set(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             .lock()
             .crawl
             .extended_links = on;
+    }
+    if let Some(list) = args.get("disabled_checks").and_then(Value::as_array) {
+        let known = crate::scan::check_catalogue();
+        let mut ids = std::collections::BTreeSet::new();
+        for name in list.iter().filter_map(Value::as_str) {
+            let Some(id) = known
+                .iter()
+                .map(|(id, _, _)| *id)
+                .find(|id| *id == name || id.split_once('.').is_some_and(|(_, bare)| bare == name))
+            else {
+                return ToolOutcome::err(format!("unknown check {name:?}"));
+            };
+            ids.insert(id.to_string());
+        }
+        crate::scan_config::shared_config(ctx.shared)
+            .lock()
+            .disabled_checks = ids;
     }
     if let Some(on) = args.get("keep_alive").and_then(Value::as_bool) {
         crate::scan_config::set_keep_alive(ctx.shared, on);

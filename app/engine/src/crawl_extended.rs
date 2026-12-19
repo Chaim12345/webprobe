@@ -78,6 +78,64 @@ fn attr_values(html: &str, low: &str, attr: &str) -> Vec<String> {
     out
 }
 
+/// URL attributes the base crawl does not read: lazy-loading and data
+/// attributes, framework bindings (AngularJS `ng-href`/`ng-src`, Angular
+/// `routerlink`), SVG `xlink:href` and legacy HTML (`background`,
+/// `lowsrc`, `longdesc`, `cite`, `ping`, `manifest`, `codebase`,
+/// `archive`), as Katana and gospider read them.
+const EXTRA_ATTRS: &[&str] = &[
+    "data-src=",
+    "data-href=",
+    "data-url=",
+    "data-action=",
+    "data-endpoint=",
+    "data-api=",
+    "poster=",
+    "data=",
+    "ng-href=",
+    "ng-src=",
+    "routerlink=",
+    "xlink:href=",
+    "background=",
+    "lowsrc=",
+    "longdesc=",
+    "cite=",
+    "ping=",
+    "manifest=",
+    "codebase=",
+    "archive=",
+];
+
+/// Paths and URLs left in HTML comments (`<!-- old: /admin/debug.php -->`):
+/// each word that starts with `/` (not `//`), `http://` or `https://`,
+/// with surrounding quotes and punctuation trimmed. Paths without a
+/// further `/` or `.` are skipped so prose like "and/or" does not count.
+fn comment_urls(html: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(start) = rest.find("<!--") {
+        let after = &rest[start + 4..];
+        let end = after.find("-->").unwrap_or(after.len());
+        for word in after[..end].split(|c: char| c.is_whitespace() || c == ',' || c == ';') {
+            let w = word.trim_matches(|c: char| {
+                matches!(
+                    c,
+                    '"' | '\'' | '(' | ')' | '<' | '>' | '[' | ']' | '.' | ':'
+                )
+            });
+            let path_like = w.starts_with('/')
+                && !w.starts_with("//")
+                && w.len() > 1
+                && w[1..].contains(['/', '.']);
+            if path_like || w.starts_with("http://") || w.starts_with("https://") {
+                out.push(w.to_string());
+            }
+        }
+        rest = &after[end.min(after.len())..];
+    }
+    out
+}
+
 /// URL-looking string values anywhere in a JSON document.
 fn json_urls(v: &serde_json::Value, out: &mut Vec<String>) {
     match v {
@@ -112,10 +170,11 @@ pub fn extra_targets(resp: &[u8]) -> Vec<String> {
                     .map(str::to_string),
             );
         }
-        for attr in ["data-src=", "data-href=", "data-url=", "poster=", "data="] {
+        for attr in EXTRA_ATTRS {
             out.extend(attr_values(&text, &low, attr));
         }
         out.extend(crate::js_recon::endpoints_in(&text));
+        out.extend(comment_urls(&text));
     } else if ct.contains("javascript") || ct.contains("ecmascript") {
         out.extend(crate::js_recon::endpoints_in(&text));
     } else if ct.contains("json")
@@ -145,6 +204,28 @@ mod tests {
 
     fn resolved(resp: &[u8]) -> Vec<String> {
         webprobe_crawl::crawl::resolve_links("http://h.test", "/app/page", extra_targets(resp))
+    }
+
+    #[test]
+    fn comments_and_framework_attributes_are_found() {
+        let got = resolved(
+            b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<!-- old page: /admin/debug.php, see http://h.test/legacy/ and/or ask -->\n<a ng-href=\"/ng/item\">x</a><a routerLink='/dashboard/main'></a><svg><use xlink:href=\"/icons/s.svg\"/></svg><td background=/img/bg.gif></td><a href=/x ping=/track/click>y</a>",
+        );
+        for want in [
+            "/admin/debug.php",
+            "/legacy/",
+            "/ng/item",
+            "/dashboard/main",
+            "/icons/s.svg",
+            "/img/bg.gif",
+            "/track/click",
+        ] {
+            assert!(
+                got.iter().any(|g| g.ends_with(want)),
+                "{want} not in {got:?}"
+            );
+        }
+        assert!(!got.iter().any(|g| g.ends_with("/or")), "{got:?}");
     }
 
     #[test]

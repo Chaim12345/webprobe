@@ -434,6 +434,23 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
     assert_eq!(settings["concurrency"], 3);
     assert_eq!(settings["keep_alive"], true);
     assert!(crate::scan_config::keep_alive(&shared));
+    let set = call(
+        "settings_set",
+        json!({"disabled_checks": ["client-side-desync"]}),
+    );
+    assert_eq!(set["ok"], true, "{set}");
+    assert!(
+        !crate::scan_config::shared_config(&shared)
+            .lock()
+            .check_enabled("active.client-side-desync")
+    );
+    let bad = call(
+        "settings_set",
+        json!({"disabled_checks": ["no-such-check"]}),
+    );
+    assert_eq!(bad["ok"], false, "{bad}");
+    let set = call("settings_set", json!({"disabled_checks": []}));
+    assert_eq!(set["ok"], true, "{set}");
 
     // The new tools are advertised alongside the probe tools.
     let listed = super::catalog::list();
