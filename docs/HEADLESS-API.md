@@ -505,9 +505,11 @@ Postman:
   `{{$isoTimestamp}}`, `{{$randomInt}}`, `{{$randomEmail}}`. A name no
   variable answers is left as it is and listed in the log.
 - **Auth.** Bearer token, Basic, an API key in a header or the query
-  string, cookies, or a JWT signed for each request (HS256, HS384 or
-  HS512, with a JSON payload whose variables are resolved first, so
-  `"iat": {{$timestamp}}` is fresh each time). It is applied to every
+  string, cookies, or a JWT signed for each request, with a JSON payload
+  whose variables are resolved first, so `"iat": {{$timestamp}}` is fresh
+  each time. HS256, HS384 and HS512 take a shared secret; RS256, RS384,
+  RS512, PS256, PS384, PS512, ES256 and ES384 take a PEM private key
+  (PKCS#8, or PKCS#1 for RSA) in `secret`. It is applied to every
   request. Its values may use variables. A
   collection's own auth, and a folder's or request's, is used when the
   workspace sets none. A request's `noauth` is kept.
@@ -553,6 +555,9 @@ Postman:
   With `--api-fail-on-test`, the run ends with exit code 5 when a test
   failed. It is checked after the reports are written, and before
   `--fail-on`. `api_scan_start` returns the results under `tests`.
+  `--junit FILE` writes the results as a second test suite,
+  `webprobe-api-tests`, one case per test (failed tests fail, tests that
+  did not run are skipped), after the `webprobe` suite of issues.
 - **Operations left out**, by name.
 
 | Option | What it does |
@@ -583,7 +588,8 @@ collection's own variables.
 The other auth types are `{"type": "basic", "username": ..., "password":
 ...}`, `{"type": "api_key", "name": "X-Api-Key", "value": ..., "in_query":
 false}` and `{"type": "jwt", "algorithm": "HS256", "secret": ..., "secret_base64":
-false, "payload": "{...}", "prefix": "Bearer"}`, `{"type": "cookie",
+false, "payload": "{...}", "prefix": "Bearer"}` (for RS/PS/ES algorithms
+`secret` holds the PEM private key), `{"type": "cookie",
 "cookies": "sid={{sid}}; lang=en"}` and `{"type": "none"}`. Secrets in a workspace file are stored in
 plain text.
 

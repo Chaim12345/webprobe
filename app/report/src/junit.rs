@@ -20,6 +20,27 @@ fn esc(s: &str) -> String {
 /// [`SEVERITIES`] (0 = High): issues with a severity index at or below it
 /// fail their test case.
 pub fn junit_report(issues: &[ReportIssue], fail_at_or_above: usize) -> String {
+    junit_report_with_tests(issues, fail_at_or_above, &[])
+}
+
+/// One API test (a Postman `pm.test`) for the report: a second suite,
+/// `webprobe-api-tests`, holds them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ApiTestCase {
+    /// The definition file and operation, as the class name.
+    pub classname: String,
+    pub name: String,
+    pub failure: Option<String>,
+    pub skipped: Option<String>,
+}
+
+/// [`junit_report`] with the run's API tests as a second suite (none: the
+/// report is the same as without them).
+pub fn junit_report_with_tests(
+    issues: &[ReportIssue],
+    fail_at_or_above: usize,
+    tests: &[ApiTestCase],
+) -> String {
     let failures = issues
         .iter()
         .filter(|i| !i.false_positive && i.severity.min(3) <= fail_at_or_above)
@@ -55,7 +76,30 @@ pub fn junit_report(issues: &[ReportIssue], fail_at_or_above: usize) -> String {
         }
         out.push_str("    </testcase>\n");
     }
-    out.push_str("  </testsuite>\n</testsuites>\n");
+    out.push_str("  </testsuite>\n");
+    if !tests.is_empty() {
+        out.push_str(&format!(
+            "  <testsuite name=\"webprobe-api-tests\" tests=\"{}\" failures=\"{}\" skipped=\"{}\">\n",
+            tests.len(),
+            tests.iter().filter(|t| t.failure.is_some()).count(),
+            tests.iter().filter(|t| t.skipped.is_some()).count()
+        ));
+        for t in tests {
+            out.push_str(&format!(
+                "    <testcase classname=\"{}\" name=\"{}\">\n",
+                esc(&t.classname),
+                esc(&t.name)
+            ));
+            if let Some(f) = &t.failure {
+                out.push_str(&format!("      <failure message=\"{}\"/>\n", esc(f)));
+            } else if let Some(s) = &t.skipped {
+                out.push_str(&format!("      <skipped message=\"{}\"/>\n", esc(s)));
+            }
+            out.push_str("    </testcase>\n");
+        }
+        out.push_str("  </testsuite>\n");
+    }
+    out.push_str("</testsuites>\n");
     out
 }
 
@@ -111,6 +155,43 @@ mod tests {
             "{xml}"
         );
         assert!(xml.contains("detail with &lt;angle&gt; &amp; amp"), "{xml}");
+    }
+
+    #[test]
+    fn api_tests_are_a_second_suite() {
+        let tests = [
+            ApiTestCase {
+                classname: "c.json: GET a".into(),
+                name: "ok".into(),
+                failure: None,
+                skipped: None,
+            },
+            ApiTestCase {
+                classname: "c.json: GET a".into(),
+                name: "json".into(),
+                failure: Some("expected <x>".into()),
+                skipped: None,
+            },
+            ApiTestCase {
+                classname: "c.json: GET b".into(),
+                name: "odd".into(),
+                failure: None,
+                skipped: Some("not understood".into()),
+            },
+        ];
+        let xml = junit_report_with_tests(&[], 0, &tests);
+        assert!(
+            xml.contains(
+                "<testsuite name=\"webprobe-api-tests\" tests=\"3\" failures=\"1\" skipped=\"1\">"
+            ),
+            "{xml}"
+        );
+        assert!(
+            xml.contains("<failure message=\"expected &lt;x&gt;\"/>"),
+            "{xml}"
+        );
+        assert_eq!(xml.matches("</testsuites>").count(), 1);
+        assert_eq!(junit_report(&[], 0), junit_report_with_tests(&[], 0, &[]));
     }
 
     #[test]
