@@ -662,3 +662,23 @@ In runs 10 and 11, the stored DOM stage picked 60 script pages but found none of
 Test batch: 144 positional URLs (`/sdm`, `/dm`, `/dom`, `/st`, `/cx`) with `--crawl --stored-dom`. Stored DOM rows went from 0/13 to 13/13 with 0 false positives. The whole batch went from 32 to 45 found, still 0 false positives, and took 697 s instead of 508 s.
 
 Positional URLs and `--request` files are separate batches in `webprobe-headless scan`, and stored tokens do not carry across batches. A plant URL and its render page must be in the same batch.
+
+## 2026-12-19: the twelve `/dm/*-reflected` rows
+
+Found under the base name, not missed. All twelve pages read `window.name`
+(BurpSy's `dmPageReflected`; its source says "no server echo is involved"),
+and WebProbe reports each flow as the base `(DOM-based)` issue: in runs 12
+and 13, Cross-site scripting, JavaScript injection, Open redirection, Link
+manipulation, Cookie manipulation, HTML5 storage manipulation, Document
+domain manipulation, WebSocket URL poisoning, Ajax request header
+manipulation, Client-side XPath injection, Client-side JSON injection and
+Denial of service, each `(DOM-based)` on its `/dm/*-reflected` page. The
+safe twins stay quiet.
+
+The `(reflected DOM-based)` name follows Burp's `burp.Zf24` rule. It applies
+when the value at the sink carries the query probe token that the server
+echoed into the response's script text. These pages echo nothing, so the base
+name is the one Burp's rule gives. BurpSy's row labels use "reflected" for a
+non-URL source instead. Turning these rows into matches would mean
+renaming by source, which would diverge from Burp. They stay as they are
+until a Burp run shows otherwise.
