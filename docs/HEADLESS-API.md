@@ -431,6 +431,17 @@ minute. For a quick or CI scan that can leave the check out,
 `--disable-check client-side-desync` takes the time back. On 5 BurpSy URLs
 the scan went from 66 s to 0.6 s, with the same issues.
 
+## TLS protocol versions (extra check)
+
+With extra checks on (`--extra-checks`, `settings_set extra_checks`, or the
+desktop scanner setting), each HTTPS host is also probed for TLS 1.0 and
+TLS 1.1, deprecated by RFC 8996. The probe sends a ClientHello offering only
+the version under test and reads the version of the ServerHello, so no
+handshake is completed. It goes through the configured upstream proxy, as
+the certificate check does. A host that accepts either version is reported
+as "Deprecated TLS protocol version supported" (Low, Certain). Its id is
+`active.tls-deprecated-protocol`. Burp does not have this check.
+
 ## Connection reuse
 
 By default every scan, Repeater and Intruder request opens its own
