@@ -1533,6 +1533,23 @@ fn crawl_run(
             return;
         }
     }
+    if !audit_only
+        && crate::scan_config::run_config(shared)
+            .lock()
+            .crawl
+            .discover_content
+    {
+        let found =
+            discovered_content_items(shared, &starts, &mut audited, &mut expanded, &mut memory);
+        if crawl_only {
+            shared.add_crawl_items(found);
+        } else {
+            pending.extend(found);
+        }
+        if shared.scan.run().stop.load(Ordering::SeqCst) {
+            return;
+        }
+    }
     if !crawl_only && !audit_items(shared, pending, collect_gen) {
         return;
     }
@@ -1546,6 +1563,57 @@ fn crawl_run(
         },
         &[],
     );
+}
+
+/// Requests the content pass may send per origin.
+const DISCOVER_CONTENT_MAX_REQUESTS: usize = 4000;
+
+/// Crawl setting "Discover content before crawling" (WebProbe): a quick
+/// feroxbuster-style pass on each start URL's origin, and a static crawl
+/// of each hit the run has not covered yet. Returns the new items.
+fn discovered_content_items(
+    shared: &Arc<Shared>,
+    starts: &[String],
+    audited: &mut std::collections::BTreeSet<String>,
+    expanded: &mut std::collections::BTreeSet<String>,
+    memory: &mut crate::crawl::CrawlMemory,
+) -> Vec<HistEntry> {
+    let mut origins: Vec<String> = starts
+        .iter()
+        .filter_map(|u| crate::crawl::origin_of(u))
+        .collect();
+    origins.sort();
+    origins.dedup();
+    let mut out = Vec::new();
+    for origin in origins {
+        if shared.scan.run().stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let found =
+            crate::recon::quick_discover(shared.clone(), &origin, DISCOVER_CONTENT_MAX_REQUESTS);
+        shared.event(
+            Level::Info,
+            "crawl.discover.finished",
+            "Content discovery before crawling finished",
+            &[Field::Count("found", found.len() as u64)],
+        );
+        for f in found {
+            if shared.scan.run().stop.load(Ordering::SeqCst) {
+                break;
+            }
+            let url = format!("{origin}{}", f.path);
+            if crate::crawl::excluded(shared, &url)
+                || seed_location(&url)
+                    .is_some_and(|key| seed_is_covered(false, &key, audited, expanded))
+            {
+                continue;
+            }
+            let (items, pages) = crate::crawl::crawl_expanding_in(shared, &url, false, memory);
+            expanded.extend(pages);
+            out.extend(first_seen_items(audited, items));
+        }
+    }
+    out
 }
 
 /// The items whose location was not seen before in this run, in order;
