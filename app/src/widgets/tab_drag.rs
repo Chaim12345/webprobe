@@ -3,7 +3,6 @@
 //! and the orange line that marks where the dragged tab will land.
 
 use crate::theme;
-use crate::theme::c;
 use eframe::egui;
 
 /// Where the pointer is during a tab drag. On the release frame
@@ -26,7 +25,7 @@ pub(crate) fn drop_line(ui: &egui::Ui, rect: egui::Rect, from: usize, to: usize)
     ui.painter().vline(
         x,
         rect.y_range(),
-        egui::Stroke::new(2.0_f32, c(theme::ORANGE_1)),
+        egui::Stroke::new(2.0_f32, theme::accent_strong()),
     );
 }
 
@@ -41,7 +40,7 @@ pub(crate) fn drop_hline(ui: &egui::Ui, rect: egui::Rect, from: usize, to: usize
     painter.hline(
         rect.x_range(),
         y,
-        egui::Stroke::new(2.0_f32, c(theme::ORANGE_1)),
+        egui::Stroke::new(2.0_f32, theme::accent_strong()),
     );
 }
 

@@ -28,7 +28,7 @@ pub fn rules_editor(ui: &mut egui::Ui, rules: &mut Vec<MrRule>, request_side: bo
     let mut open: Option<RuleDialog> = None;
     egui::ScrollArea::horizontal().id_salt(("mr_scroll", request_side)).show(ui, |scroll_ui| {
         egui::Grid::new(("mr_rules", request_side))
-            .striped(true)
+            .striped(crate::ui_prefs::striped())
             .num_columns(8)
             .show(scroll_ui, |grid_ui| {
                 for text in [
@@ -93,7 +93,7 @@ pub fn rules_editor(ui: &mut egui::Ui, rules: &mut Vec<MrRule>, request_side: bo
                         );
 
                         row_ui.label(
-                            egui::RichText::new("→").color(theme::c(theme::ORANGE)),
+                            egui::RichText::new("→").color(theme::accent()),
                         );
 
                         row_ui.add(

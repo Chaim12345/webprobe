@@ -211,7 +211,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                     ui.add_space(8.0);
                     let orange = |t: &str| {
                         egui::Button::new(RichText::new(t).strong().color(egui::Color32::WHITE))
-                            .fill(c(theme::ORANGE_1))
+                            .fill(theme::accent_strong())
                             // Three buttons share the header in agent
                             // builds: each is as wide as its label.
                             .min_size(egui::vec2(
@@ -920,7 +920,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 crate::scan_library_ui::launch_picker(app, ui);
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
-                    let ok = egui::Button::new(RichText::new("OK").strong().color(egui::Color32::WHITE)).fill(c(theme::ORANGE_1)).min_size(egui::vec2(70.0, 24.0));
+                    let ok = egui::Button::new(RichText::new("OK").strong().color(egui::Color32::WHITE)).fill(theme::accent_strong()).min_size(egui::vec2(70.0, 24.0));
                     if ui.add(ok).clicked() {
                         let urls: Vec<String> = app.dash.new_scan_urls.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect();
                         let urls = with_protocols(urls, app.dash.new_scan_both_protocols);
@@ -1177,7 +1177,7 @@ pub(crate) fn dashboard_summary(app: &mut App, ui: &mut Ui, issues: &[crate::sca
                     egui::Frame::NONE.stroke(egui::Stroke::new(1.0, theme::line())).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.set_min_height((ui.available_height() - 20.0).max(200.0));
-                        egui::Grid::new("dash_top").num_columns(3).striped(true).min_col_width(80.0).show(ui, |ui| {
+                        egui::Grid::new("dash_top").num_columns(3).striped(crate::ui_prefs::striped()).min_col_width(80.0).show(ui, |ui| {
                             for h in ["Issue type", "Host", "Time"] {
                                 ui.label(RichText::new(h).size(12.5).color(theme::ink()));
                             }
@@ -1490,7 +1490,7 @@ fn crawl_summary(app: &mut App, ui: &mut Ui) {
                     egui::Frame::NONE.stroke(egui::Stroke::new(1.0, theme::line())).show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.set_min_height((ui.available_height() - 20.0).max(200.0));
-                        egui::Grid::new("dash_crawl_items").num_columns(5).striped(true).min_col_width(60.0).show(ui, |ui| {
+                        egui::Grid::new("dash_crawl_items").num_columns(5).striped(crate::ui_prefs::striped()).min_col_width(60.0).show(ui, |ui| {
                             for h in ["Host", "Method", "URL", "Status code", "MIME type"] {
                                 ui.label(RichText::new(h).size(12.5).color(theme::ink()));
                             }
@@ -2369,7 +2369,7 @@ pub(crate) fn target(app: &mut App, ui: &mut Ui) {
                 if ui.button("Learn more").clicked() {
                     app.tab = Tab::Discover;
                 }
-                let open = egui::Button::new(RichText::new("Open browser").strong().color(egui::Color32::WHITE)).fill(c(theme::ORANGE_1));
+                let open = egui::Button::new(RichText::new("Open browser").strong().color(egui::Color32::WHITE)).fill(theme::accent_strong());
                 if ui.add(open).clicked() {
                     crate::browser_launch_task::launch_preconfigured_browser(&app.shared);
                 }

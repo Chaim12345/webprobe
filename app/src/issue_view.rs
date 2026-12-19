@@ -480,7 +480,7 @@ pub fn issue_definitions(app: &mut App, ui: &mut Ui) {
         .show(ui, |ui| {
             egui::Grid::new("issue_definitions_grid")
                 .num_columns(3)
-                .striped(true)
+                .striped(crate::ui_prefs::striped())
                 .spacing([18.0, 3.0])
                 .show(ui, |ui| {
                     for h in ["Name", "Typical severity", "Type index"] {

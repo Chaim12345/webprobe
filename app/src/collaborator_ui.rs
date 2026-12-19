@@ -108,7 +108,7 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
                     state.ui_settings = true;
                     state.ui_started = true;
                 }
-                let gs = egui::Button::new(RichText::new("Get started").strong().color(egui::Color32::WHITE)).fill(c(theme::ORANGE_1));
+                let gs = egui::Button::new(RichText::new("Get started").strong().color(egui::Color32::WHITE)).fill(theme::accent_strong());
                 if ui.add(gs).clicked() {
                     state.ui_started = true;
                 }
@@ -123,7 +123,7 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
                 .strong()
                 .color(egui::Color32::WHITE),
         )
-        .fill(c(theme::ORANGE_1))
+        .fill(theme::accent_strong())
         .min_size(egui::vec2(140.0, 24.0));
         if ui
             .add(copy)

@@ -126,8 +126,84 @@ impl Tokens {
     }
 
     pub fn current() -> Self {
-        Self::for_palette(appearance().0)
+        Self::for_palette(appearance().0).customized(&crate::ui_prefs::with(|p| p.colors.clone()))
     }
+
+    /// The user's colour overrides (Settings > Appearance) on top.
+    pub fn customized(mut self, colors: &crate::ui_prefs::Colors) -> Self {
+        if let Some(bg) = colors.background {
+            let bg = bg.color();
+            let ink = colors.text.map_or_else(|| contrast_ink(bg), |t| t.color());
+            self.chrome = bg;
+            self.chrome_alt = mix(bg, ink, 0.03);
+            self.surface = bg;
+            self.zebra = mix(bg, ink, 0.04);
+            self.row_hover_bg = mix(bg, ink, 0.08);
+            self.subtle_bg = mix(bg, ink, 0.05);
+            self.header_bg = mix(bg, ink, 0.07);
+            if colors.text.is_none() {
+                self.ink = ink;
+                self.ink_dim = mix(ink, bg, 0.25);
+                self.editor_ink = ink;
+                self.header_ink = ink;
+            }
+        }
+        if let Some(text) = colors.text {
+            self.ink = text.color();
+            self.ink_dim = text.color();
+            self.header_ink = text.color();
+            self.editor_ink = text.color();
+        }
+        if let Some(border) = colors.border {
+            self.line = border.color();
+            self.line_strong = border.color();
+        }
+        if let Some(sel) = colors.selection {
+            self.selection_bg = sel.color();
+        }
+        if let Some(header) = colors.header {
+            self.header_bg = header.color();
+        }
+        self
+    }
+}
+
+/// Relative luminance of a colour, 0 (black) to 1 (white).
+fn luminance(c: Color32) -> f32 {
+    (0.2126 * f32::from(c.r()) + 0.7152 * f32::from(c.g()) + 0.0722 * f32::from(c.b())) / 255.0
+}
+
+/// Black or white, whichever reads on `bg`.
+fn contrast_ink(bg: Color32) -> Color32 {
+    if luminance(bg) < 0.5 {
+        Color32::from_rgb(0xE6, 0xE6, 0xE6)
+    } else {
+        Color32::from_rgb(0x1E, 0x1E, 0x1E)
+    }
+}
+
+/// `a` moved `t` (0..1) of the way to `b`.
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let m = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+    Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
+}
+
+/// The accent colour: the user's (Settings > Appearance), else Burp's
+/// orange.
+pub fn accent() -> Color32 {
+    crate::ui_prefs::with(|p| p.accent).map_or(c(ORANGE), |a| a.color())
+}
+
+/// The strong accent (selected tab underline): the user's accent, else
+/// Burp's orange[1].
+pub fn accent_strong() -> Color32 {
+    crate::ui_prefs::with(|p| p.accent).map_or(c(ORANGE_1), |a| a.color())
+}
+
+/// The message editor font size: the default monospace size times the
+/// user's editor font scale.
+pub fn mono_size() -> f32 {
+    FONT_MONO * crate::ui_prefs::with(|p| p.editor_font_scale)
 }
 
 /// Window chrome behind the menu/tool/status bars.
@@ -542,13 +618,21 @@ pub fn apply_as(ctx: &egui::Context, palette: Palette, density: Density, font_sc
         }
         sty.text_styles = base_text_styles(font_scale);
     }
+    let prefs = crate::ui_prefs::get();
+    customize_visuals(&mut sty.visuals, &prefs);
     // egui 0.37 changed these widget defaults; keep the egui 0.29 look.
+    // Square corners are the user's choice (Settings > Appearance).
+    let (r2, r3) = if prefs.square_corners { (0, 0) } else { (2, 3) };
     let w = &mut sty.visuals.widgets;
-    w.noninteractive.corner_radius = egui::CornerRadius::same(2);
-    w.inactive.corner_radius = egui::CornerRadius::same(2);
-    w.hovered.corner_radius = egui::CornerRadius::same(3);
-    w.active.corner_radius = egui::CornerRadius::same(2);
-    w.open.corner_radius = egui::CornerRadius::same(2);
+    w.noninteractive.corner_radius = egui::CornerRadius::same(r2);
+    w.inactive.corner_radius = egui::CornerRadius::same(r2);
+    w.hovered.corner_radius = egui::CornerRadius::same(r3);
+    w.active.corner_radius = egui::CornerRadius::same(r2);
+    w.open.corner_radius = egui::CornerRadius::same(r2);
+    if prefs.square_corners {
+        sty.visuals.window_corner_radius = egui::CornerRadius::ZERO;
+        sty.visuals.menu_corner_radius = egui::CornerRadius::ZERO;
+    }
     w.hovered.expansion = 1.0;
     w.active.expansion = 1.0;
     if palette != Palette::Light {
@@ -573,6 +657,53 @@ pub fn apply_as(ctx: &egui::Context, palette: Palette, density: Density, font_sc
     ctx.set_global_style(sty);
 }
 
+/// The user's accent and colour overrides on egui's own visuals.
+fn customize_visuals(v: &mut egui::Visuals, prefs: &crate::ui_prefs::UiPrefs) {
+    let colors = &prefs.colors;
+    if let Some(bg) = colors.background {
+        // Widget fills follow the chosen background, a step towards the
+        // text colour each, so buttons, fields and check boxes stay visible
+        // on any background and with any palette underneath.
+        let bg = bg.color();
+        let ink = colors.text.map_or_else(|| contrast_ink(bg), |t| t.color());
+        v.dark_mode = luminance(bg) < 0.5;
+        v.panel_fill = bg;
+        v.window_fill = bg;
+        v.extreme_bg_color = mix(bg, ink, 0.03);
+        v.faint_bg_color = mix(bg, ink, 0.05);
+        v.widgets.noninteractive.bg_fill = mix(bg, ink, 0.05);
+        v.widgets.inactive.bg_fill = mix(bg, ink, 0.12);
+        v.widgets.inactive.weak_bg_fill = mix(bg, ink, 0.12);
+        v.widgets.hovered.bg_fill = mix(bg, ink, 0.2);
+        v.widgets.hovered.weak_bg_fill = mix(bg, ink, 0.2);
+        v.widgets.open.bg_fill = mix(bg, ink, 0.16);
+        v.widgets.open.weak_bg_fill = mix(bg, ink, 0.16);
+        if colors.text.is_none() {
+            v.override_text_color = Some(ink);
+            v.widgets.noninteractive.fg_stroke.color = ink;
+            v.widgets.inactive.fg_stroke.color = ink;
+            v.widgets.hovered.fg_stroke.color = ink;
+        }
+    }
+    if let Some(text) = colors.text {
+        v.override_text_color = Some(text.color());
+        v.widgets.noninteractive.fg_stroke.color = text.color();
+        v.widgets.inactive.fg_stroke.color = text.color();
+    }
+    if let Some(border) = colors.border {
+        v.window_stroke.color = border.color();
+        v.widgets.noninteractive.bg_stroke.color = border.color();
+        v.widgets.inactive.bg_stroke.color = border.color();
+    }
+    if let Some(sel) = colors.selection {
+        v.selection.bg_fill = sel.color();
+    }
+    if let Some(accent) = prefs.accent {
+        v.widgets.active.bg_fill = accent.color();
+        v.hyperlink_color = accent.color();
+    }
+}
+
 fn base_text_styles(font_scale: f32) -> std::collections::BTreeMap<egui::TextStyle, egui::FontId> {
     [
         (
@@ -593,7 +724,7 @@ fn base_text_styles(font_scale: f32) -> std::collections::BTreeMap<egui::TextSty
         ),
         (
             egui::TextStyle::Monospace,
-            egui::FontId::monospace(FONT_MONO * font_scale),
+            egui::FontId::monospace(mono_size() * font_scale),
         ),
     ]
     .into()

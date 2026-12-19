@@ -281,7 +281,7 @@ fn bapp_store(app: &mut App, ui: &mut Ui) {
     });
     let loading = app.ext.loading.load(std::sync::atomic::Ordering::SeqCst);
     egui::Grid::new("bapps")
-        .striped(true)
+        .striped(crate::ui_prefs::striped())
         .num_columns(5)
         .spacing([18.0, 6.0])
         .show(ui, |ui| {
@@ -818,7 +818,7 @@ fn extensions_installed(app: &mut App, ui: &mut Ui) {
                             .color(theme::ink()),
                     );
                     egui::Grid::new("ext_issue_defs")
-                        .striped(true)
+                        .striped(crate::ui_prefs::striped())
                         .num_columns(3)
                         .spacing([16.0, 4.0])
                         .show(ui, |ui| {
@@ -1176,7 +1176,7 @@ fn add_dialog(app: &mut App, ctx: &egui::Context) {
                         .strong()
                         .color(egui::Color32::WHITE),
                 )
-                .fill(c(theme::ORANGE_1));
+                .fill(theme::accent_strong());
                 if ui
                     .add_enabled(
                         !loading && !app.ext.add_path.trim().is_empty() && problem.is_none(),
@@ -1554,7 +1554,7 @@ fn bcheck_library_table(app: &mut App, ui: &mut Ui) {
     let bambdas = bambda_check_states(app, ui);
     let shown = library_rows(&rows, &bambdas, &st.search);
     egui::Grid::new("bcheck_library_grid")
-        .striped(true)
+        .striped(crate::ui_prefs::striped())
         .num_columns(6)
         .show(ui, |g| {
             for h in ["Enabled", "Name", "Type", "Author", "Tags", ""] {

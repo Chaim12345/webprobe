@@ -2149,7 +2149,7 @@ pub fn tab_strip(app: &mut crate::App, ui: &mut Ui) {
                 .stroke(egui::Stroke::new(
                     1.0_f32,
                     if dragging_this {
-                        c(theme::ORANGE_1)
+                        theme::accent_strong()
                     } else {
                         theme::line()
                     },
@@ -3298,7 +3298,7 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                             }
                             let clip = ui.painter().with_clip_rect(r.shrink2(egui::vec2(4.0, 0.0)));
                             let colour = if i == 2 && e.direction == "client -> server" {
-                                c(theme::ORANGE)
+                                theme::accent()
                             } else {
                                 theme::ink()
                             };
@@ -3403,7 +3403,7 @@ pub fn ws_history_view(app: &mut crate::App, ui: &mut Ui) {
                     egui::Label::new(
                         RichText::new(text)
                             .monospace()
-                            .size(theme::FONT_MONO)
+                            .size(theme::mono_size())
                             .color(theme::editor_colours().text),
                     )
                     .selectable(true),
@@ -3666,7 +3666,7 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
         if ui
             .add(
                 egui::Button::new(RichText::new("Send").color(egui::Color32::WHITE))
-                    .fill(c(theme::ORANGE)),
+                    .fill(theme::accent()),
             )
             .clicked()
         {
@@ -3713,7 +3713,7 @@ pub fn ws_repeater_view(app: &mut crate::App, ui: &mut Ui, session_id: u64) {
                         .monospace()
                         .size(12.0)
                         .color(if m.sent {
-                            c(theme::ORANGE)
+                            theme::accent()
                         } else {
                             theme::ink()
                         }),

@@ -6,7 +6,7 @@
 
 use eframe::egui::{self, RichText, Ui};
 
-use crate::theme::{self, c};
+use crate::theme;
 
 /// One column description. The label is owned, so a Bambda custom column can
 /// carry the script's name.
@@ -478,7 +478,7 @@ where
                     ),
                     egui::CornerRadius::ZERO,
                     if active {
-                        c(theme::ORANGE)
+                        theme::accent()
                     } else {
                         theme::line_strong()
                     },

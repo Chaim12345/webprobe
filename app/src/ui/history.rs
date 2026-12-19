@@ -864,11 +864,11 @@ fn proxy_history_with_browser_launcher(
                         theme::row_hover_bg(),
                     );
                 }
-                HistoryRowBackground::Zebra => {
+                HistoryRowBackground::Zebra if crate::ui_prefs::striped() => {
                     ui.painter()
                         .rect_filled(row_rect, egui::CornerRadius::ZERO, theme::zebra());
                 }
-                HistoryRowBackground::Plain => {}
+                HistoryRowBackground::Zebra | HistoryRowBackground::Plain => {}
             }
             let row = ui
                 .horizontal(|ui| {

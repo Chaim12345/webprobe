@@ -35,7 +35,7 @@ pub(crate) fn paint_line_numbers(
     galley_pos: egui::Pos2,
 ) {
     let ec = theme::editor_colours();
-    let font = egui::FontId::monospace(theme::FONT_MONO - 1.0);
+    let font = egui::FontId::monospace(theme::mono_size() - 1.0);
     let rows = galley
         .rows
         .iter()

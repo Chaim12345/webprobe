@@ -193,7 +193,7 @@ pub(crate) fn intruder(app: &mut App, ui: &mut Ui) {
                             .strong()
                             .color(egui::Color32::WHITE),
                     )
-                    .fill(c(theme::ORANGE_1))
+                    .fill(theme::accent_strong())
                     .min_size(egui::vec2(130.0, 24.0));
                     if ui.add(start).clicked() {
                         if running {

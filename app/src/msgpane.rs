@@ -923,7 +923,7 @@ pub fn message_pane_ex(
             let body_bottom = ui.cursor().top() + (ui.available_height() - search_h).max(40.0);
             let body_h = (ui.available_height() - search_h - ui.spacing().scroll.allocated_width())
                 .max(40.0);
-            let font = FontId::monospace(theme::FONT_MONO);
+            let font = FontId::monospace(theme::mono_size());
             let mut highlights = 0usize;
             let Some(full_bytes) = bytes else {
                 ui.allocate_ui(egui::vec2(width, body_h), |ui| {
@@ -1090,7 +1090,7 @@ pub fn message_pane_ex(
                             );
                             let num = ui.painter().layout_no_wrap(
                                 (n + 1).to_string(),
-                                FontId::monospace(theme::FONT_MONO - 1.0),
+                                FontId::monospace(theme::mono_size() - 1.0),
                                 ec.line_numbers,
                             );
                             ui.painter().galley(
@@ -1109,7 +1109,7 @@ pub fn message_pane_ex(
                                         egui::vec2(3.0, rect.height()),
                                     ),
                                     0.0,
-                                    c(theme::ORANGE),
+                                    theme::accent(),
                                 );
                                 if st.jump {
                                     ui.scroll_to_rect(rect, Some(egui::Align::Center));
@@ -1247,7 +1247,7 @@ pub fn editable_pane_ex(
             let body_bottom = ui.cursor().top() + (ui.available_height() - search_h).max(40.0);
             let body_h = (ui.available_height() - search_h - ui.spacing().scroll.allocated_width())
                 .max(40.0);
-            let font = FontId::monospace(theme::FONT_MONO);
+            let font = FontId::monospace(theme::mono_size());
             let highlights = match_ranges_cs(text, &st.search, st.case_sensitive).len();
             egui::ScrollArea::both()
                 .id_salt((id, "edit"))

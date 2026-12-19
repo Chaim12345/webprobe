@@ -30,7 +30,7 @@ impl<'a> HexGrid<'a> {
     /// after the last byte) appends one. An empty, unchanged or non-hex
     /// cell is not an edit.
     pub(crate) fn show(self, ui: &mut egui::Ui) -> Vec<(usize, u8)> {
-        let font = FontId::monospace(theme::FONT_MONO);
+        let font = FontId::monospace(theme::mono_size());
         let ec = theme::editor_colours();
         let base = ui.make_persistent_id(self.id);
         let bytes = self.bytes;

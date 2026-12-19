@@ -39,7 +39,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
     let status = net::listener_status(&app.shared);
     const W: [f32; 7] = [62.0, 170.0, 70.0, 150.0, 90.0, 110.0, 60.0];
     egui::Grid::new("proxy_listeners")
-        .striped(true)
+        .striped(crate::ui_prefs::striped())
         .num_columns(7)
         .spacing([10.0, 3.0])
         .show(ui, |ui| {
@@ -60,7 +60,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
             ui.end_row();
             for (i, (addr, running, error)) in status.iter().enumerate() {
                 let row_colour = if selected == Some(i) {
-                    c(theme::ORANGE)
+                    theme::accent()
                 } else {
                     theme::ink()
                 };
@@ -653,7 +653,7 @@ pub fn intercept_rules_table(app: &mut App, ui: &mut Ui) {
     let mut rules = app.shared.intercept.rules.lock().rules().to_vec();
     let before = rules.clone();
     egui::Grid::new("intercept_rules")
-        .striped(true)
+        .striped(crate::ui_prefs::striped())
         .num_columns(6)
         .spacing([10.0, 3.0])
         .show(ui, |ui| {
@@ -931,7 +931,7 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
     let edit_id = egui::Id::unique("ws_mr_edit");
     let mut editing: Option<(usize, WsRule)> = ui.data(|d| d.get_temp(edit_id)).flatten();
     egui::Grid::new("ws_mr_rules")
-        .striped(true)
+        .striped(crate::ui_prefs::striped())
         .num_columns(7)
         .spacing([8.0, 3.0])
         .show(ui, |ui| {

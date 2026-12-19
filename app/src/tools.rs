@@ -9,7 +9,7 @@ use eframe::egui::{self, RichText, Ui};
 use crate::App;
 use crate::analysis;
 use crate::net;
-use crate::theme::{self, c};
+use crate::theme;
 use crate::upstream::UpstreamKind;
 
 pub(crate) fn hint(ui: &mut Ui, text: &str) {
@@ -280,7 +280,7 @@ fn advanced_scope_editor(app: &mut App, ui: &mut Ui) {
         ] {
             if let Err(e) = regex::Regex::new(text) {
                 ui.colored_label(
-                    c(theme::ORANGE),
+                    theme::accent(),
                     format!(
                         "{} rule {}: invalid {name} expression, {} ({e})",
                         if rule.include { "Include" } else { "Exclude" },
@@ -398,7 +398,7 @@ fn scope_table(
             );
         };
         egui::Grid::new(("scope_adv_grid", include))
-            .striped(true)
+            .striped(crate::ui_prefs::striped())
             .num_columns(6)
             .show(ui, |ui| {
                 for head in ["", "Enabled", "Protocol", "Host / IP range", "Port", "File"] {
@@ -572,7 +572,7 @@ fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
     let mut rules = saved.clone();
     let mut remove = None;
     egui::Grid::new("scope_grid")
-        .striped(true)
+        .striped(crate::ui_prefs::striped())
         .num_columns(5)
         .show(ui, |ui| {
             for (i, rule) in rules.iter_mut().enumerate() {
@@ -597,7 +597,7 @@ fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
                     .selectable_label(
                         rule.is_regex,
                         RichText::new("regex").size(12.0).color(if rule.is_regex {
-                            c(theme::ORANGE)
+                            theme::accent()
                         } else {
                             theme::ink_faint()
                         }),
@@ -627,7 +627,7 @@ fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
             && let Err(e) = regex::Regex::new(&rule.pattern)
         {
             ui.colored_label(
-                c(theme::ORANGE),
+                theme::accent(),
                 format!("Rule {}: invalid regex, never matches ({e})", i + 1),
             );
         }
@@ -686,7 +686,7 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
         ui.label(
             RichText::new("Warning: the next save writes the private keys into the project file as cleartext. Project files are shared and attached to reports.")
                 .size(12.0)
-                .color(c(theme::ORANGE)),
+                .color(theme::accent()),
         );
     }
     let rules = app.shared.egress.client_certs.lock().clone();
@@ -694,7 +694,7 @@ pub fn client_certificates(app: &mut App, ui: &mut Ui) {
     if !rules.is_empty() {
         egui::Grid::new("client_certs")
             .num_columns(4)
-            .striped(true)
+            .striped(crate::ui_prefs::striped())
             .spacing([14.0, 4.0])
             .show(ui, |ui| {
                 for h in ["Destination host", "Certificate", "SHA-256", ""] {
@@ -1240,7 +1240,7 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
                 .selectable_label(
                     sel,
                     RichText::new(name).size(12.5).color(if sel {
-                        c(theme::ORANGE)
+                        theme::accent()
                     } else {
                         theme::ink_faint()
                     }),
@@ -1462,7 +1462,7 @@ pub fn search(app: &mut App, ui: &mut Ui) {
                     ui.label(
                         RichText::new(hit.tool.clone())
                             .size(12.0)
-                            .color(c(theme::ORANGE)),
+                            .color(theme::accent()),
                     );
                     ui.label(
                         RichText::new(hit.title.clone())
@@ -1543,6 +1543,8 @@ pub fn appearance_options(ui: &mut Ui) {
         }
     });
     let _ = changed;
+    // Accent, colours, editor font, tabs, status bar, theme files.
+    crate::ui_prefs_ui::settings_ui(ui, &crate::ui_prefs::TAB_NAMES);
 }
 
 /// Report finished saves (status line, toasts). Called every frame.
@@ -4279,7 +4281,7 @@ mod scope_table_tests {
 pub(crate) fn facts(ui: &mut Ui, rows: &[(&str, &str)]) {
     egui::Grid::new("facts")
         .num_columns(2)
-        .striped(true)
+        .striped(crate::ui_prefs::striped())
         .show(ui, |ui| {
             for (k, v) in rows {
                 ui.label(RichText::new(*k).size(12.5).color(theme::ink_faint()));
