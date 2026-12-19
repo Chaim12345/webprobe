@@ -470,13 +470,16 @@ target itself:
   `127.0.0.1` and `localhost`: `0.0.0.0`, `127.1`, `[::1]` and `2130706433`.
 
 The page pointed at is the target's `/robots.txt`, or else its home page.
-If a line of it that the original response lacked comes back (also inside a
+When the original URL's path ends in a file extension (`logo.png`), a
+made-up path with the same extension (`/qhzkxwbtla.png`) is tried first.
+This catches fetchers that take only image URLs on targets that answer any
+path with a page of their own. If a line of it that the original response lacked comes back (also inside a
 JSON string), the issue is reported as "Server-side request forgery
 (in-band)" (High, Firm). Its id is `active.ssrf-in-band`.
 
 Limits:
-- A fetcher that accepts only certain paths (image extensions, say) is not
-  found, because the canary pages do not match.
+- A fetcher that accepts only certain paths is found only when the target
+  answers a made-up path with that extension with a 2xx page.
 - A fetcher that returns nothing of what it fetched (blind SSRF) still needs
   the Collaborator check.
 

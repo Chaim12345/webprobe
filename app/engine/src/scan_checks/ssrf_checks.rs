@@ -6,7 +6,10 @@
 //! loopback spellings that slip past filters which refuse only the literal
 //! `127.0.0.1` and `localhost` (`0.0.0.0`, `127.1`, `[::1]`, `2130706433`).
 //! The page pointed at is the target's `/robots.txt`, or else its home
-//! page. If a line of that page, which the original response did not carry,
+//! page. When the original URL's path ends in a file extension (an image
+//! fetcher that takes only `.png` URLs, say), a made-up path with that
+//! extension is tried first, since many targets answer any path with a page
+//! of their own. If a line of that page, which the original response did not carry,
 //! comes back in the answer (also inside a JSON string), the server fetched
 //! the URL and returned what it got.
 
@@ -126,9 +129,17 @@ impl PointCheck for SsrfInBand {
                     .unwrap_or_default()
             })
         };
-        let Some((path, mark)) = ["/robots.txt", "/"]
-            .into_iter()
-            .find_map(|p| Some((p, marker(&get(p)?, &baseline)?)))
+        let own = url_extension(&ip.value).map(|ext| {
+            let name: String = (0..10)
+                .map(|_| char::from(b'a' + rand::random::<u8>() % 26))
+                .collect();
+            format!("/{name}.{ext}")
+        });
+        let Some((path, mark)) = own
+            .iter()
+            .map(String::as_str)
+            .chain(["/robots.txt", "/"])
+            .find_map(|p| Some((p.to_string(), marker(&get(p)?, &baseline)?)))
         else {
             return;
         };
@@ -176,6 +187,23 @@ impl PointCheck for SsrfInBand {
     }
 }
 
+/// The file extension of a URL value's path (`png` for
+/// `https://cdn.test/logo.png?v=2`), lower case, if it has a short one.
+pub fn url_extension(value: &str) -> Option<String> {
+    let v = util::url_decode(value);
+    let rest = v
+        .strip_prefix("https://")
+        .or_else(|| v.strip_prefix("http://"))
+        .or_else(|| v.strip_prefix("//"))?;
+    let path = rest.split(['?', '#']).next()?;
+    let last = path.split_once('/')?.1.rsplit('/').next()?;
+    let (stem, ext) = last.rsplit_once('.')?;
+    (!stem.is_empty()
+        && (1..=5).contains(&ext.len())
+        && ext.bytes().all(|b| b.is_ascii_alphanumeric()))
+    .then(|| ext.to_ascii_lowercase())
+}
+
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -196,6 +224,24 @@ mod tests {
         assert!(url_like("image_url", "x"));
         assert!(!url_like("id", "7"));
         assert!(!url_like("q", "hello"));
+    }
+
+    #[test]
+    fn the_extension_of_a_url_path_is_found() {
+        assert_eq!(
+            url_extension("https%3A%2F%2Fcdn.example.test%2Flogo.png").as_deref(),
+            Some("png")
+        );
+        assert_eq!(
+            url_extension("http://h.test/a/b.JPEG?x=1.html").as_deref(),
+            Some("jpeg")
+        );
+        assert_eq!(url_extension("//h.test/img.gif#f").as_deref(), Some("gif"));
+        assert_eq!(url_extension("https://h.test/"), None);
+        assert_eq!(url_extension("https://h.test"), None);
+        assert_eq!(url_extension("https://h.test/v1.2/"), None);
+        assert_eq!(url_extension("https://h.test/.htaccess"), None);
+        assert_eq!(url_extension("logo.png"), None);
     }
 
     #[test]
