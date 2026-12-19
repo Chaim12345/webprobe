@@ -94,6 +94,15 @@ pub const DOM_PROTOTYPE_POLLUTION_SINKS: &[&str] = &["Object.prototype"];
 /// Reflection into a DOM sink is not pollution; stored pollution and overwrites
 /// of existing prototype properties are outside this milestone.
 pub struct DomPrototypePollution;
+
+/// The URL-part payload for one token: `__proto__[t]=t` first (its
+/// bracket group is the attribution token), then
+/// `constructor[prototype][t]=t` and `__proto__.t=t`.
+pub fn pollution_payload(token: &str) -> String {
+    format!(
+        "__proto__[{token}]={token}&constructor[prototype][{token}]={token}&__proto__.{token}={token}"
+    )
+}
 impl RequestCheck for DomPrototypePollution {
     fn id(&self) -> &'static str {
         "active.dom-prototype-pollution"
@@ -298,9 +307,14 @@ pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutco
         // loses the tokens is conservatively not reported.
         let tok_s = format!("wp{}", rnd_letters(10));
         let tok_h = format!("wp{}", rnd_letters(10));
-        let canary = format!("__proto__[{tok_h}]={tok_h}");
+        // The bracket spelling comes first: its token is the one the
+        // instrumentation attributes by. The constructor and dot spellings
+        // (ppfuzz's fingerprints) carry the same token and reach parsers
+        // that drop `__proto__` keys or read dotted paths, at no extra
+        // navigation.
+        let canary = pollution_payload(&tok_h);
         let sep = if url.contains('?') { "&" } else { "?" };
-        let probe_url = format!("{url}{sep}__proto__[{tok_s}]={tok_s}");
+        let probe_url = format!("{url}{sep}{}", pollution_payload(&tok_s));
         let origin = crate::crawl::origin_of(&probe_url).unwrap_or_default();
         // The stored-DOM variant (burp.Zf24's STORED; Zhp's template: the
         // value "submitted to the URL ... is copied into a JavaScript string
@@ -1112,4 +1126,19 @@ fn dom_cancelled_dispatch_preserves_pollution_and_other_families_without_egress(
         "stopped cache miss must not initialize a cell"
     );
     assert!(listener.accept().is_err());
+}
+
+/// The extra pollution spellings keep the bracket token first, so the
+/// query token the instrumentation attributes by is still the probe's.
+#[test]
+fn pollution_payload_keeps_the_attribution_token_first() {
+    let p = pollution_payload("wpSs");
+    assert!(p.starts_with("__proto__[wpSs]=wpSs&"));
+    assert!(p.contains("constructor[prototype][wpSs]=wpSs") && p.ends_with("__proto__.wpSs=wpSs"));
+    let out = crate::crawl::dom_instrument_js(
+        &format!("http://h/p?q=1&{p}"),
+        &pollution_payload("wpHh"),
+        "",
+    );
+    assert!(out.contains(r#"var QTOKEN = "wpSs";"#), "query token");
 }
