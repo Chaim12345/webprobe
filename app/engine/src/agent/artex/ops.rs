@@ -103,6 +103,20 @@ pub fn specs() -> Vec<ToolSpec> {
             ),
         ),
         ToolSpec::new(
+            "scan_ports",
+            "TCP port scan (RustScan style): connect to many ports at once, then identify each open one (banner, HTTP, HTTPS). Web ports come back with URLs for discover_content or scan_start. Connects go straight to the host, not through an upstream proxy.",
+            schema(
+                json!({
+                    "target": str_prop("host name, IP address or URL"),
+                    "ports": str_prop("ports: 80,443,8000-8100, top (default, ~200 common ports), top100 or all"),
+                    "concurrency": int_prop("connects at once, 1-2048 (default 256)"),
+                    "timeout_ms": int_prop("connect timeout in milliseconds (default 1000)"),
+                    "identify": bool_prop("identify open ports' services (default true)"),
+                }),
+                &["target"],
+            ),
+        ),
+        ToolSpec::new(
             "scan_status",
             "One task's progress by id, or every task when no id is given.",
             schema(json!({"id": int_prop("task id")}), &[]),
@@ -266,6 +280,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "crawl_start" => crawl_start(ctx, args),
         "discover_content" => discover_content(ctx, args),
         "discover_params" => discover_params(ctx, args),
+        "scan_ports" => scan_ports(ctx, args),
         "scan_status" => scan_status(ctx, args),
         "scan_pause" => task_control(ctx, args, "pause"),
         "scan_resume" => task_control(ctx, args, "resume"),
@@ -518,6 +533,58 @@ fn discover_params(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             .to_string(),
         ),
         Err(e) => ToolOutcome::err(e.to_string()),
+    }
+}
+
+fn scan_ports(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    use crate::port_scan::{self as ps, PortScanConfig};
+    let Some(target) = as_str(args.get("target")) else {
+        return ToolOutcome::err("scan_ports needs target".into());
+    };
+    let host = ps::host_of(target);
+    let mut cfg = PortScanConfig::default();
+    if let Some(spec) = as_str(args.get("ports")) {
+        match ps::parse_ports(spec) {
+            Ok(p) => cfg.ports = p,
+            Err(e) => return ToolOutcome::err(e.0),
+        }
+    }
+    // Only ports whose http:// or https:// origin is in scope are tried.
+    let h = if host.contains(':') {
+        format!("[{host}]")
+    } else {
+        host.clone()
+    };
+    cfg.ports.retain(|p| {
+        ["http", "https"]
+            .iter()
+            .any(|s| ctx.scope.in_scope_or_unscoped(&format!("{s}://{h}:{p}/")))
+    });
+    if cfg.ports.is_empty() {
+        return ToolOutcome::err(format!("{host} is out of scope"));
+    }
+    if let Some(n) = as_u64(args.get("concurrency")) {
+        cfg.concurrency = n.clamp(1, 2048) as usize;
+    }
+    if let Some(n) = as_u64(args.get("timeout_ms")) {
+        cfg.connect_timeout = std::time::Duration::from_millis(n.max(50));
+    }
+    cfg.identify = args
+        .get("identify")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    match ps::run_on(ctx.shared.clone(), target, &cfg, ctx.cancel) {
+        Ok(done) => ToolOutcome::ok(
+            json!({
+                "host": done.host,
+                "address": done.addr,
+                "open": done.open,
+                "ports_tried": done.tried,
+                "stopped": done.stopped,
+            })
+            .to_string(),
+        ),
+        Err(e) => ToolOutcome::err(e.0),
     }
 }
 

@@ -443,6 +443,7 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
         "crawl_start",
         "discover_content",
         "discover_params",
+        "scan_ports",
         "scan_status",
         "scan_pause",
         "scan_resume",
@@ -1199,4 +1200,48 @@ fn discover_params_finds_a_hidden_switch() {
         .filter_map(|p| p["name"].as_str())
         .collect();
     assert_eq!(names, vec!["debug"], "{content}");
+}
+
+/// `scan_ports` finds a local HTTP server's port and refuses an
+/// out-of-scope host.
+#[test]
+fn scan_ports_finds_a_web_port() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 1024];
+                let _ = s.read(&mut buf);
+                let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+            });
+        }
+    });
+    let shared = Shared::in_memory();
+    let origin = format!("http://127.0.0.1:{port}");
+    let denied = super::catalog::call(
+        &shared,
+        1,
+        "test",
+        "goal",
+        std::slice::from_ref(&origin),
+        "scan_ports",
+        json!({"target": "elsewhere.test"}),
+    );
+    assert_eq!(denied["ok"], false, "{denied}");
+    let out = super::catalog::call(
+        &shared,
+        1,
+        "test",
+        "goal",
+        std::slice::from_ref(&origin),
+        "scan_ports",
+        json!({"target": "127.0.0.1", "ports": port.to_string(), "timeout_ms": 500}),
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    let content: serde_json::Value = out["content"].as_str().unwrap().parse().unwrap();
+    assert_eq!(content["open"][0]["service"], "http", "{content}");
+    assert_eq!(content["open"][0]["url"], format!("{origin}/"), "{content}");
 }
