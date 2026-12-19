@@ -373,8 +373,12 @@ It is saved in the project as `crawl_discover_params`.
 A third WebProbe crawl setting, **Extended link discovery** (off by
 default), makes the static crawl follow more than href, src and action
 links, as Katana, gospider and hakrawler do:
-- `srcset`, `data-src`, `data-href`, `data-url`, `poster` and `<object
-  data>` attributes;
+- `srcset`, `data-src`, `data-href`, `data-url`, `data-action`,
+  `data-endpoint`, `data-api`, `poster` and `<object data>` attributes;
+- framework and legacy URL attributes: AngularJS `ng-href`/`ng-src`,
+  Angular `routerlink`, SVG `xlink:href`, `background`, `lowsrc`,
+  `longdesc`, `cite`, `ping`, `manifest`, `codebase` and `archive`;
+- paths and URLs left in HTML comments (`<!-- moved: /old/search.php -->`);
 - endpoints quoted in script files and inline scripts (`fetch('/api/…')`);
 - `sourceMappingURL` comments;
 - URL strings in JSON answers;
@@ -401,6 +405,21 @@ Where to set it:
 - `settings_set` with `extended_crawl`
 
 It is saved in the project as `crawl_extended_links`.
+
+## Leaving checks out
+
+`webprobe-headless scan --list-checks` prints every check id with its scope
+and issue name. `--disable-check ID` (repeatable, or comma-separated; the
+`active.`/`passive.` prefix may be left off) leaves a check out of the run.
+The agent's `settings_set` takes the same ids as `disabled_checks`, which
+replaces the list (`[]` runs every check). In the desktop app, use the
+check list in the scan configuration.
+
+On most hosts, Burp's client-side desync check (`client-side-desync`) holds
+one connection for its 62 s pause, so no scan finishes in less than about a
+minute. For a quick or CI scan that can leave the check out,
+`--disable-check client-side-desync` takes the time back. On 5 BurpSy URLs
+the scan went from 66 s to 0.6 s, with the same issues.
 
 ## Connection reuse
 
