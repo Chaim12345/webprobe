@@ -420,7 +420,10 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
     // Settings round-trip. Before any task is started: a task puts its own
     // copy of the scanner settings in force when its thread runs, which
     // under load can be after a later `settings_set`.
-    let set = call("settings_set", json!({"speed": 2, "concurrency": 3}));
+    let set = call(
+        "settings_set",
+        json!({"speed": 2, "concurrency": 3, "keep_alive": true}),
+    );
     assert_eq!(set["ok"], true, "{set}");
     let settings = set["content"]
         .as_str()
@@ -429,6 +432,8 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
         .unwrap();
     assert_eq!(settings["speed"], 2);
     assert_eq!(settings["concurrency"], 3);
+    assert_eq!(settings["keep_alive"], true);
+    assert!(crate::scan_config::keep_alive(&shared));
 
     // The new tools are advertised alongside the probe tools.
     let listed = super::catalog::list();
