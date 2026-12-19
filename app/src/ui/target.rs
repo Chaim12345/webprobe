@@ -857,7 +857,7 @@ pub(crate) fn dashboard(app: &mut App, ui: &mut Ui) {
                 ui.add_space(4.0);
                 let api_scan = app.dash.new_scan_type == 3;
                 if api_scan {
-                    ui.label(RichText::new("API definition (OpenAPI or Swagger JSON, Postman collection, SOAP WSDL)").size(12.5).color(theme::ink_dim()));
+                    ui.label(RichText::new("API definition (OpenAPI or Swagger JSON/YAML, Postman collection, SOAP WSDL, or curl commands)").size(12.5).color(theme::ink_dim()));
                     crate::file_chooser::path_field(ui, "new_scan_api", &mut app.dash.new_scan_api_path, "/path/to/openapi.json", 520.0, crate::file_chooser::Mode::Open);
                     ui.label(RichText::new("Base URL (optional; replaces the definition's server)").size(12.5).color(theme::ink_dim()));
                     ui.add(egui::TextEdit::singleline(&mut app.dash.new_scan_api_base).hint_text("https://api.example.com/v1").desired_width(520.0));

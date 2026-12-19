@@ -487,7 +487,11 @@ Limits:
 
 `webprobe-headless scan --api-definition FILE` is Burp's API-only scan. Each
 operation of an OpenAPI or Swagger document (JSON or YAML), a Postman
-collection (v2.0 or v2.1) or a SOAP WSDL becomes a request. Each request is
+collection (v2.0 or v2.1), a SOAP WSDL, or a file of `curl` commands
+becomes a request. For `curl`, one request is made per command, and
+backslash line continuations are understood. The options read are `-X`,
+`-H`, `-d` and its `--data-*` forms, `--json`, `-F`, `-u`, `-b`, `-A`,
+`-e`, `-G` and `-I`; others are ignored. Each request is
 sent for its baseline and audited. The desktop app has the same scan:
 Dashboard > New scan > API-only scan. Agents have it as the `api_scan_start`
 tool, and `api_operations` lists the operations without sending anything.
@@ -500,8 +504,11 @@ Postman:
   work: `{{$guid}}`, `{{$randomUUID}}`, `{{$timestamp}}`,
   `{{$isoTimestamp}}`, `{{$randomInt}}`, `{{$randomEmail}}`. A name no
   variable answers is left as it is and listed in the log.
-- **Auth.** Bearer token, Basic, or an API key in a header or the query
-  string, applied to every request. Its values may use variables. A
+- **Auth.** Bearer token, Basic, an API key in a header or the query
+  string, cookies, or a JWT signed for each request (HS256, HS384 or
+  HS512, with a JSON payload whose variables are resolved first, so
+  `"iat": {{$timestamp}}` is fresh each time). It is applied to every
+  request. Its values may use variables. A
   collection's own auth, and a folder's or request's, is used when the
   workspace sets none. A request's `noauth` is kept.
 - **Bulk parameters.** `name=value` or `name:value` lines. Each sets that
@@ -557,7 +564,9 @@ collection's own variables.
 
 The other auth types are `{"type": "basic", "username": ..., "password":
 ...}`, `{"type": "api_key", "name": "X-Api-Key", "value": ..., "in_query":
-false}` and `{"type": "none"}`. Secrets in a workspace file are stored in
+false}` and `{"type": "jwt", "algorithm": "HS256", "secret": ..., "secret_base64":
+false, "payload": "{...}", "prefix": "Bearer"}`, `{"type": "cookie",
+"cookies": "sid={{sid}}; lang=en"}` and `{"type": "none"}`. Secrets in a workspace file are stored in
 plain text.
 
 ## API checks (extra checks)

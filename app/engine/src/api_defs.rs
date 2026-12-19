@@ -34,6 +34,8 @@ pub struct ApiRequest {
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum ApiDefError {
+    #[error("a curl command could not be read: {0}")]
+    Curl(String),
     #[error("the API definition looks like YAML but could not be read: {0}")]
     Yaml(String),
     #[error("not an OpenAPI, Swagger, Postman or WSDL document: {0}")]
@@ -111,7 +113,9 @@ pub fn requests_with(
     vars: &[(String, String)],
 ) -> Result<Vec<ApiRequest>, ApiDefError> {
     let t = text.trim_start_matches('\u{feff}').trim_start();
-    let out = if t.starts_with('<') {
+    let out = if starts_with_curl(t) {
+        curl_commands(t, base)?
+    } else if t.starts_with('<') {
         wsdl(t, base)?
     } else {
         let v: Value = match serde_json::from_str(t) {
@@ -692,6 +696,272 @@ fn postman(
     Ok(out)
 }
 
+// ---------------------------------------------------------------- cURL
+
+/// Whether a text is curl commands (comment lines and blank lines first are
+/// allowed).
+fn starts_with_curl(t: &str) -> bool {
+    t.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+        .is_some_and(|l| l == "curl" || l.starts_with("curl "))
+}
+
+/// Shell words, as `sh` splits them: single quotes, double quotes with
+/// backslash escapes, `$'...'` with C escapes, and backslash-newline
+/// continuations. Each command ends at a newline outside quotes.
+fn shell_commands(text: &str) -> Result<Vec<Vec<String>>, ApiDefError> {
+    let c: Vec<char> = text.chars().collect();
+    let (mut cmds, mut words, mut cur) = (Vec::new(), Vec::new(), String::new());
+    let mut in_word = false;
+    let mut i = 0;
+    let unclosed = || ApiDefError::Curl("a quote is not closed".into());
+    while i < c.len() {
+        let ch = c[i];
+        match ch {
+            '\\' if c.get(i + 1) == Some(&'\n') => i += 2,
+            '\\' if c.get(i + 1) == Some(&'\r') && c.get(i + 2) == Some(&'\n') => i += 3,
+            '\\' => {
+                if let Some(&n) = c.get(i + 1) {
+                    cur.push(n);
+                }
+                in_word = true;
+                i += 2;
+            }
+            '\'' => {
+                i += 1;
+                while i < c.len() && c[i] != '\'' {
+                    cur.push(c[i]);
+                    i += 1;
+                }
+                if i >= c.len() {
+                    return Err(unclosed());
+                }
+                in_word = true;
+                i += 1;
+            }
+            '$' if c.get(i + 1) == Some(&'\'') => {
+                i += 2;
+                while i < c.len() && c[i] != '\'' {
+                    if c[i] == '\\' {
+                        i += 1;
+                        let e = c.get(i).copied().unwrap_or('\\');
+                        cur.push(match e {
+                            'n' => '\n',
+                            'r' => '\r',
+                            't' => '\t',
+                            other => other,
+                        });
+                    } else {
+                        cur.push(c[i]);
+                    }
+                    i += 1;
+                }
+                if i >= c.len() {
+                    return Err(unclosed());
+                }
+                in_word = true;
+                i += 1;
+            }
+            '"' => {
+                i += 1;
+                while i < c.len() && c[i] != '"' {
+                    if c[i] == '\\' && matches!(c.get(i + 1), Some('"' | '\\' | '$' | '`')) {
+                        i += 1;
+                    }
+                    cur.push(c[i]);
+                    i += 1;
+                }
+                if i >= c.len() {
+                    return Err(unclosed());
+                }
+                in_word = true;
+                i += 1;
+            }
+            '\n' | ';' => {
+                if in_word {
+                    words.push(std::mem::take(&mut cur));
+                    in_word = false;
+                }
+                if !words.is_empty() {
+                    cmds.push(std::mem::take(&mut words));
+                }
+                i += 1;
+            }
+            '#' if !in_word => {
+                while i < c.len() && c[i] != '\n' {
+                    i += 1;
+                }
+            }
+            w if w.is_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut cur));
+                    in_word = false;
+                }
+                i += 1;
+            }
+            other => {
+                cur.push(other);
+                in_word = true;
+                i += 1;
+            }
+        }
+    }
+    if in_word {
+        words.push(cur);
+    }
+    if !words.is_empty() {
+        cmds.push(words);
+    }
+    Ok(cmds)
+}
+
+/// One request per `curl` command: `-X`, `-H`, `-d` and its `--data-*`
+/// forms (joined with `&`), `--json`, `-F` (sent url-encoded), `-u`, `-b`,
+/// `-A`, `-e`, `-G`, `-I`, `--url`; other options are ignored.
+fn curl_commands(text: &str, base: Option<&str>) -> Result<Vec<ApiRequest>, ApiDefError> {
+    let mut out = Vec::new();
+    for words in shell_commands(text)? {
+        if words.first().map(String::as_str) != Some("curl") {
+            continue;
+        }
+        let (mut method, mut url) = (None::<String>, None::<String>);
+        let mut headers: Vec<(String, String)> = Vec::new();
+        let mut data: Vec<String> = Vec::new();
+        let (mut json, mut form, mut get, mut head) = (false, false, false, false);
+        let mut it = words.into_iter().skip(1);
+        while let Some(w) = it.next() {
+            let (flag, inline) = match w.split_once('=') {
+                Some((f, v)) if w.starts_with("--") => (f.to_string(), Some(v.to_string())),
+                _ => (w.clone(), None),
+            };
+            // A short option's value may follow it directly (-XPOST).
+            let (flag, inline) = if inline.is_none()
+                && flag.len() > 2
+                && flag.starts_with('-')
+                && !flag.starts_with("--")
+                && matches!(&flag[1..2], "X" | "H" | "d" | "u" | "b" | "A" | "e" | "F")
+            {
+                (flag[..2].to_string(), Some(flag[2..].to_string()))
+            } else {
+                (flag, inline)
+            };
+            let mut value = || {
+                inline
+                    .clone()
+                    .or_else(|| it.next())
+                    .ok_or_else(|| ApiDefError::Curl(format!("{flag} needs a value")))
+            };
+            match flag.as_str() {
+                "-X" | "--request" => method = Some(value()?.to_ascii_uppercase()),
+                "-H" | "--header" => {
+                    let h = value()?;
+                    if let Some((k, v)) = h.split_once(':') {
+                        headers.push((k.trim().to_string(), v.trim().to_string()));
+                    }
+                }
+                "-d" | "--data" | "--data-raw" | "--data-binary" | "--data-ascii" => {
+                    data.push(value()?);
+                }
+                "--data-urlencode" => {
+                    let v = value()?;
+                    data.push(match v.split_once('=') {
+                        Some((k, val)) => format!("{k}={}", enc(val)),
+                        None => enc(&v),
+                    });
+                }
+                "--json" => {
+                    data.push(value()?);
+                    json = true;
+                }
+                "-F" | "--form" | "--form-string" => {
+                    let v = value()?;
+                    let (k, val) = v.split_once('=').unwrap_or((v.as_str(), ""));
+                    data.push(format!("{}={}", enc(k), enc(val)));
+                    form = true;
+                }
+                "-u" | "--user" => {
+                    let v = value()?;
+                    headers.push((
+                        "Authorization".into(),
+                        format!("Basic {}", webprobe_support::util::b64_encode(v.as_bytes())),
+                    ));
+                }
+                "-b" | "--cookie" => headers.push(("Cookie".into(), value()?)),
+                "-A" | "--user-agent" => headers.push(("User-Agent".into(), value()?)),
+                "-e" | "--referer" => headers.push(("Referer".into(), value()?)),
+                "--url" => url = Some(value()?),
+                "-G" | "--get" => get = true,
+                "-I" | "--head" => head = true,
+                // Options that take a value but do not change the request.
+                "-o" | "--output" | "-m" | "--max-time" | "--connect-timeout" | "-x"
+                | "--proxy" | "--cacert" | "--cert" | "--key" | "-w" | "--write-out"
+                | "--retry" | "-c" | "--cookie-jar" | "--resolve" => {
+                    value()?;
+                }
+                f if f.starts_with('-') => {}
+                _ => url = url.or(Some(w)),
+            }
+        }
+        let Some(url) = url else {
+            return Err(ApiDefError::Curl("a curl command has no URL".into()));
+        };
+        let url = if url.contains("://") {
+            url
+        } else {
+            format!("http://{url}")
+        };
+        let url = match base {
+            Some(b) => {
+                let rest = &url[url.find("://").map_or(0, |i| i + 3)..];
+                format!(
+                    "{}{}",
+                    b.trim_end_matches('/'),
+                    rest.find('/').map_or("", |i| &rest[i..])
+                )
+            }
+            None => url,
+        };
+        let (https, authority, mut path) = split_url(&url)?;
+        if path.is_empty() {
+            path = "/".into();
+        }
+        let body_text = data.join("&");
+        let method = method.unwrap_or_else(|| {
+            if head {
+                "HEAD".into()
+            } else if !data.is_empty() && !get {
+                "POST".into()
+            } else {
+                "GET".into()
+            }
+        });
+        let body = if get && !data.is_empty() {
+            path.push(if path.contains('?') { '&' } else { '?' });
+            path.push_str(&body_text);
+            None
+        } else if data.is_empty() {
+            None
+        } else if json {
+            if !headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case("accept"))
+            {
+                headers.push(("Accept".into(), "application/json".into()));
+            }
+            Some(("application/json", body_text))
+        } else {
+            let _ = form;
+            Some(("application/x-www-form-urlencoded", body_text))
+        };
+        let name = format!("{method} {}", path.split('?').next().unwrap_or("/"));
+        out.push(build(
+            name, https, &authority, &method, &path, &headers, body,
+        ));
+    }
+    Ok(out)
+}
+
 // ---------------------------------------------------------------- WSDL
 
 /// A minimal element tree: enough for WSDL's structure.
@@ -1171,6 +1441,53 @@ paths:
             j.contains("Content-Type: application/json\r\n") && j.ends_with("{\"a\":1}"),
             "{j}"
         );
+    }
+
+    #[test]
+    fn curl_commands_become_requests() {
+        let text = r#"# exported from a browser
+curl 'https://api.test/v1/users?id=1' \
+  -H 'Authorization: Bearer {{token}}' -H "X-A: \"q\"" --compressed
+curl -X PUT https://api.test/v1/users/1 --json '{"name": "a b"}'
+curl api.test/login -d user=al -d 'pw=x y' -u admin:secret
+curl -G https://api.test/s --data-urlencode 'q=a b' -I
+"#;
+        let got = requests(text, None).unwrap();
+        let names: Vec<&str> = got.iter().map(|r| r.name.as_str()).collect();
+        assert_eq!(
+            names,
+            ["GET /v1/users", "PUT /v1/users/1", "POST /login", "HEAD /s"]
+        );
+        let a = text_of(&got[0]);
+        assert!(got[0].https && a.starts_with("GET /v1/users?id=1 HTTP/1.1\r\nHost: api.test\r\nAuthorization: Bearer {{token}}\r\nX-A: \"q\"\r\n"), "{a}");
+        let b = text_of(&got[1]);
+        assert!(
+            b.contains("Content-Type: application/json\r\n") && b.ends_with("{\"name\": \"a b\"}"),
+            "{b}"
+        );
+        let c = text_of(&got[2]);
+        assert!(
+            !got[2].https
+                && c.contains("Authorization: Basic YWRtaW46c2VjcmV0\r\n")
+                && c.ends_with("user=al&pw=x y"),
+            "{c}"
+        );
+        let d = text_of(&got[3]);
+        assert!(d.starts_with("HEAD /s?q=a%20b HTTP/1.1"), "{d}");
+        let based = requests("curl https://api.test/v1/x", Some("http://127.0.0.1:9")).unwrap();
+        assert!(text_of(&based[0]).starts_with("GET /v1/x HTTP/1.1\r\nHost: 127.0.0.1:9\r\n"));
+        assert!(matches!(
+            requests("curl -H", None),
+            Err(ApiDefError::Curl(_))
+        ));
+        assert!(matches!(
+            requests("curl 'https://x", None),
+            Err(ApiDefError::Curl(_))
+        ));
+    }
+
+    fn text_of(r: &ApiRequest) -> String {
+        String::from_utf8_lossy(&r.raw).into_owned()
     }
 
     const WSDL: &str = r#"<?xml version="1.0"?>

@@ -51,7 +51,7 @@ pub fn specs() -> Vec<ToolSpec> {
         ),
         ToolSpec::new(
             "api_operations",
-            "Read an API definition (OpenAPI/Swagger JSON or YAML, Postman collection, SOAP WSDL) and list its operations, the variables in force (a Postman collection's own plus the workspace's) and any {{variable}} no value answers. Nothing is sent.",
+            "Read an API definition (OpenAPI/Swagger JSON or YAML, Postman collection, SOAP WSDL, or a file of curl commands) and list its operations, the variables in force (a Postman collection's own plus the workspace's) and any {{variable}} no value answers. Nothing is sent.",
             schema(api_props(), &[]),
         ),
         ToolSpec::new(
@@ -390,7 +390,7 @@ fn api_props() -> Value {
         "definition": str_prop("the definition document itself"),
         "definition_path": str_prop("or a path to it on the machine running WebProbe"),
         "base_url": str_prop("replaces the definition's server URL, e.g. https://api.test/v1"),
-        "workspace": {"type": "object", "description": "the API workspace, as webprobe-headless --api-workspace reads it: {variables: [{name, value, enabled}], auth: {type: none|bearer|basic|api_key, token | username, password | name, value, in_query}, params: \"id=42\\n...\", headers: \"X-A: 1\\n...\", pre_request_script, post_response_script (Postman pm subset), disabled: [operation names]}"},
+        "workspace": {"type": "object", "description": "the API workspace, as webprobe-headless --api-workspace reads it: {variables: [{name, value, enabled}], auth: {type: none|bearer|basic|api_key|jwt|cookie, token | username, password | name, value, in_query | algorithm (HS256/384/512), secret, secret_base64, payload, prefix | cookies}, params: \"id=42\\n...\", headers: \"X-A: 1\\n...\", pre_request_script, post_response_script (Postman pm subset), disabled: [operation names]}"},
         "name": str_prop("task name (api_scan_start)"),
     })
 }
