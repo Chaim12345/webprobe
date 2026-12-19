@@ -18,6 +18,7 @@ pub mod ext_ai;
 pub mod ext_calls;
 pub mod ext_host;
 mod ext_send_pool;
+pub mod fuzz;
 pub mod host_probe_state;
 pub mod intruder_run;
 pub mod js_recon;
