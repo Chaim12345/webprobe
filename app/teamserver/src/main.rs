@@ -15,6 +15,15 @@
 //!         generated token once; only its SHA-256 hash is stored. A running
 //!         server picks account changes up without a restart (R7).
 //!
+//!     webprobe-server project list --data-dir DIR
+//!     webprobe-server member set PROJECT ACCOUNT viewer|annotator|admin --data-dir DIR
+//!     webprobe-server member remove PROJECT ACCOUNT --data-dir DIR
+//!     webprobe-server member list PROJECT --data-dir DIR
+//!         Project membership. The uploader starts as a project's only
+//!         admin; anyone else needs a role before their client can follow
+//!         it. Each change is recorded in the project's audit log as made
+//!         by "(operator)", and the last admin is never demoted or removed.
+//!
 //! Tokens are written to the operator's own stdout with explicit writes
 //! rather than the print macros, and never through tracing: a tracing
 //! target could forward them off the machine, and the workspace lint set
@@ -24,7 +33,7 @@ use std::io::Write;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use webprobe_teamserver::{ServerState, accounts, http};
+use webprobe_teamserver::{ServerState, accounts, http, store};
 
 fn main() {
     std::process::exit(run());
@@ -35,6 +44,8 @@ fn run() -> i32 {
     match args.first().map(String::as_str) {
         Some("serve") => serve(&args[1..]),
         Some("account") => account(&args[1..]),
+        Some("member") => member(&args[1..]),
+        Some("project") => project(&args[1..]),
         _ => {
             usage();
             2
@@ -54,6 +65,103 @@ fn usage() {
         "  webprobe-server account add|revoke|rotate NAME --data-dir DIR"
     );
     let _ = writeln!(err, "  webprobe-server account list --data-dir DIR");
+    let _ = writeln!(err, "  webprobe-server project list --data-dir DIR");
+    let _ = writeln!(
+        err,
+        "  webprobe-server member set PROJECT ACCOUNT viewer|annotator|admin --data-dir DIR"
+    );
+    let _ = writeln!(
+        err,
+        "  webprobe-server member remove|list PROJECT [ACCOUNT] --data-dir DIR"
+    );
+}
+
+/// The name the audit log records for a change made at the server's
+/// console rather than through the API.
+const OPERATOR: &str = "(operator)";
+
+/// `project list`: every project on the server, so the operator can find
+/// the id to grant a member on.
+fn project(args: &[String]) -> i32 {
+    let cli = match parse(args) {
+        Ok(cli) => cli,
+        Err(e) => return fail(&e.to_string()),
+    };
+    if cli.positional.first().map(String::as_str) != Some("list") || cli.positional.len() != 1 {
+        usage();
+        return 2;
+    }
+    match store::all_projects(&cli.data_dir) {
+        Ok(list) => {
+            let mut out = std::io::stdout().lock();
+            for (id, created_by, created_at) in list {
+                let _ = writeln!(out, "{id}\t{created_by}\t{created_at}");
+            }
+            0
+        }
+        Err(e) => fail(&e.to_string()),
+    }
+}
+
+/// `member set|remove|list`: who may read or annotate a project. The
+/// project's uploader starts as its only admin; a second person on another
+/// machine needs a role here before their client can follow it.
+fn member(args: &[String]) -> i32 {
+    let cli = match parse(args) {
+        Ok(cli) => cli,
+        Err(e) => return fail(&e.to_string()),
+    };
+    if cli.listen.is_some() || cli.tls_cert.is_some() || cli.tls_key.is_some() {
+        return fail("member takes only --data-dir");
+    }
+    let p = &cli.positional;
+    let mut out = std::io::stdout().lock();
+    match (p.first().map(String::as_str), p.len()) {
+        (Some("list"), 2) => match store::members(&cli.data_dir, &p[1]) {
+            Ok(members) => {
+                for (name, role) in members {
+                    let _ = writeln!(out, "{name}\t{}", role.as_str());
+                }
+                0
+            }
+            Err(e) => fail(&e.to_string()),
+        },
+        (Some("set"), 4) => {
+            let Some(role) = store::Role::parse(&p[3]) else {
+                return fail("the role is viewer, annotator or admin");
+            };
+            let path = cli.data_dir.join(accounts::ACCOUNTS_FILE_NAME);
+            let known = accounts::list(&path)
+                .map(|list| list.iter().any(|a| a.name == p[2] && !a.revoked))
+                .unwrap_or(false);
+            if !known {
+                return fail(&format!(
+                    "no active account {}; add it with `webprobe-server account add {} --data-dir DIR`",
+                    p[2], p[2]
+                ));
+            }
+            match store::change_member(&cli.data_dir, &p[1], OPERATOR, &p[2], Some(role)) {
+                Ok(()) => {
+                    let _ = writeln!(out, "{} is {} on {}", p[2], role.as_str(), p[1]);
+                    0
+                }
+                Err(e) => fail(&e.to_string()),
+            }
+        }
+        (Some("remove"), 3) => {
+            match store::change_member(&cli.data_dir, &p[1], OPERATOR, &p[2], None) {
+                Ok(()) => {
+                    let _ = writeln!(out, "{} removed from {}", p[2], p[1]);
+                    0
+                }
+                Err(e) => fail(&e.to_string()),
+            }
+        }
+        _ => {
+            usage();
+            2
+        }
+    }
 }
 
 fn fail(message: &str) -> i32 {

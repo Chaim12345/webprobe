@@ -623,10 +623,185 @@ pub fn list_projects(data_dir: &Path, account: &str) -> Result<Vec<ListedProject
     Ok(out)
 }
 
+impl Role {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Role::Viewer => "viewer",
+            Role::Annotator => "annotator",
+            Role::Admin => "admin",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Role> {
+        match s.to_ascii_lowercase().as_str() {
+            "viewer" => Some(Role::Viewer),
+            "annotator" => Some(Role::Annotator),
+            "admin" => Some(Role::Admin),
+            _ => None,
+        }
+    }
+}
+
+/// Why a membership change was refused (`webprobe-server member`).
+#[derive(Debug, thiserror::Error)]
+pub enum MemberError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("{0} is the project's last admin; make another member admin first")]
+    LastAdmin(String),
+    #[error("{0} is not a member of this project")]
+    NotMember(String),
+}
+
+/// A project's members and roles, by account name.
+pub fn members(data_dir: &Path, project_id: &str) -> Result<BTreeMap<String, Role>, StoreError> {
+    if !valid_project_id(project_id) {
+        return Err(StoreError::NotFound(project_id.to_string()));
+    }
+    let pdir = projects_dir(data_dir).join(project_id);
+    if !pdir.is_dir() {
+        return Err(StoreError::NotFound(project_id.to_string()));
+    }
+    load_members(&pdir)
+}
+
+/// Every project on the server with its creator, newest first, for the
+/// operator's `webprobe-server project list` (no membership filter).
+pub fn all_projects(data_dir: &Path) -> Result<Vec<(String, String, u64)>, StoreError> {
+    let dir = projects_dir(data_dir);
+    let entries = match std::fs::read_dir(&dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(io("read", &dir)(e)),
+    };
+    let mut out: Vec<(String, String, u64)> = entries
+        .flatten()
+        .filter_map(|entry| load_meta(&entry.path()).ok())
+        .map(|m| (m.project_id, m.created_by, m.created_at))
+        .collect();
+    out.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
+    Ok(out)
+}
+
+/// The operator's membership change (`member set` / `member remove`):
+/// grants, changes or (with `role` None) removes `account`'s role, and
+/// records who changed what in the project's audit log. A project always
+/// keeps an admin: the last one is neither demoted nor removed.
+pub fn change_member(
+    data_dir: &Path,
+    project_id: &str,
+    operator: &str,
+    account: &str,
+    role: Option<Role>,
+) -> Result<(), MemberError> {
+    let current = members(data_dir, project_id)?;
+    let old = current.get(account).copied();
+    if role.is_none() && old.is_none() {
+        return Err(MemberError::NotMember(account.to_string()));
+    }
+    let admins = current.values().filter(|r| **r == Role::Admin).count();
+    if old == Some(Role::Admin) && role != Some(Role::Admin) && admins == 1 {
+        return Err(MemberError::LastAdmin(account.to_string()));
+    }
+    let pdir = projects_dir(data_dir).join(project_id);
+    let mut next = current;
+    match role {
+        Some(role) => {
+            next.insert(account.to_string(), role);
+        }
+        None => {
+            next.remove(account);
+        }
+    }
+    write_json_atomic(
+        &pdir.join(MEMBERS_FILE),
+        &Members {
+            version: META_VERSION,
+            members: next,
+        },
+    )
+    .map_err(io("write", &pdir.join(MEMBERS_FILE)))?;
+    let label = |r: Option<Role>| r.map(|r| format!("{account}={}", r.as_str()));
+    let mut meta = load_meta(&pdir)?;
+    append_event(
+        &pdir,
+        &mut meta,
+        &AuditEvent {
+            user: operator.to_string(),
+            op: "member",
+            op_id: Some(new_op_id()),
+            field: Some("role"),
+            old: label(old),
+            new: label(role),
+            result: "ok",
+            ..Default::default()
+        },
+    )?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use webprobe_engine::project::{ProjectClientCertificate, ProjectHistory};
+
+    #[test]
+    fn the_operator_adds_changes_and_removes_a_member_and_the_audit_log_says_so() {
+        let dir = std::env::temp_dir().join(format!("wp-team-member-{}", new_op_id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let (id, _) =
+            create_project(&dir, "ana", ProjectData::new_project()).expect("create project");
+        assert_eq!(all_projects(&dir).expect("list")[0].0, id);
+        assert_eq!(members(&dir, &id).expect("members")["ana"], Role::Admin);
+
+        change_member(&dir, &id, "(operator)", "boaz", Some(Role::Annotator)).expect("add");
+        assert_eq!(
+            role_of(&dir, &id, "boaz").expect("role"),
+            Some(Role::Annotator)
+        );
+        // The last admin stays an admin.
+        assert!(matches!(
+            change_member(&dir, &id, "(operator)", "ana", Some(Role::Viewer)),
+            Err(MemberError::LastAdmin(_))
+        ));
+        assert!(matches!(
+            change_member(&dir, &id, "(operator)", "ana", None),
+            Err(MemberError::LastAdmin(_))
+        ));
+        change_member(&dir, &id, "(operator)", "boaz", Some(Role::Admin)).expect("promote");
+        change_member(&dir, &id, "(operator)", "ana", None).expect("remove ana");
+        assert_eq!(role_of(&dir, &id, "ana").expect("role"), None);
+        assert!(matches!(
+            change_member(&dir, &id, "(operator)", "ana", None),
+            Err(MemberError::NotMember(_))
+        ));
+
+        let page = read_audit(
+            &dir,
+            &id,
+            &AuditQuery {
+                op: Some("member".to_string()),
+                limit: 10,
+                ..Default::default()
+            },
+        )
+        .expect("audit");
+        let changes: Vec<(Option<&str>, Option<&str>)> = page
+            .records
+            .iter()
+            .map(|r| (r["old"].as_str(), r["new"].as_str()))
+            .collect();
+        assert_eq!(
+            changes,
+            vec![
+                (None, Some("boaz=annotator")),
+                (Some("boaz=annotator"), Some("boaz=admin")),
+                (Some("ana=admin"), None),
+            ]
+        );
+        assert!(page.records.iter().all(|r| r["user"] == "(operator)"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn import_redacts_embedded_keys_and_names_them() {
