@@ -685,6 +685,13 @@ pub fn run_form_hijacking(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
     let Some(p) = enforced(cx) else { return };
     if !p.form_action_present() || p.form_action_wildcard() {
         v.push(issue(cx, CSP_FORM_HIJACKING, "Certain", "<p>The content security policy doesn't prevent form hijacking, where attackers with HTML injection hijack forms using action attributes. This can lead to credential theft by autofilling passwords from a manager and sending them to an attacker's server upon form submission.</p>".into()));
+    } else if p.only("form-action").is_empty() {
+        // WebProbe extra: Burp's rule lets default-src stand in for
+        // form-action, but form-action does not fall back to default-src
+        // (CSP Level 3, section 6.4.1), so forms may still post anywhere.
+        let mut i = issue(cx, CSP_FORM_HIJACKING, "Firm", "<p>The content security policy has no form-action directive. Its default-src does not cover form submissions, because form-action does not fall back to default-src, so an attacker with HTML injection can point a form's action at their own server. This can lead to credential theft by autofilling passwords from a manager and sending them to the attacker upon form submission.</p>".into());
+        i.ident = format!("{}csp-form-action", crate::scan::passive_merge::EXTRA_IDENT);
+        v.push(i);
     }
 }
 
@@ -982,6 +989,35 @@ mod tests {
         let c = Csp::default();
         assert!(c.none());
         assert!(!c.scripts_wildcard() && !c.scripts_data() && !c.styles_wildcard());
+    }
+
+    #[test]
+    fn default_src_alone_is_a_form_hijacking_extra() {
+        let e = |csp: &str| {
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Security-Policy: {csp}\r\nContent-Length: 13\r\n\r\n<html></html>"
+            );
+            crate::net::HistEntry {
+                host: "h".into(),
+                path: "/".into(),
+                req_raw: b"GET / HTTP/1.1\r\nHost: h\r\n\r\n".to_vec().into(),
+                resp_raw: Some(resp.into_bytes().into()),
+                ..Default::default()
+            }
+        };
+        let found = |csp: &str| {
+            crate::scan::passive_checks::run_passive(&e(csp), &|id| id == CSP_FORM_HIJACKING.id)
+        };
+        let v = found("default-src 'self'");
+        assert_eq!(v.len(), 1);
+        assert!(!crate::scan::passive_merge::burp_visible(&v[0]), "an extra");
+        assert!(found("default-src 'self'; form-action 'self'").is_empty());
+        let burp = found("script-src 'self'");
+        assert_eq!(burp.len(), 1);
+        assert!(
+            crate::scan::passive_merge::burp_visible(&burp[0]),
+            "Burp's own case"
+        );
     }
 
     #[test]

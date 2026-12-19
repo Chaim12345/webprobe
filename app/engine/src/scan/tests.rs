@@ -1720,7 +1720,7 @@ const CLEAN_HEADERS: &[(&str, &str)] = &[
     ("Strict-Transport-Security", "max-age=31536000"),
     (
         "Content-Security-Policy",
-        "default-src 'self'; frame-ancestors 'none'",
+        "default-src 'self'; frame-ancestors 'none'; form-action 'self'",
     ),
     ("X-Content-Type-Options", "nosniff"),
     ("X-Frame-Options", "DENY"),
