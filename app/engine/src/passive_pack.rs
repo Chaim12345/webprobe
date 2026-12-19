@@ -565,6 +565,39 @@ pub fn session_token_in_url(cx: &PassiveCtx, v: &mut Vec<ScanIssue>) {
         );
         v.push(issue(c, cx, c.sev, c.confidence, format!("1|{n}"), t));
     }
+    // WebProbe extra: `sid`, a common session parameter name Burp's rule
+    // leaves out, with a value long and random-looking enough for a token.
+    let mut sids: Vec<String> = Vec::new();
+    for p in request_params(cx)
+        .into_iter()
+        .filter(|p| p.kind == PKind::Url && p.name.eq_ignore_ascii_case("sid"))
+    {
+        let value = latin1(&pct_decode(&p.raw));
+        let tokenish = value.len() >= 8
+            && value
+                .chars()
+                .all(|ch| ch.is_ascii_alphanumeric() || "-_.".contains(ch))
+            && value.chars().any(|ch| ch.is_ascii_digit())
+            && value.chars().any(|ch| ch.is_ascii_alphabetic());
+        if tokenish && !sids.contains(&p.name) {
+            sids.push(p.name);
+        }
+    }
+    for n in sids {
+        let t = format!(
+            "The URL in the request appears to contain a session token within the query string, in the <b>{}</b> parameter:<ul><li>{}</li></ul>",
+            util::html_encode(&n),
+            util::html_encode(&url)
+        );
+        v.push(issue(
+            c,
+            cx,
+            c.sev,
+            c.confidence,
+            format!("{}1|{n}", crate::scan::passive_merge::EXTRA_IDENT),
+            t,
+        ));
+    }
     // Links in the response whose query has a session-like parameter.
     let mut by_name: Vec<(String, Vec<String>)> = Vec::new();
     for l in links(cx) {

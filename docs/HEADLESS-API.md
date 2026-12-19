@@ -458,6 +458,20 @@ the certificate check does. A host that accepts either version is reported
 as "Deprecated TLS protocol version supported" (Low, Certain). Its id is
 `active.tls-deprecated-protocol`. Burp does not have this check.
 
+## Wider passive rules (extra checks)
+
+With extra checks on, three passive checks also report cases Burp's rule
+reads otherwise (hidden without extra checks, so a default scan matches
+Burp):
+
+- "Content type is not specified" for a `Content-Type` header with an
+  empty value on a response with a body.
+- "Multiple content types specified" for one `Content-Type` value that
+  lists several media types separated by commas.
+- "Session token in URL" for a `sid` query parameter whose value looks
+  like a token (8 or more letters, digits, `-`, `_` or `.`, with both
+  letters and digits).
+
 ## In-band server-side request forgery (extra check)
 
 Burp finds SSRF out of band, through a Collaborator ("Out-of-band resource
