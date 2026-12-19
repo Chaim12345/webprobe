@@ -384,6 +384,17 @@ links, as Katana, gospider and hakrawler do:
   `clientaccesspolicy.xml`. Each is kept only when its Content-Type is
   right, so a catch-all page does not add them all.
 
+In the browser crawl (Chromium, Obscura or Lightpanda), each page also gets
+crawlergo-style event triggering. The events that inline `on*` handlers
+listen for are fired (mouseover, focus, change, keyup and so on; never
+click or submit, which the click and form passes cover). Every visible
+field gets focus, input, keyup, change and blur, with `webprobe` typed
+into empty ones. URLs the page hands to `window.open`,
+`history.pushState`/`replaceState` or `location.assign`/`replace` are
+recorded and queued instead of followed, and the requests the handlers send
+are captured. The page is then reloaded, so the form and click passes start
+clean.
+
 Where to set it:
 - desktop: the crawl options
 - `webprobe-headless scan --extended-crawl`
