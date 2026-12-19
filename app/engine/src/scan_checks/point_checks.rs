@@ -847,12 +847,21 @@ pub fn strip_reflection(response: &[u8], payload: &str) -> Vec<u8> {
             .fold(decoded, |acc, form| strip(&acc, form.as_bytes()))
     };
     let parts = util::parse_http(&stripped);
-    if util::get_header(&parts.headers, "Content-Length").is_none() {
+    // An entity tag is a hash of the body the server sent, echo included:
+    // once the echo is gone it describes a body that is no longer there,
+    // and two answers that differ only in the name they echo would still
+    // differ in it.
+    let echoed = stripped.len() != response.len();
+    let has_etag = util::get_header(&parts.headers, "ETag").is_some();
+    if util::get_header(&parts.headers, "Content-Length").is_none() && !(echoed && has_etag) {
         return stripped;
     }
-    let body = &stripped[parts.head_len..];
+    let body = &stripped[parts.head_len.min(stripped.len())..];
     let mut out = format!("{}\r\n", parts.first).into_bytes();
     for (name, value) in &parts.headers {
+        if echoed && name.eq_ignore_ascii_case("ETag") {
+            continue;
+        }
         if name.eq_ignore_ascii_case("Content-Length") {
             out.extend_from_slice(format!("{name}: {}\r\n", body.len()).as_bytes());
         } else {
