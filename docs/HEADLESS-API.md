@@ -298,6 +298,27 @@ URL is asked for again in about 40 variants:
 A variant counts as a bypass when its answer is a 2xx (not HEAD or OPTIONS)
 that differs from the original answer and from the answer to a made-up path.
 
+## Subdomain enumeration
+
+`webprobe-headless subdomains DOMAIN`, the `enumerate_subdomains` agent tool
+and the desktop's site-map item **Engagement tools > Find subdomains** work
+like subfinder plus httpx:
+1. Names come from certificate-transparency logs: Cert Spotter (paged) and
+   crt.sh. Names from `--wordlist` are added.
+2. Each name is resolved.
+3. Resolving names are asked for `/` over HTTPS, then HTTP, for status and
+   page title.
+
+**The domain is sent to Cert Spotter and crt.sh.** Nothing else goes to a
+third party; the probes go to the subdomains themselves. Options:
+- `--alive` lists only names that serve HTTP
+- `--no-probe` and `--no-resolve` skip steps 3 and 2
+- `--threads N` (default 32)
+- `--json`
+
+The agent tool refuses an out-of-scope domain and drops probe results for
+sites outside scope.
+
 ## Not covered yet
 
 `logger_rows` reads the tool traffic a window-less instance keeps (the last
@@ -335,6 +356,7 @@ optional `delay_ms` between them).
 | `discover_params` | Hidden parameter discovery (x8 / Param Miner style) on a URL or a history item; returns each name with what changed. |
 | `discover_vhosts` | Virtual-host discovery (gobuster vhost style): names under a domain whose answer differs from a made-up name's. |
 | `encode` | Run Decoder encode operations (comma-separated, e.g. base64-encode,url-encode) over input. |
+| `enumerate_subdomains` | Subdomains from certificate-transparency logs, resolved and probed (subfinder / httpx style). Sends the domain to Cert Spotter and crt.sh. |
 | `exchange_read` | Read one proxy exchange by id (bounded, redacted). |
 | `extension_list` | The loaded extensions: name, kind, source, whether enabled, and their last error lines. |
 | `extension_load` | Load an extension and wait for it to start: a Montoya .jar (kind java), a WebProbe API executable's command line (kind process) or an extension.toml (kind wasm). Refused unless the process was started with --allow-extension-load. |

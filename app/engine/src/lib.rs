@@ -42,6 +42,7 @@ mod scan_lifecycle;
 #[cfg(test)]
 mod scan_resolver;
 pub mod scan_send;
+pub mod subdomains;
 pub mod tasks;
 pub mod tech_detect;
 pub mod vhost_discovery;
