@@ -3,12 +3,12 @@
   "generated": "2026-11-18",
   "source": "TASKS.md",
   "summary": {
-    "total": 192,
+    "total": 200,
     "p0": 71,
     "p1": 64,
-    "p2": 57,
+    "p2": 65,
     "by_status": {
-      "done": 177,
+      "done": 185,
       "rejected": 5,
       "todo": 10
     }
@@ -2118,6 +2118,86 @@
       "effort": "S",
       "status": "done",
       "notes": "#1622."
+    },
+    {
+      "id": "RT-16",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Connection reuse from every entry point (--keep-alive, settings_set keep_alive)",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent where it is a setting; live A/B recorded in the PR.",
+      "effort": "S",
+      "status": "done",
+      "notes": "#1626. One-URL scan: 435 connections -> 42, same issues."
+    },
+    {
+      "id": "RT-17",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Leave checks out from every entry point (--disable-check, --list-checks, settings_set disabled_checks)",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent where it is a setting; live A/B recorded in the PR.",
+      "effort": "S",
+      "status": "done",
+      "notes": "#1629. --disable-check client-side-desync: 5 BurpSy URLs 66 s -> 0.6 s, same issues."
+    },
+    {
+      "id": "RT-18",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Extended crawl: HTML comments, framework and legacy URL attributes",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent where it is a setting; live A/B recorded in the PR.",
+      "effort": "S",
+      "status": "done",
+      "notes": "#1629. Comment-only endpoint found only with the setting (5 -> 7 issues)."
+    },
+    {
+      "id": "RT-19",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Extended crawl: SPA router routes; the browser crawl loads what responses name",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent where it is a setting; live A/B recorded in the PR.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1630. View-only data endpoint audited (2 -> 6 issues, reflected XSS)."
+    },
+    {
+      "id": "RT-20",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Extended crawl: fast-forward page timers (crawlergo)",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent where it is a setting; live A/B recorded in the PR.",
+      "effort": "S",
+      "status": "done",
+      "notes": "#1631. Request sent 5 s after load now audited (1 -> 3 issues)."
+    },
+    {
+      "id": "RT-21",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Extra check: deprecated TLS protocol versions (TLS 1.0/1.1)",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent where it is a setting; live A/B recorded in the PR.",
+      "effort": "S",
+      "status": "done",
+      "notes": "#1632, arch-gate fix #1633. Reported on a TLS 1.0 server, not on a default one."
+    },
+    {
+      "id": "RT-22",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Scan setting: time-based probes beside other requests (parallel_timing)",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent where it is a setting; live A/B recorded in the PR.",
+      "effort": "S",
+      "status": "done",
+      "notes": "#1634. 40 BurpSy URLs with extra checks: 113 s -> 48 s, same 101 issues. Off by default (Burp's exclusive behaviour)."
+    },
+    {
+      "id": "RT-23",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Extra check: in-band server-side request forgery",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent where it is a setting; live A/B recorded in the PR.",
+      "effort": "S",
+      "status": "done",
+      "notes": "#1635. /ssrf/preview found through the 0.0.0.0 bypass; safe twins clean; image-extension-only fetchers are a documented limit."
     }
   ],
   "order_note": "2026-11-18 (user): core features before deferrable extension work. Order after R-05/R-06: R-07, R-09, R-10, R-11, R-12, R-17, R-15, R-13, R-18, R-19, D-12, R-01 remainder; then the deferred extension items R-20, R-14, R-16."
