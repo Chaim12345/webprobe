@@ -3,12 +3,12 @@
   "generated": "2026-11-18",
   "source": "TASKS.md",
   "summary": {
-    "total": 185,
+    "total": 188,
     "p0": 71,
     "p1": 64,
-    "p2": 50,
+    "p2": 53,
     "by_status": {
-      "done": 170,
+      "done": 173,
       "rejected": 5,
       "todo": 10
     }
@@ -2048,6 +2048,36 @@
       "effort": "M",
       "status": "done",
       "notes": "#1616. example.com: 7 names, 2 live."
+    },
+    {
+      "id": "RT-9",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Recon pipeline: subdomains, live sites, technologies, endpoints, secrets and content in one run",
+      "acceptance": "CLI recon, agent recon (scope-limited), desktop Recon this site.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1618. DVWA: PHP 8.3.6 plus login.php, phpinfo.php, robots.txt in 0.3 s."
+    },
+    {
+      "id": "RT-10",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Scan setting: discover content before crawling",
+      "acceptance": "Desktop crawl option, scan --discover-content, settings_set discover_content, saved as crawl_discover_content.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1619. Unlinked /admin/ XSS found only with the setting (2 -> 10 issues)."
+    },
+    {
+      "id": "RT-11",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Scan setting: guess hidden parameters before auditing",
+      "acceptance": "Desktop crawl option, scan --discover-params, settings_set discover_params, saved as crawl_discover_params.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1620. Unlinked redirect parameter XSS found only with the setting (4 -> 6 issues)."
     }
   ],
   "order_note": "2026-11-18 (user): core features before deferrable extension work. Order after R-05/R-06: R-07, R-09, R-10, R-11, R-12, R-17, R-15, R-13, R-18, R-19, D-12, R-01 remainder; then the deferred extension items R-20, R-14, R-16."
