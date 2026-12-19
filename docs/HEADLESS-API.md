@@ -181,6 +181,32 @@ On the BurpSy demo target each page costs 53 requests and finds its
 parameter when the name is in the list (`q`, `msg` reflected in a header,
 `doc`, `host`, `tpl`).
 
+## Port scanning
+
+`webprobe-headless ports HOST|URL`, the `scan_ports` agent tool and the
+desktop's site-map item **Engagement tools > Scan ports** connect to many TCP
+ports at once (RustScan / naabu style), then identify each open one:
+- a banner the service sends first (SSH, SMTP, FTP, POP3, IMAP, MySQL, Redis)
+- an HTTP request (status line and `Server` header)
+- an HTTPS request through the engine's TLS stack, with its TLS settings
+  and client certificates
+
+Web ports come back as URLs (`--urls` prints only those) that `discover`,
+`params` and `scan` take. Connects go straight to the host, not through an
+upstream proxy. The agent tool only tries ports whose `http://` or
+`https://` origin is in scope.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--ports LIST` | `top` (about 200 common ports) | `80,443,8000-8100`, `top`, `top100` or `all`. |
+| `--concurrency N` | 256 | Connects at once, up to 2,048. |
+| `--timeout-ms N` | 1000 | Connect timeout. |
+| `--no-identify` | identify on | Report open ports only. |
+| `--json`, `--urls` | text | One JSON object per open port, or only the web URLs. |
+
+All 65,535 ports of 127.0.0.1 took 3.2 s at `--concurrency 1024
+--timeout-ms 300`, with 45 open ports identified.
+
 ## Not covered yet
 
 `logger_rows` reads the tool traffic a window-less instance keeps (the last
