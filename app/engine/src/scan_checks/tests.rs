@@ -507,6 +507,8 @@ fn registry_order_is_pinned() {
             ("active.mass-assignment", Scope::Request, None),
             ("active.uploaded-file", Scope::Request, None),
             ("active.tls-deprecated-protocol", Scope::Host, None),
+            ("active.api-auth-not-enforced", Scope::Request, None),
+            ("active.api-old-version", Scope::Request, None),
         ]
     );
     let mut ids: Vec<&str> = points
@@ -589,6 +591,8 @@ fn check_issue_names_resolve_to_burp_types() {
         "active.graphql-debug",
         "active.cswsh",
         "active.auth-rate-limit",
+        "active.api-auth-not-enforced",
+        "active.api-old-version",
         "active.tls-deprecated-protocol",
         "active.ssrf-in-band",
     ];
