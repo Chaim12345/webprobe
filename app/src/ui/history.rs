@@ -669,7 +669,7 @@ fn proxy_history_with_browser_launcher(
         ui.label(
             RichText::new("That is not a valid regular expression.")
                 .size(12.0)
-                .color(c(theme::BAD)),
+                .color(crate::theme::bad()),
         );
     }
     // R-16: apply a Bambda filter or add a Bambda custom column to this table.
@@ -914,7 +914,7 @@ fn proxy_history_with_browser_launcher(
                         (12, tick(e.https), ink),
                         (13, e.ip.clone(), ink),
                         (14, e.cookies.clone(), ink),
-                        (15, history_time(e.ts), ink),
+                        (15, crate::timefmt::display_time(e.ts), ink),
                         (16, e.listener_port.to_string(), ink),
                         (17, e.diffs.to_string(), ink),
                     ];

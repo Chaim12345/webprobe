@@ -540,11 +540,7 @@ fn summary(ui: &mut Ui, apply: &TableApply, current: Stamp) {
     }
     for slot in [&apply.filter, &apply.column] {
         if let Some(error) = &slot.error {
-            ui.label(
-                RichText::new(error)
-                    .size(12.0)
-                    .color(crate::theme::c(crate::theme::BAD)),
-            );
+            ui.label(RichText::new(error).size(12.0).color(crate::theme::bad()));
             ui.label(
                 RichText::new(
                     "The table below is unchanged: a failed Bambda never replaces a good run.",

@@ -74,6 +74,34 @@ pub struct Colors {
     pub zebra: Option<Rgb>,
     /// Message editor and text field background.
     pub editor_background: Option<Rgb>,
+    /// Hints and captions, the dimmest text.
+    pub hint_text: Option<Rgb>,
+    /// Secondary labels and section headings.
+    pub secondary_text: Option<Rgb>,
+    /// The menu bar and the status bar.
+    pub bars: Option<Rgb>,
+    /// Success messages and "OK" states.
+    pub success: Option<Rgb>,
+    /// Warnings ("held", "not listening", notes).
+    pub warning: Option<Rgb>,
+    /// Errors.
+    pub error: Option<Rgb>,
+    /// Floating windows, menus and pop-ups.
+    pub window_background: Option<Rgb>,
+    /// Buttons, check boxes and other controls at rest.
+    pub button: Option<Rgb>,
+    /// A control under the pointer.
+    pub button_hover: Option<Rgb>,
+    /// The text cursor.
+    pub text_cursor: Option<Rgb>,
+    /// Line numbers in the message editors.
+    pub line_numbers: Option<Rgb>,
+    /// The rule between the line numbers and the text.
+    pub gutter_border: Option<Rgb>,
+    /// Search matches in the message editors.
+    pub search_highlight: Option<Rgb>,
+    /// A tab under the pointer, in the tool row and sub-tab strips.
+    pub tab_hover: Option<Rgb>,
 }
 
 /// Issue severity colours. `None` keeps Burp's.
@@ -124,6 +152,22 @@ pub struct Feel {
     pub cursor_blink: bool,
     /// Text cursor width in pixels.
     pub cursor_width: f32,
+    /// A pointing-hand mouse pointer over buttons and links.
+    pub hand_cursor: bool,
+    /// Frames around buttons; off draws them as plain text until hovered.
+    pub button_frames: bool,
+    /// Indentation of nested items (trees, collapsing sections), in pixels.
+    pub indent: f32,
+    /// Animated scrolling for the mouse wheel and jumps.
+    pub smooth_scrolling: bool,
+    /// How far from a panel edge or splitter a drag resizes it, in pixels.
+    pub splitter_grab: f32,
+    /// How many pixels a control grows under the pointer.
+    pub hover_grow: f32,
+    /// Sliders filled from the start to the handle.
+    pub slider_fill: bool,
+    /// Check box and radio button size, in pixels.
+    pub checkbox_size: f32,
 }
 
 impl Default for Feel {
@@ -139,6 +183,282 @@ impl Default for Feel {
             tooltip_delay: 0.5,
             cursor_blink: true,
             cursor_width: 2.0,
+            hand_cursor: false,
+            button_frames: true,
+            indent: 18.0,
+            smooth_scrolling: true,
+            splitter_grab: 5.0,
+            hover_grow: 1.0,
+            slider_fill: false,
+            checkbox_size: 14.0,
+        }
+    }
+}
+
+/// Interface font sizes, each a multiple of the size the font-size setting
+/// gives.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fonts {
+    pub heading_scale: f32,
+    pub small_scale: f32,
+    pub button_scale: f32,
+}
+
+impl Default for Fonts {
+    fn default() -> Self {
+        Fonts {
+            heading_scale: 1.0,
+            small_scale: 1.0,
+            button_scale: 1.0,
+        }
+    }
+}
+
+/// The tool tab row's look.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolTabs {
+    /// Label size in pixels.
+    pub font_size: f32,
+    /// Space left and right of each label, in pixels.
+    pub padding: f32,
+    /// Height of the tab row, in pixels.
+    pub row_height: f32,
+    /// Shade a tab under the pointer.
+    pub hover_highlight: bool,
+    /// Draw the selected tab's underline along its top edge.
+    pub underline_top: bool,
+    /// Labels in capitals.
+    pub uppercase: bool,
+}
+
+impl Default for ToolTabs {
+    fn default() -> Self {
+        ToolTabs {
+            font_size: 12.5,
+            padding: 11.0,
+            row_height: 38.0,
+            hover_highlight: true,
+            underline_top: false,
+            uppercase: false,
+        }
+    }
+}
+
+/// The status bar's look.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StatusBar {
+    /// Height in pixels.
+    pub height: f32,
+    /// A UTC clock at the right end.
+    pub clock: bool,
+    /// The bar under the tool tabs instead of at the bottom of the window.
+    pub at_top: bool,
+}
+
+impl Default for StatusBar {
+    fn default() -> Self {
+        StatusBar {
+            height: 36.0,
+            clock: false,
+            at_top: false,
+        }
+    }
+}
+
+/// The window around the tools.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    /// Space around the tool area, in pixels.
+    pub content_margin: f32,
+    /// The title in the menu bar; `{project}` becomes the project's name.
+    /// Empty hides it.
+    pub title_format: String,
+    /// The Target site map's Inspector starts open.
+    pub target_inspector_open: bool,
+}
+
+pub const DEFAULT_TITLE: &str = "WebProbe - {project}";
+
+impl Default for Layout {
+    fn default() -> Self {
+        Layout {
+            content_margin: 10.0,
+            title_format: DEFAULT_TITLE.to_string(),
+            target_inspector_open: true,
+        }
+    }
+}
+
+/// The corner notifications pop up in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    /// Also what an unknown name reads as.
+    #[default]
+    #[serde(other)]
+    BottomRight,
+}
+
+impl Corner {
+    pub const ALL: [Corner; 4] = [
+        Corner::TopLeft,
+        Corner::TopRight,
+        Corner::BottomLeft,
+        Corner::BottomRight,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Corner::TopLeft => "Top left",
+            Corner::TopRight => "Top right",
+            Corner::BottomLeft => "Bottom left",
+            Corner::BottomRight => "Bottom right",
+        }
+    }
+}
+
+/// Pop-up notifications (toasts).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Toasts {
+    /// Show notifications; off keeps errors only.
+    pub enabled: bool,
+    pub corner: Corner,
+    /// Seconds a notification stays.
+    pub seconds: f32,
+    /// Most notifications on screen at once.
+    pub max: u8,
+}
+
+impl Default for Toasts {
+    fn default() -> Self {
+        Toasts {
+            enabled: true,
+            corner: Corner::BottomRight,
+            seconds: 6.0,
+            max: 4,
+        }
+    }
+}
+
+/// The view a message editor opens in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorView {
+    Raw,
+    Hex,
+    /// Also what an unknown name reads as.
+    #[default]
+    #[serde(other)]
+    Pretty,
+}
+
+impl EditorView {
+    pub const ALL: [EditorView; 3] = [EditorView::Pretty, EditorView::Raw, EditorView::Hex];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            EditorView::Pretty => "Pretty",
+            EditorView::Raw => "Raw",
+            EditorView::Hex => "Hex",
+        }
+    }
+
+    /// The message pane's view index.
+    pub fn index(self) -> usize {
+        match self {
+            EditorView::Pretty => 0,
+            EditorView::Raw => 1,
+            EditorView::Hex => 2,
+        }
+    }
+}
+
+/// How a new message editor starts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Editor {
+    pub wrap: bool,
+    pub show_non_printing: bool,
+    pub default_view: EditorView,
+    pub case_sensitive_search: bool,
+}
+
+impl Default for Editor {
+    fn default() -> Self {
+        Editor {
+            wrap: true,
+            show_non_printing: false,
+            default_view: EditorView::Pretty,
+            case_sensitive_search: false,
+        }
+    }
+}
+
+/// How times show in tables. All are UTC.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeFormat {
+    /// `2026-11-15 22:05:18`.
+    Iso,
+    /// `10:05:18 PM 15 Nov 2026`.
+    TwelveHour,
+    /// `22:05:18`.
+    TimeOnly,
+    /// Burp's `22:05:18 15 Nov 2026`; also what an unknown name reads as.
+    #[default]
+    #[serde(other)]
+    Burp,
+}
+
+impl TimeFormat {
+    pub const ALL: [TimeFormat; 4] = [
+        TimeFormat::Burp,
+        TimeFormat::Iso,
+        TimeFormat::TwelveHour,
+        TimeFormat::TimeOnly,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TimeFormat::Burp => "22:05:18 15 Nov 2026",
+            TimeFormat::Iso => "2026-11-15 22:05:18",
+            TimeFormat::TwelveHour => "10:05:18 PM 15 Nov 2026",
+            TimeFormat::TimeOnly => "22:05:18",
+        }
+    }
+}
+
+/// Data tables.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tables {
+    /// Cell text size in pixels.
+    pub font_size: f32,
+    /// Header text size in pixels.
+    pub header_font_size: f32,
+    /// Shade the row under the pointer.
+    pub hover_wash: bool,
+    /// Lines between header cells.
+    pub column_dividers: bool,
+    pub time_format: TimeFormat,
+}
+
+impl Default for Tables {
+    fn default() -> Self {
+        Tables {
+            font_size: 12.5,
+            header_font_size: 12.5,
+            hover_wash: true,
+            column_dividers: true,
+            time_format: TimeFormat::Burp,
         }
     }
 }
@@ -206,6 +526,13 @@ pub struct UiPrefs {
     pub tab_labels: std::collections::BTreeMap<String, String>,
     /// Hide the whole status bar.
     pub hide_status_bar: bool,
+    pub fonts: Fonts,
+    pub tool_tabs: ToolTabs,
+    pub status_bar: StatusBar,
+    pub layout: Layout,
+    pub toasts: Toasts,
+    pub editor: Editor,
+    pub tables: Tables,
 }
 
 impl Default for UiPrefs {
@@ -227,6 +554,13 @@ impl Default for UiPrefs {
             hidden_toolbar: Vec::new(),
             tab_labels: std::collections::BTreeMap::new(),
             hide_status_bar: false,
+            fonts: Fonts::default(),
+            tool_tabs: ToolTabs::default(),
+            status_bar: StatusBar::default(),
+            layout: Layout::default(),
+            toasts: Toasts::default(),
+            editor: Editor::default(),
+            tables: Tables::default(),
         }
     }
 }
@@ -245,6 +579,7 @@ pub struct ThemeFile {
     pub severity: SeverityColors,
     pub syntax: SyntaxColors,
     pub feel: Option<Feel>,
+    pub fonts: Option<Fonts>,
 }
 
 pub const THEME_KIND: &str = "webprobe-theme";
@@ -332,6 +667,36 @@ fn sanitized(mut p: UiPrefs) -> UiPrefs {
         .map(|w| w.clamp(4.0, 24.0));
     f.tooltip_delay = finite_or(f.tooltip_delay, 0.5).clamp(0.0, 3.0);
     f.cursor_width = finite_or(f.cursor_width, 2.0).clamp(1.0, 6.0);
+    f.indent = finite_or(f.indent, 18.0).clamp(0.0, 40.0);
+    f.splitter_grab = finite_or(f.splitter_grab, 5.0).clamp(1.0, 16.0);
+    f.hover_grow = finite_or(f.hover_grow, 1.0).clamp(0.0, 4.0);
+    f.checkbox_size = finite_or(f.checkbox_size, 14.0).clamp(10.0, 28.0);
+    let fonts = &mut p.fonts;
+    for scale in [
+        &mut fonts.heading_scale,
+        &mut fonts.small_scale,
+        &mut fonts.button_scale,
+    ] {
+        *scale = finite_or(*scale, 1.0).clamp(0.7, 2.0);
+    }
+    let t = &mut p.tool_tabs;
+    t.font_size = finite_or(t.font_size, 12.5).clamp(9.0, 20.0);
+    t.padding = finite_or(t.padding, 11.0).clamp(2.0, 30.0);
+    t.row_height = finite_or(t.row_height, 38.0).clamp(24.0, 64.0);
+    p.status_bar.height = finite_or(p.status_bar.height, 36.0).clamp(20.0, 60.0);
+    let l = &mut p.layout;
+    l.content_margin = finite_or(l.content_margin, 10.0).clamp(0.0, 40.0);
+    l.title_format = l
+        .title_format
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect();
+    p.toasts.seconds = finite_or(p.toasts.seconds, 6.0).clamp(1.0, 60.0);
+    p.toasts.max = p.toasts.max.clamp(1, 10);
+    let tb = &mut p.tables;
+    tb.font_size = finite_or(tb.font_size, 12.5).clamp(9.0, 20.0);
+    tb.header_font_size = finite_or(tb.header_font_size, 12.5).clamp(9.0, 20.0);
     p.tab_underline = finite_or(p.tab_underline, 3.0).clamp(0.0, 8.0);
     p.hidden_toolbar
         .retain(|s| TOOLBAR_ITEMS.contains(&s.as_str()));
@@ -415,9 +780,29 @@ pub fn toolbar_shown(item: &str) -> bool {
     with(|p| !p.hidden_toolbar.iter().any(|t| t == item))
 }
 
-/// The label a tool tab shows: the user's name for it, else its own.
+/// The label a tool tab shows: the user's name for it, else its own, in
+/// capitals when the user asked for them.
 pub fn tab_label(name: &str) -> String {
-    with(|p| p.tab_labels.get(name).cloned()).unwrap_or_else(|| name.to_string())
+    with(|p| {
+        let label = p
+            .tab_labels
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.to_string());
+        if p.tool_tabs.uppercase {
+            label.to_uppercase()
+        } else {
+            label
+        }
+    })
+}
+
+/// The menu bar title for a project, or `None` when the user emptied it.
+pub fn title(project: &str) -> Option<String> {
+    with(|p| {
+        let f = p.layout.title_format.trim();
+        (!f.is_empty()).then(|| f.replace("{project}", project))
+    })
 }
 
 /// The current look as a theme file.
@@ -431,6 +816,7 @@ pub fn export_theme(palette: &str) -> ThemeFile {
         severity: p.severity.clone(),
         syntax: p.syntax.clone(),
         feel: Some(p.feel.clone()),
+        fonts: Some(p.fonts.clone()),
     })
 }
 
@@ -497,6 +883,34 @@ mod tests {
             hidden_toolbar: vec!["WebProbe AI".into()],
             tab_labels: [("Repeater".to_string(), "Rep".to_string())].into(),
             hide_status_bar: true,
+            fonts: Fonts {
+                heading_scale: 1.5,
+                ..Default::default()
+            },
+            tool_tabs: ToolTabs {
+                uppercase: true,
+                ..Default::default()
+            },
+            status_bar: StatusBar {
+                clock: true,
+                ..Default::default()
+            },
+            layout: Layout {
+                title_format: "{project}".into(),
+                ..Default::default()
+            },
+            toasts: Toasts {
+                corner: Corner::TopLeft,
+                ..Default::default()
+            },
+            editor: Editor {
+                default_view: EditorView::Hex,
+                ..Default::default()
+            },
+            tables: Tables {
+                time_format: TimeFormat::Iso,
+                ..Default::default()
+            },
         };
         let json = serde_json::to_string(&p).expect("json");
         assert!(json.contains("\"#2288EE\""), "{json}");
@@ -509,6 +923,91 @@ mod tests {
         assert_eq!(old.feel, Feel::default());
         assert_eq!(old.tab_underline, 3.0);
         assert!(!old.hide_status_bar);
+        assert_eq!(old.tool_tabs, ToolTabs::default());
+        assert_eq!(old.layout.title_format, DEFAULT_TITLE);
+        assert_eq!(old.toasts, Toasts::default());
+        assert_eq!(old.editor, Editor::default());
+        assert_eq!(old.tables, Tables::default());
+    }
+
+    #[test]
+    fn unknown_choice_names_fall_back_instead_of_dropping_the_file() {
+        let p: UiPrefs = serde_json::from_str(
+            r##"{"accent":"#00FF00","toasts":{"corner":"middle"},"editor":{"default_view":"render"},"tables":{"time_format":"martian"}}"##,
+        )
+        .expect("still loads");
+        assert_eq!(p.accent, Some(Rgb([0, 255, 0])));
+        assert_eq!(p.toasts.corner, Corner::BottomRight);
+        assert_eq!(p.editor.default_view, EditorView::Pretty);
+        assert_eq!(p.tables.time_format, TimeFormat::Burp);
+        // And the names it writes read back.
+        for c in Corner::ALL {
+            let json = serde_json::to_string(&c).expect("json");
+            assert_eq!(serde_json::from_str::<Corner>(&json).expect("parse"), c);
+        }
+    }
+
+    #[test]
+    fn the_defaults_are_todays_look() {
+        let p = UiPrefs::default();
+        assert_eq!(
+            sanitized(p.clone()),
+            p,
+            "sanitizing the defaults changes nothing"
+        );
+        assert_eq!(p.tool_tabs.font_size, 12.5);
+        assert_eq!(p.tool_tabs.row_height, 38.0);
+        assert_eq!(p.status_bar.height, 36.0);
+        assert_eq!(p.layout.content_margin, 10.0);
+        assert_eq!(p.toasts.seconds, 6.0);
+        assert_eq!(p.toasts.max, 4);
+        assert!(p.editor.wrap && !p.editor.show_non_printing);
+        assert_eq!(p.feel.indent, 18.0);
+        assert_eq!(p.feel.checkbox_size, 14.0);
+    }
+
+    #[test]
+    fn sanitizing_clamps_the_new_sizes_and_the_title() {
+        let mut p = UiPrefs::default();
+        p.feel.indent = 500.0;
+        p.feel.splitter_grab = 0.0;
+        p.feel.hover_grow = f32::NAN;
+        p.feel.checkbox_size = 2.0;
+        p.fonts.heading_scale = 9.0;
+        p.fonts.small_scale = 0.1;
+        p.fonts.button_scale = f32::INFINITY;
+        p.tool_tabs.font_size = 100.0;
+        p.tool_tabs.padding = -3.0;
+        p.tool_tabs.row_height = 1.0;
+        p.status_bar.height = 500.0;
+        p.layout.content_margin = -1.0;
+        p.layout.title_format = format!("a\nb{}", "x".repeat(200));
+        p.toasts.seconds = 0.0;
+        p.toasts.max = 0;
+        p.tables.font_size = 1.0;
+        p.tables.header_font_size = f32::NAN;
+        let p = sanitized(p);
+        assert_eq!(p.feel.indent, 40.0);
+        assert_eq!(p.feel.splitter_grab, 1.0);
+        assert_eq!(p.feel.hover_grow, 1.0);
+        assert_eq!(p.feel.checkbox_size, 10.0);
+        assert_eq!(p.fonts.heading_scale, 2.0);
+        assert_eq!(p.fonts.small_scale, 0.7);
+        assert_eq!(p.fonts.button_scale, 1.0);
+        assert_eq!(p.tool_tabs.font_size, 20.0);
+        assert_eq!(p.tool_tabs.padding, 2.0);
+        assert_eq!(p.tool_tabs.row_height, 24.0);
+        assert_eq!(p.status_bar.height, 60.0);
+        assert_eq!(p.layout.content_margin, 0.0);
+        assert_eq!(p.layout.title_format.chars().count(), 80);
+        assert!(!p.layout.title_format.contains('\n'));
+        assert_eq!(p.toasts.seconds, 1.0);
+        assert_eq!(p.toasts.max, 1);
+        assert_eq!(p.tables.font_size, 9.0);
+        assert_eq!(p.tables.header_font_size, 12.5);
+        let mut big = UiPrefs::default();
+        big.toasts.max = 200;
+        assert_eq!(sanitized(big).toasts.max, 10);
     }
 
     #[test]
@@ -577,8 +1076,10 @@ mod tests {
         theme.severity.high = Some(Rgb([0, 0, 0]));
         theme.feel = Some(Feel {
             corner_radius: 9,
+            hand_cursor: true,
             ..Default::default()
         });
+        theme.colors.warning = Some(Rgb([0xEE, 0xAA, 0]));
         write_theme(path, &theme).expect("write");
         assert_eq!(read_theme(path).expect("read"), theme);
         assert!(read_theme(&format!("{path}.missing")).is_err());
@@ -599,6 +1100,10 @@ mod tests {
                 ..Default::default()
             },
             feel: Some(Feel::default()),
+            fonts: Some(Fonts {
+                small_scale: 1.2,
+                ..Default::default()
+            }),
         };
         let json = serde_json::to_string(&theme).expect("json");
         assert_eq!(ThemeFile::from_json(&json).expect("theme"), theme);

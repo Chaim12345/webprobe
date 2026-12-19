@@ -128,7 +128,7 @@ pub fn rules_editor(ui: &mut egui::Ui, rules: &mut Vec<MrRule>, request_side: bo
                                     .label(
                                         egui::RichText::new("invalid regex")
                                             .size(12.0)
-                                            .color(theme::c(theme::BAD)),
+                                            .color(crate::theme::bad()),
                                     );
                             }
                         });
@@ -375,7 +375,7 @@ fn script_fields(ui: &mut egui::Ui, id: egui::Id, d: &mut RuleDialog) {
     });
     ui.label(
         egui::RichText::new("Scripts can access your files and network and run on every proxied message. Only add code you trust.")
-            .color(theme::c(theme::BAD)),
+            .color(crate::theme::bad()),
     );
     ui.horizontal(|row| {
         row.checkbox(
@@ -392,7 +392,7 @@ fn script_fields(ui: &mut egui::Ui, id: egui::Id, d: &mut RuleDialog) {
     });
     match d.compile_errors.as_deref() {
         Some("") => {
-            ui.label(egui::RichText::new("Compiled without errors.").color(theme::c(theme::GOOD)));
+            ui.label(egui::RichText::new("Compiled without errors.").color(crate::theme::good()));
         }
         Some(errors) => {
             ui.label(grey("Compilation errors", 12.0));
@@ -486,7 +486,7 @@ fn rule_dialog(ctx: &egui::Context, id: egui::Id, rules: &mut Vec<MrRule>) {
                 });
             }
             if let Some(problem) = d.problem() {
-                ui.label(egui::RichText::new(problem).color(theme::c(theme::BAD)));
+                ui.label(egui::RichText::new(problem).color(crate::theme::bad()));
             }
             ui.separator();
             ui.columns(2, |cols| {

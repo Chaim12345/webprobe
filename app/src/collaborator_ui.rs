@@ -24,7 +24,7 @@ fn success_color(palette: theme::Palette) -> egui::Color32 {
     if palette == theme::Palette::Light {
         c(0x2E681C)
     } else {
-        c(theme::GOOD)
+        crate::theme::good()
     }
 }
 
@@ -49,7 +49,7 @@ fn error_label(ui: &mut Ui, error: Option<String>) {
             egui::Label::new(
                 RichText::new(format!("last error: {error}"))
                     .size(12.0)
-                    .color(c(theme::BAD)),
+                    .color(crate::theme::bad()),
             )
             .wrap_mode(egui::TextWrapMode::Wrap),
         );

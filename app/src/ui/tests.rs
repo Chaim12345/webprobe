@@ -3019,7 +3019,7 @@ fn ui_prefs_tab_names_match_the_tab_row() {
 #[test]
 fn the_customize_list_paints_every_section() {
     let ctx = egui::Context::default();
-    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 4000.0));
+    let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 9000.0));
     let mut texts: Vec<String> = Vec::new();
     for _ in 0..2 {
         let raw = egui::RawInput {
@@ -3048,6 +3048,16 @@ fn the_customize_list_paints_every_section() {
         "Selected tab underline",
         "Tool bar",
         "Hide the status bar",
+        "More colours",
+        "Controls",
+        "Text sizes",
+        "New message editors",
+        "Tool tab row",
+        "Window",
+        "Notifications",
+        "Tables",
+        "Hand pointer over buttons and links",
+        "Clock (UTC)",
         "Reset all customizations",
     ] {
         assert!(texts.iter().any(|t| t == want), "{want} painted: {texts:?}");

@@ -224,7 +224,7 @@ pub fn library_page(app: &mut App, ui: &mut Ui) {
     app.dash.scan_lib.ensure_loaded();
     ui.label(RichText::new("Scan configurations: Burp's built-in ones (read from your Burp install), your own (kept with WebProbe) and the project's (kept in the project file). Built-in entries are read-only; duplicate one to change it. Settings WebProbe has no engine for are kept and listed as not applied.").size(12.0).color(theme::ink_faint()));
     for n in &app.dash.scan_lib.notes {
-        ui.label(RichText::new(n).size(11.5).color(theme::c(theme::WARN)));
+        ui.label(RichText::new(n).size(11.5).color(crate::theme::warn()));
     }
     ui.add_space(4.0);
     ui.horizontal(|ui| {
@@ -620,7 +620,7 @@ pub fn launch_picker(app: &mut App, ui: &mut Ui) {
                 ui.label(
                     RichText::new("(not in the library)")
                         .size(11.5)
-                        .color(theme::c(theme::WARN)),
+                        .color(crate::theme::warn()),
                 );
             }
             if ui

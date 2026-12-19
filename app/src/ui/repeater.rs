@@ -663,11 +663,7 @@ fn target_dialog(app: &mut App, ctx: &egui::Context) {
                 }
             });
             if let Some(p) = problem {
-                ui.label(
-                    RichText::new(p)
-                        .size(12.0)
-                        .color(crate::theme::c(theme::BAD)),
-                );
+                ui.label(RichText::new(p).size(12.0).color(crate::theme::bad()));
             }
             ui.horizontal(|ui| {
                 if ui

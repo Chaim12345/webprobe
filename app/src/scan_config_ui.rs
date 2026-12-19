@@ -252,7 +252,7 @@ pub(crate) fn scan_config_editor(
                     label.on_hover_text(&note);
                     ui.end_row();
                     ui.label("");
-                    ui.label(RichText::new(note).size(11.5).color(theme::c(theme::WARN)));
+                    ui.label(RichText::new(note).size(11.5).color(crate::theme::warn()));
                     ui.label("");
                 }
                 ui.end_row();
@@ -443,7 +443,7 @@ fn issues_reported_editor(ui: &mut Ui, config: &mut crate::scan_config::ScanConf
                     "No issue types selected: an audit with this selection reports nothing.",
                 )
                 .size(12.0)
-                .color(theme::c(theme::WARN)),
+                .color(crate::theme::warn()),
             );
         }
         egui::ScrollArea::vertical()

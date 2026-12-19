@@ -3,7 +3,7 @@
 use eframe::egui::{self, RichText, Ui};
 
 use crate::analysis;
-use crate::theme::{self, c};
+use crate::theme;
 
 fn hint(ui: &mut Ui, text: &str) {
     ui.add(
@@ -181,9 +181,9 @@ pub fn show_bit_report(
             bar,
             0.0,
             if p >= 0.01 {
-                c(theme::GOOD)
+                crate::theme::good()
             } else {
-                c(theme::BAD)
+                crate::theme::bad()
             },
         );
     }

@@ -468,7 +468,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
             if let Some((p, r)) = &app.proj.chooser.checked {
                 let (text, colour) = match r {
                     Ok(s) => (format!("{p}: {}", summary_line(s)), theme::ink_dim()),
-                    Err(e) => (e.clone(), crate::theme::c(theme::BAD)),
+                    Err(e) => (e.clone(), crate::theme::bad()),
                 };
                 ui.label(RichText::new(text).size(12.0).color(colour));
             }
@@ -494,7 +494,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     ui.label(
                         RichText::new(format!("Offline: {}", team.offline_reason()))
                             .size(12.0)
-                            .color(crate::theme::c(theme::BAD)),
+                            .color(crate::theme::bad()),
                     );
                 }
                 // F-26 section 7: who changed what, from the server's
@@ -543,7 +543,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                         ui.label(
                             RichText::new(&team.audit_error)
                                 .size(12.0)
-                                .color(crate::theme::c(theme::BAD)),
+                                .color(crate::theme::bad()),
                         );
                     }
                     egui::ScrollArea::vertical()
@@ -636,7 +636,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                     ui.label(
                         RichText::new(e)
                             .size(12.0)
-                            .color(crate::theme::c(theme::BAD)),
+                            .color(crate::theme::bad()),
                     );
                 }
                 if ui

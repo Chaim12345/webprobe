@@ -3,7 +3,7 @@
 use eframe::egui::{self, RichText, Ui};
 
 use crate::App;
-use crate::theme::{self, c};
+use crate::theme;
 
 /// F-21: the "may this extension use WebProbe AI?" queue. The engine's
 /// consent hook (installed in `main`) pushes one entry and blocks the
@@ -1053,7 +1053,7 @@ fn add_dialog(app: &mut App, ctx: &egui::Context) {
                     .color(if r.loaded {
                         theme::ink()
                     } else {
-                        c(theme::BAD)
+                        crate::theme::bad()
                     }),
                 );
                 let (output, errors) = r.lines();
@@ -1421,7 +1421,7 @@ fn bcheck_checks_body(app: &mut App, ui: &mut Ui) {
                         ui.label(
                             RichText::new(format!("Invalid BCheck ({msg}); it does not run."))
                                 .size(12.5)
-                                .color(c(theme::BAD)),
+                                .color(crate::theme::bad()),
                         );
                     }
                 }
@@ -1586,7 +1586,7 @@ fn bcheck_library_table(app: &mut App, ui: &mut Ui) {
                 let name = RichText::new(&r.name).size(12.5);
                 match &r.error {
                     Some(e) => g
-                        .label(name.color(c(theme::BAD)))
+                        .label(name.color(crate::theme::bad()))
                         .on_hover_text(format!("Invalid; it does not run: {e}")),
                     None => g.label(name),
                 };

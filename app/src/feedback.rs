@@ -8,12 +8,31 @@ use std::time::{Duration, Instant};
 
 use eframe::egui::{self, RichText, Ui};
 
-use crate::theme::{self, c};
+use crate::theme;
 
 /// How long a toast stays on screen.
 pub const TOAST_TTL: Duration = Duration::from_secs(6);
 /// Maximum toasts kept at once; older ones drop off.
 pub const TOAST_MAX: usize = 4;
+
+/// How long a toast stays: the user's choice (Settings > Appearance), else
+/// [`TOAST_TTL`].
+fn toast_ttl() -> Duration {
+    let secs = crate::ui_prefs::with(|p| p.toasts.seconds);
+    if (secs - TOAST_TTL.as_secs_f32()).abs() < f32::EPSILON {
+        TOAST_TTL
+    } else {
+        Duration::from_secs_f32(secs.max(0.1))
+    }
+}
+
+/// Most toasts at once: the user's choice, else [`TOAST_MAX`].
+fn toast_max() -> usize {
+    match usize::from(crate::ui_prefs::with(|p| p.toasts.max)) {
+        0 => TOAST_MAX,
+        n => n,
+    }
+}
 
 pub use crate::notice::{Level, toast};
 
@@ -21,9 +40,9 @@ pub use crate::notice::{Level, toast};
 pub fn level_colour(level: Level) -> egui::Color32 {
     match level {
         Level::Info => theme::ink_faint(),
-        Level::Success => c(theme::GOOD),
-        Level::Warn => c(theme::WARN),
-        Level::Error => c(theme::BAD),
+        Level::Success => crate::theme::good(),
+        Level::Warn => crate::theme::warn(),
+        Level::Error => crate::theme::bad(),
     }
 }
 
@@ -45,20 +64,25 @@ impl Toasts {
     }
 
     pub fn push(&mut self, level: Level, text: impl Into<String>) {
+        // With notifications off (Settings > Appearance) only errors show.
+        if level != Level::Error && !crate::ui_prefs::with(|p| p.toasts.enabled) {
+            return;
+        }
         self.items.push(Toast {
             text: text.into(),
             level,
             created: Instant::now(),
         });
-        if self.items.len() > TOAST_MAX {
+        let max = toast_max();
+        while self.items.len() > max {
             self.items.remove(0);
         }
     }
 
     /// Drop expired toasts. Called once per frame.
     pub fn tick(&mut self, now: Instant) {
-        self.items
-            .retain(|t| now.duration_since(t.created) < TOAST_TTL);
+        let ttl = toast_ttl();
+        self.items.retain(|t| now.duration_since(t.created) < ttl);
     }
 
     pub fn len(&self) -> usize {
@@ -74,8 +98,19 @@ impl Toasts {
             return;
         }
         let mut dismiss = None;
+        // The corner the user chose (Settings > Appearance).
+        let (align, offset) = match crate::ui_prefs::with(|p| p.toasts.corner) {
+            crate::ui_prefs::Corner::TopLeft => (egui::Align2::LEFT_TOP, egui::vec2(16.0, 84.0)),
+            crate::ui_prefs::Corner::TopRight => (egui::Align2::RIGHT_TOP, egui::vec2(-16.0, 84.0)),
+            crate::ui_prefs::Corner::BottomLeft => {
+                (egui::Align2::LEFT_BOTTOM, egui::vec2(16.0, -44.0))
+            }
+            crate::ui_prefs::Corner::BottomRight => {
+                (egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -44.0))
+            }
+        };
         egui::Area::new(egui::Id::unique("toasts"))
-            .anchor(egui::Align2::RIGHT_BOTTOM, egui::vec2(-16.0, -44.0))
+            .anchor(align, offset)
             .interactable(true)
             .show(ctx, |ui| {
                 for (i, t) in self.items.iter().enumerate() {
