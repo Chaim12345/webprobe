@@ -370,6 +370,27 @@ parameters get insertion points. Where to set it:
 
 It is saved in the project as `crawl_discover_params`.
 
+A third WebProbe crawl setting, **Extended link discovery** (off by
+default), makes the static crawl follow more than href, src and action
+links, as Katana, gospider and hakrawler do:
+- `srcset`, `data-src`, `data-href`, `data-url`, `poster` and `<object
+  data>` attributes;
+- endpoints quoted in script files and inline scripts (`fetch('/api/…')`);
+- `sourceMappingURL` comments;
+- URL strings in JSON answers;
+- well-known files, once per origin: security.txt, humans.txt, OpenID and
+  OAuth metadata, `openapi.json`, `swagger.json`, `/v2/api-docs`,
+  `/v3/api-docs`, `/api-docs`, `manifest.json`, `crossdomain.xml` and
+  `clientaccesspolicy.xml`. Each is kept only when its Content-Type is
+  right, so a catch-all page does not add them all.
+
+Where to set it:
+- desktop: the crawl options
+- `webprobe-headless scan --extended-crawl`
+- `settings_set` with `extended_crawl`
+
+It is saved in the project as `crawl_extended_links`.
+
 ## Not covered yet
 
 `logger_rows` reads the tool traffic a window-less instance keeps (the last

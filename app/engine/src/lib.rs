@@ -12,6 +12,7 @@ pub mod burp_items;
 pub mod ca_export;
 pub mod crawl;
 pub mod crawl_confine;
+pub mod crawl_extended;
 pub mod crawl_login;
 pub mod discovery;
 pub mod ext_ai;

@@ -102,6 +102,10 @@ pub struct ProjectScanner {
     /// crawled pages and audit the names found. Off unless turned on.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub crawl_discover_params: bool,
+    /// WebProbe: extended link discovery in the static crawl (Katana
+    /// style). Off unless turned on.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub crawl_extended_links: bool,
     /// scanner.frequently_occurring_insertion_points when not Burp's
     /// defaults.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -553,6 +557,7 @@ impl Default for ProjectScanner {
             crawl_strategy: None,
             crawl_discover_content: false,
             crawl_discover_params: false,
+            crawl_extended_links: false,
             maintain_session: None,
             param_moves: None,
             stored_dom: None,
@@ -848,6 +853,10 @@ pub struct CrawlLimits {
     /// audit, and audit each page again with the names found. Off by
     /// default.
     pub discover_params: bool,
+    /// WebProbe: the static crawl also follows srcset and data-*
+    /// attributes, endpoints quoted in scripts, source maps, URLs in JSON
+    /// and well-known files (Katana style). Off by default.
+    pub extended_links: bool,
     /// When the running crawl and audit must stop
     /// (scanner.audit_optimization.maximum_crawl_and_audit_time): set for
     /// the run only, never saved.
@@ -875,6 +884,7 @@ impl Default for CrawlLimits {
             strategy: "normal".into(),
             discover_content: false,
             discover_params: false,
+            extended_links: false,
             deadline: None,
         }
     }
@@ -1083,6 +1093,7 @@ impl ScanConfig {
                 strategy: s.crawl_strategy.clone().unwrap_or_else(|| "normal".into()),
                 discover_content: s.crawl_discover_content,
                 discover_params: s.crawl_discover_params,
+                extended_links: s.crawl_extended_links,
                 deadline: None,
             },
             issues: s.issues_reported.as_ref().and_then(|ir| {
@@ -1145,6 +1156,7 @@ impl ScanConfig {
         s.crawl_strategy = Some(self.crawl.strategy.clone()).filter(|v| v != "normal");
         s.crawl_discover_content = self.crawl.discover_content;
         s.crawl_discover_params = self.crawl.discover_params;
+        s.crawl_extended_links = self.crawl.extended_links;
         s.frequent_points = Some(self.frequent_points).filter(|f| *f != FrequentPoints::default());
         s.audit_optimization =
             Some(self.audit_optimization).filter(|o| *o != AuditOptimization::default());
@@ -1550,6 +1562,7 @@ mod tests {
             strategy: "fastest".into(),
             discover_content: true,
             discover_params: true,
+            extended_links: true,
             deadline: None,
         };
         c.max_task_minutes = 15;
