@@ -2302,14 +2302,36 @@ pub type BrowserCrawl = Result<Vec<SeenRequest>, String>;
 
 /// Visit `start_url` and the same-origin links each page exposes (depth 4,
 /// 1500 locations) in a headless browser and return every same-origin
-/// request the pages made. The browser can only resolve the target host
-/// (--host-resolver-rules) and its background services are off, so nothing
-/// leaves for other hosts.
+/// request the pages made. The browser reaches only the target host
+/// (Chromium: --host-resolver-rules; Obscura: the confining proxy) and its
+/// background services are off, so nothing leaves for other hosts.
 pub fn browser_crawl(shared: &Arc<Shared>, start_url: &str) -> BrowserCrawl {
+    let engine = crate::scan_config::run_config(shared)
+        .lock()
+        .crawl
+        .engine
+        .clone();
+    if engine.eq_ignore_ascii_case("obscura") {
+        return browser_crawl_with(shared, start_url, true);
+    }
+    // Automatic (the default): the WebProbe build of Obscura when it is
+    // installed (lighter than Chromium), and Chromium if it is not or its
+    // crawl fails.
+    if engine.is_empty()
+        && webprobe_support::paths::obscura()
+            .is_ok_and(|bin| obscura_ignores_cert_errors(&bin.display().to_string()))
+        && let Ok(seen) = browser_crawl_with(shared, start_url, true)
+    {
+        return Ok(seen);
+    }
+    browser_crawl_with(shared, start_url, false)
+}
+
+/// [`browser_crawl`] with Obscura (`obscura`) or Chromium. Obscura is
+/// driven over the same DevTools protocol, behind a proxy that confines it
+/// to the target (crawl_confine.rs).
+fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> BrowserCrawl {
     let limits = crate::scan_config::run_config(shared).lock().crawl.clone();
-    // Obscura is driven over the same DevTools protocol, behind a proxy that
-    // confines it to the target (crawl_confine.rs).
-    let obscura = limits.engine.eq_ignore_ascii_case("obscura");
     let bin = if obscura {
         webprobe_support::paths::obscura()
     } else {
