@@ -2244,6 +2244,53 @@ const CLICKABLES_JS: &str = r#"(() => {
 
 const MAX_CLICKS_PER_PAGE: usize = 12;
 
+/// JavaScript, run with the extended crawl on (crawlergo's event
+/// triggering): records the URLs the page hands to `window.open`,
+/// `history.pushState`/`replaceState` and `location.assign`/`replace`
+/// instead of following them, then fires the events that inline `on*`
+/// handlers listen for (mouseover, focus, change, keyup, ...) and the
+/// input events of every visible field. Clicks and submits are left to the
+/// click and form passes. Returns the recorded URLs as JSON; the requests
+/// the handlers send are captured by DevTools like any other.
+const EVENTS_JS: &str = r#"(() => {
+  const urls = [];
+  const note = u => { try { if (u) urls.push(new URL(String(u), location.href).href); } catch (e) {} };
+  try { window.open = function (u) { note(u); return null; }; } catch (e) {}
+  for (const k of ['pushState', 'replaceState']) {
+    try { const f = history[k].bind(history); history[k] = function (s, t, u) { note(u); return f(s, t, u); }; } catch (e) {}
+  }
+  try { location.assign = note; location.replace = note; } catch (e) {}
+  const skip = new Set(['click', 'submit', 'load', 'unload', 'beforeunload', 'error', 'reset']);
+  let fired = 0;
+  const fire = (el, type) => {
+    if (fired >= 400) return;
+    fired++;
+    try {
+      const ev = /^key/.test(type) ? new KeyboardEvent(type, {bubbles: true, key: 'a'})
+        : /^(mouse|dblclick|contextmenu)/.test(type) ? new MouseEvent(type, {bubbles: true})
+        : /^(focus|blur)$/.test(type) ? new FocusEvent(type)
+        : new Event(type, {bubbles: true});
+      el.dispatchEvent(ev);
+    } catch (e) {}
+  };
+  for (const el of Array.from(document.querySelectorAll('*'))) {
+    for (const a of Array.from(el.attributes || [])) {
+      const n = a.name.toLowerCase();
+      if (n.length > 2 && n.startsWith('on') && !skip.has(n.slice(2))) fire(el, n.slice(2));
+    }
+  }
+  for (const el of Array.from(document.querySelectorAll('input, select, textarea'))) {
+    if (el.offsetParent === null || el.disabled) continue;
+    const t = (el.getAttribute('type') || '').toLowerCase();
+    if (['hidden', 'submit', 'button', 'image', 'reset', 'file', 'password'].includes(t)) continue;
+    if (el.tagName !== 'SELECT' && t !== 'checkbox' && t !== 'radio' && !el.value) {
+      try { el.value = 'webprobe'; } catch (e) {}
+    }
+    for (const type of ['focus', 'input', 'keyup', 'change', 'blur']) fire(el, type);
+  }
+  return JSON.stringify(urls);
+})()"#;
+
 fn http_get_local(port: u16, path: &str) -> Option<String> {
     use std::io::{Read, Write};
     let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
@@ -2552,6 +2599,32 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
                     && seen.insert(l.clone())
                 {
                     queue.push_back((l, depth + 1));
+                }
+            }
+            // Extended crawl (WebProbe only): fire the page's inline event
+            // handlers and field events, as crawlergo does; the URLs they
+            // open or push join the queue, the requests they send are
+            // captured, and the page is reloaded so the form and click
+            // passes start from a clean page.
+            if limits.extended_links {
+                let opened: Vec<String> = eval_json(&mut cdp, EVENTS_JS).unwrap_or_default();
+                cdp.settle(1000, false);
+                cdp.collect_bodies(&origin);
+                let revealed: Vec<String> = eval_json(&mut cdp, LINKS_JS).unwrap_or_default();
+                for l in opened.into_iter().chain(revealed) {
+                    let l = l.trim_end_matches('#').to_string();
+                    if same_origin(&l, &origin)
+                        && seen.len() < limits.max_locations
+                        && seen.insert(l.clone())
+                    {
+                        queue.push_back((l, depth + 1));
+                    }
+                }
+                if cdp
+                    .call("Page.navigate", serde_json::json!({"url": url}))
+                    .is_ok()
+                {
+                    cdp.settle(1500, true);
                 }
             }
             // Forms: submitted like Burp's crawler (filled and as-is), once per

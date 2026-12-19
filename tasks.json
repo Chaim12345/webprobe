@@ -3,12 +3,12 @@
   "generated": "2026-11-18",
   "source": "TASKS.md",
   "summary": {
-    "total": 188,
+    "total": 192,
     "p0": 71,
     "p1": 64,
-    "p2": 53,
+    "p2": 57,
     "by_status": {
-      "done": 173,
+      "done": 177,
       "rejected": 5,
       "todo": 10
     }
@@ -2078,6 +2078,46 @@
       "effort": "M",
       "status": "done",
       "notes": "#1620. Unlinked redirect parameter XSS found only with the setting (4 -> 6 issues)."
+    },
+    {
+      "id": "RT-12",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Scan setting: extended crawl (Katana / gospider style link extraction and well-known files)",
+      "acceptance": "Desktop crawl option, scan --extended-crawl, settings_set extended_crawl, saved as crawl_extended_links.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1624. JS-only and openapi-only endpoints found only with the setting (3 -> 9 issues)."
+    },
+    {
+      "id": "RT-13",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Browser crawl: crawlergo-style DOM event triggering",
+      "acceptance": "With the extended crawl on, the browser crawl fires inline on* handler events and field events, and queues window.open / pushState / location targets.",
+      "effort": "S",
+      "status": "done",
+      "notes": "Handler-only endpoints (onmouseover fetch, onchange fetch, onfocus window.open) found only with the setting (2 -> 11 issues); the change event's request was seen at the target."
+    },
+    {
+      "id": "RT-14",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Team server over TLS",
+      "acceptance": "webprobe-teamserver --tls-cert/--tls-key; clients connect with https:// addresses, verified against system roots plus WEBPROBE_EXTRA_CA.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1623, closes #1466."
+    },
+    {
+      "id": "RT-15",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Per-check time in --check-stats",
+      "acceptance": "check-stats JSON carries millis per check, alongside runs and requests.",
+      "effort": "S",
+      "status": "done",
+      "notes": "#1622."
     }
   ],
   "order_note": "2026-11-18 (user): core features before deferrable extension work. Order after R-05/R-06: R-07, R-09, R-10, R-11, R-12, R-17, R-15, R-13, R-18, R-19, D-12, R-01 remainder; then the deferred extension items R-20, R-14, R-16."
