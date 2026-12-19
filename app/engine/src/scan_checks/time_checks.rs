@@ -440,6 +440,21 @@ impl H2Send for FreshH2<'_> {
     }
 }
 
+/// A file a crawler fetches for itself (robots.txt, a sitemap, the favicon,
+/// `/.well-known/`). A check that runs once per host waits for the host's
+/// next item, so its issue is located at a page of the application.
+fn crawler_metadata(path: &str) -> bool {
+    let path = path
+        .split(['?', '#'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(
+        path.as_str(),
+        "/robots.txt" | "/sitemap.xml" | "/favicon.ico"
+    ) || path.starts_with("/.well-known/")
+}
+
 /// HTTP request smuggling, Burp's TIMEOUT detection (`Zg3d`), once per
 /// host: medium severity, tentative confidence, as `Zpm3.TIMEOUT` rates it.
 /// Burp gives a TIMEOUT finding no extra detail beyond the issue background.
@@ -458,7 +473,10 @@ impl RequestCheck for RequestSmugglingTimeout {
     fn run(&self, cx: &ScanCtx) {
         let (scheme, _) = origin_of(cx);
         let key = format!("smuggle|{scheme}://{}:{}", cx.host, cx.port);
-        if cx.stopped() || !cx.state().openapi_hosts.lock().insert(key) {
+        if cx.stopped()
+            || crawler_metadata(&cx.entry.path)
+            || !cx.state().openapi_hosts.lock().insert(key)
+        {
             return;
         }
         let mut sender = FreshH1 { cx };
@@ -600,7 +618,11 @@ impl RequestCheck for ClientSideDesync {
         };
         let (scheme, _) = origin_of(cx);
         let key = format!("csd|{scheme}://{}:{}", cx.host, cx.port);
-        if cx.stopped() || has_body(&cx.req) || !cx.state().openapi_hosts.lock().insert(key) {
+        if cx.stopped()
+            || has_body(&cx.req)
+            || crawler_metadata(&cx.entry.path)
+            || !cx.state().openapi_hosts.lock().insert(key)
+        {
             cx.progress();
             return;
         }
@@ -708,5 +730,19 @@ mod pool_tests {
         );
         let waited = wait_after_pair("200 OK");
         assert!(waited < Duration::from_millis(500), "waited {waited:?}");
+    }
+}
+
+#[cfg(test)]
+mod crawler_metadata_tests {
+    use super::crawler_metadata;
+
+    #[test]
+    fn crawler_files_wait_for_a_page() {
+        assert!(crawler_metadata("/robots.txt"));
+        assert!(crawler_metadata("/Sitemap.xml?x=1"));
+        assert!(crawler_metadata("/.well-known/security.txt"));
+        assert!(!crawler_metadata("/desync/clte"));
+        assert!(!crawler_metadata("/docs/robots.txt"));
     }
 }
