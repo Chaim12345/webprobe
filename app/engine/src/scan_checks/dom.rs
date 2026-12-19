@@ -313,20 +313,24 @@ pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutco
         // that drop `__proto__` keys or read dotted paths, at no extra
         // navigation.
         let mut canary = pollution_payload(&tok_h);
-        // WebProbe extra checks: the fragment also carries a template
-        // expression. The fragment never reaches the server, so this adds no
-        // request; a page whose rendered text then shows the product
-        // evaluated the expression in the browser (client-side template
-        // injection through the URL fragment). Off, the canary is Burp's.
-        let template_product = crate::scan_config::run_extra_checks(&cx.shared).then(|| {
-            use rand::Rng;
-            let mut g = rand::thread_rng();
-            let (a, b): (u64, u64) = (g.gen_range(1103..9973), g.gen_range(1103..9973));
-            canary.push_str(&format!("&wpt={{{{{a}*{b}}}}}"));
-            (a * b).to_string()
+        // WebProbe extra checks: the same navigation also carries a
+        // template marker, `{{A*B}}X{{!wp}}Y`, in the fragment and appended
+        // to each existing query value. An expression engine renders the
+        // product A*B; a logic-less one drops the comment and renders XY.
+        // The rendered text is read after the watch. No request or
+        // navigation is added. Off, the URL is Burp's.
+        let template = crate::scan_config::run_extra_checks(&cx.shared).then(|| {
+            let (fragment, fragment_marks) = template_marker();
+            let (query, query_marks) = template_marker();
+            canary.push_str(&format!("&wpt={fragment}"));
+            (fragment_marks, query_marks, query)
         });
-        let sep = if url.contains('?') { "&" } else { "?" };
-        let probe_url = format!("{url}{sep}{}", pollution_payload(&tok_s));
+        let nav_url = match &template {
+            Some((_, _, marker)) => with_query_suffix(&url, &util::encode_url_param(marker)),
+            None => url.clone(),
+        };
+        let sep = if nav_url.contains('?') { "&" } else { "?" };
+        let probe_url = format!("{nav_url}{sep}{}", pollution_payload(&tok_s));
         let origin = crate::crawl::origin_of(&probe_url).unwrap_or_default();
         // The stored-DOM variant (burp.Zf24's STORED; Zhp's template: the
         // value "submitted to the URL ... is copied into a JavaScript string
@@ -437,8 +441,22 @@ pub fn dom_analysis_hits(cx: &ScanCtx) -> webprobe_support::dedup::DomProbeOutco
             complete: probe.complete,
             cancelled: probe.cancelled,
             diagnostic: probe.diagnostic,
+            template: template.map(|(fragment, query, _)| {
+                let response = probe
+                    .document_response
+                    .as_deref()
+                    .map(String::from_utf8_lossy)
+                    .unwrap_or_default();
+                webprobe_support::dedup::TemplateProbe {
+                    served: [&fragment.0, &fragment.1, &query.0, &query.1]
+                        .iter()
+                        .any(|m| response.contains(m.as_str())),
+                    angular_scope: response.contains("ng-app"),
+                    fragment,
+                    query,
+                }
+            }),
             rendered_text: probe.rendered_text,
-            template_product,
         }
     })
     .clone()
@@ -564,17 +582,80 @@ macro_rules! dom_family_check {
 /// does not, evaluated the expression client-side.
 pub struct DomTemplateInjection;
 
-/// The finding for one probe outcome: the product shown in the rendered
-/// text and absent from what the server sent.
+/// One template marker, `{{A*B}}X{{!wp}}Y` with random operands and tokens,
+/// with what an engine renders of it: (product, joined tokens).
+fn template_marker() -> (String, (String, String)) {
+    use rand::Rng;
+    let mut g = rand::thread_rng();
+    let (a, b): (u64, u64) = (g.gen_range(1103..9973), g.gen_range(1103..9973));
+    let (x, y) = (
+        format!("wp{}", rnd_letters(6)),
+        format!("wp{}", rnd_letters(6)),
+    );
+    (
+        format!("{{{{{a}*{b}}}}}{x}{{{{!wp}}}}{y}"),
+        ((a * b).to_string(), format!("{x}{y}")),
+    )
+}
+
+/// `url` with `suffix` (already encoded) appended to each query value.
+fn with_query_suffix(url: &str, suffix: &str) -> String {
+    let Some((base, query)) = url.split_once('?') else {
+        return url.to_string();
+    };
+    let pairs: Vec<String> = query
+        .split('&')
+        .map(|pair| {
+            if pair.is_empty() {
+                String::new()
+            } else if pair.contains('=') {
+                format!("{pair}{suffix}")
+            } else {
+                format!("{pair}={suffix}")
+            }
+        })
+        .collect();
+    format!("{base}?{}", pairs.join("&"))
+}
+
+/// What the rendered text showed of the template marker.
+#[derive(Debug, PartialEq, Eq)]
+pub enum TemplateEvidence {
+    /// The product of `{{A*B}}`: an expression engine evaluated it.
+    Product(String),
+    /// The tokens around `{{!wp}}` side by side: an engine dropped the
+    /// template comment (logic-less engines such as Mustache).
+    CommentDropped(String),
+}
+
+/// The finding for one probe outcome, with the URL part that carried it
+/// ("location.hash" or "the query string"): the product, or the joined
+/// comment tokens, in the rendered text and absent from what the server
+/// sent. A query marker in a page with an AngularJS `ng-app` scope is left
+/// to Burp's own check, which covers input the server echoes there.
 pub fn dom_template_hit(
     outcome: &webprobe_support::dedup::DomProbeOutcome,
-    document_response: Option<&[u8]>,
-) -> Option<String> {
-    let product = outcome.template_product.as_deref()?;
+) -> Option<(TemplateEvidence, &'static str)> {
     let text = outcome.rendered_text.as_deref()?;
-    let served = document_response
-        .is_some_and(|r| r.windows(product.len()).any(|w| w == product.as_bytes()));
-    (text.contains(product) && !served).then(|| product.to_string())
+    let probe = outcome.template.as_ref()?;
+    if probe.served {
+        return None;
+    }
+    let mut sources = vec![("location.hash", &probe.fragment)];
+    if !probe.angular_scope {
+        sources.push(("the query string", &probe.query));
+    }
+    for (source, (product, _)) in &sources {
+        if text.contains(product.as_str()) {
+            return Some((TemplateEvidence::Product(product.clone()), source));
+        }
+    }
+    for (source, (_, joined)) in &sources {
+        if text.contains(joined.as_str()) {
+            return Some((TemplateEvidence::CommentDropped(joined.clone()), source));
+        }
+    }
+    None
 }
 
 impl RequestCheck for DomTemplateInjection {
@@ -600,22 +681,34 @@ impl RequestCheck for DomTemplateInjection {
             return;
         }
         let outcome = dom_analysis_hits(cx);
-        // The response check uses the probe's own navigation response when
-        // it was kept; the baseline stands in otherwise (same URL, no
-        // fragment: the server never sees the expression either way).
-        let Some(product) = dom_template_hit(&outcome, Some(&cx.baseline.raw)) else {
+        let Some((evidence, source)) = dom_template_hit(&outcome) else {
             return;
+        };
+        let (shown, confidence) = match &evidence {
+            TemplateEvidence::Product(p) => (
+                format!(
+                    "the product <b>{}</b> of the expression",
+                    util::html_encode(p)
+                ),
+                "Firm",
+            ),
+            TemplateEvidence::CommentDropped(j) => (
+                format!(
+                    "<b>{}</b>, the two tokens around the template comment side by side, so the comment was removed",
+                    util::html_encode(j)
+                ),
+                "Tentative",
+            ),
         };
         let mut i = mk(
             "high",
             "Client-side template injection",
             &cx.entry,
             format!(
-                "The page evaluated a template expression supplied in the URL fragment. The fragment carried <b>{{{{A*B}}}}</b> with random operands, and after the page ran its scripts the rendered text showed the product <b>{}</b>, which the server's response does not contain. The fragment is never sent to the server, so the evaluation happened in the browser: data from <b>location.hash</b> reaches a client-side template engine.<br><br>This is a WebProbe extra check: Burp's client-side template injection check needs the server to echo input inside an AngularJS ng-app element.",
-                util::html_encode(&product)
+                "The page evaluated template syntax supplied in its URL. The browser navigation carried the marker <b>{{{{A*B}}}}X{{{{!wp}}}}Y</b> (random operands and tokens) in the fragment and appended to each query value. After the page ran its scripts, its rendered text showed {shown}. The server's response to that navigation does not contain it, so a client-side template engine processed the input from <b>{source}</b>.<br><br>This is a WebProbe extra check: Burp's client-side template injection check needs the server to echo input inside an AngularJS ng-app element."
             ),
         );
-        i.confidence = "Firm".into();
+        i.confidence = confidence.into();
         cx.report(vec![i]);
     }
 }
@@ -1038,8 +1131,7 @@ fn dom_cancelled_dispatch_preserves_cross_family_cached_findings_without_egress(
         complete: false,
         cancelled: true,
         diagnostic: "cancelled after confirmed snapshot".into(),
-        rendered_text: None,
-        template_product: None,
+        ..Default::default()
     };
     let cell = std::sync::OnceLock::new();
     cell.set(outcome).unwrap();
@@ -1152,8 +1244,7 @@ fn dom_cancelled_dispatch_preserves_pollution_and_other_families_without_egress(
         complete: false,
         cancelled: true,
         diagnostic: "cancelled after confirmed snapshot".into(),
-        rendered_text: None,
-        template_product: None,
+        ..Default::default()
     };
     let cell = std::sync::OnceLock::new();
     cell.set(outcome).unwrap();
@@ -1228,43 +1319,67 @@ fn pollution_payload_keeps_the_attribution_token_first() {
 }
 
 #[test]
-fn a_template_product_shown_but_not_served_is_client_side_evaluation() {
+fn a_template_marker_shown_but_not_served_is_client_side_evaluation() {
     let outcome =
-        |text: Option<&str>, product: Option<&str>| webprobe_support::dedup::DomProbeOutcome {
-            rendered_text: text.map(str::to_string),
-            template_product: product.map(str::to_string),
+        |text: &str, served: bool, angular_scope: bool| webprobe_support::dedup::DomProbeOutcome {
+            rendered_text: Some(text.to_string()),
+            template: Some(webprobe_support::dedup::TemplateProbe {
+                fragment: ("3383301".into(), "wpaaaaaawpbbbbbb".into()),
+                query: ("2061612".into(), "wpccccccwpdddddd".into()),
+                served,
+                angular_scope,
+            }),
             ..Default::default()
         };
-    let served = b"HTTP/1.1 200 OK\r\n\r\n<p id=out></p>".as_slice();
-    // Rendered by the page's own template engine: reported.
+    let product = |p: &str| TemplateEvidence::Product(p.into());
+    let dropped = |j: &str| TemplateEvidence::CommentDropped(j.into());
+    // An expression engine rendered the fragment's product: Firm evidence.
     assert_eq!(
-        dom_template_hit(
-            &outcome(Some("wpabc 3383301 rest"), Some("3383301")),
-            Some(served)
-        ),
-        Some("3383301".to_string())
+        dom_template_hit(&outcome("hi 3383301 wpaaaaaatruewpbbbbbb", false, false)),
+        Some((product("3383301"), "location.hash"))
     );
-    // The raw expression left as text (textContent only): not reported.
+    // A logic-less engine dropped the comment of the query's marker.
     assert_eq!(
-        dom_template_hit(
-            &outcome(Some("{{1851*1827}}"), Some("3383301")),
-            Some(served)
-        ),
+        dom_template_hit(&outcome("Hello guestwpccccccwpdddddd", false, false)),
+        Some((dropped("wpccccccwpdddddd"), "the query string"))
+    );
+    // In an ng-app page the query's marker is Burp's check's case; the
+    // fragment's still counts.
+    assert_eq!(dom_template_hit(&outcome("2061612", false, true)), None);
+    assert_eq!(
+        dom_template_hit(&outcome("3383301", false, true)),
+        Some((product("3383301"), "location.hash"))
+    );
+    // The marker left as text, or braces stripped one by one: nothing.
+    assert_eq!(
+        dom_template_hit(&outcome(
+            "{{1851*1827}}wpaaaaaa{{!wp}}wpbbbbbb",
+            false,
+            false
+        )),
         None
     );
-    // The server already sent the number: not evidence of evaluation.
-    let echoed = b"HTTP/1.1 200 OK\r\n\r\nid 3383301".as_slice();
     assert_eq!(
-        dom_template_hit(&outcome(Some("id 3383301"), Some("3383301")), Some(echoed)),
+        dom_template_hit(&outcome("1851*1827wpaaaaaa!wpwpbbbbbb", false, false)),
         None
     );
-    // Extra checks off (no expression in the fragment) or no rendered text.
+    // The server sent it already: proves nothing about the browser.
+    assert_eq!(dom_template_hit(&outcome("3383301", true, false)), None);
+    // Extra checks off: no markers.
     assert_eq!(
-        dom_template_hit(&outcome(Some("3383301"), None), Some(served)),
+        dom_template_hit(&webprobe_support::dedup::DomProbeOutcome {
+            rendered_text: Some("3383301".into()),
+            ..Default::default()
+        }),
         None
     );
+}
+
+#[test]
+fn the_template_marker_is_appended_to_each_query_value() {
     assert_eq!(
-        dom_template_hit(&outcome(None, Some("3383301")), Some(served)),
-        None
+        with_query_suffix("http://h/p?q=guest&x&=&b=1", "%7B%7B"),
+        "http://h/p?q=guest%7B%7B&x=%7B%7B&=%7B%7B&b=1%7B%7B"
     );
+    assert_eq!(with_query_suffix("http://h/p", "%7B"), "http://h/p");
 }

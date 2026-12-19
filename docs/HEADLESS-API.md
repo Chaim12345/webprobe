@@ -476,21 +476,28 @@ Burp):
   Burp's rule lets `default-src` stand in, but `form-action` does not fall
   back to `default-src` (CSP Level 3), so forms may still post anywhere.
 
-## Client-side template injection through the URL fragment (extra check)
+## Client-side template injection in the browser (extra check)
 
 With `--extra-checks` (or Settings > Scanner > "WebProbe extra checks"),
 the browser navigation that DOM analysis already makes carries a template
-expression `{{A*B}}`, with random operands, in its URL fragment. After the
-page has run its scripts, a page whose rendered text shows the product,
-while the server's response does not, evaluated the expression in the
-browser. It is reported as "Client-side template injection" (High, Firm),
-with check id `active.dom-template-injection`.
+marker, `{{A*B}}X{{!wp}}Y` with random operands and tokens. One copy goes in
+the URL fragment, and a second, different one is appended to each existing
+query value. After the page has run its scripts, WebProbe reads the
+rendered text:
 
-The fragment is never sent to the server, so the check adds no request and
-no navigation. Burp's own check reports only input that the server echoes
-inside an AngularJS `ng-app` element, so it cannot see a page that copies
-`location.hash` into a template. Without extra checks the fragment is the
-same as Burp's.
+- The product A*B means an expression engine (AngularJS-style) evaluated
+  the marker. This is reported as "Client-side template injection" (High,
+  Firm).
+- `XY` side by side means a logic-less engine (Mustache, Handlebars) removed
+  the `{{!wp}}` comment. This is reported Tentative, since a sanitizer that
+  strips whole `{{...}}` spans would look the same.
+
+Either sign counts only when the server's response to that navigation does
+not already contain it. A query marker in a page with an AngularJS `ng-app`
+scope is left to Burp's own check (`burp.Zrmh`), which covers input the
+server echoes there, so the two checks never report the same page. The
+check id is `active.dom-template-injection`. It adds no request and no
+navigation, and without extra checks the URL is the same as Burp's.
 
 ## In-band server-side request forgery (extra check)
 
