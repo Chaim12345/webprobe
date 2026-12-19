@@ -783,6 +783,83 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             app.eng.job = Some(ToolJob::discover_vhosts(app.shared.clone(), origin));
             ui.close();
         }
+        if ui
+            .button("Find endpoints and secrets")
+            .on_hover_text("Endpoints and leaked keys in this host's captured scripts and pages (LinkFinder / gitleaks style)")
+            .clicked()
+        {
+            let entries = site_entries(app);
+            let r = webprobe_core::js_recon::from_history(&entries, origin);
+            let mut rows: Rows = r
+                .secrets
+                .iter()
+                .map(|s| (s.source.clone(), format!("Secret: {}  {}", s.kind, s.masked)))
+                .collect();
+            rows.extend(r.endpoints.iter().map(|e| {
+                (
+                    e.sources.first().cloned().unwrap_or_else(|| origin.to_string()),
+                    format!("Endpoint: {}\n\nSeen in:\n{}", e.value, e.sources.join("\n")),
+                )
+            }));
+            if rows.is_empty() {
+                rows.push((
+                    origin.to_string(),
+                    "No endpoints or secrets found in this host's captured responses.".into(),
+                ));
+            }
+            app.eng.find = Some(FindResults {
+                title: format!("Endpoints and secrets | {origin}"),
+                column: "Finding",
+                rows,
+                sel: None,
+            });
+            ui.close();
+        }
+        if ui
+            .button("Identify technologies")
+            .on_hover_text(
+                "Servers, frameworks, CMSs and libraries seen in this host's captured responses",
+            )
+            .clicked()
+        {
+            let entries = site_entries(app);
+            let found = webprobe_core::tech_detect::from_history(&entries, origin);
+            let mut rows: Rows = found
+                .iter()
+                .map(|t| {
+                    (
+                        t.urls
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| origin.to_string()),
+                        format!(
+                            "{}{} ({})\n\n{}\n\nSeen on:\n{}",
+                            t.name,
+                            t.version
+                                .as_ref()
+                                .map(|v| format!(" {v}"))
+                                .unwrap_or_default(),
+                            t.category,
+                            t.evidence,
+                            t.urls.join("\n")
+                        ),
+                    )
+                })
+                .collect();
+            if rows.is_empty() {
+                rows.push((
+                    origin.to_string(),
+                    "No technologies recognised in this host's captured responses.".into(),
+                ));
+            }
+            app.eng.find = Some(FindResults {
+                title: format!("Technologies | {origin}"),
+                column: "Technology",
+                rows,
+                sel: None,
+            });
+            ui.close();
+        }
     });
     if ui.button("Compare site maps").clicked() {
         app.eng.compare.open_for(origin, branch);

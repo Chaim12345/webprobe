@@ -230,6 +230,42 @@ needs `--domain`.
 | `--hide-status LIST` | none | Never report these statuses. |
 | `--json` | off | One JSON object per host. |
 
+## Technology fingerprinting
+
+`webprobe-headless tech URL...`, the `identify_technologies` agent tool and
+the desktop's site-map item **Engagement tools > Identify technologies** name
+the servers, languages, frameworks, CMSs, JavaScript libraries, CDNs, load
+balancers and WAFs a site uses, in the manner of Wappalyzer and whatweb.
+Evidence comes from:
+- response headers
+- cookie names
+- the generator meta tag
+- script URLs
+- page text
+
+Versions are reported where they show, the newest across pages. The rule set
+(about 120 rules) is WebProbe's own. The desktop and the agent tool (given
+`origin`) read captured responses and send nothing. The command line and the
+agent tool (given `urls`) fetch each page once.
+
+## JavaScript recon
+
+`webprobe-headless jsrecon URL...`, the `js_recon` agent tool and the
+desktop's site-map item **Engagement tools > Find endpoints and secrets**
+pull out of scripts, pages and JSON:
+- **Endpoints**, as LinkFinder and jsluice find them: quoted full URLs,
+  absolute and relative paths, and relative paths with a script or data
+  extension.
+- **Secrets**, as gitleaks finds them: AWS, Google, GitHub, GitLab, Slack,
+  Stripe, Twilio, SendGrid, Mailgun, npm, OpenAI and Anthropic keys, private
+  key blocks, JWTs, credentials in URLs and hard-coded passwords or API keys.
+
+Images, styles, MIME types and placeholders are left out. Secrets are shown
+masked (first and last four characters). The desktop and the agent tool
+(given `origin`) read captured responses and send nothing. Given URLs, the
+command line and the agent tool also fetch the scripts each page loads, up
+to 200 responses (`--no-scripts` turns that off).
+
 ## Not covered yet
 
 `logger_rows` reads the tool traffic a window-less instance keeps (the last
