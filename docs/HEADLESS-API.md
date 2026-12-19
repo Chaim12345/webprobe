@@ -593,6 +593,35 @@ false, "payload": "{...}", "prefix": "Bearer"}` (for RS/PS/ES algorithms
 "cookies": "sid={{sid}}; lang=en"}` and `{"type": "none"}`. Secrets in a workspace file are stored in
 plain text.
 
+### Refreshing an expired credential
+
+A token that expires while the audit runs is refreshed. The audit starts
+from the requests the workspace sent, each carrying the credential its auth
+gave then. While it runs:
+
+- A scanner request that carries a credential this scan issued is sent
+  with the current one. A request that carries none, or one the scan never
+  issued (a check that removed or forged it), is left alone.
+- A refused request (401, or the statuses in `on_status`) that carried the
+  current credential runs the login operations again and is sent once
+  more with the new credential. An endpoint that refuses the new
+  credential too refuses for another reason, and is not refreshed for
+  again. A login that gives the same credential back, or a refusal within
+  a second of a refresh, does not log in again. An audit logs in at most
+  200 times.
+- With `every_secs`, the scan also logs in again, or re-signs a JWT, that
+  often.
+
+The login operations are those named in `operations`, or else those whose
+own post-response script sets a variable the auth uses (`{{token}}` set by
+`pm.environment.set("token", ...)`). A header credential (`Authorization`,
+an API key header) and the cookies of a cookie auth are refreshed; an API
+key in the query string is not.
+
+```json
+"session": {"operations": ["POST login"], "on_status": [401, 403], "every_secs": 0, "off": false}
+```
+
 ## API checks (extra checks)
 
 With extra checks on, three API checks in the manner of Akto's OWASP API

@@ -436,6 +436,9 @@ pub fn send_tls_raw_with(
         request = std::borrow::Cow::Owned(owned);
     }
     // Platform authentication, as in `send_raw_with`.
+    if let Some(fresh) = super::api_auth::preemptive(shared, ctx, host, &request) {
+        request = std::borrow::Cow::Owned(fresh);
+    }
     let mut preempted = false;
     if let Some(authed) = super::platform_auth::preemptive(shared, host, port, true, &request) {
         request = std::borrow::Cow::Owned(authed);
@@ -476,6 +479,18 @@ pub fn send_tls_raw_with(
         up = upstream_of(sent);
         request = std::borrow::Cow::Owned(authed);
         super::platform_auth::resent(shared, host, port, true, &up);
+    }
+    if let Some(again) = super::api_auth::answer(shared, ctx, host, &request, &up)
+        && !sink.as_ref().is_some_and(|s| s.streamed())
+    {
+        let sent = match (sink.as_mut(), tool_sink.as_mut()) {
+            (Some(s), _) => send_tls_inner(shared, ctx, host, port, &again, Some(&mut **s)),
+            (None, Some(t)) => send_tls_inner(shared, ctx, host, port, &again, Some(t)),
+            (None, None) => send_tls_inner(shared, ctx, host, port, &again, None),
+        };
+        up = upstream_of(sent);
+        super::api_auth::resent(shared, ctx, host, &again, &up);
+        request = std::borrow::Cow::Owned(again);
     }
     if let Some(tool) = hook_tool {
         super::tool_hooks::after_receive(shared, tool, &hook_svc, &request, &mut up, &mut hook_ann);

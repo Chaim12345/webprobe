@@ -1984,6 +1984,9 @@ pub(crate) fn start_api_scan(
                 ),
             );
         }
+        webprobe_core::api_workbench::session::install(&shared, &ops, &ws, &run, &mut |line| {
+            shared.log(&format!("API scan of {file}: {line}"));
+        });
         let entries = run.entries;
         let n = entries.len();
         let id = crate::tasks::enqueue_with(

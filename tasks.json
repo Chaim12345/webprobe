@@ -3,12 +3,12 @@
   "generated": "2026-11-18",
   "source": "TASKS.md",
   "summary": {
-    "total": 205,
+    "total": 206,
     "p0": 71,
     "p1": 66,
-    "p2": 68,
+    "p2": 69,
     "by_status": {
-      "done": 190,
+      "done": 191,
       "rejected": 5,
       "todo": 10
     }
@@ -2248,6 +2248,16 @@
       "effort": "S",
       "status": "done",
       "notes": "Sensitive fields in API response (extras), and a render test of every workbench tab."
+    },
+    {
+      "id": "AW-6",
+      "epic": "AW — API scan workbench (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "API scans refresh an expired credential during the audit",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent; tests and a live run recorded in the PR.",
+      "effort": "S",
+      "status": "done",
+      "notes": "Scanner requests carrying a credential the API scan issued get the current one; a 401 (or configured status) runs the login operations again and resends once. Endpoints that refuse a fresh credential are not refreshed for again. Workspace \"session\" setting (operations, on_status, every_secs, off) in headless, GUI Auth tab and agent tool. Live: 3 s tokens, refresh on 433 ok/44 refused and XSS found; off 5 ok/367 refused, XSS missed."
     }
   ],
   "order_note": "2026-11-18 (user): core features before deferrable extension work. Order after R-05/R-06: R-07, R-09, R-10, R-11, R-12, R-17, R-15, R-13, R-18, R-19, D-12, R-01 remainder; then the deferred extension items R-20, R-14, R-16."

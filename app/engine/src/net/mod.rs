@@ -149,7 +149,9 @@ pub use webprobe_support::io_traits::*;
 mod conn_reuse;
 pub use conn_reuse::*;
 
+mod api_auth;
 pub mod platform_auth;
+pub use api_auth::{AuthRefresher, add_api_session, clear_api_sessions};
 mod tool_hooks;
 #[cfg(test)]
 mod tool_hooks_tests;
