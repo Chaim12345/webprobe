@@ -408,3 +408,41 @@ The same run, with the `/desync/*` listener URLs added as seeds from run 10 on.
 - **Run 13:** the first full run with a Collaborator: a loopback interactsh server (`oast.test`, resolved through a bind-mounted resolv.conf, its CA trusted through `WEBPROBE_EXTRA_CA`). New finds: the four `/desync/*` smuggling rows and `/desync/clientside`, now reported at their seed paths (#1601), and both out-of-band SSRF rows (`/ssrf/preview`, `/ssrf/thumbnail`). Two rows dropped out: predictable session token at `/session/encoded/login` and time-based SQL injection at `/ij/dialect/hsqldb/parts`. Run 12's own binary misses both too when the three requests are scanned on their own, so neither is a code change. The token check proves a prediction by opening a signed-in page, and the HSQLDB row is a timing check under load. Both are run-to-run variance. The request count was not recorded for this run.
 - **Run 14** (commit 50795a27, loopback Collaborator, `--check-stats`): both rows run 13 lost are back (`/session/encoded/login` predictable token, `/ij/dialect/hsqldb/parts` time-based SQL injection), which confirms they were variance. No new misses, and the false positives are unchanged. Of the 558,970 requests, 27,412 (4.9%) are not tied to a check: crawling, baselines and the stored-DOM replant. The heaviest checks are time-based SQL injection (89,085 over 3,845 insertion points), OS command injection (55,781), backup files (40,575 over 867 items), SSTI (38,407), boolean SQL injection (37,136) and XPath injection (35,681).
 - **Against Burp's own 2026-12-07 run** (`qa/baseline-2026-12-07/compare.json`): run 13 finds all 13 rows that only Burp found then. Of WebProbe's three false positives in that comparison, two (`/ij/net/ping` SQL injection, `/wsip/safe/echo-headers` spoofable client IP) are also Burp's, and the third, `/dm/safe/domdata`, is gone. The NUL-byte filename variant of reflected XSS on `/ij/safe/upload/preview` was the one WebProbe-only High left. It now drops to Information on a `text/plain` + `nosniff` response, as the plain reflection did and as Burp reports it (#1185). The rows run 13 still misses against the BurpSy manifest are ones Burp did not find either in that run.
+
+## Full run on `bf068c4e` (2026-12-19, default settings)
+
+The same 586 GET seeds, `--crawl`, default settings (no extra checks, no
+Collaborator), through `log_relay.py`, release build. This is the
+like-for-like follow-up to the `4a25ac60` run above; the run-8 to run-15
+figures elsewhere used `--extra-checks` and more seeds, so they are not
+comparable with Burp's.
+
+| | `4a25ac60` (2026-12-12) | `bf068c4e` (2026-12-19) |
+|---|---:|---:|
+| Elapsed | 78 min | 20 min |
+| Requests | 251,581 | 242,455 |
+| Audit runs | 648 | 644 |
+| Requests per audited item | about 388 | about 376 |
+| Lightweight audits of frequent points | 1,867 | 1,702 |
+| Vulnerable rows found | 93 | 101 |
+| False positives | 4 | 3 |
+
+Burp 2026.7.3 took 63 minutes at about 184 requests per item, so WebProbe
+is now about three times faster end to end and sends about 2.0 times as
+many requests per item.
+
+Largest checks by requests (`--check-stats`; 17,805 requests are crawl,
+seed fetches and other unattributed traffic):
+
+| requests | share | check | per run |
+|---:|---:|---|---:|
+| 31,102 | 12.9% | backup-file | 48.3 per item |
+| 23,207 | 9.6% | server-side template injection | 10.0 per point |
+| 22,461 | 9.3% | XPath injection | 9.7 per point |
+| 22,459 | 9.3% | SQL injection (boolean) | 9.7 per point |
+| 20,529 | 8.5% | SQL injection (time) | 8.8 per point |
+| 17,114 | 7.1% | file path traversal | 8.5 per point |
+| 8,120 | 3.4% | LDAP injection | 3.5 per point |
+
+Splitting Burp's 184 the same way needs a Burp 2026.11.3 run through the
+relay.
