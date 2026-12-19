@@ -576,3 +576,17 @@ Live on the BurpSy target: `/dom/redirect` is reported as Open redirection
 (DOM-based), not "(reflected DOM-based)", like the other `/dm/*-reflected`
 rows above. `/safe/dom/redirect`, `/safe/dom/redirect/server` and
 `/dm/safe/redirect-reflected` raise nothing.
+
+### 2026-12-19: stored DOM pages beyond the first 60 GET items (`/sdm/*`)
+
+Run 8 missed all 13 `/sdm/*` stored DOM-based rows, although a focused run
+found them. The stored DOM stage took the first 60 GET pages of a batch and
+only then dropped those without scripts. In a full run the `/sdm/*` render
+pages are never among the first 60. The stage now decides from the audited
+response (or one plain request, at most 400 per batch) whether a page runs
+scripts, and the 60-page browser cap counts script pages only.
+
+Check: 100 other GET requests followed by the 26 `/sdm/*` plant requests and
+the 26 render pages, `--stored-dom`, on two separate targets. Run 8's build
+found 0 of 13 (243 s); the new build found 13 of 13 with no false positives
+(342 s).

@@ -18,8 +18,12 @@ use std::collections::HashSet;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
-/// Pages loaded at most per batch.
+/// Script pages loaded in the browser at most per batch.
 const MAX_PAGES: usize = 60;
+
+/// Plain requests at most per batch to find out whether a page without an
+/// audited response runs scripts.
+const MAX_PLAIN_REQUESTS: usize = 400;
 
 /// Each DOM family's sinks, its stored issue and severity.
 pub const STORED_DOM_FAMILIES: &[(&[&str], &str, &str)] = &[
@@ -127,20 +131,30 @@ pub fn run_dom_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
         return;
     }
     let stopped = || shared.scan.run().stop.load(Ordering::SeqCst);
-    // Only pages that run scripts can hand a value to a sink: one plain
-    // request each picks them out before any browser starts.
+    // Only pages that run scripts can hand a value to a sink. The audited
+    // response picks them out where the item has one; otherwise one plain
+    // request does, before any browser starts. The browser cap applies to
+    // script pages only: in a large batch the first pages are rarely the
+    // ones that render stored values.
     let mut seen_urls = HashSet::new();
+    let mut plain_requests = 0usize;
     let pages: Vec<webprobe_stored::stored::Item> = run
         .stored
         .items()
         .into_iter()
         .filter(is_get)
         .filter(|page| seen_urls.insert(page.url()))
-        .take(MAX_PAGES)
         .filter(|page| {
             if stopped() {
                 return false;
             }
+            if let Some(resp) = page.entry.resp_raw.as_ref().filter(|r| !r.is_empty()) {
+                return runs_scripts(resp);
+            }
+            if plain_requests >= MAX_PLAIN_REQUESTS {
+                return false;
+            }
+            plain_requests += 1;
             let resp = send_one(
                 shared,
                 page.https,
@@ -151,6 +165,7 @@ pub fn run_dom_stored_stage(shared: &Arc<Shared>, collect_gen: u64) {
             bump_progress(shared);
             resp.is_some_and(|r| runs_scripts(&r))
         })
+        .take(MAX_PAGES)
         .collect();
     let reported: webprobe_support::sync::Mutex<HashSet<(String, String, String)>> =
         Default::default();
