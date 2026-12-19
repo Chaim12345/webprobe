@@ -314,14 +314,17 @@ optional `delay_ms` between them).
 | `cookie_jar_list` | The session cookie jar: every cookie, and which tools update and use it. |
 | `cookie_jar_set` | Store a cookie in the jar from a Set-Cookie header value, as if host had sent it. |
 | `crawl_start` | Queue a crawl (site-map discovery, no auditing) from one or more URLs. Returns the task id. |
-| `discover_content` | Content discovery (Burp's Discover content, feroxbuster-style): brute-force files and directories under a URL with word lists, skip soft 404s, walk directories in parallel, follow links, and add hits to the site map. Runs to the end and returns the results. |
 | `decode` | Run Decoder operations (comma-separated, e.g. base64-decode,url-decode) over input. |
+| `discover_content` | Content discovery (Burp's Discover content, feroxbuster-style): brute-force files and directories under a URL with word lists, skip soft 404s, walk directories in parallel, follow links, and add hits to the site map. Runs to the end and returns the results. |
+| `discover_params` | Hidden parameter discovery (x8 / Param Miner style) on a URL or a history item; returns each name with what changed. |
+| `discover_vhosts` | Virtual-host discovery (gobuster vhost style): names under a domain whose answer differs from a made-up name's. |
 | `encode` | Run Decoder encode operations (comma-separated, e.g. base64-encode,url-encode) over input. |
 | `exchange_read` | Read one proxy exchange by id (bounded, redacted). |
 | `extension_list` | The loaded extensions: name, kind, source, whether enabled, and their last error lines. |
 | `extension_load` | Load an extension and wait for it to start: a Montoya .jar (kind java), a WebProbe API executable's command line (kind process) or an extension.toml (kind wasm). Refused unless the process was started with --allow-extension-load. |
 | `extension_unload` | Unload a loaded extension by name; its unloading handlers run first. |
 | `findings_write` | Write one issue into WebProbe's Issues list, citing history exchange ids this task touched. |
+| `fuzz` | Keyword fuzzing (ffuf style) with matchers, filters and auto-calibration. |
 | `get_worker_output` | The last result a worker wrote for one intent. |
 | `graph_overview` | The whole task situation: goals and states, open/running/done intents, recent facts and findings. |
 | `history_annotate` | Set or clear the comment and highlight of one proxy history item. |
@@ -329,6 +332,7 @@ optional `delay_ms` between them).
 | `history_read` | One proxy history item in full and unredacted: the request and the response as text, or as base64 with base64 true. max_bytes bounds each. |
 | `history_rows` | Proxy history as JSON, newest first, whatever the call's origins: id, time, method, host, port, path, status, sizes, comment and highlight. q keeps rows whose host or path contains it. |
 | `history_search` | Search request and response text across proxy history in task scope. |
+| `identify_technologies` | Technology fingerprinting (Wappalyzer style) from an origin's captured responses or fetched URLs. |
 | `intercept_list` | Held intercept items: id, host, port, kind, method, URL and size. |
 | `intercept_release` | Forward or drop held items. With id, one item (optionally with an edited message); without id, all held items. |
 | `intercept_set` | Turn request/response interception on or off. |
@@ -336,6 +340,7 @@ optional `delay_ms` between them).
 | `issue_read` | One issue in full: detail, confidence, and the evidence requests and responses (each bounded). |
 | `issue_set_false_positive` | Mark an issue as a false positive, or clear the mark. |
 | `issues_list` | Issues currently in WebProbe's Issues list. |
+| `js_recon` | Endpoints and masked secrets in an origin's captured scripts and pages, or in fetched URLs and their scripts. |
 | `list_assets` | Hosts seen in proxy history and their request counts. |
 | `list_facts` | Facts recorded by workers, newest first. |
 | `list_findings` | All confirmed findings in this task. |
@@ -362,6 +367,7 @@ optional `delay_ms` between them).
 | `report_write` | Write the Issues list as a report file: Burp's HTML report or XML issue export, SARIF 2.1.0, or JUnit XML. The format follows the file extension (.html, .xml, .sarif) unless format says otherwise; JUnit needs format "junit". |
 | `scan_cancel` | Cancel a task and stop its work. |
 | `scan_pause` | Pause a queued or running task. |
+| `scan_ports` | TCP port scan with service identification (RustScan style), limited to in-scope ports. |
 | `scan_remove` | Remove a finished, cancelled or queued task from the list. |
 | `scan_resume` | Resume a paused task. |
 | `scan_start` | Queue an active scan. Pass history_ids to audit captured requests, or urls to fetch and crawl them first (audit_only audits just those URLs). Returns the task id. |
