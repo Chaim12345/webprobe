@@ -3259,6 +3259,25 @@ pub const DOM_INSTRUMENT_JS: &str = r#"
       return { closed: true, close: function () {}, focus: function () {}, blur: function () {}, postMessage: function () {} };
     };
   }
+  // The Location members cannot be wrapped, but the Navigation API sees
+  // every script-started navigation of this document before it happens:
+  // location.assign/replace/href = x arrive as a push or replace
+  // navigation. A controllable destination is recorded as the
+  // "location" sink and the navigation is cancelled, so the analysed
+  // document (and its hits) survives. Same-document moves, reloads,
+  // traversals and form submissions are not open redirections.
+  if (typeof navigation !== "undefined" && navigation.addEventListener) {
+    navigation.addEventListener("navigate", function (e) {
+      try {
+        var d = e.destination;
+        if (!d || d.sameDocument || e.formData || e.userInitiated) { return; }
+        if (e.navigationType !== "push" && e.navigationType !== "replace") { return; }
+        if (provenance(String(d.url)) === null) { return; }
+        record("location", d.url);
+        if (e.cancelable) { e.preventDefault(); }
+      } catch (err) {}
+    });
+  }
   // Storage setters: burp.Zcwh splits name and value; `this` names the
   // storage area.
   if (typeof Storage !== "undefined" && Storage.prototype.setItem) {
