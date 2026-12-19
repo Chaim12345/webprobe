@@ -393,6 +393,54 @@ impl ReportIssue {
     }
 }
 
+/// The port named by the Host header of the issue's first evidence request:
+/// `Some(Some(port))` for an explicit port, `Some(None)` for a Host header
+/// without one (the scheme's default), `None` when there is no evidence or
+/// no Host header for the issue's host.
+fn evidence_port(i: &ScanIssue) -> Option<Option<u16>> {
+    let req = &i.evidence.first()?.request;
+    let head_end = req
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(req.len());
+    let head = String::from_utf8_lossy(&req[..head_end]);
+    let value = head.lines().skip(1).find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim()
+            .eq_ignore_ascii_case("host")
+            .then(|| v.trim().to_string())
+    })?;
+    let (h, port) = match value.rsplit_once(':') {
+        Some((h, _)) if !h.ends_with(']') && h.contains(':') => (value.as_str(), None),
+        Some((h, p)) => match p.parse::<u16>() {
+            Ok(n) => (h, Some(n)),
+            Err(_) => return None,
+        },
+        None => (value.as_str(), None),
+    };
+    h.trim_start_matches('[')
+        .trim_end_matches(']')
+        .eq_ignore_ascii_case(i.host.trim_start_matches('[').trim_end_matches(']'))
+        .then_some(port)
+}
+
+/// Whether a history entry was sent to `port` (`None`: a default port).
+fn port_matches(e: &webprobe_core::net::HistEntry, port: Option<u16>) -> bool {
+    match port {
+        Some(p) => e.port == p || (e.port == 0 && (p == 80 || p == 443)),
+        None => e.port == 0 || e.port == 80 || e.port == 443,
+    }
+}
+
+/// An origin for an issue whose history entry is missing or on another port.
+fn origin_with_port(host: &str, port: Option<u16>) -> String {
+    match port {
+        Some(443) => format!("https://{host}"),
+        Some(80) | None => format!("http://{host}"),
+        Some(p) => format!("http://{host}:{p}"),
+    }
+}
+
 /// Assemble report issues. The evidence is the exchange(s) the scanner stored
 /// with the issue (for an active check, the probe that confirmed it). Issues
 /// without stored evidence (loaded from a project file) fall back to the most
@@ -407,13 +455,29 @@ pub fn build_report_issues(
     issues
         .iter()
         .map(|i| {
-            let ev = history
-                .iter()
-                .filter(|e| e.host == i.host && e.path.split('?').next().unwrap_or("") == i.path)
-                .max_by_key(|e| e.id);
-            let origin = ev
-                .map(webprobe_core::net::history_host)
-                .unwrap_or_else(|| format!("http://{}", i.host));
+            // The issue names its host but not its port, so two services on
+            // one host (separate listeners) would share every issue's origin.
+            // The evidence request's Host header carries the port: match it
+            // first, and fall back to the host alone.
+            let want_port = evidence_port(i);
+            let same_path = |e: &&webprobe_core::net::HistEntry| {
+                e.host == i.host && e.path.split('?').next().unwrap_or("") == i.path
+            };
+            let ev = want_port
+                .and_then(|p| {
+                    history
+                        .iter()
+                        .filter(same_path)
+                        .filter(|e| port_matches(e, p))
+                        .max_by_key(|e| e.id)
+                })
+                .or_else(|| history.iter().filter(same_path).max_by_key(|e| e.id));
+            let origin = match (ev, want_port) {
+                (Some(e), Some(p)) if !port_matches(e, p) => origin_with_port(&i.host, p),
+                (Some(e), _) => webprobe_core::net::history_host(e),
+                (None, Some(p)) => origin_with_port(&i.host, p),
+                (None, None) => format!("http://{}", i.host),
+            };
             // A manual issue carries the user's name; its type and
             // definition are those of MANUALLY_GENERATED (burp.Zcxr.ZD).
             let manual = webprobe_core::scan::is_manual_issue(i);
@@ -1330,6 +1394,44 @@ mod tests {
         assert_eq!(r[0].evidence[0].request, probe.to_vec());
         assert_eq!(r[0].evidence[0].method, "GET");
         assert_eq!(r[1].evidence[0].request, e.req_raw);
+    }
+
+    #[test]
+    fn origin_follows_the_evidence_port_when_one_host_serves_several() {
+        use webprobe_core::scan::{ScanEvidence, ScanIssue};
+        let entry = |id, port| webprobe_core::net::HistEntry {
+            id,
+            host: "127.0.0.1".into(),
+            port,
+            path: "/robots.txt".into(),
+            method: "GET".into(),
+            ip: format!("ip-{port}"),
+            ..Default::default()
+        };
+        // The later entry is on the other listener.
+        let history = [entry(1, 45637), entry(2, 44435)];
+        let issue = |req: &[u8]| ScanIssue {
+            sev: "high".into(),
+            name: "HTTP request smuggling".into(),
+            host: "127.0.0.1".into(),
+            path: "/robots.txt".into(),
+            confidence: "Firm".into(),
+            evidence: vec![ScanEvidence::new(req, None)],
+            ..Default::default()
+        };
+        let a = issue(b"POST /robots.txt HTTP/1.1\r\nHost: 127.0.0.1:45637\r\n\r\n");
+        let b = issue(b"POST /robots.txt HTTP/1.1\r\nhost: 127.0.0.1:9999\r\n\r\n");
+        let c = ScanIssue {
+            evidence: Vec::new(),
+            ..issue(b"")
+        };
+        let r = build_report_issues(&[a, b, c], &history, &KnowledgeBase::default());
+        assert_eq!(r[0].origin, "http://127.0.0.1:45637");
+        assert_eq!(r[0].ip, "ip-45637");
+        // No history on the evidence port: the origin still names it.
+        assert_eq!(r[1].origin, "http://127.0.0.1:9999");
+        // No evidence: the newest entry for the host and path, as before.
+        assert_eq!(r[2].origin, "http://127.0.0.1:44435");
     }
 
     fn issue(id: u64, sev: &str, conf: &str, name: &str, host: &str, path: &str) -> ScanIssue {
