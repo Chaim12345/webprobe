@@ -509,6 +509,7 @@ fn registry_order_is_pinned() {
             ("active.tls-deprecated-protocol", Scope::Host, None),
             ("active.api-auth-not-enforced", Scope::Request, None),
             ("active.api-old-version", Scope::Request, None),
+            ("active.dom-template-injection", Scope::Request, None),
         ]
     );
     let mut ids: Vec<&str> = points

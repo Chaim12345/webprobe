@@ -171,6 +171,11 @@ pub struct DomProbeOutcome {
     pub complete: bool,
     pub cancelled: bool,
     pub diagnostic: String,
+    /// The page's rendered text after the watch (WebProbe extra checks
+    /// only), and the product of the template expression the fragment
+    /// carried: a page that shows the product evaluated it client-side.
+    pub rendered_text: Option<String>,
+    pub template_product: Option<String>,
 }
 
 pub type DomCache =
