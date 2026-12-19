@@ -64,7 +64,93 @@ pub struct Colors {
     pub selection: Option<Rgb>,
     /// Table header rows.
     pub header: Option<Rgb>,
+    /// Links.
+    pub link: Option<Rgb>,
+    /// Text inside a selection.
+    pub selected_text: Option<Rgb>,
+    /// The row under the pointer in tables.
+    pub row_hover: Option<Rgb>,
+    /// The shade of alternate table rows.
+    pub zebra: Option<Rgb>,
+    /// Message editor and text field background.
+    pub editor_background: Option<Rgb>,
 }
+
+/// Issue severity colours. `None` keeps Burp's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SeverityColors {
+    pub high: Option<Rgb>,
+    pub medium: Option<Rgb>,
+    pub low: Option<Rgb>,
+    pub info: Option<Rgb>,
+}
+
+/// Message editor syntax colours. `None` keeps the palette's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyntaxColors {
+    /// The request or status line.
+    pub first_line: Option<Rgb>,
+    pub header_name: Option<Rgb>,
+    pub header_value: Option<Rgb>,
+    pub param_name: Option<Rgb>,
+    pub param_value: Option<Rgb>,
+    /// Quoted strings in bodies.
+    pub literal_string: Option<Rgb>,
+}
+
+/// Shape, spacing and motion.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Feel {
+    /// Widget corner radius in pixels (ignored with square corners).
+    pub corner_radius: u8,
+    /// Multiplies every border and outline width.
+    pub border_width: f32,
+    /// Drop shadows under windows and menus.
+    pub shadows: bool,
+    /// Multiplies the gaps between widgets and the padding inside buttons.
+    pub spacing: f32,
+    /// Scroll bar width in pixels; `None` keeps the palette's.
+    pub scrollbar_width: Option<f32>,
+    /// Scroll bars that float over the content instead of taking a gutter.
+    pub floating_scrollbars: bool,
+    /// Animated expand, collapse and fades.
+    pub animations: bool,
+    /// Seconds the pointer rests before a tooltip shows.
+    pub tooltip_delay: f32,
+    /// A blinking text cursor.
+    pub cursor_blink: bool,
+    /// Text cursor width in pixels.
+    pub cursor_width: f32,
+}
+
+impl Default for Feel {
+    fn default() -> Self {
+        Feel {
+            corner_radius: 2,
+            border_width: 1.0,
+            shadows: true,
+            spacing: 1.0,
+            scrollbar_width: None,
+            floating_scrollbars: false,
+            animations: true,
+            tooltip_delay: 0.5,
+            cursor_blink: true,
+            cursor_width: 2.0,
+        }
+    }
+}
+
+/// The tool bar's buttons right of the tabs that a user may hide.
+pub const TOOLBAR_ITEMS: [&str; 5] = [
+    "WebProbe AI",
+    "Settings",
+    "Search",
+    "Command palette",
+    "Browser",
+];
 
 /// Status bar items a user may hide.
 /// The tool tabs' names in the tab row's order. `ui::TABS` must list the
@@ -107,6 +193,19 @@ pub struct UiPrefs {
     pub square_corners: bool,
     /// The tab WebProbe opens on (a tab name); `None` is the Dashboard.
     pub startup_tab: Option<String>,
+    pub severity: SeverityColors,
+    pub syntax: SyntaxColors,
+    pub feel: Feel,
+    /// Thickness of the selected tab's underline, in pixels.
+    pub tab_underline: f32,
+    /// The selected tab's label drawn in the accent colour.
+    pub accent_selected_tab: bool,
+    /// Tool bar buttons left out (names from [`TOOLBAR_ITEMS`]).
+    pub hidden_toolbar: Vec<String>,
+    /// Tool tabs renamed in the tab row: tab name to label.
+    pub tab_labels: std::collections::BTreeMap<String, String>,
+    /// Hide the whole status bar.
+    pub hide_status_bar: bool,
 }
 
 impl Default for UiPrefs {
@@ -120,6 +219,14 @@ impl Default for UiPrefs {
             striped_rows: true,
             square_corners: false,
             startup_tab: None,
+            severity: SeverityColors::default(),
+            syntax: SyntaxColors::default(),
+            feel: Feel::default(),
+            tab_underline: 3.0,
+            accent_selected_tab: false,
+            hidden_toolbar: Vec::new(),
+            tab_labels: std::collections::BTreeMap::new(),
+            hide_status_bar: false,
         }
     }
 }
@@ -135,6 +242,9 @@ pub struct ThemeFile {
     pub accent: Option<Rgb>,
     pub colors: Colors,
     pub square_corners: bool,
+    pub severity: SeverityColors,
+    pub syntax: SyntaxColors,
+    pub feel: Option<Feel>,
 }
 
 pub const THEME_KIND: &str = "webprobe-theme";
@@ -212,6 +322,27 @@ fn sanitized(mut p: UiPrefs) -> UiPrefs {
     } else {
         1.0
     };
+    let f = &mut p.feel;
+    f.corner_radius = f.corner_radius.min(16);
+    f.border_width = finite_or(f.border_width, 1.0).clamp(0.0, 4.0);
+    f.spacing = finite_or(f.spacing, 1.0).clamp(0.5, 2.0);
+    f.scrollbar_width = f
+        .scrollbar_width
+        .filter(|w| w.is_finite())
+        .map(|w| w.clamp(4.0, 24.0));
+    f.tooltip_delay = finite_or(f.tooltip_delay, 0.5).clamp(0.0, 3.0);
+    f.cursor_width = finite_or(f.cursor_width, 2.0).clamp(1.0, 6.0);
+    p.tab_underline = finite_or(p.tab_underline, 3.0).clamp(0.0, 8.0);
+    p.hidden_toolbar
+        .retain(|s| TOOLBAR_ITEMS.contains(&s.as_str()));
+    p.hidden_toolbar.sort();
+    p.hidden_toolbar.dedup();
+    p.tab_labels.retain(|name, label| {
+        TAB_NAMES.contains(&name.as_str()) && !label.trim().is_empty() && label != name
+    });
+    for label in p.tab_labels.values_mut() {
+        *label = label.trim().chars().take(32).collect();
+    }
     p.hidden_tabs.sort();
     p.hidden_tabs.dedup();
     p.hidden_status
@@ -219,6 +350,10 @@ fn sanitized(mut p: UiPrefs) -> UiPrefs {
     p.hidden_status.sort();
     p.hidden_status.dedup();
     p
+}
+
+fn finite_or(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() { v } else { fallback }
 }
 
 pub fn config_path() -> std::path::PathBuf {
@@ -276,6 +411,15 @@ pub fn striped() -> bool {
     with(|p| p.striped_rows)
 }
 
+pub fn toolbar_shown(item: &str) -> bool {
+    with(|p| !p.hidden_toolbar.iter().any(|t| t == item))
+}
+
+/// The label a tool tab shows: the user's name for it, else its own.
+pub fn tab_label(name: &str) -> String {
+    with(|p| p.tab_labels.get(name).cloned()).unwrap_or_else(|| name.to_string())
+}
+
 /// The current look as a theme file.
 pub fn export_theme(palette: &str) -> ThemeFile {
     with(|p| ThemeFile {
@@ -284,6 +428,9 @@ pub fn export_theme(palette: &str) -> ThemeFile {
         accent: p.accent,
         colors: p.colors.clone(),
         square_corners: p.square_corners,
+        severity: p.severity.clone(),
+        syntax: p.syntax.clone(),
+        feel: Some(p.feel.clone()),
     })
 }
 
@@ -302,8 +449,6 @@ pub fn read_theme(path: &str) -> Result<ThemeFile, ThemeError> {
     })?;
     ThemeFile::from_json(&text)
 }
-
-// ---------- Settings > Appearance > Customize ----------
 
 #[cfg(test)]
 mod tests {
@@ -333,6 +478,25 @@ mod tests {
             striped_rows: false,
             square_corners: true,
             startup_tab: Some("Proxy".into()),
+            severity: SeverityColors {
+                high: Some(Rgb([0xFF, 0, 0])),
+                ..Default::default()
+            },
+            syntax: SyntaxColors {
+                header_name: Some(Rgb([0, 0, 0xFF])),
+                ..Default::default()
+            },
+            feel: Feel {
+                corner_radius: 6,
+                animations: false,
+                scrollbar_width: Some(10.0),
+                ..Default::default()
+            },
+            tab_underline: 2.0,
+            accent_selected_tab: true,
+            hidden_toolbar: vec!["WebProbe AI".into()],
+            tab_labels: [("Repeater".to_string(), "Rep".to_string())].into(),
+            hide_status_bar: true,
         };
         let json = serde_json::to_string(&p).expect("json");
         assert!(json.contains("\"#2288EE\""), "{json}");
@@ -342,6 +506,40 @@ mod tests {
         assert_eq!(old.accent, Some(Rgb([0, 255, 0])));
         assert!(old.striped_rows);
         assert_eq!(old.editor_font_scale, 1.0);
+        assert_eq!(old.feel, Feel::default());
+        assert_eq!(old.tab_underline, 3.0);
+        assert!(!old.hide_status_bar);
+    }
+
+    #[test]
+    fn sanitizing_bounds_the_feel_and_drops_unknown_tabs_and_buttons() {
+        let mut p = UiPrefs::default();
+        p.feel.corner_radius = 200;
+        p.feel.border_width = f32::INFINITY;
+        p.feel.spacing = 0.0;
+        p.feel.scrollbar_width = Some(f32::NAN);
+        p.feel.tooltip_delay = -1.0;
+        p.tab_underline = 50.0;
+        p.hidden_toolbar = vec!["Search".into(), "Nope".into()];
+        p.tab_labels = [
+            ("Proxy".to_string(), "  Intercept  ".to_string()),
+            ("Nope".to_string(), "X".to_string()),
+            ("Logger".to_string(), "   ".to_string()),
+            ("Target".to_string(), "Target".to_string()),
+        ]
+        .into();
+        let p = sanitized(p);
+        assert_eq!(p.feel.corner_radius, 16);
+        assert_eq!(p.feel.border_width, 1.0);
+        assert_eq!(p.feel.spacing, 0.5);
+        assert_eq!(p.feel.scrollbar_width, None);
+        assert_eq!(p.feel.tooltip_delay, 0.0);
+        assert_eq!(p.tab_underline, 8.0);
+        assert_eq!(p.hidden_toolbar, vec!["Search".to_string()]);
+        assert_eq!(
+            p.tab_labels,
+            [("Proxy".to_string(), "Intercept".to_string())].into()
+        );
     }
 
     #[test]
@@ -371,6 +569,12 @@ mod tests {
             accent: Some(Rgb([1, 2, 3])),
             colors: Colors::default(),
             square_corners: true,
+            severity: SeverityColors::default(),
+            syntax: SyntaxColors {
+                param_value: Some(Rgb([9, 9, 9])),
+                ..Default::default()
+            },
+            feel: Some(Feel::default()),
         };
         let json = serde_json::to_string(&theme).expect("json");
         assert_eq!(ThemeFile::from_json(&json).expect("theme"), theme);

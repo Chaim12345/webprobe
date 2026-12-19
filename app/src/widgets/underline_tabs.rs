@@ -47,7 +47,11 @@ impl egui::Widget for UnderlineTabs<'_> {
                 let galley = ui.painter().layout_no_wrap(
                     label.to_string(),
                     FontId::proportional(size),
-                    if sel { theme::ink() } else { theme::ink_dim() },
+                    if sel {
+                        theme::tab_label_ink(true)
+                    } else {
+                        theme::ink_dim()
+                    },
                 );
                 let w = galley.size().x + 30.0;
                 let (rect, resp) =
@@ -61,11 +65,12 @@ impl egui::Widget for UnderlineTabs<'_> {
                 }
                 let pos = egui::pos2(rect.left() + 15.0, rect.center().y - galley.size().y / 2.0);
                 ui.painter().galley(pos, galley, theme::ink());
-                if sel {
-                    let y = rect.bottom() - 1.5;
+                let thick = theme::tab_underline();
+                if sel && thick > 0.0 {
+                    let y = rect.bottom() - thick / 2.0;
                     ui.painter().line_segment(
                         [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-                        egui::Stroke::new(3.0, theme::accent_strong()),
+                        egui::Stroke::new(thick, theme::accent_strong()),
                     );
                 }
                 if resp.clicked() {
