@@ -559,3 +559,20 @@ traversal on `/fu/upload`. The attachment-serving and flattening twins are
 not flagged. "File upload functionality" stays a passive finding on the
 page that holds the form, so a batch of the bare POST requests does not show
 it; the crawl does.
+
+### 2026-12-19: DOM open redirection through Location (`/dom/redirect`, `/dm/redirect-reflected`)
+
+The Location members (`href`, `assign`, `replace`) are LegacyUnforgeable in
+Chromium, so the instrumentation could not wrap them and only `window.open`
+was a navigation sink. The probe now listens to the Navigation API's
+`navigate` event: a script-started push or replace navigation to another
+document whose URL carries a probe token is recorded as the `location` sink
+and then cancelled, so the analysed page and its hits survive. Same-document
+moves, reloads, traversals, form submissions and user-started navigations
+are ignored.
+
+Live on the BurpSy target: `/dom/redirect` is reported as Open redirection
+(DOM-based). `/dm/redirect-reflected` is reported as Open redirection
+(DOM-based), not "(reflected DOM-based)", like the other `/dm/*-reflected`
+rows above. `/safe/dom/redirect`, `/safe/dom/redirect/server` and
+`/dm/safe/redirect-reflected` raise nothing.

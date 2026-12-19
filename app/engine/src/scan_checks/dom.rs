@@ -33,7 +33,7 @@ pub const DOM_JS_INJECTION_SINKS: &[&str] = &[
     "setInterval",
     "jQuery.globalEval",
 ];
-pub const DOM_OPEN_REDIRECTION_SINKS: &[&str] = &["window.open"];
+pub const DOM_OPEN_REDIRECTION_SINKS: &[&str] = &["window.open", "location"];
 pub const DOM_DATA_MANIPULATION_SINKS: &[&str] = &[
     "xhr.open.url",
     "input.value",
@@ -560,7 +560,7 @@ dom_family_check!(
     "Tentative",
     "DOM-based open redirection",
     DOM_OPEN_REDIRECTION_SINKS,
-    "Open redirection (DOM-based), KB 00500110, Low: window.open, the only wrappable navigation sink of burp.Zcwh's family - the Location members (href, assign, replace, host, hostname, protocol) are LegacyUnforgeable in Chromium. Confidence Tentative (burp.Zwf8.Zd: every open-redirection variant is Tentative)."
+    "Open redirection (DOM-based), KB 00500110, Low: window.open (wrapped) and location (the Location members href, assign and replace are LegacyUnforgeable in Chromium, so the Navigation API's navigate event records a script-started push/replace navigation to a controllable URL and cancels it). Confidence Tentative (burp.Zwf8.Zd: every open-redirection variant is Tentative)."
 );
 dom_family_check!(
     DomDataManipulation,
