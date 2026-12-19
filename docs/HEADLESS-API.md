@@ -145,6 +145,42 @@ default in 4.8 s with 119,937 requests. feroxbuster 2.14.0 took 6.8 to 7.6
 s on the same run. It also reported `/admin`, which returns the same page as
 any random name.
 
+## Hidden parameter discovery
+
+`webprobe-headless params URL` (or `params --request FILE [--https]`), the
+`discover_params` agent tool and the desktop's site-map menu item
+**Engagement tools > Guess parameters** look for parameters a page reads but
+does not advertise, in the manner of x8 and Burp's Param Miner:
+
+1. Names come from the page itself first: form field names and ids, query
+   keys in its links, JSON keys. Then, in the desktop and agent tool, names
+   already seen on the host in captured traffic. Then the bundled SecLists
+   list of 6,453 parameter names, or a list of 64 common headers for
+   `--location header`.
+2. Names are sent in batches (128 per request, 32 for headers), each with
+   a unique value. A batch whose response differs from the baseline (status,
+   or word or line count beyond the noise between two identical requests) is
+   split in halves until the names that change it are left. A lone name is
+   confirmed once more before it is reported.
+3. A name whose value comes back anywhere in the response, headers
+   included, is reported as reflected. A batch where most values come back
+   is an echo of the whole request and is not reported.
+4. Every request, baselines included, carries a fresh `wpcb` query
+   parameter as a cache buster (`--no-cache-buster` turns it off).
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--location query\|body\|json\|header` | query | Where names go. |
+| `--wordlist FILE` | bundled list | Names to guess (repeatable). |
+| `--batch N` | 128 (32 for headers) | Names per request. |
+| `--threads N` | 8 | Batches at once, up to 64. |
+| `--max-requests N` | 0 (no cap) | Stop after N requests. |
+| `--json` | off | One JSON object per name. |
+
+On the BurpSy demo target each page costs 53 requests and finds its
+parameter when the name is in the list (`q`, `msg` reflected in a header,
+`doc`, `host`, `tpl`).
+
 ## Not covered yet
 
 `logger_rows` reads the tool traffic a window-less instance keeps (the last

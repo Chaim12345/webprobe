@@ -86,6 +86,23 @@ pub fn specs() -> Vec<ToolSpec> {
             ),
         ),
         ToolSpec::new(
+            "discover_params",
+            "Hidden parameter discovery (x8 / Param Miner style): add guessed names to a request in batches with unique values, split any batch that changes the response until the names that change it are left, and report reflected names. Returns each name with what changed.",
+            schema(
+                json!({
+                    "url": str_prop("URL to test with a GET (give this or history_id)"),
+                    "history_id": int_prop("proxy history row whose request is the base (give this or url)"),
+                    "location": str_prop("where names go: query (default), body, json or header"),
+                    "words": arr_prop("names to guess (default: SecLists' 6,453 parameter names, or common headers for location header)", "string"),
+                    "batch": int_prop("names per request (default 128, 32 for headers)"),
+                    "threads": int_prop("batches at once, 1-64 (default 8)"),
+                    "max_requests": int_prop("request cap; 0 or absent means none"),
+                    "cache_buster": bool_prop("add a fresh wpcb query parameter to every request so caches pass it through (default true)"),
+                }),
+                &[],
+            ),
+        ),
+        ToolSpec::new(
             "scan_status",
             "One task's progress by id, or every task when no id is given.",
             schema(json!({"id": int_prop("task id")}), &[]),
@@ -248,6 +265,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "scan_start" => scan_start(ctx, args),
         "crawl_start" => crawl_start(ctx, args),
         "discover_content" => discover_content(ctx, args),
+        "discover_params" => discover_params(ctx, args),
         "scan_status" => scan_status(ctx, args),
         "scan_pause" => task_control(ctx, args, "pause"),
         "scan_resume" => task_control(ctx, args, "resume"),
@@ -421,6 +439,86 @@ fn discover_content(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         })
         .to_string(),
     )
+}
+
+fn discover_params(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    use crate::param_discovery::{self as pd, ParamConfig, ParamLocation};
+    let (origin, base) = if let Some(id) = as_u64(args.get("history_id")) {
+        let Some(e) = ctx.shared.history.get(id) else {
+            return ToolOutcome::err(format!("history id {id} does not exist"));
+        };
+        let scheme = if e.https { "https" } else { "http" };
+        let default = if e.https { 443 } else { 80 };
+        let origin = if e.port == default {
+            format!("{scheme}://{}", e.host)
+        } else {
+            format!("{scheme}://{}:{}", e.host, e.port)
+        };
+        (origin, e.req_raw.to_vec())
+    } else if let Some(url) = as_str(args.get("url")) {
+        match pd::request_for_url(url) {
+            Some(x) => x,
+            None => return ToolOutcome::err(format!("not a URL: {url}")),
+        }
+    } else {
+        return ToolOutcome::err("discover_params needs url or history_id".into());
+    };
+    if !ctx.scope.in_scope_or_unscoped(&format!("{origin}/")) {
+        return ToolOutcome::err(format!("{origin} is out of scope"));
+    }
+    let location = match as_str(args.get("location")) {
+        None => ParamLocation::Query,
+        Some(l) => match ParamLocation::parse(l) {
+            Some(l) => l,
+            None => return ToolOutcome::err(format!("unknown location {l}")),
+        },
+    };
+    let mut words = string_list(args.get("words"));
+    if words.is_empty() {
+        // Names already seen on this host first, then the word list.
+        let host = crate::discovery::parse_origin(&origin)
+            .map(|o| o.1)
+            .unwrap_or_default();
+        if location != ParamLocation::Header {
+            words = ctx
+                .shared
+                .history
+                .with_rows(|rows| pd::observed_names(rows, &host));
+        }
+        words.extend(match location {
+            ParamLocation::Header => pd::DEFAULT_HEADER_WORDS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            _ => pd::default_param_words()
+                .iter()
+                .map(|s| s.to_string())
+                .collect::<Vec<_>>(),
+        });
+    }
+    let num = |k: &str, d: u64| as_u64(args.get(k)).unwrap_or(d) as usize;
+    let cfg = ParamConfig {
+        location,
+        words,
+        batch: num("batch", 0),
+        threads: num("threads", 8).clamp(1, 64),
+        max_requests: num("max_requests", 0),
+        cache_buster: args
+            .get("cache_buster")
+            .and_then(Value::as_bool)
+            .unwrap_or(true),
+    };
+    match pd::run_on(ctx.shared.clone(), &origin, &base, &cfg, ctx.cancel) {
+        Ok(done) => ToolOutcome::ok(
+            json!({
+                "parameters": done.hits,
+                "requests_sent": done.sent,
+                "stopped": done.stopped,
+            })
+            .to_string(),
+        ),
+        Err(e) => ToolOutcome::err(e.to_string()),
+    }
 }
 
 fn task_json(task: &webprobe_support::tasks::ScanTask) -> Value {

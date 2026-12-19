@@ -8,3 +8,7 @@ word list. Lines that were not printable ASCII were dropped.
 
 WebProbe uses them for content discovery when Burp's own lists
 (`PayloadStrings/*.pay`) are not available; Burp's lists win when they are.
+
+`parameter-names.txt` is SecLists' `Discovery/Web-Content/burp-parameter-names.txt`
+(fetched 2026-12-19, same licence). Hidden-parameter discovery
+(`param_discovery`) guesses these names.
