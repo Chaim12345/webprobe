@@ -14,6 +14,8 @@ The same tools, with the same names and arguments, are behind all four.
 
 `webprobe-headless proxy` and `webprobe-headless scan` remain the one-shot
 commands for a plain proxy run or a CI scan (`docs/HEADLESS-CI.md`).
+`webprobe-headless discover URL` runs content discovery on its own; see
+"Content discovery" below.
 
 ## REST API
 
@@ -102,6 +104,45 @@ the WebProbe process. Do not expose the API beyond loopback without a key.
 code from a path the caller names, so it is refused unless the process was
 started with `--allow-extension-load` (`api`, `mcp`, `tool`, `webprobe-mcp`).
 
+## Content discovery
+
+Burp's Target > Engagement tools > Discover content, on one engine shared by
+the desktop dialog, `webprobe-headless discover` and the `discover_content`
+tool (`webprobe_core::discovery`, which a Rust program can also call
+directly: `run_to_end(shared, origin, config, on_found)`).
+
+```sh
+webprobe-headless discover https://target.test/app/ --threads 50 --json
+```
+
+It brute-forces the start URL's directory with word lists, compares every
+answer with the soft-404 baseline of random names in the same directory,
+and reports what differs, one line per hit (`STATUS LENGTH URL`, or JSON
+lines with `--json`). Every queued directory is walked at once, level by
+level. Requests go through WebProbe's own upstream stack, so upstream
+proxies, TLS settings, client certificates (`--client-cert`) and
+`--config-file` settings apply.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--wordlist FILE` (repeatable) | Burp's short lists if found, else SecLists raft-medium (bundled) | Names tried as files and directories. |
+| `--dir-wordlist FILE` | the `--wordlist` words | Directory names only. |
+| `--extensions LIST` | php,asp,aspx,jsp,html,txt,js,json,bak | Added to every file name; `--extensions ""` for none. |
+| `--threads N` | 50 | Requests at once, up to 512. |
+| `--depth N`, `--no-recurse` | 16, recursion on | How deep directories are walked. |
+| `--max-requests N` | 0 (no cap) | Stop after N requests. |
+| `--one-request-per-word` | off | feroxbuster's pattern: try `word` only, finding directories from redirects to `word/` and from links. Halves the requests. |
+| `--no-extract-links` | links followed | Links in results (href, src, action, same-host URLs, robots.txt rules) are tried under the start directory. |
+| `--head` | off | Probe with HEAD, falling back to GET on 405, 501 or no answer; hits are fetched again with GET for evidence. |
+| `--match-status`, `--hide-status`, `--hide-length` | none | ffuf/feroxbuster-style filters; a hidden directory is still walked. |
+| `--files-only`, `--dirs-only`, `--no-variants` | both, variants on | What is tried; variants are `.bak`, `.old`, `~` and so on for each file found. |
+
+On the BurpSy lab (`raft-medium-directories`, 50 threads, depth 4, no
+extensions), `--one-request-per-word` found the same 21 entries as the
+default in 4.8 s with 119,937 requests. feroxbuster 2.14.0 took 6.8 to 7.6
+s on the same run. It also reported `/admin`, which returns the same page as
+any random name.
+
 ## Not covered yet
 
 `logger_rows` reads the tool traffic a window-less instance keeps (the last
@@ -133,6 +174,7 @@ optional `delay_ms` between them).
 | `cookie_jar_list` | The session cookie jar: every cookie, and which tools update and use it. |
 | `cookie_jar_set` | Store a cookie in the jar from a Set-Cookie header value, as if host had sent it. |
 | `crawl_start` | Queue a crawl (site-map discovery, no auditing) from one or more URLs. Returns the task id. |
+| `discover_content` | Content discovery (Burp's Discover content, feroxbuster-style): brute-force files and directories under a URL with word lists, skip soft 404s, walk directories in parallel, follow links, and add hits to the site map. Runs to the end and returns the results. |
 | `decode` | Run Decoder operations (comma-separated, e.g. base64-decode,url-decode) over input. |
 | `encode` | Run Decoder encode operations (comma-separated, e.g. base64-encode,url-encode) over input. |
 | `exchange_read` | Read one proxy exchange by id (bounded, redacted). |

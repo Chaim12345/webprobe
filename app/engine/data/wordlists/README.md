@@ -1,0 +1,10 @@
+# Content discovery word lists
+
+`raft-medium-directories.txt` and `raft-medium-files.txt` come from
+[SecLists](https://github.com/danielmiessler/SecLists)
+(`Discovery/Web-Content/`, fetched 2026-12-19), under the MIT licence in
+`LICENSE-SecLists`. `raft-medium-directories.txt` is feroxbuster's default
+word list. Lines that were not printable ASCII were dropped.
+
+WebProbe uses them for content discovery when Burp's own lists
+(`PayloadStrings/*.pay`) are not available; Burp's lists win when they are.

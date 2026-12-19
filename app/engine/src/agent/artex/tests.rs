@@ -441,6 +441,7 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
     for expected in [
         "scan_start",
         "crawl_start",
+        "discover_content",
         "scan_status",
         "scan_pause",
         "scan_resume",
@@ -1049,4 +1050,78 @@ fn intruder_attack_counts_its_requests_as_sends() {
     );
     assert!(!outcome.is_error, "{outcome:?}");
     assert_eq!(outcome.sends, 2, "{outcome:?}");
+}
+
+/// `discover_content` runs content discovery to the end against a local
+/// server, returns what it found and adds it to the site map; an
+/// out-of-scope URL is refused.
+#[test]
+fn discover_content_finds_files_and_fills_the_site_map() {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut s) = stream else { continue };
+            std::thread::spawn(move || {
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let (status, body) = match path.as_str() {
+                    "/app/secret.php" => (200, "the secret page"),
+                    _ => (404, "not here"),
+                };
+                let _ = write!(
+                    s,
+                    "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            });
+        }
+    });
+    let shared = Shared::in_memory();
+    let origin = format!("http://127.0.0.1:{port}");
+    let denied = super::catalog::call(
+        &shared,
+        1,
+        "test",
+        "goal",
+        std::slice::from_ref(&origin),
+        "discover_content",
+        json!({"url": "http://elsewhere.test/"}),
+    );
+    assert_eq!(denied["ok"], false, "{denied}");
+    let out = super::catalog::call(
+        &shared,
+        1,
+        "test",
+        "goal",
+        std::slice::from_ref(&origin),
+        "discover_content",
+        json!({
+            "url": format!("http://127.0.0.1:{port}/app/index.html"),
+            "words": ["secret", "missing"],
+            "extensions": ["php"],
+            "threads": 4,
+        }),
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    let content: serde_json::Value = out["content"].as_str().unwrap().parse().unwrap();
+    let urls: Vec<&str> = content["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|r| r["url"].as_str())
+        .collect();
+    assert_eq!(
+        urls,
+        vec![format!("http://127.0.0.1:{port}/app/secret.php")]
+    );
+    let site_map = shared.crawl.items.snapshot();
+    assert!(
+        site_map
+            .iter()
+            .any(|e| e.path == "/app/secret.php" && e.status == "200")
+    );
 }

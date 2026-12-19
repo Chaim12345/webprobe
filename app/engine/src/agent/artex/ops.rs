@@ -61,6 +61,29 @@ pub fn specs() -> Vec<ToolSpec> {
             ),
         ),
         ToolSpec::new(
+            "discover_content",
+            "Content discovery (Burp's Discover content, feroxbuster-style): brute-force files and directories under a URL with word lists (Burp's, else SecLists raft-medium), skipping soft 404s, walking directories in parallel and following links, and add what it finds to the site map. Runs to the end and returns the results.",
+            schema(
+                json!({
+                    "url": str_prop("start URL; discovery covers its directory, e.g. https://host/app/"),
+                    "words": arr_prop("file and directory names to try (default: Burp's short lists or the built-in ones)", "string"),
+                    "extensions": arr_prop("file extensions to try (default php, asp, aspx, jsp, html, txt, js, json, bak)", "string"),
+                    "recurse": bool_prop("walk discovered directories (default true)"),
+                    "max_depth": int_prop("directory depth limit (default 16)"),
+                    "threads": int_prop("requests at once, 1-512 (default 50)"),
+                    "max_requests": int_prop("request cap; 0 or absent means none (scan_cancel-style cancellation still stops it)"),
+                    "one_request_per_word": bool_prop("feroxbuster's pattern: try each word once, finding directories from redirects and links, instead of also trying word/ (default false)"),
+                    "extract_links": bool_prop("follow links found in results (default true, as in feroxbuster)"),
+                    "head_first": bool_prop("probe with HEAD, falling back to GET when refused (default false)"),
+                    "match_status": arr_prop("report only these statuses", "integer"),
+                    "hide_status": arr_prop("never report these statuses", "integer"),
+                    "hide_lengths": arr_prop("never report these body lengths", "integer"),
+                    "add_to_site_map": bool_prop("add results to the site map (default true)"),
+                }),
+                &["url"],
+            ),
+        ),
+        ToolSpec::new(
             "scan_status",
             "One task's progress by id, or every task when no id is given.",
             schema(json!({"id": int_prop("task id")}), &[]),
@@ -222,6 +245,7 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
     Some(match call.name.as_str() {
         "scan_start" => scan_start(ctx, args),
         "crawl_start" => crawl_start(ctx, args),
+        "discover_content" => discover_content(ctx, args),
         "scan_status" => scan_status(ctx, args),
         "scan_pause" => task_control(ctx, args, "pause"),
         "scan_resume" => task_control(ctx, args, "resume"),
@@ -309,6 +333,90 @@ fn crawl_start(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
     let name = as_str(args.get("name")).unwrap_or("api crawl");
     let id = tasks::enqueue(ctx.shared, name, TaskKind::Crawl { urls });
     ToolOutcome::ok(json!({"task_id": id, "name": name, "kind": "crawl"}).to_string())
+}
+
+fn discover_content(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    use crate::discovery;
+    let Some(url) = as_str(args.get("url")) else {
+        return ToolOutcome::err("discover_content needs url".into());
+    };
+    if !ctx.scope.in_scope_or_unscoped(url) {
+        return ToolOutcome::err(format!("{url} is out of scope"));
+    }
+    let Some((scheme, rest)) = url.split_once("://") else {
+        return ToolOutcome::err(format!("not a URL: {url}"));
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    let origin = format!("{scheme}://{authority}");
+    let Some((https, host, port, _)) = discovery::parse_origin(&origin) else {
+        return ToolOutcome::err(format!("not an origin: {origin}"));
+    };
+    let mut cfg = discovery::DiscoveryConfig::default();
+    let path = path.split(['?', '#']).next().unwrap_or("/");
+    cfg.start_dir = path[..=path.rfind('/').unwrap_or(0)].to_string();
+    let words = string_list(args.get("words"));
+    if words.is_empty() {
+        let (files, dirs, _) = discovery::default_words();
+        cfg.file_words = files;
+        cfg.dir_words = dirs;
+    } else {
+        cfg.file_words = words.clone();
+        cfg.dir_words = words;
+    }
+    let exts = string_list(args.get("extensions"));
+    if !exts.is_empty() {
+        cfg.extensions = exts;
+    }
+    let flag = |k: &str, d: bool| args.get(k).and_then(Value::as_bool).unwrap_or(d);
+    let num = |k: &str, d: u64| as_u64(args.get(k)).unwrap_or(d) as usize;
+    let nums = |k: &str| id_list(args.get(k));
+    cfg.recurse = flag("recurse", true);
+    cfg.head_first = flag("head_first", false);
+    cfg.max_depth = num("max_depth", 16).max(1);
+    cfg.threads = num("threads", 50).clamp(1, discovery::MAX_THREADS);
+    cfg.max_requests = num("max_requests", 0);
+    cfg.extract_links = flag("extract_links", true);
+    cfg.slash_probe = !flag("one_request_per_word", false);
+    cfg.match_status = nums("match_status").into_iter().map(|n| n as u16).collect();
+    cfg.hide_status = nums("hide_status").into_iter().map(|n| n as u16).collect();
+    cfg.hide_lengths = nums("hide_lengths")
+        .into_iter()
+        .map(|n| n as usize)
+        .collect();
+    let prog = discovery::start(
+        cfg,
+        authority.to_string(),
+        discovery::sender_for(ctx.shared.clone(), https, host.clone(), port),
+    );
+    while !prog.done.load(std::sync::atomic::Ordering::SeqCst) {
+        if ctx.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            prog.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+        std::thread::park_timeout(std::time::Duration::from_millis(50));
+    }
+    let found = prog.found.lock().clone();
+    if flag("add_to_site_map", true) && !found.is_empty() {
+        let items = discovery::site_map_items(ctx.shared, https, &host, port, &found);
+        ctx.shared.add_crawl_items(items);
+    }
+    let rows: Vec<Value> = found
+        .iter()
+        .map(|f| {
+            json!({"url": format!("{origin}{}", f.path), "status": f.status,
+                "length": f.length, "directory": f.is_dir})
+        })
+        .collect();
+    ToolOutcome::ok(
+        json!({
+            "results": rows,
+            "requests_sent": prog.sent.load(std::sync::atomic::Ordering::SeqCst),
+            "stopped": *prog.error.lock(),
+        })
+        .to_string(),
+    )
 }
 
 fn task_json(task: &webprobe_support::tasks::ScanTask) -> Value {
