@@ -132,6 +132,28 @@ pub fn specs() -> Vec<ToolSpec> {
             ),
         ),
         ToolSpec::new(
+            "identify_technologies",
+            "Technology fingerprinting (Wappalyzer style): servers, languages, frameworks, CMSs, JavaScript libraries, CDNs and WAFs, with versions where they show. Reads the captured responses of an origin without sending anything, or fetches the given URLs.",
+            schema(
+                json!({
+                    "origin": str_prop("scheme://host[:port] whose captured responses are read"),
+                    "urls": arr_prop("URLs to fetch and read instead", "string"),
+                }),
+                &[],
+            ),
+        ),
+        ToolSpec::new(
+            "js_recon",
+            "JavaScript recon (LinkFinder / jsluice / gitleaks style): endpoints (paths, URLs, fetch and XHR targets) and secrets (cloud keys, tokens, private keys, hard-coded credentials, shown masked) in an origin's captured scripts and pages, without sending anything, or in fetched URLs and the scripts they load.",
+            schema(
+                json!({
+                    "origin": str_prop("scheme://host[:port] whose captured responses are read"),
+                    "urls": arr_prop("page or script URLs to fetch instead; pages' scripts are fetched too", "string"),
+                }),
+                &[],
+            ),
+        ),
+        ToolSpec::new(
             "scan_status",
             "One task's progress by id, or every task when no id is given.",
             schema(json!({"id": int_prop("task id")}), &[]),
@@ -297,6 +319,8 @@ pub fn execute(ctx: &mut ToolCtx<'_>, call: &ToolCall) -> Option<ToolOutcome> {
         "discover_params" => discover_params(ctx, args),
         "scan_ports" => scan_ports(ctx, args),
         "discover_vhosts" => discover_vhosts(ctx, args),
+        "identify_technologies" => identify_technologies(ctx, args),
+        "js_recon" => js_recon(ctx, args),
         "scan_status" => scan_status(ctx, args),
         "scan_pause" => task_control(ctx, args, "pause"),
         "scan_resume" => task_control(ctx, args, "resume"),
@@ -640,6 +664,84 @@ fn discover_vhosts(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
         ),
         Err(e) => ToolOutcome::err(e.0),
     }
+}
+
+fn identify_technologies(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    use crate::tech_detect as td;
+    let urls = string_list(args.get("urls"));
+    let found = if !urls.is_empty() {
+        let mut pages = Vec::new();
+        for url in &urls {
+            if !ctx.scope.in_scope_or_unscoped(url) {
+                return ToolOutcome::err(format!("{url} is out of scope"));
+            }
+            let Some((origin, req)) = crate::param_discovery::request_for_url(url) else {
+                return ToolOutcome::err(format!("not a URL: {url}"));
+            };
+            let Some((https, host, port, _)) = crate::discovery::parse_origin(&origin) else {
+                return ToolOutcome::err(format!("not a URL: {url}"));
+            };
+            if let Ok(resp) =
+                crate::discovery::sender_for(ctx.shared.clone(), https, host, port)(&req)
+            {
+                pages.push((resp, url.clone()));
+            }
+        }
+        td::detect_all(pages.iter().map(|(r, u)| (r.as_slice(), u.clone())))
+    } else if let Some(origin) = as_str(args.get("origin")) {
+        let origin = origin.trim_end_matches('/');
+        ctx.shared
+            .history
+            .with_rows(|rows| td::from_history(rows, origin))
+    } else {
+        return ToolOutcome::err("identify_technologies needs origin or urls".into());
+    };
+    ToolOutcome::ok(json!({ "technologies": found }).to_string())
+}
+
+fn js_recon(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
+    use crate::js_recon as jr;
+    let urls = string_list(args.get("urls"));
+    let recon = if !urls.is_empty() {
+        let mut c = jr::Collector::default();
+        let mut seen = std::collections::BTreeSet::new();
+        let mut queue = urls.clone();
+        while let Some(url) = queue.pop() {
+            if seen.len() >= 200 || !seen.insert(url.clone()) {
+                continue;
+            }
+            if !ctx.scope.in_scope_or_unscoped(&url) {
+                if urls.contains(&url) {
+                    return ToolOutcome::err(format!("{url} is out of scope"));
+                }
+                continue;
+            }
+            let Some((origin, req)) = crate::param_discovery::request_for_url(&url) else {
+                continue;
+            };
+            let Some((https, host, port, _)) = crate::discovery::parse_origin(&origin) else {
+                continue;
+            };
+            let Ok(resp) =
+                crate::discovery::sender_for(ctx.shared.clone(), https, host, port)(&req)
+            else {
+                continue;
+            };
+            c.add(&resp, &url);
+            if urls.contains(&url) {
+                queue.extend(jr::script_urls(&resp, &url));
+            }
+        }
+        c.finish()
+    } else if let Some(origin) = as_str(args.get("origin")) {
+        let origin = origin.trim_end_matches('/');
+        ctx.shared
+            .history
+            .with_rows(|rows| jr::from_history(rows, origin))
+    } else {
+        return ToolOutcome::err("js_recon needs origin or urls".into());
+    };
+    ToolOutcome::ok(serde_json::to_string(&recon).unwrap_or_default())
 }
 
 fn task_json(task: &webprobe_support::tasks::ScanTask) -> Value {

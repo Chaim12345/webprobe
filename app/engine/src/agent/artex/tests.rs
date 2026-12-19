@@ -445,6 +445,8 @@ fn ops_tools_cover_scan_decode_scope_repeater_and_project() {
         "discover_params",
         "scan_ports",
         "discover_vhosts",
+        "identify_technologies",
+        "js_recon",
         "scan_status",
         "scan_pause",
         "scan_resume",
@@ -1300,4 +1302,90 @@ fn discover_vhosts_finds_a_hidden_site() {
     let content: serde_json::Value = out["content"].as_str().unwrap().parse().unwrap();
     assert_eq!(content["hosts"][0]["host"], "dev.example.test", "{content}");
     assert_eq!(content["hosts"].as_array().unwrap().len(), 1, "{content}");
+}
+
+/// `identify_technologies` reads captured responses without sending.
+#[test]
+fn identify_technologies_reads_captured_responses() {
+    let shared = Shared::in_memory();
+    let origin = "https://shop.example.test".to_string();
+    let e = crate::net::HistEntry {
+        id: 1,
+        host: "shop.example.test".into(),
+        port: 443,
+        https: true,
+        path: "/".into(),
+        req_raw: b"GET / HTTP/1.1\r\nHost: shop.example.test\r\n\r\n"
+            .to_vec()
+            .into(),
+        resp_raw: Some(
+            b"HTTP/1.1 200 OK\r\nServer: nginx/1.24.0\r\nContent-Length: 0\r\n\r\n"
+                .to_vec()
+                .into(),
+        ),
+        ..Default::default()
+    };
+    shared.history.push(e);
+    let out = super::catalog::call(
+        &shared,
+        1,
+        "test",
+        "goal",
+        std::slice::from_ref(&origin),
+        "identify_technologies",
+        json!({"origin": origin}),
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(out["sends"], 0, "{out}");
+    let content: serde_json::Value = out["content"].as_str().unwrap().parse().unwrap();
+    assert_eq!(content["technologies"][0]["name"], "Nginx", "{content}");
+    assert_eq!(content["technologies"][0]["version"], "1.24.0", "{content}");
+}
+
+/// `js_recon` reads captured scripts without sending.
+#[test]
+fn js_recon_reads_captured_scripts() {
+    let shared = Shared::in_memory();
+    let origin = "https://app.example.test".to_string();
+    let body = "fetch('/api/internal/users'); const k = \"AKIAIOSFODNN7EXAMPL1\";";
+    let e = crate::net::HistEntry {
+        id: 1,
+        host: "app.example.test".into(),
+        port: 443,
+        https: true,
+        path: "/main.js".into(),
+        req_raw: b"GET /main.js HTTP/1.1\r\nHost: app.example.test\r\n\r\n"
+            .to_vec()
+            .into(),
+        resp_raw: Some(
+            format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/javascript\r\nContent-Length: {}\r\n\r\n{body}",
+                body.len()
+            )
+            .into_bytes()
+            .into(),
+        ),
+        ..Default::default()
+    };
+    shared.history.push(e);
+    let out = super::catalog::call(
+        &shared,
+        1,
+        "test",
+        "goal",
+        std::slice::from_ref(&origin),
+        "js_recon",
+        json!({"origin": origin}),
+    );
+    assert_eq!(out["ok"], true, "{out}");
+    assert_eq!(out["sends"], 0, "{out}");
+    let content: serde_json::Value = out["content"].as_str().unwrap().parse().unwrap();
+    assert_eq!(
+        content["endpoints"][0]["value"], "/api/internal/users",
+        "{content}"
+    );
+    assert_eq!(
+        content["secrets"][0]["kind"], "AWS access key id",
+        "{content}"
+    );
 }
