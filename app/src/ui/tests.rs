@@ -3007,3 +3007,10 @@ mod site_map_bambda_and_misc_ui_tests {
         }
     }
 }
+
+/// The customization settings list the tool tabs by name; the list must
+/// match the tab row's.
+#[test]
+fn ui_prefs_tab_names_match_the_tab_row() {
+    assert_eq!(super::tab_names(), crate::ui_prefs::TAB_NAMES.to_vec());
+}

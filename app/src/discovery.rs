@@ -307,7 +307,7 @@ pub fn discovery_window(app: &mut crate::App, ctx: &egui::Context) {
             });
             ui.separator();
             if out_of_scope && !running {
-                ui.label(egui::RichText::new("This URL is outside the current target scope. Starting will send requests to it.").color(crate::theme::c(crate::theme::ORANGE)));
+                ui.label(egui::RichText::new("This URL is outside the current target scope. Starting will send requests to it.").color(crate::theme::accent()));
             }
             ui.horizontal(|ui| {
                 // burp.Zrfz "Discovery session status" toggle.
@@ -340,7 +340,7 @@ pub fn discovery_window(app: &mut crate::App, ctx: &egui::Context) {
             ui.separator();
             let found = d.run.as_ref().map(|r| r.found.lock().clone()).unwrap_or_default();
             egui::ScrollArea::vertical().id_salt("discover_rows").max_height(200.0).show(ui, |ui| {
-                egui::Grid::new("discover_grid").striped(true).num_columns(4).show(ui, |ui| {
+                egui::Grid::new("discover_grid").striped(crate::ui_prefs::striped()).num_columns(4).show(ui, |ui| {
                     for h in ["URL", "Type", "Status", "Length"] {
                         ui.strong(h);
                     }

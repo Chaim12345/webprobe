@@ -224,7 +224,7 @@ pub(crate) fn proxy_intercept(app: &mut App, ui: &mut Ui) {
                 if ui.button("Learn more").clicked() {
                     app.tab = Tab::Discover;
                 }
-                let ob = egui::Button::new(RichText::new("Open browser").strong().color(egui::Color32::WHITE)).fill(c(theme::ORANGE_1));
+                let ob = egui::Button::new(RichText::new("Open browser").strong().color(egui::Color32::WHITE)).fill(theme::accent_strong());
                 if ui.add(ob).clicked() {
                     crate::browser_launch_task::launch_preconfigured_browser(&app.shared);
                 }

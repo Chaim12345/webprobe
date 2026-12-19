@@ -612,7 +612,7 @@ pub fn sequencer(app: &mut App, ui: &mut Ui) {
                 .color(theme::ink()),
         );
         egui::Grid::new("seq_stats")
-            .striped(true)
+            .striped(crate::ui_prefs::striped())
             .num_columns(2)
             .show(ui, |ui| {
                 for (k, v) in [

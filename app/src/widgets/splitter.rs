@@ -2,7 +2,6 @@
 //! by Proxy history, Repeater and the Target site map.
 
 use crate::theme;
-use crate::theme::c;
 use eframe::egui;
 
 /// A draggable vertical divider at `x` between two side-by-side panes.
@@ -26,7 +25,7 @@ pub(crate) fn vsplit_handle(
     if drag.hovered() || drag.dragged() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeHorizontal);
         ui.painter()
-            .vline(x, rect.y_range(), egui::Stroke::new(2.0, c(theme::ORANGE)));
+            .vline(x, rect.y_range(), egui::Stroke::new(2.0, theme::accent()));
     }
     drag.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Splitter, true, id));
     drag
@@ -66,7 +65,7 @@ pub(crate) fn hsplitter(
         ),
         egui::CornerRadius::ZERO,
         if active {
-            c(theme::ORANGE)
+            theme::accent()
         } else {
             theme::line()
         },
@@ -78,7 +77,7 @@ pub(crate) fn hsplitter(
                 egui::vec2(28.0, 3.0),
             ),
             egui::CornerRadius::same(2),
-            c(theme::ORANGE),
+            theme::accent(),
         );
     }
     drag.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::Splitter, true, id));

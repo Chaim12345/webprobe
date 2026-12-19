@@ -457,7 +457,7 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
             let shown: Vec<Script> = shown.into_iter().cloned().collect();
             egui::ScrollArea::vertical().id_salt("bambda_library_list").max_height(160.0).show(ui, |ui| {
                 let mut selected = None;
-                egui::Grid::new("bambda_library_grid").striped(true).show(ui, |ui| {
+                egui::Grid::new("bambda_library_grid").striped(crate::ui_prefs::striped()).show(ui, |ui| {
                     ui.strong("Name"); ui.strong("Function"); ui.strong("Location"); ui.strong("Date last modified"); ui.end_row();
                     for script in &shown {
                         let active = state.editor.as_ref().is_some_and(|e| e.id == script.id);
@@ -588,7 +588,7 @@ pub fn show(app: &mut crate::App, ui: &mut Ui) {
             ui.separator();
             ui.strong(format!("Last successful preview: {} ({} rows, {} oversized/skipped)", state.preview.label, state.preview.rows.len(), state.preview.skipped));
             if state.preview.rows.is_empty() { ui.label("Compilation succeeded. No recent HTTP exchanges were available within the preview cap."); }
-            egui::Grid::new("bambda_preview_results").striped(true).show(ui, |ui| {
+            egui::Grid::new("bambda_preview_results").striped(crate::ui_prefs::striped()).show(ui, |ui| {
                 ui.strong("ID"); ui.strong("Value / row error"); ui.end_row();
                 for row in &state.preview.rows {
                     ui.label(row.id.to_string());

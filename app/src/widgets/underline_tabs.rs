@@ -2,7 +2,6 @@
 //! active one) as a widget.
 
 use crate::theme;
-use crate::theme::c;
 use eframe::egui;
 use egui::FontId;
 
@@ -66,7 +65,7 @@ impl egui::Widget for UnderlineTabs<'_> {
                     let y = rect.bottom() - 1.5;
                     ui.painter().line_segment(
                         [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
-                        egui::Stroke::new(3.0, c(theme::ORANGE_1)),
+                        egui::Stroke::new(3.0, theme::accent_strong()),
                     );
                 }
                 if resp.clicked() {

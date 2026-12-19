@@ -327,7 +327,7 @@ fn variables(ui: &mut Ui, v: &mut ApiWorkbenchView) {
         let mut remove = None;
         egui::Grid::new("api_vars")
             .num_columns(4)
-            .striped(true)
+            .striped(crate::ui_prefs::striped())
             .show(ui, |ui| {
                 ui.label("");
                 ui.label(RichText::new("Variable").strong());

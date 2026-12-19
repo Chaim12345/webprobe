@@ -223,7 +223,7 @@ pub(crate) fn scan_config_editor(
     });
     ui.label(RichText::new("Checks per insertion point, then per request or host, then the passive checks. A check that is off does not run and reports nothing.").size(12.0).color(theme::ink_faint()));
     egui::Grid::new(("scan_checks", salt))
-        .striped(true)
+        .striped(crate::ui_prefs::striped())
         .num_columns(3)
         .spacing([12.0, 2.0])
         .show(ui, |ui| {

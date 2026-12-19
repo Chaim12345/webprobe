@@ -261,7 +261,7 @@ fn source_picker(
         RichText::new(title)
             .strong()
             .size(13.0)
-            .color(c(theme::ORANGE)),
+            .color(theme::accent()),
     );
     ui.radio_value(src, Source::Current, "Use current site map");
     ui.horizontal(|ui| {
@@ -356,7 +356,7 @@ pub fn window(app: &mut crate::App, ctx: &egui::Context) {
                 let (s2, p2) = (&mut st.src[1], &mut st.path[1]);
                 source_picker(ui, "sitemap_compare_project_2", "Site map 2", s2, p2, true);
                 ui.add_space(6.0);
-                ui.label(RichText::new("Items").strong().size(13.0).color(c(theme::ORANGE)));
+                ui.label(RichText::new("Items").strong().size(13.0).color(theme::accent()));
                 ui.radio_value(&mut st.items, Items::All, "All site map items");
                 ui.radio_value(&mut st.items, Items::Branch, format!("Selected branch only ({}{})", st.origin, st.branch));
                 ui.radio_value(&mut st.items, Items::InScope, "In-scope items only");
@@ -480,7 +480,7 @@ fn results(ui: &mut egui::Ui, st: &mut CompareUi) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             egui::Grid::new("smc_grid")
-                .striped(true)
+                .striped(crate::ui_prefs::striped())
                 .num_columns(9)
                 .spacing([14.0, 3.0])
                 .show(ui, |ui| {

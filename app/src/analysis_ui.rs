@@ -34,7 +34,7 @@ fn optional_number(value: Option<f64>) -> String {
 
 pub fn show_sequencer_report(ui: &mut Ui, report: &analysis::SequencerReport) {
     egui::Grid::new("sequencer_workspace_stats")
-        .striped(true)
+        .striped(crate::ui_prefs::striped())
         .num_columns(2)
         .show(ui, |ui| {
             stat_row(ui, "tokens", report.token_count.to_string());
@@ -66,7 +66,7 @@ pub fn show_sequencer_report(ui: &mut Ui, report: &analysis::SequencerReport) {
     if let Some(numeric) = &report.numeric {
         ui.add_space(4.0);
         egui::Grid::new("sequencer_workspace_numeric")
-            .striped(true)
+            .striped(crate::ui_prefs::striped())
             .num_columns(2)
             .show(ui, |ui| {
                 stat_row(ui, "numeric tokens", numeric.count.to_string());
@@ -113,7 +113,7 @@ pub fn show_bit_report(
     hint(ui, &sb::summary(report));
     heading(ui, "Effective entropy");
     egui::Grid::new("seq_effective_entropy")
-        .striped(true)
+        .striped(crate::ui_prefs::striped())
         .num_columns(2)
         .spacing([24.0, 3.0])
         .show(ui, |ui| {
@@ -273,7 +273,7 @@ fn show_test_details(ui: &mut Ui, report: &crate::seq_bits::Report) {
                 let Some(t) = test else { continue };
                 ui.label(egui::RichText::new(name).strong().size(12.5));
                 egui::Grid::new(("seq_char_grid", name))
-                    .striped(true)
+                    .striped(crate::ui_prefs::striped())
                     .num_columns(3)
                     .show(ui, |ui| {
                         for h in ["Position", "Characters", "Significance"] {

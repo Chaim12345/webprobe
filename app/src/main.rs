@@ -112,6 +112,8 @@ use webprobe_core::tls;
 mod tool_state;
 mod tools;
 mod ui;
+mod ui_prefs;
+mod ui_prefs_ui;
 mod widgets;
 use webprobe_core::upstream;
 use webprobe_core::util;
@@ -1415,6 +1417,13 @@ fn main() {
     };
 
     let port_txt = shared.listen.proxy_port.load(Ordering::SeqCst).to_string();
+    // The user's UI customizations (accent, colours, tabs, status bar...).
+    crate::ui_prefs::load();
+    // The user's chosen startup tab (Settings > Appearance), unless a
+    // scripted run names one.
+    let startup = crate::ui_prefs::with(|p| p.startup_tab.clone())
+        .and_then(|name| ui::tab_by_name(&name))
+        .unwrap_or(ui::Tab::Dashboard);
     let tab = match std::env::var("WEBPROBE_TAB")
         .unwrap_or_default()
         .to_ascii_lowercase()
@@ -1435,7 +1444,7 @@ fn main() {
         "logger" => ui::Tab::Logger,
         "organizer" => ui::Tab::Organizer,
         "discover" => ui::Tab::Discover,
-        _ => ui::Tab::Dashboard,
+        _ => startup,
     };
     // The default project lives in WebProbe's data directory, not in the
     // directory WebProbe was started from (a checkout must not collect one).

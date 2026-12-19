@@ -1061,7 +1061,7 @@ pub fn settings_panel(app: &mut crate::App, ui: &mut Ui) {
                 "Press a new hotkey for \u{201c}{label}\u{201d} — Esc cancels."
             ))
             .size(12.0)
-            .color(c(theme::ORANGE)),
+            .color(theme::accent()),
         );
     }
     let mut notice = app.shell.hotkey_notice.clone();

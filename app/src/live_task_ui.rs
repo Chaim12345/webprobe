@@ -6,7 +6,7 @@ use eframe::egui::{self, RichText, Ui};
 use webprobe_core::net::{self, LiveKind, LiveTask, LiveUrlScope};
 
 use crate::App;
-use crate::theme::{self, c};
+use crate::theme;
 
 /// The dialog's starting point: a live audit of Proxy traffic, every URL.
 pub fn draft() -> LiveTask {
@@ -184,7 +184,7 @@ pub fn dialog(app: &mut App, ctx: &egui::Context) {
                 }
                 let ok =
                     egui::Button::new(RichText::new("OK").strong().color(egui::Color32::WHITE))
-                        .fill(c(theme::ORANGE_1))
+                        .fill(theme::accent_strong())
                         .min_size(egui::vec2(70.0, 24.0));
                 if ui
                     .add_enabled(task.is_some(), ok)

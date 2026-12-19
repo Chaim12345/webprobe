@@ -354,7 +354,7 @@ pub(crate) fn scanner_of(
         .color(if busy {
             theme::ink_faint()
         } else {
-            c(theme::ORANGE)
+            theme::accent()
         })
         .size(13.0);
         if !busy && ui.button(btn).clicked() {

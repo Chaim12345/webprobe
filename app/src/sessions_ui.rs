@@ -94,7 +94,7 @@ fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
             .max_height(180.0)
             .show(ui, |ui| {
                 egui::Grid::new("cookie_jar")
-                    .striped(true)
+                    .striped(crate::ui_prefs::striped())
                     .num_columns(7)
                     .spacing([14.0, 3.0])
                     .show(ui, |ui| {
@@ -442,7 +442,7 @@ pub fn sessions(app: &mut App, ui: &mut Ui) {
     );
     let macros = app.shared.session.macros.lock().clone();
     egui::Grid::new("macros")
-        .striped(true)
+        .striped(crate::ui_prefs::striped())
         .num_columns(4)
         .show(ui, |ui| {
             for (i, m) in macros.iter().enumerate() {

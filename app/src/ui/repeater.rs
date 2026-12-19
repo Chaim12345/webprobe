@@ -71,7 +71,7 @@ pub(crate) fn repeater(app: &mut App, ui: &mut Ui) {
                 .strong()
                 .color(egui::Color32::WHITE),
         )
-        .fill(c(theme::ORANGE_1))
+        .fill(theme::accent_strong())
         .min_size(egui::vec2(64.0, 24.0));
         if ui
             .add_enabled(!busy && !group_busy_now, send)

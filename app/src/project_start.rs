@@ -551,7 +551,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                         .max_height(160.0)
                         .show(ui, |ui| {
                             egui::Grid::new("team_audit_rows")
-                                .striped(true)
+                                .striped(crate::ui_prefs::striped())
                                 .show(ui, |ui| {
                                     for h in ["#", "User", "Operation", "Item", "Value"] {
                                         ui.label(RichText::new(h).strong());

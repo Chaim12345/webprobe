@@ -587,7 +587,7 @@ pub(crate) fn burp_ai(app: &mut App, ui: &mut Ui) {
             .add_enabled(
                 can,
                 egui::Button::new(RichText::new("Send").strong().color(egui::Color32::WHITE))
-                    .fill(c(theme::ORANGE_1))
+                    .fill(theme::accent_strong())
                     .min_size(egui::vec2(70.0, 26.0)),
             )
             .on_disabled_hover_text("Set the model endpoint first")
@@ -2083,7 +2083,7 @@ fn rail_row(ui: &mut Ui, icon: &str, name: &str, sel: bool, dot: bool) -> egui::
         ui.painter().circle_filled(
             rect.right_center() - egui::vec2(14.0, 0.0),
             3.5,
-            c(theme::ORANGE),
+            theme::accent(),
         );
     }
     resp

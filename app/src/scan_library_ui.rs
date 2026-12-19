@@ -384,7 +384,7 @@ pub fn library_page(app: &mut App, ui: &mut Ui) {
         .max_height(360.0)
         .show(ui, |ui| {
             egui::Grid::new("scan_library_grid")
-                .striped(true)
+                .striped(crate::ui_prefs::striped())
                 .num_columns(4)
                 .spacing([14.0, 3.0])
                 .show(ui, |ui| {

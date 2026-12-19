@@ -1073,7 +1073,7 @@ fn find_window(app: &mut crate::App, ctx: &egui::Context) {
                 .max_height(220.0)
                 .show(ui, |ui| {
                     egui::Grid::new("find_grid")
-                        .striped(true)
+                        .striped(crate::ui_prefs::striped())
                         .num_columns(2)
                         .show(ui, |ui| {
                             ui.strong("URL");

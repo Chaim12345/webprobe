@@ -79,6 +79,13 @@ pub fn tab_names() -> Vec<&'static str> {
     TABS.iter().map(|(name, _)| *name).collect()
 }
 
+/// The tool tab named `name` (as in the tab row), for the startup tab.
+pub fn tab_by_name(name: &str) -> Option<Tab> {
+    TABS.iter()
+        .find(|(n, _)| n.eq_ignore_ascii_case(name))
+        .map(|(_, t)| *t)
+}
+
 /// Width the right-hand utilities of the tool bar take (the AI pill, four
 /// icon buttons, their gaps and margins), reserved before tabs are laid out.
 const UTILITIES_WIDTH: f32 = 290.0;
@@ -375,7 +382,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 // overlap them.
                 // In the user's order: a tab is dragged to a new place.
                 let order = app.shell.tab_order.indices(TABS.len());
-                let ordered: Vec<(&str, Tab)> = order.iter().map(|i| TABS[*i]).collect();
+                // Tabs the user hid (Settings > Appearance) leave the row;
+                // `full_pos` maps a shown tab back to its place in the full
+                // order, which is what a drag moves.
+                let full_pos: Vec<usize> = (0..order.len())
+                    .filter(|k| !crate::ui_prefs::tab_hidden(TABS[order[*k]].0))
+                    .collect();
+                let ordered: Vec<(&str, Tab)> = full_pos.iter().map(|k| TABS[order[*k]]).collect();
                 let mut rects = Vec::with_capacity(ordered.len());
                 let galleys: Vec<_> = ordered
                     .iter()
@@ -418,7 +431,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                 egui::pos2(rect.left(), rect.bottom() - 1.5),
                                 egui::pos2(rect.right(), rect.bottom() - 1.5),
                             ],
-                            egui::Stroke::new(3.0, c(theme::ORANGE_1)),
+                            egui::Stroke::new(3.0, theme::accent_strong()),
                         );
                     }
                     if resp.clicked() {
@@ -502,7 +515,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                 egui::pos2(rect.left(), rect.bottom() - 1.5),
                                 egui::pos2(rect.right(), rect.bottom() - 1.5),
                             ],
-                            egui::Stroke::new(3.0, c(theme::ORANGE_1)),
+                            egui::Stroke::new(3.0, theme::accent_strong()),
                         );
                     }
                 }
@@ -557,6 +570,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     );
                     if ended
                         && let Some((_, to)) = landed
+                        && let (Some(&from), Some(&to)) = (full_pos.get(from), full_pos.get(to))
                         && app.shell.tab_order.move_tab(from, to)
                     {
                         app.shell.tab_order.save(&tab_names());
@@ -639,12 +653,14 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     )
                     .clicked()
                 };
+                // Each item can be hidden (Settings > Appearance).
+                let shown = crate::ui_prefs::status_shown;
                 ui.add_space(6.0);
-                if link(ui, "Event log") {
+                if shown("Event log") && link(ui, "Event log") {
                     app.shell.event_log_open = !app.shell.event_log_open;
                 }
                 ui.add_space(14.0);
-                if link(ui, "All issues") {
+                if shown("All issues") && link(ui, "All issues") {
                     app.tab = Tab::Scanner;
                 }
                 let on = app.shared.intercept.on.load(Ordering::SeqCst);
@@ -657,41 +673,47 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.add_space(8.0);
-                    let (used, total) = memory_usage(app);
-                    let (bar, _) =
-                        ui.allocate_exact_size(egui::vec2(48.0, 6.0), egui::Sense::hover());
-                    ui.painter().rect_filled(bar, 3.0, theme::line());
-                    let frac = if total > 0.0 {
-                        (used / total).clamp(0.02, 1.0)
-                    } else {
-                        0.0
-                    };
-                    ui.painter().rect_filled(
-                        egui::Rect::from_min_size(
-                            bar.min,
-                            egui::vec2(bar.width() * frac as f32, bar.height()),
-                        ),
-                        3.0,
-                        c(0x5384B2),
-                    );
-                    ui.add_space(10.0);
-                    ui.label(
-                        RichText::new(format!("Memory: {:.1}MB of {:.2}GB", used, total / 1024.0))
+                    if shown("Memory") {
+                        let (used, total) = memory_usage(app);
+                        let (bar, _) =
+                            ui.allocate_exact_size(egui::vec2(48.0, 6.0), egui::Sense::hover());
+                        ui.painter().rect_filled(bar, 3.0, theme::line());
+                        let frac = if total > 0.0 {
+                            (used / total).clamp(0.02, 1.0)
+                        } else {
+                            0.0
+                        };
+                        ui.painter().rect_filled(
+                            egui::Rect::from_min_size(
+                                bar.min,
+                                egui::vec2(bar.width() * frac as f32, bar.height()),
+                            ),
+                            3.0,
+                            c(0x5384B2),
+                        );
+                        ui.add_space(10.0);
+                        ui.label(
+                            RichText::new(format!(
+                                "Memory: {:.1}MB of {:.2}GB",
+                                used,
+                                total / 1024.0
+                            ))
                             .size(12.5)
                             .color(theme::ink_dim()),
-                    );
-                    ui.label(
-                        RichText::new(theme::icon::INFO)
-                            .size(14.0)
-                            .color(theme::ink_dim()),
-                    );
-                    ui.add_space(18.0);
-                    if busy || scan_total > 0 {
+                        );
+                        ui.label(
+                            RichText::new(theme::icon::INFO)
+                                .size(14.0)
+                                .color(theme::ink_dim()),
+                        );
+                        ui.add_space(18.0);
+                    }
+                    if shown("Scan") && (busy || scan_total > 0) {
                         ui.label(
                             RichText::new(format!("Scan {done}/{scan_total}"))
                                 .size(12.0)
                                 .color(if busy {
-                                    c(theme::ORANGE)
+                                    theme::accent()
                                 } else {
                                     theme::ink_hint()
                                 }),
@@ -707,26 +729,28 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         ui.add_space(12.0);
                     }
                     let listening = app.shared.listen.running.load(Ordering::SeqCst);
-                    ui.label(
-                        RichText::new(if listening {
-                            format!(
-                                "Proxy 127.0.0.1:{port} \u{00B7} intercept {}",
-                                if on { "on" } else { "off" }
-                            )
-                        } else {
-                            // The listener failed to bind (port in use) or is
-                            // restarting: do not claim the address is live.
-                            format!("Proxy 127.0.0.1:{port} \u{00B7} not listening")
-                        })
-                        .size(12.0)
-                        .color(if !listening {
-                            c(theme::WARN)
-                        } else if on {
-                            c(theme::ORANGE)
-                        } else {
-                            theme::ink_hint()
-                        }),
-                    );
+                    if shown("Proxy") {
+                        ui.label(
+                            RichText::new(if listening {
+                                format!(
+                                    "Proxy 127.0.0.1:{port} \u{00B7} intercept {}",
+                                    if on { "on" } else { "off" }
+                                )
+                            } else {
+                                // The listener failed to bind (port in use) or is
+                                // restarting: do not claim the address is live.
+                                format!("Proxy 127.0.0.1:{port} \u{00B7} not listening")
+                            })
+                            .size(12.0)
+                            .color(if !listening {
+                                c(theme::WARN)
+                            } else if on {
+                                theme::accent()
+                            } else {
+                                theme::ink_hint()
+                            }),
+                        );
+                    }
                 });
             });
         });
