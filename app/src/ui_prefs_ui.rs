@@ -2,9 +2,53 @@
 //! user's interface customizations (`ui_prefs`).
 
 use crate::ui_prefs::{
-    Feel, Rgb, STATUS_ITEMS, TOOLBAR_ITEMS, UiPrefs, export_theme, get, read_theme, update,
+    Colors, Corner, Editor, EditorView, Feel, Fonts, Rgb, STATUS_ITEMS, StatusBar, TOOLBAR_ITEMS,
+    Tables, TimeFormat, Toasts, ToolTabs, UiPrefs, export_theme, get, read_theme, update,
     write_theme,
 };
+
+/// A labelled slider on one row.
+fn slider(
+    ui: &mut egui::Ui,
+    label: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    suffix: &str,
+) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        ui.add(egui::Slider::new(value, range).suffix(suffix));
+    });
+}
+
+/// A small "Reset <section>" button, shown once the section differs from
+/// its defaults.
+fn reset_section<T: PartialEq + Default>(ui: &mut egui::Ui, label: &str, value: &mut T) {
+    if *value != T::default() && ui.small_button(label).clicked() {
+        *value = T::default();
+    }
+}
+
+/// A combo box over a fixed list of choices.
+fn choice<T: Copy + PartialEq>(
+    ui: &mut egui::Ui,
+    label: &str,
+    id: &str,
+    value: &mut T,
+    all: &[T],
+    name: impl Fn(T) -> &'static str,
+) {
+    ui.horizontal(|ui| {
+        ui.label(label);
+        egui::ComboBox::from_id_salt(id)
+            .selected_text(name(*value))
+            .show_ui(ui, |ui| {
+                for v in all {
+                    ui.selectable_value(value, *v, name(*v));
+                }
+            });
+    });
+}
 
 /// A section heading in the Customize list.
 fn heading(ui: &mut egui::Ui, text: &str) {
@@ -144,6 +188,81 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
         ec.literal_string,
     );
 
+    heading(ui, "More colours");
+    {
+        let c = &mut p.colors;
+        let vis = ui.visuals().clone();
+        color_row(ui, "Hints and captions", &mut c.hint_text, tokens.ink_hint);
+        color_row(
+            ui,
+            "Secondary labels",
+            &mut c.secondary_text,
+            tokens.ink_faint,
+        );
+        color_row(ui, "Menu bar and status bar", &mut c.bars, tokens.chrome);
+        color_row(ui, "Success", &mut c.success, theme::c(theme::GOOD));
+        color_row(ui, "Warnings", &mut c.warning, theme::c(theme::WARN));
+        color_row(ui, "Errors", &mut c.error, theme::c(theme::BAD));
+        color_row(
+            ui,
+            "Windows and menus",
+            &mut c.window_background,
+            vis.window_fill,
+        );
+        color_row(
+            ui,
+            "Buttons and controls",
+            &mut c.button,
+            vis.widgets.inactive.weak_bg_fill,
+        );
+        color_row(
+            ui,
+            "Control under the pointer",
+            &mut c.button_hover,
+            vis.widgets.hovered.weak_bg_fill,
+        );
+        color_row(
+            ui,
+            "Text cursor",
+            &mut c.text_cursor,
+            vis.text_cursor.stroke.color,
+        );
+        color_row(ui, "Line numbers", &mut c.line_numbers, ec.line_numbers);
+        color_row(
+            ui,
+            "Line number rule",
+            &mut c.gutter_border,
+            ec.gutter_border,
+        );
+        color_row(
+            ui,
+            "Search matches",
+            &mut c.search_highlight,
+            ec.search_highlight,
+        );
+        color_row(ui, "Tab under the pointer", &mut c.tab_hover, tokens.zebra);
+        let more = Colors {
+            hint_text: None,
+            secondary_text: None,
+            bars: None,
+            success: None,
+            warning: None,
+            error: None,
+            window_background: None,
+            button: None,
+            button_hover: None,
+            text_cursor: None,
+            line_numbers: None,
+            gutter_border: None,
+            search_highlight: None,
+            tab_hover: None,
+            ..c.clone()
+        };
+        if *c != more && ui.small_button("Reset these colours").clicked() {
+            *c = more;
+        }
+    }
+
     heading(ui, "Shape and motion");
     let f = &mut p.feel;
     ui.checkbox(&mut p.square_corners, "Square corners");
@@ -185,9 +304,48 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
         ui.label("Text cursor width");
         ui.add(egui::Slider::new(&mut f.cursor_width, 1.0..=6.0).suffix(" px"));
     });
-    if *f != Feel::default() && ui.small_button("Reset shape and motion").clicked() {
+
+    heading(ui, "Controls");
+    ui.checkbox(&mut f.hand_cursor, "Hand pointer over buttons and links");
+    ui.checkbox(&mut f.button_frames, "Frames around buttons");
+    ui.checkbox(&mut f.slider_fill, "Fill sliders up to the handle");
+    ui.checkbox(&mut f.smooth_scrolling, "Smooth scrolling");
+    slider(
+        ui,
+        "Check box size",
+        &mut f.checkbox_size,
+        10.0..=28.0,
+        " px",
+    );
+    slider(
+        ui,
+        "Indent of nested items",
+        &mut f.indent,
+        0.0..=40.0,
+        " px",
+    );
+    slider(ui, "Hover growth", &mut f.hover_grow, 0.0..=4.0, " px");
+    slider(
+        ui,
+        "Panel edge grab width",
+        &mut f.splitter_grab,
+        1.0..=16.0,
+        " px",
+    );
+    if *f != Feel::default()
+        && ui
+            .small_button("Reset shape, motion and controls")
+            .clicked()
+    {
         *f = Feel::default();
     }
+
+    heading(ui, "Text sizes");
+    let fo = &mut p.fonts;
+    slider(ui, "Headings", &mut fo.heading_scale, 0.7..=2.0, "×");
+    slider(ui, "Small text", &mut fo.small_scale, 0.7..=2.0, "×");
+    slider(ui, "Buttons", &mut fo.button_scale, 0.7..=2.0, "×");
+    reset_section::<Fonts>(ui, "Reset text sizes", fo);
 
     ui.add_space(8.0);
     ui.label(
@@ -208,6 +366,21 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
                 .color(theme::ink_hint()),
         );
     });
+
+    heading(ui, "New message editors");
+    let ed = &mut p.editor;
+    choice(
+        ui,
+        "Open in",
+        "ui_prefs_editor_view",
+        &mut ed.default_view,
+        &EditorView::ALL,
+        EditorView::label,
+    );
+    ui.checkbox(&mut ed.wrap, "Wrap long lines");
+    ui.checkbox(&mut ed.show_non_printing, "Show non-printing characters");
+    ui.checkbox(&mut ed.case_sensitive_search, "Case-sensitive search");
+    reset_section::<Editor>(ui, "Reset editor defaults", ed);
 
     ui.add_space(8.0);
     ui.label(
@@ -293,6 +466,16 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
             }
         });
 
+    heading(ui, "Tool tab row");
+    let tt = &mut p.tool_tabs;
+    slider(ui, "Tab text size", &mut tt.font_size, 9.0..=20.0, " px");
+    slider(ui, "Tab padding", &mut tt.padding, 2.0..=30.0, " px");
+    slider(ui, "Tab row height", &mut tt.row_height, 24.0..=64.0, " px");
+    ui.checkbox(&mut tt.hover_highlight, "Shade the tab under the pointer");
+    ui.checkbox(&mut tt.underline_top, "Selected tab marked along the top");
+    ui.checkbox(&mut tt.uppercase, "Tab names in capitals");
+    reset_section::<ToolTabs>(ui, "Reset tab row", tt);
+
     heading(ui, "Tool bar");
     ui.horizontal_wrapped(|ui| {
         for item in TOOLBAR_ITEMS {
@@ -309,6 +492,11 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
 
     heading(ui, "Status bar");
     ui.checkbox(&mut p.hide_status_bar, "Hide the status bar");
+    let sb = &mut p.status_bar;
+    ui.checkbox(&mut sb.at_top, "Status bar under the tool tabs");
+    ui.checkbox(&mut sb.clock, "Clock (UTC)");
+    slider(ui, "Status bar height", &mut sb.height, 20.0..=60.0, " px");
+    reset_section::<StatusBar>(ui, "Reset status bar look", sb);
     ui.horizontal_wrapped(|ui| {
         for item in STATUS_ITEMS {
             let mut shown = !p.hidden_status.iter().any(|t| t == item);
@@ -321,6 +509,77 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
             }
         }
     });
+
+    heading(ui, "Window");
+    let lay = &mut p.layout;
+    ui.horizontal(|ui| {
+        ui.label("Title");
+        ui.add(
+            egui::TextEdit::singleline(&mut lay.title_format)
+                .desired_width(220.0)
+                .hint_text("empty hides the title"),
+        );
+        if lay.title_format != crate::ui_prefs::DEFAULT_TITLE
+            && ui.small_button("Default").clicked()
+        {
+            lay.title_format = crate::ui_prefs::DEFAULT_TITLE.to_string();
+        }
+    });
+    ui.label(
+        egui::RichText::new("{project} is replaced by the project's name.")
+            .color(theme::ink_hint()),
+    );
+    slider(
+        ui,
+        "Margin around the tools",
+        &mut lay.content_margin,
+        0.0..=40.0,
+        " px",
+    );
+    ui.checkbox(
+        &mut lay.target_inspector_open,
+        "Target site map Inspector open at start",
+    );
+
+    heading(ui, "Notifications");
+    let to = &mut p.toasts;
+    ui.checkbox(&mut to.enabled, "Show notifications (errors always show)");
+    choice(
+        ui,
+        "Corner",
+        "ui_prefs_toast_corner",
+        &mut to.corner,
+        &Corner::ALL,
+        Corner::label,
+    );
+    slider(ui, "Shown for", &mut to.seconds, 1.0..=60.0, " s");
+    ui.horizontal(|ui| {
+        ui.label("At most");
+        ui.add(egui::Slider::new(&mut to.max, 1..=10));
+    });
+    reset_section::<Toasts>(ui, "Reset notifications", to);
+
+    heading(ui, "Tables");
+    let tb = &mut p.tables;
+    slider(ui, "Cell text size", &mut tb.font_size, 9.0..=20.0, " px");
+    slider(
+        ui,
+        "Header text size",
+        &mut tb.header_font_size,
+        9.0..=20.0,
+        " px",
+    );
+    ui.checkbox(&mut tb.hover_wash, "Shade the row under the pointer");
+    ui.checkbox(&mut tb.column_dividers, "Lines between header cells");
+    choice(
+        ui,
+        "Times",
+        "ui_prefs_time_format",
+        &mut tb.time_format,
+        &TimeFormat::ALL,
+        TimeFormat::label,
+    );
+    reset_section::<Tables>(ui, "Reset tables", tb);
 
     ui.add_space(8.0);
     ui.label(
@@ -367,6 +626,9 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
                     if let Some(feel) = t.feel.clone() {
                         p.feel = feel;
                     }
+                    if let Some(fonts) = t.fonts.clone() {
+                        p.fonts = fonts;
+                    }
                     let (_, density, scale) = theme::appearance();
                     theme::set_appearance(theme::Palette::parse(&t.palette), density, scale);
                     crate::feedback::toast(
@@ -387,7 +649,7 @@ pub fn settings_ui(ui: &mut egui::Ui, tab_names: &[&str]) {
             egui::Button::new("Reset all customizations"),
         )
         .on_hover_text(
-            "Every setting in this list: colours, shape and motion, editor font, tabs, tool bar and status bar",
+            "Every setting in this list: colours, shape and motion, controls, text sizes, editor, tabs, tool bar, status bar, window, notifications and tables",
         )
         .clicked()
     {

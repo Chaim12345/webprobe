@@ -76,14 +76,16 @@ pub struct PaneState {
 
 impl Default for PaneState {
     fn default() -> Self {
+        // A new editor starts as the user set it up (Settings > Appearance).
+        let e = crate::ui_prefs::with(|p| p.editor.clone());
         Self {
-            view: 0,
+            view: e.default_view.index(),
             search: String::new(),
-            wrap: true,
-            show_np: false,
+            wrap: e.wrap,
+            show_np: e.show_non_printing,
             cur: 0,
             jump: false,
-            case_sensitive: false,
+            case_sensitive: e.case_sensitive_search,
             sel: None,
             marks: Vec::new(),
             live_url_encode: false,

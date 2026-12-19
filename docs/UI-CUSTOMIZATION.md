@@ -32,7 +32,45 @@ and font size stay project settings, as before.
 | Open on | The tool tab shown at start. `WEBPROBE_TAB` still wins in scripted runs. |
 | Shown in the tab row | Hides tool tabs you don't use. A hidden tab is still reachable from the command palette (Ctrl+K). One tab always stays shown. |
 | Status bar | Chooses which status bar items show: Event log, All issues, Proxy, Scan, Memory. |
-| Theme file | Export writes the palette, accent, all colours (severity and syntax included), corner style and shape-and-motion settings to a `webprobe-theme` JSON file; Import reads one back, so a team can share a look. |
+| Theme file | Export writes the palette, accent, all colours (severity, syntax and the More colours group included), corner style, shape, motion and controls settings and text sizes to a `webprobe-theme` JSON file; Import reads one back, so a team can share a look. |
+| Hints and captions, Secondary labels | Colours of the dimmest text (hints, captions) and of secondary labels and section headings. |
+| Menu bar and status bar | Background of the menu bar and the status bar. |
+| Success, Warnings, Errors | Colours of success, warning and error messages, notifications and states ("held", "not listening", compile errors). Severity colours are separate. |
+| Windows and menus | Background of floating windows, menus and pop-ups. |
+| Buttons and controls, Control under the pointer | Fill of buttons, check boxes and fields at rest and under the pointer. |
+| Text cursor | Colour of the text cursor. |
+| Line numbers, Line number rule, Search matches | Message editor line numbers, the rule beside them and the search match highlight. |
+| Tab under the pointer | Shade of a tool tab or sub-tab under the pointer. |
+| Reset these colours | Clears the colours in the More colours group only. |
+| Hand pointer over buttons and links | Shows a pointing hand over clickable controls. |
+| Frames around buttons | Off draws buttons as plain text until the pointer is over them. |
+| Fill sliders up to the handle | Fills a slider's track from its start to the handle. |
+| Smooth scrolling | Off makes the mouse wheel and jumps scroll instantly. |
+| Check box size | Size of check boxes and radio buttons (10 to 28 px). |
+| Indent of nested items | Indentation of trees and collapsing sections (0 to 40 px). |
+| Hover growth | How many pixels a control grows under the pointer (0 to 4). |
+| Panel edge grab width | How close to a panel edge a drag resizes the panel (1 to 16 px). |
+| Text sizes: Headings, Small text, Buttons | Scale headings, small text and button labels separately (0.7x to 2x), on top of the font size setting. |
+| New message editors: Open in | The view a new message editor starts in: Pretty, Raw or Hex. Editors already open keep theirs. |
+| Wrap long lines, Show non-printing characters, Case-sensitive search | How a new message editor starts; each editor's own toggles still change it. |
+| Tab text size, Tab padding, Tab row height | Size of the tool tab labels (9 to 20 px), the space either side of them (2 to 30 px) and the height of the tab row (24 to 64 px). |
+| Shade the tab under the pointer | Turns the tool tab hover shade off. |
+| Selected tab marked along the top | Draws the selected tab's underline along its top edge, in the tool row and every sub-tab strip. |
+| Tab names in capitals | Shows tool tab names in capitals. |
+| Status bar under the tool tabs | Moves the status bar from the bottom of the window to just below the tool tabs. |
+| Clock (UTC) | Shows the time (UTC, hours and minutes) at the right end of the status bar. |
+| Status bar height | Height of the status bar (20 to 60 px). |
+| Title | The project title in the menu bar; `{project}` is replaced by the project's name and an empty title hides it. |
+| Margin around the tools | Space between the window edges and the tool area (0 to 40 px). |
+| Target site map Inspector open at start | Whether the Target site map's Inspector starts open. |
+| Show notifications | Off stops pop-up notifications; errors still show. |
+| Corner | The corner notifications pop up in. |
+| Shown for, At most | Seconds a notification stays (1 to 60) and how many show at once (1 to 10). |
+| Cell text size, Header text size | Text size of table cells and table headers (9 to 20 px). |
+| Shade the row under the pointer | Turns the hover shade of table rows off. |
+| Lines between header cells | Hides the column dividers in table headers; they still show under the pointer for resizing. |
+| Times | Format of time columns on screen (HTTP history, Logger, Organizer, the task audit log, cookie expiry in Sessions): Burp's, ISO, 12-hour or time only, all UTC. Exports keep Burp's format. |
+| Reset buttons per group | Shape, motion and controls, text sizes, editor defaults, tab row, status bar, notifications and tables each have their own reset button. |
 | Reset all customizations | Returns every setting on this list to its default. |
 
 A theme file looks like this:

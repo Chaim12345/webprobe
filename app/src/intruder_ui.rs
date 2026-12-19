@@ -445,7 +445,7 @@ pub fn processing_rules_panel(ui: &mut Ui, app: &mut App, set_n: usize) {
         }
     });
     if let Some(e) = &d.error {
-        ui.label(RichText::new(e).size(12.0).color(theme::c(theme::BAD)));
+        ui.label(RichText::new(e).size(12.0).color(crate::theme::bad()));
     }
 }
 
@@ -1475,7 +1475,7 @@ pub fn settings_panel(ui: &mut Ui, x: &mut IntruderExtra) -> bool {
                 ui.label(
                     RichText::new(format!("Invalid regex: {e}"))
                         .size(12.0)
-                        .color(theme::c(theme::BAD)),
+                        .color(crate::theme::bad()),
                 )
                 .on_hover_text("An invalid term filters nothing; every result is kept.");
             }

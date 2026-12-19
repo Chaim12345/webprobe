@@ -17,7 +17,7 @@
 use eframe::egui::{self, Key, Modifiers, RichText, Ui};
 use serde::{Deserialize, Serialize};
 
-use crate::theme::{self, c};
+use crate::theme;
 
 /// How well WebProbe supports a Burp command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1099,7 +1099,7 @@ pub fn settings_ui(
         .color(theme::ink_faint()),
     );
     if let Some(msg) = notice.clone() {
-        ui.label(RichText::new(msg).size(12.0).color(c(theme::BAD)));
+        ui.label(RichText::new(msg).size(12.0).color(crate::theme::bad()));
     }
 
     // 50 rows would push the rest of the dashboard off-screen, so the table

@@ -61,13 +61,13 @@ impl egui::Widget for UnderlineTabs<'_> {
                     egui::WidgetInfo::selected(egui::accesskit::Role::Tab, true, sel, *label)
                 });
                 if resp.hovered() && !sel {
-                    ui.painter().rect_filled(rect, 0.0, theme::zebra());
+                    ui.painter().rect_filled(rect, 0.0, theme::tab_hover());
                 }
                 let pos = egui::pos2(rect.left() + 15.0, rect.center().y - galley.size().y / 2.0);
                 ui.painter().galley(pos, galley, theme::ink());
                 let thick = theme::tab_underline();
                 if sel && thick > 0.0 {
-                    let y = rect.bottom() - thick / 2.0;
+                    let y = theme::tab_underline_y(rect, thick);
                     ui.painter().line_segment(
                         [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
                         egui::Stroke::new(thick, theme::accent_strong()),

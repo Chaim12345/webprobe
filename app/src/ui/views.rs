@@ -1173,7 +1173,7 @@ pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
                             .horizontal(|ui| {
                                 let mut cells = vec![
                                     (0, e.id.to_string(), ink),
-                                    (1, history_time(e.ts), ink),
+                                    (1, crate::timefmt::display_time(e.ts), ink),
                                     (2, e.tool.clone(), ink),
                                     (3, e.method.clone(), ink),
                                     (4, e.host.clone(), ink),
@@ -1841,7 +1841,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                                 &table::TableState::default(),
                                                 19.0,
                                                 &it
-                                                    .cells(ic, history_time)
+                                                    .cells(ic, crate::timefmt::display_time)
                                                     .into_iter()
                                                     .enumerate()
                                                     .map(|(i, text)| (i, text, ink))

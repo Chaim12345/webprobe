@@ -319,10 +319,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 // F-19: Burp 2026.11's title bar shows the open project and
                 // switches it from there; the title names the project by its
                 // stem, "Temporary project" while the session has no file.
-                let title = format!(
-                    "WebProbe - {}",
-                    crate::ui::title_bar::project_display_name(&app.proj)
-                );
+                // The user's title format (Settings > Appearance); an empty
+                // one hides the title.
+                let title =
+                    crate::ui_prefs::title(&crate::ui::title_bar::project_display_name(&app.proj));
                 let full = ui.max_rect();
                 let help = ui.menu_button("Help", |ui| {
                     ui.spacing_mut().item_spacing.y = 0.0;
@@ -332,12 +332,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 // The project title sits in the middle of the bar, and is
                 // only painted when it clears the menus on its left (#379).
                 // Clicking it opens the project switcher (F-19).
-                let galley = ui.painter().layout_no_wrap(
-                    title,
-                    egui::FontId::proportional(12.5),
-                    theme::ink_dim(),
-                );
-                if title_fits(full, help.response.rect.right(), galley.size().x) {
+                let galley = title.map(|title| {
+                    ui.painter().layout_no_wrap(
+                        title,
+                        egui::FontId::proportional(12.5),
+                        theme::ink_dim(),
+                    )
+                });
+                if let Some(galley) = galley
+                    && title_fits(full, help.response.rect.right(), galley.size().x)
+                {
                     let at = egui::pos2(
                         full.center().x - galley.size().x / 2.0,
                         full.center().y - galley.size().y / 2.0,
@@ -365,8 +369,10 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
             });
         });
 
+    // The tool tab row's look (Settings > Appearance).
+    let tabs_style = crate::ui_prefs::with(|p| p.tool_tabs.clone());
     egui::Panel::top("main_bar")
-        .exact_size(38.0)
+        .exact_size(tabs_style.row_height)
         .frame(
             egui::Frame::default()
                 .fill(theme::surface())
@@ -396,18 +402,21 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                         // The user's own name for the tab, if any.
                         ui.painter().layout_no_wrap(
                             crate::ui_prefs::tab_label(name),
-                            egui::FontId::proportional(12.5),
+                            egui::FontId::proportional(tabs_style.font_size),
                             theme::tab_label_ink(app.tab == *tab),
                         )
                     })
                     .collect();
-                let widths: Vec<f32> = galleys.iter().map(|g| g.size().x + 22.0).collect();
+                let widths: Vec<f32> = galleys
+                    .iter()
+                    .map(|g| g.size().x + 2.0 * tabs_style.padding)
+                    .collect();
                 let shown = tabs_that_fit(&widths, ui.available_width() - UTILITIES_WIDTH);
                 for (index, (name, tab)) in ordered.iter().enumerate().take(shown) {
                     let sel = app.tab == *tab;
                     let galley = galleys[index].clone();
                     let (rect, resp) = ui.allocate_exact_size(
-                        egui::vec2(widths[index], 38.0),
+                        egui::vec2(widths[index], tabs_style.row_height),
                         egui::Sense::click_and_drag(),
                     );
                     rects.push(rect);
@@ -418,17 +427,20 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     resp.widget_info(|| {
                         egui::WidgetInfo::selected(egui::accesskit::Role::Tab, true, sel, *name)
                     });
-                    if resp.hovered() && !sel {
-                        ui.painter().rect_filled(rect, 0.0, theme::zebra());
+                    if resp.hovered() && !sel && tabs_style.hover_highlight {
+                        ui.painter().rect_filled(rect, 0.0, theme::tab_hover());
                     }
                     ui.painter().galley(
-                        egui::pos2(rect.left() + 11.5, rect.center().y - galley.size().y / 2.0),
+                        egui::pos2(
+                            rect.left() + tabs_style.padding + 0.5,
+                            rect.center().y - galley.size().y / 2.0,
+                        ),
                         galley,
                         theme::tab_label_ink(sel),
                     );
                     let thick = theme::tab_underline();
                     if sel && thick > 0.0 {
-                        let y = rect.bottom() - thick / 2.0;
+                        let y = theme::tab_underline_y(rect, thick);
                         ui.painter().line_segment(
                             [egui::pos2(rect.left(), y), egui::pos2(rect.right(), y)],
                             egui::Stroke::new(thick, theme::accent_strong()),
@@ -637,9 +649,16 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     // the memory gauge on the right. WebProbe adds the listener and intercept
     // state in the same muted style, because there is no title-bar for them.
     // The whole bar can be hidden (Settings > Appearance).
+    let status_style = crate::ui_prefs::with(|p| p.status_bar.clone());
     if !crate::ui_prefs::with(|p| p.hide_status_bar) {
-        egui::Panel::bottom("status_bar")
-            .exact_size(36.0)
+        // At the bottom, or under the tool tabs (Settings > Appearance).
+        let panel = if status_style.at_top {
+            egui::Panel::top("status_bar")
+        } else {
+            egui::Panel::bottom("status_bar")
+        };
+        panel
+            .exact_size(status_style.height)
             .frame(
                 egui::Frame::default()
                     .fill(theme::chrome())
@@ -649,7 +668,11 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                 let r = ui.max_rect();
                 ui.painter().hline(
                     r.x_range(),
-                    r.top() - 3.0,
+                    if status_style.at_top {
+                        r.bottom() + 3.0
+                    } else {
+                        r.top() - 3.0
+                    },
                     egui::Stroke::new(1.0, theme::line()),
                 );
                 ui.horizontal_centered(|ui| {
@@ -681,6 +704,24 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(8.0);
+                        if status_style.clock {
+                            let now = std::time::SystemTime::now()
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_secs())
+                                .unwrap_or(0);
+                            let hms = time_of_day(now);
+                            ui.label(
+                                RichText::new(format!("{} UTC", &hms[..5]))
+                                    .size(12.5)
+                                    .color(theme::ink_dim()),
+                            );
+                            ui.add_space(14.0);
+                            // Repaint when the minute turns.
+                            ui.ctx()
+                                .request_repaint_after(std::time::Duration::from_secs(
+                                    60 - now % 60,
+                                ));
+                        }
                         if shown("Memory") {
                             let (used, total) = memory_usage(app);
                             let (bar, _) =
@@ -732,7 +773,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                             ui.label(
                                 RichText::new(format!("{waiting} held"))
                                     .size(12.0)
-                                    .color(c(theme::WARN)),
+                                    .color(crate::theme::warn()),
                             );
                             ui.add_space(12.0);
                         }
@@ -751,7 +792,7 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
                                 })
                                 .size(12.0)
                                 .color(if !listening {
-                                    c(theme::WARN)
+                                    crate::theme::warn()
                                 } else if on {
                                     theme::accent()
                                 } else {
@@ -768,11 +809,13 @@ pub fn show(app: &mut App, ui: &mut egui::Ui) {
     search_window(app, ctx);
     history_menu_windows(app, ctx);
 
+    // The space around the tools (Settings > Appearance).
+    let margin = crate::ui_prefs::with(|p| p.layout.content_margin).round() as i8;
     egui::CentralPanel::default()
         .frame(
             egui::Frame::default()
                 .fill(theme::surface())
-                .inner_margin(egui::Margin::same(10)),
+                .inner_margin(egui::Margin::same(margin)),
         )
         .show(ui, |ui| match app.tab {
             Tab::Dashboard => dashboard(app, ui),
