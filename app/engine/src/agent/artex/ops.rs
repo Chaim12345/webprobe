@@ -365,6 +365,7 @@ pub fn specs() -> Vec<ToolSpec> {
                     "discover_content": bool_prop("brute-force common files and directories on each start URL's site before crawling (WebProbe; off by default)"),
                     "discover_params": bool_prop("guess hidden query parameters on crawled pages and audit the names found (WebProbe; off by default)"),
                     "extended_crawl": bool_prop("static crawl also follows srcset/data-* attributes, script endpoints, source maps, JSON URLs and well-known files (WebProbe; off by default)"),
+                    "keep_alive": bool_prop("reuse HTTP/1 connections (Burp's http.http1.enable_keep_alive; off by default)"),
                 }),
                 &[],
             ),
@@ -1340,6 +1341,7 @@ fn settings_get(ctx: &mut ToolCtx<'_>) -> ToolOutcome {
             "discover_content": crate::scan_config::shared_config(ctx.shared).lock().crawl.discover_content,
             "discover_params": crate::scan_config::shared_config(ctx.shared).lock().crawl.discover_params,
             "extended_crawl": crate::scan_config::shared_config(ctx.shared).lock().crawl.extended_links,
+            "keep_alive": crate::scan_config::keep_alive(ctx.shared),
             "proxy_port": ctx.shared.listen.proxy_port.load(Ordering::SeqCst),
             "proxy_running": ctx.shared.listen.running.load(Ordering::SeqCst),
             "intercept": ctx.shared.intercept.on.load(Ordering::SeqCst),
@@ -1378,6 +1380,9 @@ fn settings_set(ctx: &mut ToolCtx<'_>, args: &Value) -> ToolOutcome {
             .lock()
             .crawl
             .extended_links = on;
+    }
+    if let Some(on) = args.get("keep_alive").and_then(Value::as_bool) {
+        crate::scan_config::set_keep_alive(ctx.shared, on);
     }
     if let Some(extra) = args.get("extra_checks").and_then(Value::as_bool) {
         ctx.shared

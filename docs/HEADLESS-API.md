@@ -402,6 +402,20 @@ Where to set it:
 
 It is saved in the project as `crawl_extended_links`.
 
+## Connection reuse
+
+By default every scan, Repeater and Intruder request opens its own
+connection, as Burp's does (`http.http1.enable_keep_alive` is off). To reuse
+HTTP/1 connections, which matters for a remote HTTPS target or one that
+limits new connections, set it:
+- desktop: Settings, Network, HTTP, "Use keep-alive for HTTP/1 if the server supports it"
+- `webprobe-headless --keep-alive proxy|scan ...` (or the same key in a
+  `--config-file`)
+- `settings_set` with `keep_alive`
+
+On a one-URL scan of a local target it cut 435 connections to 40, with the
+same issues.
+
 ## Not covered yet
 
 `logger_rows` reads the tool traffic a window-less instance keeps (the last
