@@ -14,7 +14,7 @@ fn reviewer_all_binary_bytes_survive_query_change() {
         let got = substitute_param(&req, "csrf", "fresh & é");
         let split = got.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
         assert_eq!(&got[split..], body);
-        assert!(got.starts_with(b"POST /upload?csrf=fresh%20%26%20%C3%A9&z=1 HTTP/1.1\r\n"));
+        assert!(got.starts_with(b"POST /upload?csrf=fresh+%26+%c3%a9&z=1 HTTP/1.1\r\n"));
         assert!(got.windows(21).any(|w| w == b"Content-Length: 256\r\n"));
     }
 }

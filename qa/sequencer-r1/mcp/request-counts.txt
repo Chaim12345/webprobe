@@ -1,0 +1,13 @@
+Token-server request counts by stage (counting token server on 127.0.0.1:18766):
+sanity curl GET /sample: server count 1
+Burp live capture stopped: Requests 1926, Errors 0; server count 1927 (1 sample + 1926 capture requests)
+WebProbe seed curl via proxy GET /rand: server count 1928
+WebProbe live capture stopped: 11221 tokens; server count 13149 (1928 + 11221 capture requests)
+Negative control (biased token server, incrementing zero-padded 32-hex counter):
+sanity curls x2: server count 2
+Burp live capture stopped: Requests 3581, Errors 0; server count 3583 (2 sanity + 3581 capture requests)
+WebProbe seed curl via proxy: server count 3584
+WebProbe live capture (Stop after 3581 tokens): stopped at limit, 3581 tokens; server count 7165 (3584 + 3581)
+Negative-control wall times (epoch seconds recorded at Start/Stop clicks):
+Burp: start 1796699096, stop confirmed 1796699824 (728 s, includes stop-confirmation handling)
+WebProbe: capture start 1796699923, auto-stop observed 1796699966 (43 s incl. screenshot step)

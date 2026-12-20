@@ -11,12 +11,14 @@
 //! another WebProbe instance and is left alone.
 //!
 //! While the prompt is open quiet saves are redirected (`State::
-//! suppress_autosave`, tools::save_project) to a per-process temporary file,
+//! suppress_autosave`, project_io::save_project) to a per-process temporary file,
 //! so the minute timer and `on_exit` cannot overwrite the crashed project
 //! before the user chooses, and the new session is not lost either.
 //!
 //! Nothing here runs when `WEBPROBE_NO_AUTOSAVE` is set (QA rigs), and the
 //! marker logic is pure over a directory so tests use temp dirs.
+
+pub(crate) use crate::project_io::temporary_project_path;
 
 use eframe::egui;
 
@@ -137,11 +139,6 @@ pub fn backup_path(project: &Path, now: u64) -> PathBuf {
     project.with_file_name(name)
 }
 
-/// A project path in `dir` that is not the default project file.
-pub fn temporary_project_path(dir: &Path, pid: u32, now: u64) -> PathBuf {
-    dir.join(format!("webprobe-temporary-{pid}-{now}.json"))
-}
-
 /// The crash-recovery dialog.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Prompt {
@@ -156,13 +153,13 @@ pub fn startup(app: &mut crate::App) -> bool {
     let now = crate::util::now_secs();
     let pid = std::process::id();
     if std::env::var("WEBPROBE_TEMP_PROJECT").as_deref() == Ok("1") {
-        app.project_path = temporary_project_path(&std::env::temp_dir(), pid, now)
+        app.proj.path = temporary_project_path(&std::env::temp_dir(), pid, now)
             .display()
             .to_string();
-        app.project_status = "temporary project".into();
+        app.proj.status = "temporary project".into();
         return false;
     }
-    let project = PathBuf::from(&app.project_path);
+    let project = PathBuf::from(&app.proj.path);
     match begin(&project, pid, now, pid_alive) {
         Startup::Normal => {
             app.eng.marker = Some(marker_path(&project));
@@ -173,7 +170,7 @@ pub fn startup(app: &mut crate::App) -> bool {
             app.eng.marker = Some(marker_path(&project));
             app.eng.recovery = Some(Prompt {
                 previous: m,
-                project: app.project_path.clone(),
+                project: app.proj.path.clone(),
             });
             app.eng.suppress_autosave = true;
             false
@@ -204,7 +201,7 @@ pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) {
             ui.label(format!(
                 "The previous session (process {}, started {}) ended without saving on exit. The autosaved project is:",
                 p.previous.pid,
-                crate::ui::history_time(p.previous.started)
+                crate::timefmt::history_time(p.previous.started)
             ));
             ui.monospace(&p.project);
             ui.label(format!(
@@ -227,19 +224,18 @@ pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) {
         1 => {
             app.eng.recovery = None;
             app.eng.suppress_autosave = false;
-            crate::tools::restore_project(app, false);
+            crate::project_io::restore_project(app, false);
         }
         2 => {
             app.eng.recovery = None;
             app.eng.suppress_autosave = false;
-            app.project_path =
-                temporary_project_path(&std::env::temp_dir(), std::process::id(), now)
-                    .display()
-                    .to_string();
-            app.project_status = "temporary project".into();
+            app.proj.path = temporary_project_path(&std::env::temp_dir(), std::process::id(), now)
+                .display()
+                .to_string();
+            app.proj.status = "temporary project".into();
             crate::feedback::toast(
                 crate::feedback::Level::Info,
-                format!("Temporary project: {}", app.project_path),
+                format!("Temporary project: {}", app.proj.path),
             );
         }
         3 => {
@@ -253,7 +249,7 @@ pub fn prompt_window(app: &mut crate::App, ctx: &egui::Context) {
                 ),
                 Err(e) => {
                     // Keep the old file safe: fall back to a temporary project.
-                    app.project_path =
+                    app.proj.path =
                         temporary_project_path(&std::env::temp_dir(), std::process::id(), now)
                             .display()
                             .to_string();

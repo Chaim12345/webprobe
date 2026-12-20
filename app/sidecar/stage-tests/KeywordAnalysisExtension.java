@@ -51,7 +51,11 @@ public class KeywordAnalysisExtension implements BurpExtension {
         try {
             analyzer.updateWith(null);
             throw new AssertionError("null responses must be rejected");
-        } catch (NullPointerException expected) { }
+        } catch (IllegalArgumentException expected) { } // Burp (burp.Zb5q): "Response cannot be null"
+        // HttpResponse.keywordCounts (M5, #635): Burp's search, in the order asked.
+        var kc = HttpResponse.httpResponse("HTTP/1.1 200 OK\r\nX-Flag: on\r\n\r\ntoken TOKEN aaaaa").keywordCounts("token", "aa", "absent");
+        check(kc.size() == 3 && kc.get(0).keyword().equals("token") && kc.get(0).count() == 2
+                && kc.get(1).count() == 2 && kc.get(2).count() == 0, "keywordCounts: " + kc);
         api.logging().logToOutput("keyword analysis regression passed");
     }
 }

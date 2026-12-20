@@ -36,7 +36,47 @@ pub struct StreamSettings {
     /// Strip chunked encoding metadata from the stored copy.
     #[serde(default = "yes", rename = "strip_chunked_encoding_metadata")]
     pub strip_chunked: bool,
+    /// Repeater's "Streaming response timeout" in milliseconds
+    /// (repeater.streaming_response_timeout_millis, default 600000): how
+    /// long Repeater waits for more of a streaming response. 0 turns the
+    /// limit off. Not part of Burp's `http.streaming_responses` section, so
+    /// it is neither exported nor imported with it.
+    #[serde(skip, default = "repeater_idle_default")]
+    pub repeater_idle_ms: u64,
 }
+
+impl StreamSettings {
+    /// Take over what an editor changed: the fields that differ between
+    /// `before` (what the editor started from) and `after` (what it has
+    /// now). A field the editor did not touch keeps the value it has here,
+    /// so a change made meanwhile by someone else (an extension's project
+    /// options import) is not written back over (#705 item 3).
+    pub fn apply_edit(&mut self, before: &Self, after: &Self) {
+        if after.urls != before.urls {
+            self.urls = after.urls.clone();
+        }
+        if after.event_stream != before.event_stream {
+            self.event_stream = after.event_stream;
+        }
+        if after.store != before.store {
+            self.store = after.store;
+        }
+        if after.strip_chunked != before.strip_chunked {
+            self.strip_chunked = after.strip_chunked;
+        }
+        if after.repeater_idle_ms != before.repeater_idle_ms {
+            self.repeater_idle_ms = after.repeater_idle_ms;
+        }
+    }
+}
+
+fn repeater_idle_default() -> u64 {
+    REPEATER_IDLE_MS
+}
+
+/// The read timeout that stands for "no limit" (about 49 days): a socket
+/// read timeout of zero is an error.
+pub const NO_IDLE_LIMIT_MS: u64 = u32::MAX as u64;
 
 fn yes() -> bool {
     true
@@ -50,6 +90,7 @@ impl Default for StreamSettings {
             event_stream: true,
             store: true,
             strip_chunked: true,
+            repeater_idle_ms: REPEATER_IDLE_MS,
         }
     }
 }
@@ -149,6 +190,12 @@ pub trait ResponseSink {
     /// Streaming: what arrived so far was handed over and the reader is
     /// about to wait for more (a moment to show it).
     fn flush(&mut self) {}
+    /// True once this sink has taken a response as a streaming one: what
+    /// it was given has gone on (to the client), so the exchange cannot be
+    /// made again behind its back.
+    fn streamed(&self) -> bool {
+        false
+    }
 }
 
 /// Incremental chunked-body parser with bounded state: chunk data is
@@ -158,6 +205,10 @@ pub trait ResponseSink {
 pub struct Dechunker {
     state: ChunkState,
     line: Vec<u8>,
+    /// The trailer section's fields (F-27 slice 1b: gRPC's status travels
+    /// there), at most [`MAX_TRAILERS`] bytes of them.
+    trailers: Vec<(String, String)>,
+    trailer_bytes: usize,
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -173,6 +224,9 @@ enum ChunkState {
 
 /// Longest chunk-size or trailer line kept while it is read.
 const MAX_LINE: usize = 8 * 1024;
+/// Most trailer bytes kept (name plus value); the rest are dropped. Small
+/// enough that the fields fit one HTTP/2 frame of the default size.
+pub const MAX_TRAILERS: usize = 8 * 1024;
 
 /// Outcome of [`Dechunker::feed`].
 #[derive(Debug, PartialEq, Eq)]
@@ -186,6 +240,11 @@ pub enum Fed {
 }
 
 impl Dechunker {
+    /// The trailer fields read so far (complete once [`Fed::Done`]).
+    pub fn trailers(&self) -> &[(String, String)] {
+        &self.trailers
+    }
+
     /// Consume `input`, handing chunk data to `data`.
     pub fn feed(&mut self, input: &[u8], mut data: impl FnMut(&[u8])) -> Fed {
         let mut i = 0;
@@ -220,7 +279,19 @@ impl Dechunker {
                         ChunkState::DataEnd if line.is_empty() => ChunkState::Size,
                         ChunkState::DataEnd => ChunkState::Bad,
                         ChunkState::Trailer if line.is_empty() => ChunkState::Done,
-                        ChunkState::Trailer => ChunkState::Trailer,
+                        ChunkState::Trailer => {
+                            if let Some((k, v)) = std::str::from_utf8(line)
+                                .ok()
+                                .and_then(|l| l.split_once(':'))
+                                .map(|(k, v)| (k.trim(), v.trim()))
+                                .filter(|(k, _)| !k.is_empty())
+                                && self.trailer_bytes + k.len() + v.len() <= MAX_TRAILERS
+                            {
+                                self.trailer_bytes += k.len() + v.len();
+                                self.trailers.push((k.to_string(), v.to_string()));
+                            }
+                            ChunkState::Trailer
+                        }
                         _ => {
                             let size = line
                                 .split(|&c| c == b';')
@@ -394,7 +465,8 @@ pub const LIVE_MAX: usize = 16 * 1024 * 1024;
 /// grows: the head with `restart` true, then each new run of de-chunked
 /// body bytes whenever the reader is about to wait for more (so what has
 /// arrived is always shown, and each byte is handed over once). Cancel
-/// (`cancelled`) stops the read; reads wait up to [`REPEATER_IDLE_MS`].
+/// (`cancelled`) stops the read; reads wait as long as the settings'
+/// `repeater_idle_ms` says ([`REPEATER_IDLE_MS`] by default, 0 = no limit).
 pub struct LiveSink<'a> {
     url: String,
     settings: StreamSettings,
@@ -450,6 +522,9 @@ impl ResponseSink for LiveSink<'_> {
     fn wire(&mut self, _: &[u8]) -> std::io::Result<()> {
         Ok(())
     }
+    fn streamed(&self) -> bool {
+        self.streaming
+    }
     fn payload(&mut self, bytes: &[u8]) {
         let room = LIVE_MAX.saturating_sub(self.shown.len());
         self.shown
@@ -466,7 +541,10 @@ impl ResponseSink for LiveSink<'_> {
         self.flush();
     }
     fn idle_timeout_ms(&self) -> Option<u64> {
-        Some(REPEATER_IDLE_MS)
+        Some(match self.settings.repeater_idle_ms {
+            0 => NO_IDLE_LIMIT_MS,
+            ms => ms,
+        })
     }
     fn cancelled(&self) -> bool {
         (self.cancelled)()
@@ -475,6 +553,29 @@ impl ResponseSink for LiveSink<'_> {
 
 #[cfg(test)]
 mod tests {
+    /// #705 item 3: an edit writes back only the fields it changed.
+    #[test]
+    fn an_edit_keeps_what_changed_meanwhile() {
+        use super::StreamSettings;
+        let before = StreamSettings::default();
+        // The page's copy: the user switched "store" off.
+        let mut edited = before.clone();
+        edited.store = false;
+        // Meanwhile an import added a URL prefix and changed the timeout.
+        let mut live = before.clone();
+        live.urls = vec!["https://a.test/live".into()];
+        live.repeater_idle_ms = 5_000;
+        live.apply_edit(&before, &edited);
+        assert!(!live.store, "the edit is applied");
+        assert_eq!(live.urls, vec!["https://a.test/live".to_string()]);
+        assert_eq!(live.repeater_idle_ms, 5_000);
+        assert!(live.event_stream && live.strip_chunked);
+        // Nothing edited: nothing written.
+        let snapshot = live.clone();
+        live.apply_edit(&before, &before);
+        assert_eq!(live, snapshot);
+    }
+
     use super::*;
 
     fn head(ct: &str) -> Vec<u8> {
@@ -490,9 +591,18 @@ mod tests {
                 urls: vec![],
                 event_stream: true,
                 store: true,
-                strip_chunked: true
+                strip_chunked: true,
+                repeater_idle_ms: 600_000,
             }
         );
+        // Repeater's timeout is not part of Burp's streaming_responses
+        // section: not written, and a read gives the default.
+        let mut own = d.clone();
+        own.repeater_idle_ms = 5_000;
+        let json = serde_json::to_value(&own).unwrap();
+        assert!(json.get("repeater_idle_ms").is_none(), "{json}");
+        let back: StreamSettings = serde_json::from_value(json).unwrap();
+        assert_eq!(back.repeater_idle_ms, REPEATER_IDLE_MS);
         assert_eq!(
             decide(
                 "http://h/sse",
@@ -558,6 +668,34 @@ mod tests {
         ] {
             assert!(v.get(k).is_some(), "{k}");
         }
+    }
+
+    #[test]
+    fn dechunker_keeps_bounded_trailer_fields() {
+        let mut d = Dechunker::default();
+        let mut data = Vec::new();
+        let input = b"2\r\nhi\r\n0\r\ngrpc-status: 0\r\nnot a field\r\ngrpc-message:  ok \r\n\r\n";
+        assert_eq!(
+            d.feed(input, |b| data.extend_from_slice(b)),
+            Fed::Done(input.len())
+        );
+        assert_eq!(data, b"hi");
+        assert_eq!(
+            d.trailers(),
+            [
+                ("grpc-status".to_string(), "0".to_string()),
+                ("grpc-message".to_string(), "ok".to_string())
+            ]
+        );
+        // Past MAX_TRAILERS bytes the fields are dropped, the body still ends.
+        let mut d = Dechunker::default();
+        let mut big = b"0\r\n".to_vec();
+        for i in 0..4 {
+            big.extend(format!("x{i}: {}\r\n", "v".repeat(4000)).as_bytes());
+        }
+        big.extend(b"\r\n");
+        assert_eq!(d.feed(&big, |_| {}), Fed::Done(big.len()));
+        assert_eq!(d.trailers().len(), 2);
     }
 
     #[test]

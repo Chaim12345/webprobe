@@ -1,0 +1,847 @@
+# Driving WebProbe without the window
+
+Everything below works with no desktop UI: a script, a CI job or an AI
+agent can start WebProbe, send traffic through it, scan, read the results
+and write a report. There is one tool catalog, and four ways to reach it.
+The same tools, with the same names and arguments, are behind all four.
+
+| Way in | Start it | Use it for |
+|---|---|---|
+| REST API | `webprobe-headless api --port 8090 --key-env WEBPROBE_API_KEY --proxy-port 8080` | A long-lived instance that clients call over HTTP. |
+| MCP server | `webprobe-headless mcp` or `webprobe-mcp` | An MCP client (an AI agent host) that speaks JSON-RPC on standard input and output. |
+| CLI | `webprobe-headless tool NAME '{"arg": 1}' --api http://127.0.0.1:8090 --key-env WEBPROBE_API_KEY` | Shell scripts. Without `--api` the tool runs in a session that lasts for the one call. |
+| SDK | Python: `app/sdk/python/webprobe.py`. Rust: the `webprobe-sdk` crate (`app/sdk`). | Programs. Both are thin clients of the REST API. |
+
+`webprobe-headless proxy` and `webprobe-headless scan` remain the one-shot
+commands for a plain proxy run or a CI scan (`docs/HEADLESS-CI.md`).
+`webprobe-headless discover URL` runs content discovery on its own; see
+"Content discovery" below.
+
+## REST API
+
+The API listens on 127.0.0.1. The key is the first path segment, as in
+Burp's REST API; a request without it gets 403. Give the key with
+`--key-env NAME` so it is not on the command line. `--insecure` serves
+without a key, on loopback only.
+
+| Method and path | What it does |
+|---|---|
+| `GET /KEY/v0.1/tools` | The tool catalog: name, description and JSON Schema parameters of each tool. |
+| `POST /KEY/v0.1/tools/call` | Call one tool. Body: `{"tool": NAME, "args": {...}, "origins": [URL, ...]}`. |
+| `POST /KEY/v0.1/scan`, `GET /KEY/v0.1/scan/{task_id}` | Burp's scan endpoints. |
+| `GET /KEY/v0.1/dashboard/data` | The dashboard snapshot. |
+| `GET /KEY/v0.1/knowledge_base/issue_definitions` | The issue definitions. |
+| `GET /KEY/v0.1/openapi.json` | This API as an OpenAPI 3 document (`webprobe-headless openapi` prints it). |
+
+A tool call answers `{"ok", "tool", "content", "sends", "history"}`.
+`content` is the tool's result as text, JSON for most tools. `ok` is false
+when the tool reports an error.
+
+Two things to know:
+
+- **Origins bound the sending and reading tools.** `send_one`,
+  `repeater_send`, `intruder_attack`, `exchange_read`, `history_list`,
+  `history_search` and `scanner_passive` only touch hosts inside the
+  `origins` of the call, and with no origins they touch nothing. This is
+  the guard rail the built-in agent runs under. `history_rows` and
+  `history_read` are not bounded by it: they read what was captured and
+  send nothing.
+- **A target on a port other than 80 or 443 needs `scope_add_urls`.** The
+  sending tools reach such a port only through a scope rule that names it,
+  and a plain-text rule from `scope_add` does not. The sending tools also
+  report a refused send (for example `ScopeRejected`) in `content` with
+  `ok` true, so read the text.
+
+## MCP
+
+`webprobe-headless mcp` (or the `webprobe-mcp` binary) serves the catalog
+over MCP's stdio transport: `initialize`, `tools/list`, `tools/call`. A
+call may carry `_origins` (a list of URLs) and `_project` in its arguments;
+they are taken out before the tool sees them. A client configuration:
+
+```json
+{"mcpServers": {"webprobe": {"command": "webprobe-mcp"}}}
+```
+
+The MCP server holds its own session for as long as the client keeps it
+running: start the proxy with `proxy_start`, open a project with
+`project_open`.
+
+## Python SDK
+
+```python
+import os
+from webprobe import WebProbe
+
+wp = WebProbe("http://127.0.0.1:8090", key=os.environ["WEBPROBE_API_KEY"],
+              origins=["http://target.example:8000/"])
+wp.scope_add_urls(urls=["http://target.example:8000/"])
+task = wp.scan_start(urls=["http://target.example:8000/"])
+wp.wait_for_task(task["task_id"])
+for issue in wp.issues_list()["issues"]:
+    print(issue["severity"], issue["name"], issue["host"] + issue["path"])
+wp.report_write(path="/tmp/report.html")
+```
+
+Every tool is a method that takes its parameters as keyword arguments and
+returns the decoded result; a tool error raises `WebProbeError`. The file
+is one module with no dependencies, and `python3 webprobe.py TOOL [JSON]`
+is a small command line over it.
+
+## Who may call what
+
+The catalog is for a client that holds the API key or owns the process.
+The built-in AI agent is given the tools of its role and no others: a
+model that names a tool it was not offered is refused, so a task cannot
+rebind the proxy, replace the settings or write files.
+
+`project_save`, `project_open` and `report_write` read and write files as
+the WebProbe process. Do not expose the API beyond loopback without a key.
+
+## Extensions
+
+`extension_list` and `extension_unload` always work. `extension_load` starts
+code from a path the caller names, so it is refused unless the process was
+started with `--allow-extension-load` (`api`, `mcp`, `tool`, `webprobe-mcp`).
+
+## Content discovery
+
+Burp's Target > Engagement tools > Discover content, on one engine shared by
+the desktop dialog, `webprobe-headless discover` and the `discover_content`
+tool (`webprobe_core::discovery`, which a Rust program can also call
+directly: `run_to_end(shared, origin, config, on_found)`).
+
+```sh
+webprobe-headless discover https://target.test/app/ --threads 50 --json
+```
+
+It brute-forces the start URL's directory with word lists, compares every
+answer with the soft-404 baseline of random names in the same directory,
+and reports what differs, one line per hit (`STATUS LENGTH URL`, or JSON
+lines with `--json`). Every queued directory is walked at once, level by
+level. Requests go through WebProbe's own upstream stack, so upstream
+proxies, TLS settings, client certificates (`--client-cert`) and
+`--config-file` settings apply.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--wordlist FILE` (repeatable) | Burp's short lists if found, else SecLists raft-medium (bundled) | Names tried as files and directories. |
+| `--dir-wordlist FILE` | the `--wordlist` words | Directory names only. |
+| `--extensions LIST` | php,asp,aspx,jsp,html,txt,js,json,bak | Added to every file name; `--extensions ""` for none. |
+| `--threads N` | 50 | Requests at once, up to 512. |
+| `--depth N`, `--no-recurse` | 16, recursion on | How deep directories are walked. |
+| `--max-requests N` | 0 (no cap) | Stop after N requests. |
+| `--rate-limit N` | 0 (none) | At most N requests per second across all threads (agent tool: `rate_limit`). |
+| `--time-limit S` | 0 (none) | Stop after S seconds (agent tool: `time_limit_seconds`). |
+| `--one-request-per-word` | off | feroxbuster's pattern: try `word` only, finding directories from redirects to `word/` and from links. Halves the requests. |
+| `--no-extract-links` | links followed | Links in results (href, src, action, same-host URLs, robots.txt rules) are tried under the start directory. |
+| `--head` | off | Probe with HEAD, falling back to GET on 405, 501 or no answer; hits are fetched again with GET for evidence. |
+| `--match-status`, `--hide-status`, `--hide-length` | none | ffuf/feroxbuster-style filters; a hidden directory is still walked. |
+| `--files-only`, `--dirs-only`, `--no-variants` | both, variants on | What is tried; variants are `.bak`, `.old`, `~` and so on for each file found. |
+
+On the BurpSy lab (`raft-medium-directories`, 50 threads, depth 4, no
+extensions), `--one-request-per-word` found the same 21 entries as the
+default in 4.8 s with 119,937 requests. feroxbuster 2.14.0 took 6.8 to 7.6
+s on the same run. It also reported `/admin`, which returns the same page as
+any random name.
+
+## Hidden parameter discovery
+
+`webprobe-headless params URL` (or `params --request FILE [--https]`), the
+`discover_params` agent tool and the desktop's site-map menu item
+**Engagement tools > Guess parameters** look for parameters a page reads but
+does not advertise, in the manner of x8 and Burp's Param Miner:
+
+1. Names come from the page itself first: form field names and ids, query
+   keys in its links, JSON keys. Then, in the desktop and agent tool, names
+   already seen on the host in captured traffic. Then the bundled SecLists
+   list of 6,453 parameter names, or a list of 64 common headers for
+   `--location header`.
+2. Names are sent in batches (128 per request, 32 for headers), each with
+   a unique value. A batch whose response differs from the baseline (status,
+   or word or line count beyond the noise between two identical requests) is
+   split in halves until the names that change it are left. A lone name is
+   confirmed once more before it is reported.
+3. A name whose value comes back anywhere in the response, headers
+   included, is reported as reflected. A batch where most values come back
+   is an echo of the whole request and is not reported.
+4. Every request, baselines included, carries a fresh `wpcb` query
+   parameter as a cache buster (`--no-cache-buster` turns it off).
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--location query\|body\|json\|header` | query | Where names go. |
+| `--wordlist FILE` | bundled list | Names to guess (repeatable). |
+| `--batch N` | 128 (32 for headers) | Names per request. |
+| `--threads N` | 8 | Batches at once, up to 64. |
+| `--max-requests N` | 0 (no cap) | Stop after N requests. |
+| `--json` | off | One JSON object per name. |
+
+On the BurpSy demo target each page costs 53 requests and finds its
+parameter when the name is in the list (`q`, `msg` reflected in a header,
+`doc`, `host`, `tpl`).
+
+## Port scanning
+
+`webprobe-headless ports HOST|URL`, the `scan_ports` agent tool and the
+desktop's site-map item **Engagement tools > Scan ports** connect to many TCP
+ports at once (RustScan / naabu style), then identify each open one:
+- a banner the service sends first (SSH, SMTP, FTP, POP3, IMAP, MySQL, Redis)
+- an HTTP request (status line and `Server` header)
+- an HTTPS request through the engine's TLS stack, with its TLS settings
+  and client certificates
+
+Web ports come back as URLs (`--urls` prints only those) that `discover`,
+`params` and `scan` take. Connects go straight to the host, not through an
+upstream proxy. The agent tool only tries ports whose `http://` or
+`https://` origin is in scope.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--ports LIST` | `top` (about 200 common ports) | `80,443,8000-8100`, `top`, `top100` or `all`. |
+| `--concurrency N` | 256 | Connects at once, up to 2,048. |
+| `--timeout-ms N` | 1000 | Connect timeout. |
+| `--no-identify` | identify on | Report open ports only. |
+| `--json`, `--urls` | text | One JSON object per open port, or only the web URLs. |
+
+All 65,535 ports of 127.0.0.1 took 3.2 s at `--concurrency 1024
+--timeout-ms 300`, with 45 open ports identified.
+
+## Virtual-host discovery
+
+`webprobe-headless vhosts URL [--domain DOMAIN]`, the `discover_vhosts`
+agent tool and the desktop's site-map item **Engagement tools > Discover
+virtual hosts** work like `gobuster vhost`: every request goes to the URL's
+server with `Host: word.domain`. A name whose answer differs from that of
+two made-up names is reported, with its status, length and any redirect
+target. If the two made-up names got the same page, only that exact page
+counts as unknown; otherwise their difference sets how much noise is
+allowed. The requested name is removed from each body before comparing, so
+a page that prints its host name does not count. The domain defaults to the
+URL host's (`www.shop.example` gives `shop.example`), and an IP address
+needs `--domain`.
+
+| Option | Default | Meaning |
+|---|---|---|
+| `--domain DOMAIN` | the URL host's | Names are tried as `word.DOMAIN`. |
+| `--wordlist FILE` | SecLists' 5,000 most common subdomains | Names to try (repeatable). |
+| `--threads N` | 32 | Requests at once, up to 256. |
+| `--max-requests N` | 0 (no cap) | Stop after N requests. |
+| `--hide-status LIST` | none | Never report these statuses. |
+| `--json` | off | One JSON object per host. |
+
+## Technology fingerprinting
+
+`webprobe-headless tech URL...`, the `identify_technologies` agent tool and
+the desktop's site-map item **Engagement tools > Identify technologies** name
+the servers, languages, frameworks, CMSs, JavaScript libraries, CDNs, load
+balancers and WAFs a site uses, in the manner of Wappalyzer and whatweb.
+Evidence comes from:
+- response headers
+- cookie names
+- the generator meta tag
+- script URLs
+- page text
+
+Versions are reported where they show, the newest across pages. The rule set
+(about 120 rules) is WebProbe's own. The desktop and the agent tool (given
+`origin`) read captured responses and send nothing. The command line and the
+agent tool (given `urls`) fetch each page once.
+
+## JavaScript recon
+
+`webprobe-headless jsrecon URL...`, the `js_recon` agent tool and the
+desktop's site-map item **Engagement tools > Find endpoints and secrets**
+pull out of scripts, pages and JSON:
+- **Endpoints**, as LinkFinder and jsluice find them: quoted full URLs,
+  absolute and relative paths, and relative paths with a script or data
+  extension.
+- **Secrets**, as gitleaks finds them: AWS, Google, GitHub, GitLab, Slack,
+  Stripe, Twilio, SendGrid, Mailgun, npm, OpenAI and Anthropic keys, private
+  key blocks, JWTs, credentials in URLs and hard-coded passwords or API keys.
+
+Images, styles, MIME types and placeholders are left out. Secrets are shown
+masked (first and last four characters). The desktop and the agent tool
+(given `origin`) read captured responses and send nothing. Given URLs, the
+command line and the agent tool also fetch the scripts each page loads, up
+to 200 responses (`--no-scripts` turns that off).
+
+## Keyword fuzzing
+
+`webprobe-headless fuzz` and the `fuzz` agent tool work like ffuf. Every
+`FUZZ` in the URL, headers (`-H`) or body (`-d`) is replaced by each word
+(percent-encoded in the request line), or every `FUZZ` in a saved request
+(`--request FILE [--https]`). Requests go out in parallel and answers are
+kept or dropped with ffuf's flags:
+- `--mc` keeps only these statuses (default: all but 404)
+- `--fc`, `--fs`, `--fw`, `--fl` drop by status, size, words or lines
+- `--mr`, `--fr` keep or drop by regular expression
+
+`--ac` (on by default in the agent tool) auto-calibrates: four nonsense
+words go out first, and a size, or else a word count, that they share is
+filtered as a soft 404. Other flags: `-t` threads (40), `--rate` requests per
+second, `--max-requests`, `--json`. The desktop covers the same ground in
+Intruder.
+
+## 401/403 bypass testing
+
+`webprobe-headless bypass URL [-H 'Name: value']...`, the `bypass_forbidden`
+agent tool and the desktop's site-map item **Engagement tools > Try 403
+bypasses** work like Burp's 403 Bypasser extension and byp4xx. A forbidden
+URL is asked for again in about 40 variants:
+- path spellings: `/.`, `//`, `/%2e/`, `..;/`, `;/`, `%20`, `%09`, `%23`,
+  `.json`, `/*`, `%2f` and upper case
+- override headers: `X-Original-URL`, `X-Rewrite-URL`, client-IP headers
+  set to 127.0.0.1, `X-Forwarded-Host: localhost`, `Referer`
+- other methods, and `X-HTTP-Method-Override` on POST
+
+A variant counts as a bypass when its answer is a 2xx (not HEAD or OPTIONS)
+that differs from the original answer and from the answer to a made-up path.
+
+## Subdomain enumeration
+
+`webprobe-headless subdomains DOMAIN`, the `enumerate_subdomains` agent tool
+and the desktop's site-map item **Engagement tools > Find subdomains** work
+like subfinder plus httpx:
+1. Names come from certificate-transparency logs: Cert Spotter (paged) and
+   crt.sh. Names from `--wordlist` are added.
+2. Each name is resolved.
+3. Resolving names are asked for `/` over HTTPS, then HTTP, for status and
+   page title.
+
+**The domain is sent to Cert Spotter and crt.sh.** Nothing else goes to a
+third party; the probes go to the subdomains themselves. Options:
+- `--alive` lists only names that serve HTTP
+- `--no-probe` and `--no-resolve` skip steps 3 and 2
+- `--threads N` (default 32)
+- `--json`
+
+The agent tool refuses an out-of-scope domain and drops probe results for
+sites outside scope.
+
+## Recon pipeline
+
+`webprobe-headless recon DOMAIN|URL`, the `recon` agent tool and the
+desktop's site-map item **Engagement tools > Recon this site** chain the
+recon tools the way a subfinder | httpx | wappalyzer | linkfinder |
+feroxbuster pipeline does:
+1. For a domain, subdomains come from certificate-transparency logs and are
+   resolved and probed, as in `subdomains`. `--no-subdomains` probes only
+   the domain itself. A URL skips this step.
+2. Each live site (up to `--max-hosts`, default 50; 8 at once, `--threads`)
+   has its page fetched. Technologies are fingerprinted from the page and
+   its same-site scripts, and the page and up to 20 scripts are read for
+   endpoints and masked secrets.
+3. With `--discover`, each site gets a quick content pass: the 700
+   commonest directory names and 300 commonest file names from the bundled
+   lists, two levels deep, capped at `--discover-max-requests` (default
+   2000; 0 means no cap). The desktop item always runs this pass.
+
+**A domain is sent to Cert Spotter and crt.sh**, as in `subdomains`; a URL
+sends nothing to a third party. The agent tool refuses an out-of-scope
+target and looks only at live sites in scope. `--json` prints the whole
+report.
+
+## Content discovery inside a scan
+
+The crawl setting **Discover content before crawling** (WebProbe; not in
+Burp, so off by default) runs a quick content pass, the same one `recon
+--discover` uses (up to 4,000 requests per origin), on each start URL's
+origin after the start URLs are crawled. Each hit the crawl has not
+covered yet is crawled statically, and what that finds is audited with
+the rest. Pages that nothing links to, such as an unlinked `/admin/`, then
+get audited too. Where to set it:
+- desktop: the scan configuration editor, under the crawl options
+- `webprobe-headless scan --discover-content`
+- the agent's `settings_set` tool, with `discover_content`
+
+It is saved in the project as `crawl_discover_content`.
+
+A second WebProbe crawl setting, **Guess hidden parameters before
+auditing** (off by default), runs the `params` engine on each distinct
+successful GET page the crawl found: up to 50 pages, and up to 400
+requests per page, with the bundled 6,453 names. For a page where names
+are found, the page is fetched again with those names added (value `1`),
+and that request is audited as an item of its own, so the hidden
+parameters get insertion points. Where to set it:
+- desktop: the same crawl options
+- `webprobe-headless scan --discover-params`
+- `settings_set` with `discover_params`
+
+It is saved in the project as `crawl_discover_params`.
+
+A third WebProbe crawl setting, **Extended link discovery** (off by
+default), makes the static crawl follow more than href, src and action
+links, as Katana, gospider and hakrawler do:
+- `srcset`, `data-src`, `data-href`, `data-url`, `data-action`,
+  `data-endpoint`, `data-api`, `poster` and `<object data>` attributes;
+- framework and legacy URL attributes: AngularJS `ng-href`/`ng-src`,
+  Angular `routerlink`, SVG `xlink:href`, `background`, `lowsrc`,
+  `longdesc`, `cite`, `ping`, `manifest`, `codebase` and `archive`;
+- paths and URLs left in HTML comments (`<!-- moved: /old/search.php -->`);
+- client-side routes from single-page-app router tables (Angular and Vue
+  `{ path: 'users/list' }`, React Router `<Route path="/users">`); routes
+  with parameters or wildcards are skipped;
+- endpoints quoted in script files and inline scripts (`fetch('/api/…')`);
+- `sourceMappingURL` comments;
+- URL strings in JSON answers;
+- well-known files, once per origin: security.txt, humans.txt, OpenID and
+  OAuth metadata, `openapi.json`, `swagger.json`, `/v2/api-docs`,
+  `/v3/api-docs`, `/api-docs`, `manifest.json`, `crossdomain.xml` and
+  `clientaccesspolicy.xml`. Each is kept only when its Content-Type is
+  right, so a catch-all page does not add them all.
+
+In the browser crawl (Chromium, Obscura or Lightpanda), each page also gets
+crawlergo-style event triggering. The events that inline `on*` handlers
+listen for are fired (mouseover, focus, change, keyup and so on; never
+click or submit, which the click and form passes cover). Every visible
+field gets focus, input, keyup, change and blur, with `webprobe` typed
+into empty ones. URLs the page hands to `window.open`,
+`history.pushState`/`replaceState` or `location.assign`/`replace` are
+recorded and queued instead of followed, and the requests the handlers send
+are captured. The page is then reloaded, so the form and click passes start
+clean. The browser crawl also reads the responses it receives (scripts
+included) the way the static extended crawl does, and loads what they name.
+So a route found only in a router table is opened in the browser, where its
+view sends its own requests, and those are audited. Page timers are fast-forwarded,
+as crawlergo does: `setTimeout` waits at most 50 ms and `setInterval`
+repeats at most every 200 ms. So a request a page delays by seconds is sent
+while the crawl is still watching. Engines that cannot inject a script
+before the page's own keep real timers.
+
+Where to set it:
+- desktop: the crawl options
+- `webprobe-headless scan --extended-crawl`
+- `settings_set` with `extended_crawl`
+
+It is saved in the project as `crawl_extended_links`.
+
+## Leaving checks out
+
+`webprobe-headless scan --list-checks` prints every check id with its scope
+and issue name. `--disable-check ID` (repeatable, or comma-separated; the
+`active.`/`passive.` prefix may be left off) leaves a check out of the run.
+The agent's `settings_set` takes the same ids as `disabled_checks`, which
+replaces the list (`[]` runs every check). In the desktop app, use the
+check list in the scan configuration.
+
+On most hosts, Burp's client-side desync check (`client-side-desync`) holds
+one connection for its 62 s pause, so no scan finishes in less than about a
+minute. For a quick or CI scan that can leave the check out,
+`--disable-check client-side-desync` takes the time back. On 5 BurpSy URLs
+the scan went from 66 s to 0.6 s, with the same issues.
+
+## Time-based probes beside other requests
+
+While a time-based probe (SQL, OS command or code injection by delay)
+waits for its answer, Burp sends nothing else to that host, so load cannot
+skew the measurement. WebProbe does the same by default. On a target that
+answers quickly, that wait is most of a scan's time. To let the host's
+other scan requests run beside the probes, set:
+- desktop: scan configuration, "Time-based probes beside other requests"
+- `webprobe-headless scan --parallel-timing`
+- `settings_set` with `parallel_timing`
+
+It is saved in the project as `parallel_timing`. On 40 BurpSy URLs with
+extra checks, the scan took 48 s instead of 113 s, with the same 101 issues.
+Leave it off for a slow, loaded or fragile target, where concurrent load
+can hide or fake a delay.
+
+## TLS protocol versions (extra check)
+
+With extra checks on (`--extra-checks`, `settings_set extra_checks`, or the
+desktop scanner setting), each HTTPS host is also probed for TLS 1.0 and
+TLS 1.1, deprecated by RFC 8996. The probe sends a ClientHello offering only
+the version under test and reads the version of the ServerHello, so no
+handshake is completed. It goes through the configured upstream proxy, as
+the certificate check does. A host that accepts either version is reported
+as "Deprecated TLS protocol version supported" (Low, Certain). Its id is
+`active.tls-deprecated-protocol`. Burp does not have this check.
+
+## Wider passive rules (extra checks)
+
+With extra checks on, three passive checks also report cases Burp's rule
+reads otherwise (hidden without extra checks, so a default scan matches
+Burp):
+
+- "Content type is not specified" for a `Content-Type` header with an
+  empty value on a response with a body.
+- "Multiple content types specified" for one `Content-Type` value that
+  lists several media types separated by commas.
+- "Session token in URL" for a `sid` query parameter whose value looks
+  like a token (8 or more letters, digits, `-`, `_` or `.`, with both
+  letters and digits).
+- "Content security policy: allows form hijacking" for a policy with no
+  `form-action` directive whose `default-src` would otherwise cover it.
+  Burp's rule lets `default-src` stand in, but `form-action` does not fall
+  back to `default-src` (CSP Level 3), so forms may still post anywhere.
+
+## Client-side template injection in the browser (extra check)
+
+With `--extra-checks` (or Settings > Scanner > "WebProbe extra checks"),
+the browser navigation that DOM analysis already makes carries a template
+marker, `{{A*B}}X{{!wp}}Y` with random operands and tokens. One copy goes in
+the URL fragment, and a second, different one is appended to each existing
+query value. After the page has run its scripts, WebProbe reads the
+rendered text:
+
+- The product A*B means an expression engine (AngularJS-style) evaluated
+  the marker. This is reported as "Client-side template injection" (High,
+  Firm).
+- `XY` side by side means a logic-less engine (Mustache, Handlebars) removed
+  the `{{!wp}}` comment. This is reported Tentative, since a sanitizer that
+  strips whole `{{...}}` spans would look the same.
+
+Either sign counts only when the server's response to that navigation does
+not already contain it. A query marker in a page with an AngularJS `ng-app`
+scope is left to Burp's own check (`burp.Zrmh`), which covers input the
+server echoes there, so the two checks never report the same page. The
+check id is `active.dom-template-injection`. It adds no request and no
+navigation, and without extra checks the URL is the same as Burp's.
+
+## gRPC fields as insertion points (extra checks)
+
+Burp has no gRPC insertion points. With `--extra-checks`, WebProbe audits a
+gRPC request (`application/grpc` or `application/grpc+...`, one
+uncompressed message) through a JSON view of its protobuf message, so
+every point check runs against its fields. Each field is a JSON member
+named by its field number (`"1"`; `"1~2"` for a repeated field's second
+value):
+- text becomes a string;
+- a nested message becomes an object;
+- a varint becomes a number;
+- other wire types become tagged objects (`{"$fixed32": n}`,
+  `{"$fixed64": n}`, `{"$hex": "..."}`).
+
+Every probe is encoded back into protobuf, framed and sent as gRPC with
+the original content type, so the server only sees gRPC. The checks read
+the reply as text: `grpc-status`, the decoded `grpc-message` trailer and
+the reply's messages decoded without a schema. A payload in a numeric
+field turns that field into a string, as a JSON insertion point does.
+
+Issues found this way show the JSON view as their request; the
+`Content-Type` names the view
+(`application/x-webprobe-grpc-view+json; grpc=<original type>`).
+Without `--extra-checks`, gRPC requests are audited as they are, as Burp
+does. gRPC-Web, compressed messages and streams of several messages are
+not viewed.
+
+## In-band server-side request forgery (extra check)
+
+Burp finds SSRF out of band, through a Collaborator ("Out-of-band resource
+load"). With extra checks on, WebProbe also looks for it in band, with no
+Collaborator. A parameter that carries a URL, or whose name says it does
+(`url`, `src`, `link`, `image`, `callback` and so on), is set to a URL of the
+target itself:
+- first under the target's own host name;
+- then under loopback spellings that slip past filters refusing only
+  `127.0.0.1` and `localhost`: `0.0.0.0`, `127.1`, `[::1]` and `2130706433`.
+
+The page pointed at is the target's `/robots.txt`, or else its home page.
+When the original URL's path ends in a file extension (`logo.png`), a
+made-up path with the same extension (`/qhzkxwbtla.png`) is tried first.
+This catches fetchers that take only image URLs on targets that answer any
+path with a page of their own. If a line of it that the original response lacked comes back (also inside a
+JSON string), the issue is reported as "Server-side request forgery
+(in-band)" (High, Firm). Its id is `active.ssrf-in-band`.
+
+Limits:
+- A fetcher that accepts only certain paths is found only when the target
+  answers a made-up path with that extension with a 2xx page.
+- A fetcher that returns nothing of what it fetched (blind SSRF) still needs
+  the Collaborator check.
+
+## API scans with a Postman-style workspace
+
+`webprobe-headless scan --api-definition FILE` is Burp's API-only scan. Each
+operation of an OpenAPI or Swagger document (JSON or YAML), a Postman
+collection (v2.0 or v2.1), a SOAP WSDL, or a file of `curl` commands
+becomes a request. For `curl`, one request is made per command, and
+backslash line continuations are understood. The options read are `-X`,
+`-H`, `-d` and its `--data-*` forms, `--json`, `-F`, `-u`, `-b`, `-A`,
+`-e`, `-G` and `-I`; others are ignored. Each request is
+sent for its baseline and audited. The desktop app has the same scan:
+Dashboard > New scan > API-only scan. Agents have it as the `api_scan_start`
+tool, and `api_operations` lists the operations without sending anything.
+
+Around the definition, a workspace sets up what a tester would set up in
+Postman:
+
+- **Variables.** `{{name}}` anywhere in a request (URL, headers, body, auth)
+  is replaced when the request is sent. Postman's dynamic variables also
+  work: `{{$guid}}`, `{{$randomUUID}}`, `{{$timestamp}}`,
+  `{{$isoTimestamp}}`, `{{$randomInt}}`, `{{$randomEmail}}`. A name no
+  variable answers is left as it is and listed in the log.
+- **Auth.** Bearer token, Basic, an API key in a header or the query
+  string, cookies, or a JWT signed for each request, with a JSON payload
+  whose variables are resolved first, so `"iat": {{$timestamp}}` is fresh
+  each time. HS256, HS384 and HS512 take a shared secret; RS256, RS384,
+  RS512, PS256, PS384, PS512, ES256 and ES384 take a PEM private key
+  (PKCS#8, or PKCS#1 for RSA) in `secret`. It is applied to every
+  request. Its values may use variables. A
+  collection's own auth, and a folder's or request's, is used when the
+  workspace sets none. A request's `noauth` is kept.
+- **Bulk parameters.** `name=value` or `name:value` lines. Each sets that
+  parameter wherever it appears: the query string, a form body, or a JSON
+  body at any depth. A line starting with `//` or `#` is off.
+- **Bulk headers.** `Name: value` lines, added to every request.
+- **Pre-request and post-response scripts**, in part of Postman's `pm`
+  API. The workspace's scripts run first, then the collection's, then the
+  folders', then the request's own, in definition order. A variable a
+  script sets reaches every request after it, so a login's post-response
+  script can hand its token on. The scripts understand:
+  - `pm.environment`, `pm.variables`, `pm.collectionVariables` and
+    `pm.globals`: `.get`, `.set`, `.unset`, `.has`, `.replaceIn`;
+  - the old `postman.setEnvironmentVariable` family;
+  - `pm.response.json()` (with `.a.b[0]` after it), `.text()`, `.code`,
+    `.status` and `.headers.get()`;
+  - `responseBody`;
+  - `pm.request.headers` `.add`, `.upsert`, `.remove` and `.get`;
+  - `const`, `let` and `var`, template strings, `+`, `===`, `&&`, `||`
+    and `? :`;
+  - `btoa`, `atob`, `encodeURIComponent`, `JSON.parse`, `JSON.stringify`,
+    `Date.now()`, `new Date().toISOString()`, `Math.*` and
+    `crypto.randomUUID()`.
+
+  Not run: `pm.sendRequest`, `if`, loops and functions. A statement that
+  is not understood is skipped and named in the log.
+- **Tests.** `pm.test("name", function () { ... })`, or an arrow
+  function, runs, and its result goes to the log as `PASS`, `FAIL` (with
+  the assertion's message) or `NOT RUN` (a statement in it was not
+  understood). A summary line follows the results. The assertions
+  understood are:
+  - `pm.expect(x)` with chai's chain words, `.not` and `.and`, then
+    `.eql`/`.equal`, `.include`/`.contain`, `.above`, `.below`, `.least`,
+    `.most`, `.oneOf`, `.property`, `.a`/`.an`, `.lengthOf`, `.match`,
+    `.true`, `.false`, `.null`, `.exist`, `.ok` and `.empty`;
+  - `pm.response.to.have.status(200 | "OK")`, `.header(name[, value])`,
+    `.body(text)`, `.jsonBody([path[, value]])`, and
+    `pm.response.to.be.ok`, `.success`, `.error`, `.clientError`,
+    `.serverError`, `.notFound`, `.unauthorized`, `.forbidden` and
+    `.json`.
+
+  With `--api-fail-on-test`, the run ends with exit code 5 when a test
+  failed. It is checked after the reports are written, and before
+  `--fail-on`. `api_scan_start` returns the results under `tests`.
+  `--junit FILE` writes the results as a second test suite,
+  `webprobe-api-tests`, one case per test (failed tests fail, tests that
+  did not run are skipped), after the `webprobe` suite of issues.
+- **Operations left out**, by name.
+
+| Option | What it does |
+| --- | --- |
+| `--api-workspace FILE` | The workspace as JSON (below). The desktop app saves the same file. |
+| `--api-env FILE` | A Postman environment export, or a JSON object of names to values. Repeatable. |
+| `--api-var NAME=VALUE` | One variable. Repeatable. |
+| `--api-var-env NAME=ENVVAR` | One variable read from an environment variable, so a secret stays off the command line. |
+| `--api-list` | Print the operations' names (`off` after a left-out one) and exit. |
+| `--api-fail-on-test` | Exit with code 5 when a `pm.test` failed. |
+
+Later options win: the workspace, then each `--api-env`, then each
+`--api-var` and `--api-var-env`. All of them win over a Postman
+collection's own variables.
+
+```json
+{
+  "variables": [{"name": "user", "value": "alice", "enabled": true}],
+  "auth": {"type": "bearer", "token": "{{token}}"},
+  "params": "page=1\nuser_id={{uid}}",
+  "headers": "X-Tenant: acme",
+  "pre_request_script": "pm.request.headers.add({key: 'X-Ts', value: Date.now() + ''})",
+  "post_response_script": "",
+  "disabled": ["DELETE /users/{id}"]
+}
+```
+
+The other auth types are `{"type": "basic", "username": ..., "password":
+...}`, `{"type": "api_key", "name": "X-Api-Key", "value": ..., "in_query":
+false}` and `{"type": "jwt", "algorithm": "HS256", "secret": ..., "secret_base64":
+false, "payload": "{...}", "prefix": "Bearer"}` (for RS/PS/ES algorithms
+`secret` holds the PEM private key), `{"type": "cookie",
+"cookies": "sid={{sid}}; lang=en"}` and `{"type": "none"}`. Secrets in a workspace file are stored in
+plain text.
+
+### Refreshing an expired credential
+
+A token that expires while the audit runs is refreshed. The audit starts
+from the requests the workspace sent, each carrying the credential its auth
+gave then. While it runs:
+
+- A scanner request that carries a credential this scan issued is sent
+  with the current one. A request that carries none, or one the scan never
+  issued (a check that removed or forged it), is left alone.
+- A refused request (401, or the statuses in `on_status`) that carried the
+  current credential runs the login operations again and is sent once
+  more with the new credential. An endpoint that refuses the new
+  credential too refuses for another reason, and is not refreshed for
+  again. A login that gives the same credential back, or a refusal within
+  a second of a refresh, does not log in again. An audit logs in at most
+  200 times.
+- With `every_secs`, the scan also logs in again, or re-signs a JWT, that
+  often.
+
+The login operations are those named in `operations`, or else those whose
+own post-response script sets a variable the auth uses (`{{token}}` set by
+`pm.environment.set("token", ...)`). A header credential (`Authorization`,
+an API key header) and the cookies of a cookie auth are refreshed; an API
+key in the query string is not.
+
+```json
+"session": {"operations": ["POST login"], "on_status": [401, 403], "every_secs": 0, "off": false}
+```
+
+## API checks (extra checks)
+
+With extra checks on, three API checks in the manner of Akto's OWASP API
+Top 10 tests run on every audited request (one of them passively).
+
+- **API authentication not enforced** (`active.api-auth-not-enforced`,
+  Medium):
+  - It applies to a request that carries credentials in a header and no
+    cookie. The headers are `Authorization`, or an API-key header such as
+    `X-Api-Key`, `X-Auth-Token` or `X-Access-Token`.
+  - The request is sent again without them. A successful answer that
+    matches the original (same status, and the same JSON keys or a length
+    within a tenth) is reported.
+  - A made-up credential is also tried. When it is refused (401 or 403),
+    the server checks credentials only when they are given, and the issue
+    is Firm. Otherwise the operation may be meant to be public, and the
+    issue is Tentative.
+- **Sensitive fields in API response** (`passive.api-sensitive-fields`,
+  Low, Firm, passive): a successful JSON response that fills in fields
+  that should not leave the server, at any depth. Examples are
+  `password`, `password_hash`, `client_secret`, `private_key`, `ssn`,
+  `cardNumber`, `cvv` and `reset_token`. Masked values (`***`) do not
+  count. The JSON paths are listed. This is Akto's "excessive data
+  exposure" (OWASP API3).
+- **Older API version still served** (`active.api-old-version`, Low,
+  Firm):
+  - It applies to a path with a version segment (`/api/v3/...`).
+  - The three versions below the current one are tried. One that succeeds,
+    while a made-up `v987` does not, is reported.
+  - It runs once per host and path prefix.
+
+## Connection reuse
+
+By default every scan, Repeater and Intruder request opens its own
+connection, as Burp's does (`http.http1.enable_keep_alive` is off). To reuse
+HTTP/1 connections, which matters for a remote HTTPS target or one that
+limits new connections, set it:
+- desktop: Settings, Network, HTTP, "Use keep-alive for HTTP/1 if the server supports it"
+- `webprobe-headless --keep-alive proxy|scan ...` (or the same key in a
+  `--config-file`)
+- `settings_set` with `keep_alive`
+
+On a one-URL scan of a local target it cut 435 connections to 40, with the
+same issues.
+
+## Not covered yet
+
+`logger_rows` reads the tool traffic a window-less instance keeps (the last
+5000 exchanges); in the desktop app the Logger tab holds them and the tool
+returns none. `intruder_attack` runs all four attack types with up to 64 payloads a set,
+given as literal lists or built by `payload_generators` (dates, ECB block shuffler, illegal Unicode, whole numbers, brute
+forcer, character blocks, null payloads, list, case modification, custom
+iterator, character substitution, username generator, character frobber,
+bit flipper, copy other payload, and recursive grep with a `max_requests`
+bound and one extract rule), with `payload_processing`
+rules (prefix, suffix, match and replace, substring, case, hash, encode,
+skip, unique) applied to every list made ahead. Runtime file payloads, the
+rules that reach a Collaborator server or an extension, and concurrent
+requests are not offered through it (requests go one at a time, with an
+optional `delay_ms` between them).
+
+## The tools
+
+| Tool | What it does |
+|---|---|
+| `add_hint` | Record a strategic hint for the planner. |
+| `add_intent` | Emit one exploration intent (a direction, not a finished test). Batch the highest-value directions in one call. |
+| `bcheck_import` | Add a BCheck script to the scanner. Returns Burp's load status and any errors. |
+| `ca_certificate` | The proxy's CA certificate as PEM, for a client or browser to trust. |
+| `collaborator_interactions` | The DNS, HTTP and SMTP interactions seen so far for the given payload ids. |
+| `collaborator_payload` | A fresh Collaborator payload (a host name to plant in a request). Needs a Collaborator server configured; returns its id for collaborator_interactions. |
+| `compare` | Compare two history exchanges by status, length and body bytes. |
+| `bypass_forbidden` | 401/403 bypass testing (403 Bypasser style): path tricks, override headers and methods on a forbidden URL. |
+| `cookie_jar_clear` | Remove every cookie from the jar. |
+| `cookie_jar_list` | The session cookie jar: every cookie, and which tools update and use it. |
+| `cookie_jar_set` | Store a cookie in the jar from a Set-Cookie header value, as if host had sent it. |
+| `crawl_start` | Queue a crawl (site-map discovery, no auditing) from one or more URLs. Returns the task id. |
+| `decode` | Run Decoder operations (comma-separated, e.g. base64-decode,url-decode) over input. |
+| `discover_content` | Content discovery (Burp's Discover content, feroxbuster-style): brute-force files and directories under a URL with word lists, skip soft 404s, walk directories in parallel, follow links, and add hits to the site map. Runs to the end and returns the results. |
+| `discover_params` | Hidden parameter discovery (x8 / Param Miner style) on a URL or a history item; returns each name with what changed. |
+| `discover_vhosts` | Virtual-host discovery (gobuster vhost style): names under a domain whose answer differs from a made-up name's. |
+| `encode` | Run Decoder encode operations (comma-separated, e.g. base64-encode,url-encode) over input. |
+| `enumerate_subdomains` | Subdomains from certificate-transparency logs, resolved and probed (subfinder / httpx style). Sends the domain to Cert Spotter and crt.sh. |
+| `exchange_read` | Read one proxy exchange by id (bounded, redacted). |
+| `extension_list` | The loaded extensions: name, kind, source, whether enabled, and their last error lines. |
+| `extension_load` | Load an extension and wait for it to start: a Montoya .jar (kind java), a WebProbe API executable's command line (kind process) or an extension.toml (kind wasm). Refused unless the process was started with --allow-extension-load. |
+| `extension_unload` | Unload a loaded extension by name; its unloading handlers run first. |
+| `findings_write` | Write one issue into WebProbe's Issues list, citing history exchange ids this task touched. |
+| `fuzz` | Keyword fuzzing (ffuf style) with matchers, filters and auto-calibration. |
+| `get_worker_output` | The last result a worker wrote for one intent. |
+| `graph_overview` | The whole task situation: goals and states, open/running/done intents, recent facts and findings. |
+| `history_annotate` | Set or clear the comment and highlight of one proxy history item. |
+| `history_list` | Proxy history rows in task scope, newest first, metadata only. |
+| `history_read` | One proxy history item in full and unredacted: the request and the response as text, or as base64 with base64 true. max_bytes bounds each. |
+| `history_rows` | Proxy history as JSON, newest first, whatever the call's origins: id, time, method, host, port, path, status, sizes, comment and highlight. q keeps rows whose host or path contains it. |
+| `history_search` | Search request and response text across proxy history in task scope. |
+| `identify_technologies` | Technology fingerprinting (Wappalyzer style) from an origin's captured responses or fetched URLs. |
+| `intercept_list` | Held intercept items: id, host, port, kind, method, URL and size. |
+| `intercept_release` | Forward or drop held items. With id, one item (optionally with an edited message); without id, all held items. |
+| `intercept_set` | Turn request/response interception on or off. |
+| `intruder_attack` | Run a small Intruder attack against one template (sniper, battering ram, pitchfork or cluster bomb); each request counts against the send budget. |
+| `issue_read` | One issue in full: detail, confidence, and the evidence requests and responses (each bounded). |
+| `issue_set_false_positive` | Mark an issue as a false positive, or clear the mark. |
+| `issues_list` | Issues currently in WebProbe's Issues list. |
+| `js_recon` | Endpoints and masked secrets in an origin's captured scripts and pages, or in fetched URLs and their scripts. |
+| `list_assets` | Hosts seen in proxy history and their request counts. |
+| `list_facts` | Facts recorded by workers, newest first. |
+| `list_findings` | All confirmed findings in this task. |
+| `logger_rows` | What the tools sent (Repeater, Intruder, Scanner, extensions, the API's own sends), oldest first: the last 5000 exchanges a window-less instance keeps for the Logger. In the desktop app the Logger tab collects them, so this is empty there. tool and host filter; with messages true each row carries its request and response text. |
+| `node_detail` | Full detail and evidence for one graph node. |
+| `options_export` | The project settings WebProbe models, as Burp's project options JSON (proxy listener, HTTP, match and replace, scope, interception rules, response modification, sessions, timeouts, hostname resolution overrides, traffic logging files). paths narrows it, e.g. ["proxy.match_replace_rules"]. |
+| `options_import` | Apply Burp project options JSON to this session. Only the keys present change. Returns the event-log lines the import wrote, which name every setting that was applied, skipped or not modelled. |
+| `organizer_add` | Send a proxy history exchange to the Organizer. Returns the new item's id. |
+| `organizer_list` | The Organizer's items: id, name, tool, status, note, host and message sizes. |
+| `organizer_remove` | Delete an Organizer item. |
+| `organizer_update` | Change an Organizer item's note or status (NEW, IN_PROGRESS, POSTPONED, DONE, IGNORED). |
+| `project_info` | Project name, task id and counts of history, issues, repeaters and tasks. |
+| `project_open` | Load a project file's history, issues, site map, websockets, audit log and settings into this session. |
+| `project_save` | Save the current history, issues, site map, websockets and audit log to a project file. |
+| `prove_goal` | Mark one goal met, citing the evidence node id. |
+| `proxy_start` | Start the proxy listener on 127.0.0.1, or move a running one to another port. Port 0 asks the system for a free port. Returns the port it listens on. |
+| `proxy_status` | Whether the proxy listener is running, its port, whether interception is on and how many items are held. |
+| `recon` | Subdomains, live sites, technologies, endpoints, secrets and (optionally) content in one run. A domain is sent to Cert Spotter and crt.sh. |
+| `record_fact` | Write one exploration fact back to the graph (summary + detail + confidence + evidence). |
+| `repeater_create` | Create a Repeater tab with a raw request. Returns the tab id. |
+| `repeater_delete` | Delete a Repeater tab by id. |
+| `repeater_list` | Open Repeater tabs and their targets. |
+| `repeater_send` | Send a raw request through the one-shot port under task scope, optionally from an existing Repeater tab. Records history. |
+| `report_finding` | Record a confirmed vulnerability with reproducible evidence. |
+| `report_write` | Write the Issues list as a report file: Burp's HTML report or XML issue export, SARIF 2.1.0, or JUnit XML. The format follows the file extension (.html, .xml, .sarif) unless format says otherwise; JUnit needs format "junit". |
+| `scan_cancel` | Cancel a task and stop its work. |
+| `scan_pause` | Pause a queued or running task. |
+| `scan_ports` | TCP port scan with service identification (RustScan style), limited to in-scope ports. |
+| `scan_remove` | Remove a finished, cancelled or queued task from the list. |
+| `scan_resume` | Resume a paused task. |
+| `scan_start` | Queue an active scan. Pass history_ids to audit captured requests, or urls to fetch and crawl them first (audit_only audits just those URLs). Returns the task id. |
+| `scan_status` | One task's progress by id, or every task when no id is given. |
+| `scanner_passive` | Run the passive checks over one exchange; sends nothing. |
+| `scope_add` | Add a Target scope rule. |
+| `scope_add_urls` | Add URLs to the Target scope as Burp's Scope tab does: one advanced rule per URL (that protocol, host and port, every file under that path), and advanced scope control turned on. Use this for a target on a non-default port: the sending tools only reach such a port through a rule that names it. |
+| `scope_list` | The task scope snapshot. |
+| `scope_remove` | Remove every scope rule whose pattern matches exactly. |
+| `send_one` | Send one exact HTTP request to an in-scope host. Pass the request as "request" (plain text, preferred) or "request_b64" (base64). Every line must end with CRLF; a bare LF inside "request" is fixed for you. |
+| `sequencer_analyze` | Sequencer's analysis of a list of tokens: count, unique tokens, entropy per character, effective alphabet, chi-square and numeric statistics. |
+| `set_constraints` | Record an operation constraint (allow or deny). |
+| `set_goals` | Add goals the task must reach. |
+| `settings_get` | Current scan speed, accuracy, extra checks, concurrency, proxy port and interception state. |
+| `settings_set` | Set scan speed (0-2), accuracy (0-2), extra checks and concurrency. |
+| `sitemap` | Unique host and path entries seen in proxy history. |
+| `target_scope_list` | The Target scope: the simple rules (scope_add, scope_remove), the advanced rules (scope_add_urls) and which of the two lists decides. |
+| `task_engine` | Read the task execution engine's state, or pause or resume every scan task at once. |
+| `tasks_list` | Scan, crawl and agent tasks with progress. |
+| `websocket_list` | WebSocket history rows, newest first: id, socket, host, direction, opcode and size. |
+| `websocket_read` | One WebSocket message by id (bounded). |
+| `websocket_send` | Open a WebSocket to an in-scope origin (WebSocket Repeater), send text messages to the server, and collect what it sends back for a short wait. The upgrade and each message count against the send budget. |

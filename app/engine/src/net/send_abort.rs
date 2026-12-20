@@ -1,0 +1,137 @@
+//! Scanner sends a stop can cut short (AR-06).
+//!
+//! A scanner request blocked on a slow server holds its thread until the
+//! read timeout, so a stopped scan, or a project switch that waits for it,
+//! could outlive the stop by that long. Each scanner send registers its
+//! socket here while it is in flight; [`abort_scanner_sends`] shuts those
+//! sockets down, and a read blocked on one returns at once. Sends of other
+//! tools are not registered.
+
+use std::collections::BTreeMap;
+use std::net::{Shutdown, TcpStream};
+
+use webprobe_support::sync::Mutex;
+
+use super::{SendContext, Shared, UpstreamConn};
+
+crate::net::tool_slot!(
+    /// The sockets of scanner sends in flight, by send number (the first
+    /// field counts sends).
+    InFlight(Mutex<(u64, BTreeMap<u64, TcpStream>)>)
+);
+
+/// Removes a send's socket from the registry when the send ends.
+pub(crate) struct InFlightSend {
+    slot: InFlight,
+    id: u64,
+}
+
+impl Drop for InFlightSend {
+    fn drop(&mut self) {
+        self.slot.lock().1.remove(&self.id);
+    }
+}
+
+/// Register the socket of a scanner send for the length of the send.
+pub(crate) fn register(
+    shared: &Shared,
+    ctx: &SendContext,
+    conn: &UpstreamConn,
+) -> Option<InFlightSend> {
+    if ctx.tool != Some("Scanner") {
+        return None;
+    }
+    let tcp = conn.tcp().try_clone().ok()?;
+    let slot: InFlight = shared.tool_state.get_or_insert();
+    let id = {
+        let mut guard = slot.lock();
+        guard.0 += 1;
+        let id = guard.0;
+        guard.1.insert(id, tcp);
+        id
+    };
+    Some(InFlightSend { slot, id })
+}
+
+/// Shut down the socket of every scanner send in flight; returns how many.
+/// A send cut this way ends with an error, as a reset connection does.
+pub fn abort_scanner_sends(shared: &Shared) -> usize {
+    let slot: InFlight = shared.tool_state.get_or_insert();
+    let guard = slot.lock();
+    for socket in guard.1.values() {
+        let _ = socket.shutdown(Shutdown::Both);
+    }
+    guard.1.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    /// A scanner send blocked on a server that never answers ends as soon
+    /// as the scanner's sends are aborted, not at the read timeout.
+    #[test]
+    fn an_abort_cuts_a_blocked_scanner_send_short() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            if let Ok((socket, _)) = listener.accept() {
+                let _ = tx.send(socket);
+            }
+        });
+        let shared = Shared::in_memory();
+        let t0 = Instant::now();
+        let send = {
+            let shared = shared.clone();
+            std::thread::spawn(move || {
+                let _tool = crate::net::tool_scope("Scanner");
+                crate::net::send_raw(
+                    &shared,
+                    "127.0.0.1",
+                    port,
+                    b"GET / HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n",
+                )
+            })
+        };
+        // The server holds the connection open and never answers.
+        let _held = rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let until = Instant::now() + Duration::from_secs(5);
+        while abort_scanner_sends(&shared) == 0 {
+            assert!(Instant::now() < until, "the send registered its socket");
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        send.join().unwrap();
+        assert!(
+            t0.elapsed() < Duration::from_secs(5),
+            "cut short, not left to the read timeout: {:?}",
+            t0.elapsed()
+        );
+        assert_eq!(abort_scanner_sends(&shared), 0, "the send deregistered");
+    }
+
+    /// Other tools' sends are not registered.
+    #[test]
+    fn only_scanner_sends_register() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let shared = Shared::in_memory();
+        let conn = UpstreamConn::Plain(
+            std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap(),
+        );
+        let repeater = {
+            let _tool = crate::net::tool_scope("Repeater");
+            SendContext::capture()
+        };
+        assert!(register(&shared, &repeater, &conn).is_none());
+        let scanner = {
+            let _tool = crate::net::tool_scope("Scanner");
+            SendContext::capture()
+        };
+        let guard = register(&shared, &scanner, &conn);
+        assert!(guard.is_some());
+        assert_eq!(abort_scanner_sends(&shared), 1);
+        drop(guard);
+        assert_eq!(abort_scanner_sends(&shared), 0);
+    }
+}

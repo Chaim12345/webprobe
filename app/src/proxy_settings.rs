@@ -8,7 +8,7 @@ use crate::App;
 use crate::feedback::{self, Level};
 use crate::intercept_rules::{InterceptRule, Kind, Operator};
 use crate::net;
-use crate::theme::{self, c};
+use crate::theme;
 
 fn heading(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).color(theme::ink()).size(14.0).strong());
@@ -39,7 +39,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
     let status = net::listener_status(&app.shared);
     const W: [f32; 7] = [62.0, 170.0, 70.0, 150.0, 90.0, 110.0, 60.0];
     egui::Grid::new("proxy_listeners")
-        .striped(true)
+        .striped(crate::ui_prefs::striped())
         .num_columns(7)
         .spacing([10.0, 3.0])
         .show(ui, |ui| {
@@ -60,14 +60,14 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
             ui.end_row();
             for (i, (addr, running, error)) in status.iter().enumerate() {
                 let row_colour = if selected == Some(i) {
-                    c(theme::ORANGE)
+                    theme::accent()
                 } else {
                     theme::ink()
                 };
                 let (word, colour) = if *running {
-                    (theme::icon::CHECK, c(theme::GOOD))
+                    (theme::icon::CHECK, crate::theme::good())
                 } else {
-                    ("stopped", c(theme::BAD))
+                    ("stopped", crate::theme::bad())
                 };
                 cell(ui, W[0], word, colour);
                 if ui
@@ -95,14 +95,8 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
                 let listener_port = addr
                     .rsplit_once(':')
                     .and_then(|(_, p)| p.parse::<u16>().ok());
-                let redirect = listener_port.and_then(|lp| {
-                    app.shared
-                        .listener_redirects
-                        .lock()
-                        .unwrap()
-                        .get(&lp)
-                        .cloned()
-                });
+                let redirect = listener_port
+                    .and_then(|lp| app.shared.listen.redirects.lock().get(&lp).cloned());
                 cell(
                     ui,
                     W[3],
@@ -130,7 +124,11 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
                 ui.end_row();
                 if let Some(err) = error {
                     ui.label("");
-                    ui.label(RichText::new(err.as_str()).size(12.0).color(c(theme::BAD)));
+                    ui.label(
+                        RichText::new(err.as_str())
+                            .size(12.0)
+                            .color(crate::theme::bad()),
+                    );
                     ui.end_row();
                 }
             }
@@ -239,11 +237,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
         {
             match (selected_port, parse_target(&target)) {
                 (Some(lp), Some(t)) => {
-                    app.shared
-                        .listener_redirects
-                        .lock()
-                        .unwrap()
-                        .insert(lp, t.clone());
+                    app.shared.listen.redirects.lock().insert(lp, t.clone());
                     feedback::toast(
                         Level::Success,
                         format!(
@@ -260,7 +254,7 @@ pub fn listeners_table(app: &mut App, ui: &mut Ui) {
             .clicked()
             && let Some(lp) = selected_port
         {
-            app.shared.listener_redirects.lock().unwrap().remove(&lp);
+            app.shared.listen.redirects.lock().remove(&lp);
         }
     });
     ui.data_mut(|d| {
@@ -277,44 +271,74 @@ pub fn parse_target(text: &str) -> Option<(String, u16)> {
     (!host.is_empty()).then(|| (host.to_string(), port))
 }
 
-/// Burp's "Import / export CA certificate" and "Regenerate CA certificate".
-pub fn ca_buttons(app: &mut App, ui: &mut Ui) {
-    heading(ui, "CA certificate");
-    ui.label(RichText::new("Each installation has its own CA certificate, used to sign the per-host certificates of intercepted TLS connections.").size(12.5).color(theme::ink_dim()));
-    let dir_id = egui::Id::unique("proxy_ca_export_dir");
+/// #1038: where the CA export folder is kept, one value for Proxy settings
+/// and Discover alike.
+pub(crate) fn ca_export_dir_id() -> egui::Id {
+    egui::Id::unique("proxy_ca_export_dir")
+}
+
+/// #1038: the folder CA exports go to, one value shared by Proxy settings
+/// and Discover; the working directory until the user types another.
+pub(crate) fn ca_folder_field(ui: &mut Ui) -> String {
+    let dir_id = ca_export_dir_id();
     let mut dir: String = ui.data_mut(|d| d.get_temp(dir_id)).unwrap_or_else(|| {
         std::env::current_dir()
             .map(|d| d.display().to_string())
             .unwrap_or_else(|_| ".".into())
     });
-    ui.horizontal(|ui| {
-        ui.label(RichText::new("Folder").size(12.0).color(theme::ink_faint()));
-        ui.add(
-            egui::TextEdit::singleline(&mut dir)
-                .desired_width(300.0)
-                .font(egui::TextStyle::Monospace),
-        );
-        let save = |name: &str, bytes: &[u8]| {
-            let path = std::path::Path::new(dir.trim()).join(name);
-            match std::fs::write(&path, bytes) {
-                Ok(()) => feedback::toast(
+    ui.label(RichText::new("Folder").size(12.0).color(theme::ink_faint()));
+    ui.add(
+        egui::TextEdit::singleline(&mut dir)
+            .desired_width(300.0)
+            .font(egui::TextStyle::Monospace),
+    );
+    ui.data_mut(|d| d.insert_temp(dir_id, dir.clone()));
+    dir
+}
+
+/// Write one CA export off the UI thread (a stalled network folder must not
+/// freeze the window), then toast and log the outcome.
+pub(crate) fn export_ca(app: &App, dir: &str, name: &'static str, bytes: Vec<u8>) {
+    let shared = app.shared.clone();
+    let dir = dir.to_string();
+    webprobe_core::util::spawn_contained("ca-export", move || {
+        match webprobe_core::ca_export::write_ca(&dir, name, &bytes) {
+            Ok(path) => {
+                shared.log(&format!("CA certificate exported to {}", path.display()));
+                feedback::toast(
                     Level::Success,
                     format!("CA certificate written to {}", path.display()),
-                ),
-                Err(e) => feedback::toast(
-                    Level::Error,
-                    format!("Could not write {}: {e}", path.display()),
-                ),
+                );
             }
-        };
+            Err(e) => feedback::toast(Level::Error, e.to_string()),
+        }
+        shared.wake();
+    });
+}
+
+/// Burp's "Import / export CA certificate" and "Regenerate CA certificate".
+pub fn ca_buttons(app: &mut App, ui: &mut Ui) {
+    heading(ui, "CA certificate");
+    ui.label(RichText::new("Each installation has its own CA certificate, used to sign the per-host certificates of intercepted TLS connections.").size(12.5).color(theme::ink_dim()));
+    ui.horizontal(|ui| {
+        let dir = ca_folder_field(ui);
         if ui.button("Export certificate (PEM)").clicked() {
-            save("webprobe-ca.pem", app.shared.mitm.ca_pem().as_bytes());
+            export_ca(
+                app,
+                &dir,
+                webprobe_core::ca_export::PEM_NAME,
+                app.shared.mitm.ca_pem().as_bytes().to_vec(),
+            );
         }
         if ui.button("Export certificate (DER)").clicked() {
-            save("webprobe-ca.der", app.shared.mitm.ca_der().as_ref());
+            export_ca(
+                app,
+                &dir,
+                webprobe_core::ca_export::DER_NAME,
+                app.shared.mitm.ca_der().to_vec(),
+            );
         }
     });
-    ui.data_mut(|d| d.insert_temp(dir_id, dir));
     ui.horizontal(|ui| {
         if ui.button("Regenerate CA certificate").clicked() {
             match crate::tls::default_ca_dir() {
@@ -343,20 +367,26 @@ pub fn ca_buttons(app: &mut App, ui: &mut Ui) {
                 .size(12.0)
                 .color(theme::ink_faint()),
         );
-        ui.add(
-            egui::TextEdit::singleline(&mut cert_path)
-                .hint_text("ca.pem or ca.der")
-                .desired_width(220.0),
+        crate::file_chooser::path_field(
+            ui,
+            "ca_import_cert",
+            &mut cert_path,
+            "ca.pem or ca.der",
+            250.0,
+            crate::file_chooser::Mode::Open,
         );
         ui.label(
             RichText::new("Private key")
                 .size(12.0)
                 .color(theme::ink_faint()),
         );
-        ui.add(
-            egui::TextEdit::singleline(&mut key_path)
-                .hint_text("key.pem (PKCS#8)")
-                .desired_width(220.0),
+        crate::file_chooser::path_field(
+            ui,
+            "ca_import_key",
+            &mut key_path,
+            "key.pem (PKCS#8)",
+            250.0,
+            crate::file_chooser::Mode::Open,
         );
         let ready = !cert_path.trim().is_empty() && !key_path.trim().is_empty();
         if ui
@@ -401,7 +431,7 @@ pub fn ca_buttons(app: &mut App, ui: &mut Ui) {
 /// switchable) and "TLS pass through" host list.
 pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
     heading(ui, "Response interception rules");
-    let mut r = app.shared.response_rules.lock().unwrap().clone();
+    let mut r = app.shared.intercept.response_rules.lock().rules().clone();
     let before = r.clone();
     ui.checkbox(
         &mut r.enabled,
@@ -446,12 +476,160 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
         }
     });
     if r != before {
-        *app.shared.response_rules.lock().unwrap() = r;
+        *app.shared.intercept.response_rules.lock() =
+            crate::net::CompiledResponseInterceptRules::new(r);
+    }
+    ui.add_space(8.0);
+    heading(ui, "Response modification rules");
+    ui.label(
+        RichText::new("Automatically modify HTML responses on their way to the browser.")
+            .size(12.5)
+            .color(theme::ink_dim()),
+    );
+    {
+        let before = crate::net::response_modification(&app.shared);
+        let mut m = before;
+        ui.checkbox(
+            &mut m.unhide_hidden_form_fields,
+            "Unhide hidden form fields",
+        );
+        ui.indent("response_mod_highlight", |ui| {
+            ui.add_enabled(
+                m.unhide_hidden_form_fields,
+                egui::Checkbox::new(
+                    &mut m.highlight_unhidden_fields,
+                    "Prominently highlight unhidden fields",
+                ),
+            );
+        });
+        ui.checkbox(
+            &mut m.enable_disabled_form_fields,
+            "Enable disabled form fields",
+        );
+        ui.checkbox(
+            &mut m.remove_input_field_length_limits,
+            "Remove input field length limits",
+        );
+        ui.checkbox(
+            &mut m.remove_javascript_form_validation,
+            "Remove JavaScript form validation",
+        );
+        ui.checkbox(&mut m.remove_all_javascript, "Remove all JavaScript");
+        ui.checkbox(&mut m.remove_object_tags, "Remove <object> tags");
+        ui.checkbox(
+            &mut m.convert_https_links_to_http,
+            "Convert HTTPS links to HTTP",
+        );
+        ui.checkbox(
+            &mut m.remove_secure_flag_from_cookies,
+            "Remove secure flag from cookies",
+        );
+        if m != before {
+            crate::net::set_response_modification(&app.shared, m);
+        }
+    }
+    ui.add_space(8.0);
+    heading(ui, "Redirections");
+    ui.label(
+        RichText::new(
+            "The types of redirection the tools understand when they follow redirections.",
+        )
+        .size(12.5)
+        .color(theme::ink_dim()),
+    );
+    {
+        let before = crate::net::redirections(&app.shared);
+        let mut r = before;
+        ui.checkbox(
+            &mut r.understand_3xx_status_code,
+            "3xx status code with Location header",
+        );
+        ui.checkbox(&mut r.understand_refresh_header, "Refresh header");
+        ui.checkbox(&mut r.understand_meta_refresh_tag, "Meta refresh tag");
+        ui.checkbox(&mut r.understand_javascript_driven, "JavaScript-driven");
+        ui.checkbox(
+            &mut r.understand_any_status_code_with_location_header,
+            "Any status code with Location header",
+        );
+        if r != before {
+            crate::net::set_redirections(&app.shared, r);
+        }
+    }
+    ui.add_space(8.0);
+    heading(ui, "Miscellaneous");
+    {
+        let before = crate::net::incoming_request_edits(&app.shared);
+        let mut m = before;
+        ui.checkbox(
+            &mut m.strip_proxy_headers,
+            "Strip Proxy-* headers in incoming requests",
+        );
+        ui.checkbox(
+            &mut m.remove_unsupported_encodings,
+            "Remove unsupported encodings from Accept-Encoding headers in incoming requests",
+        );
+        ui.checkbox(
+            &mut m.suppress_error_messages,
+            "Suppress WebProbe error messages in browser",
+        );
+        ui.checkbox(
+            &mut m.connection_close_on_responses,
+            "Set \"Connection: close\" on responses",
+        );
+        ui.checkbox(
+            &mut m.disable_logging,
+            "Don't send items to Proxy history or live tasks",
+        );
+        ui.checkbox(
+            &mut m.disable_out_of_scope_logging,
+            "Don't send items to Proxy history or live tasks, if out of scope",
+        );
+        ui.checkbox(
+            &mut m.http10_to_server,
+            "Use HTTP/1.0 in requests to server",
+        );
+        ui.checkbox(
+            &mut m.http10_to_client,
+            "Use HTTP/1.0 in responses to client",
+        );
+        ui.checkbox(&mut m.unpack_requests, "Unpack gzip / deflate in requests");
+        ui.checkbox(
+            &mut m.intercept_requests,
+            "Intercept requests based on the request interception rules",
+        )
+        .on_hover_text(
+            "Off, no request is held while interception is on; responses follow their own rules.",
+        );
+        ui.checkbox(
+            &mut m.update_request_length,
+            "Automatically update Content-Length header when the request is edited",
+        );
+        ui.checkbox(
+            &mut m.fix_request_newlines,
+            "Automatically fix missing or superfluous new lines at end of request",
+        );
+        ui.checkbox(
+            &mut m.update_response_length,
+            "Automatically update Content-Length header when the response is edited",
+        );
+        ui.checkbox(
+            &mut m.unpack_responses,
+            "Unpack gzip / deflate in responses",
+        );
+        ui.checkbox(&mut m.disable_web_interface, "Disable web interface at http://webprobe")
+            .on_hover_text("The proxy stops answering http://webprobe itself: the setup page, the CA certificate download, the show-in-browser links and the embedded browser's start page stop working.");
+        ui.checkbox(&mut m.use_http1_keep_alive, "Use HTTP/1 keep-alive")
+            .on_hover_text(
+                "Keep the browser's connection and the proxy's connections to servers open between requests. This is the Proxy's own switch; the other tools follow Network > HTTP > HTTP/1 keep-alive.",
+            );
+        if m != before {
+            crate::net::set_incoming_request_edits(&app.shared, m);
+        }
     }
     ui.add_space(8.0);
     heading(ui, "TLS pass through");
     ui.label(RichText::new("TLS connections to these hosts are tunnelled without interception (one per line; *.example.com matches subdomains).").size(12.5).color(theme::ink_dim()));
-    let mut text = app.shared.tls_bypass.lock().unwrap().join("\n");
+    let mut text = app.shared.egress.tls_bypass.lock().join("\n");
     if ui
         .add(
             egui::TextEdit::multiline(&mut text)
@@ -461,7 +639,7 @@ pub fn response_rules_and_pass_through(app: &mut App, ui: &mut Ui) {
         )
         .changed()
     {
-        *app.shared.tls_bypass.lock().unwrap() = text
+        *app.shared.egress.tls_bypass.lock() = text
             .lines()
             .map(str::trim)
             .filter(|l| !l.is_empty())
@@ -476,10 +654,10 @@ pub fn intercept_rules_table(app: &mut App, ui: &mut Ui) {
     ui.label(RichText::new("Use these settings to control which requests are stalled for viewing and editing in the Intercept tab.").size(12.5).color(theme::ink_dim()));
     let sel_id = egui::Id::unique("intercept_rule_selected");
     let mut selected: Option<usize> = ui.data_mut(|d| d.get_temp(sel_id)).unwrap_or(None);
-    let mut rules = app.shared.intercept_rules.lock().unwrap().clone();
+    let mut rules = app.shared.intercept.rules.lock().rules().to_vec();
     let before = rules.clone();
     egui::Grid::new("intercept_rules")
-        .striped(true)
+        .striped(crate::ui_prefs::striped())
         .num_columns(6)
         .spacing([10.0, 3.0])
         .show(ui, |ui| {
@@ -588,9 +766,69 @@ pub fn intercept_rules_table(app: &mut App, ui: &mut Ui) {
         }
     });
     if rules != before {
-        *app.shared.intercept_rules.lock().unwrap() = rules;
+        *app.shared.intercept.rules.lock() =
+            crate::intercept_rules::CompiledInterceptRules::new(rules);
     }
     ui.data_mut(|d| d.insert_temp(sel_id, selected));
+}
+
+/// Burp's project option `http.http2.enable_http2` (Zps6). With it off the
+/// Hidden HTTP/2 check does not run. WebProbe's ordinary upstream sends
+/// still offer h2; this is the check's gate, not a transport switch.
+pub fn http2_setting(app: &mut App, ui: &mut Ui) {
+    heading(ui, "HTTP/2");
+    let mut on = webprobe_core::scan_config::http_options(&app.shared).http2_enabled;
+    if ui
+        .checkbox(&mut on, "Enable HTTP/2")
+        .on_hover_text(
+            "Burp's project setting (project_options.http.http2.enable_http2). \
+             With it off the Hidden HTTP/2 check does not run.",
+        )
+        .changed()
+    {
+        let mut http = webprobe_core::scan_config::http_options(&app.shared);
+        http.http2_enabled = on;
+        webprobe_core::scan_config::apply_http_options(&app.shared, &http);
+    }
+    ui.add_space(10.0);
+    heading(ui, "HTTP/3");
+    let mut h3 = app
+        .shared
+        .conn
+        .http3
+        .load(std::sync::atomic::Ordering::SeqCst);
+    if ui
+        .checkbox(
+            &mut h3,
+            "Use HTTP/3 for servers that advertise it (Alt-Svc)",
+        )
+        .on_hover_text(
+            "WebProbe only; Burp has no HTTP/3. HTTPS requests on a direct route go over \
+             QUIC to servers whose Alt-Svc header offered h3, and fall back to HTTP/2 or \
+             HTTP/1.1 when that fails. Off by default; WEBPROBE_H3=1 turns it on at start.",
+        )
+        .changed()
+    {
+        app.shared
+            .conn
+            .http3
+            .store(h3, std::sync::atomic::Ordering::SeqCst);
+    }
+    ui.add_space(10.0);
+    heading(ui, "HTTP/1");
+    let mut keep = webprobe_core::scan_config::http_options(&app.shared).keep_alive;
+    if ui
+        .checkbox(&mut keep, "Use keep-alive for HTTP/1 if the server supports it")
+        .on_hover_text(
+            "Burp's project setting (project_options.http.http1.enable_keep_alive, off by default).              With it on, Repeater, Intruder and the scanner reuse a connection for the next request              to the same host instead of opening one per request.",
+        )
+        .changed()
+    {
+        let mut http = webprobe_core::scan_config::http_options(&app.shared);
+        http.keep_alive = keep;
+        webprobe_core::scan_config::apply_http_options(&app.shared, &http);
+    }
+    ui.add_space(10.0);
 }
 
 /// Burp's Settings > Network > HTTP > Streaming responses (Zrgt): the URL
@@ -609,7 +847,7 @@ pub fn streaming_responses(app: &mut App, ui: &mut Ui) {
             .size(12.0)
             .color(theme::ink_dim()),
     );
-    let mut s = app.shared.streaming.lock().unwrap().clone();
+    let mut s = app.shared.streaming().lock().clone();
     let before = s.clone();
     let mut text = s.urls.join("\n");
     ui.label(
@@ -652,40 +890,58 @@ pub fn streaming_responses(app: &mut App, ui: &mut Ui) {
         ),
     );
     if s != before {
-        *app.shared.streaming.lock().unwrap() = s;
+        // Only what was edited here: the page works on a copy, and the
+        // settings may have changed since it was taken.
+        app.shared.streaming().lock().apply_edit(&before, &s);
     }
 }
 
 /// Burp's "WebSocket match and replace rules" (Zcgm): enabled, type
 /// (client to server / server to client), match, replace, regex, comment;
-/// Add / Remove / Up / Down; "Only apply to in-scope items".
+/// Add / Edit / Remove / Up / Down; "Only apply to in-scope items".
+/// The WebSocket rules table's columns, Burp's order; the last one holds
+/// the row actions.
+pub(crate) const WS_RULE_COLUMNS: [&str; 7] = [
+    "Enabled",
+    "Direction",
+    "Match",
+    "Replace",
+    "Type",
+    "Comment",
+    "",
+];
+
 pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
     use webprobe_core::ws_rules::WsRule;
     heading(ui, "WebSocket match and replace rules");
     ui.label(RichText::new("Use these settings to automatically replace parts of WebSocket messages passing through the Proxy.").size(12.0).color(theme::ink_dim()));
     let mut in_scope = app
         .shared
-        .ws_rules_in_scope_only
+        .ws
+        .rules_in_scope_only
         .load(std::sync::atomic::Ordering::SeqCst);
     if ui
         .checkbox(&mut in_scope, "Only apply to in-scope items")
         .changed()
     {
         app.shared
-            .ws_rules_in_scope_only
+            .ws
+            .rules_in_scope_only
             .store(in_scope, std::sync::atomic::Ordering::SeqCst);
     }
-    let mut rules = app.shared.ws_rules.lock().unwrap().clone();
+    let mut rules = app.shared.ws.rules.lock().rules().to_vec();
     let before = rules.clone();
     let mut action: Option<(usize, i32)> = None;
+    let edit_id = egui::Id::unique("ws_mr_edit");
+    let mut editing: Option<(usize, WsRule)> = ui.data(|d| d.get_temp(edit_id)).flatten();
     egui::Grid::new("ws_mr_rules")
-        .striped(true)
+        .striped(crate::ui_prefs::striped())
         .num_columns(7)
         .spacing([8.0, 3.0])
         .show(ui, |ui| {
-            for h in [
-                "Enabled", "Type", "Match", "Replace", "Regex", "Comment", "",
-            ] {
+            // #941: Burp's columns: Enabled, Direction, Match, Replace,
+            // Type (Literal / Regex), Comment. Rows edit in place.
+            for h in WS_RULE_COLUMNS {
                 ui.label(RichText::new(h).size(12.0).color(theme::ink_faint()));
             }
             ui.end_row();
@@ -710,11 +966,22 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
                 r.rule_type = kind;
                 ui.add(egui::TextEdit::singleline(&mut r.string_match).desired_width(160.0));
                 ui.add(egui::TextEdit::singleline(&mut r.string_replace).desired_width(160.0));
-                let mut regex = !r.is_simple_match;
-                ui.checkbox(&mut regex, "");
-                r.is_simple_match = !regex;
+                egui::ComboBox::from_id_salt(("ws_mr_match_type", i))
+                    .selected_text(if r.is_simple_match {
+                        "Literal"
+                    } else {
+                        "Regex"
+                    })
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut r.is_simple_match, true, "Literal");
+                        ui.selectable_value(&mut r.is_simple_match, false, "Regex");
+                    });
                 ui.add(egui::TextEdit::singleline(&mut r.comment).desired_width(140.0));
                 ui.horizontal(|ui| {
+                    // #941 review: Burp's Edit opens the rule in a dialog.
+                    if ui.small_button("Edit").clicked() {
+                        editing = Some((i, r.clone()));
+                    }
                     if ui.small_button("Up").clicked() {
                         action = Some((i, -1));
                     }
@@ -735,10 +1002,23 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
     {
         rules.push(WsRule::new(true, "", ""));
     }
+    if let Some((i, rule)) = editing.take() {
+        match ws_rule_dialog(ui.ctx(), rule) {
+            WsEdit::Open(rule) => editing = Some((i, rule)),
+            WsEdit::Ok(rule) => {
+                if let Some(slot) = rules.get_mut(i) {
+                    *slot = rule;
+                }
+            }
+            WsEdit::Cancel => {}
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(edit_id, editing.clone()));
     if let Some((i, d)) = action {
         match d {
             0 => {
                 rules.remove(i);
+                ui.data_mut(|d| d.insert_temp::<Option<(usize, WsRule)>>(edit_id, None));
             }
             -1 if i > 0 => rules.swap(i, i - 1),
             1 if i + 1 < rules.len() => rules.swap(i, i + 1),
@@ -746,7 +1026,115 @@ pub fn ws_match_replace(app: &mut App, ui: &mut Ui) {
         }
     }
     if rules != before {
-        *app.shared.ws_rules.lock().unwrap() = rules;
+        *app.shared.ws.rules.lock() = webprobe_core::ws_rules::CompiledWsRules::new(rules);
+    }
+}
+
+/// What the WebSocket rule dialog did this frame.
+pub(crate) enum WsEdit {
+    Open(webprobe_core::ws_rules::WsRule),
+    Ok(webprobe_core::ws_rules::WsRule),
+    Cancel,
+}
+
+/// #941: Burp's "Edit WebSocket match/replace rule" dialog for one rule.
+pub(crate) fn ws_rule_dialog(
+    ctx: &egui::Context,
+    mut rule: webprobe_core::ws_rules::WsRule,
+) -> WsEdit {
+    let mut out = None;
+    let mut open = true;
+    egui::Window::new("Edit WebSocket match/replace rule")
+        .id(egui::Id::unique("ws_mr_edit_window"))
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            egui::Grid::new("ws_mr_edit_grid")
+                .num_columns(2)
+                .spacing([8.0, 6.0])
+                .show(ui, |ui| {
+                    ui.label("Enabled:");
+                    ui.checkbox(&mut rule.enabled, "");
+                    ui.end_row();
+                    ui.label("Direction:");
+                    egui::ComboBox::from_id_salt("ws_mr_edit_dir")
+                        .selected_text(rule.type_label())
+                        .show_ui(ui, |ui| {
+                            for (v, l) in [
+                                ("client_to_server", "Client to server"),
+                                ("server_to_client", "Server to client"),
+                                ("both", "Both directions"),
+                            ] {
+                                ui.selectable_value(&mut rule.rule_type, v.to_string(), l);
+                            }
+                        });
+                    ui.end_row();
+                    ui.label("Match:");
+                    ui.add(egui::TextEdit::singleline(&mut rule.string_match).desired_width(260.0));
+                    ui.end_row();
+                    ui.label("Replace:");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut rule.string_replace).desired_width(260.0),
+                    );
+                    ui.end_row();
+                    ui.label("Type:");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut rule.is_simple_match, true, "Literal");
+                        ui.radio_value(&mut rule.is_simple_match, false, "Regex");
+                    });
+                    ui.end_row();
+                    ui.label("Comment:");
+                    ui.add(egui::TextEdit::singleline(&mut rule.comment).desired_width(260.0));
+                    ui.end_row();
+                });
+            ui.horizontal(|ui| {
+                if ui.button("OK").clicked() {
+                    out = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    out = Some(false);
+                }
+            });
+        });
+    match out {
+        Some(true) => WsEdit::Ok(rule),
+        Some(false) => WsEdit::Cancel,
+        None if !open => WsEdit::Cancel,
+        None => WsEdit::Open(rule),
+    }
+}
+
+#[cfg(test)]
+mod ws_rule_column_tests {
+    /// #941 review: the WebSocket rules table uses Burp's column names.
+    #[test]
+    fn websocket_rule_columns_follow_burp() {
+        assert_eq!(
+            super::WS_RULE_COLUMNS[..6],
+            [
+                "Enabled",
+                "Direction",
+                "Match",
+                "Replace",
+                "Type",
+                "Comment"
+            ]
+        );
+    }
+
+    /// #941 review: Edit opens the rule in a dialog that keeps it until
+    /// OK or Cancel.
+    #[test]
+    fn the_edit_dialog_keeps_the_rule_until_closed() {
+        let ctx = egui::Context::default();
+        let rule = webprobe_core::ws_rules::WsRule::new(true, "a", "b");
+        let mut seen = None;
+        ctx.run_ui(egui::RawInput::default(), |ui| {
+            seen = Some(super::ws_rule_dialog(ui.ctx(), rule.clone()));
+        })
+        .drop_without_applying_deltas();
+        assert!(matches!(seen, Some(super::WsEdit::Open(r)) if r == rule));
     }
 }
 
@@ -765,5 +1153,26 @@ mod tests {
         for bad in ["app.test", ":80", "app.test:0", "app.test:port", ""] {
             assert_eq!(super::parse_target(bad), None, "{bad}");
         }
+    }
+}
+
+#[cfg(test)]
+mod ca_export_tests {
+    use super::*;
+
+    /// #1038 review: the folder typed on one screen is the one the other
+    /// reads: both go through `ca_folder_field` and its one id.
+    #[test]
+    fn the_ca_folder_is_one_value_for_both_screens() {
+        let ctx = egui::Context::default();
+        ctx.data_mut(|d| d.insert_temp(ca_export_dir_id(), "/chosen".to_string()));
+        let mut seen = Vec::new();
+        ctx.run_ui(Default::default(), |ui| {
+            // Discover's row, then the Proxy settings row, in one frame.
+            ui.horizontal(|ui| seen.push(ca_folder_field(ui)));
+            ui.horizontal(|ui| seen.push(ca_folder_field(ui)));
+        })
+        .drop_without_applying_deltas();
+        assert_eq!(seen, ["/chosen", "/chosen"]);
     }
 }

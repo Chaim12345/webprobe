@@ -70,6 +70,14 @@ fn csv_field_quotes_only_when_needed() {
     assert_eq!(csv_field("say \"hi\""), "\"say \"\"hi\"\"\"");
     assert_eq!(csv_field("two\nlines"), "\"two\nlines\"");
     assert_eq!(csv_field(""), "");
+    // An attack result can hold a spreadsheet formula (a payload, a
+    // reflected value): it is exported as text.
+    assert_eq!(
+        csv_field("=HYPERLINK(\"http://evil\")"),
+        "\"'=HYPERLINK(\"\"http://evil\"\")\""
+    );
+    assert_eq!(csv_field("@SUM(1)"), "'@SUM(1)");
+    assert_eq!(csv_field("-1"), "'-1");
 }
 
 #[test]

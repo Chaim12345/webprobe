@@ -1,0 +1,1113 @@
+//! User interface customizations, a user setting like hotkeys and the tab
+//! order, kept in `~/.config/webprobe/ui.json`: the accent colour, colour
+//! overrides on top of the palette, the message editor's font size, which
+//! tool tabs and status bar items show, table striping, corner style and
+//! the tab WebProbe opens on. The colours and corner style also travel as a
+//! theme file (Settings > Appearance > Export theme / Import theme).
+//!
+//! The values live in one process-wide slot read by `theme` every frame, so
+//! no field is added to `App` (ADR 0002).
+
+use serde::{Deserialize, Serialize};
+
+/// An sRGB colour as `#RRGGBB` in JSON.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rgb(pub [u8; 3]);
+
+impl Rgb {
+    pub fn hex(self) -> String {
+        format!("#{:02X}{:02X}{:02X}", self.0[0], self.0[1], self.0[2])
+    }
+
+    pub fn parse(s: &str) -> Option<Rgb> {
+        let s = s.trim().trim_start_matches('#');
+        if s.len() != 6 || !s.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+        let byte = |i: usize| u8::from_str_radix(&s[i..i + 2], 16).ok();
+        Some(Rgb([byte(0)?, byte(2)?, byte(4)?]))
+    }
+
+    pub fn color(self) -> egui::Color32 {
+        egui::Color32::from_rgb(self.0[0], self.0[1], self.0[2])
+    }
+
+    pub fn from_color(c: egui::Color32) -> Rgb {
+        Rgb([c.r(), c.g(), c.b()])
+    }
+}
+
+impl Serialize for Rgb {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.hex())
+    }
+}
+
+impl<'de> Deserialize<'de> for Rgb {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Rgb::parse(&s).ok_or_else(|| serde::de::Error::custom(format!("not a #RRGGBB colour: {s}")))
+    }
+}
+
+/// Colours that replace the palette's own. `None` keeps the palette's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Colors {
+    /// Panels, editors and window chrome.
+    pub background: Option<Rgb>,
+    /// Body and editor text.
+    pub text: Option<Rgb>,
+    /// Rules, borders and widget outlines.
+    pub border: Option<Rgb>,
+    /// Selected rows and selected text.
+    pub selection: Option<Rgb>,
+    /// Table header rows.
+    pub header: Option<Rgb>,
+    /// Links.
+    pub link: Option<Rgb>,
+    /// Text inside a selection.
+    pub selected_text: Option<Rgb>,
+    /// The row under the pointer in tables.
+    pub row_hover: Option<Rgb>,
+    /// The shade of alternate table rows.
+    pub zebra: Option<Rgb>,
+    /// Message editor and text field background.
+    pub editor_background: Option<Rgb>,
+    /// Hints and captions, the dimmest text.
+    pub hint_text: Option<Rgb>,
+    /// Secondary labels and section headings.
+    pub secondary_text: Option<Rgb>,
+    /// The menu bar and the status bar.
+    pub bars: Option<Rgb>,
+    /// Success messages and "OK" states.
+    pub success: Option<Rgb>,
+    /// Warnings ("held", "not listening", notes).
+    pub warning: Option<Rgb>,
+    /// Errors.
+    pub error: Option<Rgb>,
+    /// Floating windows, menus and pop-ups.
+    pub window_background: Option<Rgb>,
+    /// Buttons, check boxes and other controls at rest.
+    pub button: Option<Rgb>,
+    /// A control under the pointer.
+    pub button_hover: Option<Rgb>,
+    /// The text cursor.
+    pub text_cursor: Option<Rgb>,
+    /// Line numbers in the message editors.
+    pub line_numbers: Option<Rgb>,
+    /// The rule between the line numbers and the text.
+    pub gutter_border: Option<Rgb>,
+    /// Search matches in the message editors.
+    pub search_highlight: Option<Rgb>,
+    /// A tab under the pointer, in the tool row and sub-tab strips.
+    pub tab_hover: Option<Rgb>,
+}
+
+/// Issue severity colours. `None` keeps Burp's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SeverityColors {
+    pub high: Option<Rgb>,
+    pub medium: Option<Rgb>,
+    pub low: Option<Rgb>,
+    pub info: Option<Rgb>,
+}
+
+/// Message editor syntax colours. `None` keeps the palette's.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SyntaxColors {
+    /// The request or status line.
+    pub first_line: Option<Rgb>,
+    pub header_name: Option<Rgb>,
+    pub header_value: Option<Rgb>,
+    pub param_name: Option<Rgb>,
+    pub param_value: Option<Rgb>,
+    /// Quoted strings in bodies.
+    pub literal_string: Option<Rgb>,
+}
+
+/// Shape, spacing and motion.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Feel {
+    /// Widget corner radius in pixels (ignored with square corners).
+    pub corner_radius: u8,
+    /// Multiplies every border and outline width.
+    pub border_width: f32,
+    /// Drop shadows under windows and menus.
+    pub shadows: bool,
+    /// Multiplies the gaps between widgets and the padding inside buttons.
+    pub spacing: f32,
+    /// Scroll bar width in pixels; `None` keeps the palette's.
+    pub scrollbar_width: Option<f32>,
+    /// Scroll bars that float over the content instead of taking a gutter.
+    pub floating_scrollbars: bool,
+    /// Animated expand, collapse and fades.
+    pub animations: bool,
+    /// Seconds the pointer rests before a tooltip shows.
+    pub tooltip_delay: f32,
+    /// A blinking text cursor.
+    pub cursor_blink: bool,
+    /// Text cursor width in pixels.
+    pub cursor_width: f32,
+    /// A pointing-hand mouse pointer over buttons and links.
+    pub hand_cursor: bool,
+    /// Frames around buttons; off draws them as plain text until hovered.
+    pub button_frames: bool,
+    /// Indentation of nested items (trees, collapsing sections), in pixels.
+    pub indent: f32,
+    /// Animated scrolling for the mouse wheel and jumps.
+    pub smooth_scrolling: bool,
+    /// How far from a panel edge or splitter a drag resizes it, in pixels.
+    pub splitter_grab: f32,
+    /// How many pixels a control grows under the pointer.
+    pub hover_grow: f32,
+    /// Sliders filled from the start to the handle.
+    pub slider_fill: bool,
+    /// Check box and radio button size, in pixels.
+    pub checkbox_size: f32,
+}
+
+impl Default for Feel {
+    fn default() -> Self {
+        Feel {
+            corner_radius: 2,
+            border_width: 1.0,
+            shadows: true,
+            spacing: 1.0,
+            scrollbar_width: None,
+            floating_scrollbars: false,
+            animations: true,
+            tooltip_delay: 0.5,
+            cursor_blink: true,
+            cursor_width: 2.0,
+            hand_cursor: false,
+            button_frames: true,
+            indent: 18.0,
+            smooth_scrolling: true,
+            splitter_grab: 5.0,
+            hover_grow: 1.0,
+            slider_fill: false,
+            checkbox_size: 14.0,
+        }
+    }
+}
+
+/// Interface font sizes, each a multiple of the size the font-size setting
+/// gives.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fonts {
+    pub heading_scale: f32,
+    pub small_scale: f32,
+    pub button_scale: f32,
+}
+
+impl Default for Fonts {
+    fn default() -> Self {
+        Fonts {
+            heading_scale: 1.0,
+            small_scale: 1.0,
+            button_scale: 1.0,
+        }
+    }
+}
+
+/// The tool tab row's look.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ToolTabs {
+    /// Label size in pixels.
+    pub font_size: f32,
+    /// Space left and right of each label, in pixels.
+    pub padding: f32,
+    /// Height of the tab row, in pixels.
+    pub row_height: f32,
+    /// Shade a tab under the pointer.
+    pub hover_highlight: bool,
+    /// Draw the selected tab's underline along its top edge.
+    pub underline_top: bool,
+    /// Labels in capitals.
+    pub uppercase: bool,
+}
+
+impl Default for ToolTabs {
+    fn default() -> Self {
+        ToolTabs {
+            font_size: 12.5,
+            padding: 11.0,
+            row_height: 38.0,
+            hover_highlight: true,
+            underline_top: false,
+            uppercase: false,
+        }
+    }
+}
+
+/// The status bar's look.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StatusBar {
+    /// Height in pixels.
+    pub height: f32,
+    /// A UTC clock at the right end.
+    pub clock: bool,
+    /// The bar under the tool tabs instead of at the bottom of the window.
+    pub at_top: bool,
+}
+
+impl Default for StatusBar {
+    fn default() -> Self {
+        StatusBar {
+            height: 36.0,
+            clock: false,
+            at_top: false,
+        }
+    }
+}
+
+/// The window around the tools.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    /// Space around the tool area, in pixels.
+    pub content_margin: f32,
+    /// The title in the menu bar; `{project}` becomes the project's name.
+    /// Empty hides it.
+    pub title_format: String,
+    /// The Target site map's Inspector starts open.
+    pub target_inspector_open: bool,
+}
+
+pub const DEFAULT_TITLE: &str = "WebProbe - {project}";
+
+impl Default for Layout {
+    fn default() -> Self {
+        Layout {
+            content_margin: 10.0,
+            title_format: DEFAULT_TITLE.to_string(),
+            target_inspector_open: true,
+        }
+    }
+}
+
+/// The corner notifications pop up in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Corner {
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    /// Also what an unknown name reads as.
+    #[default]
+    #[serde(other)]
+    BottomRight,
+}
+
+impl Corner {
+    pub const ALL: [Corner; 4] = [
+        Corner::TopLeft,
+        Corner::TopRight,
+        Corner::BottomLeft,
+        Corner::BottomRight,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Corner::TopLeft => "Top left",
+            Corner::TopRight => "Top right",
+            Corner::BottomLeft => "Bottom left",
+            Corner::BottomRight => "Bottom right",
+        }
+    }
+}
+
+/// Pop-up notifications (toasts).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Toasts {
+    /// Show notifications; off keeps errors only.
+    pub enabled: bool,
+    pub corner: Corner,
+    /// Seconds a notification stays.
+    pub seconds: f32,
+    /// Most notifications on screen at once.
+    pub max: u8,
+}
+
+impl Default for Toasts {
+    fn default() -> Self {
+        Toasts {
+            enabled: true,
+            corner: Corner::BottomRight,
+            seconds: 6.0,
+            max: 4,
+        }
+    }
+}
+
+/// The view a message editor opens in.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EditorView {
+    Raw,
+    Hex,
+    /// Also what an unknown name reads as.
+    #[default]
+    #[serde(other)]
+    Pretty,
+}
+
+impl EditorView {
+    pub const ALL: [EditorView; 3] = [EditorView::Pretty, EditorView::Raw, EditorView::Hex];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            EditorView::Pretty => "Pretty",
+            EditorView::Raw => "Raw",
+            EditorView::Hex => "Hex",
+        }
+    }
+
+    /// The message pane's view index.
+    pub fn index(self) -> usize {
+        match self {
+            EditorView::Pretty => 0,
+            EditorView::Raw => 1,
+            EditorView::Hex => 2,
+        }
+    }
+}
+
+/// How a new message editor starts.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Editor {
+    pub wrap: bool,
+    pub show_non_printing: bool,
+    pub default_view: EditorView,
+    pub case_sensitive_search: bool,
+}
+
+impl Default for Editor {
+    fn default() -> Self {
+        Editor {
+            wrap: true,
+            show_non_printing: false,
+            default_view: EditorView::Pretty,
+            case_sensitive_search: false,
+        }
+    }
+}
+
+/// How times show in tables. All are UTC.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TimeFormat {
+    /// `2026-11-15 22:05:18`.
+    Iso,
+    /// `10:05:18 PM 15 Nov 2026`.
+    TwelveHour,
+    /// `22:05:18`.
+    TimeOnly,
+    /// Burp's `22:05:18 15 Nov 2026`; also what an unknown name reads as.
+    #[default]
+    #[serde(other)]
+    Burp,
+}
+
+impl TimeFormat {
+    pub const ALL: [TimeFormat; 4] = [
+        TimeFormat::Burp,
+        TimeFormat::Iso,
+        TimeFormat::TwelveHour,
+        TimeFormat::TimeOnly,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TimeFormat::Burp => "22:05:18 15 Nov 2026",
+            TimeFormat::Iso => "2026-11-15 22:05:18",
+            TimeFormat::TwelveHour => "10:05:18 PM 15 Nov 2026",
+            TimeFormat::TimeOnly => "22:05:18",
+        }
+    }
+}
+
+/// Data tables.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Tables {
+    /// Cell text size in pixels.
+    pub font_size: f32,
+    /// Header text size in pixels.
+    pub header_font_size: f32,
+    /// Shade the row under the pointer.
+    pub hover_wash: bool,
+    /// Lines between header cells.
+    pub column_dividers: bool,
+    pub time_format: TimeFormat,
+}
+
+impl Default for Tables {
+    fn default() -> Self {
+        Tables {
+            font_size: 12.5,
+            header_font_size: 12.5,
+            hover_wash: true,
+            column_dividers: true,
+            time_format: TimeFormat::Burp,
+        }
+    }
+}
+
+/// The tool bar's buttons right of the tabs that a user may hide.
+pub const TOOLBAR_ITEMS: [&str; 5] = [
+    "WebProbe AI",
+    "Settings",
+    "Search",
+    "Command palette",
+    "Browser",
+];
+
+/// Status bar items a user may hide.
+/// The tool tabs' names in the tab row's order. `ui::TABS` must list the
+/// same names (a test in ui/tests.rs checks).
+pub const TAB_NAMES: [&str; 13] = [
+    "Dashboard",
+    "Target",
+    "Proxy",
+    "Intruder",
+    "Repeater",
+    "Collaborator",
+    "Sequencer",
+    "Decoder",
+    "Comparer",
+    "Logger",
+    "Organizer",
+    "Extensions",
+    "Discover",
+];
+
+pub const STATUS_ITEMS: [&str; 5] = ["Event log", "All issues", "Proxy", "Scan", "Memory"];
+
+/// Every customization, as saved.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiPrefs {
+    /// Replaces the orange accent (selected tab, active widgets, links).
+    pub accent: Option<Rgb>,
+    pub colors: Colors,
+    /// Message editor font size, a multiple of the default (13 px).
+    pub editor_font_scale: f32,
+    /// Tool tabs left out of the tab row (still reachable from the command
+    /// palette and the View menu).
+    pub hidden_tabs: Vec<String>,
+    /// Status bar items left out (names from [`STATUS_ITEMS`]).
+    pub hidden_status: Vec<String>,
+    /// Alternate row shading in tables.
+    pub striped_rows: bool,
+    /// Square corners instead of rounded ones.
+    pub square_corners: bool,
+    /// The tab WebProbe opens on (a tab name); `None` is the Dashboard.
+    pub startup_tab: Option<String>,
+    pub severity: SeverityColors,
+    pub syntax: SyntaxColors,
+    pub feel: Feel,
+    /// Thickness of the selected tab's underline, in pixels.
+    pub tab_underline: f32,
+    /// The selected tab's label drawn in the accent colour.
+    pub accent_selected_tab: bool,
+    /// Tool bar buttons left out (names from [`TOOLBAR_ITEMS`]).
+    pub hidden_toolbar: Vec<String>,
+    /// Tool tabs renamed in the tab row: tab name to label.
+    pub tab_labels: std::collections::BTreeMap<String, String>,
+    /// Hide the whole status bar.
+    pub hide_status_bar: bool,
+    pub fonts: Fonts,
+    pub tool_tabs: ToolTabs,
+    pub status_bar: StatusBar,
+    pub layout: Layout,
+    pub toasts: Toasts,
+    pub editor: Editor,
+    pub tables: Tables,
+}
+
+impl Default for UiPrefs {
+    fn default() -> Self {
+        UiPrefs {
+            accent: None,
+            colors: Colors::default(),
+            editor_font_scale: 1.0,
+            hidden_tabs: Vec::new(),
+            hidden_status: Vec::new(),
+            striped_rows: true,
+            square_corners: false,
+            startup_tab: None,
+            severity: SeverityColors::default(),
+            syntax: SyntaxColors::default(),
+            feel: Feel::default(),
+            tab_underline: 3.0,
+            accent_selected_tab: false,
+            hidden_toolbar: Vec::new(),
+            tab_labels: std::collections::BTreeMap::new(),
+            hide_status_bar: false,
+            fonts: Fonts::default(),
+            tool_tabs: ToolTabs::default(),
+            status_bar: StatusBar::default(),
+            layout: Layout::default(),
+            toasts: Toasts::default(),
+            editor: Editor::default(),
+            tables: Tables::default(),
+        }
+    }
+}
+
+/// A shareable theme: the look, without the layout choices.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ThemeFile {
+    /// Always "webprobe-theme".
+    pub kind: String,
+    /// `dark`, `light` or `high_contrast`.
+    pub palette: String,
+    pub accent: Option<Rgb>,
+    pub colors: Colors,
+    pub square_corners: bool,
+    pub severity: SeverityColors,
+    pub syntax: SyntaxColors,
+    pub feel: Option<Feel>,
+    pub fonts: Option<Fonts>,
+}
+
+pub const THEME_KIND: &str = "webprobe-theme";
+
+/// Why a theme file was not loaded or saved.
+#[derive(Debug)]
+pub enum ThemeError {
+    Read {
+        path: String,
+        source: std::io::Error,
+    },
+    Write {
+        path: String,
+        source: std::io::Error,
+    },
+    Parse(String),
+}
+
+impl std::fmt::Display for ThemeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            ThemeError::Read { path, source } => write!(f, "cannot read {path}: {source}"),
+            ThemeError::Write { path, source } => write!(f, "cannot write {path}: {source}"),
+            ThemeError::Parse(why) => write!(f, "not a WebProbe theme: {why}"),
+        }
+    }
+}
+
+impl std::error::Error for ThemeError {}
+
+impl ThemeFile {
+    pub fn from_json(text: &str) -> Result<ThemeFile, ThemeError> {
+        let theme: ThemeFile =
+            serde_json::from_str(text).map_err(|e| ThemeError::Parse(e.to_string()))?;
+        if theme.kind != THEME_KIND {
+            return Err(ThemeError::Parse(format!(
+                "\"kind\" is {:?}, expected {THEME_KIND:?}",
+                theme.kind
+            )));
+        }
+        Ok(theme)
+    }
+}
+
+fn slot() -> &'static std::sync::RwLock<UiPrefs> {
+    static SLOT: std::sync::OnceLock<std::sync::RwLock<UiPrefs>> = std::sync::OnceLock::new();
+    SLOT.get_or_init(|| std::sync::RwLock::new(UiPrefs::default()))
+}
+
+/// The current customizations.
+pub fn get() -> UiPrefs {
+    with(UiPrefs::clone)
+}
+
+/// Read one value without cloning the rest. A poisoned lock still holds a
+/// complete value (writers only swap it whole), so it is read anyway.
+pub fn with<T>(f: impl FnOnce(&UiPrefs) -> T) -> T {
+    let guard = slot()
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    f(&guard)
+}
+
+/// Replace the customizations (not saved; see [`save`]).
+pub fn set(prefs: UiPrefs) {
+    let prefs = sanitized(prefs);
+    *slot()
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = prefs;
+}
+
+fn sanitized(mut p: UiPrefs) -> UiPrefs {
+    p.editor_font_scale = if p.editor_font_scale.is_finite() {
+        p.editor_font_scale.clamp(0.7, 2.0)
+    } else {
+        1.0
+    };
+    let f = &mut p.feel;
+    f.corner_radius = f.corner_radius.min(16);
+    f.border_width = finite_or(f.border_width, 1.0).clamp(0.0, 4.0);
+    f.spacing = finite_or(f.spacing, 1.0).clamp(0.5, 2.0);
+    f.scrollbar_width = f
+        .scrollbar_width
+        .filter(|w| w.is_finite())
+        .map(|w| w.clamp(4.0, 24.0));
+    f.tooltip_delay = finite_or(f.tooltip_delay, 0.5).clamp(0.0, 3.0);
+    f.cursor_width = finite_or(f.cursor_width, 2.0).clamp(1.0, 6.0);
+    f.indent = finite_or(f.indent, 18.0).clamp(0.0, 40.0);
+    f.splitter_grab = finite_or(f.splitter_grab, 5.0).clamp(1.0, 16.0);
+    f.hover_grow = finite_or(f.hover_grow, 1.0).clamp(0.0, 4.0);
+    f.checkbox_size = finite_or(f.checkbox_size, 14.0).clamp(10.0, 28.0);
+    let fonts = &mut p.fonts;
+    for scale in [
+        &mut fonts.heading_scale,
+        &mut fonts.small_scale,
+        &mut fonts.button_scale,
+    ] {
+        *scale = finite_or(*scale, 1.0).clamp(0.7, 2.0);
+    }
+    let t = &mut p.tool_tabs;
+    t.font_size = finite_or(t.font_size, 12.5).clamp(9.0, 20.0);
+    t.padding = finite_or(t.padding, 11.0).clamp(2.0, 30.0);
+    t.row_height = finite_or(t.row_height, 38.0).clamp(24.0, 64.0);
+    p.status_bar.height = finite_or(p.status_bar.height, 36.0).clamp(20.0, 60.0);
+    let l = &mut p.layout;
+    l.content_margin = finite_or(l.content_margin, 10.0).clamp(0.0, 40.0);
+    l.title_format = l
+        .title_format
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(80)
+        .collect();
+    p.toasts.seconds = finite_or(p.toasts.seconds, 6.0).clamp(1.0, 60.0);
+    p.toasts.max = p.toasts.max.clamp(1, 10);
+    let tb = &mut p.tables;
+    tb.font_size = finite_or(tb.font_size, 12.5).clamp(9.0, 20.0);
+    tb.header_font_size = finite_or(tb.header_font_size, 12.5).clamp(9.0, 20.0);
+    p.tab_underline = finite_or(p.tab_underline, 3.0).clamp(0.0, 8.0);
+    p.hidden_toolbar
+        .retain(|s| TOOLBAR_ITEMS.contains(&s.as_str()));
+    p.hidden_toolbar.sort();
+    p.hidden_toolbar.dedup();
+    p.tab_labels.retain(|name, label| {
+        TAB_NAMES.contains(&name.as_str()) && !label.trim().is_empty() && label != name
+    });
+    for label in p.tab_labels.values_mut() {
+        *label = label.trim().chars().take(32).collect();
+    }
+    p.hidden_tabs.sort();
+    p.hidden_tabs.dedup();
+    p.hidden_status
+        .retain(|s| STATUS_ITEMS.contains(&s.as_str()));
+    p.hidden_status.sort();
+    p.hidden_status.dedup();
+    p
+}
+
+fn finite_or(v: f32, fallback: f32) -> f32 {
+    if v.is_finite() { v } else { fallback }
+}
+
+pub fn config_path() -> std::path::PathBuf {
+    // Next to hotkeys.json (shortcuts.rs): $XDG_CONFIG_HOME/webprobe, else
+    // ~/.config/webprobe.
+    std::env::var_os("XDG_CONFIG_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".config")))
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("webprobe")
+        .join("ui.json")
+}
+
+/// Load the saved customizations at start. A missing or unreadable file
+/// keeps the defaults.
+pub fn load() {
+    // --use-defaults (F-11): Burp's "Start with default settings".
+    if std::env::var_os("WEBPROBE_USE_DEFAULTS").is_some() {
+        return;
+    }
+    if let Ok(text) = std::fs::read_to_string(config_path()) {
+        set(serde_json::from_str(&text).unwrap_or_default());
+    }
+}
+
+/// Save the current customizations.
+pub fn save() -> std::io::Result<()> {
+    let path = config_path();
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let text = serde_json::to_string_pretty(&get()).unwrap_or_default();
+    std::fs::write(path, text)
+}
+
+/// Apply `change` to the current customizations and save them.
+pub fn update(change: impl FnOnce(&mut UiPrefs)) {
+    let mut p = get();
+    change(&mut p);
+    set(p);
+    if let Err(e) = save() {
+        tracing::warn!(error = %e, "could not save the UI customizations");
+    }
+}
+
+pub fn tab_hidden(name: &str) -> bool {
+    with(|p| p.hidden_tabs.iter().any(|t| t == name))
+}
+
+pub fn status_shown(item: &str) -> bool {
+    with(|p| !p.hidden_status.iter().any(|t| t == item))
+}
+
+pub fn striped() -> bool {
+    with(|p| p.striped_rows)
+}
+
+pub fn toolbar_shown(item: &str) -> bool {
+    with(|p| !p.hidden_toolbar.iter().any(|t| t == item))
+}
+
+/// The label a tool tab shows: the user's name for it, else its own, in
+/// capitals when the user asked for them.
+pub fn tab_label(name: &str) -> String {
+    with(|p| {
+        let label = p
+            .tab_labels
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| name.to_string());
+        if p.tool_tabs.uppercase {
+            label.to_uppercase()
+        } else {
+            label
+        }
+    })
+}
+
+/// The menu bar title for a project, or `None` when the user emptied it.
+pub fn title(project: &str) -> Option<String> {
+    with(|p| {
+        let f = p.layout.title_format.trim();
+        (!f.is_empty()).then(|| f.replace("{project}", project))
+    })
+}
+
+/// The current look as a theme file.
+pub fn export_theme(palette: &str) -> ThemeFile {
+    with(|p| ThemeFile {
+        kind: THEME_KIND.to_string(),
+        palette: palette.to_string(),
+        accent: p.accent,
+        colors: p.colors.clone(),
+        square_corners: p.square_corners,
+        severity: p.severity.clone(),
+        syntax: p.syntax.clone(),
+        feel: Some(p.feel.clone()),
+        fonts: Some(p.fonts.clone()),
+    })
+}
+
+pub fn write_theme(path: &str, theme: &ThemeFile) -> Result<(), ThemeError> {
+    let text = serde_json::to_string_pretty(theme).unwrap_or_default();
+    std::fs::write(path, text).map_err(|source| ThemeError::Write {
+        path: path.to_string(),
+        source,
+    })
+}
+
+pub fn read_theme(path: &str) -> Result<ThemeFile, ThemeError> {
+    let text = std::fs::read_to_string(path).map_err(|source| ThemeError::Read {
+        path: path.to_string(),
+        source,
+    })?;
+    ThemeFile::from_json(&text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn colours_round_trip_as_hex_and_bad_ones_are_refused() {
+        assert_eq!(Rgb::parse("#ff6633"), Some(Rgb([0xFF, 0x66, 0x33])));
+        assert_eq!(Rgb::parse("00aaFF"), Some(Rgb([0x00, 0xAA, 0xFF])));
+        assert_eq!(Rgb([1, 2, 3]).hex(), "#010203");
+        for bad in ["", "#fff", "#ggg000", "#1234567"] {
+            assert_eq!(Rgb::parse(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn saved_prefs_round_trip_and_an_old_file_keeps_defaults() {
+        let p = UiPrefs {
+            accent: Some(Rgb([0x22, 0x88, 0xEE])),
+            colors: Colors {
+                background: Some(Rgb([0x10, 0x10, 0x10])),
+                ..Default::default()
+            },
+            editor_font_scale: 1.25,
+            hidden_tabs: vec!["Sequencer".into()],
+            hidden_status: vec!["Memory".into()],
+            striped_rows: false,
+            square_corners: true,
+            startup_tab: Some("Proxy".into()),
+            severity: SeverityColors {
+                high: Some(Rgb([0xFF, 0, 0])),
+                ..Default::default()
+            },
+            syntax: SyntaxColors {
+                header_name: Some(Rgb([0, 0, 0xFF])),
+                ..Default::default()
+            },
+            feel: Feel {
+                corner_radius: 6,
+                animations: false,
+                scrollbar_width: Some(10.0),
+                ..Default::default()
+            },
+            tab_underline: 2.0,
+            accent_selected_tab: true,
+            hidden_toolbar: vec!["WebProbe AI".into()],
+            tab_labels: [("Repeater".to_string(), "Rep".to_string())].into(),
+            hide_status_bar: true,
+            fonts: Fonts {
+                heading_scale: 1.5,
+                ..Default::default()
+            },
+            tool_tabs: ToolTabs {
+                uppercase: true,
+                ..Default::default()
+            },
+            status_bar: StatusBar {
+                clock: true,
+                ..Default::default()
+            },
+            layout: Layout {
+                title_format: "{project}".into(),
+                ..Default::default()
+            },
+            toasts: Toasts {
+                corner: Corner::TopLeft,
+                ..Default::default()
+            },
+            editor: Editor {
+                default_view: EditorView::Hex,
+                ..Default::default()
+            },
+            tables: Tables {
+                time_format: TimeFormat::Iso,
+                ..Default::default()
+            },
+        };
+        let json = serde_json::to_string(&p).expect("json");
+        assert!(json.contains("\"#2288EE\""), "{json}");
+        assert_eq!(serde_json::from_str::<UiPrefs>(&json).expect("parse"), p);
+        // A file from before a field existed: the missing ones default.
+        let old: UiPrefs = serde_json::from_str(r##"{"accent":"#00FF00"}"##).expect("old");
+        assert_eq!(old.accent, Some(Rgb([0, 255, 0])));
+        assert!(old.striped_rows);
+        assert_eq!(old.editor_font_scale, 1.0);
+        assert_eq!(old.feel, Feel::default());
+        assert_eq!(old.tab_underline, 3.0);
+        assert!(!old.hide_status_bar);
+        assert_eq!(old.tool_tabs, ToolTabs::default());
+        assert_eq!(old.layout.title_format, DEFAULT_TITLE);
+        assert_eq!(old.toasts, Toasts::default());
+        assert_eq!(old.editor, Editor::default());
+        assert_eq!(old.tables, Tables::default());
+    }
+
+    #[test]
+    fn unknown_choice_names_fall_back_instead_of_dropping_the_file() {
+        let p: UiPrefs = serde_json::from_str(
+            r##"{"accent":"#00FF00","toasts":{"corner":"middle"},"editor":{"default_view":"render"},"tables":{"time_format":"martian"}}"##,
+        )
+        .expect("still loads");
+        assert_eq!(p.accent, Some(Rgb([0, 255, 0])));
+        assert_eq!(p.toasts.corner, Corner::BottomRight);
+        assert_eq!(p.editor.default_view, EditorView::Pretty);
+        assert_eq!(p.tables.time_format, TimeFormat::Burp);
+        // And the names it writes read back.
+        for c in Corner::ALL {
+            let json = serde_json::to_string(&c).expect("json");
+            assert_eq!(serde_json::from_str::<Corner>(&json).expect("parse"), c);
+        }
+    }
+
+    #[test]
+    fn the_defaults_are_todays_look() {
+        let p = UiPrefs::default();
+        assert_eq!(
+            sanitized(p.clone()),
+            p,
+            "sanitizing the defaults changes nothing"
+        );
+        assert_eq!(p.tool_tabs.font_size, 12.5);
+        assert_eq!(p.tool_tabs.row_height, 38.0);
+        assert_eq!(p.status_bar.height, 36.0);
+        assert_eq!(p.layout.content_margin, 10.0);
+        assert_eq!(p.toasts.seconds, 6.0);
+        assert_eq!(p.toasts.max, 4);
+        assert!(p.editor.wrap && !p.editor.show_non_printing);
+        assert_eq!(p.feel.indent, 18.0);
+        assert_eq!(p.feel.checkbox_size, 14.0);
+    }
+
+    #[test]
+    fn sanitizing_clamps_the_new_sizes_and_the_title() {
+        let mut p = UiPrefs::default();
+        p.feel.indent = 500.0;
+        p.feel.splitter_grab = 0.0;
+        p.feel.hover_grow = f32::NAN;
+        p.feel.checkbox_size = 2.0;
+        p.fonts.heading_scale = 9.0;
+        p.fonts.small_scale = 0.1;
+        p.fonts.button_scale = f32::INFINITY;
+        p.tool_tabs.font_size = 100.0;
+        p.tool_tabs.padding = -3.0;
+        p.tool_tabs.row_height = 1.0;
+        p.status_bar.height = 500.0;
+        p.layout.content_margin = -1.0;
+        p.layout.title_format = format!("a\nb{}", "x".repeat(200));
+        p.toasts.seconds = 0.0;
+        p.toasts.max = 0;
+        p.tables.font_size = 1.0;
+        p.tables.header_font_size = f32::NAN;
+        let p = sanitized(p);
+        assert_eq!(p.feel.indent, 40.0);
+        assert_eq!(p.feel.splitter_grab, 1.0);
+        assert_eq!(p.feel.hover_grow, 1.0);
+        assert_eq!(p.feel.checkbox_size, 10.0);
+        assert_eq!(p.fonts.heading_scale, 2.0);
+        assert_eq!(p.fonts.small_scale, 0.7);
+        assert_eq!(p.fonts.button_scale, 1.0);
+        assert_eq!(p.tool_tabs.font_size, 20.0);
+        assert_eq!(p.tool_tabs.padding, 2.0);
+        assert_eq!(p.tool_tabs.row_height, 24.0);
+        assert_eq!(p.status_bar.height, 60.0);
+        assert_eq!(p.layout.content_margin, 0.0);
+        assert_eq!(p.layout.title_format.chars().count(), 80);
+        assert!(!p.layout.title_format.contains('\n'));
+        assert_eq!(p.toasts.seconds, 1.0);
+        assert_eq!(p.toasts.max, 1);
+        assert_eq!(p.tables.font_size, 9.0);
+        assert_eq!(p.tables.header_font_size, 12.5);
+        let mut big = UiPrefs::default();
+        big.toasts.max = 200;
+        assert_eq!(sanitized(big).toasts.max, 10);
+    }
+
+    #[test]
+    fn sanitizing_bounds_the_feel_and_drops_unknown_tabs_and_buttons() {
+        let mut p = UiPrefs::default();
+        p.feel.corner_radius = 200;
+        p.feel.border_width = f32::INFINITY;
+        p.feel.spacing = 0.0;
+        p.feel.scrollbar_width = Some(f32::NAN);
+        p.feel.tooltip_delay = -1.0;
+        p.tab_underline = 50.0;
+        p.hidden_toolbar = vec!["Search".into(), "Nope".into()];
+        p.tab_labels = [
+            ("Proxy".to_string(), "  Intercept  ".to_string()),
+            ("Nope".to_string(), "X".to_string()),
+            ("Logger".to_string(), "   ".to_string()),
+            ("Target".to_string(), "Target".to_string()),
+        ]
+        .into();
+        let p = sanitized(p);
+        assert_eq!(p.feel.corner_radius, 16);
+        assert_eq!(p.feel.border_width, 1.0);
+        assert_eq!(p.feel.spacing, 0.5);
+        assert_eq!(p.feel.scrollbar_width, None);
+        assert_eq!(p.feel.tooltip_delay, 0.0);
+        assert_eq!(p.tab_underline, 8.0);
+        assert_eq!(p.hidden_toolbar, vec!["Search".to_string()]);
+        assert_eq!(
+            p.tab_labels,
+            [("Proxy".to_string(), "Intercept".to_string())].into()
+        );
+    }
+
+    #[test]
+    fn sanitizing_clamps_the_font_and_drops_unknown_status_items() {
+        let p = sanitized(UiPrefs {
+            editor_font_scale: 9.0,
+            hidden_status: vec!["Memory".into(), "Nope".into(), "Memory".into()],
+            ..Default::default()
+        });
+        assert_eq!(p.editor_font_scale, 2.0);
+        assert_eq!(p.hidden_status, vec!["Memory".to_string()]);
+        assert_eq!(
+            sanitized(UiPrefs {
+                editor_font_scale: f32::NAN,
+                ..Default::default()
+            })
+            .editor_font_scale,
+            1.0
+        );
+    }
+
+    #[test]
+    fn an_exported_theme_reads_back_from_disk() {
+        let dir = std::env::temp_dir().join(format!("wp-theme-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let path = dir.join("t.json");
+        let path = path.to_str().expect("utf-8 path");
+        let mut theme = ThemeFile {
+            kind: THEME_KIND.into(),
+            palette: "light".into(),
+            accent: Some(Rgb([0x8E, 0x44, 0xAD])),
+            square_corners: false,
+            ..Default::default()
+        };
+        theme.severity.high = Some(Rgb([0, 0, 0]));
+        theme.feel = Some(Feel {
+            corner_radius: 9,
+            hand_cursor: true,
+            ..Default::default()
+        });
+        theme.colors.warning = Some(Rgb([0xEE, 0xAA, 0]));
+        write_theme(path, &theme).expect("write");
+        assert_eq!(read_theme(path).expect("read"), theme);
+        assert!(read_theme(&format!("{path}.missing")).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_theme_file_must_say_it_is_one() {
+        let theme = ThemeFile {
+            kind: THEME_KIND.into(),
+            palette: "dark".into(),
+            accent: Some(Rgb([1, 2, 3])),
+            colors: Colors::default(),
+            square_corners: true,
+            severity: SeverityColors::default(),
+            syntax: SyntaxColors {
+                param_value: Some(Rgb([9, 9, 9])),
+                ..Default::default()
+            },
+            feel: Some(Feel::default()),
+            fonts: Some(Fonts {
+                small_scale: 1.2,
+                ..Default::default()
+            }),
+        };
+        let json = serde_json::to_string(&theme).expect("json");
+        assert_eq!(ThemeFile::from_json(&json).expect("theme"), theme);
+        assert!(ThemeFile::from_json(r#"{"kind":"other"}"#).is_err());
+        assert!(ThemeFile::from_json("not json").is_err());
+    }
+}

@@ -31,8 +31,10 @@ final class Wire {
 
     static void start() {
         out = new PrintStream(new java.io.FileOutputStream(java.io.FileDescriptor.out), true, StandardCharsets.UTF_8);
-        // Extensions printing with System.out must not reach the protocol.
-        System.setOut(System.err);
+        // Extensions printing with System.out must not reach the protocol;
+        // their lines are standard output ("[out]"), not errors (#1002).
+        Logs.captureSink();
+        System.setOut(Logs.OUT);
         Thread t = new Thread(() -> {
             try (BufferedReader in = new BufferedReader(new InputStreamReader(System.in, StandardCharsets.UTF_8))) {
                 String line;
@@ -63,19 +65,49 @@ final class Wire {
     /** Ask WebProbe to send `raw` to the service; the response bytes, or
      *  null with `error[0]` set. */
     static byte[] sendRequest(byte[] raw, String host, int port, boolean secure, String[] error) {
+        return sendRequest(raw, host, port, secure, error, null, null, null, null);
+    }
+
+    static byte[] sendRequest(byte[] raw, String host, int port, boolean secure, String[] error,
+                              String httpMode, String sni, Long timeoutMs, String redirectMode) {
+        return sendRequest(raw, host, port, secure, error, httpMode, sni, timeoutMs, redirectMode, null);
+    }
+
+    /** As above; `timing`, when given, receives the host's timing of the
+     *  exchange (when the request went out, nanoseconds to the response's
+     *  first and last byte), or null where it was not measured. */
+    static byte[] sendRequest(byte[] raw, String host, int port, boolean secure, String[] error,
+                              String httpMode, String sni, Long timeoutMs, String redirectMode, Object[] timing) {
         int sid = NEXT_SID.getAndIncrement();
         CompletableFuture<Map<String, Object>> f = new CompletableFuture<>();
         PENDING.put(sid, f);
+        String extra = "";
+        if (httpMode != null) extra += ",\"httpMode\":" + Json.esc(httpMode);
+        if (sni != null) extra += ",\"sni\":" + Json.esc(sni);
+        if (timeoutMs != null) extra += ",\"responseTimeoutMs\":" + timeoutMs;
+        if (redirectMode != null) extra += ",\"redirectMode\":" + Json.esc(redirectMode);
         send("{\"type\":\"send\",\"sid\":" + sid + ",\"raw\":" + Json.esc(b64(raw)) + ",\"host\":" + Json.esc(host)
-                + ",\"port\":" + port + ",\"secure\":" + secure + "}");
+                + ",\"port\":" + port + ",\"secure\":" + secure + extra + "}");
         try {
             Map<String, Object> r = f.get(120, TimeUnit.SECONDS);
             Object resp = r.get("raw");
+            if (timing != null) {
+                timing[0] = r.get("timing");
+                // A second slot takes the whole reply: the request the HTTP
+                // handlers sent and the annotations they left.
+                if (timing.length > 1) timing[1] = r;
+            }
             if (resp instanceof String s) return unb64(s);
             error[0] = String.valueOf(r.getOrDefault("error", "no response"));
             return null;
         } catch (Exception e) {
             PENDING.remove(sid);
+            // The host may still hold the send in its queue: take it back,
+            // so a request nobody waits for never reaches the target. A
+            // send already on the wire cannot be interrupted (the pooled
+            // connection has no abort handle); its late answer is
+            // discarded with the unknown sid (#713 q).
+            send("{\"type\":\"abort\",\"sid\":" + sid + "}");
             error[0] = "WebProbe did not answer: " + e;
             return null;
         }
@@ -84,10 +116,18 @@ final class Wire {
     /** Ask WebProbe's engine for something (`op` with JSON `args`); the
      *  result value, or IllegalStateException with WebProbe's message. */
     static Object call(String op, String args) {
+        return call(op, args, -1);
+    }
+
+    /** {@link #call(String, String)} for a scan check: `scan` is the id of
+     *  the scan-active message it runs for (WebProbe answers the call on
+     *  that scan's thread), -1 for none. */
+    static Object call(String op, String args, int scan) {
         int sid = NEXT_SID.getAndIncrement();
         CompletableFuture<Map<String, Object>> f = new CompletableFuture<>();
         PENDING.put(sid, f);
-        send("{\"type\":\"call\",\"sid\":" + sid + ",\"op\":" + Json.esc(op) + ",\"args\":" + (args == null ? "{}" : args) + "}");
+        send("{\"type\":\"call\",\"sid\":" + sid + (scan >= 0 ? ",\"scan\":" + scan : "") + ",\"op\":" + Json.esc(op)
+                + ",\"args\":" + (args == null ? "{}" : args) + "}");
         Map<String, Object> r;
         try {
             r = f.get(120, TimeUnit.SECONDS);

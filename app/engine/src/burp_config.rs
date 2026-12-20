@@ -1,0 +1,5596 @@
+//! R-15: Burp's settings JSON for `--config-file` / `--user-config-file` on
+//! the command line and for Project / User options export and import.
+//!
+//! Scope note (agreed on PR #5, 2026-11-18): the scan configuration model
+//! (checks, insertion points, crawl limits) belongs to R-11
+//! (`scan_config.rs`); this module deliberately does not parse or emit
+//! scan-configuration JSON. What is covered here is the rest of Burp's
+//! options files: the project options' proxy listener and the user
+//! options' REST API section (`user_options.misc.api`, UserDefaults.json
+//! shape per the R-15 research document). Settings WebProbe does not
+//! support are ignored on import with a note, the same way Burp ignores
+//! keys it does not know.
+
+use crate::net::NEVER_MATCHING;
+use crate::net::Shared;
+use serde_json::{Map, Value, json};
+use std::sync::atomic::AtomicBool;
+use webprobe_analysis::rules::{MrRule, MrScope};
+use webprobe_support::sync::Mutex;
+
+fn obj(pairs: Vec<(&str, Value)>) -> Value {
+    Value::Object(
+        pairs
+            .into_iter()
+            .map(|(k, v)| (k.to_string(), v))
+            .collect::<Map<String, Value>>(),
+    )
+}
+
+fn get_bool(v: &Map<String, Value>, key: &str) -> Option<bool> {
+    v.get(key).and_then(Value::as_bool)
+}
+
+fn get_usize(v: &Map<String, Value>, key: &str) -> Option<usize> {
+    v.get(key).and_then(Value::as_u64).map(|n| n as usize)
+}
+
+fn get_str(v: &Map<String, Value>, key: &str) -> Option<String> {
+    v.get(key).and_then(Value::as_str).map(|s| s.to_string())
+}
+
+/// A client TLS certificate as Burp's project options name it
+/// (`project_options.ssl.client_certificates`): file paths, resolved to
+/// [`net::ClientCertRule`]s by the caller (issue #505's follow-up, #506).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClientCertFile {
+    /// `destination_hosts`: every host gets its own rule.
+    pub hosts: Vec<String>,
+    /// `certificate_file`; the key comes from it when no key file is named.
+    /// A `.p12` or `.pfx` path is a PKCS#12 archive.
+    pub certificate_file: String,
+    /// `private_key_file`; empty in Burp's JSON when the key is embedded.
+    /// Unused when `certificate_file` is PKCS#12.
+    pub private_key_file: String,
+    /// `password` for a PKCS#12 archive. Empty when the file is PEM, and
+    /// empty is a valid PKCS#12 password.
+    pub password: String,
+}
+
+/// The client TLS certificates of Burp's
+/// `project_options.ssl.client_certificates`. Entries without a host list
+/// or without a certificate file are skipped: neither can be used.
+pub fn client_cert_files(json: &Value) -> Vec<ClientCertFile> {
+    json.pointer("/project_options/ssl/client_certificates")
+        .and_then(Value::as_array)
+        .map(|list| {
+            list.iter()
+                .filter_map(|e| {
+                    let e = e.as_object()?;
+                    let hosts: Vec<String> = e
+                        .get("destination_hosts")
+                        .and_then(Value::as_array)
+                        .map(|a| {
+                        a.iter()
+                            .filter_map(Value::as_str)
+                            .map(str::to_string)
+                            .collect()
+                    })?;
+                    let certificate_file = get_str(e, "certificate_file")?;
+                    (!hosts.is_empty() && !certificate_file.trim().is_empty()).then(|| {
+                        ClientCertFile {
+                            hosts,
+                            certificate_file,
+                            private_key_file: get_str(e, "private_key_file").unwrap_or_default(),
+                            password: {
+                                let raw = get_str(e, "password").unwrap_or_default();
+                                // A placeholder is not the password: it loads
+                                // as empty, and an archive that needs one then
+                                // fails to open, which the caller reports.
+                                config_password(&raw, "client certificate", &mut Vec::new())
+                            },
+                        }
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// The proxy listener: Burp's project options `proxy.request_listeners`
+/// (Burp > Project options > Save project options).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ProxyListener {
+    pub port: u16,
+    pub running: bool,
+    /// `loopback_only`, `specific_address` or `all_interfaces`.
+    pub listen_mode: String,
+}
+
+impl Default for ProxyListener {
+    fn default() -> Self {
+        // Burp's default listener: 127.0.0.1:8080, running.
+        Self {
+            port: 8080,
+            running: true,
+            listen_mode: "loopback_only".to_string(),
+        }
+    }
+}
+
+/// The REST API's settings (user_options.misc.api, R-15) and whether its
+/// server was started.
+#[derive(Default)]
+pub struct ApiState {
+    pub config: Mutex<ApiConfig>,
+    pub started: AtomicBool,
+}
+
+crate::net::tool_slot!(
+    /// [`ApiState`] as a tool-state slot of `Shared`.
+    pub ApiSlot(ApiState)
+);
+
+/// The REST API state of `shared`.
+pub fn api_state(shared: &Shared) -> ApiSlot {
+    shared.tool_state.get_or_insert()
+}
+
+/// REST API settings: Burp's `user_options.misc.api` (UserDefaults.json).
+/// The defaults match Burp's: disabled, loopback only, port 1337, API key
+/// required (`insecure_mode` false).
+#[derive(Clone, Debug, PartialEq)]
+pub struct ApiConfig {
+    pub enabled: bool,
+    /// `loopback_only` or `all_interfaces`.
+    pub listen_mode: String,
+    /// Explicit listen address override (`null` = derive from listen_mode).
+    pub address: Option<String>,
+    pub port: u16,
+    /// Burp's `insecure_mode`: serve the API without an API key.
+    pub insecure_mode: bool,
+    /// API keys (Burp's newer API authenticates with a key in the path).
+    pub keys: Vec<String>,
+    /// WebProbe's own switch, not a Burp field (F-28, #1319): serve GET
+    /// routes only, so the listener is a pure read surface. A Burp options
+    /// file never carries it, so imports leave it at the default and
+    /// Burp-shaped exports omit it.
+    pub dashboard_only: bool,
+}
+
+/// Keys must be a nonempty, printable single URL path segment. In particular,
+/// a blank key would authenticate a double-slash path, and CR/LF or a slash
+/// must never be interpolated into a Location response header.
+pub fn valid_api_key(key: &str) -> bool {
+    !key.is_empty()
+        && key
+            .bytes()
+            .all(|b| (0x21..=0x7e).contains(&b) && !matches!(b, b'/' | b'?' | b'#' | b'\\'))
+}
+
+impl Default for ApiConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            listen_mode: "loopback_only".to_string(),
+            address: None,
+            port: 1337,
+            insecure_mode: false,
+            keys: Vec::new(),
+            dashboard_only: false,
+        }
+    }
+}
+
+/// Burp's project options `http` section. Only the fields WebProbe acts on
+/// are modelled; unknown keys are left alone on import.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HttpOptions {
+    /// `http.http2.enable_http2` (Burp's default: on). With it off the
+    /// Hidden HTTP/2 check does not run.
+    pub http2_enabled: bool,
+    /// `http.http1.enable_keep_alive` (Burp's default: off). With it on,
+    /// tools reuse an HTTP/1 connection for the next request to the host.
+    pub keep_alive: bool,
+}
+
+impl Default for HttpOptions {
+    fn default() -> Self {
+        Self {
+            http2_enabled: true,
+            keep_alive: false,
+        }
+    }
+}
+
+/// Burp's `repeater.follow_redirections` values. Only `"never"` is
+/// confirmed from a live export (qa/burp-comparison-2026-12-07); the
+/// others are exported in snake_case and imported under the common
+/// spellings, since which strings Burp reads back is unconfirmed (#805).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum RepeaterFollow {
+    #[default]
+    Never,
+    OnSite,
+    InScope,
+    Always,
+}
+
+impl RepeaterFollow {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Never => "never",
+            Self::OnSite => "on_site",
+            Self::InScope => "in_scope",
+            Self::Always => "always",
+        }
+    }
+
+    pub fn from_burp_str(value: &str) -> Option<Self> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "never" => Some(Self::Never),
+            "on_site" | "onsite" | "on-site" => Some(Self::OnSite),
+            "in_scope" | "inscope" | "in-scope" => Some(Self::InScope),
+            "always" => Some(Self::Always),
+            _ => None,
+        }
+    }
+}
+
+/// Burp's project options `repeater` section, modelled as a snapshot the
+/// desktop UI fills from its Repeater state (the state itself lives in the
+/// app crate, which this crate cannot reach; #805). Only the keys WebProbe
+/// acts on are modelled — Burp's `enable_http1_keep_alive`,
+/// `enable_http2_connection_reuse`, `streaming_response_timeout_millis`,
+/// `unpack_gzip_deflate` and `update_content_length` have no counterpart
+/// here and are noted as unsupported on import. Defaults match a live
+/// Burp export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RepeaterOptions {
+    pub allow_http2_alpn_override: bool,
+    pub enforce_protocol_in_redirections: bool,
+    pub follow_redirections: RepeaterFollow,
+    pub normalize_line_endings: bool,
+    pub process_cookies_in_redirections: bool,
+    pub strip_connection_header_over_http2: bool,
+}
+
+impl Default for RepeaterOptions {
+    fn default() -> Self {
+        Self {
+            allow_http2_alpn_override: false,
+            enforce_protocol_in_redirections: false,
+            follow_redirections: RepeaterFollow::Never,
+            normalize_line_endings: true,
+            process_cookies_in_redirections: false,
+            strip_connection_header_over_http2: true,
+        }
+    }
+}
+
+/// Repeater's settings as the extension bridge sees them (#633 row 2).
+/// The desktop owns the Repeater state; each frame it applies an
+/// extension's import (`imported`, taken once) and then mirrors its own
+/// settings into `current`. Without a desktop (headless) `current` is
+/// what the last import set, or Burp's defaults.
+#[derive(Default)]
+pub struct RepeaterOptionsState {
+    pub current: Mutex<RepeaterOptions>,
+    pub imported: Mutex<Option<RepeaterOptions>>,
+}
+
+crate::net::tool_slot!(
+    /// [`RepeaterOptionsState`] as a tool-state slot of `Shared`.
+    pub RepeaterSlot(RepeaterOptionsState)
+);
+
+/// The Repeater settings slot of `shared`.
+pub fn repeater_state(shared: &Shared) -> RepeaterSlot {
+    shared.tool_state.get_or_insert()
+}
+
+/// Sequencer's analysis options and its "ignore abnormal length tokens"
+/// switch, as Burp's `sequencer` section holds them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SequencerOptions {
+    pub settings: webprobe_support::seq_bits::Settings,
+    pub ignore_abnormal_length_tokens: bool,
+}
+
+impl Default for SequencerOptions {
+    fn default() -> Self {
+        Self {
+            settings: webprobe_support::seq_bits::Settings::default(),
+            ignore_abnormal_length_tokens: true,
+        }
+    }
+}
+
+/// Sequencer's settings as the extension bridge sees them, as for
+/// Repeater: the desktop owns the state; each frame it applies an
+/// extension's import (`imported`, taken once) and then mirrors its own
+/// settings into `current`. Without a desktop `current` is what the last
+/// import set, or Burp's defaults.
+#[derive(Default)]
+pub struct SequencerOptionsState {
+    pub current: Mutex<SequencerOptions>,
+    pub imported: Mutex<Option<SequencerOptions>>,
+}
+
+crate::net::tool_slot!(
+    /// [`SequencerOptionsState`] as a tool-state slot of `Shared`.
+    pub SequencerSlot(SequencerOptionsState)
+);
+
+/// The Sequencer settings slot of `shared`.
+pub fn sequencer_state(shared: &Shared) -> SequencerSlot {
+    shared.tool_state.get_or_insert()
+}
+
+/// Project options JSON, Burp's `proxy.request_listeners` and
+/// `http.http2.enable_http2` shapes. WebProbe has one listener, so it is
+/// the single array entry.
+pub fn export_project_options(listener: &ProxyListener, http: &HttpOptions) -> Value {
+    obj(vec![
+        (
+            "proxy",
+            obj(vec![(
+                "request_listeners",
+                json!([{
+                    "certificate_mode": "per_host",
+                    "listen_mode": listener.listen_mode,
+                    "listener_port": listener.port,
+                    "running": listener.running,
+                }]),
+            )]),
+        ),
+        (
+            "http",
+            obj(vec![
+                (
+                    "http1",
+                    obj(vec![("enable_keep_alive", Value::Bool(http.keep_alive))]),
+                ),
+                (
+                    "http2",
+                    obj(vec![("enable_http2", Value::Bool(http.http2_enabled))]),
+                ),
+            ]),
+        ),
+    ])
+}
+
+/// `http.streaming_responses` in Burp's key names (`urls`,
+/// `use_text_event_stream_header`, `store`,
+/// `strip_chunked_encoding_metadata`), added to an exported options tree.
+pub fn add_streaming_options(
+    options: &mut Value,
+    streaming: &webprobe_support::streaming::StreamSettings,
+) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let http = root
+        .entry("http")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let (Some(http), Ok(value)) = (http.as_object_mut(), serde_json::to_value(streaming)) {
+        http.insert("streaming_responses".to_string(), value);
+    }
+}
+
+/// Apply `http.streaming_responses` (top level, or under `project_options`
+/// as the settings' own names put it). Only the keys present change; a key
+/// of the wrong type, a key WebProbe does not model and a section that is
+/// not an object are reported in `notes` and left alone. True when the
+/// tree carries the section as an object.
+pub fn apply_streaming_options(
+    json: &Value,
+    streaming: &mut webprobe_support::streaming::StreamSettings,
+    notes: &mut Vec<String>,
+) -> bool {
+    let Some(value) = json
+        .get("http")
+        .or_else(|| json.get("project_options").and_then(|p| p.get("http")))
+        .and_then(|h| h.get("streaming_responses"))
+    else {
+        return false;
+    };
+    let Some(section) = value.as_object() else {
+        notes.push("streaming_responses is not an object; ignored".to_string());
+        return false;
+    };
+    for key in section.keys() {
+        if !matches!(
+            key.as_str(),
+            "urls" | "use_text_event_stream_header" | "store" | "strip_chunked_encoding_metadata"
+        ) {
+            notes.push(format!(
+                "unsupported setting `streaming_responses.{key}` ignored"
+            ));
+        }
+    }
+    if let Some(urls) = section.get("urls") {
+        match urls.as_array().map(|a| {
+            a.iter()
+                .map(|u| u.as_str().map(str::to_string))
+                .collect::<Option<Vec<String>>>()
+        }) {
+            Some(Some(list)) => streaming.urls = list,
+            _ => {
+                notes.push("streaming_responses.urls is not a list of strings; ignored".to_string())
+            }
+        }
+    }
+    for (key, slot) in [
+        ("use_text_event_stream_header", &mut streaming.event_stream),
+        ("store", &mut streaming.store),
+        (
+            "strip_chunked_encoding_metadata",
+            &mut streaming.strip_chunked,
+        ),
+    ] {
+        match section.get(key) {
+            None => {}
+            Some(Value::Bool(b)) => *slot = *b,
+            Some(_) => notes.push(format!(
+                "streaming_responses.{key} is not true or false; ignored"
+            )),
+        }
+    }
+    true
+}
+
+/// The top-level `repeater` section of an exported options tree, in the
+/// key names and shapes of a live Burp export (#805).
+pub fn add_repeater_options(options: &mut Value, repeater: &RepeaterOptions) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    root.insert(
+        "repeater".to_string(),
+        obj(vec![
+            (
+                "allow_http2_alpn_override",
+                Value::Bool(repeater.allow_http2_alpn_override),
+            ),
+            (
+                "enforce_protocol_in_redirections",
+                Value::Bool(repeater.enforce_protocol_in_redirections),
+            ),
+            (
+                "follow_redirections",
+                Value::String(repeater.follow_redirections.as_str().to_string()),
+            ),
+            (
+                "normalize_line_endings",
+                Value::Bool(repeater.normalize_line_endings),
+            ),
+            (
+                "process_cookies_in_redirections",
+                Value::Bool(repeater.process_cookies_in_redirections),
+            ),
+            (
+                "strip_connection_header_over_http2",
+                Value::Bool(repeater.strip_connection_header_over_http2),
+            ),
+        ]),
+    );
+}
+
+/// Apply the `repeater` section (top level, as Burp exports it, or under
+/// `project_options`). Only the keys present change; a key of the wrong
+/// type, an unrecognised follow value, a key WebProbe does not model and
+/// a section that is not an object are reported in `notes` and left
+/// alone. True when the tree carries the section as an object.
+pub fn apply_repeater_options(
+    json: &Value,
+    repeater: &mut RepeaterOptions,
+    notes: &mut Vec<String>,
+) -> bool {
+    let Some(value) = json
+        .get("repeater")
+        .or_else(|| json.get("project_options").and_then(|p| p.get("repeater")))
+    else {
+        return false;
+    };
+    let Some(section) = value.as_object() else {
+        notes.push("repeater is not an object; ignored".to_string());
+        return false;
+    };
+    for key in section.keys() {
+        if !matches!(
+            key.as_str(),
+            "allow_http2_alpn_override"
+                | "enforce_protocol_in_redirections"
+                | "follow_redirections"
+                | "normalize_line_endings"
+                | "process_cookies_in_redirections"
+                | "strip_connection_header_over_http2"
+        ) {
+            notes.push(format!("unsupported setting `repeater.{key}` ignored"));
+        }
+    }
+    match section.get("follow_redirections") {
+        None => {}
+        Some(Value::String(s)) => match RepeaterFollow::from_burp_str(s) {
+            Some(follow) => repeater.follow_redirections = follow,
+            None => notes.push(format!(
+                "repeater.follow_redirections value \"{s}\" not understood; ignored"
+            )),
+        },
+        Some(_) => notes.push("repeater.follow_redirections is not a string; ignored".to_string()),
+    }
+    for (key, slot) in [
+        (
+            "allow_http2_alpn_override",
+            &mut repeater.allow_http2_alpn_override,
+        ),
+        (
+            "enforce_protocol_in_redirections",
+            &mut repeater.enforce_protocol_in_redirections,
+        ),
+        (
+            "normalize_line_endings",
+            &mut repeater.normalize_line_endings,
+        ),
+        (
+            "process_cookies_in_redirections",
+            &mut repeater.process_cookies_in_redirections,
+        ),
+        (
+            "strip_connection_header_over_http2",
+            &mut repeater.strip_connection_header_over_http2,
+        ),
+    ] {
+        match section.get(key) {
+            None => {}
+            Some(Value::Bool(b)) => *slot = *b,
+            Some(_) => notes.push(format!("repeater.{key} is not true or false; ignored")),
+        }
+    }
+    true
+}
+
+/// Enabled simple rules that have no form in Burp's simple list: a literal
+/// that is not a URL start, or a hand-written regex. When there is one,
+/// [`add_scope_options`] leaves the whole `target.scope` section out (fail
+/// closed: an importing Burp keeps its own scope rather than taking one
+/// that is missing a rule - a missing exclude widens it, and a missing
+/// include narrows it, since Burp reads "no includes" as nothing in scope)
+/// and [`scope_export_notes`] names each. The internal [`NEVER_MATCHING`] include
+/// is skipped: it is not a rule the operator wrote. So are a blank rule and
+/// an invalid regex: `ScopeRules` compiles neither into a match, so leaving
+/// them out of the export changes nothing (#893).
+fn unexportable_rules(scope: &crate::net::ScopeRules) -> Vec<(String, bool, Unexportable)> {
+    if scope.advanced_mode() {
+        return Vec::new();
+    }
+    scope
+        .rules()
+        .iter()
+        .filter(|r| {
+            r.enabled
+                && !(r.include && r.is_regex && r.pattern == NEVER_MATCHING)
+                && !matches_nothing(r)
+        })
+        .filter_map(|r| {
+            let why = match burp_prefix_of(r) {
+                None => Unexportable::NoBurpForm,
+                // #893 item 6 (decided 2026-12-09, fail closed as for #841):
+                // a literal exclude matches anywhere in a URL here but only
+                // at the start of one as a Burp prefix, so Burp would scan
+                // URLs WebProbe excludes.
+                Some(_) if !r.include && !r.is_regex => Unexportable::NarrowerExclude,
+                Some(_) => return None,
+            };
+            Some((r.pattern.clone(), r.include, why))
+        })
+        .collect()
+}
+
+/// Why a simple scope rule keeps the whole scope out of an export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Unexportable {
+    /// No Burp form at all (a literal exports only as a URL-start prefix).
+    NoBurpForm,
+    /// A literal exclude Burp would apply only at the start of a URL.
+    NarrowerExclude,
+}
+
+/// A simple rule that can never match: blank, or an invalid regex.
+fn matches_nothing(r: &crate::net::ScopeRule) -> bool {
+    r.pattern.trim().is_empty() || (r.is_regex && regex::Regex::new(&r.pattern).is_err())
+}
+
+/// True when an export filtered to `paths` (see [`select_paths`]) asks for
+/// the `target.scope` section: no paths, `target`, or a path under
+/// `target.scope`, with empty segments ignored as [`select_paths`] ignores
+/// them (#893).
+pub fn paths_select_scope(paths: &[String]) -> bool {
+    paths.is_empty()
+        || paths.iter().any(|p| {
+            let keys: Vec<&str> = p.split('.').filter(|k| !k.is_empty()).collect();
+            keys == ["target"] || keys.starts_with(&["target", "scope"])
+        })
+}
+
+/// True when the scope export notes describe what a caller got: the paths
+/// ask for the scope, and either the filtered export holds it or the scope
+/// section was left out of the whole export (the notes then say why). A
+/// path to a key the scope does not have, such as `target.scope.missing`,
+/// selects nothing and gets no notes (#893 review).
+pub fn scope_notes_apply(all: &Value, chosen: &Value, paths: &[String]) -> bool {
+    paths_select_scope(paths)
+        && (chosen.pointer("/target/scope").is_some() || all.pointer("/target/scope").is_none())
+}
+
+/// Notes about what the scope export does, for the event log. When an
+/// enabled rule has no Burp form the export fails closed (no scope section
+/// at all, [`unexportable_rules`]) and each such rule is named with the
+/// reason. Otherwise, one note per enabled simple exclude rule
+/// that [`add_scope_options`] writes as an anchored Burp prefix although
+/// WebProbe matches it anywhere in the URL (a literal exclude that starts
+/// with `http://` or `https://`): in Burp it excludes less, so the scope
+/// there is wider, and a URL that only contains the text, for example in
+/// its query string, is no longer excluded. A literal include needs no note
+/// (it includes less, the safe side), nor does a rule that was read from a
+/// Burp prefix (it means the same), nor a disabled rule (inert). Empty in
+/// advanced mode. The caller writes the notes to the event log.
+pub fn scope_export_notes(scope: &crate::net::ScopeRules) -> Vec<String> {
+    let unexportable = unexportable_rules(scope);
+    if !unexportable.is_empty() {
+        return unexportable
+            .iter()
+            .map(|(p, include, why)| match why {
+                Unexportable::NoBurpForm => format!(
+                    "Scope export: the {} rule {p:?} has no form in Burp's simple list (a literal exports only as a URL-start prefix); the whole target.scope section was left out, so an importing Burp keeps its own scope",
+                    if *include { "include" } else { "exclude" }
+                ),
+                Unexportable::NarrowerExclude => format!(
+                    "Scope export: the exclude rule {p:?} matches anywhere in a URL here but only at its start as a Burp prefix, so Burp would scan URLs WebProbe excludes; the whole target.scope section was left out, so an importing Burp keeps its own scope (use a regex exclude to export it)"
+                ),
+            })
+            .collect();
+    }
+    Vec::new()
+}
+
+/// `target.scope` in Burp's key names, added to an exported options tree:
+/// `advanced_mode` and the `include` and `exclude` lists of the list that
+/// decides. An advanced rule is `enabled`, `protocol` (any, http, https),
+/// `host`, `port`, `file` (burp.Zef5); a simple rule is `enabled`, `prefix`,
+/// `include_subdomains` (burp.Zsk). A simple WebProbe rule is written only
+/// when it means the same there ([`burp_prefix_of`]): a literal that is a
+/// URL start, or a rule that was read from such a file. A literal that
+/// matches anywhere in the URL, or a hand-written regex, is left out. A
+/// literal exclude that is a URL start is written as a prefix, which is
+/// narrower than WebProbe's rule: [`scope_export_notes`] names each one.
+/// With an enabled rule that has no Burp form at all, no scope section is
+/// written ([`unexportable_rules`]).
+pub fn add_scope_options(options: &mut Value, scope: &crate::net::ScopeRules) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    // Fail closed: with an enabled rule that Burp cannot express, write no
+    // scope section at all, so an importing Burp keeps its own scope
+    // instead of one that is missing a rule. The notes name the rule.
+    if !unexportable_rules(scope).is_empty() {
+        return;
+    }
+    let (mut include, mut exclude) = (Vec::new(), Vec::new());
+    if scope.advanced_mode() {
+        for r in scope.advanced_rules() {
+            // The import's "nothing in scope" marker (an advanced scope with
+            // no enabled include) is not a rule the operator wrote; Burp
+            // reads an empty include list the same way (#893).
+            if r.include
+                && [&r.host, &r.port, &r.file]
+                    .iter()
+                    .any(|f| f.as_str() == NEVER_MATCHING)
+            {
+                continue;
+            }
+            let rule = obj(vec![
+                ("enabled", Value::Bool(r.enabled)),
+                ("file", Value::String(r.file.clone())),
+                ("host", Value::String(r.host.clone())),
+                ("port", Value::String(r.port.clone())),
+                ("protocol", Value::String(r.protocol.key().to_string())),
+            ]);
+            if r.include {
+                &mut include
+            } else {
+                &mut exclude
+            }
+            .push(rule);
+        }
+    } else {
+        for r in scope.rules() {
+            let Some((prefix, subdomains)) = burp_prefix_of(r) else {
+                continue;
+            };
+            let rule = obj(vec![
+                ("enabled", Value::Bool(r.enabled)),
+                ("include_subdomains", Value::Bool(subdomains)),
+                ("prefix", Value::String(prefix)),
+            ]);
+            if r.include {
+                &mut include
+            } else {
+                &mut exclude
+            }
+            .push(rule);
+        }
+    }
+    let target = root
+        .entry("target")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(target) = target.as_object_mut() {
+        target.insert(
+            "scope".to_string(),
+            obj(vec![
+                ("advanced_mode", Value::Bool(scope.advanced_mode())),
+                ("exclude", Value::Array(exclude)),
+                ("include", Value::Array(include)),
+            ]),
+        );
+    }
+}
+
+/// `connections.out_of_scope_requests` in Burp's key names (#831):
+/// `drop_all_out_of_scope`, `scope_option` ("suite" or "custom") and the
+/// custom scope's `advanced_mode`, `include` and `exclude`, written as
+/// [`add_scope_options`] writes `target.scope`.
+pub fn add_out_of_scope_options(options: &mut Value, setting: &crate::net::OutOfScopeRequests) {
+    let mut custom = obj(vec![]);
+    add_scope_options(&mut custom, &setting.custom);
+    let mut section = custom
+        .pointer("/target/scope")
+        .and_then(Value::as_object)
+        .cloned()
+        .unwrap_or_else(|| {
+            let mut m = Map::new();
+            m.insert(
+                "advanced_mode".into(),
+                Value::Bool(setting.custom.advanced_mode()),
+            );
+            m.insert("include".into(), json!([]));
+            m.insert("exclude".into(), json!([]));
+            m
+        });
+    section.insert(
+        "drop_all_out_of_scope".into(),
+        Value::Bool(setting.drop_all),
+    );
+    section.insert(
+        "scope_option".into(),
+        Value::String(setting.scope.key().into()),
+    );
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let connections = root
+        .entry("connections")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(c) = connections.as_object_mut() {
+        c.insert("out_of_scope_requests".into(), Value::Object(section));
+    }
+}
+
+/// `proxy.intercept_web_sockets_messages` in Burp's key names (#633 row 2;
+/// names and defaults as in a Burp 2026 project options export,
+/// `qa/burp-comparison-2026-12-07/mcp/project-options.json`).
+pub fn add_ws_intercept_options(
+    options: &mut Value,
+    client_to_server: bool,
+    server_to_client: bool,
+    in_scope_only: bool,
+) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let proxy = root
+        .entry("proxy")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(p) = proxy.as_object_mut() {
+        p.insert(
+            "intercept_web_sockets_messages".into(),
+            json!({
+                "client_to_server_messages": client_to_server,
+                "intercept_in_scope_only": in_scope_only,
+                "server_to_client_messages": server_to_client,
+            }),
+        );
+    }
+}
+
+/// Burp's `match_type` and `match_relationship` keys for a request
+/// interception rule (names as in a Burp 2026 project options export,
+/// `qa/burp-comparison-2026-12-07/mcp/project-options.json`).
+fn intercept_rule_keys(
+    kind: webprobe_support::intercept_rules::Kind,
+    negate: bool,
+) -> (&'static str, &'static str) {
+    use webprobe_support::intercept_rules::Kind;
+    let match_type = match kind {
+        Kind::DomainName => "domain_name",
+        Kind::Url | Kind::InScope => "url",
+        Kind::FileExtension => "file_extension",
+        Kind::HttpMethod => "http_method",
+        Kind::AnyHeader => "any_header",
+        Kind::Body => "body",
+        Kind::HasParameters => "request",
+    };
+    let relationship = match (kind, negate) {
+        (Kind::HasParameters, false) => "contains_parameters",
+        (Kind::HasParameters, true) => "does_not_contain_parameters",
+        (Kind::InScope, false) => "is_in_target_scope",
+        (Kind::InScope, true) => "is_not_in_target_scope",
+        (_, false) => "matches",
+        (_, true) => "does_not_match",
+    };
+    (match_type, relationship)
+}
+
+const REQUEST_FIX_NEWLINES: &str =
+    "automatically_fix_missing_or_superfluous_new_lines_at_end_of_request";
+const REQUEST_UPDATE_LENGTH: &str =
+    "automatically_update_content_length_header_when_the_request_is_edited";
+const RESPONSE_UPDATE_LENGTH: &str =
+    "automatically_update_content_length_header_when_the_response_is_edited";
+
+/// The switches of the two interception sections beside their rule
+/// tables: the request section's `do_intercept` and the three edit
+/// switches. `None` for a key the tree does not have.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct InterceptEditSwitches {
+    pub intercept_requests: Option<bool>,
+    pub fix_request_newlines: Option<bool>,
+    pub update_request_length: Option<bool>,
+    pub update_response_length: Option<bool>,
+}
+
+impl InterceptEditSwitches {
+    pub fn any(&self) -> bool {
+        *self != Self::default()
+    }
+
+    pub fn apply(&self, edits: &mut crate::net::IncomingRequestEdits) {
+        if let Some(v) = self.intercept_requests {
+            edits.intercept_requests = v;
+        }
+        if let Some(v) = self.fix_request_newlines {
+            edits.fix_request_newlines = v;
+        }
+        if let Some(v) = self.update_request_length {
+            edits.update_request_length = v;
+        }
+        if let Some(v) = self.update_response_length {
+            edits.update_response_length = v;
+        }
+    }
+}
+
+/// [`InterceptEditSwitches`] from a project options tree (top level, or
+/// under `project_options`). A value that is not true or false is
+/// reported in `notes` and left out.
+pub fn intercept_edit_switches_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> InterceptEditSwitches {
+    let mut read = |section: &str, key: &str| -> Option<bool> {
+        let v = json
+            .pointer(&format!("/proxy/{section}/{key}"))
+            .or_else(|| json.pointer(&format!("/project_options/proxy/{section}/{key}")))?;
+        let b = v.as_bool();
+        if b.is_none() {
+            notes.push(format!(
+                "proxy.{section}.{key} is not true or false; ignored"
+            ));
+        }
+        b
+    };
+    InterceptEditSwitches {
+        intercept_requests: read("intercept_client_requests", "do_intercept"),
+        fix_request_newlines: read("intercept_client_requests", REQUEST_FIX_NEWLINES),
+        update_request_length: read("intercept_client_requests", REQUEST_UPDATE_LENGTH),
+        update_response_length: read("intercept_server_responses", RESPONSE_UPDATE_LENGTH),
+    }
+}
+
+/// Write [`InterceptEditSwitches`]' keys into the two interception
+/// sections, beside whatever they already hold.
+pub fn add_intercept_edit_switches(options: &mut Value, edits: &crate::net::IncomingRequestEdits) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let proxy = root
+        .entry("proxy")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(proxy) = proxy.as_object_mut() else {
+        return;
+    };
+    let mut put = |section: &str, key: &str, value: bool| {
+        let s = proxy
+            .entry(section)
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Some(s) = s.as_object_mut() {
+            s.insert(key.into(), Value::Bool(value));
+        }
+    };
+    put(
+        "intercept_client_requests",
+        "do_intercept",
+        edits.intercept_requests,
+    );
+    put(
+        "intercept_client_requests",
+        REQUEST_FIX_NEWLINES,
+        edits.fix_request_newlines,
+    );
+    put(
+        "intercept_client_requests",
+        REQUEST_UPDATE_LENGTH,
+        edits.update_request_length,
+    );
+    put(
+        "intercept_server_responses",
+        RESPONSE_UPDATE_LENGTH,
+        edits.update_response_length,
+    );
+}
+
+/// `proxy.intercept_client_requests.rules` in Burp's key names (#633).
+/// Only the rule table is written; [`add_intercept_edit_switches`] writes
+/// the section's other keys.
+pub fn add_request_intercept_rules(
+    options: &mut Value,
+    rules: &[webprobe_support::intercept_rules::InterceptRule],
+) {
+    use webprobe_support::intercept_rules::Operator;
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let list: Vec<Value> = rules
+        .iter()
+        .map(|r| {
+            let (match_type, relationship) = intercept_rule_keys(r.kind, r.negate);
+            let mut m = Map::new();
+            m.insert(
+                "boolean_operator".into(),
+                Value::String(
+                    match r.operator {
+                        Operator::And => "and",
+                        Operator::Or => "or",
+                    }
+                    .into(),
+                ),
+            );
+            m.insert("enabled".into(), Value::Bool(r.enabled));
+            if r.kind.takes_condition() {
+                m.insert("match_condition".into(), Value::String(r.condition.clone()));
+            }
+            m.insert(
+                "match_relationship".into(),
+                Value::String(relationship.into()),
+            );
+            m.insert("match_type".into(), Value::String(match_type.into()));
+            Value::Object(m)
+        })
+        .collect();
+    let proxy = root
+        .entry("proxy")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(p) = proxy.as_object_mut() {
+        p.insert("intercept_client_requests".into(), json!({ "rules": list }));
+    }
+}
+
+/// `proxy.intercept_client_requests.rules` (top level, or under
+/// `project_options`), or None when the tree has none. A rule WebProbe
+/// cannot express (an unknown match type or relationship, a missing
+/// condition) is reported in `notes` and skipped; the section's other
+/// keys are reported as not modelled.
+pub fn request_intercept_rules_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<Vec<webprobe_support::intercept_rules::InterceptRule>> {
+    use webprobe_support::intercept_rules::{InterceptRule, Kind, Operator};
+    const KEY: &str = "proxy.intercept_client_requests";
+    let section = json
+        .pointer("/proxy/intercept_client_requests")
+        .or_else(|| json.pointer("/project_options/proxy/intercept_client_requests"))?;
+    let Some(section) = section.as_object() else {
+        notes.push(format!("{KEY} is not an object; ignored"));
+        return None;
+    };
+    for key in section.keys() {
+        if !matches!(
+            key.as_str(),
+            "rules" | "do_intercept" | REQUEST_FIX_NEWLINES | REQUEST_UPDATE_LENGTH
+        ) {
+            notes.push(format!("unsupported setting `{KEY}.{key}` ignored"));
+        }
+    }
+    let items = match section.get("rules") {
+        None => return None,
+        Some(Value::Array(a)) => a,
+        Some(_) => {
+            notes.push(format!("{KEY}.rules is not a list; ignored"));
+            return None;
+        }
+    };
+    let mut out = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let text = |k: &str| item.get(k).and_then(Value::as_str);
+        let operator = match text("boolean_operator") {
+            Some("and") => Operator::And,
+            Some("or") => Operator::Or,
+            _ => {
+                notes.push(format!(
+                    "{KEY}.rules[{i}]: unknown boolean_operator; skipped"
+                ));
+                continue;
+            }
+        };
+        let Some(enabled) = item.get("enabled").and_then(Value::as_bool) else {
+            notes.push(format!(
+                "{KEY}.rules[{i}]: enabled is not true or false; skipped"
+            ));
+            continue;
+        };
+        let (Some(match_type), Some(relationship)) =
+            (text("match_type"), text("match_relationship"))
+        else {
+            notes.push(format!(
+                "{KEY}.rules[{i}]: missing match_type or match_relationship; skipped"
+            ));
+            continue;
+        };
+        let found = Kind::ALL.iter().find_map(|&kind| {
+            [false, true]
+                .into_iter()
+                .find(|&negate| intercept_rule_keys(kind, negate) == (match_type, relationship))
+                .map(|negate| (kind, negate))
+        });
+        let Some((kind, negate)) = found else {
+            notes.push(format!(
+                "{KEY}.rules[{i}]: match type `{match_type}` with `{relationship}` is not supported; skipped"
+            ));
+            continue;
+        };
+        let condition = if kind.takes_condition() {
+            match text("match_condition") {
+                Some(c) => c.to_string(),
+                None => {
+                    notes.push(format!(
+                        "{KEY}.rules[{i}]: missing match_condition; skipped"
+                    ));
+                    continue;
+                }
+            }
+        } else {
+            String::new()
+        };
+        out.push(InterceptRule {
+            enabled,
+            operator,
+            kind,
+            negate,
+            condition,
+        });
+    }
+    Some(out)
+}
+
+/// Burp's response interception table in its export order:
+/// (boolean_operator, match_type, match_relationship, has a condition).
+const RESPONSE_INTERCEPT_ROWS: [(&str, &str, &str, bool); 5] = [
+    ("or", "content_type_header", "matches", true),
+    ("or", "request", "was_modified", false),
+    ("or", "request", "was_intercepted", false),
+    ("and", "status_code", "does_not_match", true),
+    ("and", "url", "is_in_target_scope", false),
+];
+
+/// `proxy.intercept_server_responses` in Burp's key names (#633):
+/// `do_intercept` and the five-row rule table WebProbe models, in the
+/// order and shape of a Burp 2026 export. [`add_intercept_edit_switches`]
+/// writes the edit switch.
+pub fn add_response_intercept_options(
+    options: &mut Value,
+    rules: &crate::net::ResponseInterceptRules,
+) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let state = [
+        (rules.content_type_on, Some(&rules.content_type)),
+        (rules.was_modified, None),
+        (rules.was_intercepted, None),
+        (rules.status_not_on, Some(&rules.status_not)),
+        (rules.in_scope, None),
+    ];
+    let list: Vec<Value> = RESPONSE_INTERCEPT_ROWS
+        .iter()
+        .zip(state)
+        .map(|(&(op, mt, rel, _), (on, cond))| {
+            let mut m = Map::new();
+            m.insert("boolean_operator".into(), Value::String(op.into()));
+            m.insert("enabled".into(), Value::Bool(on));
+            if let Some(c) = cond {
+                m.insert("match_condition".into(), Value::String(c.clone()));
+            }
+            m.insert("match_relationship".into(), Value::String(rel.into()));
+            m.insert("match_type".into(), Value::String(mt.into()));
+            Value::Object(m)
+        })
+        .collect();
+    let proxy = root
+        .entry("proxy")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(p) = proxy.as_object_mut() {
+        p.insert(
+            "intercept_server_responses".into(),
+            json!({ "do_intercept": rules.enabled, "rules": list }),
+        );
+    }
+}
+
+/// Apply `proxy.intercept_server_responses` (top level, or under
+/// `project_options`) to `rules`. True when the tree carries the section.
+/// `do_intercept` is applied; the rule table is applied only when it is
+/// Burp's five rows in Burp's order with Burp's operators (WebProbe's
+/// table is fixed), and otherwise reported and left alone. Unmodelled
+/// keys are reported.
+pub fn apply_response_intercept_options(
+    json: &Value,
+    rules: &mut crate::net::ResponseInterceptRules,
+    notes: &mut Vec<String>,
+) -> bool {
+    const KEY: &str = "proxy.intercept_server_responses";
+    let Some(section) = json
+        .pointer("/proxy/intercept_server_responses")
+        .or_else(|| json.pointer("/project_options/proxy/intercept_server_responses"))
+    else {
+        return false;
+    };
+    let Some(section) = section.as_object() else {
+        notes.push(format!("{KEY} is not an object; ignored"));
+        return false;
+    };
+    for key in section.keys() {
+        if !matches!(
+            key.as_str(),
+            "do_intercept" | "rules" | RESPONSE_UPDATE_LENGTH
+        ) {
+            notes.push(format!("unsupported setting `{KEY}.{key}` ignored"));
+        }
+    }
+    match section.get("do_intercept") {
+        None => {}
+        Some(Value::Bool(b)) => rules.enabled = *b,
+        Some(_) => notes.push(format!("{KEY}.do_intercept is not true or false; ignored")),
+    }
+    let Some(list) = section.get("rules") else {
+        return true;
+    };
+    let fits = list.as_array().is_some_and(|items| {
+        items.len() == RESPONSE_INTERCEPT_ROWS.len()
+            && items
+                .iter()
+                .zip(RESPONSE_INTERCEPT_ROWS)
+                .all(|(item, (op, mt, rel, cond))| {
+                    let t = |k: &str| item.get(k).and_then(Value::as_str);
+                    t("boolean_operator") == Some(op)
+                        && t("match_type") == Some(mt)
+                        && t("match_relationship") == Some(rel)
+                        && item.get("enabled").is_some_and(Value::is_boolean)
+                        && (!cond || t("match_condition").is_some())
+                })
+    });
+    if !fits {
+        notes.push(format!(
+            "{KEY}.rules is not Burp's default five-row table (WebProbe's table is fixed); ignored"
+        ));
+        return true;
+    }
+    let items = list.as_array().expect("checked above");
+    let on = |i: usize| items[i]["enabled"].as_bool().unwrap_or(false);
+    let cond = |i: usize| {
+        items[i]["match_condition"]
+            .as_str()
+            .unwrap_or("")
+            .to_string()
+    };
+    rules.content_type_on = on(0);
+    rules.content_type = cond(0);
+    rules.was_modified = on(1);
+    rules.was_intercepted = on(2);
+    rules.status_not_on = on(3);
+    rules.status_not = cond(3);
+    rules.in_scope = on(4);
+    true
+}
+
+/// `proxy.response_modification` in Burp's key names (#633): the struct's
+/// field names are Burp's keys.
+pub fn add_response_modification_options(
+    options: &mut Value,
+    value: &webprobe_analysis::response_mod::ResponseModification,
+) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let proxy = root
+        .entry("proxy")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let (Some(p), Ok(v)) = (proxy.as_object_mut(), serde_json::to_value(value)) {
+        p.insert("response_modification".into(), v);
+    }
+}
+
+/// Apply `proxy.response_modification` (top level, or under
+/// `project_options`) to `value`. Only the keys present change; a key of
+/// the wrong type and an unknown key are reported and left alone. True
+/// when the tree carries the section as an object.
+pub fn apply_response_modification_options(
+    json: &Value,
+    value: &mut webprobe_analysis::response_mod::ResponseModification,
+    notes: &mut Vec<String>,
+) -> bool {
+    const KEY: &str = "proxy.response_modification";
+    let Some(section) = json
+        .pointer("/proxy/response_modification")
+        .or_else(|| json.pointer("/project_options/proxy/response_modification"))
+    else {
+        return false;
+    };
+    let Some(section) = section.as_object() else {
+        notes.push(format!("{KEY} is not an object; ignored"));
+        return false;
+    };
+    for (key, v) in section {
+        let slot = match key.as_str() {
+            "convert_https_links_to_http" => &mut value.convert_https_links_to_http,
+            "enable_disabled_form_fields" => &mut value.enable_disabled_form_fields,
+            "highlight_unhidden_fields" => &mut value.highlight_unhidden_fields,
+            "remove_all_javascript" => &mut value.remove_all_javascript,
+            "remove_input_field_length_limits" => &mut value.remove_input_field_length_limits,
+            "remove_javascript_form_validation" => &mut value.remove_javascript_form_validation,
+            "remove_object_tags" => &mut value.remove_object_tags,
+            "remove_secure_flag_from_cookies" => &mut value.remove_secure_flag_from_cookies,
+            "unhide_hidden_form_fields" => &mut value.unhide_hidden_form_fields,
+            other => {
+                notes.push(format!("unsupported setting `{KEY}.{other}` ignored"));
+                continue;
+            }
+        };
+        match v {
+            Value::Bool(b) => *slot = *b,
+            _ => notes.push(format!("{KEY}.{key} is not true or false; ignored")),
+        }
+    }
+    true
+}
+
+/// Apply the proxy message-handling sections of a project options tree to
+/// `shared`: `proxy.response_modification`, the `proxy.miscellaneous`
+/// switches for incoming requests and error messages, the request and
+/// response interception rules, the HTTP and WebSocket match and replace
+/// rules, the WebSocket interception switches, streaming responses,
+/// session macros and the tools the cookie jar is updated from. For
+/// the headless `--config-file` (proxy and scan); the Montoya import
+/// applies the same sections itself. Returns one line per
+/// section applied.
+pub fn apply_proxy_message_options(
+    json: &Value,
+    shared: &Shared,
+    notes: &mut Vec<String>,
+) -> Vec<String> {
+    let mut applied = Vec::new();
+    let mut m = crate::net::response_modification(shared);
+    if apply_response_modification_options(json, &mut m, notes) {
+        crate::net::set_response_modification(shared, m);
+        applied.push(format!(
+            "response modification {}",
+            if m.any() { "on" } else { "off" }
+        ));
+    }
+    let switches = proxy_switches_from_options(json, notes);
+    if let Some(v) = switches.match_replace_in_scope_only {
+        crate::net::set_mr_in_scope_only(shared, v);
+    }
+    if let Some(v) = switches.ws_match_replace_in_scope_only {
+        shared
+            .ws
+            .rules_in_scope_only
+            .store(v, std::sync::atomic::Ordering::SeqCst);
+    }
+    if let Some(v) = switches.strip_ws_extensions {
+        shared
+            .ws
+            .strip_extensions
+            .store(v, std::sync::atomic::Ordering::SeqCst);
+    }
+    if switches.strip_proxy_headers.is_some()
+        || switches.remove_unsupported_encodings.is_some()
+        || switches.suppress_error_messages.is_some()
+        || switches.use_http1_keep_alive.is_some()
+        || switches.connection_close_on_responses.is_some()
+        || switches.disable_logging.is_some()
+        || switches.disable_out_of_scope_logging.is_some()
+        || switches.http10_to_server.is_some()
+        || switches.http10_to_client.is_some()
+        || switches.unpack_responses.is_some()
+        || switches.unpack_requests.is_some()
+        || switches.disable_web_interface.is_some()
+    {
+        let mut edits = crate::net::incoming_request_edits(shared);
+        switches.apply_more(&mut edits);
+        if let Some(v) = switches.use_http1_keep_alive {
+            edits.use_http1_keep_alive = v;
+        }
+        if let Some(v) = switches.strip_proxy_headers {
+            edits.strip_proxy_headers = v;
+        }
+        if let Some(v) = switches.remove_unsupported_encodings {
+            edits.remove_unsupported_encodings = v;
+        }
+        if let Some(v) = switches.suppress_error_messages {
+            edits.suppress_error_messages = v;
+        }
+        crate::net::set_incoming_request_edits(shared, edits);
+        applied.push("proxy miscellaneous switches".to_string());
+    }
+    let intercept_switches = intercept_edit_switches_from_options(json, notes);
+    if intercept_switches.any() {
+        let mut edits = crate::net::incoming_request_edits(shared);
+        intercept_switches.apply(&mut edits);
+        crate::net::set_incoming_request_edits(shared, edits);
+        applied.push("interception edit switches".to_string());
+    }
+    if let Some(rules) = request_intercept_rules_from_options(json, notes) {
+        applied.push(format!("{} request interception rule(s)", rules.len()));
+        *shared.intercept.rules.lock() =
+            webprobe_support::intercept_rules::CompiledInterceptRules::new(rules);
+    }
+    let mut r = shared.intercept.response_rules.lock().rules().clone();
+    if apply_response_intercept_options(json, &mut r, notes) {
+        applied.push(format!(
+            "response interception {}",
+            if r.enabled { "on" } else { "off" }
+        ));
+        *shared.intercept.response_rules.lock() =
+            crate::net::CompiledResponseInterceptRules::new(r);
+    }
+    // The match and replace rules, HTTP and WebSocket.
+    if let Some((request, response)) = match_replace_from_options(json, notes) {
+        applied.push(format!(
+            "match and replace: {} request and {} response rule(s)",
+            request.len(),
+            response.len()
+        ));
+        *shared.mr.request.lock() =
+            std::sync::Arc::new(webprobe_analysis::rules::CompiledMrRules::new(request));
+        *shared.mr.response.lock() =
+            std::sync::Arc::new(webprobe_analysis::rules::CompiledMrRules::new(response));
+    }
+    if let Some(rules) = ws_rules_from_options(json, notes) {
+        applied.push(format!(
+            "{} WebSocket match and replace rule(s)",
+            rules.len()
+        ));
+        *shared.ws.rules.lock() = webprobe_session::ws_rules::CompiledWsRules::new(rules);
+    }
+    if let Some(w) = ws_intercept_from_options(json, notes) {
+        for (value, flag) in [
+            (w.client_to_server, &shared.ws.intercept_client),
+            (w.server_to_client, &shared.ws.intercept_server),
+            (w.in_scope_only, &shared.ws.intercept_in_scope),
+        ] {
+            if let Some(v) = value {
+                flag.store(v, std::sync::atomic::Ordering::SeqCst);
+            }
+        }
+        applied.push("WebSocket interception switches".to_string());
+    }
+    // Streaming responses, session macros and the cookie jar's tools.
+    {
+        let slot = shared.streaming();
+        let mut streaming = slot.lock();
+        if apply_streaming_options(json, &mut streaming, notes) {
+            applied.push(format!(
+                "streaming responses: {} URL prefix(es)",
+                streaming.urls.len()
+            ));
+        }
+    }
+    if let Some(m) = json
+        .pointer("/sessions/macros")
+        .or_else(|| json.pointer("/project_options/sessions/macros"))
+    {
+        let mut macros = shared.session.macros.lock().clone();
+        apply_macros(m, &mut macros, notes);
+        applied.push(format!("{} macro(s)", macros.len()));
+        *shared.session.macros.lock() = macros;
+    }
+    if let Some(monitors) = cookie_jar_monitors_from_options(json, notes) {
+        let mut jar = shared.session.cookie_jar.lock();
+        for (tool, on) in monitors {
+            jar.update_from.retain(|t| t != tool);
+            if on {
+                jar.update_from.push(tool.to_string());
+            }
+        }
+        applied.push("cookie jar tools".to_string());
+    }
+    if let Some(users) = cookie_jar_users_from_options(json, notes) {
+        applied.push(format!(
+            "cookie jar used by: {}",
+            if users.is_empty() {
+                "no tool".to_string()
+            } else {
+                users.join(", ")
+            }
+        ));
+        shared.session.cookie_jar.lock().apply_to = users;
+    }
+    applied
+}
+
+/// The WebSocket intercept switches an options tree names.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct WsInterceptOptions {
+    pub client_to_server: Option<bool>,
+    pub server_to_client: Option<bool>,
+    pub in_scope_only: Option<bool>,
+}
+
+/// `proxy.intercept_web_sockets_messages` (top level, or under
+/// `project_options`), or None when the tree has no such section. Only the
+/// keys present are set; a key of the wrong type and a key WebProbe does
+/// not model are reported in `notes` and left alone.
+pub fn ws_intercept_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<WsInterceptOptions> {
+    const KEY: &str = "proxy.intercept_web_sockets_messages";
+    let section = json
+        .pointer("/proxy/intercept_web_sockets_messages")
+        .or_else(|| json.pointer("/project_options/proxy/intercept_web_sockets_messages"))?;
+    let Some(section) = section.as_object() else {
+        notes.push(format!("{KEY} is not an object; ignored"));
+        return None;
+    };
+    let mut out = WsInterceptOptions::default();
+    for (key, value) in section {
+        let slot = match key.as_str() {
+            "client_to_server_messages" => &mut out.client_to_server,
+            "server_to_client_messages" => &mut out.server_to_client,
+            "intercept_in_scope_only" => &mut out.in_scope_only,
+            other => {
+                notes.push(format!("unsupported setting `{KEY}.{other}` ignored"));
+                continue;
+            }
+        };
+        match value {
+            Value::Bool(b) => *slot = Some(*b),
+            _ => notes.push(format!("{KEY}.{key} is not true or false; ignored")),
+        }
+    }
+    Some(out)
+}
+
+/// `proxy.ws_match_replace_rules` in an options tree (top level or under
+/// `project_options`): `None` when the key is absent. An entry that is not
+/// a rule, or whose `rule_type` is not `client_to_server` or
+/// `server_to_client`, is reported and skipped (#633 row 2).
+pub fn ws_rules_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<Vec<webprobe_session::ws_rules::WsRule>> {
+    let list = json
+        .pointer("/proxy/ws_match_replace_rules")
+        .or_else(|| json.pointer("/project_options/proxy/ws_match_replace_rules"))?;
+    let Some(items) = list.as_array() else {
+        notes.push("proxy.ws_match_replace_rules is not a list; ignored".to_string());
+        return None;
+    };
+    let mut out = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        match serde_json::from_value::<webprobe_session::ws_rules::WsRule>(item.clone()) {
+            Ok(rule)
+                if matches!(
+                    rule.rule_type.as_str(),
+                    "client_to_server" | "server_to_client"
+                ) =>
+            {
+                out.push(rule);
+            }
+            Ok(rule) => notes.push(format!(
+                "WebSocket match and replace rule {} has unknown type {:?}; skipped",
+                i + 1,
+                rule.rule_type
+            )),
+            Err(e) => notes.push(format!(
+                "WebSocket match and replace rule {} is not a rule ({e}); skipped",
+                i + 1
+            )),
+        }
+    }
+    Some(out)
+}
+
+/// Three proxy switches WebProbe models, in Burp's key names (#633 row 2;
+/// names and defaults from a Burp 2026 export,
+/// `qa/burp-comparison-2026-12-07/mcp/project-options.json`).
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct ProxySwitches {
+    /// `proxy.match_replace_disable_out_of_scope`
+    pub match_replace_in_scope_only: Option<bool>,
+    /// `proxy.ws_match_replace_disable_out_of_scope`
+    pub ws_match_replace_in_scope_only: Option<bool>,
+    /// `proxy.miscellaneous.strip_sec_websocket_extensions_headers_in_incoming_requests`
+    pub strip_ws_extensions: Option<bool>,
+    /// `proxy.miscellaneous.strip_proxy_headers_in_incoming_requests`
+    pub strip_proxy_headers: Option<bool>,
+    /// `proxy.miscellaneous.remove_unsupported_encodings_from_accept_encoding_headers_in_incoming_requests`
+    pub remove_unsupported_encodings: Option<bool>,
+    /// `proxy.miscellaneous.suppress_burp_error_messages_in_browser`
+    pub suppress_error_messages: Option<bool>,
+    /// `proxy.miscellaneous.use_http1_keep_alive`
+    pub use_http1_keep_alive: Option<bool>,
+    /// `proxy.miscellaneous.set_connection_close_header_on_responses`
+    pub connection_close_on_responses: Option<bool>,
+    /// `proxy.miscellaneous.disable_logging_to_history_and_site_map`
+    pub disable_logging: Option<bool>,
+    /// `proxy.miscellaneous.disable_out_of_scope_logging_to_history_and_site_map`
+    pub disable_out_of_scope_logging: Option<bool>,
+    /// `proxy.miscellaneous.use_http_10_in_requests_to_server`
+    pub http10_to_server: Option<bool>,
+    /// `proxy.miscellaneous.use_http_10_in_responses_to_client`
+    pub http10_to_client: Option<bool>,
+    /// `proxy.miscellaneous.unpack_gzip_deflate_in_responses`
+    pub unpack_responses: Option<bool>,
+    /// `proxy.miscellaneous.unpack_gzip_deflate_in_requests`
+    pub unpack_requests: Option<bool>,
+    /// `proxy.miscellaneous.disable_web_interface`
+    pub disable_web_interface: Option<bool>,
+}
+
+impl ProxySwitches {
+    /// The three later switches, where they are set.
+    pub fn apply_more(&self, edits: &mut crate::net::IncomingRequestEdits) {
+        if let Some(v) = self.connection_close_on_responses {
+            edits.connection_close_on_responses = v;
+        }
+        if let Some(v) = self.disable_logging {
+            edits.disable_logging = v;
+        }
+        if let Some(v) = self.disable_out_of_scope_logging {
+            edits.disable_out_of_scope_logging = v;
+        }
+        if let Some(v) = self.http10_to_server {
+            edits.http10_to_server = v;
+        }
+        if let Some(v) = self.http10_to_client {
+            edits.http10_to_client = v;
+        }
+        if let Some(v) = self.unpack_responses {
+            edits.unpack_responses = v;
+        }
+        if let Some(v) = self.unpack_requests {
+            edits.unpack_requests = v;
+        }
+        if let Some(v) = self.disable_web_interface {
+            edits.disable_web_interface = v;
+        }
+    }
+}
+
+const CLOSE_ON_RESPONSES: &str = "set_connection_close_header_on_responses";
+const DISABLE_LOGGING: &str = "disable_logging_to_history_and_site_map";
+const DISABLE_OOS_LOGGING: &str = "disable_out_of_scope_logging_to_history_and_site_map";
+const HTTP10_TO_SERVER: &str = "use_http_10_in_requests_to_server";
+const HTTP10_TO_CLIENT: &str = "use_http_10_in_responses_to_client";
+const UNPACK_RESPONSES: &str = "unpack_gzip_deflate_in_responses";
+const UNPACK_REQUESTS: &str = "unpack_gzip_deflate_in_requests";
+const DISABLE_WEB_INTERFACE: &str = "disable_web_interface";
+
+const PROXY_KEEP_ALIVE: &str = "use_http1_keep_alive";
+
+const SUPPRESS_ERRORS: &str = "suppress_burp_error_messages_in_browser";
+
+const STRIP_PROXY_HEADERS: &str = "strip_proxy_headers_in_incoming_requests";
+const REMOVE_UNSUPPORTED_ENCODINGS: &str =
+    "remove_unsupported_encodings_from_accept_encoding_headers_in_incoming_requests";
+
+const STRIP_WS_EXTENSIONS: &str = "strip_sec_websocket_extensions_headers_in_incoming_requests";
+
+/// Every [`ProxySwitches`] value in force, for an export.
+pub fn proxy_switches_in_force(shared: &Shared) -> ProxySwitches {
+    use std::sync::atomic::Ordering::SeqCst;
+    let edits = crate::net::incoming_request_edits(shared);
+    ProxySwitches {
+        match_replace_in_scope_only: Some(crate::net::mr_in_scope_only(shared)),
+        ws_match_replace_in_scope_only: Some(shared.ws.rules_in_scope_only.load(SeqCst)),
+        strip_ws_extensions: Some(shared.ws.strip_extensions.load(SeqCst)),
+        strip_proxy_headers: Some(edits.strip_proxy_headers),
+        remove_unsupported_encodings: Some(edits.remove_unsupported_encodings),
+        suppress_error_messages: Some(edits.suppress_error_messages),
+        use_http1_keep_alive: Some(edits.use_http1_keep_alive),
+        connection_close_on_responses: Some(edits.connection_close_on_responses),
+        disable_logging: Some(edits.disable_logging),
+        disable_out_of_scope_logging: Some(edits.disable_out_of_scope_logging),
+        http10_to_server: Some(edits.http10_to_server),
+        http10_to_client: Some(edits.http10_to_client),
+        unpack_responses: Some(edits.unpack_responses),
+        unpack_requests: Some(edits.unpack_requests),
+        disable_web_interface: Some(edits.disable_web_interface),
+    }
+}
+
+/// Write the [`ProxySwitches`] that are set into `options.proxy`.
+pub fn add_proxy_switches(options: &mut Value, switches: ProxySwitches) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let proxy = root
+        .entry("proxy")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(p) = proxy.as_object_mut() else {
+        return;
+    };
+    if let Some(v) = switches.match_replace_in_scope_only {
+        p.insert("match_replace_disable_out_of_scope".into(), Value::Bool(v));
+    }
+    if let Some(v) = switches.ws_match_replace_in_scope_only {
+        p.insert(
+            "ws_match_replace_disable_out_of_scope".into(),
+            Value::Bool(v),
+        );
+    }
+    for (key, value) in [
+        (STRIP_WS_EXTENSIONS, switches.strip_ws_extensions),
+        (STRIP_PROXY_HEADERS, switches.strip_proxy_headers),
+        (
+            REMOVE_UNSUPPORTED_ENCODINGS,
+            switches.remove_unsupported_encodings,
+        ),
+        (SUPPRESS_ERRORS, switches.suppress_error_messages),
+        (PROXY_KEEP_ALIVE, switches.use_http1_keep_alive),
+        (CLOSE_ON_RESPONSES, switches.connection_close_on_responses),
+        (DISABLE_LOGGING, switches.disable_logging),
+        (DISABLE_OOS_LOGGING, switches.disable_out_of_scope_logging),
+        (HTTP10_TO_SERVER, switches.http10_to_server),
+        (HTTP10_TO_CLIENT, switches.http10_to_client),
+        (UNPACK_RESPONSES, switches.unpack_responses),
+        (UNPACK_REQUESTS, switches.unpack_requests),
+        (DISABLE_WEB_INTERFACE, switches.disable_web_interface),
+    ] {
+        let Some(v) = value else { continue };
+        let misc = p
+            .entry("miscellaneous")
+            .or_insert_with(|| Value::Object(Map::new()));
+        if let Some(m) = misc.as_object_mut() {
+            m.insert(key.into(), Value::Bool(v));
+        }
+    }
+}
+
+fn read_switch(path: &str, value: &Value, slot: &mut Option<bool>, notes: &mut Vec<String>) {
+    match value {
+        Value::Bool(b) => *slot = Some(*b),
+        _ => notes.push(format!("proxy.{path} is not true or false; ignored")),
+    }
+}
+
+/// Writes Burp's `proxy.ssl_pass_through` from WebProbe's TLS pass through
+/// host list. A host becomes an anchored regex, as Burp's "Paste URL"
+/// writes it; `*.example.com` (one label) becomes `^[^.]+\.example\.com$`.
+/// The two switches WebProbe does not model are written with Burp's
+/// defaults.
+pub fn add_tls_pass_through_options(options: &mut Value, hosts: &[String]) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let proxy = root
+        .entry("proxy")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(p) = proxy.as_object_mut() else {
+        return;
+    };
+    let rules: Vec<Value> = hosts
+        .iter()
+        .map(|h| {
+            let host = match h.strip_prefix("*.") {
+                Some(rest) => format!("^[^.]+\\.{}$", regex::escape(rest)),
+                None => format!("^{}$", regex::escape(h)),
+            };
+            json!({ "enabled": true, "host": host, "protocol": "any" })
+        })
+        .collect();
+    p.insert(
+        "ssl_pass_through".into(),
+        json!({
+            "apply_to_out_of_scope_items": false,
+            "automatically_add_entries_on_client_ssl_negotiation_failure": false,
+            "rules": rules
+        }),
+    );
+}
+
+/// A regex with every escaped character taken literally, or `None` when
+/// it holds anything but literals.
+fn regex_literal(pattern: &str) -> Option<String> {
+    let mut out = String::new();
+    let mut chars = pattern.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' => match chars.next() {
+                Some(n) if !n.is_ascii_alphanumeric() => out.push(n),
+                _ => return None,
+            },
+            '.' | '*' | '+' | '?' | '(' | ')' | '[' | ']' | '{' | '}' | '|' | '^' | '$' => {
+                return None;
+            }
+            _ => out.push(c),
+        }
+    }
+    Some(out)
+}
+
+/// WebProbe's TLS pass through host list from Burp's
+/// `proxy.ssl_pass_through.rules` (`proxy` at the top level or under
+/// `project_options`); `None` when the section is absent. Each enabled
+/// rule's host regex must be a plain host (`^example\.com$`) or one
+/// leading wildcard label (`^[^.]+\.example\.com$`, `^.*\.example\.com$`);
+/// any other rule is named in `notes` and left out. WebProbe passes a
+/// host through on every port.
+pub fn tls_pass_through_from_options(json: &Value, notes: &mut Vec<String>) -> Option<Vec<String>> {
+    let section = json
+        .pointer("/proxy/ssl_pass_through")
+        .or_else(|| json.pointer("/project_options/proxy/ssl_pass_through"))?;
+    let rules = match section.get("rules") {
+        Some(Value::Array(r)) => r,
+        Some(_) => {
+            notes.push("proxy.ssl_pass_through.rules is not a list; ignored".to_string());
+            return None;
+        }
+        None => return None,
+    };
+    for (key, wanted) in [
+        (
+            "automatically_add_entries_on_client_ssl_negotiation_failure",
+            true,
+        ),
+        ("apply_to_out_of_scope_items", true),
+    ] {
+        if section.get(key).and_then(Value::as_bool) == Some(wanted) {
+            notes.push(format!(
+                "proxy.ssl_pass_through.{key} is not supported; ignored"
+            ));
+        }
+    }
+    let mut hosts = Vec::new();
+    for (i, rule) in rules.iter().enumerate() {
+        if rule.get("enabled").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let raw = rule.get("host").and_then(Value::as_str).unwrap_or("");
+        let body = raw.strip_prefix('^').unwrap_or(raw);
+        let body = body.strip_suffix('$').unwrap_or(body);
+        let (wild, rest) = match body
+            .strip_prefix("[^.]+\\.")
+            .or_else(|| body.strip_prefix(".*\\."))
+        {
+            Some(rest) => (true, rest),
+            None => (false, body),
+        };
+        match regex_literal(rest).filter(|h| !h.is_empty() && !h.contains(char::is_whitespace)) {
+            Some(h) => {
+                let h = if wild { format!("*.{h}") } else { h };
+                if !hosts.contains(&h) {
+                    hosts.push(h);
+                }
+            }
+            None => {
+                notes.push(format!(
+                    "proxy.ssl_pass_through.rules[{i}]: host `{raw}` is not a plain host or a *.host pattern; not imported"
+                ));
+                continue;
+            }
+        }
+        let port = rule.get("port").and_then(Value::as_str).unwrap_or("");
+        if !port.is_empty() {
+            notes.push(format!(
+                "proxy.ssl_pass_through.rules[{i}]: port `{port}` is not applied; the host is passed through on every port"
+            ));
+        }
+    }
+    Some(hosts)
+}
+
+/// Writes Burp's `sequencer` section from the Sequencer's token handling
+/// and analysis options. The live-capture settings WebProbe does not
+/// offer are written with Burp's defaults.
+pub fn add_sequencer_options(
+    options: &mut Value,
+    settings: &webprobe_support::seq_bits::Settings,
+    ignore_abnormal_length_tokens: bool,
+) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    root.insert(
+        "sequencer".into(),
+        json!({
+            "live_capture": {
+                "ignore_abnormal_length_tokens": ignore_abnormal_length_tokens,
+                "max_length_deviation": 5,
+                "num_threads": 5,
+                "throttle": 0
+            },
+            "token_analysis": {
+                "compression": settings.compression,
+                "correlation": settings.correlation,
+                "count": settings.count,
+                "fips_long_run": settings.long_run,
+                "fips_monobit": settings.monobit,
+                "fips_poker": settings.poker,
+                "fips_runs": settings.runs,
+                "spectral": settings.spectral,
+                "transitions": settings.transitions
+            },
+            "token_handling": {
+                "base_64_decode_before_analyzing": settings.base64_decode,
+                "pad_short_tokens_at": if settings.pad_at_end { "end" } else { "start" },
+                "pad_with": char::from(settings.pad_byte).to_string()
+            }
+        }),
+    );
+}
+
+/// Takes Burp's `sequencer` section (top level or under `project_options`).
+/// Absent keys keep their value; a value WebProbe cannot use is named in
+/// `notes`. Returns whether the section was present.
+pub fn apply_sequencer_options(
+    json: &Value,
+    settings: &mut webprobe_support::seq_bits::Settings,
+    ignore_abnormal_length_tokens: &mut bool,
+    notes: &mut Vec<String>,
+) -> bool {
+    let Some(section) = json
+        .get("sequencer")
+        .or_else(|| json.pointer("/project_options/sequencer"))
+    else {
+        return false;
+    };
+    let mut set = |slot: &mut bool, path: &str| match section.pointer(path) {
+        Some(Value::Bool(b)) => *slot = *b,
+        Some(_) => notes.push(format!(
+            "sequencer{} is not true or false; ignored",
+            path.replace('/', ".")
+        )),
+        None => {}
+    };
+    set(
+        ignore_abnormal_length_tokens,
+        "/live_capture/ignore_abnormal_length_tokens",
+    );
+    set(&mut settings.compression, "/token_analysis/compression");
+    set(&mut settings.correlation, "/token_analysis/correlation");
+    set(&mut settings.count, "/token_analysis/count");
+    set(&mut settings.long_run, "/token_analysis/fips_long_run");
+    set(&mut settings.monobit, "/token_analysis/fips_monobit");
+    set(&mut settings.poker, "/token_analysis/fips_poker");
+    set(&mut settings.runs, "/token_analysis/fips_runs");
+    set(&mut settings.spectral, "/token_analysis/spectral");
+    set(&mut settings.transitions, "/token_analysis/transitions");
+    set(
+        &mut settings.base64_decode,
+        "/token_handling/base_64_decode_before_analyzing",
+    );
+    match section
+        .pointer("/token_handling/pad_short_tokens_at")
+        .and_then(Value::as_str)
+    {
+        Some("start") => settings.pad_at_end = false,
+        Some("end") => settings.pad_at_end = true,
+        Some(other) => notes.push(format!(
+            "sequencer.token_handling.pad_short_tokens_at `{other}` is not start or end; ignored"
+        )),
+        None => {}
+    }
+    if let Some(pad) = section
+        .pointer("/token_handling/pad_with")
+        .and_then(Value::as_str)
+    {
+        match pad.as_bytes() {
+            [b] => settings.pad_byte = *b,
+            _ => notes.push(format!(
+                "sequencer.token_handling.pad_with `{pad}` is not one single-byte character; ignored"
+            )),
+        }
+    }
+    for (key, default) in [
+        ("max_length_deviation", 5),
+        ("num_threads", 5),
+        ("throttle", 0),
+    ] {
+        if let Some(v) = section.pointer(&format!("/live_capture/{key}"))
+            && v.as_i64() != Some(default)
+        {
+            notes.push(format!(
+                "sequencer.live_capture.{key} is not supported; ignored"
+            ));
+        }
+    }
+    true
+}
+
+/// The [`ProxySwitches`] an options tree names (`proxy` at the top level or
+/// under `project_options`). Only keys present are set. A wrong type is
+/// reported and left alone; so is any other `proxy.miscellaneous` key,
+/// which WebProbe does not model.
+pub fn proxy_switches_from_options(json: &Value, notes: &mut Vec<String>) -> ProxySwitches {
+    let mut out = ProxySwitches::default();
+    let Some(proxy) = json
+        .get("proxy")
+        .or_else(|| json.pointer("/project_options/proxy"))
+        .and_then(Value::as_object)
+    else {
+        return out;
+    };
+    if let Some(v) = proxy.get("match_replace_disable_out_of_scope") {
+        read_switch(
+            "match_replace_disable_out_of_scope",
+            v,
+            &mut out.match_replace_in_scope_only,
+            notes,
+        );
+    }
+    if let Some(v) = proxy.get("ws_match_replace_disable_out_of_scope") {
+        read_switch(
+            "ws_match_replace_disable_out_of_scope",
+            v,
+            &mut out.ws_match_replace_in_scope_only,
+            notes,
+        );
+    }
+    match proxy.get("miscellaneous") {
+        None => {}
+        Some(Value::Object(misc)) => {
+            for (key, value) in misc {
+                let slot = match key.as_str() {
+                    STRIP_WS_EXTENSIONS => Some(&mut out.strip_ws_extensions),
+                    STRIP_PROXY_HEADERS => Some(&mut out.strip_proxy_headers),
+                    REMOVE_UNSUPPORTED_ENCODINGS => Some(&mut out.remove_unsupported_encodings),
+                    SUPPRESS_ERRORS => Some(&mut out.suppress_error_messages),
+                    PROXY_KEEP_ALIVE => Some(&mut out.use_http1_keep_alive),
+                    CLOSE_ON_RESPONSES => Some(&mut out.connection_close_on_responses),
+                    DISABLE_LOGGING => Some(&mut out.disable_logging),
+                    DISABLE_OOS_LOGGING => Some(&mut out.disable_out_of_scope_logging),
+                    HTTP10_TO_SERVER => Some(&mut out.http10_to_server),
+                    HTTP10_TO_CLIENT => Some(&mut out.http10_to_client),
+                    UNPACK_RESPONSES => Some(&mut out.unpack_responses),
+                    UNPACK_REQUESTS => Some(&mut out.unpack_requests),
+                    DISABLE_WEB_INTERFACE => Some(&mut out.disable_web_interface),
+                    _ => None,
+                };
+                if let Some(slot) = slot {
+                    read_switch(&format!("miscellaneous.{key}"), value, slot, notes);
+                } else {
+                    notes.push(format!(
+                        "unsupported setting `proxy.miscellaneous.{key}` ignored"
+                    ));
+                }
+            }
+        }
+        Some(_) => notes.push("proxy.miscellaneous is not an object; ignored".to_string()),
+    }
+    out
+}
+
+/// Burp's `sessions.cookie_jar` "Monitor the following tools' traffic"
+/// keys and the WebProbe cookie-jar tool each one names (key names and
+/// defaults as a Burp 2026 export writes them,
+/// `qa/burp-comparison-2026-12-07/mcp/project-options.json`). WebProbe's own
+/// "Target" entry has no Burp key and is not exported.
+pub const COOKIE_JAR_MONITORS: [(&str, &str); 5] = [
+    ("monitor_proxy", "Proxy"),
+    ("monitor_scanner", "Scanner"),
+    ("monitor_repeater", "Repeater"),
+    ("monitor_intruder", "Intruder"),
+    ("monitor_sequencer", "Sequencer"),
+];
+
+/// Burp keys for traffic WebProbe never feeds into the jar (extension and
+/// Burp AI requests): exported as false; importing true is reported.
+const COOKIE_JAR_UNMODELLED: [&str; 2] = ["monitor_extender", "monitor_burp_ai"];
+
+/// `sessions.cookie_jar`: which tools' traffic updates the cookie jar.
+pub fn add_cookie_jar_options(options: &mut Value, update_from: &[String]) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let sessions = root
+        .entry("sessions")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(s) = sessions.as_object_mut() else {
+        return;
+    };
+    let mut jar = Map::new();
+    for key in COOKIE_JAR_UNMODELLED {
+        jar.insert(key.into(), Value::Bool(false));
+    }
+    for (key, tool) in COOKIE_JAR_MONITORS {
+        jar.insert(
+            key.into(),
+            Value::Bool(update_from.iter().any(|t| t == tool)),
+        );
+    }
+    s.insert("cookie_jar".into(), Value::Object(jar));
+}
+
+/// The tools a Burp session handling rule may name that WebProbe's cookie
+/// jar can serve.
+const COOKIE_JAR_USERS: [&str; 5] = ["Target", "Scanner", "Repeater", "Intruder", "Sequencer"];
+
+/// `sessions.session_handling_rules` holding one rule, Burp's default
+/// "Use cookies from Burp's cookie jar", for the tools in `apply_to`; no
+/// rule when the list is empty. WebProbe's own session rules have no Burp
+/// shape here and are not written.
+pub fn add_cookie_jar_use_rule(options: &mut Value, apply_to: &[String]) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let sessions = root
+        .entry("sessions")
+        .or_insert_with(|| Value::Object(Map::new()));
+    let Some(s) = sessions.as_object_mut() else {
+        return;
+    };
+    let tools: Vec<&str> = COOKIE_JAR_USERS
+        .into_iter()
+        .filter(|t| apply_to.iter().any(|a| a == t))
+        .collect();
+    let rules = if tools.is_empty() {
+        json!([])
+    } else {
+        json!([{
+            "actions": [{"enabled": true, "match_cookies": "all_except", "type": "use_cookies"}],
+            "description": "Use cookies from Burp's cookie jar",
+            "enabled": true,
+            "exclude_from_scope": [],
+            "include_in_scope": [],
+            "named_params": [],
+            "restrict_scope_to_named_params": false,
+            "tools_scope": tools,
+            "url_scope": "all",
+            "url_scope_advanced_mode": false
+        }])
+    };
+    s.insert("session_handling_rules".into(), json!({ "rules": rules }));
+}
+
+/// The tools whose requests get the cookie jar's cookies, read from
+/// `sessions.session_handling_rules.rules` (top level or under
+/// `project_options`); None when the tree has no such list, or when it
+/// has enabled rules and none of them could be read (the tools then stay
+/// as they are, not cleared). Only the one rule shape WebProbe's cookie
+/// jar expresses is read: an enabled rule for all URLs whose only actions
+/// are `use_cookies`. Every other rule is reported in `notes` and
+/// skipped. The jar is never applied to the Proxy's own traffic, so that
+/// tool is reported too.
+pub fn cookie_jar_users_from_options(json: &Value, notes: &mut Vec<String>) -> Option<Vec<String>> {
+    const KEY: &str = "sessions.session_handling_rules";
+    let section = json
+        .pointer("/sessions/session_handling_rules")
+        .or_else(|| json.pointer("/project_options/sessions/session_handling_rules"))?;
+    let Some(section) = section.as_object() else {
+        notes.push(format!("{KEY} is not an object; ignored"));
+        return None;
+    };
+    for key in section.keys().filter(|k| *k != "rules") {
+        notes.push(format!("unsupported setting `{KEY}.{key}` ignored"));
+    }
+    let mut skipped = false;
+    let rules = match section.get("rules") {
+        Some(Value::Array(a)) => a,
+        Some(_) => {
+            notes.push(format!("{KEY}.rules is not a list; ignored"));
+            return None;
+        }
+        None => return None,
+    };
+    let mut tools: Vec<String> = Vec::new();
+    for (i, rule) in rules.iter().enumerate() {
+        let name = rule
+            .get("description")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if rule.get("enabled").and_then(Value::as_bool) == Some(false) {
+            continue;
+        }
+        let actions: Vec<&Value> = rule
+            .get("actions")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter(|x| x.get("enabled").and_then(Value::as_bool) != Some(false))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let only_cookies = !actions.is_empty()
+            && actions.iter().all(|a| {
+                a.get("type").and_then(Value::as_str) == Some("use_cookies")
+                    && matches!(
+                        a.get("match_cookies").and_then(Value::as_str),
+                        None | Some("all_except")
+                    )
+                    && a.get("cookie_names")
+                        .and_then(Value::as_array)
+                        .is_none_or(Vec::is_empty)
+            });
+        let all_urls = rule.get("url_scope").and_then(Value::as_str) == Some("all")
+            && rule
+                .get("restrict_scope_to_named_params")
+                .and_then(Value::as_bool)
+                != Some(true);
+        if !only_cookies || !all_urls {
+            notes.push(format!(
+                "{KEY}.rules[{i}] ({name}): only a rule that uses the cookie jar for all URLs is applied; skipped"
+            ));
+            skipped = true;
+            continue;
+        }
+        let Some(scope) = rule.get("tools_scope").and_then(Value::as_array) else {
+            notes.push(format!(
+                "{KEY}.rules[{i}] ({name}): tools_scope is not a list; skipped"
+            ));
+            skipped = true;
+            continue;
+        };
+        let before = tools.len();
+        let mut served = false;
+        for tool in scope.iter().filter_map(Value::as_str) {
+            served |= COOKIE_JAR_USERS.contains(&tool);
+            if !COOKIE_JAR_USERS.contains(&tool) {
+                notes.push(format!(
+                    "{KEY}.rules[{i}] ({name}): WebProbe's cookie jar does not serve {tool}; ignored"
+                ));
+            } else if !tools.iter().any(|t| t == tool) {
+                tools.push(tool.to_string());
+            }
+        }
+        // A rule only for tools the jar does not serve says nothing
+        // about the ones it does.
+        if !served && !scope.is_empty() && tools.len() == before {
+            skipped = true;
+        }
+    }
+    if skipped && tools.is_empty() {
+        notes.push(format!(
+            "{KEY}: no rule could be applied; the cookie jar's tools are left as they were"
+        ));
+        return None;
+    }
+    Some(tools)
+}
+
+/// The cookie-jar monitor switches an options tree names
+/// (`sessions.cookie_jar`, top level or under `project_options`): each
+/// WebProbe tool with the value given, only for the keys present. A wrong
+/// type, an unknown key, an unmodelled monitor switched on and any other
+/// `sessions` section (macros, session handling rules) are reported and
+/// left alone.
+pub fn cookie_jar_monitors_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<Vec<(&'static str, bool)>> {
+    let sessions = json
+        .get("sessions")
+        .or_else(|| json.pointer("/project_options/sessions"))?;
+    let Some(sessions) = sessions.as_object() else {
+        notes.push("sessions is not an object; ignored".to_string());
+        return None;
+    };
+    for key in sessions.keys().filter(|k| {
+        !matches!(
+            k.as_str(),
+            "cookie_jar" | "macros" | "session_handling_rules"
+        )
+    }) {
+        notes.push(format!("unsupported setting `sessions.{key}` ignored"));
+    }
+    let jar = match sessions.get("cookie_jar")? {
+        Value::Object(m) => m,
+        _ => {
+            notes.push("sessions.cookie_jar is not an object; ignored".to_string());
+            return None;
+        }
+    };
+    let mut out = Vec::new();
+    for (key, value) in jar {
+        let Some(b) = value.as_bool() else {
+            notes.push(format!(
+                "sessions.cookie_jar.{key} is not true or false; ignored"
+            ));
+            continue;
+        };
+        if let Some((_, tool)) = COOKIE_JAR_MONITORS.iter().find(|(k, _)| k == key) {
+            out.push((*tool, b));
+        } else if COOKIE_JAR_UNMODELLED.contains(&key.as_str()) {
+            if b {
+                notes.push(format!(
+                    "sessions.cookie_jar.{key}: WebProbe does not feed that traffic into the cookie jar; ignored"
+                ));
+            }
+        } else {
+            notes.push(format!(
+                "unsupported setting `sessions.cookie_jar.{key}` ignored"
+            ));
+        }
+    }
+    Some(out)
+}
+
+/// The out-of-scope request setting in an options file
+/// (`connections.out_of_scope_requests`, top level or under
+/// `project_options`), or None when the file has none. An unreadable
+/// `scope_option` reads as the suite scope, so a drop rule that is on
+/// stays on; an unreadable `drop_all_out_of_scope` leaves the section out.
+/// `connections.timeouts` of a project options file (top level or under
+/// `project_options`), Burp's key names and units (ms; zero or blank is
+/// never). None when the file has no such section.
+pub fn timeouts_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<webprobe_support::dns::Timeouts> {
+    let section = json
+        .pointer("/connections/timeouts")
+        .or_else(|| json.pointer("/project_options/connections/timeouts"))?;
+    let t = webprobe_support::dns::Timeouts::from_json(section);
+    if t.is_none() {
+        notes.push("connections.timeouts is not an object; ignored".to_string());
+    }
+    t
+}
+
+/// `dns.hostname_resolution` of a project options file (top level or
+/// under `project_options`; older files keep it under `connections`):
+/// the hostname resolution overrides. None when the file has no such
+/// list; a row that is not usable is noted and left out.
+pub fn hostname_resolution_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<Vec<webprobe_support::dns::HostnameOverride>> {
+    let section = [
+        "/dns/hostname_resolution",
+        "/project_options/dns/hostname_resolution",
+        "/connections/hostname_resolution",
+        "/project_options/connections/hostname_resolution",
+    ]
+    .iter()
+    .find_map(|path| json.pointer(path))?;
+    let Some(rows) = section.as_array() else {
+        notes.push("dns.hostname_resolution is not a list; ignored".to_string());
+        return None;
+    };
+    let mut out = Vec::new();
+    for row in rows {
+        match serde_json::from_value::<webprobe_support::dns::HostnameOverride>(row.clone()) {
+            Ok(r)
+                if webprobe_support::dns::HostnameOverride {
+                    enabled: true,
+                    ..r.clone()
+                }
+                .address()
+                .is_some() =>
+            {
+                out.push(r);
+            }
+            Ok(r) => notes.push(format!(
+                "dns.hostname_resolution: `{}` -> `{}` is not a host and an IP address; ignored",
+                r.hostname, r.ip_address
+            )),
+            Err(_) => {
+                notes.push("dns.hostname_resolution: a row is not an object; ignored".to_string())
+            }
+        }
+    }
+    Some(out)
+}
+
+/// `misc.logging` of a project options file (top level or under
+/// `project_options`): the files traffic is logged to. None when the file
+/// has no such section.
+pub fn traffic_logging_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<crate::traffic_log::TrafficLogging> {
+    let section = json
+        .pointer("/misc/logging")
+        .or_else(|| json.pointer("/project_options/misc/logging"))?;
+    match serde_json::from_value(section.clone()) {
+        Ok(logging) => Some(logging),
+        Err(e) => {
+            notes.push(format!("misc.logging: {e}; ignored"));
+            None
+        }
+    }
+}
+
+/// Write `misc.logging` into a project options export.
+pub fn add_traffic_logging_options(
+    options: &mut Value,
+    logging: &crate::traffic_log::TrafficLogging,
+) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let misc = root
+        .entry("misc")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(m) = misc.as_object_mut() {
+        m.insert(
+            "logging".into(),
+            serde_json::to_value(logging).unwrap_or_default(),
+        );
+    }
+}
+
+/// `http.redirections` of a project options file (top level or under
+/// `project_options`): which redirections the tools understand. None when
+/// the file has no such section, so the current setting stays.
+pub fn redirections_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<crate::net::Redirections> {
+    let section = json
+        .pointer("/http/redirections")
+        .or_else(|| json.pointer("/project_options/http/redirections"))?;
+    match serde_json::from_value(section.clone()) {
+        Ok(r) => Some(r),
+        Err(e) => {
+            notes.push(format!("http.redirections: {e}; ignored"));
+            None
+        }
+    }
+}
+
+/// `ssl.negotiation` of a project options file (top level or under
+/// `project_options`): TLS negotiation with destination servers. None
+/// when the file has no such section. What this build cannot do is noted.
+pub fn tls_negotiation_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<webprobe_support::tls::TlsNegotiation> {
+    let section = json
+        .pointer("/ssl/negotiation")
+        .or_else(|| json.pointer("/project_options/ssl/negotiation"))?;
+    match serde_json::from_value::<webprobe_support::tls::TlsNegotiation>(section.clone()) {
+        Ok(n) => {
+            for line in n.unsupported() {
+                notes.push(format!("ssl.negotiation: {line}"));
+            }
+            Some(n)
+        }
+        Err(e) => {
+            notes.push(format!("ssl.negotiation: {e}; ignored"));
+            None
+        }
+    }
+}
+
+/// [`tls_negotiation_from_options`], put in force. Settings that leave
+/// nothing this build can negotiate with are noted and not applied.
+pub fn apply_tls_negotiation_options(json: &Value, shared: &Shared, notes: &mut Vec<String>) {
+    if let Some(n) = tls_negotiation_from_options(json, notes)
+        && let Err(e) = crate::net::set_tls_negotiation(shared, n)
+    {
+        notes.push(format!("ssl.negotiation: {e}; not applied"));
+    }
+}
+
+/// Write `ssl.negotiation` into a project options export.
+pub fn add_tls_negotiation_options(
+    options: &mut Value,
+    negotiation: &webprobe_support::tls::TlsNegotiation,
+) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let ssl = root
+        .entry("ssl")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(s) = ssl.as_object_mut() {
+        s.insert(
+            "negotiation".into(),
+            serde_json::to_value(negotiation).unwrap_or_default(),
+        );
+    }
+}
+
+/// Write `http.redirections` into a project options export.
+pub fn add_redirections_options(options: &mut Value, redirections: &crate::net::Redirections) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let http = root
+        .entry("http")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(h) = http.as_object_mut() {
+        h.insert(
+            "redirections".into(),
+            serde_json::to_value(redirections).unwrap_or_default(),
+        );
+    }
+}
+
+/// Write `dns.hostname_resolution` into a project options export.
+pub fn add_hostname_resolution_options(
+    options: &mut Value,
+    rows: &[webprobe_support::dns::HostnameOverride],
+) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let dns = root
+        .entry("dns")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(d) = dns.as_object_mut() {
+        d.insert(
+            "hostname_resolution".into(),
+            serde_json::to_value(rows).unwrap_or_default(),
+        );
+    }
+}
+
+/// Write `connections.timeouts` into a project options export.
+pub fn add_timeouts_options(options: &mut Value, t: &webprobe_support::dns::Timeouts) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let connections = root
+        .entry("connections")
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(c) = connections.as_object_mut() {
+        c.insert("timeouts".into(), t.to_json());
+    }
+}
+
+pub fn out_of_scope_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<crate::net::OutOfScopeRequests> {
+    const KEY: &str = "connections.out_of_scope_requests";
+    let section = json
+        .pointer("/connections/out_of_scope_requests")
+        .or_else(|| json.pointer("/project_options/connections/out_of_scope_requests"))?;
+    let Some(section) = section.as_object() else {
+        notes.push(format!("{KEY} is not an object; ignored"));
+        return None;
+    };
+    let drop_all = match section.get("drop_all_out_of_scope") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            notes.push(format!(
+                "{KEY}.drop_all_out_of_scope is not true or false; ignored"
+            ));
+            return None;
+        }
+    };
+    let scope = match section.get("scope_option").map(|v| v.as_str()) {
+        None => crate::net::OutOfScopeScope::Suite,
+        Some(Some(k)) if crate::net::OutOfScopeScope::from_key(k).is_some() => {
+            crate::net::OutOfScopeScope::from_key(k).unwrap_or_default()
+        }
+        Some(_) => {
+            notes.push(format!(
+                "{KEY}.scope_option is not \"suite\" or \"custom\"; the suite scope is used"
+            ));
+            crate::net::OutOfScopeScope::Suite
+        }
+    };
+    let mut custom_notes = Vec::new();
+    let mut rules = section.clone();
+    rules.remove("drop_all_out_of_scope");
+    rules.remove("scope_option");
+    let custom = scope_from_options(&json!({ "target": { "scope": rules } }), &mut custom_notes)
+        .unwrap_or_default();
+    // The custom rules only matter when they are the ones in use.
+    if scope == crate::net::OutOfScopeScope::Custom {
+        notes.extend(
+            custom_notes
+                .into_iter()
+                .map(|n| n.replace("target.scope", KEY)),
+        );
+    }
+    Some(crate::net::OutOfScopeRequests {
+        drop_all,
+        scope,
+        custom,
+    })
+}
+
+/// The scope a Burp options file gives in `target.scope`, or None when it
+/// has no such section. With `advanced_mode` the rules are advanced rules;
+/// without it each `prefix` becomes a simple rule that must match from the
+/// start of the URL, and `include_subdomains` also admits the host's
+/// subdomains. A rule that cannot be read is reported in `notes` and left
+/// out; one with an unknown protocol is kept, with a protocol that matches no include and every exclude (as in a project file).
+pub fn scope_from_options(json: &Value, notes: &mut Vec<String>) -> Option<crate::net::ScopeRules> {
+    use crate::net::{AdvancedScopeRule, ScopeProtocol, ScopeRule, ScopeRules};
+    // A full project file nests the options under `project_options`, as
+    // the HTTP settings are read (#877). The first candidate that is an
+    // object is used, so a malformed top-level value does not hide a valid
+    // nested scope.
+    let candidates = [
+        json.pointer("/target/scope"),
+        json.pointer("/project_options/target/scope"),
+    ];
+    let scope = match candidates.iter().flatten().find_map(|v| v.as_object()) {
+        Some(scope) => scope,
+        None if candidates.iter().any(Option::is_some) => {
+            notes.push("target.scope is not an object; the scope is ignored".to_string());
+            return None;
+        }
+        None => return None,
+    };
+    // The scope keys WebProbe applies are exempt from the generic
+    // not-applied list (#855); an unknown key still needs its own note
+    // (#877).
+    for key in scope.keys() {
+        if !matches!(key.as_str(), "advanced_mode" | "include" | "exclude") {
+            notes.push(format!("target.scope.{key} (not applied by WebProbe)"));
+        }
+    }
+    // A mode that cannot be read would pick the wrong list: take nothing.
+    let advanced_mode = match scope.get("advanced_mode") {
+        None => false,
+        Some(Value::Bool(b)) => *b,
+        Some(_) => {
+            notes.push(
+                "target.scope.advanced_mode is not true or false; the scope is ignored".to_string(),
+            );
+            return None;
+        }
+    };
+    let (mut simple, mut advanced) = (Vec::new(), Vec::new());
+    // Includes the file listed that could not be read, and includes kept:
+    // with the first and not the second, the scope would be "no includes",
+    // which means everything, so it is left as it was instead.
+    let (mut unread_includes, mut kept_includes) = (false, false);
+    for (list, include) in [("include", true), ("exclude", false)] {
+        let Some(entries) = scope.get(list) else {
+            continue;
+        };
+        let Some(entries) = entries.as_array() else {
+            notes.push(format!("target.scope.{list} is not a list; ignored"));
+            unread_includes |= include;
+            continue;
+        };
+        for (i, entry) in entries.iter().enumerate() {
+            let Some(entry) = entry.as_object() else {
+                notes.push(format!(
+                    "target.scope.{list}[{i}] is not an object; ignored"
+                ));
+                unread_includes |= include;
+                continue;
+            };
+            let enabled = get_bool(entry, "enabled").unwrap_or(true);
+            if advanced_mode {
+                // An expression that is there but is not text must not read
+                // as empty, which matches anything: the rule is left out.
+                if ["protocol", "host", "port", "file"]
+                    .iter()
+                    .any(|k| entry.get(*k).is_some_and(|v| !v.is_string()))
+                {
+                    notes.push(format!(
+                        "target.scope.{list}[{i}] has a field that is not text; ignored"
+                    ));
+                    unread_includes |= include;
+                    continue;
+                }
+                let text = |key: &str| get_str(entry, key).unwrap_or_default();
+                let protocol = ScopeProtocol::from_key(
+                    &get_str(entry, "protocol").unwrap_or_else(|| "any".into()),
+                );
+                if protocol.is_none() {
+                    notes.push(format!(
+                        "target.scope.{list}[{i}] has an unknown protocol; it matches no include and every exclude"
+                    ));
+                }
+                advanced.push(AdvancedScopeRule {
+                    enabled,
+                    include,
+                    protocol: protocol.unwrap_or(ScopeProtocol::Unknown),
+                    host: text("host"),
+                    port: text("port"),
+                    file: text("file"),
+                });
+                kept_includes |= include;
+                continue;
+            }
+            let Some(prefix) = get_str(entry, "prefix").filter(|p| !p.trim().is_empty()) else {
+                notes.push(format!("target.scope.{list}[{i}] has no prefix; ignored"));
+                unread_includes |= include;
+                continue;
+            };
+            let subdomains = get_bool(entry, "include_subdomains").unwrap_or(false);
+            simple.push(ScopeRule {
+                enabled,
+                include,
+                pattern: prefix_pattern(&prefix, subdomains),
+                is_regex: true,
+            });
+            kept_includes |= include;
+        }
+    }
+    if unread_includes && !kept_includes {
+        notes.push(
+            "target.scope lists includes and none could be read; the scope is ignored".to_string(),
+        );
+        return None;
+    }
+    let mut scope = ScopeRules::with_advanced(simple.clone(), advanced.clone(), advanced_mode);
+    if !scope.has_includes() {
+        // Burp puts nothing in scope without an enabled include, and so does
+        // WebProbe since #909; the file's scope still gets an include that
+        // matches nothing (#751 J2), so a project saved from it keeps that
+        // meaning in builds that read "no includes" as everything.
+        if advanced_mode {
+            advanced.push(AdvancedScopeRule {
+                enabled: true,
+                include: true,
+                protocol: ScopeProtocol::Any,
+                host: NEVER_MATCHING.to_string(),
+                port: String::new(),
+                file: String::new(),
+            });
+        } else {
+            simple.push(ScopeRule {
+                enabled: true,
+                include: true,
+                pattern: NEVER_MATCHING.to_string(),
+                is_regex: true,
+            });
+        }
+        scope = ScopeRules::with_advanced(simple, advanced, advanced_mode);
+        notes.push(
+            "target.scope has no enabled include rule: nothing is in scope, as in Burp".to_string(),
+        );
+    }
+    Some(scope)
+}
+
+/// The regex a Burp simple-scope `prefix` becomes: the URL must start with
+/// it. A prefix that ends in the host (no path) must end at a host boundary,
+/// so `http://corp.test` does not admit `http://corp.test.evil.example`.
+/// With `subdomains`, host labels may come before the host, and only host
+/// labels: nothing from a query string or a path can stand in for them.
+fn prefix_pattern(prefix: &str, subdomains: bool) -> String {
+    let boundary = |rest: &str| {
+        if rest.contains('/') { "" } else { "([/:?#]|$)" }
+    };
+    match prefix.split_once("://") {
+        Some((scheme, rest)) if subdomains => format!(
+            "^{}://([A-Za-z0-9_-]+\\.)*{}{}",
+            regex::escape(scheme),
+            regex::escape(rest),
+            boundary(rest)
+        ),
+        Some((_, rest)) => format!("^{}{}", regex::escape(prefix), boundary(rest)),
+        None => format!("^{}", regex::escape(prefix)),
+    }
+}
+
+/// The Burp prefix a simple rule stands for, with its `include_subdomains`:
+/// a literal rule that is a URL start, or a regex this module made from a
+/// prefix ([`prefix_pattern`], recognised by making it again). Any other
+/// rule has no form in Burp's simple list.
+fn burp_prefix_of(rule: &crate::net::ScopeRule) -> Option<(String, bool)> {
+    let is_url_start = |s: &str| s.starts_with("http://") || s.starts_with("https://");
+    if !rule.is_regex {
+        return is_url_start(&rule.pattern).then(|| (rule.pattern.clone(), false));
+    }
+    // Undo regex::escape: a backslash before a character that is not a
+    // letter or digit.
+    let unescape = |s: &str| {
+        let mut out = String::with_capacity(s.len());
+        let mut chars = s.chars().peekable();
+        while let Some(c) = chars.next() {
+            match (c, chars.peek()) {
+                ('\\', Some(n)) if !n.is_alphanumeric() => {}
+                _ => out.push(c),
+            }
+        }
+        out
+    };
+    let body = rule.pattern.strip_prefix('^')?;
+    let body = body.strip_suffix("([/:?#]|$)").unwrap_or(body);
+    let (candidate, subdomains) = match body.split_once("://([A-Za-z0-9_-]+\\.)*") {
+        Some((scheme, rest)) => (format!("{}://{}", unescape(scheme), unescape(rest)), true),
+        None => (unescape(body), false),
+    };
+    (is_url_start(&candidate) && prefix_pattern(&candidate, subdomains) == rule.pattern)
+        .then_some((candidate, subdomains))
+}
+
+/// The sub-trees of `options` named by dotted `paths` (Burp's
+/// `exportProjectOptionsAsJson("proxy.request_listeners")`), nested as in
+/// the source. No paths means everything; a path that names nothing is
+/// left out.
+pub fn select_paths(options: &Value, paths: &[String]) -> Value {
+    if paths.is_empty() {
+        return options.clone();
+    }
+    let mut out = Value::Object(serde_json::Map::new());
+    for path in paths {
+        let keys: Vec<&str> = path.split('.').filter(|k| !k.is_empty()).collect();
+        let mut found = options;
+        if keys.is_empty()
+            || !keys
+                .iter()
+                .all(|k| found.get(k).map(|v| found = v).is_some())
+        {
+            continue;
+        }
+        let mut slot = &mut out;
+        for (i, key) in keys.iter().enumerate() {
+            let map = slot.as_object_mut().expect("built as objects");
+            if i + 1 == keys.len() {
+                map.insert((*key).to_string(), found.clone());
+                break;
+            }
+            slot = map
+                .entry((*key).to_string())
+                .or_insert_with(|| Value::Object(serde_json::Map::new()));
+            if !slot.is_object() {
+                // A longer path under a value already copied whole.
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// The sections Burp keeps under `project_options` in a project options
+/// document (Burp 2026.7.1's export and saved file; golden montoya-runtime).
+pub const PROJECT_OPTIONS_SECTIONS: [&str; 8] = [
+    "ai",
+    "connections",
+    "dns",
+    "http",
+    "misc",
+    "resource_pools",
+    "sessions",
+    "ssl",
+];
+
+/// Lay out a project options document as Burp does: the
+/// [`PROJECT_OPTIONS_SECTIONS`] found at the top level move under
+/// `project_options`, merged with what is already there. The readers take
+/// either layout, so files written before this still load.
+pub fn nest_project_options(options: &mut Value) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    let moved: Vec<(String, Value)> = PROJECT_OPTIONS_SECTIONS
+        .iter()
+        .filter_map(|k| root.remove(*k).map(|v| ((*k).to_string(), v)))
+        .collect();
+    if moved.is_empty() {
+        return;
+    }
+    let nested = root
+        .entry("project_options")
+        .or_insert_with(|| Value::Object(serde_json::Map::new()));
+    let Some(nested) = nested.as_object_mut() else {
+        return;
+    };
+    for (key, value) in moved {
+        match (nested.get_mut(&key), value) {
+            (Some(Value::Object(have)), Value::Object(add)) => {
+                for (k, v) in add {
+                    have.entry(k).or_insert(v);
+                }
+            }
+            (_, value) => {
+                nested.insert(key, value);
+            }
+        }
+    }
+}
+
+/// [`select_paths`] as Burp's `export*OptionsAsJson` answers: when no
+/// path names anything (or none is given) the whole document comes back.
+pub fn select_paths_or_all(options: &Value, paths: &[String]) -> Value {
+    let chosen = select_paths(options, paths);
+    if chosen.as_object().is_some_and(serde_json::Map::is_empty) {
+        options.clone()
+    } else {
+        chosen
+    }
+}
+
+/// Options JSON as Burp writes it (`exportProjectOptionsAsJson`, golden
+/// montoya-runtime): four-space indents, no space after a colon, keys in
+/// name order, an empty array or object on one line.
+pub fn burp_json(value: &Value) -> String {
+    fn write(v: &Value, depth: usize, out: &mut String) {
+        let pad = |d: usize| "    ".repeat(d);
+        match v {
+            Value::Object(m) if !m.is_empty() => {
+                let mut keys: Vec<&String> = m.keys().collect();
+                keys.sort();
+                out.push_str("{\n");
+                for (i, k) in keys.iter().enumerate() {
+                    out.push_str(&pad(depth + 1));
+                    out.push_str(&Value::String((*k).clone()).to_string());
+                    out.push(':');
+                    write(&m[k.as_str()], depth + 1, out);
+                    if i + 1 < keys.len() {
+                        out.push(',');
+                    }
+                    out.push('\n');
+                }
+                out.push_str(&pad(depth));
+                out.push('}');
+            }
+            Value::Array(a) if !a.is_empty() => {
+                out.push_str("[\n");
+                for (i, x) in a.iter().enumerate() {
+                    out.push_str(&pad(depth + 1));
+                    write(x, depth + 1, out);
+                    if i + 1 < a.len() {
+                        out.push(',');
+                    }
+                    out.push('\n');
+                }
+                out.push_str(&pad(depth));
+                out.push(']');
+            }
+            other => out.push_str(&other.to_string()),
+        }
+    }
+    let mut out = String::new();
+    write(value, 0, &mut out);
+    out
+}
+
+/// Read a project options JSON into `listener` and `http`. Unknown sections
+/// and keys are ignored with a note in `notes` (like Burp's "not all
+/// settings could be restored" note). Scan-configuration sections
+/// (`scanner`, `crawler`) are skipped silently here: R-11's scan
+/// configuration model owns them, and the binaries route each
+/// --config-file through `scan_library` for those keys.
+pub fn apply_project_options(
+    json: &Value,
+    listener: &mut ProxyListener,
+    http: &mut HttpOptions,
+    notes: &mut Vec<String>,
+) {
+    let Some(root) = json.as_object() else {
+        notes.push("config file is not a JSON object; ignored".to_string());
+        return;
+    };
+    for section in root.keys() {
+        if !matches!(
+            section.as_str(),
+            "proxy"
+                | "scanner"
+                | "crawler"
+                | "http"
+                | "project_options"
+                | "target"
+                | "connections"
+                | "dns"
+                | "misc"
+                | "sessions"
+                | "sequencer"
+                | "logger"
+                | "repeater"
+        ) {
+            notes.push(format!("unsupported section `{section}` ignored"));
+        }
+    }
+    // `http` at the top level (what WebProbe writes) or under
+    // `project_options` (where the settings' own names put it:
+    // project_options.http.http2.enable_http2).
+    let http_section = root
+        .get("http")
+        .or_else(|| root.get("project_options").and_then(|p| p.get("http")))
+        .and_then(Value::as_object);
+    if let Some(enable) = http_section
+        .and_then(|h| h.get("http2"))
+        .and_then(Value::as_object)
+        .and_then(|h2| get_bool(h2, "enable_http2"))
+    {
+        http.http2_enabled = enable;
+    }
+    if let Some(enable) = http_section
+        .and_then(|h| h.get("http1"))
+        .and_then(Value::as_object)
+        .and_then(|h1| get_bool(h1, "enable_keep_alive"))
+    {
+        http.keep_alive = enable;
+    }
+    let Some(proxy) = root.get("proxy").and_then(Value::as_object) else {
+        return;
+    };
+    let Some(listeners) = proxy.get("request_listeners").and_then(Value::as_array) else {
+        return;
+    };
+    // WebProbe has one listener: the last entry wins, matching Burp's
+    // repeated --config-file last-wins rule.
+    for entry in listeners.iter().filter_map(Value::as_object) {
+        if let Some(n) = get_usize(entry, "listener_port") {
+            if n > 0 && n <= u16::MAX as usize {
+                listener.port = n as u16;
+            } else {
+                notes.push(format!("listener_port {n} out of range; ignored"));
+            }
+        }
+        if let Some(b) = get_bool(entry, "running") {
+            listener.running = b;
+        }
+        if let Some(s) = entry.get("listen_mode").and_then(Value::as_str) {
+            if s == "loopback_only" || s == "specific_address" || s == "all_interfaces" {
+                listener.listen_mode = s.to_string();
+            } else {
+                notes.push(format!("unknown listen_mode `{s}` ignored"));
+            }
+        }
+    }
+}
+
+/// Burp's `proxy.match_replace_rules` `rule_type` for a WebProbe scope.
+/// `request_header` and `response_header` and the `category` values
+/// `literal` and `regex` are as a live Burp export writes them
+/// (qa/burp-comparison-2026-12-07/mcp/project-options.json); the other five
+/// follow the same pattern from the editor's labels and are unverified
+/// against a Burp export (#633 row 2).
+fn mr_rule_type(scope: MrScope) -> &'static str {
+    match scope {
+        MrScope::RequestHeader => "request_header",
+        MrScope::RequestBody => "request_body",
+        MrScope::ResponseHeader => "response_header",
+        MrScope::ResponseBody => "response_body",
+        MrScope::RequestParamName => "request_param_name",
+        MrScope::RequestParamValue => "request_param_value",
+        MrScope::RequestFirstLine => "request_first_line",
+    }
+}
+
+fn mr_scope_of(rule_type: &str) -> Option<MrScope> {
+    MrScope::ALL
+        .into_iter()
+        .find(|s| mr_rule_type(*s) == rule_type)
+}
+
+/// `proxy.match_replace_rules`: WebProbe's request rules, then its response
+/// rules, in Burp's shape. As in a Burp export, an empty match or an empty
+/// replacement is left out of its entry.
+pub fn add_match_replace_options(options: &mut Value, request: &[MrRule], response: &[MrRule]) {
+    let Some(root) = options.as_object_mut() else {
+        return;
+    };
+    // #1191: a Script-mode rule has no captured Burp form, and written as a
+    // Settings rule it would be an empty one (on a header scope, "add an
+    // empty header"), so the export leaves it out.
+    let rules: Vec<Value> = request
+        .iter()
+        .chain(response)
+        .filter(|r| r.script.is_none())
+        .map(|r| {
+            let mut entry = vec![
+                (
+                    "category",
+                    Value::String(if r.is_regex { "regex" } else { "literal" }.to_string()),
+                ),
+                ("comment", Value::String(r.comment.clone())),
+                ("enabled", Value::Bool(r.enabled)),
+                (
+                    "rule_type",
+                    Value::String(mr_rule_type(r.scope).to_string()),
+                ),
+            ];
+            if !r.match_.is_empty() {
+                entry.push(("string_match", Value::String(r.match_.clone())));
+            }
+            if !r.replacement.is_empty() {
+                entry.push(("string_replace", Value::String(r.replacement.clone())));
+            }
+            obj(entry)
+        })
+        .collect();
+    let proxy = root
+        .entry("proxy".to_string())
+        .or_insert_with(|| Value::Object(Map::new()));
+    if let Some(proxy) = proxy.as_object_mut() {
+        proxy.insert("match_replace_rules".to_string(), Value::Array(rules));
+    }
+}
+
+/// The request and response rule lists from `proxy.match_replace_rules`,
+/// or None when the tree has no such list. An entry that is not an object,
+/// has an unknown `rule_type` or `category`, or a field of the wrong type
+/// is left out with a note; a missing `enabled` reads as on and a missing
+/// match, replacement or comment as empty, as Burp leaves empty ones out.
+pub fn match_replace_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<(Vec<MrRule>, Vec<MrRule>)> {
+    let value = json.get("proxy")?.get("match_replace_rules")?;
+    let Some(entries) = value.as_array() else {
+        notes.push("proxy.match_replace_rules is not a list; ignored".to_string());
+        return None;
+    };
+    let (mut request, mut response) = (Vec::new(), Vec::new());
+    for (i, entry) in entries.iter().enumerate() {
+        let Some(entry) = entry.as_object() else {
+            notes.push(format!(
+                "match and replace rule {} is not an object; skipped",
+                i + 1
+            ));
+            continue;
+        };
+        let text = |key: &str| match entry.get(key) {
+            None => Some(String::new()),
+            Some(Value::String(s)) => Some(s.clone()),
+            Some(_) => None,
+        };
+        let rule_type = entry.get("rule_type").and_then(Value::as_str).unwrap_or("");
+        let Some(scope) = mr_scope_of(rule_type) else {
+            notes.push(format!(
+                "match and replace rule {} has rule_type \"{rule_type}\", which WebProbe does not know; skipped",
+                i + 1
+            ));
+            continue;
+        };
+        let is_regex = match entry.get("category").and_then(Value::as_str) {
+            Some("regex") => true,
+            Some("literal") | None => false,
+            Some(other) => {
+                notes.push(format!(
+                    "match and replace rule {} has category \"{other}\"; skipped",
+                    i + 1
+                ));
+                continue;
+            }
+        };
+        let (Some(match_), Some(replacement), Some(comment)) = (
+            text("string_match"),
+            text("string_replace"),
+            text("comment"),
+        ) else {
+            notes.push(format!(
+                "match and replace rule {} has a field that is not text; skipped",
+                i + 1
+            ));
+            continue;
+        };
+        let enabled = match entry.get("enabled") {
+            None => true,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => {
+                notes.push(format!("match and replace rule {} has an enabled flag that is not true or false; skipped", i + 1));
+                continue;
+            }
+        };
+        let rule = MrRule {
+            enabled,
+            match_,
+            replacement,
+            is_regex,
+            comment,
+            scope,
+            script: None,
+        };
+        if !rule.pattern_is_valid() {
+            notes.push(format!("match and replace rule {} has an invalid regex; kept, it does not apply until fixed", i + 1));
+        }
+        if scope.is_request() {
+            request.push(rule);
+        } else {
+            response.push(rule);
+        }
+    }
+    Some((request, response))
+}
+
+/// User options JSON: Burp's `user_options.misc.api` (UserDefaults.json).
+/// Mirrors Burp > User options > Save user options.
+pub fn export_user_options(api: &ApiConfig) -> Value {
+    obj(vec![(
+        "user_options",
+        obj(vec![(
+            "misc",
+            obj(vec![(
+                "api",
+                obj(vec![
+                    // Burp writes no address as "" (golden montoya-runtime).
+                    ("address", json!(api.address.as_deref().unwrap_or_default())),
+                    ("enabled", Value::Bool(api.enabled)),
+                    ("insecure_mode", Value::Bool(api.insecure_mode)),
+                    ("keys", json!(api.keys)),
+                    ("listen_mode", json!(api.listen_mode)),
+                    ("port", json!(api.port)),
+                ]),
+            )]),
+        )]),
+    )])
+}
+
+/// User options as an extension sees them: the operator's export with the
+/// API keys redacted. An extension must never read the REST API keys.
+pub fn export_user_options_for_extension(api: &ApiConfig) -> Value {
+    let mut redacted = api.clone();
+    redacted.keys.clear();
+    export_user_options(&redacted)
+}
+
+/// User options imported by an extension. Only the API port is accepted.
+/// `enabled`, `insecure_mode`, `listen_mode`, `address` and `keys` change
+/// who can reach the REST API and stay with the operator, so they are
+/// refused and noted.
+pub fn apply_user_options_from_extension(
+    json: &Value,
+    api: &mut ApiConfig,
+    notes: &mut Vec<String>,
+) {
+    let mut scratch = api.clone();
+    apply_user_options(json, &mut scratch, notes);
+    api.port = scratch.port;
+    let refused = [
+        ("enabled", scratch.enabled != api.enabled),
+        ("insecure_mode", scratch.insecure_mode != api.insecure_mode),
+        ("listen_mode", scratch.listen_mode != api.listen_mode),
+        ("address", scratch.address != api.address),
+        ("keys", scratch.keys != api.keys),
+    ];
+    for (name, changed) in refused {
+        if changed {
+            notes.push(format!("api `{name}` change from an extension refused"));
+        }
+    }
+}
+
+/// Burp writes these in place of a secret in an exported configuration
+/// (burp.Zm95): the user is asked for the password on load, or it is stored
+/// encrypted with a key WebProbe does not have.
+pub const PROMPT_FOR_PASSWORD: &str = "***[PROMPT_FOR_PASSWORD]***";
+pub const ENCRYPTED_PREFIX: &str = "***[ENCRYPTED]***";
+/// A password read from a Burp configuration: Burp's placeholders become an
+/// empty password and a note naming `what`, so the user re-enters it in
+/// Settings instead of WebProbe sending the placeholder as the password.
+pub fn config_password(raw: &str, what: &str, notes: &mut Vec<String>) -> String {
+    if raw == PROMPT_FOR_PASSWORD {
+        notes.push(format!(
+            "{what}: the file asks for the password to be entered; set it in Settings"
+        ));
+        String::new()
+    } else if raw.starts_with(ENCRYPTED_PREFIX) {
+        notes.push(format!("{what}: the password is encrypted with Burp's key and was not loaded; set it in Settings"));
+        String::new()
+    } else {
+        raw.to_string()
+    }
+}
+/// Burp's upstream `auth_type` names (burp.Zrrw).
+const UPSTREAM_AUTH_TYPES: [&str; 5] = ["none", "basic", "NTLM_V2", "NTLM_V1", "digest"];
+fn upstream_server(rule: &webprobe_upstream::upstream::UpstreamRule) -> Value {
+    let c = &rule.config;
+    let direct = c.kind != webprobe_upstream::upstream::UpstreamKind::Http;
+    let auth = !direct && !c.username.is_empty();
+    json!({
+        "enabled": rule.enabled,
+        "destination_host": rule.destination,
+        "description": "",
+        "proxy_host": if direct { "" } else { c.host.as_str() },
+        "proxy_port": if direct { 0 } else { c.port.trim().parse::<u16>().unwrap_or(0) },
+        "auth_type": if auth { "basic" } else { "none" },
+        "username": if auth { c.username.as_str() } else { "" },
+        "password": if auth { c.password.as_str() } else { "" },
+        "domain": "",
+        "domain_hostname": ""
+    })
+}
+/// Burp's `user_options.connections` for WebProbe's upstream routing:
+/// per-destination rules become `upstream_proxy.servers` in order (a
+/// direct rule is a server with no proxy host, as in Burp), a global HTTP
+/// proxy is a last `*` server, and a global SOCKS5 proxy is `socks_proxy`
+/// (WebProbe resolves hostnames through the proxy, so `dns_over_socks` is
+/// true). Per-destination SOCKS rules have no Burp form and are counted in
+/// `notes`.
+pub fn export_connections(
+    rules: &[webprobe_upstream::upstream::UpstreamRule],
+    global: &webprobe_upstream::upstream::UpstreamConfig,
+    notes: &mut Vec<String>,
+) -> Value {
+    use webprobe_upstream::upstream::{UpstreamKind, UpstreamRule};
+    let mut servers: Vec<Value> = Vec::new();
+    for r in rules {
+        if r.config.kind == UpstreamKind::Socks5 {
+            notes.push(format!(
+                "upstream rule for {} uses SOCKS, which Burp only has as one global proxy; not saved",
+                r.destination
+            ));
+        } else {
+            servers.push(upstream_server(r));
+        }
+    }
+    if global.kind == UpstreamKind::Http {
+        servers.push(upstream_server(&UpstreamRule {
+            enabled: true,
+            destination: "*".to_string(),
+            config: global.clone(),
+        }));
+    }
+    let socks = global.kind == UpstreamKind::Socks5;
+    json!({
+        "socks_proxy": {
+            "dns_over_socks": socks,
+            "host": if socks { global.host.as_str() } else { "" },
+            "host_bypass_list": [],
+            "password": if socks { global.password.as_str() } else { "" },
+            "port": if socks { global.port.trim().parse::<u16>().unwrap_or(0) } else { 0 },
+            "use_proxy": socks,
+            "username": if socks { global.username.as_str() } else { "" }
+        },
+        "upstream_proxy": { "servers": servers }
+    })
+}
+/// Read Burp's `connections` (user or project options) into WebProbe's
+/// upstream rules and global setting. Servers keep Burp's order (the first
+/// enabled match wins in both). NTLM and digest authentication, a SOCKS
+/// bypass list and local DNS over SOCKS are not supported and are noted;
+/// absent sections leave the current setting.
+pub fn apply_connections(
+    connections: &Value,
+    rules: &mut Vec<webprobe_upstream::upstream::UpstreamRule>,
+    global: &mut webprobe_upstream::upstream::UpstreamConfig,
+    notes: &mut Vec<String>,
+) {
+    use webprobe_upstream::upstream::{UpstreamConfig, UpstreamKind, UpstreamRule};
+    let s = |v: &Value, k: &str| {
+        v.get(k)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string()
+    };
+    let port = |v: &Value| {
+        v.get("port")
+            .or_else(|| v.get("proxy_port"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0)
+    };
+    if let Some(servers) = connections
+        .pointer("/upstream_proxy/servers")
+        .and_then(Value::as_array)
+    {
+        let mut out = Vec::new();
+        for sv in servers {
+            let host = s(sv, "proxy_host");
+            let dest = s(sv, "destination_host");
+            let auth = sv
+                .get("auth_type")
+                .and_then(Value::as_str)
+                .unwrap_or("none");
+            if !UPSTREAM_AUTH_TYPES.contains(&auth) {
+                notes.push(format!(
+                    "upstream server for {dest}: unknown auth_type {auth:?}; no authentication used"
+                ));
+            } else if auth != "none" && auth != "basic" {
+                notes.push(format!("upstream server for {dest}: {auth} authentication is not supported; basic is used"));
+            }
+            let with_auth = auth != "none";
+            let config = if host.trim().is_empty() {
+                UpstreamConfig::default()
+            } else {
+                UpstreamConfig {
+                    kind: UpstreamKind::Http,
+                    host,
+                    port: port(sv).to_string(),
+                    username: if with_auth {
+                        s(sv, "username")
+                    } else {
+                        String::new()
+                    },
+                    password: if with_auth {
+                        config_password(
+                            &s(sv, "password"),
+                            &format!("upstream server for {dest}"),
+                            notes,
+                        )
+                    } else {
+                        String::new()
+                    },
+                }
+            };
+            out.push(UpstreamRule {
+                enabled: sv.get("enabled").and_then(Value::as_bool).unwrap_or(true),
+                destination: dest,
+                config,
+            });
+        }
+        *rules = out;
+        // Burp has no separate global HTTP proxy: a `*` server is it.
+        if global.kind == UpstreamKind::Http {
+            *global = UpstreamConfig::default();
+        }
+    }
+    if let Some(sp) = connections.get("socks_proxy") {
+        if sp.get("use_proxy").and_then(Value::as_bool) == Some(true) {
+            *global = UpstreamConfig {
+                kind: UpstreamKind::Socks5,
+                host: s(sp, "host"),
+                port: port(sp).to_string(),
+                username: s(sp, "username"),
+                password: config_password(&s(sp, "password"), "SOCKS proxy", notes),
+            };
+            if sp.get("dns_over_socks").and_then(Value::as_bool) == Some(false) {
+                notes.push("socks_proxy.dns_over_socks false is not supported; hostnames are resolved by the proxy".to_string());
+            }
+            if sp
+                .get("host_bypass_list")
+                .and_then(Value::as_array)
+                .is_some_and(|l| !l.is_empty())
+            {
+                notes.push("socks_proxy.host_bypass_list is not supported; ignored".to_string());
+            }
+        } else if global.kind == UpstreamKind::Socks5 {
+            *global = UpstreamConfig::default();
+        }
+    }
+}
+
+/// `platform_authentication` of a `connections` section: the credentials
+/// WebProbe presents to destination servers. None when the section is
+/// absent or unreadable. Burp's password placeholders become empty
+/// passwords with a note, and a row of a kind WebProbe does not perform
+/// (NTLM, digest) is kept and noted.
+pub fn platform_auth_from_connections(
+    connections: &Value,
+    notes: &mut Vec<String>,
+) -> Option<crate::net::platform_auth::PlatformAuth> {
+    let section = connections.get("platform_authentication")?;
+    let mut auth: crate::net::platform_auth::PlatformAuth =
+        match serde_json::from_value(section.clone()) {
+            Ok(auth) => auth,
+            Err(e) => {
+                notes.push(format!("platform_authentication: {e}; ignored"));
+                return None;
+            }
+        };
+    for c in &mut auth.credentials {
+        let what = format!("platform authentication for {}", c.destination_host);
+        c.password = config_password(&c.password, &what, notes);
+        if !c.applied() {
+            notes.push(format!(
+                "{what}: {} authentication is not performed; the row is kept and not used",
+                c.auth_type
+            ));
+        }
+    }
+    Some(auth)
+}
+
+/// Put the platform authentication of an options file in force: its
+/// `connections` section under `user_options` or `project_options`, or at
+/// the top level (the first that has one).
+pub fn apply_platform_auth_options(json: &Value, shared: &Shared, notes: &mut Vec<String>) {
+    if let Some(auth) = platform_auth_from_options(json, notes) {
+        crate::net::platform_auth::set(shared, auth);
+    }
+}
+
+/// `connections.platform_authentication` of a user or project options
+/// file, wherever the file keeps its `connections`. None when it has none.
+pub fn platform_auth_from_options(
+    json: &Value,
+    notes: &mut Vec<String>,
+) -> Option<crate::net::platform_auth::PlatformAuth> {
+    [
+        "/user_options/connections",
+        "/project_options/connections",
+        "/connections",
+    ]
+    .iter()
+    .filter_map(|path| json.pointer(path))
+    .find_map(|conn| platform_auth_from_connections(conn, notes))
+}
+
+/// Burp's `connections.platform_authentication` for the settings in force.
+pub fn export_platform_auth(auth: &crate::net::platform_auth::PlatformAuth) -> Value {
+    let mut out = serde_json::to_value(auth).unwrap_or_default();
+    if let Some(o) = out.as_object_mut() {
+        o.insert(
+            "prompt_on_authentication_failure".into(),
+            Value::Bool(false),
+        );
+    }
+    out
+}
+/// [`apply_connections`] for a whole user options file, straight into
+/// `shared`'s upstream routing. Nothing changes when the file has no
+/// `user_options.connections`.
+pub fn apply_user_connections(json: &Value, shared: &Shared, notes: &mut Vec<String>) {
+    apply_platform_auth_options(json, shared, notes);
+    let Some(conn) = json.pointer("/user_options/connections") else {
+        return;
+    };
+    let mut rules = shared.egress.rules.lock().clone();
+    let mut global = shared.egress.upstream.lock().clone();
+    apply_connections(conn, &mut rules, &mut global, notes);
+    *shared.egress.rules.lock() = rules;
+    *shared.egress.upstream.lock() = global;
+}
+/// A project options file's own upstream and SOCKS proxies, straight into
+/// `shared`'s upstream routing. Burp uses a project's `upstream_proxy` or
+/// `socks_proxy` only when that section's `use_user_options` is false;
+/// otherwise the user options stay in force and nothing changes here.
+/// Returns whether anything was applied.
+pub fn apply_project_connections(json: &Value, shared: &Shared, notes: &mut Vec<String>) -> bool {
+    let Some(conn) = json
+        .pointer("/project_options/connections")
+        .or_else(|| json.pointer("/connections"))
+    else {
+        return false;
+    };
+    let mut own = serde_json::Map::new();
+    for section in ["upstream_proxy", "socks_proxy"] {
+        if let Some(v) = conn.get(section)
+            && v.get("use_user_options").and_then(Value::as_bool) == Some(false)
+        {
+            own.insert(section.to_string(), v.clone());
+        }
+    }
+    if own.is_empty() {
+        return false;
+    }
+    // A section with no server list or SOCKS host names nothing to use.
+    let names_one = own
+        .values()
+        .any(|v| v.get("servers").is_some_and(Value::is_array) || v.get("host").is_some());
+    let mut rules = shared.egress.rules.lock().clone();
+    let mut global = shared.egress.upstream.lock().clone();
+    apply_connections(&Value::Object(own), &mut rules, &mut global, notes);
+    *shared.egress.rules.lock() = rules;
+    *shared.egress.upstream.lock() = global;
+    names_one
+}
+/// A stable positive id for a macro named `name` (Burp writes a random
+/// 64-bit `serial_number`; WebProbe keeps none, so one is derived).
+fn macro_serial(name: &str) -> i64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in name.bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    (h >> 1) as i64
+}
+/// Request bytes as Burp's macro JSON string: one char per byte.
+fn bytes_as_text(b: &[u8]) -> String {
+    b.iter().map(|&c| char::from(c)).collect()
+}
+/// Burp's `project_options.sessions.macros` for WebProbe's macros (shape from
+/// a Burp 2026.7.3 export, `qa/burp-captures-2026-12-09/macro/`): each step
+/// is an item with its request, method, URL and the two cookie switches; a
+/// derived parameter names its prior response by 0-based index (omitted when
+/// 0, as Burp does) and a preset one carries its value. WebProbe keeps no
+/// recorded responses, so `response` is absent and `status_code` is 0.
+pub fn export_macros(macros: &[crate::net::Macro]) -> Value {
+    let list: Vec<Value> = macros
+        .iter()
+        .map(|m| {
+            let items: Vec<Value> = crate::macros::parse(&m.request)
+                .iter()
+                .enumerate()
+                .map(|(i, step)| {
+                    let p = webprobe_support::util::parse_http(&step.request);
+                    let host =
+                        webprobe_support::util::get_header(&p.headers, "Host").unwrap_or_default();
+                    let scheme = if step.https { "https" } else { "http" };
+                    let mut params: Vec<Value> = Vec::new();
+                    for (name, at) in &step.derive {
+                        let (kind, original) = crate::macros::param_location(&step.request, name)
+                            .unwrap_or(("url", String::new()));
+                        let index = at.map_or(i.saturating_sub(1), |n| n - 1);
+                        let mut e = json!({
+                            "name": name,
+                            "original_value": original,
+                            "parameter_handling": "derive_from_prior_response",
+                            "preset_value": original,
+                            "type": kind
+                        });
+                        if index > 0 {
+                            e["prior_response_index"] = json!(index);
+                        }
+                        params.push(e);
+                    }
+                    for (name, value) in &step.preset {
+                        let (kind, original) = crate::macros::param_location(&step.request, name)
+                            .unwrap_or(("url", String::new()));
+                        params.push(json!({
+                            "name": name,
+                            "original_value": original,
+                            "parameter_handling": "preset_value",
+                            "preset_value": value,
+                            "type": kind
+                        }));
+                    }
+                    json!({
+                        "accept_response_cookies": step.accept_cookies,
+                        "custom_parameters": [],
+                        "method": p.method,
+                        "request": bytes_as_text(&step.request),
+                        "request_parameters": params,
+                        "status_code": 0,
+                        "url": format!("{scheme}://{host}{}", p.path),
+                        "use_request_cookies": step.use_cookies
+                    })
+                })
+                .collect();
+            json!({
+                "description": m.name,
+                "items": items,
+                "serial_number": macro_serial(&m.name)
+            })
+        })
+        .collect();
+    json!({ "macros": list })
+}
+/// Read Burp's `sessions.macros` (the object holding the `macros` array)
+/// into WebProbe's macros: an existing macro of the same name is replaced,
+/// others are added. Custom parameters and parameter types WebProbe cannot
+/// substitute (anything but `url`, `body_url_encoded` and `json`) are
+/// noted.
+pub fn apply_macros(json: &Value, macros: &mut Vec<crate::net::Macro>, notes: &mut Vec<String>) {
+    let Some(list) = json.get("macros").and_then(Value::as_array) else {
+        return;
+    };
+    for (n, m) in list.iter().enumerate() {
+        let name = m
+            .get("description")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map_or_else(|| format!("Macro {}", n + 1), str::to_string);
+        let mut text = String::new();
+        for (i, item) in m
+            .get("items")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .enumerate()
+        {
+            let raw = item
+                .get("request")
+                .and_then(Value::as_str)
+                .unwrap_or_default();
+            // One char per byte, as Burp writes it; a char above 0xFF (not
+            // Burp's form) keeps its UTF-8 bytes.
+            let mut bytes = Vec::with_capacity(raw.len());
+            for ch in raw.chars() {
+                match u8::try_from(u32::from(ch)) {
+                    Ok(b) => bytes.push(b),
+                    Err(_) => bytes.extend_from_slice(ch.encode_utf8(&mut [0; 4]).as_bytes()),
+                }
+            }
+            let flag = |k: &str| item.get(k).and_then(Value::as_bool).unwrap_or(true);
+            let mut step = crate::macros::Step {
+                request: bytes,
+                https: item
+                    .get("url")
+                    .and_then(Value::as_str)
+                    .is_some_and(|u| u.to_ascii_lowercase().starts_with("https:")),
+                derive: Vec::new(),
+                preset: Vec::new(),
+                use_cookies: flag("use_request_cookies"),
+                accept_cookies: flag("accept_response_cookies"),
+            };
+            for p in item
+                .get("request_parameters")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+            {
+                let pname = p
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_string();
+                let kind = p.get("type").and_then(Value::as_str).unwrap_or("url");
+                if !matches!(kind, "url" | "body_url_encoded" | "json") {
+                    notes.push(format!(
+                        "macro {name:?} item {}: parameter {pname:?} of type {kind} is not supported; it is filled only where it appears as a query, form or JSON value",
+                        i + 1
+                    ));
+                }
+                match p.get("parameter_handling").and_then(Value::as_str) {
+                    Some("preset_value") => step.preset.push((
+                        pname,
+                        p.get("preset_value")
+                            .and_then(Value::as_str)
+                            .unwrap_or_default()
+                            .to_string(),
+                    )),
+                    _ => {
+                        let index = p
+                            .get("prior_response_index")
+                            .and_then(Value::as_u64)
+                            .unwrap_or(0) as usize;
+                        // The step just before this one reads as a plain name.
+                        let at = (index + 1 != i).then_some(index + 1);
+                        step.derive.push((pname, at));
+                    }
+                }
+            }
+            if item
+                .get("custom_parameters")
+                .and_then(Value::as_array)
+                .is_some_and(|c| !c.is_empty())
+            {
+                notes.push(format!(
+                    "macro {name:?} item {}: custom parameters are not supported; ignored",
+                    i + 1
+                ));
+            }
+            text.push_str(&crate::macros::step_block(&step));
+        }
+        let made = crate::net::Macro {
+            name: name.clone(),
+            request: text,
+        };
+        match macros.iter_mut().find(|x| x.name == name) {
+            Some(existing) => *existing = made,
+            None => macros.push(made),
+        }
+    }
+}
+
+/// Read a user options JSON into `api`; unknown sections are noted.
+pub fn apply_user_options(json: &Value, api: &mut ApiConfig, notes: &mut Vec<String>) {
+    let Some(user_options) = json.get("user_options").and_then(Value::as_object) else {
+        notes.push("no `user_options` section; ignored".to_string());
+        return;
+    };
+    for section in user_options.keys() {
+        // `connections` is read by [`apply_connections`].
+        if section != "misc" && section != "connections" {
+            notes.push(format!(
+                "unsupported user_options section `{section}` ignored"
+            ));
+        }
+    }
+    let misc = user_options.get("misc").and_then(Value::as_object).cloned();
+    let Some(api_obj) = misc
+        .as_ref()
+        .and_then(|m| m.get("api"))
+        .and_then(Value::as_object)
+    else {
+        return;
+    };
+    if let Some(b) = get_bool(api_obj, "enabled") {
+        api.enabled = b;
+    }
+    if let Some(s) = api_obj.get("listen_mode").and_then(Value::as_str) {
+        if s == "loopback_only" || s == "all_interfaces" {
+            api.listen_mode = s.to_string();
+        } else {
+            notes.push(format!("unknown listen_mode `{s}` ignored"));
+        }
+    }
+    match api_obj.get("address") {
+        Some(Value::Null) => api.address = None,
+        Some(Value::String(s)) if s.is_empty() => api.address = None,
+        Some(v) => match v.as_str() {
+            Some(s) => api.address = Some(s.to_string()),
+            None => notes.push("api address must be a string or null; ignored".to_string()),
+        },
+        None => {}
+    }
+    if let Some(n) = get_usize(api_obj, "port") {
+        if n > 0 && n <= u16::MAX as usize {
+            api.port = n as u16;
+        } else {
+            notes.push(format!("api port {n} out of range; ignored"));
+        }
+    }
+    if let Some(b) = get_bool(api_obj, "insecure_mode") {
+        api.insecure_mode = b;
+    }
+    // WebProbe's own key (F-28): Burp never writes it, so a Burp options
+    // file leaves the default. Setting it narrows the surface to GET
+    // routes; an options file can also clear it back to the full API,
+    // which is the operator's own choice for their own file.
+    if let Some(b) = get_bool(api_obj, "dashboard_only") {
+        api.dashboard_only = b;
+    }
+    if let Some(keys) = api_obj.get("keys").and_then(Value::as_array) {
+        api.keys = keys
+            .iter()
+            .filter_map(Value::as_str)
+            .filter(|key| valid_api_key(key))
+            .map(str::to_string)
+            .collect();
+        if api.keys.len() != keys.len() {
+            notes.push("invalid API keys ignored (keys must be nonempty URL path segments)".into());
+        }
+    }
+}
+
+#[cfg(test)]
+mod tls_pass_through_tests {
+    use super::*;
+
+    #[test]
+    fn hosts_round_trip_through_burp_rules() {
+        let hosts = vec!["bank.example".to_string(), "*.pinned.example".to_string()];
+        let mut out = json!({});
+        add_tls_pass_through_options(&mut out, &hosts);
+        let rules = &out["proxy"]["ssl_pass_through"]["rules"];
+        assert_eq!(rules[0]["host"], "^bank\\.example$");
+        assert_eq!(rules[1]["host"], "^[^.]+\\.pinned\\.example$");
+        let mut notes = Vec::new();
+        assert_eq!(tls_pass_through_from_options(&out, &mut notes), Some(hosts));
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn unusable_rules_are_named_and_absent_sections_change_nothing() {
+        assert_eq!(
+            tls_pass_through_from_options(&json!({"proxy": {}}), &mut Vec::new()),
+            None
+        );
+        let burp = json!({"project_options": {"proxy": {"ssl_pass_through": {
+            "apply_to_out_of_scope_items": true,
+            "automatically_add_entries_on_client_ssl_negotiation_failure": false,
+            "rules": [
+                {"enabled": true, "host": "^a\\.example$", "port": "^8443$"},
+                {"enabled": false, "host": "^off\\.example$"},
+                {"enabled": true, "host": "^(a|b)\\.example$"},
+                {"enabled": true, "host": "^.*\\.wide\\.example$"},
+                {"enabled": true, "host": "^\\d+\\.example$"}
+            ]
+        }}}});
+        let mut notes = Vec::new();
+        assert_eq!(
+            tls_pass_through_from_options(&burp, &mut notes),
+            Some(vec!["a.example".to_string(), "*.wide.example".to_string()])
+        );
+        assert_eq!(notes.len(), 4, "{notes:?}");
+        assert!(notes[0].contains("apply_to_out_of_scope_items"));
+        assert!(notes[1].contains("rules[0]") && notes[1].contains("port"));
+        assert!(notes[2].contains("rules[2]"));
+        assert!(notes[3].contains("rules[4]"));
+    }
+}
+
+#[cfg(test)]
+mod sequencer_option_tests {
+    use super::*;
+    use webprobe_support::seq_bits::Settings;
+
+    /// Burp 2026.11.3's default `sequencer` section.
+    fn burp_default() -> Value {
+        json!({
+            "live_capture": {"ignore_abnormal_length_tokens": true, "max_length_deviation": 5, "num_threads": 5, "throttle": 0},
+            "token_analysis": {"compression": true, "correlation": true, "count": true, "fips_long_run": true,
+                "fips_monobit": true, "fips_poker": true, "fips_runs": true, "spectral": true, "transitions": true},
+            "token_handling": {"base_64_decode_before_analyzing": false, "pad_short_tokens_at": "start", "pad_with": "0"}
+        })
+    }
+
+    #[test]
+    fn the_defaults_write_burps_default_section_and_read_back() {
+        let mut out = json!({});
+        add_sequencer_options(&mut out, &Settings::default(), true);
+        assert_eq!(out["sequencer"], burp_default());
+        let mut settings = Settings {
+            spectral: false,
+            pad_at_end: true,
+            ..Settings::default()
+        };
+        let (mut ignore, mut notes) = (false, Vec::new());
+        assert!(apply_sequencer_options(
+            &out,
+            &mut settings,
+            &mut ignore,
+            &mut notes
+        ));
+        assert_eq!(settings, Settings::default());
+        assert!(ignore && notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn changed_values_apply_and_unusable_ones_are_named() {
+        let burp = json!({"project_options": {"sequencer": {
+            "live_capture": {"num_threads": 10},
+            "token_analysis": {"spectral": false, "count": "yes"},
+            "token_handling": {"base_64_decode_before_analyzing": true, "pad_short_tokens_at": "end", "pad_with": "ab"}
+        }}});
+        let mut settings = Settings::default();
+        let (mut ignore, mut notes) = (true, Vec::new());
+        assert!(apply_sequencer_options(
+            &burp,
+            &mut settings,
+            &mut ignore,
+            &mut notes
+        ));
+        assert!(
+            !settings.spectral && settings.count && settings.base64_decode && settings.pad_at_end
+        );
+        assert_eq!(settings.pad_byte, b'0');
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        assert!(!apply_sequencer_options(
+            &json!({}),
+            &mut settings,
+            &mut ignore,
+            &mut notes
+        ));
+    }
+}
+
+#[cfg(test)]
+mod macro_tests {
+    use super::*;
+
+    /// Burp 2026.7.3's own export: item 2 derives csrf from response 1 and
+    /// presets user=bob, and does not use the cookie jar.
+    #[test]
+    fn burps_macro_export_loads_and_saves_back_in_its_shape() {
+        let text = include_str!(
+            "../../../qa/burp-captures-2026-12-09/macro/project-options-with-macro.json"
+        );
+        let json: Value = serde_json::from_str(text).unwrap();
+        let burp = json.pointer("/project_options/sessions/macros").unwrap();
+        let (mut macros, mut notes) = (Vec::new(), Vec::new());
+        apply_macros(burp, &mut macros, &mut notes);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(macros.len(), 1);
+        assert_eq!(macros[0].name, "Macro 1");
+        let steps = crate::macros::parse(&macros[0].request);
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[1].derive, [("csrf".to_string(), None)]);
+        assert_eq!(steps[1].preset, [("user".to_string(), "bob".to_string())]);
+        assert!(!steps[1].use_cookies && steps[1].accept_cookies && steps[0].use_cookies);
+
+        let out = export_macros(&macros);
+        let (ours, theirs) = (&out["macros"][0]["items"], &burp["macros"][0]["items"]);
+        for i in 0..2 {
+            for key in [
+                "method",
+                "url",
+                "request",
+                "use_request_cookies",
+                "accept_response_cookies",
+                "request_parameters",
+                "custom_parameters",
+            ] {
+                assert_eq!(ours[i][key], theirs[i][key], "item {i} {key}");
+            }
+        }
+        assert_eq!(out["macros"][0]["description"], "Macro 1");
+    }
+
+    /// The 3-item capture: Response 2 is index 1, Response 1 is index 0
+    /// and written without the key.
+    #[test]
+    fn prior_response_indexes_follow_burp() {
+        let text = include_str!(
+            "../../../qa/burp-captures-2026-12-09/macro/project-options-macro2-priorindex.json"
+        );
+        let json: Value = serde_json::from_str(text).unwrap();
+        let burp = json.pointer("/project_options/sessions/macros").unwrap();
+        let (mut macros, mut notes) = (Vec::new(), Vec::new());
+        apply_macros(burp, &mut macros, &mut notes);
+        let out = export_macros(&macros);
+        for (m, ours) in burp["macros"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(out["macros"].as_array().unwrap())
+        {
+            for (theirs_item, our_item) in m["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .zip(ours["items"].as_array().unwrap())
+            {
+                let pick = |v: &Value| -> Vec<(String, Option<u64>)> {
+                    v["request_parameters"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .filter(|p| p["parameter_handling"] == "derive_from_prior_response")
+                        .map(|p| {
+                            (
+                                p["name"].as_str().unwrap().to_string(),
+                                p["prior_response_index"].as_u64(),
+                            )
+                        })
+                        .collect()
+                };
+                assert_eq!(pick(our_item), pick(theirs_item));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod connections_tests {
+    use super::*;
+    use webprobe_upstream::upstream::{UpstreamConfig, UpstreamKind, UpstreamRule};
+
+    /// Not a real credential: a fixture value only.
+    const FIXTURE_PASSWORD: &str = "fixture-only";
+
+    fn http(host: &str, port: &str, user: &str) -> UpstreamConfig {
+        UpstreamConfig {
+            kind: UpstreamKind::Http,
+            host: host.into(),
+            port: port.into(),
+            username: user.into(),
+            password: if user.is_empty() {
+                String::new()
+            } else {
+                FIXTURE_PASSWORD.into()
+            },
+        }
+    }
+
+    #[test]
+    fn upstream_rules_and_socks_round_trip_in_burps_shape() {
+        let rules = vec![
+            UpstreamRule {
+                enabled: true,
+                destination: "*.internal".into(),
+                config: http("10.0.0.1", "3128", "alice"),
+            },
+            UpstreamRule {
+                enabled: false,
+                destination: "direct.example".into(),
+                config: UpstreamConfig::default(),
+            },
+        ];
+        let socks = UpstreamConfig {
+            kind: UpstreamKind::Socks5,
+            host: "127.0.0.1".into(),
+            port: "1080".into(),
+            username: String::new(),
+            password: String::new(),
+        };
+        let mut notes = Vec::new();
+        let json = export_connections(&rules, &socks, &mut notes);
+        assert!(notes.is_empty(), "{notes:?}");
+        let first = &json["upstream_proxy"]["servers"][0];
+        assert_eq!(first["proxy_port"], 3128);
+        assert_eq!(first["auth_type"], "basic");
+        assert_eq!(json["upstream_proxy"]["servers"][1]["proxy_host"], "");
+        assert_eq!(json["socks_proxy"]["use_proxy"], true);
+        assert_eq!(json["socks_proxy"]["dns_over_socks"], true);
+
+        let (mut r2, mut g2) = (Vec::new(), UpstreamConfig::default());
+        apply_connections(&json, &mut r2, &mut g2, &mut notes);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(export_connections(&r2, &g2, &mut notes), json);
+
+        // A global HTTP proxy is Burp's last `*` server.
+        let json = export_connections(&[], &http("proxy", "8888", ""), &mut notes);
+        let last = &json["upstream_proxy"]["servers"][0];
+        assert_eq!(
+            (
+                last["destination_host"].as_str(),
+                last["auth_type"].as_str()
+            ),
+            (Some("*"), Some("none"))
+        );
+        apply_connections(&json, &mut r2, &mut g2, &mut notes);
+        assert_eq!(r2.len(), 1);
+        assert_eq!(g2.kind, UpstreamKind::None);
+    }
+
+    #[test]
+    fn placeholders_and_unsupported_settings_are_reported() {
+        let json = serde_json::json!({
+            "upstream_proxy": {"servers": [
+                {"enabled": true, "destination_host": "*", "proxy_host": "p", "proxy_port": 8080,
+                 "auth_type": "NTLM_V2", "username": "u", "password": PROMPT_FOR_PASSWORD}
+            ]},
+            "socks_proxy": {"use_proxy": true, "host": "s", "port": 1080, "dns_over_socks": false,
+                            "username": "u", "password": format!("{ENCRYPTED_PREFIX}abc"),
+                            "host_bypass_list": ["x"]},
+            "platform_authentication": {"credentials": [{"destination_host": "h"}]}
+        });
+        let (mut rules, mut global, mut notes) =
+            (Vec::new(), UpstreamConfig::default(), Vec::new());
+        apply_connections(&json, &mut rules, &mut global, &mut notes);
+        assert_eq!(rules[0].config.password, "");
+        assert_eq!(global.password, "");
+        assert_eq!(global.kind, UpstreamKind::Socks5);
+        assert_eq!(notes.len(), 5, "{notes:?}");
+        // Platform authentication is read on its own: rows are kept, a
+        // placeholder password is emptied, an unperformed kind is noted.
+        let conn = serde_json::json!({"platform_authentication": {"credentials": [
+            {"destination_host": "h", "username": "u", "password": PROMPT_FOR_PASSWORD},
+            {"destination_host": "n", "auth_type": "NTLM_V2", "username": "u", "password": "p"}
+        ]}});
+        let mut auth_notes = Vec::new();
+        let auth = platform_auth_from_connections(&conn, &mut auth_notes).unwrap();
+        assert_eq!(auth.credentials.len(), 2);
+        assert_eq!(auth.credentials[0].password, "");
+        assert_eq!(auth_notes.len(), 2, "{auth_notes:?}");
+        let out = export_platform_auth(&auth);
+        assert_eq!(out["credentials"][1]["auth_type"], "NTLM_V2");
+        assert_eq!(out["do_platform_authentication"], true);
+        let shared = Shared::in_memory();
+        apply_platform_auth_options(
+            &serde_json::json!({"project_options": {"connections": conn}}),
+            &shared,
+            &mut auth_notes,
+        );
+        assert_eq!(crate::net::platform_auth::settings(&shared), auth);
+        assert_eq!(
+            config_password(FIXTURE_PASSWORD, "x", &mut notes),
+            FIXTURE_PASSWORD
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `connections.timeouts` is read from either place Burp puts it and
+    /// written back in Burp's key names.
+    #[test]
+    fn traffic_logging_round_trips_through_a_project_options_file() {
+        let mut logging = crate::traffic_log::TrafficLogging::default();
+        logging.requests.all_tools = "/tmp/requests.log".into();
+        logging.responses.scanner = "/tmp/scanner.log".into();
+        let mut out = json!({});
+        add_traffic_logging_options(&mut out, &logging);
+        assert_eq!(
+            out["misc"]["logging"]["requests"]["all_tools"],
+            "/tmp/requests.log"
+        );
+        assert_eq!(out["misc"]["logging"]["responses"]["burp_ai"], "");
+        let mut notes = Vec::new();
+        assert_eq!(
+            traffic_logging_from_options(&out, &mut notes),
+            Some(logging.clone())
+        );
+        let nested = json!({"project_options": out});
+        assert_eq!(
+            traffic_logging_from_options(&nested, &mut notes),
+            Some(logging)
+        );
+        assert_eq!(
+            traffic_logging_from_options(&json!({"misc": {}}), &mut notes),
+            None
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        traffic_logging_from_options(&json!({"misc": {"logging": {"requests": 4}}}), &mut notes);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+    }
+
+    #[test]
+    fn hostname_resolution_round_trips_through_a_project_options_file() {
+        use webprobe_support::dns::HostnameOverride;
+        let rows = vec![
+            HostnameOverride {
+                enabled: true,
+                hostname: "app.example".into(),
+                ip_address: "127.0.0.1".into(),
+            },
+            HostnameOverride {
+                enabled: false,
+                hostname: "six.example".into(),
+                ip_address: "::1".into(),
+            },
+        ];
+        let mut out = json!({});
+        add_hostname_resolution_options(&mut out, &rows);
+        assert_eq!(
+            out["dns"]["hostname_resolution"][0]["ip_address"],
+            "127.0.0.1"
+        );
+        let mut notes = Vec::new();
+        assert_eq!(
+            hostname_resolution_from_options(&out, &mut notes),
+            Some(rows.clone())
+        );
+        let nested = json!({"project_options": out});
+        assert_eq!(
+            hostname_resolution_from_options(&nested, &mut notes),
+            Some(rows)
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+        // No list: nothing to apply. An unusable row is left out and noted.
+        assert_eq!(
+            hostname_resolution_from_options(&json!({"dns": {}}), &mut notes),
+            None
+        );
+        let odd = json!({"dns": {"hostname_resolution": [
+            {"enabled": true, "hostname": "a.example", "ip_address": "nowhere"},
+            {"enabled": true, "hostname": "b.example", "ip_address": "10.0.0.2"}
+        ]}});
+        let read = hostname_resolution_from_options(&odd, &mut notes).unwrap();
+        assert_eq!(read.len(), 1);
+        assert_eq!(read[0].hostname, "b.example");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+    }
+
+    #[test]
+    fn connection_timeouts_round_trip_through_a_project_options_file() {
+        let mut notes = Vec::new();
+        let json = json!({"project_options": {"connections": {"timeouts": {
+            "connect_timeout": 15000, "normal_timeout": 0, "open_ended_response_timeout": 2000,
+            "domain_name_resolution_timeout": 300000, "failed_domain_name_resolution_timeout": 60000
+        }}}});
+        let t = timeouts_from_options(&json, &mut notes).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(t.connect_timeout, 15000);
+        assert_eq!(t.normal_timeout, 0);
+        assert_eq!(t.open_ended_response_timeout, 2000);
+        let mut out = json!({});
+        add_timeouts_options(&mut out, &t);
+        assert_eq!(timeouts_from_options(&out, &mut notes), Some(t));
+        assert_eq!(
+            timeouts_from_options(&json!({"connections": {}}), &mut notes),
+            None
+        );
+        timeouts_from_options(&json!({"connections": {"timeouts": 5}}), &mut notes);
+        assert_eq!(notes.len(), 1);
+    }
+
+    #[test]
+    fn project_options_are_nested_and_printed_as_burp_writes_them() {
+        let mut v = json!({"http": {"http2": {"enable_http2": true}}, "sessions": {"cookie_jar": {}},
+            "project_options": {"sessions": {"macros": {"macros": []}}}, "proxy": {"x": []}});
+        nest_project_options(&mut v);
+        assert_eq!(
+            v,
+            json!({"project_options": {"http": {"http2": {"enable_http2": true}},
+                "sessions": {"cookie_jar": {}, "macros": {"macros": []}}}, "proxy": {"x": []}})
+        );
+        assert_eq!(
+            burp_json(&json!({"b": [1, "two"], "a": {"k": ""}, "c": [], "d": {}})),
+            "{\n    \"a\":{\n        \"k\":\"\"\n    },\n    \"b\":[\n        1,\n        \"two\"\n    ],\n    \"c\":[],\n    \"d\":{}\n}"
+        );
+        assert_eq!(
+            select_paths_or_all(&v, &["no.such.path".to_string()]),
+            v,
+            "a path that names nothing gives the whole document, as Burp"
+        );
+    }
+
+    #[test]
+    fn select_paths_keeps_named_sub_trees_nested() {
+        let all = export_project_options(&ProxyListener::default(), &HttpOptions::default());
+        assert_eq!(select_paths(&all, &[]), all);
+        let one = select_paths(&all, &["http.http2.enable_http2".to_string()]);
+        assert_eq!(one, json!({"http": {"http2": {"enable_http2": true}}}));
+        let two = select_paths(
+            &all,
+            &[
+                "proxy".to_string(),
+                "http.http2".to_string(),
+                "no.such".to_string(),
+            ],
+        );
+        assert_eq!(two["proxy"], all["proxy"]);
+        assert_eq!(two["http"]["http2"], all["http"]["http2"]);
+        assert!(two.get("no").is_none());
+    }
+
+    /// The API defaults are Burp's: loopback only, port 1337, API key
+    /// required (insecure_mode false).
+    #[test]
+    fn api_defaults_match_burp() {
+        let api = ApiConfig::default();
+        assert!(!api.enabled);
+        assert_eq!(api.listen_mode, "loopback_only");
+        assert_eq!(api.port, 1337);
+        assert!(!api.insecure_mode);
+    }
+
+    /// The proxy listener defaults are Burp's: 127.0.0.1:8080, running.
+    #[test]
+    fn proxy_listener_defaults_match_burp() {
+        let l = ProxyListener::default();
+        assert_eq!(l.port, 8080);
+        assert!(l.running);
+        assert_eq!(l.listen_mode, "loopback_only");
+    }
+
+    /// The project options JSON has Burp's proxy.request_listeners and
+    /// http.http2 shapes and round-trips.
+    #[test]
+    fn project_options_round_trip() {
+        let listener = ProxyListener {
+            port: 8081,
+            running: false,
+            listen_mode: "all_interfaces".to_string(),
+        };
+        let http = HttpOptions {
+            http2_enabled: false,
+            keep_alive: true,
+        };
+        let json = export_project_options(&listener, &http);
+        assert_eq!(
+            json["proxy"]["request_listeners"][0]["listener_port"],
+            json!(8081)
+        );
+        assert_eq!(
+            json["proxy"]["request_listeners"][0]["running"],
+            Value::Bool(false)
+        );
+        assert_eq!(json["http"]["http2"]["enable_http2"], Value::Bool(false));
+        assert_eq!(
+            json["http"]["http1"]["enable_keep_alive"],
+            Value::Bool(true)
+        );
+        let mut back = ProxyListener::default();
+        let mut back_http = HttpOptions::default();
+        let mut notes = Vec::new();
+        apply_project_options(&json, &mut back, &mut back_http, &mut notes);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(back, listener);
+        assert_eq!(back_http, http);
+    }
+
+    /// Burp's project option `http.http2.enable_http2` is read from the
+    /// project options JSON (S-05).
+    #[test]
+    fn http2_enable_setting_is_read_from_project_options() {
+        let json = json!({"http": {"http2": {"enable_http2": false}}});
+        let mut listener = ProxyListener::default();
+        let mut http = HttpOptions::default();
+        let mut notes = Vec::new();
+        apply_project_options(&json, &mut listener, &mut http, &mut notes);
+        assert!(!http.http2_enabled, "off is applied");
+        assert!(notes.is_empty(), "http is a supported section: {notes:?}");
+
+        // A file without the key leaves the default (on) alone.
+        let mut http = HttpOptions::default();
+        apply_project_options(
+            &json!({"http": {"http1": {"enable_keep_alive": false}}}),
+            &mut listener,
+            &mut http,
+            &mut notes,
+        );
+        assert!(http.http2_enabled);
+    }
+
+    /// Unknown sections are noted; scan-configuration sections are skipped
+    /// without a note (R-11's model owns them).
+    #[test]
+    fn import_ignores_unknown_and_scan_config_sections() {
+        let json = json!({
+            "dashboard": {"layout": {}},
+            "target": {"scope": {"include": []}},
+            "scanner": {"issues_reported": {"SQL injection": false}},
+            "crawler": {"crawl_limits": {"maximum_unique_locations": 5}},
+            "proxy": {"request_listeners": [{"listener_port": 9090}]},
+        });
+        let mut listener = ProxyListener::default();
+        let mut http = HttpOptions::default();
+        let mut notes = Vec::new();
+        apply_project_options(&json, &mut listener, &mut http, &mut notes);
+        assert_eq!(listener.port, 9090);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("dashboard"));
+    }
+
+    /// `target.scope` in Burp's key names: advanced rules as they are, and
+    /// a simple prefix as a rule that matches from the start of the URL.
+    #[test]
+    fn scope_is_read_from_and_written_to_target_scope() {
+        let mut notes = Vec::new();
+        assert!(scope_from_options(&json!({"proxy": {}}), &mut notes).is_none());
+        let advanced = json!({"target": {"scope": {
+            "advanced_mode": true,
+            "include": [{"enabled": true, "protocol": "https", "host": "^a\\.test$", "port": "^8443$", "file": "^/app.*"}],
+            "exclude": [{"enabled": true, "protocol": "any", "host": "", "port": "", "file": "logout"},
+                        {"enabled": true, "protocol": "gopher", "host": "x"}, 7],
+        }}});
+        let scope = scope_from_options(&advanced, &mut notes).unwrap();
+        assert!(scope.advanced_mode());
+        assert!(scope.in_scope("https://a.test:8443/app/x"));
+        assert!(!scope.in_scope("https://a.test:8443/app/logout"));
+        assert!(!scope.in_scope("https://a.test/app/x"));
+        assert_eq!(scope.advanced_rules().len(), 3);
+        assert!(
+            scope.advanced_rules()[2].enabled,
+            "unknown protocol: kept, not dropped"
+        );
+        // With an include that admits everything, the exclude with the
+        // unknown protocol still excludes its host over http and https.
+        let wide = json!({"target": {"scope": {
+            "advanced_mode": true,
+            "include": [{"enabled": true, "protocol": "any"}],
+            "exclude": [{"enabled": true, "protocol": "gopher", "host": "^x$"}],
+        }}});
+        let wide = scope_from_options(&wide, &mut Vec::new()).unwrap();
+        assert!(wide.in_scope("https://y/") && !wide.in_scope("https://x/"));
+        // J1b: includes were listed and none could be read: the section is
+        // ignored (the scope stays as it was), never "no includes".
+        for bad in [
+            json!({"advanced_mode": true, "include": [{"enabled": true, "host": 7}]}),
+            json!({"advanced_mode": false, "include": [{"enabled": true}]}),
+            json!({"include": [7]}),
+            json!({"include": "x"}),
+        ] {
+            let mut notes = Vec::new();
+            let got = scope_from_options(&json!({"target": {"scope": bad}}), &mut notes);
+            assert!(got.is_none(), "{bad}");
+            assert!(
+                notes.iter().any(|n| n.contains("none could be read")),
+                "{notes:?}"
+            );
+        }
+        // One readable include next to an unreadable one is kept.
+        let mixed = json!({"target": {"scope": {"advanced_mode": true, "include": [
+            {"enabled": true, "host": 7}, {"enabled": true, "host": "^a\\.test$"}]}}});
+        let mixed = scope_from_options(&mixed, &mut Vec::new()).unwrap();
+        assert!(mixed.in_scope("https://a.test/") && !mixed.in_scope("https://other.test/"));
+        assert!(!wide.in_scope("http://x/"));
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        // What is written reads back as the same rules.
+        let mut out = json!({});
+        add_scope_options(&mut out, &scope);
+        let back = scope_from_options(&out, &mut Vec::new()).unwrap();
+        assert_eq!(back.advanced_rules(), scope.advanced_rules());
+        assert_eq!(out["target"]["scope"]["include"][0]["protocol"], "https");
+
+        let simple = json!({"target": {"scope": {
+            "advanced_mode": false,
+            "include": [{"enabled": true, "prefix": "https://shop.test/app", "include_subdomains": false},
+                        {"enabled": true, "prefix": "http://corp.test/", "include_subdomains": true},
+                        {"enabled": true}],
+            "exclude": [{"enabled": false, "prefix": "https://shop.test/app/admin"}],
+        }}});
+        let mut notes = Vec::new();
+        let scope = scope_from_options(&simple, &mut notes).unwrap();
+        assert!(!scope.advanced_mode());
+        assert!(scope.in_scope("https://shop.test/app/cart"));
+        assert!(
+            !scope.in_scope("https://evil.test/?u=https://shop.test/app"),
+            "a prefix, not a substring"
+        );
+        assert!(scope.in_scope("http://intra.corp.test/x") && scope.in_scope("http://corp.test/x"));
+        assert!(!scope.in_scope("http://notcorp.test/x"));
+        assert!(
+            scope.in_scope("https://shop.test/app/admin"),
+            "the exclude is disabled"
+        );
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        // Subdomains are host labels only, and a host-only prefix ends at a
+        // host boundary.
+        for outside in [
+            "http://evil.test/?a=.corp.test/",
+            "http://evil.test/.corp.test/",
+            "http://a@b.corp.test.evil.test/",
+        ] {
+            assert!(!scope.in_scope(outside), "{outside}");
+        }
+        let host_only = json!({"target": {"scope": {"include": [
+            {"enabled": true, "prefix": "http://corp.test", "include_subdomains": true}]}}});
+        let h = scope_from_options(&host_only, &mut Vec::new()).unwrap();
+        assert!(h.in_scope("http://corp.test") && h.in_scope("http://a.corp.test:8080/x"));
+        assert!(!h.in_scope("http://corp.test.evil.example/"));
+        // What was read is written back as the same prefixes, and reads back the same.
+        let mut out = json!({});
+        add_scope_options(&mut out, &scope);
+        let inc = &out["target"]["scope"]["include"];
+        assert_eq!(inc[0]["prefix"], "https://shop.test/app");
+        assert_eq!(inc[1]["prefix"], "http://corp.test/");
+        assert_eq!(inc[1]["include_subdomains"], true);
+        assert_eq!(
+            out["target"]["scope"]["exclude"][0]["prefix"],
+            "https://shop.test/app/admin"
+        );
+        let back = scope_from_options(&out, &mut Vec::new()).unwrap();
+        assert!(back.rules() == scope.rules());
+        // A literal that matches anywhere and a hand-written regex have no
+        // Burp form, and any enabled unexportable rule fails the export
+        // closed (#768): no scope section at all, not one missing the rules.
+        let own = crate::net::ScopeRules::new(vec![
+            crate::net::ScopeRule::include("shop.test", false),
+            crate::net::ScopeRule::include("^https://x\\.test/(a|b)", true),
+            crate::net::ScopeRule::include("https://y.test/", false),
+        ]);
+        let mut out = json!({});
+        add_scope_options(&mut out, &own);
+        assert!(
+            out.pointer("/target/scope").is_none(),
+            "an unexportable include omits the whole section: {out}"
+        );
+        let notes = scope_export_notes(&own);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+        assert!(
+            notes.iter().all(|n| n.contains("the include rule")),
+            "{notes:?}"
+        );
+    }
+
+    /// #893 item 6 (decided 2026-12-09): a literal exclude that is a URL
+    /// start would be a Burp prefix, which excludes less there, so the scope
+    /// export fails closed (no section) and the note says why. Includes and
+    /// rules read from a Burp prefix mean the same there: no note.
+    #[test]
+    fn an_anchored_literal_exclude_fails_the_scope_export_closed() {
+        use crate::net::{ScopeRule, ScopeRules};
+        let literal = |include: bool, pattern: &str| ScopeRule {
+            enabled: true,
+            include,
+            pattern: pattern.into(),
+            is_regex: false,
+        };
+        let scope: ScopeRules = vec![
+            literal(true, "https://a.test/"),
+            literal(false, "https://a.test/logout"),
+        ]
+        .into();
+        let notes = scope_export_notes(&scope);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("https://a.test/logout"), "{notes:?}");
+        assert!(notes[0].contains("keeps its own scope"), "{notes:?}");
+        let mut out = json!({});
+        add_scope_options(&mut out, &scope);
+        assert!(out.pointer("/target/scope").is_none(), "{out}");
+        // A rule read from a Burp prefix means the same there: no note, and
+        // the section is written.
+        let read = scope_from_options(
+            &json!({"target": {"scope": {"advanced_mode": false,
+                "include": [{"enabled": true, "prefix": "https://a.test/", "include_subdomains": false}],
+                "exclude": [{"enabled": true, "prefix": "https://a.test/logout", "include_subdomains": false}]}}}),
+            &mut Vec::new(),
+        )
+        .unwrap();
+        assert!(scope_export_notes(&read).is_empty());
+        let mut out = json!({});
+        add_scope_options(&mut out, &read);
+        assert!(out.pointer("/target/scope").is_some(), "{out}");
+        assert!(scope_export_notes(&ScopeRules::default()).is_empty());
+    }
+
+    /// #768, CEO ruling: an enabled rule with no Burp form fails the scope
+    /// export closed (no `target.scope` section) and the notes name it; a
+    /// disabled rule is inert and changes nothing.
+    #[test]
+    fn an_unexportable_rule_omits_the_scope_section() {
+        use crate::net::{ScopeRule, ScopeRules};
+        let rule = |enabled: bool, include: bool, pattern: &str, is_regex: bool| ScopeRule {
+            enabled,
+            include,
+            pattern: pattern.into(),
+            is_regex,
+        };
+        // A literal that is not a URL start, and a hand-written regex.
+        for bad in [
+            rule(true, false, "/admin", false),
+            rule(true, false, "admin|logout", true),
+        ] {
+            let scope: ScopeRules = vec![rule(true, true, "https://a.test/", false), bad].into();
+            let mut out = json!({});
+            add_scope_options(&mut out, &scope);
+            assert!(out.pointer("/target/scope").is_none(), "{out}");
+            let notes = scope_export_notes(&scope);
+            assert_eq!(notes.len(), 1, "{notes:?}");
+            assert!(notes[0].contains("the exclude rule"), "{notes:?}");
+            assert!(notes[0].contains("keeps its own scope"), "{notes:?}");
+        }
+        // An unexportable include fails closed too (CEO ruling): as the only
+        // include, dropping it would read as "no includes, everything in
+        // scope" in Burp. The note says "include".
+        let inc_only: ScopeRules = vec![rule(true, true, "/admin", false)].into();
+        let mut out = json!({});
+        add_scope_options(&mut out, &inc_only);
+        assert!(out.pointer("/target/scope").is_none(), "{out}");
+        let notes = scope_export_notes(&inc_only);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("the include rule"), "{notes:?}");
+        // A disabled unexportable exclude is inert: the section is written.
+        let scope: ScopeRules = vec![
+            rule(true, true, "https://a.test/", false),
+            rule(false, false, "/admin", false),
+        ]
+        .into();
+        let mut out = json!({});
+        add_scope_options(&mut out, &scope);
+        let written = out.pointer("/target/scope").expect("section written");
+        assert_eq!(written["exclude"], json!([]), "{written}");
+        let include = written["include"].as_array().expect("include list");
+        assert_eq!(include.len(), 1, "{written}");
+        assert_eq!(include[0]["enabled"], json!(true), "{written}");
+        assert!(scope_export_notes(&scope).is_empty());
+    }
+
+    /// #893: each unexportable rule is named by exactly one note; a blank
+    /// rule and an invalid regex match nothing, so they neither fail the
+    /// export nor get a note.
+    #[test]
+    fn each_unexportable_rule_has_one_note_and_inert_rules_have_none() {
+        use crate::net::{ScopeRule, ScopeRules};
+        let rule = |include: bool, pattern: &str, is_regex: bool| ScopeRule {
+            enabled: true,
+            include,
+            pattern: pattern.into(),
+            is_regex,
+        };
+        let scope: ScopeRules = vec![
+            rule(true, "https://a.test/", false),
+            rule(false, "/admin", false),
+            rule(false, "logout|signout", true),
+            rule(true, "/api", false),
+        ]
+        .into();
+        let notes = scope_export_notes(&scope);
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        for (pattern, kind) in [
+            ("\"/admin\"", "exclude"),
+            ("\"logout|signout\"", "exclude"),
+            ("\"/api\"", "include"),
+        ] {
+            let named: Vec<_> = notes.iter().filter(|n| n.contains(pattern)).collect();
+            assert_eq!(named.len(), 1, "{pattern}: {notes:?}");
+            assert!(named[0].contains(&format!("the {kind} rule")), "{named:?}");
+        }
+
+        let inert: ScopeRules = vec![
+            rule(true, "https://a.test/", false),
+            rule(false, "   ", false),
+            rule(false, "(unclosed", true),
+            rule(true, "", false),
+        ]
+        .into();
+        assert!(scope_export_notes(&inert).is_empty());
+        let mut out = json!({});
+        add_scope_options(&mut out, &inert);
+        let written = out.pointer("/target/scope").expect("section written");
+        assert_eq!(
+            written["include"].as_array().map(Vec::len),
+            Some(1),
+            "{written}"
+        );
+        assert_eq!(written["exclude"], json!([]), "{written}");
+    }
+
+    /// #893: an imported advanced scope with no enabled include exports an
+    /// empty include list, not the internal never-matching marker.
+    #[test]
+    fn an_imported_empty_advanced_scope_exports_no_marker_rule() {
+        let empty = json!({"target": {"scope": {"advanced_mode": true, "include": [],
+            "exclude": [{"enabled": true, "protocol": "any", "host": "^x\\.test$", "port": "", "file": ""}]}}});
+        let mut notes = Vec::new();
+        let scope = scope_from_options(&empty, &mut notes).unwrap();
+        assert!(!scope.in_scope("https://a.test/"));
+        let mut out = json!({});
+        add_scope_options(&mut out, &scope);
+        assert_eq!(
+            out["target"]["scope"]["advanced_mode"],
+            json!(true),
+            "{out}"
+        );
+        assert_eq!(out["target"]["scope"]["include"], json!([]), "{out}");
+        assert_eq!(
+            out["target"]["scope"]["exclude"].as_array().map(Vec::len),
+            Some(1),
+            "{out}"
+        );
+        assert!(!out.to_string().contains(NEVER_MATCHING), "{out}");
+    }
+
+    /// #877: a scope nested under `project_options` is read like the HTTP
+    /// settings, and a `target.scope` that is not an object gets a note.
+    #[test]
+    fn a_nested_scope_is_read_and_a_non_object_scope_is_noted() {
+        let nested = json!({"project_options": {"target": {"scope": {"advanced_mode": false,
+            "include": [{"enabled": true, "prefix": "https://a.test/", "include_subdomains": false}]}}}});
+        let mut notes = Vec::new();
+        let scope = scope_from_options(&nested, &mut notes).expect("nested scope read");
+        assert!(scope.in_scope("https://a.test/x"), "{notes:?}");
+        assert!(!scope.in_scope("https://b.test/x"), "{notes:?}");
+
+        for bad in [
+            json!({"target": {"scope": "all"}}),
+            json!({"target": {"scope": [1]}}),
+        ] {
+            let mut notes = Vec::new();
+            assert!(scope_from_options(&bad, &mut notes).is_none());
+            assert_eq!(
+                notes,
+                ["target.scope is not an object; the scope is ignored"]
+            );
+        }
+        let mut notes = Vec::new();
+        assert!(scope_from_options(&json!({"proxy": {}}), &mut notes).is_none());
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn scope_notes_follow_the_paths_that_keep_the_scope() {
+        let p = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert!(paths_select_scope(&[]));
+        assert!(paths_select_scope(&p(&["target"])));
+        assert!(paths_select_scope(&p(&["target.scope"])));
+        assert!(paths_select_scope(&p(&[".target.scope."])));
+        assert!(paths_select_scope(&p(&["http", "target.scope.include"])));
+        assert!(!paths_select_scope(&p(&["target.proxy"])));
+        assert!(!paths_select_scope(&p(&["proxy", "targets"])));
+
+        let all = json!({"target": {"scope": {"include": [], "exclude": []}}, "proxy": {}});
+        let notes_for = |paths: &[&str], all: &Value| {
+            let paths = p(paths);
+            scope_notes_apply(all, &select_paths(all, &paths), &paths)
+        };
+        assert!(notes_for(&["target.scope"], &all));
+        assert!(notes_for(&["target.scope.include"], &all));
+        assert!(!notes_for(&["target.scope.missing"], &all));
+        assert!(!notes_for(&["proxy"], &all));
+        // The scope was left out (fail closed): the notes say why.
+        let omitted = json!({"proxy": {}});
+        assert!(notes_for(&["target.scope"], &omitted));
+        assert!(notes_for(&[], &omitted));
+    }
+
+    /// #893 review: a malformed top-level scope does not hide a valid scope
+    /// nested under project_options.
+    #[test]
+    fn a_valid_nested_scope_is_used_when_the_top_level_one_is_malformed() {
+        let both = json!({"target": {"scope": "bad"}, "project_options": {"target": {"scope": {
+            "include": [{"enabled": true, "prefix": "https://a.test/", "include_subdomains": false}]}}}});
+        let mut notes = Vec::new();
+        let scope = scope_from_options(&both, &mut notes).expect("nested scope used");
+        assert!(scope.in_scope("https://a.test/x"), "{notes:?}");
+        assert!(!scope.in_scope("https://b.test/x"), "{notes:?}");
+    }
+
+    /// Input that cannot be read must not widen the scope.
+    #[test]
+    fn an_unreadable_scope_rule_gets_its_own_note() {
+        // #855 review: the import drops the generic not-applied line for
+        // target.scope, so the precise note must always be there.
+        let mixed = json!({"target": {"scope": {"advanced_mode": true, "include": [
+            {"enabled": true, "host": 7}, {"enabled": true, "host": "^a\\.test$"}]}}});
+        let mut notes = Vec::new();
+        let scope = scope_from_options(&mixed, &mut notes).unwrap();
+        assert!(
+            scope.in_scope("https://a.test/"),
+            "the readable rule is kept"
+        );
+        assert!(
+            notes
+                .iter()
+                .any(|n| n.contains("target.scope.include[0]") && n.contains("ignored")),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn an_imported_empty_scope_exports_as_an_empty_include_list() {
+        // #768 review: the internal "matches nothing" include is not a rule
+        // the operator wrote; leaving target.scope out on export would keep
+        // the destination's old scope instead of clearing it.
+        let empty = json!({"target": {"scope": {"include": []}}});
+        let mut notes = Vec::new();
+        let scope = scope_from_options(&empty, &mut notes).unwrap();
+        assert!(!scope.in_scope("https://a.test/"));
+        let mut out = json!({});
+        add_scope_options(&mut out, &scope);
+        assert_eq!(out["target"]["scope"]["include"], json!([]));
+        assert!(scope_export_notes(&scope).is_empty());
+    }
+
+    #[test]
+    fn malformed_target_scope_is_refused_not_widened() {
+        let mut notes = Vec::new();
+        let bad_mode = json!({"target": {"scope": {"advanced_mode": "yes", "include": []}}});
+        assert!(scope_from_options(&bad_mode, &mut notes).is_none());
+        let bad_field = json!({"target": {"scope": {"advanced_mode": true, "include": [
+            {"enabled": true, "protocol": "https", "host": 7, "port": "", "file": ""},
+            {"enabled": true, "protocol": "https", "host": "^ok\\.test$"}]}}});
+        let scope = scope_from_options(&bad_field, &mut notes).unwrap();
+        assert_eq!(scope.advanced_rules().len(), 1);
+        assert!(scope.in_scope("https://ok.test/") && !scope.in_scope("https://other.test/"));
+        let empty =
+            json!({"target": {"scope": {"advanced_mode": true, "include": [], "exclude": []}}});
+        let mut notes = Vec::new();
+        scope_from_options(&empty, &mut notes).unwrap();
+        assert!(
+            notes.iter().any(|n| n.contains("no enabled include rule")),
+            "{notes:?}"
+        );
+        // J2: nothing is in scope, in both modes and with only excludes.
+        for section in [
+            json!({"advanced_mode": true, "include": [], "exclude": []}),
+            json!({"advanced_mode": false, "include": [], "exclude": []}),
+            json!({"advanced_mode": false, "exclude": [{"enabled": true, "prefix": "https://x.test/"}]}),
+            json!({"advanced_mode": true, "include": [{"enabled": false, "host": "^a$"}]}),
+        ] {
+            let doc = json!({"target": {"scope": section}});
+            let got = scope_from_options(&doc, &mut Vec::new()).unwrap();
+            assert!(
+                !got.in_scope("https://a/") && !got.in_scope("http://other.test/"),
+                "{section}"
+            );
+        }
+    }
+
+    /// #877 follow-up: unknown keys in the scope that is read get their
+    /// own note; they must not disappear behind #855's exemption for the
+    /// applied scope keys.
+    #[test]
+    fn unknown_scope_keys_are_noted() {
+        for doc in [
+            json!({"target": {"scope": {
+                "include": [{"prefix": "https://a.test/"}],
+                "excludes": []
+            }}}),
+            json!({"project_options": {"target": {"scope": {
+                "include": [{"prefix": "https://a.test/"}],
+                "excludes": []
+            }}}}),
+        ] {
+            let mut notes = Vec::new();
+            let scope = scope_from_options(&doc, &mut notes).unwrap();
+            assert!(scope.in_scope("https://a.test/x"), "{doc}");
+            assert!(
+                notes
+                    .iter()
+                    .any(|n| n.contains("target.scope.excludes") && n.contains("not applied")),
+                "{doc}: {notes:?}"
+            );
+        }
+        let valid = json!({"target": {"scope": {"include": [{"prefix": "https://a.test/"}]}}});
+        let mut notes = Vec::new();
+        scope_from_options(&valid, &mut notes).unwrap();
+        assert!(
+            !notes.iter().any(|n| n.contains("not applied")),
+            "a valid scope has no redundant note: {notes:?}"
+        );
+    }
+
+    /// Issue #506: Burp's `project_options.ssl.client_certificates` is
+    /// read, one rule per destination host, with the key file optional
+    /// (the key then comes from the certificate file). Entries that cannot
+    /// be used are skipped; a file without the section yields none.
+    #[test]
+    fn client_certificates_are_read_from_project_options() {
+        let json = json!({
+            "project_options": {
+                "ssl": {
+                    "client_certificates": [
+                        {
+                            "destination_hosts": ["api.example.com", "*.mtls.example"],
+                            "certificate_file": "/p/client.pem",
+                            "private_key_file": "/p/client.key",
+                        },
+                        {
+                            "destination_hosts": ["embedded.example"],
+                            "certificate_file": "/p/embedded.p12",
+                            "password": "secret",
+                        },
+                        {"certificate_file": "/p/no-hosts.pem"},
+                        {"destination_hosts": ["/p/no-file.pem"]},
+                    ]
+                }
+            }
+        });
+        let files = client_cert_files(&json);
+        assert_eq!(
+            files,
+            vec![
+                ClientCertFile {
+                    hosts: vec!["api.example.com".into(), "*.mtls.example".into()],
+                    certificate_file: "/p/client.pem".into(),
+                    private_key_file: "/p/client.key".into(),
+                    password: String::new(),
+                },
+                ClientCertFile {
+                    hosts: vec!["embedded.example".into()],
+                    certificate_file: "/p/embedded.p12".into(),
+                    private_key_file: String::new(),
+                    password: "secret".into(),
+                },
+            ],
+            "entries without a host list or a certificate file are skipped"
+        );
+        // No ssl section, or an empty one: none.
+        assert!(client_cert_files(&json!({})).is_empty());
+        assert!(client_cert_files(&json!({"project_options": {"ssl": {}}})).is_empty());
+    }
+
+    /// With several listener entries the last one wins, like repeated
+    /// --config-file flags.
+    #[test]
+    fn last_listener_wins() {
+        let json = json!({"proxy": {"request_listeners": [{"listener_port": 8081}, {"listener_port": 8082, "running": false}]}});
+        let mut listener = ProxyListener::default();
+        let mut http = HttpOptions::default();
+        let mut notes = Vec::new();
+        apply_project_options(&json, &mut listener, &mut http, &mut notes);
+        assert_eq!(listener.port, 8082);
+        assert!(!listener.running);
+    }
+
+    /// The user options JSON has Burp's user_options.misc.api shape and
+    /// round-trips.
+    #[test]
+    fn match_replace_rules_round_trip_in_burps_shape() {
+        let req = vec![
+            MrRule {
+                enabled: false,
+                match_: "^User-Agent.*$".into(),
+                replacement: "User-Agent: wp".into(),
+                is_regex: true,
+                comment: "Emulate".into(),
+                scope: MrScope::RequestHeader,
+                script: None,
+            },
+            MrRule {
+                replacement: "X-Added: 1".into(),
+                ..MrRule::new(MrScope::RequestHeader)
+            },
+            MrRule {
+                match_: "a=1".into(),
+                replacement: "a=2".into(),
+                ..MrRule::new(MrScope::RequestBody)
+            },
+        ];
+        let resp = vec![MrRule {
+            match_: "^Server.*$".into(),
+            is_regex: true,
+            ..MrRule::new(MrScope::ResponseHeader)
+        }];
+        let mut tree = json!({});
+        add_match_replace_options(&mut tree, &req, &resp);
+        let list = tree["proxy"]["match_replace_rules"].as_array().unwrap();
+        assert_eq!(list.len(), 4);
+        // The first entry is shaped as a live Burp export writes it.
+        assert_eq!(
+            list[0],
+            json!({"category": "regex", "comment": "Emulate", "enabled": false,
+                   "rule_type": "request_header", "string_match": "^User-Agent.*$",
+                   "string_replace": "User-Agent: wp"})
+        );
+        // Empty match / replacement are left out, as Burp does.
+        assert!(list[1].get("string_match").is_none());
+        assert!(list[3].get("string_replace").is_none());
+        let mut notes = Vec::new();
+        let (r2, s2) = match_replace_from_options(&tree, &mut notes).unwrap();
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!((r2, s2), (req, resp));
+    }
+
+    #[test]
+    fn match_replace_import_reads_burps_export_and_notes_what_it_skips() {
+        // Two entries as a live Burp export has them, plus three bad ones.
+        let tree = json!({"proxy": {"match_replace_rules": [
+            {"category": "regex", "comment": "Emulate Edge", "enabled": false,
+             "rule_type": "request_header", "string_match": "^User-Agent.*$",
+             "string_replace": "User-Agent: Edge"},
+            {"category": "literal", "comment": "", "enabled": true,
+             "rule_type": "response_header", "string_replace": "X-Frame-Options: DENY"},
+            {"category": "literal", "rule_type": "websocket_message", "string_match": "a"},
+            {"category": "glob", "rule_type": "request_body", "string_match": "a"},
+            "not an object"
+        ]}});
+        let mut notes = Vec::new();
+        let (req, resp) = match_replace_from_options(&tree, &mut notes).unwrap();
+        assert_eq!(req.len(), 1);
+        assert!(req[0].is_regex && !req[0].enabled);
+        assert_eq!(resp.len(), 1);
+        assert!(resp[0].adds_header());
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        // No list in the tree: nothing to replace.
+        assert!(match_replace_from_options(&json!({"proxy": {}}), &mut notes).is_none());
+        // A list that is not a list is noted and changes nothing.
+        let mut bad = Vec::new();
+        assert!(
+            match_replace_from_options(&json!({"proxy": {"match_replace_rules": {}}}), &mut bad)
+                .is_none()
+        );
+        assert_eq!(bad.len(), 1);
+    }
+
+    #[test]
+    fn user_options_round_trip() {
+        let api = ApiConfig {
+            enabled: true,
+            port: 1338,
+            listen_mode: "all_interfaces".to_string(),
+            insecure_mode: true,
+            keys: vec!["abc".to_string()],
+            ..Default::default()
+        };
+        let json = export_user_options(&api);
+        assert_eq!(json["user_options"]["misc"]["api"]["port"], json!(1338));
+        assert_eq!(
+            json["user_options"]["misc"]["api"]["insecure_mode"],
+            Value::Bool(true)
+        );
+        let mut back = ApiConfig::default();
+        let mut notes = Vec::new();
+        apply_user_options(&json, &mut back, &mut notes);
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(back, api);
+    }
+
+    /// Unknown user option sections are noted, and a bad listen_mode is
+    /// ignored.
+    #[test]
+    fn user_options_unknown_sections_noted() {
+        let json = json!({"user_options": {"display": {"theme": "dark"}, "misc": {"api": {"listen_mode": "everywhere"}}}});
+        let mut api = ApiConfig::default();
+        let mut notes = Vec::new();
+        apply_user_options(&json, &mut api, &mut notes);
+        assert_eq!(api.listen_mode, "loopback_only");
+        assert_eq!(notes.len(), 2, "{notes:?}");
+    }
+
+    #[test]
+    fn import_rejects_blank_and_invalid_api_keys_without_echoing_them() {
+        let input = json!({"user_options": {"misc": {"api": {
+            "keys": ["", "   ", "has/slash", "good-key"]
+        }}}});
+        let mut api = ApiConfig::default();
+        let mut notes = Vec::new();
+        apply_user_options(&input, &mut api, &mut notes);
+        assert_eq!(api.keys, vec!["good-key"]);
+        assert!(!notes.is_empty());
+        assert!(!notes.join(" ").contains("good-key"));
+    }
+
+    /// API keys import and export, but are never logged: the notes carry
+    /// file/section names only.
+    #[test]
+    fn api_keys_round_trip_without_logging() {
+        let json =
+            json!({"user_options": {"misc": {"api": {"enabled": true, "keys": ["secret-key-1"]}}}});
+        let mut api = ApiConfig::default();
+        let mut notes = Vec::new();
+        apply_user_options(&json, &mut api, &mut notes);
+        assert_eq!(api.keys, vec!["secret-key-1".to_string()]);
+        assert!(notes.iter().all(|n| !n.contains("secret-key-1")));
+        assert_eq!(
+            export_user_options(&api)["user_options"]["misc"]["api"]["keys"],
+            json!(["secret-key-1"])
+        );
+    }
+}
+
+#[cfg(test)]
+mod keep_alive_setting_tests {
+    /// #831: Burp's own section (from a live export) reads as off with the
+    /// suite scope; WebProbe's export reads back as written.
+    #[test]
+    fn out_of_scope_requests_round_trip_in_burps_key_names() {
+        let burp = serde_json::json!({"project_options": {"connections": {"out_of_scope_requests": {
+            "advanced_mode": false, "drop_all_out_of_scope": false,
+            "exclude": [], "include": [], "scope_option": "suite"}}}});
+        let mut notes = Vec::new();
+        let s = out_of_scope_from_options(&burp, &mut notes).unwrap();
+        assert!(
+            !s.drop_all && s.scope == crate::net::OutOfScopeScope::Suite,
+            "{notes:?}"
+        );
+        assert!(notes.is_empty(), "{notes:?}");
+
+        let setting = crate::net::OutOfScopeRequests {
+            drop_all: true,
+            scope: crate::net::OutOfScopeScope::Custom,
+            custom: crate::net::ScopeRules::with_advanced(
+                Vec::new(),
+                vec![
+                    crate::net::AdvancedScopeRule::from_url("https://lab.local/app", true).unwrap(),
+                ],
+                true,
+            ),
+        };
+        let mut json = serde_json::json!({});
+        add_out_of_scope_options(&mut json, &setting);
+        let section = &json["connections"]["out_of_scope_requests"];
+        assert_eq!(section["drop_all_out_of_scope"], true);
+        assert_eq!(section["scope_option"], "custom");
+        let back = out_of_scope_from_options(&json, &mut notes).unwrap();
+        assert!(back.drop_all && back.scope == crate::net::OutOfScopeScope::Custom);
+        assert_eq!(back.custom.cache_key(), setting.custom.cache_key());
+        assert!(notes.is_empty(), "{notes:?}");
+
+        // A scope option Burp does not have keeps the rule on.
+        let odd = serde_json::json!({"connections": {"out_of_scope_requests": {
+            "drop_all_out_of_scope": true, "scope_option": "elsewhere"}}});
+        let s = out_of_scope_from_options(&odd, &mut notes).unwrap();
+        assert!(s.drop_all && s.scope == crate::net::OutOfScopeScope::Suite);
+        assert_eq!(notes.len(), 1);
+    }
+
+    use super::*;
+
+    /// `http.http1.enable_keep_alive` reaches the engine from a config file
+    /// and reads back from it; a file without the key leaves it off.
+    #[test]
+    fn keep_alive_is_applied_to_and_read_from_the_engine() {
+        let shared = crate::net::Shared::in_memory();
+        assert!(
+            !crate::scan_config::http_options(&shared).keep_alive,
+            "off by default"
+        );
+        let mut listener = ProxyListener::default();
+        let mut http = HttpOptions::default();
+        let mut notes = Vec::new();
+        apply_project_options(
+            &json!({"http": {"http1": {"enable_keep_alive": true}}}),
+            &mut listener,
+            &mut http,
+            &mut notes,
+        );
+        assert!(http.keep_alive && http.http2_enabled);
+        crate::scan_config::apply_http_options(&shared, &http);
+        assert!(crate::scan_config::keep_alive(&shared));
+        assert_eq!(crate::scan_config::http_options(&shared), http);
+        let mut other = HttpOptions::default();
+        apply_project_options(
+            &json!({"http": {"http2": {"enable_http2": true}}}),
+            &mut listener,
+            &mut other,
+            &mut notes,
+        );
+        assert!(!other.keep_alive);
+        // The same keys under `project_options` are read too.
+        let mut nested = HttpOptions::default();
+        let mut notes = Vec::new();
+        apply_project_options(
+            &json!({"project_options": {"http": {
+                "http1": {"enable_keep_alive": true},
+                "http2": {"enable_http2": false}
+            }}}),
+            &mut listener,
+            &mut nested,
+            &mut notes,
+        );
+        assert!(nested.keep_alive && !nested.http2_enabled);
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn repeater_options_round_trip_through_the_export_shape() {
+        // #805: every modelled key survives export -> import, and the
+        // exported tree matches Burp's top-level `repeater` section.
+        let want = RepeaterOptions {
+            allow_http2_alpn_override: true,
+            enforce_protocol_in_redirections: true,
+            follow_redirections: RepeaterFollow::OnSite,
+            normalize_line_endings: false,
+            process_cookies_in_redirections: true,
+            strip_connection_header_over_http2: false,
+        };
+        let mut tree = json!({});
+        add_repeater_options(&mut tree, &want);
+        assert_eq!(tree["repeater"]["follow_redirections"], "on_site");
+        assert_eq!(tree["repeater"]["normalize_line_endings"], false);
+        let mut got = RepeaterOptions::default();
+        let mut notes = Vec::new();
+        assert!(apply_repeater_options(&tree, &mut got, &mut notes));
+        assert_eq!(got, want);
+        assert!(notes.is_empty(), "{notes:?}");
+    }
+
+    #[test]
+    fn repeater_options_apply_a_live_burp_section() {
+        // The section exactly as a live Burp export carries it
+        // (qa/burp-comparison-2026-12-07), unmodelled keys included:
+        // modelled keys apply, the rest are noted, nothing else moves.
+        let tree = json!({
+            "repeater": {
+                "allow_http2_alpn_override": true,
+                "enable_http1_keep_alive": true,
+                "enable_http2_connection_reuse": false,
+                "enforce_protocol_in_redirections": true,
+                "follow_redirections": "always",
+                "normalize_line_endings": false,
+                "process_cookies_in_redirections": true,
+                "streaming_response_timeout_millis": 1234,
+                "strip_connection_header_over_http2": false,
+                "unpack_gzip_deflate": false,
+                "update_content_length": false
+            }
+        });
+        let mut got = RepeaterOptions::default();
+        let mut notes = Vec::new();
+        assert!(apply_repeater_options(&tree, &mut got, &mut notes));
+        assert_eq!(
+            got,
+            RepeaterOptions {
+                allow_http2_alpn_override: true,
+                enforce_protocol_in_redirections: true,
+                follow_redirections: RepeaterFollow::Always,
+                normalize_line_endings: false,
+                process_cookies_in_redirections: true,
+                strip_connection_header_over_http2: false,
+            }
+        );
+        for key in [
+            "enable_http1_keep_alive",
+            "enable_http2_connection_reuse",
+            "streaming_response_timeout_millis",
+            "unpack_gzip_deflate",
+            "update_content_length",
+        ] {
+            assert!(
+                notes.iter().any(|n| n.contains(&format!("repeater.{key}"))),
+                "missing unsupported note for {key}: {notes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn repeater_follow_spellings_bad_values_and_locations() {
+        for (spelling, want) in [
+            ("never", RepeaterFollow::Never),
+            ("on_site", RepeaterFollow::OnSite),
+            ("onsite", RepeaterFollow::OnSite),
+            ("in-scope", RepeaterFollow::InScope),
+            ("always", RepeaterFollow::Always),
+        ] {
+            let tree = json!({"repeater": {"follow_redirections": spelling}});
+            let mut got = RepeaterOptions::default();
+            let mut notes = Vec::new();
+            assert!(apply_repeater_options(&tree, &mut got, &mut notes));
+            assert_eq!(got.follow_redirections, want, "{spelling}");
+            assert!(notes.is_empty(), "{spelling}: {notes:?}");
+        }
+        // The same section under `project_options` is read too.
+        let tree = json!({"project_options": {"repeater": {
+            "process_cookies_in_redirections": true
+        }}});
+        let mut got = RepeaterOptions::default();
+        let mut notes = Vec::new();
+        assert!(apply_repeater_options(&tree, &mut got, &mut notes));
+        assert!(got.process_cookies_in_redirections && notes.is_empty());
+
+        // Unknown follow value, wrong-typed bool and a non-object section
+        // are noted and leave the options alone.
+        let tree = json!({"repeater": {
+            "follow_redirections": "sometimes",
+            "normalize_line_endings": "yes"
+        }});
+        let mut got = RepeaterOptions::default();
+        let mut notes = Vec::new();
+        assert!(apply_repeater_options(&tree, &mut got, &mut notes));
+        assert_eq!(got, RepeaterOptions::default());
+        assert_eq!(notes.len(), 2, "{notes:?}");
+
+        let mut notes = Vec::new();
+        assert!(!apply_repeater_options(
+            &json!({"repeater": "nope"}),
+            &mut got,
+            &mut notes
+        ));
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(!apply_repeater_options(
+            &json!({"http": {}}),
+            &mut got,
+            &mut notes
+        ));
+    }
+
+    /// #1191: Script-mode rules are not written to a Burp options file.
+    #[test]
+    fn script_rules_are_left_out_of_the_burp_export() {
+        let settings = MrRule {
+            match_: "a".into(),
+            replacement: "b".into(),
+            ..MrRule::new(MrScope::RequestHeader)
+        };
+        let script = MrRule {
+            script: Some("return requestResponse.request();".into()),
+            ..MrRule::new(MrScope::RequestHeader)
+        };
+        let mut out = json!({});
+        add_match_replace_options(&mut out, &[settings, script], &[]);
+        let rules = out["proxy"]["match_replace_rules"].as_array().unwrap();
+        assert_eq!(rules.len(), 1, "{out}");
+        assert_eq!(rules[0]["string_match"], "a");
+    }
+}
+
+#[cfg(test)]
+mod intercept_rule_tests {
+    use super::*;
+    use webprobe_support::intercept_rules::{Kind, defaults};
+
+    /// The Burp 2026 project options export's own rule table reads back
+    /// as WebProbe's defaults, and WebProbe's defaults export as that table.
+    #[test]
+    fn request_intercept_rules_round_trip_burps_export() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-comparison-2026-12-07/mcp/project-options.json"
+        ))
+        .unwrap();
+        let burp: Value = serde_json::from_str(&text).unwrap();
+        let mut notes = Vec::new();
+        let rules = request_intercept_rules_from_options(&burp, &mut notes).unwrap();
+        assert_eq!(rules, defaults());
+        // The edit switches and do_intercept are read by
+        // `intercept_edit_switches_from_options`, so nothing is reported.
+        assert!(notes.is_empty(), "{notes:?}");
+        let switches = intercept_edit_switches_from_options(&burp, &mut notes);
+        assert_eq!(
+            switches,
+            InterceptEditSwitches {
+                intercept_requests: Some(true),
+                fix_request_newlines: Some(false),
+                update_request_length: Some(true),
+                update_response_length: Some(true),
+            }
+        );
+        // Written back under Burp's keys, they read the same.
+        let mut edits = crate::net::IncomingRequestEdits::default();
+        InterceptEditSwitches {
+            intercept_requests: Some(false),
+            fix_request_newlines: Some(true),
+            update_request_length: Some(false),
+            update_response_length: Some(false),
+        }
+        .apply(&mut edits);
+        let mut out = json!({});
+        add_intercept_edit_switches(&mut out, &edits);
+        let back = intercept_edit_switches_from_options(&out, &mut notes);
+        assert_eq!(back.intercept_requests, Some(false));
+        assert_eq!(back.fix_request_newlines, Some(true));
+        assert_eq!(back.update_request_length, Some(false));
+        assert_eq!(back.update_response_length, Some(false));
+        let mut tree = json!({});
+        add_request_intercept_rules(&mut tree, &defaults());
+        let burp_rules = burp
+            .pointer("/proxy/intercept_client_requests/rules")
+            .or_else(|| burp.pointer("/project_options/proxy/intercept_client_requests/rules"))
+            .unwrap();
+        assert_eq!(
+            &tree["proxy"]["intercept_client_requests"]["rules"],
+            burp_rules
+        );
+    }
+
+    #[test]
+    fn response_intercept_options_round_trip_burps_export() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-comparison-2026-12-07/mcp/project-options.json"
+        ))
+        .unwrap();
+        let burp: Value = serde_json::from_str(&text).unwrap();
+        let mut rules = crate::net::ResponseInterceptRules {
+            enabled: true,
+            content_type: "x".into(),
+            in_scope: true,
+            ..Default::default()
+        };
+        let mut notes = Vec::new();
+        assert!(apply_response_intercept_options(
+            &burp, &mut rules, &mut notes
+        ));
+        assert_eq!(rules, crate::net::ResponseInterceptRules::default());
+        // The edit switch is read by `intercept_edit_switches_from_options`.
+        assert!(notes.is_empty(), "{notes:?}");
+        let mut tree = json!({});
+        add_response_intercept_options(&mut tree, &rules);
+        let mut want = burp
+            .pointer("/proxy/intercept_server_responses")
+            .or_else(|| burp.pointer("/project_options/proxy/intercept_server_responses"))
+            .unwrap()
+            .clone();
+        want.as_object_mut()
+            .unwrap()
+            .remove("automatically_update_content_length_header_when_the_response_is_edited");
+        assert_eq!(tree["proxy"]["intercept_server_responses"], want);
+        // A reordered table is reported and leaves the rules alone.
+        let mut bad = want.clone();
+        bad["rules"].as_array_mut().unwrap().swap(0, 3);
+        bad["do_intercept"] = json!(true);
+        let mut notes = Vec::new();
+        assert!(apply_response_intercept_options(
+            &json!({"proxy": {"intercept_server_responses": bad}}),
+            &mut rules,
+            &mut notes
+        ));
+        assert!(rules.enabled);
+        assert_eq!(rules.content_type, "text");
+        assert_eq!(notes.len(), 1, "{notes:?}");
+    }
+
+    /// Burp's own `proxy.response_modification` section applies cleanly
+    /// (every key is known) and WebProbe's export has exactly its keys.
+    #[test]
+    fn response_modification_options_use_burps_keys() {
+        let text = std::fs::read_to_string(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../qa/burp-comparison-2026-12-07/mcp/project-options.json"
+        ))
+        .unwrap();
+        let burp: Value = serde_json::from_str(&text).unwrap();
+        let mut value = webprobe_analysis::response_mod::ResponseModification {
+            remove_object_tags: true,
+            ..Default::default()
+        };
+        let mut notes = Vec::new();
+        assert!(apply_response_modification_options(
+            &burp, &mut value, &mut notes
+        ));
+        assert!(notes.is_empty(), "{notes:?}");
+        assert_eq!(value, Default::default());
+        let mut tree = json!({});
+        add_response_modification_options(&mut tree, &value);
+        let want = burp
+            .pointer("/proxy/response_modification")
+            .or_else(|| burp.pointer("/project_options/proxy/response_modification"))
+            .unwrap();
+        assert_eq!(&tree["proxy"]["response_modification"], want);
+        let mut notes = Vec::new();
+        apply_response_modification_options(
+            &json!({"proxy": {"response_modification": {
+                "remove_all_javascript": true, "remove_object_tags": 1, "other": true}}}),
+            &mut value,
+            &mut notes,
+        );
+        assert!(value.remove_all_javascript && !value.remove_object_tags);
+        assert_eq!(notes.len(), 2, "{notes:?}");
+    }
+
+    /// The cookie jar's users follow the one rule shape WebProbe reads; a
+    /// list whose enabled rules are all unreadable leaves them alone.
+    #[test]
+    fn cookie_jar_users_follow_only_a_readable_rule() {
+        let rule = |scope: &str, tools: Value| {
+            json!({"description": "r", "url_scope": scope, "tools_scope": tools,
+                   "actions": [{"enabled": true, "type": "use_cookies"}]})
+        };
+        let tree = |rules: Value| json!({"project_options": {"sessions": {"session_handling_rules": {"rules": rules}}}});
+        let mut notes = Vec::new();
+        // No `enabled` key reads as on; the Proxy is reported, not kept.
+        assert_eq!(
+            cookie_jar_users_from_options(
+                &tree(json!([rule("all", json!(["Repeater", "Proxy"]))])),
+                &mut notes
+            ),
+            Some(vec!["Repeater".to_string()])
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("does not serve Proxy")),
+            "{notes:?}"
+        );
+        // An empty list, or only disabled rules: no tool uses the jar.
+        assert_eq!(
+            cookie_jar_users_from_options(&tree(json!([])), &mut notes),
+            Some(vec![])
+        );
+        let mut off = rule("all", json!(["Scanner"]));
+        off["enabled"] = json!(false);
+        assert_eq!(
+            cookie_jar_users_from_options(&tree(json!([off])), &mut notes),
+            Some(vec![])
+        );
+        // A rule only for a tool the jar does not serve changes nothing.
+        assert_eq!(
+            cookie_jar_users_from_options(
+                &tree(json!([rule("all", json!(["Proxy"]))])),
+                &mut notes
+            ),
+            None
+        );
+        // A narrower rule cannot be expressed: the tools stay as they were.
+        notes.clear();
+        assert_eq!(
+            cookie_jar_users_from_options(
+                &tree(json!([rule("suite", json!(["Scanner"]))])),
+                &mut notes
+            ),
+            None
+        );
+        assert!(
+            notes.iter().any(|n| n.contains("left as they were")),
+            "{notes:?}"
+        );
+        // Through the config-file pass.
+        let shared = crate::net::Shared::in_memory();
+        apply_proxy_message_options(
+            &tree(json!([rule("suite", json!(["Scanner"]))])),
+            &shared,
+            &mut notes,
+        );
+        assert_eq!(
+            shared.session.cookie_jar.lock().apply_to,
+            vec!["Scanner".to_string()]
+        );
+        apply_proxy_message_options(
+            &tree(json!([rule("all", json!(["Intruder"]))])),
+            &shared,
+            &mut notes,
+        );
+        assert_eq!(
+            shared.session.cookie_jar.lock().apply_to,
+            vec!["Intruder".to_string()]
+        );
+        assert_eq!(
+            cookie_jar_users_from_options(&json!({"sessions": {}}), &mut notes),
+            None
+        );
+    }
+
+    /// The headless `--config-file` path: one call applies every proxy
+    /// message-handling section a tree carries, and nothing else changes.
+    #[test]
+    fn a_config_tree_applies_its_proxy_message_sections() {
+        let shared = crate::net::Shared::in_memory();
+        let mut notes = Vec::new();
+        assert!(apply_proxy_message_options(&json!({"proxy": {}}), &shared, &mut notes).is_empty());
+        let tree = json!({"proxy": {
+            "response_modification": {"remove_all_javascript": true},
+            "miscellaneous": {
+                "strip_proxy_headers_in_incoming_requests": false,
+                "suppress_burp_error_messages_in_browser": true,
+                "use_http_10_in_requests_to_server": true,
+                "disable_web_interface": true,
+                "include_agent_browser_traffic": true
+            },
+            "intercept_client_requests": {"rules": []},
+            "intercept_server_responses": {"do_intercept": true}
+        }});
+        let applied = apply_proxy_message_options(&tree, &shared, &mut notes);
+        assert_eq!(applied.len(), 4, "{applied:?}");
+        // The switch WebProbe does not model is named.
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].contains("include_agent_browser_traffic"),
+            "{notes:?}"
+        );
+        assert!(crate::net::incoming_request_edits(&shared).disable_web_interface);
+        assert!(crate::net::incoming_request_edits(&shared).http10_to_server);
+        assert!(crate::net::response_modification(&shared).remove_all_javascript);
+        let edits = crate::net::incoming_request_edits(&shared);
+        assert!(!edits.strip_proxy_headers && edits.remove_unsupported_encodings);
+        assert!(edits.suppress_error_messages);
+        assert!(shared.intercept.rules.lock().rules().is_empty());
+        assert!(shared.intercept.response_rules.lock().rules().enabled);
+    }
+
+    #[test]
+    fn unexpressible_request_intercept_rules_are_skipped_with_a_note() {
+        let tree = json!({"proxy": {"intercept_client_requests": {"rules": [
+            {"boolean_operator": "and", "enabled": true, "match_type": "cookie_name",
+             "match_relationship": "matches", "match_condition": "x"},
+            {"boolean_operator": "xor", "enabled": true, "match_type": "url",
+             "match_relationship": "matches", "match_condition": "x"},
+            {"boolean_operator": "or", "enabled": true, "match_type": "body",
+             "match_relationship": "matches"},
+            {"boolean_operator": "or", "enabled": false, "match_type": "url",
+             "match_relationship": "is_not_in_target_scope"}
+        ]}}});
+        let mut notes = Vec::new();
+        let rules = request_intercept_rules_from_options(&tree, &mut notes).unwrap();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].kind, Kind::InScope);
+        assert!(rules[0].negate);
+        assert_eq!(notes.len(), 3, "{notes:?}");
+        assert!(request_intercept_rules_from_options(&json!({}), &mut notes).is_none());
+    }
+}
+
+#[cfg(test)]
+mod redirections_options_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn redirection_types_round_trip_and_an_absent_section_stays_none() {
+        let mut notes = Vec::new();
+        assert_eq!(
+            redirections_from_options(&json!({"http": {}}), &mut notes),
+            None
+        );
+        let redirections = crate::net::Redirections {
+            understand_javascript_driven: true,
+            understand_refresh_header: false,
+            ..Default::default()
+        };
+        let mut out = json!({});
+        add_redirections_options(&mut out, &redirections);
+        assert_eq!(
+            out["http"]["redirections"]["understand_javascript_driven"],
+            true
+        );
+        for file in [out.clone(), json!({"project_options": out})] {
+            assert_eq!(
+                redirections_from_options(&file, &mut notes),
+                Some(redirections)
+            );
+        }
+        assert!(notes.is_empty(), "{notes:?}");
+        let bad = redirections_from_options(&json!({"http": {"redirections": 3}}), &mut notes);
+        assert_eq!(bad, None);
+        assert_eq!(notes.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod tls_negotiation_options_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn negotiation_round_trips_and_notes_what_this_build_lacks() {
+        let mut notes = Vec::new();
+        assert!(tls_negotiation_from_options(&json!({"ssl": {}}), &mut notes).is_none());
+        let file = json!({"project_options": {"ssl": {"negotiation": {
+            "tls_negotiation_behavior": "use_custom",
+            "enabled_protocols": [{"enabled": true, "name": "TLSv1.1"},
+                                  {"enabled": true, "name": "TLSv1.2"}],
+            "enforce_upstream_trust": true
+        }}}});
+        let n = tls_negotiation_from_options(&file, &mut notes).unwrap();
+        assert!(n.custom() && n.enforce_upstream_trust);
+        assert_eq!(
+            notes,
+            ["ssl.negotiation: protocol TLSv1.1 is not supported"]
+        );
+        let mut out = json!({});
+        add_tls_negotiation_options(&mut out, &n);
+        assert_eq!(
+            out["ssl"]["negotiation"]["enabled_protocols"][1]["name"],
+            "TLSv1.2"
+        );
+        assert_eq!(tls_negotiation_from_options(&out, &mut Vec::new()), Some(n));
+        // Burp's own defaults read as the defaults, and nothing is noted.
+        let mut quiet = Vec::new();
+        let defaults = tls_negotiation_from_options(
+            &json!({"ssl": {"negotiation": {
+                "allow_unsafe_renegotiation": false, "disable_ssl_session_resume": false,
+                "enabled_ciphers": [], "enabled_protocols": [],
+                "tls_negotiation_behavior": "use_all_supported", "enforce_upstream_trust": false
+            }}}),
+            &mut quiet,
+        )
+        .unwrap();
+        assert!(defaults.is_default() && quiet.is_empty());
+        // Unusable settings are noted and leave what is in force.
+        let shared = Shared::in_memory();
+        let bad = json!({"ssl": {"negotiation": {"tls_negotiation_behavior": "use_custom",
+            "enabled_protocols": ["SSLv3"]}}});
+        let mut notes = Vec::new();
+        apply_tls_negotiation_options(&bad, &shared, &mut notes);
+        assert!(notes.iter().any(|n| n.contains("not applied")), "{notes:?}");
+        assert!(crate::net::tls_negotiation(&shared).is_default());
+    }
+
+    /// A project options file's upstream proxy is used only when the
+    /// project does not defer to the user options.
+    #[test]
+    fn project_connections_apply_only_without_use_user_options() {
+        let shared = Shared::in_memory();
+        let servers = json!([{
+            "destination_host": "*.corp.test", "enabled": true,
+            "proxy_host": "10.0.0.1", "proxy_port": 3128, "auth_type": "none"
+        }]);
+        let defer = json!({"project_options": {"connections": {
+            "upstream_proxy": {"use_user_options": true, "servers": servers}
+        }}});
+        let mut notes = Vec::new();
+        assert!(!apply_project_connections(&defer, &shared, &mut notes));
+        assert!(shared.egress.rules.lock().is_empty());
+        let own = json!({"project_options": {"connections": {
+            "upstream_proxy": {"use_user_options": false, "servers": servers}
+        }}});
+        assert!(apply_project_connections(&own, &shared, &mut notes));
+        assert_eq!(shared.egress.rules.lock().len(), 1);
+    }
+}

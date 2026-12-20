@@ -1,0 +1,22 @@
+[package]
+name = "webprobe-wasm-sample-server-header"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+# Not a workspace member: this guest builds for wasm32-unknown-unknown with
+# the pinned CI toolchain, standalone (design 6.8).
+[workspace]
+
+[lib]
+crate-type = ["cdylib"]
+
+# Deterministic bytes: the acceptance test asserts the artifact's sha256 and
+# CI asserts a fresh build is byte-identical to the committed one.
+[profile.release]
+opt-level = 1
+lto = true
+codegen-units = 1
+debug = false
+panic = "abort"
+strip = "symbols"

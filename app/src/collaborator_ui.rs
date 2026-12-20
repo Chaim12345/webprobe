@@ -24,7 +24,7 @@ fn success_color(palette: theme::Palette) -> egui::Color32 {
     if palette == theme::Palette::Light {
         c(0x2E681C)
     } else {
-        c(theme::GOOD)
+        crate::theme::good()
     }
 }
 
@@ -49,7 +49,7 @@ fn error_label(ui: &mut Ui, error: Option<String>) {
             egui::Label::new(
                 RichText::new(format!("last error: {error}"))
                     .size(12.0)
-                    .color(c(theme::BAD)),
+                    .color(crate::theme::bad()),
             )
             .wrap_mode(egui::TextWrapMode::Wrap),
         );
@@ -62,12 +62,28 @@ fn listener_notes(ui: &mut Ui, protocol: &str) {
             ui,
             "Loopback-only HTTP capture. Sends the request to the local listener and records method, path, headers and body.",
         );
+    } else if protocol == "SMTP" {
+        hint(
+            ui,
+            "Loopback-only SMTP capture. Point a local mail relay at this port; every message is accepted, recorded with its payload id and never delivered. While it runs, active scans also try SMTP header injection.",
+        );
     } else {
         hint(
             ui,
             "Loopback-only DNS capture. Point a local resolver/client at this port; A and ANY queries are answered with 127.0.0.1.",
         );
     }
+}
+
+/// The text of the newest payload as "Copy to clipboard" copies it (with or
+/// without the server location, following the checkbox), or `None` before
+/// any was generated.
+fn last_payload_text(state: &CollaboratorState) -> Option<String> {
+    let last = state.payloads().last()?;
+    Some(crate::collaborator::payload_text(
+        &last.dns_name,
+        state.include_server,
+    ))
 }
 
 /// Burp's Collaborator tab (live 52685): onboarding until "Get started",
@@ -92,7 +108,7 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
                     state.ui_settings = true;
                     state.ui_started = true;
                 }
-                let gs = egui::Button::new(RichText::new("Get started").strong().color(egui::Color32::WHITE)).fill(c(theme::ORANGE_1));
+                let gs = egui::Button::new(RichText::new("Get started").strong().color(egui::Color32::WHITE)).fill(theme::accent_strong());
                 if ui.add(gs).clicked() {
                     state.ui_started = true;
                 }
@@ -107,7 +123,7 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
                 .strong()
                 .color(egui::Color32::WHITE),
         )
-        .fill(c(theme::ORANGE_1))
+        .fill(theme::accent_strong())
         .min_size(egui::vec2(140.0, 24.0));
         if ui
             .add(copy)
@@ -126,6 +142,18 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
         if ui.button("Poll now").clicked() {
             state.poll_now();
         }
+        if ui
+            .button("Export")
+            .on_hover_text("Copy the interactions table as CSV")
+            .clicked()
+        {
+            let csv = interactions_csv(&interactions, &state.comments);
+            ui.ctx().copy_text(csv);
+            crate::feedback::toast(
+                crate::feedback::Level::Success,
+                "Copied the interactions as CSV",
+            );
+        }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.add_space(8.0);
             if ui
@@ -137,7 +165,7 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
             }
             let server = crate::collaborator::server_label(
                 state.remote_server().as_deref(),
-                state.http.is_running() || state.dns.is_running(),
+                state.http.is_running() || state.dns.is_running() || state.smtp.is_running(),
             );
             ui.label(
                 RichText::new(format!("Collaborator server: {server}"))
@@ -146,6 +174,35 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
             );
         });
     });
+    // The payload last generated stays on screen with a copy button beside
+    // it, as in Burp: the toast fades, and a new payload would invalidate
+    // the old URL for correlation (#383).
+    if let Some(text) = last_payload_text(state) {
+        ui.horizontal(|ui| {
+            ui.label(
+                RichText::new("Last payload:")
+                    .size(12.5)
+                    .color(theme::ink_dim()),
+            );
+            ui.add(
+                egui::Label::new(
+                    RichText::new(&text)
+                        .monospace()
+                        .size(12.5)
+                        .color(theme::ink()),
+                )
+                .selectable(true),
+            );
+            if ui
+                .button("Copy again")
+                .on_hover_text("Copy this payload again without generating a new one")
+                .clicked()
+            {
+                ui.ctx().copy_text(text.clone());
+                crate::feedback::toast(crate::feedback::Level::Success, format!("Copied {text}"));
+            }
+        });
+    }
     ui.add_space(6.0);
     if state.ui_settings {
         egui::Frame::NONE
@@ -171,12 +228,21 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
     // egui's memory, not in the Collaborator engine.
     let tbl_id = egui::Id::unique("collaborator-interactions-table");
     let mut tbl: crate::table::TableState = ui.data_mut(|d| d.get_temp(tbl_id)).unwrap_or_default();
+    tbl.sortable = true;
     egui_extras::StripBuilder::new(ui)
         .size(egui_extras::Size::relative(0.45))
         .size(egui_extras::Size::remainder())
         .vertical(|mut col| {
             col.cell(|ui| {
-                let rows: Vec<Interaction> = interactions.iter().rev().cloned().collect();
+                let mut rows: Vec<Interaction> = interactions.iter().rev().cloned().collect();
+                crate::table::sort_rows(&mut rows, &tbl, |i, col| match col {
+                    0 => format!("{:020}", i.id),
+                    1 => format!("{:020}", i.at),
+                    2 => i.kind().label().to_string(),
+                    3 => i.token.clone().unwrap_or_default(),
+                    4 => i.source.clone(),
+                    _ => i.headline(),
+                });
                 let h = ui.available_height();
                 crate::table::table_body(ui, "collab_rows", &cols, &rows, &mut tbl, 19.0, h, &mut |i, ui| {
                     let rr = egui::Rect::from_min_size(ui.cursor().min, egui::vec2(ui.available_width(), 19.0));
@@ -190,7 +256,15 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
                             (2, i.kind().label().to_string(), None),
                             (3, i.token.clone().unwrap_or_default(), None),
                             (4, i.source.clone(), None),
-                            (5, i.headline(), None),
+                            (
+                        5,
+                        state
+                            .comments
+                            .get(&i.id)
+                            .cloned()
+                            .unwrap_or_default(),
+                        None,
+                    ),
                         ]);
                     }).response.interact(egui::Sense::click());
                     if row.clicked() {
@@ -209,6 +283,25 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
                 ui.horizontal(|ui| {
                     if let Some(v) = crate::msgpane::underline_tabs(ui, &["Description", "Request to Collaborator", "Response from Collaborator"], state.detail_tab, 13.0) {
                         state.detail_tab = v;
+                    }
+                });
+                let id = i.id;
+                let mut comment = state.comments.get(&id).cloned().unwrap_or_default();
+                ui.horizontal(|ui| {
+                    ui.label(RichText::new("Comment").size(12.5).color(theme::ink()));
+                    if ui
+                        .add(
+                            egui::TextEdit::singleline(&mut comment)
+                                .desired_width(360.0)
+                                .hint_text("Note on this interaction"),
+                        )
+                        .changed()
+                    {
+                        if comment.is_empty() {
+                            state.comments.remove(&id);
+                        } else {
+                            state.comments.insert(id, comment);
+                        }
                     }
                 });
                 let _ = full;
@@ -233,6 +326,40 @@ pub fn show(state: &mut CollaboratorState, ui: &mut egui::Ui, shared: &webprobe_
 
 /// Server and listener configuration (the gear in Burp's client).
 /// Report a finished background registration (called by both views).
+/// CSV of the interactions table, including comments typed in this session.
+pub(crate) fn interactions_csv(
+    rows: &[Interaction],
+    comments: &std::collections::HashMap<u64, String>,
+) -> String {
+    let mut out = String::from("#,Time,Type,Payload,Source IP address,Comment\n");
+    for i in rows {
+        let comment = comments.get(&i.id).map(String::as_str).unwrap_or("");
+        out.push_str(&format!(
+            "{},{},{},{},{},{}\n",
+            i.id,
+            crate::collaborator::interaction_time(i.at),
+            i.kind().label(),
+            csv_cell(&i.token.clone().unwrap_or_default()),
+            csv_cell(&i.source),
+            csv_cell(comment),
+        ));
+    }
+    out
+}
+
+fn csv_cell(value: &str) -> String {
+    let safe = if value.starts_with(['=', '+', '-', '@', '\t', '\r']) {
+        format!("'{value}")
+    } else {
+        value.to_string()
+    };
+    if safe.contains([',', '"', '\n', '\r']) {
+        format!("\"{}\"", safe.replace('"', "\"\""))
+    } else {
+        safe
+    }
+}
+
 fn poll_registration(state: &mut CollaboratorState, ui: &egui::Ui) {
     match state.finish_registration() {
         Some(Ok(d)) => crate::feedback::toast(
@@ -436,6 +563,58 @@ pub(crate) fn settings_panel(
         listener_notes(ui, "DNS");
     });
 
+    ui.add_space(4.0);
+
+    // -------------------------- SMTP listener ------------------------
+    ui.group(|ui| {
+        ui.label(
+            RichText::new("SMTP listener")
+                .size(13.0)
+                .strong()
+                .color(theme::ink()),
+        );
+        let running = state.smtp.is_running();
+        let mut want_start = false;
+        let mut want_stop = false;
+        ui.horizontal(|ui| {
+            ui.label(RichText::new("port").size(12.0).color(theme::ink_dim()));
+            ui.add_enabled(
+                !running,
+                egui::DragValue::new(&mut state.smtp.port).range(1..=65535),
+            );
+            if running {
+                if ui.button("Stop SMTP").clicked() {
+                    want_stop = true;
+                }
+            } else if ui.button("Start SMTP").clicked() {
+                want_start = true;
+            }
+        });
+        if want_stop {
+            state.stop_smtp();
+        }
+        if want_start {
+            match state.start_smtp() {
+                Ok(_) => crate::feedback::toast(
+                    crate::feedback::Level::Success,
+                    "Collaborator SMTP listener started",
+                ),
+                Err(e) => crate::feedback::toast(
+                    crate::feedback::Level::Error,
+                    format!("Collaborator SMTP listener failed: {e}"),
+                ),
+            }
+        }
+        status_label(
+            ui,
+            state.smtp.is_running(),
+            "127.0.0.1",
+            state.smtp.bound_addr().map(|addr| addr.to_string()),
+        );
+        error_label(ui, state.smtp.last_error());
+        listener_notes(ui, "SMTP");
+    });
+
     ui.add_space(6.0);
 
     // ------------------------- Generated tokens ----------------------
@@ -632,5 +811,97 @@ mod tests {
     fn dark_success_status_keeps_legacy_green() {
         assert_eq!(success_color(theme::Palette::Dark), c(theme::GOOD));
         assert_ne!(success_color(theme::Palette::Light), c(theme::GOOD));
+    }
+
+    #[test]
+    fn export_quotes_a_comment_that_contains_a_comma() {
+        let row = Interaction {
+            id: 3,
+            at: 0,
+            source: "127.0.0.1".into(),
+            token: Some("abc".into()),
+            detail: InteractionDetail::Http(crate::collaborator::HttpInteraction {
+                method: "GET".into(),
+                target: "/".into(),
+                ..Default::default()
+            }),
+        };
+        let mut comments = std::collections::HashMap::new();
+        comments.insert(3, "saw it, twice".into());
+        let csv = interactions_csv(&[row], &comments);
+        assert!(csv.starts_with("#,Time,Type,Payload,Source IP address,Comment\n"));
+        assert!(csv.contains("\"saw it, twice\""), "{csv}");
+        assert!(csv.contains(",HTTP,abc,127.0.0.1,"), "{csv}");
+
+        let formula = Interaction {
+            id: 4,
+            at: 0,
+            source: "=1+1".into(),
+            token: Some("tok".into()),
+            detail: InteractionDetail::Http(crate::collaborator::HttpInteraction {
+                method: "GET".into(),
+                target: "/".into(),
+                ..Default::default()
+            }),
+        };
+        let mut f_comments = std::collections::HashMap::new();
+        f_comments.insert(4, "+cmd,test".into());
+        let f_csv = interactions_csv(&[formula], &f_comments);
+        assert!(
+            f_csv.contains(",HTTP,tok,'=1+1,\"'+cmd,test\"\n"),
+            "{f_csv}"
+        );
+    }
+
+    /// #383: the generated payload stays on the tab, follows the "Include
+    /// Collaborator server location" checkbox, and "Copy again" does not
+    /// generate a new one.
+    #[test]
+    fn the_last_payload_stays_on_the_tab() {
+        let shared = webprobe_core::net::Shared::in_memory();
+        let mut state = CollaboratorState::new();
+        state.ui_started = true;
+        assert_eq!(last_payload_text(&state), None);
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1000.0, 600.0));
+        let texts = |state: &mut CollaboratorState| {
+            let mut found: Vec<String> = Vec::new();
+            for _ in 0..2 {
+                let raw = egui::RawInput {
+                    screen_rect: Some(screen),
+                    ..Default::default()
+                };
+                let out = ctx.run_ui(raw, |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| show(state, ui, &shared));
+                });
+                found.clear();
+                for cs in &out.shapes {
+                    if let egui::epaint::Shape::Text(t) = &cs.shape {
+                        found.push(t.galley.text().to_string());
+                    }
+                }
+                out.drop_without_applying_deltas();
+            }
+            found
+        };
+        let before = texts(&mut state);
+        assert!(!before.iter().any(|t| t == "Last payload:"), "{before:?}");
+        let payload = state.generate_payload();
+        state.include_server = false;
+        let short = crate::collaborator::payload_text(&payload.dns_name, false);
+        let shown = texts(&mut state);
+        assert!(shown.iter().any(|t| t == "Last payload:"), "{shown:?}");
+        assert!(shown.contains(&short), "{shown:?}");
+        assert!(shown.iter().any(|t| t == "Copy again"));
+        // With the server location the whole name is shown.
+        state.include_server = true;
+        let full = texts(&mut state);
+        assert!(full.contains(&payload.dns_name), "{full:?}");
+        // Showing it generates nothing: the newest payload is the same one.
+        assert_eq!(state.payloads().len(), 1);
+        assert_eq!(
+            state.payloads().last().map(|p| p.token.clone()),
+            Some(payload.token)
+        );
     }
 }

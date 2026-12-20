@@ -1,0 +1,4 @@
+750583502088 ctor
+750663367489 registerExtenderCallbacks helpers=true thread=pool-project-thread-7
+750672926116 version=[Burp Suite Community Edition, 2026, 3.3]
+750675087688 initialize thread=pool-project-thread-7 ver=Burp Suite Community Edition 2026.3.3-47134

@@ -1,0 +1,97 @@
+mc.ai.system = obj
+mc.ai.user = obj
+mc.ai.assistant = obj
+mc.ai.user.null = obj
+mc.ai.user.empty = obj
+mc.ai.prompt = obj
+mc.ai.prompt.temp = obj
+mc.ai.prompt.neg = obj
+mc.ai.prompt.big = obj
+mc.ai.prompt.nan = obj
+mc.ro = obj
+mc.ro.mode = obj
+mc.ro.mode.null = obj
+mc.ro.conn = obj
+mc.ro.conn.null = obj
+mc.ro.tls = obj
+mc.ro.redir = obj
+mc.ro.redir.null = obj
+mc.ro.sni = obj
+mc.ro.sni.null = java.lang.IllegalArgumentException: Invalid server name: null
+mc.ro.timeout = obj
+mc.ro.timeout.neg = java.lang.IllegalArgumentException: Invalid response timeout: -1
+mc.ro.timeout.zero = obj
+mc.reo = obj
+mc.reo.name = obj
+mc.reo.name.null = obj
+mc.reo.pool = obj
+mc.reo.pool.null = java.lang.IllegalArgumentException: resourcePool must not be null
+mc.rp = obj
+mc.rp.default = obj
+mc.rp.existing = obj
+mc.rp.existing.null = java.lang.IllegalArgumentException: resource pool name must not be null or blank
+mc.rp.existing.empty = java.lang.IllegalArgumentException: resource pool name must not be null or blank
+mc.rp.limit = obj
+mc.rp.limit.zero = java.lang.IllegalArgumentException: concurrentRequestLimit must be between 1 and 999
+mc.rp.limit.neg = java.lang.IllegalArgumentException: concurrentRequestLimit must be between 1 and 999
+mc.rp.throttle = obj
+mc.rp.throttle.null = java.lang.IllegalArgumentException: throttle delay must be non-null and non-negative
+mc.rp.throttle.neg = java.lang.IllegalArgumentException: throttle delay must be non-null and non-negative
+mc.rp.retries = obj
+mc.rp.retries.neg = java.lang.IllegalArgumentException: maxRetries must not be negative
+mc.rp.default.limit = java.lang.IllegalStateException: This resource pool is managed by Burp and cannot be customised; use ResourcePool.resourcePool() to build a tunable pool.
+mc.rp.existing.limit = java.lang.IllegalStateException: This resource pool is managed by Burp and cannot be customised; use ResourcePool.resourcePool() to build a tunable pool.
+mc.sr = {label="" request=REQ:GET /q HTTP/1.1}
+mc.sr.label = {label="lbl" request=REQ:GET /q HTTP/1.1}
+mc.sr.null = {label="" request=null}
+mc.sr.label.null = {label="" request=REQ:GET /q HTTP/1.1}
+mc.ar = {annotations=null request=REQ:GET /q HTTP/1.1}
+mc.ar.ann = {annotations={hasHighlightColor=true hasNotes=true highlightColor=BLUE notes="n"} request=REQ:GET /q HTTP/1.1}
+mc.ar.null = {annotations=null request=null}
+mc.ar.ann.null = {annotations=null request=REQ:GET /q HTTP/1.1}
+mc.pp.use = {action=USE_PAYLOAD processedPayload=BA:p}
+mc.pp.use.null = {action=USE_PAYLOAD processedPayload=null}
+mc.pp.skip = {action=SKIP_PAYLOAD processedPayload=null}
+mc.pp.full = {action=SKIP_PAYLOAD processedPayload=BA:x}
+mc.pp.full.nulls = {action=null processedPayload=null}
+mc.menu = {caption="m" menuItems=[]}
+mc.menu.null = {caption=null menuItems=[]}
+mc.menu.items = {caption="m" menuItems=[{caption="a"}, {caption="b"}]}
+mc.menu.items.list = {caption="m" menuItems=[{caption="c"}]}
+mc.menu.items.twice = {caption="m" menuItems=[{caption="b"}]}
+mc.menu.items.null = java.lang.NullPointerException: null
+mc.menu.caption = {caption="n" menuItems=[]}
+mc.menu.mutable = "m"
+mc.item = {caption="i"}
+mc.item.null = {caption=null}
+mc.item.caption = {caption="j"}
+mc.item.mutable = "i"
+mc.item.run.none = "ran"
+mc.item.run = 1
+mc.item.run.null = "ran"
+mc.hotkey = {hotkey="Ctrl+Shift+X" name="n"}
+mc.hotkey.null = {hotkey=null name=null}
+mc.hotkey.bad = {hotkey="not a key" name="n"}
+mc.sel.bytes = {contents=BA:abc offsets=R-1--1}
+mc.sel.offsets = {contents=null offsets=R1-3}
+mc.sel.both = {contents=BA:abc offsets=R0-2}
+mc.sel.inverted = {contents=null offsets=R3-1}
+mc.sel.neg = {contents=null offsets=R-1-2}
+mc.sel.null = {contents=null offsets=R-1--1}
+mc.crawl = {seedUrls=["http://a.test/", "https://b.test/x"]}
+mc.crawl.none = {seedUrls=[]}
+mc.crawl.null = java.lang.NullPointerException: Cannot read the array length because "elements" is null
+mc.crawl.bad = {seedUrls=["not a url"]}
+mc.crawl.nullItem = java.lang.NullPointerException: null
+mc.audit.LEGACY_PASSIVE_AUDIT_CHECKS = obj
+mc.audit.LEGACY_ACTIVE_AUDIT_CHECKS = obj
+mc.audit.null = obj
+mc.ares.none = {auditIssues=[]}
+mc.ares.list.empty = {auditIssues=[]}
+mc.ares.null.list = {auditIssues=null}
+mc.ares.null.array = java.lang.NullPointerException: Cannot read the array length because "elements" is null
+mc.filter.id = obj
+mc.filter.id.null = obj
+mc.filter.payload = obj
+mc.filter.payload.null = obj
+mc.done

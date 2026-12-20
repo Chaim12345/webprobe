@@ -1,0 +1,13 @@
+conc.a1.finished_at = 1.7969547388E9
+conc.a2.finished_at = 1.796954741802E9
+conc.started = 1.796954741802E9
+conc.a1.requests = 330 status=finished
+conc.a2.requests = 115 status=finished
+conc.done = ok
+
+server log: 447 requests (a1 until it finished: 332, a2 after: 115)
+/robots.txt: during a1
+/favicon.ico: during a1
+/sitemap.xml: during a1
+/etc/passwd: during a1
+request shapes a1 sent that a2 did not: 93; all are attacks on the URL path (filename) insertion point or host-level requests

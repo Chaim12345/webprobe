@@ -1,0 +1,32 @@
+[package]
+name = "webprobe-collab"
+# Never published: a private application, not a crates.io library.
+publish = false
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+webprobe-codec = { path = "../codec" }
+webprobe-rt = { path = "../rt" }
+webprobe-support = { path = "../support" }
+webprobe-upstream = { path = "../upstream" }
+aes = "0.8"
+base64.workspace = true
+ctr = "0.9"
+rand.workspace = true
+rcgen.workspace = true
+rsa.workspace = true
+rustls.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror = "2"
+time.workspace = true
+tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+tracing.workspace = true
+
+[dev-dependencies]
+bolero = "0.13"

@@ -1,0 +1,7 @@
+timing.status = finished
+timing.requestCount = 330
+timing.issue = Unencrypted communications | LOW | CERTAIN
+timing.detail = null
+timing.issue = HTML does not specify charset | INFORMATION | CERTAIN
+timing.detail = null
+timing.done = ok

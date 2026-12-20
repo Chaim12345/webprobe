@@ -5,6 +5,7 @@
 
 use std::cell::RefCell;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use webprobe_core::sync::Mutex;
 
 use eframe::egui;
@@ -27,21 +28,120 @@ static EDITS: Mutex<Vec<(String, Vec<u8>)>> = Mutex::new(Vec::new());
 
 /// The request an extension produced for `target`, if one arrived.
 pub fn take_edit(target: &str) -> Option<Vec<u8>> {
-    let mut edits = EDITS.lock().unwrap();
+    let mut edits = EDITS.lock();
     let at = edits.iter().position(|(t, _)| t == target)?;
     Some(edits.remove(at).1)
 }
 
 fn put_edit(target: &str, request: Vec<u8>) {
-    EDITS.lock().unwrap().push((target.to_string(), request));
+    EDITS.lock().push((target.to_string(), request));
 }
 
-/// Run `work` (calls into extension JVMs) off the UI thread and repaint
-/// when it is done: the UI never waits on a sidecar.
-fn off_ui(ctx: &egui::Context, work: impl FnOnce() + Send + 'static) {
+/// Status lines a background extension action hands the UI. [`drain_status`]
+/// takes them once per frame from `App::ui`.
+static STATUS: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+/// The request last returned by an extension editor. Reading it does not
+/// call the extension.
+static EDITED_SNAPSHOT: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
+const EXT_ACTION_FAILED: &str = "The extension action failed.";
+
+/// Run `work` off the UI thread via [`webprobe_core::util::spawn_named`].
+/// Returns as soon as the worker is started: the caller never waits on
+/// extension IPC. A panic in `work` becomes a status line. `shared.wake()`
+/// runs after `work` so the frame that drains the result is scheduled.
+fn spawn_ext(shared: &Arc<Shared>, name: &'static str, work: impl FnOnce() + Send + 'static) {
+    let shared = Arc::clone(shared);
+    webprobe_core::util::spawn_named(name, move || {
+        if std::panic::catch_unwind(std::panic::AssertUnwindSafe(work)).is_err() {
+            STATUS.lock().push(EXT_ACTION_FAILED.to_string());
+        }
+        shared.wake();
+    });
+}
+
+/// Status lines queued since the last drain, oldest first.
+pub(crate) fn drain_status() -> Vec<String> {
+    std::mem::take(&mut *STATUS.lock())
+}
+
+/// Latest request an extension editor produced, without an IPC round-trip.
+/// The live UI reads the per-target queue ([`take_edit`]); this snapshot is
+/// what the tests assert, so it is not part of the binary.
+#[cfg(test)]
+pub(crate) fn cached_edited_request() -> Option<Vec<u8>> {
+    EDITED_SNAPSHOT.lock().clone()
+}
+
+fn remember_edited(target: &str, raw: Vec<u8>) {
+    *EDITED_SNAPSHOT.lock() = Some(raw.clone());
+    put_edit(target, raw);
+}
+
+/// Menu, hotkey and editor IPC off the UI thread. `shared.wake()` schedules
+/// the frame that applies the result; `ctx.request_repaint()` covers a wake
+/// that fell inside the coalesce window.
+fn off_ui(shared: &Arc<Shared>, ctx: &egui::Context, work: impl FnOnce() + Send + 'static) {
     let ctx = ctx.clone();
-    webprobe_core::util::spawn_contained("ext_menu", move || {
+    spawn_ext(shared, "ext-menu", move || {
         work();
+        ctx.request_repaint();
+    });
+}
+
+/// Offer the message to extension editors on a worker. The summary is a
+/// status line drained by the UI; this function does not wait for it.
+pub(crate) fn dispatch_open_in_editors(
+    shared: &Arc<Shared>,
+    ctx: &egui::Context,
+    msg: MenuMessage,
+    tool: String,
+) {
+    let ctx = ctx.clone();
+    let shared_bg = Arc::clone(shared);
+    spawn_ext(shared, "ext-editors", move || {
+        let text = open_in_editors(&shared_bg, &msg, &tool);
+        STATUS.lock().push(text);
+        ctx.request_repaint();
+    });
+}
+
+/// Read an extension editor's request on a worker. The UI takes the result
+/// with [`take_edit`] and never waits on the extension's `ask` / `call`.
+pub(crate) fn dispatch_edited_request(shared: &Arc<Shared>, ctx: &egui::Context, target: String) {
+    let ctx = ctx.clone();
+    let shared_bg = Arc::clone(shared);
+    spawn_ext(shared, "ext-edited", move || {
+        match edited_request(&shared_bg) {
+            Some(raw) => remember_edited(&target, raw),
+            None => STATUS
+                .lock()
+                .push("No extension editor has changed the request.".to_string()),
+        }
+        ctx.request_repaint();
+    });
+}
+
+/// `hooks.refresh_tab` (process extensions: blocking `fetch_tab`) off the UI
+/// thread. `tab_content` stays on the previous snapshot until the worker
+/// stores the reply. `busy` clears however the worker ends, then
+/// `shared.wake()` schedules the frame that reads the new snapshot.
+pub(crate) fn refresh_tab_off_ui(
+    hooks: Arc<dyn ProxyHooks>,
+    busy: Arc<AtomicBool>,
+    shared: Arc<Shared>,
+    ctx: egui::Context,
+) {
+    spawn_ext(&shared, "ext-tab", move || {
+        struct ClearOnExit(Arc<AtomicBool>);
+        impl Drop for ClearOnExit {
+            fn drop(&mut self) {
+                self.0.store(false, Ordering::SeqCst);
+            }
+        }
+        let _clear = ClearOnExit(busy);
+        hooks.refresh_tab();
         ctx.request_repaint();
     });
 }
@@ -55,12 +155,85 @@ pub fn message_of(e: &HistEntry) -> MenuMessage {
     }
 }
 
+/// The menu context of a WebSockets history row (Montoya
+/// `WebSocketContextMenuEvent`). The invocation is `WEBSOCKET_HISTORY:client`
+/// or `:server` for the message's direction; the one message carries the
+/// connection's upgrade request as `request` and the message payload as
+/// `response`.
+/// Host, port and TLS flag of a WebSockets history row. A connection the
+/// proxy has seen, live or closed since this session began, knows its TLS flag
+/// and port; a row with no record of one (loaded from a project) has only
+/// "host:port", where port 443 is taken to mean TLS (a guess, plain ws://
+/// on 443 is rare) and no port means 80.
+fn ws_menu_service(live: Option<(bool, u16)>, row_host: &str) -> (String, u16, bool) {
+    let default = if live.is_some_and(|l| l.0) { 443 } else { 80 };
+    let (host, port) = webprobe_core::net::split_h_p(row_host, default);
+    let port = match live {
+        Some((_, p)) if p != 0 => p,
+        _ => port,
+    };
+    let tls = live.map_or(port == 443, |l| l.0);
+    (host, port, tls)
+}
+
+pub fn ws_menu_context(shared: &Shared, e: &webprobe_core::net::WsEntry) -> MenuContext {
+    // Live or closed: a closed socket keeps its TLS flag and port (#998).
+    let live = shared.ws.service_of(e.socket);
+    let (host, port, tls) = ws_menu_service(live, &e.host);
+    let upgrade = shared.ws.history.with_rows(|rows| {
+        rows.iter()
+            .find(|r| {
+                r.socket == e.socket
+                    && e.socket != 0
+                    && r.direction == "handshake"
+                    && r.opcode == "request"
+            })
+            .map(|r| r.payload.to_vec())
+    });
+    // The handshake row was evicted: the connection's own record of its
+    // upgrade request, live or closed (#650 item 6). Only a row the
+    // connection records no longer cover (a reopened project) gets the
+    // stand-in below.
+    let upgrade = upgrade.or_else(|| {
+        (e.socket != 0)
+            .then(|| shared.ws.upgrade_of(e.socket))
+            .flatten()
+    });
+    let upgrade = upgrade.unwrap_or_else(|| {
+        format!(
+            "GET / HTTP/1.1\r\nHost: {}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Version: 13\r\n\r\n",
+            e.host
+        )
+        .into_bytes()
+    });
+    let side = if e.direction == "client -> server" {
+        "client"
+    } else {
+        "server"
+    };
+    MenuContext {
+        tool: "Proxy".into(),
+        invocation: format!("WEBSOCKET_HISTORY:{side}"),
+        messages: vec![MenuMessage {
+            request: upgrade,
+            response: Some(e.payload.to_vec()),
+            service: webprobe_core::ext_host::HttpService::new(&host, port, tls),
+        }],
+        editor: None,
+    }
+}
+
 fn key(ctx: &MenuContext) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();
     for m in &ctx.messages {
         m.request.hash(&mut h);
         m.response.hash(&mut h);
+        // The target too: the same bytes sent to another host, port or
+        // scheme are another menu (#997).
+        m.service.host.hash(&mut h);
+        m.service.port.hash(&mut h);
+        m.service.secure.hash(&mut h);
     }
     format!(
         "{}|{}|{:?}|{}",
@@ -73,7 +246,7 @@ fn key(ctx: &MenuContext) -> String {
 
 /// The extensions' items for this menu (asked once per opened menu, on a
 /// worker thread); `None` while they are on their way.
-fn items(ui: &egui::Ui, shared: &Shared, ctx: &MenuContext) -> Option<Found> {
+fn items(ui: &egui::Ui, shared: &Arc<Shared>, ctx: &MenuContext) -> Option<Found> {
     let k = key(ctx);
     let slot = CACHE.with(|c| {
         c.borrow()
@@ -82,7 +255,7 @@ fn items(ui: &egui::Ui, shared: &Shared, ctx: &MenuContext) -> Option<Found> {
             .map(|(_, s)| Arc::clone(s))
     });
     if let Some(slot) = slot {
-        return slot.lock().unwrap().clone();
+        return slot.lock().clone();
     }
     let exts: Vec<_> = webprobe_core::ext_host::active_hooks(shared)
         .into_iter()
@@ -90,10 +263,10 @@ fn items(ui: &egui::Ui, shared: &Shared, ctx: &MenuContext) -> Option<Found> {
         .collect();
     let slot: Slot = Arc::new(Mutex::new(None));
     if exts.is_empty() {
-        *slot.lock().unwrap() = Some(Vec::new());
+        *slot.lock() = Some(Vec::new());
     } else {
         let (fill, ctx) = (Arc::clone(&slot), ctx.clone());
-        off_ui(ui.ctx(), move || {
+        off_ui(shared, ui.ctx(), move || {
             let found: Found = exts
                 .into_iter()
                 .map(|e| {
@@ -102,19 +275,19 @@ fn items(ui: &egui::Ui, shared: &Shared, ctx: &MenuContext) -> Option<Found> {
                 })
                 .filter(|(_, items)| !items.is_empty())
                 .collect();
-            *fill.lock().unwrap() = Some(found);
+            *fill.lock() = Some(found);
         });
     }
     CACHE.with(|c| *c.borrow_mut() = Some((k, Arc::clone(&slot))));
 
-    slot.lock().unwrap().clone()
+    slot.lock().clone()
 }
 
 /// Draw "Extensions > <extension> > items". A chosen item runs on a worker
 /// thread; a request it sets arrives through [`take_edit`] for `target`
 /// (None: the menu's messages are read-only). Nothing is drawn when no
 /// extension adds items.
-pub fn submenu(ui: &mut egui::Ui, shared: &Shared, ctx: &MenuContext, target: Option<&str>) {
+pub fn submenu(ui: &mut egui::Ui, shared: &Arc<Shared>, ctx: &MenuContext, target: Option<&str>) {
     let Some(found) = items(ui, shared, ctx) else {
         ui.separator();
         ui.add_enabled(false, egui::Button::new("Extensions (loading...)"));
@@ -131,7 +304,7 @@ pub fn submenu(ui: &mut egui::Ui, shared: &Shared, ctx: &MenuContext, target: Op
                     if ui.button(&it.label).clicked() {
                         let (ext, id, target) =
                             (Arc::clone(ext), it.id.clone(), target.map(str::to_string));
-                        off_ui(ui.ctx(), move || {
+                        off_ui(shared, ui.ctx(), move || {
                             let outcome: MenuOutcome = ext.invoke_menu_item(&id);
                             if let (Some(t), Some(r)) = (target, outcome.request) {
                                 put_edit(&t, r);
@@ -144,6 +317,72 @@ pub fn submenu(ui: &mut egui::Ui, shared: &Shared, ctx: &MenuContext, target: Op
             });
         }
     });
+}
+
+/// The keys of an extension hotkey (`Ctrl+Shift+U`) as a shortcut; `None`
+/// when they do not name one key this app knows.
+fn shortcut(keys: &str) -> Option<egui::KeyboardShortcut> {
+    let chord = webprobe_core::ext_host::hotkey_chord(keys)?;
+    let key = egui::Key::from_name(&chord.key)?;
+    let mut modifiers = egui::Modifiers::NONE;
+    if chord.ctrl {
+        modifiers |= egui::Modifiers::CTRL;
+    }
+    if chord.shift {
+        modifiers |= egui::Modifiers::SHIFT;
+    }
+    if chord.alt {
+        modifiers |= egui::Modifiers::ALT;
+    }
+    if chord.meta {
+        modifiers |= egui::Modifiers::MAC_CMD;
+    }
+    Some(egui::KeyboardShortcut::new(modifiers, key))
+}
+
+/// Hotkeys Montoya extensions registered for `context` (a `HotKeyContext`
+/// name) or for no context. Call on every frame the context is live: its
+/// editor has the keyboard, or its table is the one in use. A pressed
+/// hotkey runs its handler on a worker thread with the message `make`
+/// gives (asked only when a hotkey was pressed); a request the handler
+/// sets arrives through [`take_edit`] for `target` (None: the message is
+/// read-only).
+pub fn hotkeys(
+    ui: &egui::Ui,
+    shared: &Arc<Shared>,
+    context: &str,
+    target: Option<&str>,
+    make: impl FnOnce() -> Option<MenuContext>,
+) {
+    let mut make = Some(make);
+    let mut message: Option<MenuContext> = None;
+    for ext in webprobe_core::ext_host::active_hooks(shared) {
+        let keys = ext.ui().map(|u| u.hotkeys).unwrap_or_default();
+        for key in keys
+            .iter()
+            .filter(|k| k.context.is_empty() || k.context == context)
+        {
+            let Some(shortcut) = shortcut(&key.keys) else {
+                continue;
+            };
+            if !ui.input_mut(|i| i.consume_shortcut(&shortcut)) {
+                continue;
+            }
+            if let Some(make) = make.take() {
+                message = make();
+            }
+            let Some(ctx) = message.clone() else {
+                continue;
+            };
+            let (ext, id, target) = (Arc::clone(&ext), key.id.clone(), target.map(str::to_string));
+            off_ui(shared, ui.ctx(), move || {
+                let outcome: MenuOutcome = ext.invoke_hotkey(&id, &ctx);
+                if let (Some(t), Some(r)) = (target, outcome.request) {
+                    put_edit(&t, r);
+                }
+            });
+        }
+    }
 }
 
 /// "Extension editors" items of a request editor's menu, when a loaded
@@ -171,40 +410,35 @@ pub fn editor_items(
             .button("Open this message in extension editors")
             .clicked()
         {
-            let (shared, msg, tool) = (Arc::clone(shared), msg.clone(), tool.to_string());
-            off_ui(ui.ctx(), move || {
-                crate::feedback::toast(
-                    crate::feedback::Level::Info,
-                    open_in_editors(&shared, &msg, &tool),
-                )
-            });
+            dispatch_open_in_editors(shared, ui.ctx(), msg.clone(), tool.to_string());
             ui.close();
         }
         if ui
             .button("Use the request edited in an extension editor")
             .clicked()
         {
-            let (shared, target) = (Arc::clone(shared), target.to_string());
-            off_ui(ui.ctx(), move || match edited_request(&shared) {
-                Some(r) => put_edit(&target, r),
-                None => crate::feedback::toast(
-                    crate::feedback::Level::Info,
-                    "No extension editor has changed the request.",
-                ),
-            });
+            dispatch_edited_request(shared, ui.ctx(), target.to_string());
             ui.close();
         }
     });
 }
 
 /// Offer a message to every extension editor; a summary for a toast.
+///
+/// Blocks on each extension's editor IPC. The UI calls
+/// [`dispatch_open_in_editors`] instead, which runs this on a worker.
 pub fn open_in_editors(shared: &Shared, msg: &MenuMessage, tool: &str) -> String {
     let exts = webprobe_core::ext_host::active_hooks(shared);
     let mut shown = Vec::new();
     let mut idle = 0;
     for e in exts {
         if let Some(u) = e.ui() {
-            if u.request_editors + u.response_editors == 0 {
+            let count = if tool.starts_with("WEBSOCKET_HISTORY") {
+                u.ws_editors
+            } else {
+                u.request_editors + u.response_editors
+            };
+            if count == 0 {
                 continue;
             }
             for t in e.open_in_editors(msg, tool) {
@@ -228,9 +462,289 @@ pub fn open_in_editors(shared: &Shared, msg: &MenuMessage, tool: &str) -> String
 }
 
 /// The first request an extension editor changed.
+///
+/// Blocks on the extension. The UI calls [`dispatch_edited_request`], which
+/// runs this on a worker; the frame reads the result with [`take_edit`].
 pub fn edited_request(shared: &Shared) -> Option<Vec<u8>> {
     let exts = webprobe_core::ext_host::active_hooks(shared);
     exts.iter()
         .filter(|e| e.ui().is_some_and(|u| u.request_editors > 0))
         .find_map(|e| e.edited_request())
+}
+
+/// "Open in extension editors" for a WebSockets history row, when a loaded
+/// extension registered a WebSocket message editor.
+pub fn ws_editor_item(ui: &mut egui::Ui, shared: &Arc<Shared>, ctx: &MenuContext) {
+    let any = webprobe_core::ext_host::active_hooks(shared)
+        .iter()
+        .any(|e| e.ui().is_some_and(|u| u.ws_editors > 0));
+    if !any {
+        return;
+    }
+    if let Some(msg) = ctx.messages.first()
+        && ui.button("Open in extension editors").clicked()
+    {
+        dispatch_open_in_editors(shared, ui.ctx(), msg.clone(), ctx.invocation.clone());
+        ui.close();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::{Condvar, Mutex as StdMutex};
+    use std::time::{Duration, Instant};
+
+    fn lock_tests() -> std::sync::MutexGuard<'static, ()> {
+        static LOCK: StdMutex<()> = StdMutex::new(());
+        LOCK.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// #667: a live ws:// connection on port 443 is not TLS; a closed
+    /// connection's row falls back to the port.
+    #[test]
+    fn ws_menu_service_trusts_the_live_tls_flag() {
+        assert_eq!(
+            ws_menu_service(Some((false, 443)), "h.test:443"),
+            ("h.test".to_string(), 443, false)
+        );
+        assert_eq!(
+            ws_menu_service(Some((true, 8443)), "h.test:8443"),
+            ("h.test".to_string(), 8443, true)
+        );
+        assert_eq!(
+            ws_menu_service(None, "h.test:443"),
+            ("h.test".to_string(), 443, true)
+        );
+        assert_eq!(
+            ws_menu_service(None, "h.test"),
+            ("h.test".to_string(), 80, false)
+        );
+    }
+
+    /// #997: the same message to another host, port or TLS setting is another
+    /// menu, so the cache does not hand one target's items to another.
+    #[test]
+    fn menu_key_tells_targets_apart() {
+        let ctx = |host: &str, port: u16, secure: bool| MenuContext {
+            tool: "Proxy".into(),
+            invocation: "WEBSOCKET_HISTORY:client".into(),
+            messages: vec![MenuMessage {
+                request: b"GET /chat HTTP/1.1\r\n\r\n".to_vec(),
+                response: Some(b"hi".to_vec()),
+                service: webprobe_core::ext_host::HttpService::new(host, port, secure),
+            }],
+            editor: None,
+        };
+        let base = key(&ctx("a.test", 80, false));
+        assert_eq!(base, key(&ctx("a.test", 80, false)));
+        assert_ne!(base, key(&ctx("b.test", 80, false)), "host");
+        assert_ne!(base, key(&ctx("a.test", 8080, false)), "port");
+        assert_ne!(base, key(&ctx("a.test", 80, true)), "TLS");
+    }
+
+    struct Gate {
+        ready: StdMutex<bool>,
+        cv: Condvar,
+    }
+
+    impl Gate {
+        fn new() -> Arc<Self> {
+            Arc::new(Self {
+                ready: StdMutex::new(false),
+                cv: Condvar::new(),
+            })
+        }
+
+        fn signal(&self) {
+            let mut guard = self.ready.lock().unwrap();
+            *guard = true;
+            self.cv.notify_all();
+        }
+
+        fn wait(&self) {
+            let guard = self.ready.lock().unwrap();
+            let (guard, result) = self
+                .cv
+                .wait_timeout_while(guard, Duration::from_secs(2), |ready| !*ready)
+                .unwrap();
+            assert!(!result.timed_out() && *guard, "gate was not opened");
+        }
+    }
+
+    struct BlockingTab {
+        entered: Arc<Gate>,
+        release: Arc<Gate>,
+        text: StdMutex<String>,
+    }
+
+    impl ProxyHooks for BlockingTab {
+        fn extension_name(&self) -> &str {
+            "blocking-tab"
+        }
+        fn refresh_tab(&self) {
+            self.entered.signal();
+            self.release.wait();
+            *self.text.lock().unwrap() = "fresh".into();
+        }
+        fn tab_content(&self) -> String {
+            self.text.lock().unwrap().clone()
+        }
+    }
+
+    fn shared_with_waker() -> (Arc<Shared>, Arc<std::sync::atomic::AtomicUsize>) {
+        let shared = Shared::in_memory();
+        let wakes = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&wakes);
+        shared.set_waker(Arc::new(move || {
+            count.fetch_add(1, Ordering::SeqCst);
+        }));
+        (shared, wakes)
+    }
+
+    #[test]
+    fn status_dispatch_returns_before_ipc_and_delivers_on_drain() {
+        let _guard = lock_tests();
+        let _ = drain_status();
+        let (shared, wakes) = shared_with_waker();
+        let release = Gate::new();
+        let entered = Gate::new();
+        let release_bg = Arc::clone(&release);
+        let entered_bg = Arc::clone(&entered);
+        let started = Instant::now();
+        spawn_ext(&shared, "ext-ipc-test", move || {
+            entered_bg.signal();
+            release_bg.wait();
+            STATUS
+                .lock()
+                .push("Opened in the extension window: Demo".into());
+        });
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "dispatch blocked the caller for {}ms",
+            started.elapsed().as_millis()
+        );
+        entered.wait();
+        assert!(
+            drain_status().is_empty(),
+            "status delivered while the extension call was still in flight"
+        );
+        assert_eq!(
+            wakes.load(Ordering::SeqCst),
+            0,
+            "woke before the call finished"
+        );
+        release.signal();
+        assert!(webprobe_core::util::wait_for_workers(
+            |name| name == "ext-ipc-test",
+            Duration::from_secs(2)
+        ));
+        assert_eq!(
+            drain_status(),
+            vec!["Opened in the extension window: Demo".to_string()]
+        );
+        assert!(
+            wakes.load(Ordering::SeqCst) >= 1,
+            "shared.wake() was not called"
+        );
+    }
+
+    #[test]
+    fn edited_request_refresh_keeps_the_cached_snapshot_until_ipc_finishes() {
+        let _guard = lock_tests();
+        let _ = drain_status();
+        let (shared, wakes) = shared_with_waker();
+        assert!(cached_edited_request().is_none());
+        let release = Gate::new();
+        let entered = Gate::new();
+        let release_bg = Arc::clone(&release);
+        let entered_bg = Arc::clone(&entered);
+        let raw = b"GET /edited HTTP/1.1\r\n\r\n".to_vec();
+        let started = Instant::now();
+        let raw_bg = raw.clone();
+        spawn_ext(&shared, "ext-edited-test", move || {
+            entered_bg.signal();
+            release_bg.wait();
+            remember_edited("Repeater:7", raw_bg);
+        });
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "edited-request dispatch blocked the caller for {}ms",
+            started.elapsed().as_millis()
+        );
+        entered.wait();
+        assert!(
+            cached_edited_request().is_none(),
+            "snapshot updated while the extension call was still in flight"
+        );
+        release.signal();
+        assert!(webprobe_core::util::wait_for_workers(
+            |name| name == "ext-edited-test",
+            Duration::from_secs(2)
+        ));
+        assert_eq!(cached_edited_request().as_deref(), Some(raw.as_slice()));
+        assert_eq!(take_edit("Repeater:7").as_deref(), Some(raw.as_slice()));
+        assert!(wakes.load(Ordering::SeqCst) >= 1);
+
+        let (shared, wakes) = shared_with_waker();
+        dispatch_edited_request(&shared, &egui::Context::default(), "Repeater:9".into());
+        assert!(webprobe_core::util::wait_for_workers(
+            |name| name == "ext-edited",
+            Duration::from_secs(2)
+        ));
+        assert_eq!(
+            drain_status(),
+            vec!["No extension editor has changed the request.".to_string()]
+        );
+        assert!(
+            wakes.load(Ordering::SeqCst) >= 1,
+            "the empty-editor result did not wake the UI"
+        );
+    }
+
+    #[test]
+    fn tab_refresh_reads_the_cached_snapshot_until_the_background_fetch_finishes() {
+        let _guard = lock_tests();
+        let _ = drain_status();
+        let (shared, wakes) = shared_with_waker();
+        let entered = Gate::new();
+        let release = Gate::new();
+        let tab = Arc::new(BlockingTab {
+            entered: Arc::clone(&entered),
+            release: Arc::clone(&release),
+            text: StdMutex::new(String::new()),
+        });
+        let hooks: Arc<dyn ProxyHooks> = tab.clone();
+        let busy = Arc::new(AtomicBool::new(true));
+        let started = Instant::now();
+        refresh_tab_off_ui(
+            hooks,
+            Arc::clone(&busy),
+            Arc::clone(&shared),
+            egui::Context::default(),
+        );
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "tab refresh blocked the caller for {}ms",
+            started.elapsed().as_millis()
+        );
+        entered.wait();
+        assert!(
+            busy.load(Ordering::SeqCst),
+            "busy cleared before refresh_tab returned"
+        );
+        assert_eq!(tab.tab_content(), "");
+        release.signal();
+        assert!(webprobe_core::util::wait_for_workers(
+            |name| name == "ext-tab",
+            Duration::from_secs(2)
+        ));
+        assert!(!busy.load(Ordering::SeqCst));
+        assert_eq!(tab.tab_content(), "fresh");
+        assert!(
+            wakes.load(Ordering::SeqCst) >= 1,
+            "tab refresh did not wake the UI"
+        );
+    }
 }

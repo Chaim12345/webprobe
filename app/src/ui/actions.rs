@@ -15,28 +15,46 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
         "send_to_repeater" if app.tab == Tab::Repeater => repeater_tab_to_new_tab(app),
         "send_to_intruder" if app.tab == Tab::Repeater => repeater_tab_to_intruder(app),
         "send_to_repeater" => {
-            if app.history_sel.is_none() {
+            if app.hist.sel.is_none() {
                 feedback::toast(feedback::Level::Warn, "Select a history entry first");
             }
             send_history_to_repeater(app);
         }
         "send_to_intruder" => {
-            if app.history_sel.is_none() {
+            if app.hist.sel.is_none() {
                 feedback::toast(feedback::Level::Warn, "Select a history entry first");
             }
             send_history_to_intruder(app);
         }
+        // Ctrl+O, as the context menus show it: the Repeater tab's request
+        // and response, or the selected history item.
+        "send_to_organizer" if app.tab == Tab::Repeater => {
+            let item = current_repeater_exchange(app);
+            if let Some((req, resp)) = item {
+                let first = req.lines().next().unwrap_or("").to_string();
+                let organizer_slot = app.shared.organizer();
+                let mut org = organizer_slot.lock();
+                let id = org.add(&first, "", &req, &resp, util::now_secs());
+                org.set_tool(id, "Repeater");
+                drop(org);
+                feedback::toast(feedback::Level::Success, "Sent to Organizer");
+            }
+        }
+        "send_to_organizer" => match app.hist.sel.and_then(|id| app.shared.history.get(id)) {
+            Some(e) => bulk_history_command(app, &[e], "organizer"),
+            None => feedback::toast(feedback::Level::Warn, "Select a history entry first"),
+        },
         "forward_intercepted_proxy_message" => {
             // The message on screen, with its edits (Burp forwards the selection).
-            let done = app.intercept_cur.take().is_some_and(|id| {
-                net::intercept_release(&app.shared, id, false, Some(app.intercept_text.clone()))
+            let done = app.icpt.cur.take().is_some_and(|id| {
+                net::intercept_release(&app.shared, id, false, Some(app.icpt.text.clone()))
             });
             if !done {
                 net::intercept_forward(&app.shared, false);
             }
         }
         "toggle_proxy_interception" => {
-            let now = !app.shared.intercept_on.load(Ordering::SeqCst);
+            let now = !app.shared.intercept.on.load(Ordering::SeqCst);
             set_intercept(app, now);
             app.shared.log(if now {
                 "Interception enabled (Ctrl+T)"
@@ -56,12 +74,68 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
         "switch_to_proxy" => app.tab = Tab::Proxy,
         "switch_to_intruder" => app.tab = Tab::Intruder,
         "switch_to_repeater" => app.tab = Tab::Repeater,
+        // Convert the selection of the focused message editor.
+        "editor_url_decode"
+        | "editor_url_encode_key_characters"
+        | "editor_html_decode"
+        | "editor_html_encode_key_characters"
+        | "editor_base64_decode"
+        | "editor_base64_encode" => {
+            use crate::msgpane::{EditorCommand, Transform as T};
+            crate::msgpane::request_command(Some(EditorCommand::Convert(match def.id {
+                "editor_url_decode" => T::UrlDecode,
+                "editor_url_encode_key_characters" => T::UrlEncodeKey,
+                "editor_html_decode" => T::HtmlDecode,
+                "editor_html_encode_key_characters" => T::HtmlEncodeKey,
+                "editor_base64_decode" => T::Base64Decode,
+                _ => T::Base64Encode,
+            })));
+        }
+        // The assistant: nothing is sent until the user presses Send there.
+        "explain_this" => {
+            crate::msgpane::request_command(Some(crate::msgpane::EditorCommand::Explain))
+        }
+        "open_burp_at" => app.tab = Tab::BurpAi,
+        "send_to_burp_at" if app.tab == Tab::Repeater => {
+            if let Some((req, resp)) = current_repeater_exchange(app) {
+                let resp = (!resp.is_empty()).then(|| resp.into_bytes());
+                app.ai.input = crate::ai::explain_prompt(req.as_bytes(), resp.as_deref());
+                app.tab = Tab::BurpAi;
+            }
+        }
+        "send_to_burp_at" => match app.hist.sel.and_then(|id| app.shared.history.get(id)) {
+            Some(e) => {
+                app.ai.input = crate::ai::explain_prompt(
+                    &request_for_tools(&e.req_raw).into_bytes(),
+                    e.resp_raw.as_deref(),
+                );
+                app.tab = Tab::BurpAi;
+            }
+            None => feedback::toast(feedback::Level::Warn, "Select a history entry first"),
+        },
+        "editor_copy_prettified" => {
+            crate::msgpane::request_command(Some(crate::msgpane::EditorCommand::CopyPrettified))
+        }
+        "editor_delete_line" => {
+            crate::msgpane::request_command(Some(crate::msgpane::EditorCommand::DeleteLine))
+        }
+        "editor_search" => {
+            crate::msgpane::request_command(Some(crate::msgpane::EditorCommand::Search))
+        }
+        "editor_go_to_previous_search_match" => {
+            crate::msgpane::request_command(Some(crate::msgpane::EditorCommand::SearchPrevious))
+        }
+        "editor_go_to_next_search_match" => {
+            crate::msgpane::request_command(Some(crate::msgpane::EditorCommand::SearchNext))
+        }
+        "switch_to_logger" => app.tab = Tab::Logger,
+        "switch_to_organizer" => app.tab = Tab::Organizer,
         "go_to_previous_tab" => cycle_tab(app, -1),
         "go_to_next_tab" => cycle_tab(app, 1),
         "open_command_palette" => {
-            app.palette.open = true;
-            app.palette.query.clear();
-            app.palette.sel = 0;
+            app.shell.palette.open = true;
+            app.shell.palette.query.clear();
+            app.shell.palette.sel = 0;
         }
         _ => feedback::toast(
             feedback::Level::Info,
@@ -72,12 +146,14 @@ pub(crate) fn run_shortcut(app: &mut App, idx: usize) {
 
 /// Burp's Ctrl+Minus / Ctrl+Equals walk the tab strip in its own order.
 pub(crate) fn cycle_tab(app: &mut App, delta: i32) {
-    let Some(pos) = TABS.iter().position(|(_, t)| *t == app.tab) else {
+    // Next and previous follow the bar as the user ordered it.
+    let order = app.shell.tab_order.indices(TABS.len());
+    let Some(pos) = order.iter().position(|i| TABS[*i].1 == app.tab) else {
         return;
     };
     let n = TABS.len() as i32;
     let next = (pos as i32 + delta).rem_euclid(n) as usize;
-    app.tab = TABS[next].1;
+    app.tab = TABS[order[next]].1;
 }
 
 /// A context-menu item rendered as a full-width button: closes the menu on
@@ -101,8 +177,9 @@ pub(crate) fn menu_action(ui: &mut Ui, label: &str) -> bool {
 /// Run the light active scan on one history entry (shared by the scanner
 /// button and the history context menu): one Collaborator payload per URL
 /// parameter for the OOB family, plus two per parameter for Burp's SMTP
-/// header injection check when a public Collaborator is active (Burp runs
-/// that check only with Collaborator enabled, burp.Zgcg).
+/// header injection check when a Collaborator server or the local SMTP
+/// listener is active (Burp runs that check only with Collaborator enabled,
+/// burp.Zgcg).
 pub(crate) fn run_active_scan_on(app: &mut App, e: &net::HistEntry) {
     let parts = util::parse_http(&e.req_raw);
     let names: Vec<String> = scan::query_params(&parts.path)
@@ -112,16 +189,23 @@ pub(crate) fn run_active_scan_on(app: &mut App, e: &net::HistEntry) {
     let oob: Vec<(String, String, String)> = scan::oob_slots(&app.shared, &e.req_raw)
         .iter()
         .map(|name| {
-            let p = app.collab_state.generate_payload();
-            (name.clone(), p.token, p.dns_name)
+            let payload = app.collab_state.lock().generate_payload();
+            (name.clone(), payload.token, payload.dns_name)
         })
         .collect();
-    let smtp: Vec<scan::SmtpOob> = if app.collab_state.remote_server().is_some() {
+    // Mail reaches a payload through a Collaborator server or the local
+    // SMTP listener (F-05, #1299).
+    let mail = {
+        let collab = app.collab_state.lock();
+        collab.remote_server().is_some() || collab.smtp.is_running()
+    };
+    let smtp: Vec<scan::SmtpOob> = if mail {
         names
             .iter()
             .map(|name| {
-                let a = app.collab_state.generate_payload();
-                let b = app.collab_state.generate_payload();
+                let mut collab = app.collab_state.lock();
+                let a = collab.generate_payload();
+                let b = collab.generate_payload();
                 scan::SmtpOob {
                     param: name.clone(),
                     simple: (a.token, a.dns_name),
@@ -198,23 +282,8 @@ pub(crate) fn links_in_response(e: &net::HistEntry) -> String {
     links.join("\n")
 }
 
-/// The request as Burp hands it to Repeater/Intruder: origin form, without
-/// the hop-by-hop Proxy-Connection header the browser sent to the proxy.
-pub(crate) fn request_for_tools(raw: &[u8]) -> String {
-    let req = String::from_utf8_lossy(&util::origin_form(raw)).into_owned();
-    let (head, body) = match req.find("\r\n\r\n") {
-        Some(i) => (&req[..i], &req[i..]),
-        None => (req.as_str(), ""),
-    };
-    let kept: Vec<&str> = head
-        .split("\r\n")
-        .filter(|l| !l.to_ascii_lowercase().starts_with("proxy-connection:"))
-        .collect();
-    format!("{}{}", kept.join("\r\n"), body)
-}
-
 pub fn send_history_to_repeater(app: &mut App) {
-    let Some(id) = app.history_sel else { return };
+    let Some(id) = app.hist.sel else { return };
     let entry = app.shared.history.get(id);
     if let Some(e) = entry {
         send_entry_to_repeater(app, &e);
@@ -223,15 +292,19 @@ pub fn send_history_to_repeater(app: &mut App) {
 
 /// Open a new Repeater tab holding `e`'s request (history and Logger menus).
 pub(crate) fn send_entry_to_repeater(app: &mut App, e: &net::HistEntry) {
-    let mut reps = app.shared.repeaters.lock().unwrap();
     let id = app.shared.rep.new_tab_id();
+    let request = request_for_tools(&e.req_raw);
+    // AR-09: the tab keeps the bytes of a binary body just remembered for
+    // it, before another entry with the same text is sent here.
+    app.repeater.capture_body(id, &request);
+    let mut reps = app.shared.repeaters.lock();
     reps.push(net::RepTab {
         id,
         name: id.to_string(),
         host: e.host.clone(),
         port: e.port,
         https: e.https,
-        request: request_for_tools(&e.req_raw),
+        request,
         // Burp opens a new Repeater tab with no response until Send.
         response: None,
         result_line: String::new(),
@@ -246,9 +319,21 @@ pub(crate) fn send_entry_to_repeater(app: &mut App, e: &net::HistEntry) {
 
 /// The selected Repeater tab's (request, https, host, port).
 pub(crate) fn current_repeater(app: &App) -> Option<(String, bool, String, u16)> {
-    let reps = app.shared.repeaters.lock().unwrap();
+    let reps = app.shared.repeaters.lock();
     let r = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)))?;
     Some((r.request.clone(), r.https, r.host.clone(), r.port))
+}
+
+/// The selected Repeater tab's request and response text ("" before Send).
+fn current_repeater_exchange(app: &App) -> Option<(String, String)> {
+    let reps = app.shared.repeaters.lock();
+    let r = reps.get(app.repeater.sel.min(reps.len().saturating_sub(1)))?;
+    let resp = r
+        .response
+        .as_ref()
+        .map(|b| String::from_utf8_lossy(b).into_owned())
+        .unwrap_or_default();
+    Some((r.request.clone(), resp))
 }
 
 pub(crate) fn repeater_tab_to_intruder(app: &mut App) {
@@ -259,8 +344,9 @@ pub(crate) fn repeater_tab_to_intruder(app: &mut App) {
         feedback::toast(feedback::Level::Warn, "The Repeater tab has no request");
         return;
     }
-    app.intr_req = req;
-    app.intr_https = https;
+    app.intr.tab_for_send(None);
+    app.intr.req = req;
+    app.intr.https = https;
     app.tab = Tab::Intruder;
 }
 
@@ -268,7 +354,7 @@ pub(crate) fn repeater_tab_to_new_tab(app: &mut App) {
     let Some((request, https, host, port)) = current_repeater(app) else {
         return;
     };
-    let mut reps = app.shared.repeaters.lock().unwrap();
+    let mut reps = app.shared.repeaters.lock();
     let id = app.shared.rep.new_tab_id();
     reps.push(net::RepTab {
         id,
@@ -288,34 +374,44 @@ pub(crate) fn repeater_tab_to_new_tab(app: &mut App) {
 }
 
 pub fn send_history_to_intruder(app: &mut App) {
-    let Some(id) = app.history_sel else { return };
+    let Some(id) = app.hist.sel else { return };
     if let Some(e) = app.shared.history.get(id) {
         send_entry_to_intruder(app, &e);
     }
 }
 
 pub(crate) fn send_entry_to_intruder(app: &mut App, e: &net::HistEntry) {
-    app.intr_req = request_for_tools(&e.req_raw);
-    app.intr_https = e.https;
+    // #663: a new tab unless the current one is still empty, as in Burp.
+    app.intr.tab_for_send(None);
+    app.intr.req = request_for_tools(&e.req_raw);
+    app.intr.https = e.https;
     app.tab = Tab::Intruder;
 }
 
 /// Add `e` to the Organizer (history and Logger menus). Returns the toast-free
 /// result so tests can assert on the Organizer contents.
-pub(crate) fn send_entry_to_organizer(app: &mut App, e: &net::HistEntry) {
+pub(crate) fn send_entry_to_organizer(app: &mut App, e: &net::HistEntry, tool: &str) {
     let req_text = String::from_utf8_lossy(&e.req_raw).into_owned();
     let resp_text = e
         .resp_raw
         .as_ref()
         .map(|r| String::from_utf8_lossy(r).into_owned())
         .unwrap_or_default();
-    app.shared.organizer.lock().unwrap().add(
-        &format!("{} {}", e.method, e.path),
-        "",
-        &req_text,
-        &resp_text,
-        util::now_secs(),
-    );
+    {
+        let organizer_slot = app.shared.organizer();
+        let mut org = organizer_slot.lock();
+        let id = org.add_with_service(
+            &format!("{} {}", e.method, e.path),
+            "",
+            &req_text,
+            &resp_text,
+            util::now_secs(),
+            &e.host,
+            e.port,
+            e.https,
+        );
+        org.set_tool(id, tool);
+    }
     app.shared
         .log(&format!("Sent {} {} to Organizer", e.method, e.path));
     feedback::toast(feedback::Level::Success, "Sent to Organizer");
@@ -354,12 +450,8 @@ pub(crate) fn log_row_entry(
 pub(crate) fn logger_command(app: &mut App, e: &net::HistEntry, cmd: &str) {
     match cmd {
         "scope" => {
-            let rule = format!("{}://{}", if e.https { "https" } else { "http" }, e.host);
-            app.shared
-                .scope
-                .lock()
-                .unwrap()
-                .push(net::ScopeRule::include(rule, false));
+            app.shared.scope.lock().add_origin(e.https, &e.host, e.port);
+            webprobe_core::ext_host::scope_changed(&app.shared);
             app.shared.log(&format!("Added {} to target scope", e.host));
         }
         "scan" => run_active_scan_on(app, e),
@@ -375,23 +467,23 @@ pub(crate) fn logger_command(app: &mut App, e: &net::HistEntry, cmd: &str) {
         }
         "intruder" => send_entry_to_intruder(app, e),
         "repeater" => send_entry_to_repeater(app, e),
-        "organizer" => send_entry_to_organizer(app, e),
+        "organizer" => send_entry_to_organizer(app, e, "Logger"),
         "sequencer" => {
             app.sequencer.requests.push(e.clone());
             app.sequencer.req_sel = Some(app.sequencer.requests.len() - 1);
             app.tab = Tab::Sequencer;
         }
         "cmp_req" => {
-            app.comparer.items.push(request_for_tools(&e.req_raw));
+            {
+                let text = request_for_tools(&e.req_raw);
+                app.comparer
+                    .push_bytes(&util::restore_binary_body(text.as_bytes()));
+            }
             app.tab = Tab::Comparer;
         }
         "cmp_resp" => {
-            app.comparer.items.push(
-                e.resp_raw
-                    .as_ref()
-                    .map(|r| String::from_utf8_lossy(r).into_owned())
-                    .unwrap_or_default(),
-            );
+            app.comparer
+                .push_bytes(e.resp_raw.as_deref().unwrap_or_default());
             app.tab = Tab::Comparer;
         }
         _ => {}

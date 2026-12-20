@@ -15,7 +15,7 @@ fn frames(bytes: &[u8]) -> Vec<(u8, Vec<u8>, bool)> {
 }
 
 fn texts(shared: &Shared) -> Vec<(String, String, Vec<u8>)> {
-    shared.ws_history.with_rows(|r| {
+    shared.ws.history.with_rows(|r| {
         r.iter()
             .map(|e| (e.direction.clone(), e.opcode.clone(), e.payload.to_vec()))
             .collect()
@@ -232,7 +232,7 @@ fn permessage_deflate_is_inflated_for_history_and_forwarded_plain() {
 #[test]
 fn match_and_replace_changes_text_and_binary_messages() {
     let shared = Shared::new();
-    shared.ws_rules.lock().unwrap().extend([
+    shared.ws.rules.lock().extend([
         crate::ws_rules::WsRule::new(true, "secret", "XXXXXX"),
         crate::ws_rules::WsRule::new(false, "\u{00ff}", "!"),
     ]);
@@ -265,20 +265,20 @@ fn match_and_replace_changes_text_and_binary_messages() {
         (f[0].1.as_slice(), f[0].2),
         ([0x80, b'!', 0xfe].as_slice(), false)
     );
-    assert!(shared.ws_edited.lock().unwrap().len() == 2);
+    assert!(shared.ws.edited.lock().len() == 2);
 }
 
 #[test]
 fn interception_edits_and_drops_in_both_directions() {
     let shared = Shared::new();
-    shared.intercept_on.store(true, Ordering::SeqCst);
+    shared.intercept.on.store(true, Ordering::SeqCst);
     for to_server in [true, false] {
         let mut st = WsStream::new(&None, 1, None);
         let answer = |reply: Option<String>| {
             let shared = shared.clone();
             std::thread::spawn(move || {
                 loop {
-                    if let Some(item) = shared.queue.lock().unwrap().pop() {
+                    if let Some(item) = shared.intercept.queue.lock().pop() {
                         let _ = item.tx.send(reply);
                         return;
                     }
@@ -312,9 +312,8 @@ fn interception_edits_and_drops_in_both_directions() {
     shared
         .scope
         .lock()
-        .unwrap()
         .push(crate::net::ScopeRule::include("in-scope.test", false));
-    shared.ws_intercept_in_scope.store(true, Ordering::SeqCst);
+    shared.ws.intercept_in_scope.store(true, Ordering::SeqCst);
     let mut st = WsStream::new(&None, 1, None);
     let out = ws_relay_chunk(
         &shared,
@@ -361,4 +360,40 @@ fn both_directions_survive_random_and_mutated_streams() {
             at = end;
         }
     }
+}
+
+/// #1020: an extension frame injected in a direction while the peer's
+/// fragmented message in that direction is incomplete never lands between its
+/// fragments. The relay holds the fragments until the message ends and writes
+/// them together, so on the wire the extension frame comes before the whole
+/// message (or after it), never inside it. The frames written, in order, are
+/// the extension's, then the fragments of the message and its control frame.
+#[test]
+fn an_injected_frame_never_lands_between_a_fragmented_messages_fragments() {
+    let shared = Shared::in_memory();
+    // The peer's stream (client -> server) and the extension's own stream for
+    // that direction, as relay_ws_tls keeps them apart.
+    let mut peer = WsStream::new(&None, 1, None);
+    let mut ext = WsStream::new(&None, 1, None);
+    let mut wire: Vec<u8> = Vec::new();
+    // First fragment arrives: nothing is forwarded yet.
+    let first = build_ws_frame(0x01, b"hel", true);
+    let out = ws_relay_chunk(&shared, "h", &first, &mut peer, true);
+    assert!(out.forward.is_empty(), "the fragment is held");
+    wire.extend(out.forward);
+    // The extension injects a whole frame in the same direction meanwhile.
+    let injected = build_ws_frame(0x81, b"ext", true);
+    let out = ws_relay_chunk(&shared, "h", &injected, &mut ext, true);
+    wire.extend(out.forward);
+    // A control frame between fragments passes at once, then the rest.
+    let mut rest = build_ws_frame(0x89, b"ping!", true);
+    rest.extend(build_ws_frame(0x80, b"lo", true));
+    let out = ws_relay_chunk(&shared, "h", &rest, &mut peer, true);
+    wire.extend(out.forward);
+    let got = frames(&wire);
+    let ops: Vec<u8> = got.iter().map(|f| f.0 & 0x8f).collect();
+    // ext text frame, then ping, then the fragments back to back.
+    assert_eq!(ops, [0x81, 0x89, 0x01, 0x80], "{got:?}");
+    assert_eq!(got[0].1, b"ext");
+    assert_eq!([got[2].1.clone(), got[3].1.clone()].concat(), b"hello");
 }

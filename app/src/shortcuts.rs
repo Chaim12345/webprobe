@@ -17,7 +17,7 @@
 use eframe::egui::{self, Key, Modifiers, RichText, Ui};
 use serde::{Deserialize, Serialize};
 
-use crate::theme::{self, c};
+use crate::theme;
 
 /// How well WebProbe supports a Burp command.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -26,8 +26,6 @@ pub enum Support {
     Wired,
     /// The focused egui text editor already handles it; we must not consume it.
     EditorNative,
-    /// Burp command with no WebProbe equivalent yet.
-    Missing,
 }
 
 pub struct ActionDef {
@@ -75,14 +73,14 @@ pub const ACTIONS: &[ActionDef] = &[
         "Send to Organizer",
         "Send",
         "Ctrl+O",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "explain_this",
         "Explain selected text",
         "Burp AI",
         "Ctrl+E",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "forward_intercepted_proxy_message",
@@ -145,14 +143,14 @@ pub const ACTIONS: &[ActionDef] = &[
         "Go to Logger",
         "Switch tab",
         "Ctrl+Shift+L",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "switch_to_organizer",
         "Go to Organizer",
         "Switch tab",
         "Ctrl+Shift+O",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "go_to_previous_tab",
@@ -188,7 +186,7 @@ pub const ACTIONS: &[ActionDef] = &[
         "Copy prettified",
         "Edit",
         "Ctrl+Alt+C",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "editor_paste",
@@ -223,63 +221,63 @@ pub const ACTIONS: &[ActionDef] = &[
         "Search in editor",
         "Search text",
         "Ctrl+S",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "editor_go_to_previous_search_match",
         "Previous search result in editor",
         "Search text",
         "Ctrl+Comma",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "editor_go_to_next_search_match",
         "Next search result in editor",
         "Search text",
         "Ctrl+Period",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "editor_url_decode",
         "URL-decode",
         "Decode",
         "Ctrl+Shift+U",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "editor_url_encode_key_characters",
         "URL-encode key characters",
         "Encode",
         "Ctrl+U",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "editor_html_decode",
         "HTML-decode",
         "Decode",
         "Ctrl+Shift+H",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "editor_html_encode_key_characters",
         "HTML-encode key characters",
         "Encode",
         "Ctrl+H",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "editor_base64_decode",
         "Base64-decode",
         "Decode",
         "Ctrl+Shift+B",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "editor_base64_encode",
         "Base64-encode",
         "Encode",
         "Ctrl+B",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "editor_backspace_word",
@@ -300,7 +298,7 @@ pub const ACTIONS: &[ActionDef] = &[
         "Delete line",
         "Edit",
         "Ctrl+D",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "editor_go_to_previous_word",
@@ -391,14 +389,14 @@ pub const ACTIONS: &[ActionDef] = &[
         "Send to Burp AI",
         "Burp AI",
         "Ctrl+G",
-        Support::Missing,
+        Support::Wired,
     ),
     a(
         "open_burp_at",
         "Send to Burp AI",
         "Burp AI",
         "Ctrl+Shift+G",
-        Support::Missing,
+        Support::Wired,
     ),
 ];
 
@@ -861,6 +859,10 @@ impl Shortcuts {
     }
 
     pub fn load() -> Self {
+        // --use-defaults (F-11): Burp's "Start with default settings".
+        if std::env::var_os("WEBPROBE_USE_DEFAULTS").is_some() {
+            return Self::with_defaults();
+        }
         match std::fs::read_to_string(Self::config_path()) {
             Ok(text) => Self::from_json(&text),
             Err(_) => Self::with_defaults(),
@@ -1049,26 +1051,24 @@ pub fn palette_ui(
     chosen
 }
 
-const SUPPORT_HINT: &str = "WebProbe does not have this Burp command yet";
-
 /// Dashboard-side hotkey settings panel. Owns the capture handshake so the
 /// table itself stays free of app state.
 pub fn settings_panel(app: &mut crate::App, ui: &mut Ui) {
-    if let Some(idx) = app.hotkey_capture {
+    if let Some(idx) = app.shell.hotkey_capture {
         let label = ACTIONS.get(idx).map(|d| d.label).unwrap_or("command");
         ui.label(
             RichText::new(format!(
                 "Press a new hotkey for \u{201c}{label}\u{201d} — Esc cancels."
             ))
             .size(12.0)
-            .color(c(theme::ORANGE)),
+            .color(theme::accent()),
         );
     }
-    let mut notice = app.hotkey_notice.clone();
-    let pressed = settings_ui(ui, &mut app.shortcuts, &mut notice);
-    app.hotkey_notice = notice;
+    let mut notice = app.shell.hotkey_notice.clone();
+    let pressed = settings_ui(ui, &mut app.shell.shortcuts, &mut notice);
+    app.shell.hotkey_notice = notice;
     if pressed.is_some() {
-        app.hotkey_capture = pressed;
+        app.shell.hotkey_capture = pressed;
     }
     ui.label(
         RichText::new("Hotkeys are user settings: they apply to every project on this machine.")
@@ -1099,7 +1099,7 @@ pub fn settings_ui(
         .color(theme::ink_faint()),
     );
     if let Some(msg) = notice.clone() {
-        ui.label(RichText::new(msg).size(12.0).color(c(theme::BAD)));
+        ui.label(RichText::new(msg).size(12.0).color(crate::theme::bad()));
     }
 
     // 50 rows would push the rest of the dashboard off-screen, so the table
@@ -1126,13 +1126,7 @@ pub fn settings_ui(
                             );
                         }
                         ui.horizontal(|ui| {
-                            let label =
-                                RichText::new(def.label)
-                                    .size(12.0)
-                                    .color(match def.support {
-                                        Support::Missing => theme::ink_hint(),
-                                        _ => theme::ink_dim(),
-                                    });
+                            let label = RichText::new(def.label).size(12.0).color(theme::ink_dim());
                             ui.add_sized([300.0, 20.0], egui::Label::new(label).truncate());
                             let shown = shortcuts
                                 .chord_for(idx)
@@ -1167,13 +1161,6 @@ pub fn settings_ui(
                                 if let Err(e) = shortcuts.save() {
                                     *notice = Some(e);
                                 }
-                            }
-                            if def.support == Support::Missing {
-                                ui.label(
-                                    RichText::new(SUPPORT_HINT)
-                                        .size(12.0)
-                                        .color(theme::ink_hint()),
-                                );
                             }
                         });
                     }
@@ -1317,7 +1304,10 @@ mod tests {
         let mut s = Shortcuts::with_defaults();
         let all = s.palette_rows("");
         assert!(all.iter().all(|&i| ACTIONS[i].support == Support::Wired));
-        assert!(!all.contains(&index_of("switch_to_logger").unwrap()));
+        // What the text editor handles itself is not a palette command.
+        assert!(!all.contains(&index_of("editor_copy").unwrap()));
+        // Every command of Burp's table is either dispatched or the editor's.
+        assert!(all.contains(&index_of("explain_this").unwrap()));
 
         let filtered = s.palette_rows("repeater");
         assert!(

@@ -1,0 +1,2588 @@
+// Split from scan.rs (L5, issue #35). Bodies unchanged; visibility promoted
+// to pub where siblings across the split need access.
+
+use super::*;
+use webprobe_support::diagnostics::{Field, Level};
+
+/// AuditDefaults.json misc_insertion_point_options.max_insertion_points_per_base_request
+pub const MAX_INSERTION_POINTS: usize = crate::scan_config::DEFAULT_MAX_POINTS;
+
+/// CrawlDefaults.json crawl_limits.maximum_unique_locations
+pub const CRAWL_MAX_UNIQUE_LOCATIONS: usize = 1500;
+
+/// Active scan of a stored request. Builds the insertion points under the
+/// scan configuration (Burp's builder, vetoes and cap, see [`audit_points`]),
+/// then on a
+/// worker thread fetches the baseline and runs the check registries of
+/// [`checks`]: every insertion-point check on every point, in registry
+/// order, then the per-request and per-host checks once.
+///
+/// `oob` carries one Collaborator payload per slot of [`oob_slots`]
+/// (slot, token, payload): the payload replaces the value and the
+/// interaction itself is detected asynchronously by
+/// [`match_oob_interactions`] against `Shared::oob_pending`. Burp family:
+/// SCANNER_ACTIVE_CHECKS_EXTERNAL_INTERACTION.
+///
+/// `smtp` carries, per parameter, the two Collaborator ids for Burp's SMTP
+/// header injection check (simple and `>`-enclosed payloads, burp.Zrok).
+/// It is empty unless a public Collaborator (interactsh) is active, as Burp
+/// runs the check only with Collaborator enabled (burp.Zgcg.Zw: Za.Ze()).
+/// #1467 (WebProbe extra): a gRPC request is audited through its JSON view
+/// (`webprobe_support::grpc_view`), so every point check runs against its
+/// protobuf fields; `ScanCtx` turns each request back into gRPC as it is
+/// sent. Without extra checks the request is audited as it is, as Burp does.
+fn grpc_view(shared: &Shared, mut entry: HistEntry) -> HistEntry {
+    if crate::scan_config::run_extra_checks(shared)
+        && let Some(view) = webprobe_support::grpc_view::view_request(&entry.req_raw)
+    {
+        entry.req_raw = view.into();
+    }
+    entry
+}
+
+pub fn start_active_scan(
+    shared: Arc<Shared>,
+    entry: HistEntry,
+    oob: &[(String, String, String)],
+    smtp: &[SmtpOob],
+) {
+    start_active_scan_collecting(shared, entry, oob, smtp, 0);
+}
+
+/// `collect_gen` is the REST API collection this audit may write, or 0 when
+/// the scan is not an API task. Reports pass that generation through, so a
+/// desktop scan cannot fill an API task's collection.
+pub fn start_active_scan_collecting(
+    shared: Arc<Shared>,
+    entry: HistEntry,
+    oob: &[(String, String, String)],
+    smtp: &[SmtpOob],
+    collect_gen: u64,
+) {
+    // #1428: busy means a scan already holds this caller's run; another
+    // task's scan does not stop this one.
+    if shared.scan.run().is_busy() {
+        shared.event(
+            Level::Warn,
+            "scan.busy",
+            "Scanner: a scan is already running",
+            &[],
+        );
+        return;
+    }
+    let entry = grpc_view(&shared, entry);
+    let req = String::from_utf8_lossy(&entry.req_raw).into_owned();
+    let parts = util::parse_http(&entry.req_raw);
+    let host_header = util::get_header(&parts.headers, "Host").unwrap_or_default();
+    if host_header.is_empty() {
+        shared.event(
+            Level::Warn,
+            "scan.missing_host",
+            "Scanner: selected request has no Host header",
+            &[],
+        );
+        return;
+    }
+    let (host, port) = net::split_h_p(&host_header, entry.port);
+    let config = crate::scan_config::run_config(&shared).lock().clone();
+    let points: Vec<InsertionPoint> = crate::scan::audit_ranges::restrict_running(
+        &shared,
+        &entry.req_raw,
+        &req,
+        audit_points(&req, &config),
+    );
+    if points.is_empty() {
+        // Burp still runs its per-request and per-host checks (CORS,
+        // path-relative style sheets, OpenAPI discovery) on such requests.
+        shared.event(
+            Level::Info,
+            "scan.no_points",
+            "Scanner: running per-request and per-host checks only",
+            &[],
+        );
+    }
+    // Claim the scanner before touching its progress: a refused second
+    // scan must not reset the running one's counters.
+    let Some((guard, host_scope)) = crate::host_probe_state::admit(&shared) else {
+        shared.event(
+            Level::Warn,
+            "scan.busy",
+            "Scanner: a scan is already running",
+            &[],
+        );
+        return;
+    };
+    super::bcheck_checks::reset_scan_state(&shared);
+    // #1031: the Dashboard's Active phase and Insertion points for the item.
+    let audit_id = entry.id;
+    let records = super::audit_record::AuditRecords::of(&shared);
+    records.update(audit_id, |r| {
+        r.active = Some(super::audit_record::Phase::Running);
+        r.points = points.iter().map(|p| p.describe()).collect();
+    });
+    // The stored-input store lives for one scan run: this scan, or the
+    // batch (task, crawl) it belongs to.
+    if !shared.scan.run().stored.in_batch() {
+        shared.scan.run().stored.clear();
+        crate::scan::scan_dedup_of(&shared).reset_dom();
+    }
+    let item = shared
+        .scan
+        .run()
+        .stored
+        .add_item(webprobe_stored::stored::Item {
+            entry: entry.clone(),
+            req: req.clone(),
+            host: host.clone(),
+            port,
+            https: entry.https,
+        });
+    shared.scan.run().total.store(
+        planned_progress(&entry, points.len(), oob.len()),
+        Ordering::SeqCst,
+    );
+    shared.scan.run().done.store(0, Ordering::SeqCst);
+    // A parallel item worker's run shares its batch's stop token: clearing
+    // it here could undo a Stop pressed while another item was starting.
+    if shared.scan.run().parent.is_none() {
+        shared.scan.run().stop.store(false, Ordering::SeqCst);
+    }
+    shared.scan.direct.store(
+        shared.scan.running_task.load(Ordering::SeqCst) == 0,
+        Ordering::SeqCst,
+    );
+    shared.event(
+        Level::Info,
+        "scan.started",
+        "Scanner: active scan started",
+        &[Field::Count("insertion_points", points.len() as u64)],
+    );
+
+    let settings = checks::Settings {
+        speed: ScanSpeed::from_u8(crate::scan_config::run_speed(&shared)),
+        accuracy: webprobe_variations::Accuracy::from_u8(crate::scan_config::run_accuracy(&shared)),
+    };
+    let (oob, smtp) = (oob.to_vec(), smtp.to_vec());
+    // Async Phase 1 (issue #42): the scan body is one engine task on the
+    // runtime; the blocking checks (extension hooks included) run in
+    // `spawn_blocking`. Abort cannot interrupt a started blocking body;
+    // its cooperative stop checks end it after in-flight calls return.
+    // The engine runs the body on a pool thread: carry the caller's send
+    // context (its task run included, #1428) there, and watch that run's stop.
+    let caller = crate::net::SendContext::capture();
+    let flag = shared.scan.run();
+    webprobe_rt::rt::engine().spawn_engine(
+        "scan",
+        move || flag.stop.load(Ordering::SeqCst),
+        move || {
+            let _caller = caller.install();
+            let _tool = crate::net::tool_scope("Scanner");
+            // scanner.audit_project_option_overrides: the audit's own timeouts,
+            // carried to worker threads with the send context.
+            let _timeouts = crate::scan_config::run_config(&shared)
+                .lock()
+                .audit_timeouts
+                .enter();
+            // The guard releases the scanner however this thread ends: a
+            // panicking check used to leave it claimed, so every later scan was
+            // refused and the task runner waited forever.
+            let _guard = guard;
+            let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let cx = checks::ScanCtx::start(
+                    shared.clone(),
+                    entry,
+                    req,
+                    parts,
+                    host,
+                    port,
+                    settings,
+                    oob,
+                    smtp,
+                    item,
+                    host_scope,
+                    collect_gen,
+                );
+                checks::with_beside_checks(&cx, || {
+                    checks::run_stored_seeding(&cx, &points);
+                    let failed = if shared.scan_cfg.concurrency() > 1 {
+                        // AR-05: the request-level checks do not wait for the
+                        // insertion points; they run beside them.
+                        let context = crate::net::SendContext::capture();
+                        std::thread::scope(|scope| {
+                            scope.spawn(|| {
+                                let _worker = webprobe_support::util::enter_worker("scan-request");
+                                let _context = context.install();
+                                checks::run_request_checks(&cx);
+                            });
+                            checks::run_point_checks(&cx, &points)
+                        })
+                    } else {
+                        let failed = checks::run_point_checks(&cx, &points);
+                        checks::run_request_checks(&cx);
+                        failed
+                    };
+                    // scanner.modifying_parameter_locations.
+                    let config = crate::scan_config::run_config(&shared).lock().clone();
+                    let failed = super::moved_params::run_moved_points(&cx, &config) || failed;
+                    shared
+                        .scan
+                        .run()
+                        .item_failed
+                        .store(failed, Ordering::SeqCst);
+                    checks::run_extension_checks(&cx, &points);
+                    checks::run_bcheck_checks(&cx, &points);
+                });
+                // A scan on its own runs stage A4 now; a batch runs it once its
+                // last item is done (`run_stored_stage_claimed`).
+                if !shared.scan.run().stored.in_batch() {
+                    checks::run_stored_stage(&shared, collect_gen);
+                    checks::run_access_stage(&shared, collect_gen);
+                    checks::run_dom_stored_stage(&shared, collect_gen);
+                }
+            }));
+            let stopped = run.is_err() || shared.scan.run().stop.load(Ordering::SeqCst);
+            records.update(audit_id, |r| {
+                r.active = Some(if stopped {
+                    super::audit_record::Phase::Stopped
+                } else {
+                    super::audit_record::Phase::Done
+                });
+            });
+            if run.is_err() {
+                shared.event(
+                    Level::Error,
+                    "scan.failed",
+                    "Scanner: the scan stopped on an internal error",
+                    &[],
+                );
+                webprobe_support::notice::toast(
+                    webprobe_support::notice::Level::Error,
+                    "Active scan stopped on an internal error. See the diagnostic event code.",
+                );
+                return;
+            }
+            drop(_guard);
+            let shared = &shared;
+            shared.event(
+                Level::Info,
+                "scan.finished",
+                "Scanner: active scan finished",
+                &[],
+            );
+            let found = shared.issues.lock().len();
+            webprobe_support::notice::toast(
+                webprobe_support::notice::Level::Success,
+                format!("Active scan finished. The report now holds {found} issue(s) in total"),
+            );
+        },
+    );
+}
+
+/// Required-Limits synchronous engine adapter for isolated lifecycle fixtures.
+/// No production caller or default policy selects it. Returns the exact
+/// finalization obligation to the caller rather than hiding A4 in Drop.
+#[cfg(test)]
+pub struct ExperimentalEngine {
+    shared: Arc<Shared>,
+    coordinator: Arc<crate::scan_lifecycle::Coordinator>,
+}
+#[cfg(test)]
+pub struct AcceptedAudit {
+    /// Audit phase only, never finalization or overall scan success.
+    pub audit_phase_completion: crate::scan_lifecycle::Finish,
+    pub error: Option<crate::scan_lifecycle::AdmissionError>,
+    pub handoff: Result<crate::scan_lifecycle::Handoff, crate::scan_lifecycle::AdmissionError>,
+}
+#[cfg(test)]
+#[derive(Debug, PartialEq, Eq)]
+pub enum BatchOutcome {
+    PendingFinalization,
+    Incomplete,
+}
+#[cfg(test)]
+pub struct AcceptedBatch {
+    pub completed_items: usize,
+    /// Explicit conservative policy: failure cancels every adopted lease of
+    /// the same logical owner, not only this batch's work.
+    pub shared_owner_cancelled: bool,
+    pub audit_phase_completion: crate::scan_lifecycle::Finish,
+    pub outcome: BatchOutcome,
+    pub error: Option<crate::scan_lifecycle::AdmissionError>,
+    pub handoff: Result<crate::scan_lifecycle::Handoff, crate::scan_lifecycle::AdmissionError>,
+}
+#[cfg(test)]
+impl ExperimentalEngine {
+    pub fn new(
+        shared: Arc<Shared>,
+        limits: crate::scan_budget::Limits,
+    ) -> Result<Self, crate::scan_lifecycle::AdmissionError> {
+        let coordinator = crate::scan_lifecycle::Coordinator::new(shared.clone(), limits)?;
+        Ok(Self {
+            shared,
+            coordinator,
+        })
+    }
+    pub fn open(
+        &self,
+    ) -> Result<crate::scan_lifecycle::Batch, crate::scan_lifecycle::AdmissionError> {
+        self.coordinator.open()
+    }
+    /// Explicit parameterized batch caller. Every accepted path discharges
+    /// its lease through finish; no Item rejection is counted as successful.
+    pub fn audit_batch(
+        &self,
+        entries: Vec<HistEntry>,
+    ) -> Result<AcceptedBatch, crate::scan_lifecycle::AdmissionError> {
+        self.audit_batch_before_finish(entries, || {})
+    }
+    /// Fixture-only close barrier, not a runtime callback boundary.
+    pub fn audit_batch_before_finish(
+        &self,
+        entries: Vec<HistEntry>,
+        before_finish: impl FnOnce(),
+    ) -> Result<AcceptedBatch, crate::scan_lifecycle::AdmissionError> {
+        use crate::scan_lifecycle::{Finish, Handoff};
+        let batch = self.open()?;
+        let mut result = AcceptedBatch {
+            completed_items: 0,
+            shared_owner_cancelled: false,
+            audit_phase_completion: Finish::Complete,
+            outcome: BatchOutcome::PendingFinalization,
+            error: None,
+            handoff: Ok(Handoff::Joined),
+        };
+        for entry in entries {
+            match self.audit(entry) {
+                Ok(accepted) => {
+                    if accepted.audit_phase_completion == Finish::Complete {
+                        result.completed_items += 1
+                    } else {
+                        result.audit_phase_completion = Finish::Incomplete;
+                    }
+                    if let Some(error) = accepted.error {
+                        result.error = Some(error);
+                    }
+                    match accepted.handoff {
+                        Ok(Handoff::Joined) => {}
+                        Ok(Handoff::Finalize(_)) => {
+                            result.audit_phase_completion = Finish::Incomplete;
+                            result.error = Some(crate::scan_lifecycle::AdmissionError::Internal);
+                            break;
+                        }
+                        Err(error) => {
+                            result.error = Some(error);
+                            result.audit_phase_completion = Finish::Incomplete;
+                            break;
+                        }
+                    }
+                    if result.audit_phase_completion == Finish::Incomplete {
+                        break;
+                    }
+                }
+                Err(error) => {
+                    result.error = Some(error);
+                    result.audit_phase_completion = Finish::Incomplete;
+                    break;
+                }
+            }
+        }
+        if result.audit_phase_completion == Finish::Incomplete {
+            result.shared_owner_cancelled = true;
+            batch.context().cancel_handle().cancel();
+            self.shared.log("Experimental batch incomplete: cancelling the shared logical owner, including all adopted leases");
+        }
+        if result.audit_phase_completion == Finish::Incomplete {
+            result.outcome = BatchOutcome::Incomplete;
+        }
+        before_finish();
+        result.handoff = batch.finish();
+        if let Err(error) = result.handoff {
+            result.audit_phase_completion = Finish::Incomplete;
+            result.error = Some(error);
+            result.outcome = BatchOutcome::Incomplete;
+        }
+        Ok(result)
+    }
+    pub fn audit(
+        &self,
+        entry: HistEntry,
+    ) -> Result<AcceptedAudit, crate::scan_lifecycle::AdmissionError> {
+        self.audit_after_admission(entry, || {})
+    }
+    /// Deterministic fixture barrier, not a production callback hook.
+    pub fn audit_after_admission(
+        &self,
+        entry: HistEntry,
+        admitted: impl FnOnce(),
+    ) -> Result<AcceptedAudit, crate::scan_lifecycle::AdmissionError> {
+        use crate::scan_lifecycle::{AdmissionError, ExecutionContext};
+        let shared = &self.shared;
+        let entry = grpc_view(shared, entry);
+        let parts = util::parse_http(&entry.req_raw);
+        let host_header = util::get_header(&parts.headers, "Host")
+            .filter(|h| !h.is_empty())
+            .ok_or(AdmissionError::InvalidRequest)?;
+        let (host, port) = net::split_h_p(&host_header, entry.port);
+        let req = String::from_utf8_lossy(&entry.req_raw).into_owned();
+        let (a, legacy, item) = self.coordinator.admit(webprobe_stored::stored::Item {
+            entry: entry.clone(),
+            req: req.clone(),
+            host: host.clone(),
+            port,
+            https: entry.https,
+        })?;
+        admitted();
+        // Admission succeeds before changing the accepted run's UI flags.
+        shared.scan.run().done.store(0, Ordering::SeqCst);
+        let context = ExecutionContext::Legacy(legacy.clone());
+        let _expected = match net::scanner_io::ExpectedScanner.install() {
+            Ok(v) => v,
+            Err(_) => {
+                a.mark_incomplete();
+                return Ok(AcceptedAudit {
+                    audit_phase_completion: crate::scan_lifecycle::Finish::Incomplete,
+                    error: Some(AdmissionError::Internal),
+                    handoff: a.complete(),
+                });
+            }
+        };
+        let installed = match context.enter(shared) {
+            Ok(i) => i,
+            Err(_) => {
+                a.mark_incomplete();
+                return Ok(AcceptedAudit {
+                    audit_phase_completion: crate::scan_lifecycle::Finish::Incomplete,
+                    error: Some(AdmissionError::Internal),
+                    handoff: a.complete(),
+                });
+            }
+        };
+        let _tool = net::tool_scope("Scanner");
+        // scanner.audit_project_option_overrides: the audit's own timeouts,
+        // carried to worker threads with the send context.
+        let _timeouts = crate::scan_config::run_config(shared)
+            .lock()
+            .audit_timeouts
+            .enter();
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let config = crate::scan_config::run_config(shared).lock().clone();
+            let points = audit_points(&req, &config);
+            let settings = checks::Settings {
+                speed: ScanSpeed::from_u8(crate::scan_config::run_speed(shared)),
+                accuracy: webprobe_variations::Accuracy::from_u8(crate::scan_config::run_accuracy(
+                    shared,
+                )),
+            };
+            let cx = checks::ScanCtx::start(
+                shared.clone(),
+                entry,
+                req,
+                parts,
+                host,
+                port,
+                settings,
+                Vec::new(),
+                Vec::new(),
+                item,
+                legacy.owner,
+                0,
+            );
+            let baseline_complete = cx.baseline.resp.is_some();
+            checks::with_beside_checks(&cx, || {
+                checks::run_stored_seeding(&cx, &points);
+                checks::run_point_checks(&cx, &points);
+                checks::run_request_checks(&cx);
+                super::moved_params::run_moved_points(&cx, &config);
+                checks::run_extension_checks(&cx, &points);
+            });
+            baseline_complete
+        }));
+        drop(installed);
+        let completion = if matches!(run, Ok(true))
+            && context.validate(shared).is_ok()
+            && !shared.scan.run().stop.load(Ordering::SeqCst)
+        {
+            crate::scan_lifecycle::Finish::Complete
+        } else {
+            a.mark_incomplete();
+            crate::scan_lifecycle::Finish::Incomplete
+        };
+        Ok(AcceptedAudit {
+            audit_phase_completion: completion,
+            error: if run.is_err() {
+                Some(AdmissionError::Internal)
+            } else {
+                None
+            },
+            handoff: a.complete(),
+        })
+    }
+}
+
+/// The progress bar's total for a scan: fifteen probes per insertion point,
+/// one baseline, one oob probe per payload, the scan-level probes, the
+/// stored-echo pass, up to eight CORS origins and the per-host OpenAPI
+/// paths, plus up to three CSRF variants (remove / empty / static token)
+/// when the request qualifies. An estimate; checks advance it as they go.
+pub fn planned_progress(entry: &HistEntry, points: usize, oob: usize) -> usize {
+    let total =
+        points * 16 + 1 + oob + 5 + 8 + webprobe_analysis::burp_checks::openapi_paths(false).len();
+    let csrf_parts = util::parse_http(&entry.req_raw);
+    let csrf_ct = util::get_header(&csrf_parts.headers, "Content-Type").unwrap_or_default();
+    let csrf_body =
+        String::from_utf8_lossy(&entry.req_raw[csrf_parts.head_len.min(entry.req_raw.len())..])
+            .into_owned();
+    let csrf_total = if csrf_applicable(&csrf_parts.method, &csrf_ct, &csrf_parts.headers)
+        && csrf_ct
+            .to_ascii_lowercase()
+            .contains("x-www-form-urlencoded")
+        && !csrf_body.trim().is_empty()
+        && !strip_csrf_params(&csrf_body).1.is_empty()
+    {
+        3
+    } else {
+        0
+    };
+    total + csrf_total
+}
+
+/// The raw header lines of a response (status line excluded), split on CR,
+/// LF or CRLF, so a bare CR or LF injected by the probe is visible too.
+/// Burp's "Crawl and audit": crawl from each start URL, then audit every
+/// auditable item found (passive checks, then the active scan), one at a
+/// time. Blocks until done; call from a worker thread.
+/// Actively audit these items one after another on a background thread
+/// (Burp's "Actively scan this host / branch"). Stops when the scan is
+/// stopped; draws Collaborator payloads from the pool like Crawl & Audit.
+pub fn audit_entries(shared: Arc<Shared>, entries: Vec<HistEntry>) {
+    // Queued as a Dashboard task: it runs after any scan already queued and
+    // can be paused, resumed and cancelled there.
+    let name = match entries.as_slice() {
+        [one] => format!("Active scan of {}{}", net::history_host(one), one.path),
+        many => format!("Active scan of {} items", many.len()),
+    };
+    crate::tasks::enqueue(&shared, name, crate::tasks::TaskKind::Audit(entries));
+}
+
+/// One pre-minted Collaborator payload per out-of-band slot of this request,
+/// taken from the pool (a front end with a Collaborator stocks it; a headless
+/// run has none). When the pool runs short the remaining slots get none and
+/// the scan log says so: those out-of-band checks are skipped, not silently.
+pub fn pooled_oob(shared: &Shared, req_raw: &[u8]) -> Vec<(String, String, String)> {
+    let slots = oob_slots(shared, req_raw);
+    if slots.is_empty() {
+        return Vec::new();
+    }
+    // Wake the front end now so it stocks the pool on its next frame.
+    shared.wake();
+    let ids = shared
+        .oob
+        .take(slots.len(), std::time::Duration::from_millis(1500));
+    if ids.len() < slots.len() && !ids.is_empty() {
+        shared.event(
+            Level::Warn,
+            "scan.oob.shortage",
+            "Scanner: Collaborator pool is short; probes skipped",
+            &[
+                Field::Count("available", ids.len() as u64),
+                Field::Count("wanted", slots.len() as u64),
+                Field::Count("skipped", (slots.len() - ids.len()) as u64),
+            ],
+        );
+    }
+    slots
+        .into_iter()
+        .zip(ids)
+        .map(|(slot, (token, dns))| (slot, token, dns))
+        .collect()
+}
+
+/// Burp's SMTP header injection pairs for a plain audit (F-05, #1299): two
+/// pooled payloads per URL parameter, as "Do active scan" mints them, when
+/// the pooled payloads can receive mail. Empty otherwise, or when the pool
+/// cannot cover every parameter.
+pub fn pooled_smtp(shared: &Shared, req_raw: &[u8]) -> Vec<SmtpOob> {
+    if !shared.oob.mail() {
+        return Vec::new();
+    }
+    let parts = util::parse_http(req_raw);
+    let names: Vec<String> = query_params(&parts.path)
+        .into_iter()
+        .map(|(n, _)| n)
+        .collect();
+    if names.is_empty() {
+        return Vec::new();
+    }
+    shared.wake();
+    let ids = shared
+        .oob
+        .take(names.len() * 2, std::time::Duration::from_millis(1500));
+    if ids.len() < names.len() * 2 {
+        return Vec::new();
+    }
+    names
+        .into_iter()
+        .zip(ids.chunks(2))
+        .map(|(param, pair)| SmtpOob {
+            param,
+            simple: pair[0].clone(),
+            enclosed: pair[1].clone(),
+        })
+        .collect()
+}
+
+/// Stage A4 for a batch whose items are all audited: wait for the last
+/// item's scan, claim the scanner for the stage (stop, pause and progress
+/// work as in any scan) and run the stored checks over the batch's pairs.
+pub fn run_stored_stage_claimed(shared: &Arc<Shared>) {
+    run_stored_stage_claimed_for(shared, 0);
+}
+
+fn run_stored_stage_claimed_for(shared: &Arc<Shared>, collect_gen: u64) {
+    shared.scan.wait_idle(None);
+    // Nothing was submitted for storing: nothing can come back.
+    if !shared.scan.run().stored.has_tokens() {
+        return;
+    }
+    let Some(guard) = webprobe_scan_state::scan_run::try_claim(&shared.scan) else {
+        return;
+    };
+    shared.scan.run().done.store(0, Ordering::SeqCst);
+    shared.scan.run().total.store(
+        shared.scan.run().stored.pairs().len() * 30 + shared.scan.run().stored.items().len(),
+        Ordering::SeqCst,
+    );
+    let _tool = crate::net::tool_scope("Scanner");
+    // scanner.audit_project_option_overrides: the audit's own timeouts,
+    // carried to worker threads with the send context.
+    let _timeouts = crate::scan_config::run_config(shared)
+        .lock()
+        .audit_timeouts
+        .enter();
+    let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        // Pages audited before the item that stored into them.
+        checks::sweep_retrievals(shared, collect_gen);
+        checks::run_stored_stage(shared, collect_gen);
+        // Sessions of every item are known only now.
+        checks::run_access_stage(shared, collect_gen);
+        // Stored tokens are back in place: pages that render them.
+        checks::run_dom_stored_stage(shared, collect_gen)
+    }));
+    if run.is_err() {
+        shared.event(
+            Level::Error,
+            "scan.stored.failed",
+            "Scanner: stored input stage stopped on an internal error",
+            &[],
+        );
+    }
+    drop(guard);
+}
+
+/// Holds the stored-input store open across a batch's items and runs stage
+/// A4 when the batch ends, however it ends. A batch inside another (a crawl
+/// run as a task) leaves both to the outer one.
+pub struct StoredBatch {
+    shared: Arc<Shared>,
+    opened: bool,
+    host_owner: crate::host_probe_state::BatchOwner,
+    /// REST API collection this batch may write, or 0 for any other scan.
+    collect_gen: u64,
+}
+
+impl StoredBatch {
+    pub fn open(shared: &Arc<Shared>) -> StoredBatch {
+        Self::open_with(shared, false, 0)
+    }
+    fn open_with(shared: &Arc<Shared>, fresh_crawl: bool, collect_gen: u64) -> StoredBatch {
+        let host_owner = crate::host_probe_state::open_batch(shared, fresh_crawl);
+        let opened = shared.scan.run().stored.open_batch();
+        if opened {
+            crate::scan::scan_dedup_of(shared).reset_dom();
+        }
+        StoredBatch {
+            host_owner,
+            shared: shared.clone(),
+            opened,
+            collect_gen,
+        }
+    }
+}
+
+// ================= G.11 reflected manipulation contexts (burp.Zb_5 / Zcpt) =================
+
+/// Where in a response a probe reflection landed: the subset of burp.Zcpt's
+/// context identification the G.11 families select on (Zbf4.java:25-35
+/// preserves the same contexts in the report).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum G11Context {
+    /// Inside the value of `attr` on `tag`; `attrs` carries every
+    /// attribute of that tag (names lowercased).
+    Attr {
+        tag: String,
+        attr: String,
+        attrs: Vec<(String, String)>,
+    },
+    /// Text inside a <style> element.
+    StyleText,
+    /// Text inside a <script> element.
+    JsText,
+    /// In the response head (a header value).
+    Head,
+    /// Anything else (HTML text, comments, tag names).
+    Other,
+}
+
+impl G11Context {
+    /// The report's context wording (burp.Zbf4).
+    pub fn describe(&self) -> String {
+        match self {
+            G11Context::Attr { tag, attr, .. } => {
+                format!("the {attr} attribute of a <{tag}> element")
+            }
+            G11Context::StyleText => "a <style> element".to_string(),
+            G11Context::JsText => "a JavaScript string".to_string(),
+            G11Context::Head => "a response header".to_string(),
+            G11Context::Other => "the response body".to_string(),
+        }
+    }
+}
+
+/// HTML elements with no end tag; they are never pushed onto the
+/// open-tag stack.
+const VOID_TAGS: [&str; 14] = [
+    "area", "base", "br", "col", "embed", "hr", "img", "input", "link", "meta", "param", "source",
+    "track", "wbr",
+];
+
+/// The context of one body position: the open-tag stack at `pos`, and an
+/// attribute match when `pos` is inside a quoted or unquoted value.
+fn g11_body_context(body: &str, pos: usize) -> G11Context {
+    let b = body.as_bytes();
+    let mut open: Vec<String> = Vec::new();
+    let mut i = 0;
+    while i < pos && i < b.len() {
+        // Raw-text elements: everything up to their close tag is text,
+        // never markup, so a '<' in script or style text is not a tag.
+        if let Some(top) = open.last()
+            && (top == "script" || top == "style")
+        {
+            let close = format!("</{top}");
+            match body[i..].to_ascii_lowercase().find(&close) {
+                // Already at the close tag: parse it normally below.
+                Some(0) => {}
+                // Re-check the loop condition: the jump may pass pos.
+                Some(rel) => {
+                    i += rel;
+                    continue;
+                }
+                None => break,
+            }
+        }
+        if b[i] != b'<' {
+            i += 1;
+            continue;
+        }
+        if body[i..].starts_with("<!--") {
+            i = body[i + 4..]
+                .find("-->")
+                .map(|x| x + i + 7)
+                .unwrap_or(b.len());
+            continue;
+        }
+        let gt_scan = &body[i..];
+        let mut gt = b.len();
+        // A tag's '>' can hide inside a quoted attribute value. As in the
+        // HTML tokenizer, a quote opens a value only right after '=' (and
+        // whitespace); anywhere else it is an ordinary character, so a
+        // stray quote in a stored value does not swallow later tags
+        // (RV-19: a link manipulation reported in place of form action
+        // hijacking on a page listing stored values).
+        let mut q: Option<u8> = None;
+        let mut after_eq = false;
+        for (off, ch) in gt_scan.bytes().enumerate().skip(1) {
+            match (q, ch) {
+                (Some(qc), c) if c == qc => q = None,
+                (Some(_), _) => {}
+                (None, b'"' | b'\'') if after_eq => {
+                    q = Some(ch);
+                    after_eq = false;
+                }
+                (None, b'>') => {
+                    gt = i + off;
+                    break;
+                }
+                (None, b'=') => after_eq = true,
+                (None, c) if c.is_ascii_whitespace() => {}
+                (None, _) => after_eq = false,
+            }
+        }
+        if gt == b.len() {
+            break;
+        }
+        let closing = body.get(i + 1..i + 2) == Some("/");
+        let name_start = i + 1 + usize::from(closing);
+        let name_len = body[name_start..gt]
+            .find(|c: char| c.is_ascii_whitespace() || c == '/' || c == '>')
+            .unwrap_or(gt - name_start);
+        let tag = body[name_start..name_start + name_len].to_ascii_lowercase();
+        // Walk the attributes in one pass, then match the position: the
+        // Attr result must carry the tag's full attribute list whichever
+        // order they appear in.
+        let mut j = name_start + name_len;
+        let mut spans: Vec<(String, usize, usize)> = Vec::new();
+        while j < gt {
+            while j < gt && (b[j].is_ascii_whitespace() || b[j] == b'/') {
+                j += 1;
+            }
+            let ns = j;
+            while j < gt && !b[j].is_ascii_whitespace() && b[j] != b'=' && b[j] != b'/' {
+                j += 1;
+            }
+            let name = body[ns..j].to_ascii_lowercase();
+            while j < gt && b[j].is_ascii_whitespace() {
+                j += 1;
+            }
+            if j < gt && b[j] == b'=' {
+                j += 1;
+                while j < gt && b[j].is_ascii_whitespace() {
+                    j += 1;
+                }
+                let (vs, ve) = if j < gt && (b[j] == b'"' || b[j] == b'\'') {
+                    let qc = b[j];
+                    let vs = j + 1;
+                    let mut ve = vs;
+                    // HTML attribute values have no escape mechanism: the
+                    // next matching quote closes the value, backslash or
+                    // not.
+                    while ve < gt && b[ve] != qc {
+                        ve += 1;
+                    }
+                    j = (ve + 1).min(gt);
+                    (vs, ve)
+                } else {
+                    let vs = j;
+                    while j < gt && !b[j].is_ascii_whitespace() {
+                        j += 1;
+                    }
+                    (vs, j)
+                };
+                if !name.is_empty() {
+                    spans.push((name, vs, ve));
+                }
+            } else if !name.is_empty() {
+                spans.push((name, 0, 0));
+            }
+        }
+        if let Some((name, _, _)) = spans.iter().find(|(_, vs, ve)| pos >= *vs && pos < *ve) {
+            let attrs = spans
+                .iter()
+                .map(|(k, vs, ve)| (k.clone(), body[*vs..*ve].to_string()))
+                .collect();
+            return G11Context::Attr {
+                tag,
+                attr: name.clone(),
+                attrs,
+            };
+        }
+        if closing {
+            if let Some(k) = open.iter().rposition(|t| *t == tag) {
+                open.truncate(k);
+            }
+        } else if !tag.is_empty()
+            && !VOID_TAGS.contains(&tag.as_str())
+            && !body[i..gt].trim_end().ends_with('/')
+        {
+            open.push(tag);
+        }
+        i = gt + 1;
+    }
+    if open.iter().any(|t| t == "style") {
+        G11Context::StyleText
+    } else if open.iter().any(|t| t == "script") {
+        G11Context::JsText
+    } else {
+        G11Context::Other
+    }
+}
+
+/// Classify at most 32 occurrences of `probe` (burp.Zcpt).
+/// Each body classification scans its prefix, so bound target-controlled work.
+/// Later reflections may be missed rather than allowing quadratic amplification.
+pub fn g11_contexts(resp: &[u8], probe: &str) -> Vec<G11Context> {
+    if probe.is_empty() {
+        return Vec::new();
+    }
+    let text = String::from_utf8_lossy(resp);
+    // Locate the head/body split in the lossy string, not the raw bytes:
+    // invalid UTF-8 before it would otherwise shift every body offset.
+    // Both the CRLF and the LF-only form split the head, as
+    // util::find_head_end does.
+    let head_end = text
+        .find("\r\n\r\n")
+        .map(|x| x + 4)
+        .or_else(|| text.find("\n\n").map(|x| x + 2))
+        .unwrap_or(0);
+    let mut out = Vec::new();
+    let mut start = 0;
+    while out.len() < 32 && start + probe.len() <= text.len() {
+        let Some(at) = text[start..].find(probe).map(|p| p + start) else {
+            break;
+        };
+        out.push(if at < head_end {
+            G11Context::Head
+        } else {
+            g11_body_context(&text[head_end..], at - head_end)
+        });
+        start = at + probe.len();
+    }
+    out
+}
+
+fn g11_token(n: usize) -> String {
+    use rand::Rng;
+    let mut g = rand::thread_rng();
+    (0..n)
+        .map(|_| (b'a' + g.gen_range(0..26)) as char)
+        .collect()
+}
+
+/// The CSS injection probe: one plain token (burp.Zw0x; the CSS-specific
+/// payload literal is stripped, not established).
+pub fn g11_css_probes() -> Vec<String> {
+    vec![g11_token(8)]
+}
+
+/// The HPP probe (burp.Zpy1.Zh): `<random3>&<random3>=1`. The suffix is
+/// Zpy1's static string, read from the loaded class of build 51467. Burp
+/// puts a '?' in front when Zpy1 is built with its flag set; which caller
+/// sets it was not traced, so that form is not sent.
+pub fn g11_hpp_probes() -> Vec<String> {
+    vec![format!("{}&{}=1", g11_token(3), g11_token(3))]
+}
+
+/// The form action probe: a random URL (burp.Zc51).
+pub fn g11_form_action_probes() -> Vec<String> {
+    vec![format!("https://{}.example/{}", g11_token(8), g11_token(6))]
+}
+
+/// The link manipulation probes (burp.Zpyp.java:13-33, established
+/// literals): one random host/path under each of the four scheme prefixes.
+pub fn g11_link_probes() -> Vec<String> {
+    let url = format!("{}.example/{}", g11_token(8), g11_token(6));
+    ["http://", "https://", "//", "\\/"]
+        .iter()
+        .map(|p| format!("{p}{url}"))
+        .collect()
+}
+
+/// The CSS family's reflection-context selector (burp.Zw0x; the decoded
+/// applicable map's link/rel/stylesheet entries).
+pub fn g11_css_match(c: &G11Context) -> bool {
+    match c {
+        G11Context::StyleText => true,
+        G11Context::Attr { attr, .. } if attr == "style" => true,
+        G11Context::Attr { tag, attr, attrs } if tag == "link" && attr == "href" => {
+            // rel is a space-separated token list: an exact token match,
+            // not a substring ("preload-stylesheet" is not a stylesheet).
+            attrs.iter().any(|(k, v)| {
+                k == "rel"
+                    && v.to_ascii_lowercase()
+                        .split_whitespace()
+                        .any(|t| t == "stylesheet")
+            })
+        }
+        _ => false,
+    }
+}
+
+/// The HPP family's selector (burp.Zpy2's transformed-reflection match):
+/// an attribute value, a JavaScript string or a response header.
+pub fn g11_hpp_match(c: &G11Context) -> bool {
+    // Attribute hits only count on URL-bearing attributes: a parameter
+    // pair in a URL is what client-side navigation reads.
+    match c {
+        // A form's target is form action hijacking's position, not this
+        // family's: Burp 52685 reports a value stored into `<form action>`
+        // as form action hijacking only, and whichever family hits first
+        // here keeps the others from being reported.
+        G11Context::Attr { attr, .. } => matches!(attr.as_str(), "href" | "src"),
+        G11Context::JsText | G11Context::Head => true,
+        _ => false,
+    }
+}
+
+/// The form action family's selector (burp.Zc51): a <form>'s action or
+/// any element's formaction attribute.
+pub fn g11_form_action_match(c: &G11Context) -> bool {
+    matches!(c, G11Context::Attr { tag, attr, .. } if (tag == "form" && attr == "action") || attr == "formaction")
+}
+
+/// Stored G.11 rounds (burp.Zpqv): each probe goes to the pair's
+/// injection item, the retrieval item's own request is replayed after it,
+/// and `hit` classifies the retrieval response. Returns the first
+/// matching (probe, description).
+pub fn run_g11_stored<S, R, H>(
+    probes: &[String],
+    mut send: S,
+    mut retrieve: R,
+    hit: H,
+) -> Option<(String, String)>
+where
+    S: FnMut(&str) -> Option<Vec<u8>>,
+    R: FnMut() -> Option<Vec<u8>>,
+    H: Fn(&[u8], &str) -> Option<String>,
+{
+    for p in probes {
+        // A failed send or retrieval skips that probe, not the rest: one
+        // transient failure must not suppress the other probes' hits.
+        if send(p).is_none() {
+            continue;
+        }
+        let Some(resp) = retrieve() else { continue };
+        if let Some(what) = hit(&resp, p) {
+            return Some((p.clone(), what));
+        }
+    }
+    None
+}
+
+/// Stored link manipulation's hit (burp.Ze20 with Zpy2's transformed
+/// reflection): the injected URL must come back as a link or redirect
+/// target of the retrieval response.
+pub fn g11_link_stored_hit(resp: &[u8], probe: &str) -> Option<String> {
+    let target = crate::crawl::link_targets(resp)
+        .into_iter()
+        .find(|t| t.contains(probe))?;
+    // A form's target and a script or frame source are other families'
+    // positions (burp.Zi9s: map ZK is form action, map Zn the script-like
+    // resources; link manipulation is map ZV, which has neither). When the
+    // probe came back only there, it is not link manipulation, and saying
+    // so here would keep the right family from being reported.
+    let contexts = g11_contexts(resp, probe);
+    if !contexts.is_empty()
+        && contexts
+            .iter()
+            .all(|c| g11_form_action_match(c) || g11_script_resource_match(c))
+    {
+        return None;
+    }
+    Some(format!("the link/redirect target {target:?}"))
+}
+
+/// burp.Zi9s map Zn (read from the loaded class of build 51467): positions
+/// that load script or a framed document. Not link manipulation.
+pub fn g11_script_resource_match(c: &G11Context) -> bool {
+    let G11Context::Attr { tag, attr, attrs } = c else {
+        return false;
+    };
+    match (tag.as_str(), attr.as_str()) {
+        ("iframe" | "embed" | "frame", "src") => true,
+        ("script", "src" | "href" | "xlink:href") => true,
+        ("applet", "code" | "codebase" | "archive" | "object") => true,
+        ("object", "code" | "data" | "codebase") => true,
+        ("link", "href") => attrs.iter().any(|(k, v)| {
+            k == "rel"
+                && v.to_ascii_lowercase()
+                    .split_whitespace()
+                    .any(|t| t == "import")
+        }),
+        _ => false,
+    }
+}
+
+/// The stored CSS/HPP/form-action hit: the probe's reflection context in
+/// the retrieval response, per the family's selector.
+pub fn g11_stored_context_hit(
+    resp: &[u8],
+    probe: &str,
+    matches: impl Fn(&G11Context) -> bool,
+) -> Option<String> {
+    g11_contexts(resp, probe)
+        .into_iter()
+        .find(|c| matches(c))
+        .map(|c| c.describe())
+}
+
+/// CSS injection (reflected), burp.Zb_5's selector -> Zw0x (KB 00501300):
+/// a token injected at the point must reflect in a CSS position: <style>
+/// text, a style attribute, or the href of a <link rel=stylesheet>. The
+/// CSS-specific payload literal (Zi9s initializer) and the full
+/// applicable-tag map are stripped from the jar (not established), so the
+/// probe is a plain token and detection is purely contextual; REPLACE
+/// mode only (Burp also tries APPEND).
+/// Returns (payload, context description, response).
+pub fn run_css_reflected<F: FnMut(&str) -> Option<Vec<u8>>>(
+    mut send: F,
+) -> Option<(String, String, Vec<u8>)> {
+    let token = g11_css_probes().remove(0);
+    let resp = send(&token)?;
+    let cx = g11_contexts(&resp, &token)
+        .into_iter()
+        .find(g11_css_match)?;
+    Some((token, cx.describe(), resp))
+}
+
+/// Client-side HTTP parameter pollution (reflected), burp.Zb_5 -> Zi4q
+/// (KB 00501400): burp.Zpy1 builds `<random3>&<random3>=1`, optionally
+/// prefixed by '?' (not sent here, see [`g11_hpp_probes`]). Reported when
+/// the probe reflects in an
+/// HTML attribute value, a JavaScript string or a response header — the
+/// contexts client-side code reads query parameters from (Zpy2's
+/// transformed-reflection match is verbatim here; transformations are
+/// not established). REPLACE mode only.
+pub fn run_hpp_reflected<F: FnMut(&str) -> Option<Vec<u8>>>(
+    mut send: F,
+) -> Option<(String, String, Vec<u8>)> {
+    let probe = g11_hpp_probes().remove(0);
+    let resp = send(&probe)?;
+    let cx = g11_contexts(&resp, &probe)
+        .into_iter()
+        .find(g11_hpp_match)?;
+    Some((probe, cx.describe(), resp))
+}
+
+/// Form action hijacking (reflected), burp.Zb_5 -> Zc51 (KB 00501500):
+/// an injected URL must reflect as a form submission target — the action
+/// of a <form> or any element's formaction attribute (the Zi9s map's
+/// decoded form/action/input entries; the full map is not established).
+/// REPLACE mode only.
+pub fn run_form_action_reflected<F: FnMut(&str) -> Option<Vec<u8>>>(
+    mut send: F,
+) -> Option<(String, String, Vec<u8>)> {
+    let probe = g11_form_action_probes().remove(0);
+    let resp = send(&probe)?;
+    let cx = g11_contexts(&resp, &probe)
+        .into_iter()
+        .find(g11_form_action_match)?;
+    Some((probe, cx.describe(), resp))
+}
+
+impl Drop for StoredBatch {
+    fn drop(&mut self) {
+        // Host scope stays open through the stored stage; only its owner closes it.
+        if self.opened {
+            run_stored_stage_claimed_for(&self.shared, self.collect_gen);
+            self.shared.scan.run().stored.close_batch();
+        }
+        crate::host_probe_state::close_batch(&self.shared, &self.host_owner);
+    }
+}
+
+/// Most scripts fetched for one page.
+const MAX_MISSING_SCRIPTS: usize = 20;
+
+/// S-04: the same-origin external scripts of page `e` that are not among
+/// the scanned items yet, fetched now. Empty unless static JavaScript
+/// analysis is on. `seen` holds what is known or was already fetched.
+fn missing_scripts(
+    shared: &Arc<Shared>,
+    e: &HistEntry,
+    seen: &mut std::collections::HashSet<(String, u16, String)>,
+) -> Vec<HistEntry> {
+    if !crate::scan_config::run_config(shared).lock().static_js {
+        return Vec::new();
+    }
+    let Some(response) = e.resp_raw.as_ref() else {
+        return Vec::new();
+    };
+    let request = String::from_utf8_lossy(&e.req_raw).into_owned();
+    let parts = util::parse_http(&e.req_raw);
+    let host_header = util::get_header(&parts.headers, "Host").unwrap_or_else(|| e.host.clone());
+    let mut out = Vec::new();
+    for src in webprobe_js_static::js_static::script_sources(response) {
+        if out.len() >= MAX_MISSING_SCRIPTS || shared.scan.run().stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let Some(path) = same_origin_path(&src, e.https, &host_header, &e.path) else {
+            continue;
+        };
+        if !seen.insert((e.host.clone(), e.port, path.clone())) {
+            continue;
+        }
+        let raw = get_request_like(&request, &path).into_bytes();
+        let up = crate::resource_pool::pooled_exchange(shared, e.https, &e.host, e.port, &raw);
+        let Some(resp) = up.resp else { continue };
+        let status = util::parse_http(&resp).status;
+        out.push(HistEntry {
+            id: 0,
+            method: "GET".into(),
+            host: e.host.clone(),
+            port: e.port,
+            https: e.https,
+            path,
+            status,
+            req_raw: raw.into(),
+            resp_raw: Some(resp.into()),
+            ..Default::default()
+        });
+    }
+    out
+}
+
+/// Collaborator payloads are wanted while this lives.
+struct OobWanted<'a>(&'a Shared);
+impl<'a> OobWanted<'a> {
+    fn new(shared: &'a Shared) -> Self {
+        shared.oob.want(true);
+        Self(shared)
+    }
+}
+impl Drop for OobWanted<'_> {
+    fn drop(&mut self) {
+        self.0.oob.want(false);
+    }
+}
+
+pub fn crawl_and_audit(shared: &Arc<Shared>, start_urls: &[String], audit_only: bool) {
+    crawl_and_audit_collecting(shared, start_urls, audit_only, 0);
+}
+
+/// New scan > Crawl (#1153): crawl from each URL as Crawl and audit does and
+/// add what it finds to the site map; nothing is audited, passively or
+/// actively.
+pub fn crawl_only(shared: &Arc<Shared>, start_urls: &[String]) {
+    crawl_run(shared, start_urls, false, true, 0);
+}
+
+/// `collect_gen` is the REST API collection this crawl may write, or 0 when
+/// the crawl is not an API task.
+pub fn crawl_and_audit_collecting(
+    shared: &Arc<Shared>,
+    start_urls: &[String],
+    audit_only: bool,
+    collect_gen: u64,
+) {
+    crawl_run(shared, start_urls, audit_only, false, collect_gen);
+}
+
+/// Engines `crawl::browser_crawl` drives over DevTools: Chromium (the
+/// default) and Obscura. Other engines render through `headless::js_crawl`.
+fn devtools_engine(engine: &str) -> bool {
+    engine.is_empty()
+        || engine.eq_ignore_ascii_case("chromium")
+        || engine.eq_ignore_ascii_case("obscura")
+}
+
+/// Browsers run at once by [`prefetch_browser_crawls`].
+const PARALLEL_BROWSER_CRAWLS: usize = 4;
+
+/// The browser crawl of each start URL, run [`PARALLEL_BROWSER_CRAWLS`] at a
+/// time; empty when the run would not drive the browser (audit only, the
+/// Fastest strategy, another engine) or must log in first.
+fn prefetch_browser_crawls(
+    shared: &Arc<Shared>,
+    starts: &[String],
+    audit_only: bool,
+    login: bool,
+) -> std::collections::HashMap<String, crate::crawl::BrowserCrawl> {
+    let (engine, fastest) = {
+        let config = crate::scan_config::run_config(shared);
+        let config = config.lock();
+        (config.crawl.engine.clone(), config.crawl.fastest())
+    };
+    if audit_only || fastest || !devtools_engine(&engine) || login || starts.len() < 2 {
+        return Default::default();
+    }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let out = webprobe_support::sync::Mutex::new(std::collections::HashMap::new());
+    std::thread::scope(|scope| {
+        for _ in 0..PARALLEL_BROWSER_CRAWLS.min(starts.len()) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::SeqCst);
+                    let Some(url) = starts.get(i) else { break };
+                    if shared.scan.run().stop.load(Ordering::SeqCst) {
+                        break;
+                    }
+                    let crawled = crate::crawl::browser_crawl(shared, url);
+                    out.lock().insert(url.clone(), crawled);
+                }
+            });
+        }
+    });
+    out.into_inner()
+}
+
+fn crawl_run(
+    shared: &Arc<Shared>,
+    start_urls: &[String],
+    audit_only: bool,
+    crawl_only: bool,
+    collect_gen: u64,
+) {
+    // Started outside the task queue (the REST API, headless): a stop left
+    // by an earlier cancelled scan must not end this one before it starts.
+    shared.scan.clear_stale_stop();
+    let _stored = StoredBatch::open_with(shared, true, collect_gen);
+    let _tool = crate::net::tool_scope("Scanner");
+    // scanner.audit_project_option_overrides: the audit's own timeouts,
+    // carried to worker threads with the send context.
+    let _timeouts = crate::scan_config::run_config(shared)
+        .lock()
+        .audit_timeouts
+        .enter();
+    // Ask the UI thread for Collaborator payloads for the whole run, so the
+    // out-of-band checks work here as they do for a scan started on one item.
+    let _wanted = OobWanted::new(shared);
+    // scanner.audit_optimization.maximum_crawl_and_audit_time: the run's
+    // deadline, which the crawl's limits and the audit loop read; cleared
+    // when the run ends, so it never outlives it.
+    struct Deadline<'a>(&'a Shared);
+    impl Drop for Deadline<'_> {
+        fn drop(&mut self) {
+            crate::scan_config::run_config(self.0).lock().crawl.deadline = None;
+        }
+    }
+    let _deadline = {
+        let config = crate::scan_config::run_config(shared);
+        let mut config = config.lock();
+        config.crawl.deadline = (config.max_task_minutes > 0).then(|| {
+            std::time::Instant::now() + std::time::Duration::from_secs(config.max_task_minutes * 60)
+        });
+        Deadline(shared)
+    };
+    // #1154: log in to each origin once, before its crawl; the session is
+    // this run's only.
+    struct LoginGuard<'a>(&'a Shared);
+    impl Drop for LoginGuard<'_> {
+        fn drop(&mut self) {
+            crate::crawl_login::clear(self.0);
+        }
+    }
+    let login = crate::scan_config::run_config(shared)
+        .lock()
+        .crawl
+        .login
+        .clone();
+    let _login = LoginGuard(shared);
+    let mut logged_in = std::collections::BTreeSet::new();
+    // Scope and dedup publication is atomic at batch admission above.
+    // Items already audited in this run, by location: a page that several
+    // start URLs lead to is audited once (#763).
+    let mut audited = std::collections::BTreeSet::new();
+    // The pages whose links an earlier crawl of this run followed (#786).
+    let mut expanded = std::collections::BTreeSet::new();
+    // Origins whose robots.txt and sitemap.xml an earlier crawl of this run
+    // already fetched (#763), keyed as the crawler keys them (#827 review).
+    let mut extras_done = std::collections::BTreeSet::new();
+    // Pages the run's crawls fetched and expanded, so a later crawl does not
+    // fetch what an earlier one covered (#828).
+    let mut memory = crate::crawl::CrawlMemory::default();
+    // #1154: a login's landing page joins the start URLs.
+    let mut starts: Vec<String> = start_urls.to_vec();
+    let mut next = 0;
+    // Every start URL is crawled first, then everything found is audited in
+    // one batch, as Burp's crawl-and-audit task does: the batch can audit
+    // several items at once and lets the client-side desync pause run on
+    // beside the rest, which a batch per start URL (one or two items each)
+    // could not.
+    let mut pending: Vec<HistEntry> = Vec::new();
+    // The browser crawls of the start URLs are independent of each other
+    // and of the static crawl, and nothing is audited until every start URL
+    // is crawled: run them up front, several browsers at a time, and let the
+    // loop below take each result. Not with a recorded login, whose session
+    // must exist before its origin is crawled.
+    let mut prefetched = prefetch_browser_crawls(shared, &starts, audit_only, login.is_some());
+    while next < starts.len() {
+        let url = &starts[next].clone();
+        next += 1;
+        // A start URL is not fetched again when an earlier one already did
+        // what it would do: see `seed_is_covered`.
+        if seed_location(url)
+            .is_some_and(|key| seed_is_covered(audit_only, &key, &audited, &expanded))
+        {
+            shared.event(
+                Level::Info,
+                "crawl.seed.skipped",
+                "Start URL already covered by an earlier start URL in this run",
+                &[],
+            );
+            continue;
+        }
+        if let Some(creds) = &login
+            && logged_in.insert(crate::crawl::origin_key(url))
+            && let Some(landing) = crate::crawl_login::log_in(shared, url, creds)
+            && !starts.contains(&landing)
+        {
+            starts.push(landing);
+        }
+        let mut items = if audit_only {
+            crate::crawl::crawl_single(shared, url)
+        } else {
+            let first_of_origin = extras_done.insert(crate::crawl::origin_key(url));
+            let (items, pages) =
+                crate::crawl::crawl_expanding_in(shared, url, first_of_origin, &mut memory);
+            expanded.extend(pages);
+            items
+        };
+        // Browser-driven crawl (Burp's crawler drives Chromium): picks up
+        // client-side routes and the API calls pages make; each observed
+        // same-origin request is re-issued as a crawl item.
+        let engine = crate::scan_config::run_config(shared)
+            .lock()
+            .crawl
+            .engine
+            .clone();
+        // crawl_strategy "fastest": a static crawl, without the browser.
+        let fastest = crate::scan_config::run_config(shared)
+            .lock()
+            .crawl
+            .fastest();
+        if !audit_only && fastest {
+            shared.event(
+                Level::Info,
+                "crawl.browser.skipped",
+                "Crawl strategy Fastest: static crawl only, no browser-driven crawl",
+                &[],
+            );
+        } else if !audit_only && !devtools_engine(&engine) {
+            // Another headless engine (headless.rs): render through the
+            // proxy, then fetch each page it found as a crawl item.
+            let js_crawl = crate::scan::browser_crawl()
+                .and_then(|bc| (bc.js_crawl)(&engine, shared, url).map(|r| (bc, r)));
+            match js_crawl {
+                Some((_, Ok(urls))) => {
+                    shared.event(
+                        Level::Info,
+                        "crawl.engine.finished",
+                        "Headless crawl finished",
+                        &[Field::Count("pages", urls.len() as u64)],
+                    );
+                    let mut keys: std::collections::BTreeSet<String> = items
+                        .iter()
+                        .map(|e| format!("{} {}", e.method, crate::crawl::location_key(&e.path)))
+                        .collect();
+                    for u in urls {
+                        for it in crate::crawl::crawl_single(shared, &u) {
+                            if keys.insert(format!(
+                                "{} {}",
+                                it.method,
+                                crate::crawl::location_key(&it.path)
+                            )) {
+                                items.push(it);
+                            }
+                        }
+                    }
+                }
+                Some((_, Err(_))) => shared.event(
+                    Level::Error,
+                    "crawl.engine.failed",
+                    "Headless crawl unavailable; static crawl only",
+                    &[],
+                ),
+                None => shared.event(
+                    Level::Warn,
+                    "crawl.engine.missing",
+                    "Headless engine not installed; static crawl only",
+                    &[],
+                ),
+            }
+        } else if !audit_only {
+            let crawled = prefetched
+                .remove(url.as_str())
+                .unwrap_or_else(|| crate::crawl::browser_crawl(shared, url));
+            match crawled {
+                Ok(mut seen) => {
+                    shared.event(
+                        Level::Info,
+                        "crawl.browser.finished",
+                        "Browser crawl finished",
+                        &[Field::Count("requests", seen.len() as u64)],
+                    );
+                    // Per location, prefer an exchange whose response the
+                    // browser itself received (what Burp audits passively): a
+                    // replay of a stateful request, such as a socket.io poll
+                    // with a stale sid, gets a different answer.
+                    seen.sort_by_key(|r| r.resp_head.is_none() || r.resp_body.is_none());
+                    let mut keys: std::collections::BTreeSet<String> = items
+                        .iter()
+                        .map(|e| format!("{} {}", e.method, crate::crawl::location_key(&e.path)))
+                        .collect();
+                    // Only the start origin is crawled and audited, whatever
+                    // the browser was led to request.
+                    let start = crate::crawl::origin_of(url).unwrap_or_default();
+                    for r in seen.into_iter().filter(|r| {
+                        crate::crawl::same_origin(&r.url, &start)
+                            && !crate::crawl::excluded(shared, &r.url)
+                    }) {
+                        let path = r
+                            .url
+                            .split_once("://")
+                            .and_then(|(_, x)| x.find('/').map(|i| x[i..].to_string()))
+                            .unwrap_or_else(|| "/".into());
+                        let path = path.split('#').next().unwrap_or("/").to_string();
+                        if keys.insert(format!(
+                            "{} {}",
+                            r.method,
+                            crate::crawl::location_key(&path)
+                        )) {
+                            items.push(crate::crawl::replay_seen(shared, &r));
+                        }
+                    }
+                }
+                Err(_) => shared.event(
+                    Level::Error,
+                    "crawl.browser.failed",
+                    "Browser crawl unavailable; static crawl only",
+                    &[],
+                ),
+            }
+        }
+        let items = first_seen_items(&mut audited, items);
+        if crawl_only {
+            shared.event(
+                Level::Info,
+                "crawl.finished",
+                "Crawl finished",
+                &[Field::Count("items", items.len() as u64)],
+            );
+            shared.add_crawl_items(items);
+            if shared.scan.run().stop.load(Ordering::SeqCst) {
+                return;
+            }
+            continue;
+        }
+        pending.extend(items);
+        if shared.scan.run().stop.load(Ordering::SeqCst) {
+            return;
+        }
+    }
+    if !audit_only
+        && crate::scan_config::run_config(shared)
+            .lock()
+            .crawl
+            .discover_content
+    {
+        let found =
+            discovered_content_items(shared, &starts, &mut audited, &mut expanded, &mut memory);
+        if crawl_only {
+            shared.add_crawl_items(found);
+        } else {
+            pending.extend(found);
+        }
+        if shared.scan.run().stop.load(Ordering::SeqCst) {
+            return;
+        }
+    }
+    if !audit_only
+        && !crawl_only
+        && crate::scan_config::run_config(shared)
+            .lock()
+            .crawl
+            .discover_params
+    {
+        let found = guessed_param_items(shared, &pending, &mut audited);
+        pending.extend(found);
+        if shared.scan.run().stop.load(Ordering::SeqCst) {
+            return;
+        }
+    }
+    if !crawl_only && !audit_items(shared, pending, collect_gen) {
+        return;
+    }
+    shared.event(
+        Level::Info,
+        "scan.crawl.finished",
+        if crawl_only {
+            "Crawl finished"
+        } else {
+            "Crawl and audit finished"
+        },
+        &[],
+    );
+}
+
+/// Requests the content pass may send per origin.
+const DISCOVER_CONTENT_MAX_REQUESTS: usize = 4000;
+
+/// Crawl setting "Discover content before crawling" (WebProbe): a quick
+/// feroxbuster-style pass on each start URL's origin, and a static crawl
+/// of each hit the run has not covered yet. Returns the new items.
+fn discovered_content_items(
+    shared: &Arc<Shared>,
+    starts: &[String],
+    audited: &mut std::collections::BTreeSet<String>,
+    expanded: &mut std::collections::BTreeSet<String>,
+    memory: &mut crate::crawl::CrawlMemory,
+) -> Vec<HistEntry> {
+    let mut origins: Vec<String> = starts
+        .iter()
+        .filter_map(|u| crate::crawl::origin_of(u))
+        .collect();
+    origins.sort();
+    origins.dedup();
+    let mut out = Vec::new();
+    for origin in origins {
+        if shared.scan.run().stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let found =
+            crate::recon::quick_discover(shared.clone(), &origin, DISCOVER_CONTENT_MAX_REQUESTS);
+        shared.event(
+            Level::Info,
+            "crawl.discover.finished",
+            "Content discovery before crawling finished",
+            &[Field::Count("found", found.len() as u64)],
+        );
+        for f in found {
+            if shared.scan.run().stop.load(Ordering::SeqCst) {
+                break;
+            }
+            let url = format!("{origin}{}", f.path);
+            if crate::crawl::excluded(shared, &url)
+                || seed_location(&url)
+                    .is_some_and(|key| seed_is_covered(false, &key, audited, expanded))
+            {
+                continue;
+            }
+            let (items, pages) = crate::crawl::crawl_expanding_in(shared, &url, false, memory);
+            expanded.extend(pages);
+            out.extend(first_seen_items(audited, items));
+        }
+    }
+    out
+}
+
+/// Pages the parameter guess runs on per scan.
+const DISCOVER_PARAMS_MAX_PAGES: usize = 50;
+/// Requests the parameter guess may send per page.
+const DISCOVER_PARAMS_MAX_REQUESTS: usize = 400;
+
+/// Crawl setting "Guess hidden parameters before auditing" (WebProbe):
+/// Param Miner-style guessing of query parameter names on each distinct
+/// successful GET page, and for a page where names are found, the page
+/// again with them added, to be audited as an item of its own.
+fn guessed_param_items(
+    shared: &Arc<Shared>,
+    items: &[HistEntry],
+    audited: &mut std::collections::BTreeSet<String>,
+) -> Vec<HistEntry> {
+    use crate::param_discovery as pd;
+    let mut pages = std::collections::BTreeSet::new();
+    let words: Vec<String> = pd::default_param_words()
+        .iter()
+        .map(|w| w.to_string())
+        .collect();
+    let mut out = Vec::new();
+    let mut tried = 0;
+    for e in items {
+        if tried >= DISCOVER_PARAMS_MAX_PAGES || shared.scan.run().stop.load(Ordering::SeqCst) {
+            break;
+        }
+        let ok = e.method == "GET" && e.status.starts_with('2');
+        let page = (
+            e.https,
+            e.host.clone(),
+            e.port,
+            e.path.split('?').next().unwrap_or("/").to_string(),
+        );
+        if !ok || !pages.insert(page) {
+            continue;
+        }
+        tried += 1;
+        let origin = format!(
+            "{}://{}:{}",
+            if e.https { "https" } else { "http" },
+            e.host,
+            e.port
+        );
+        let cfg = pd::ParamConfig {
+            words: words.clone(),
+            max_requests: DISCOVER_PARAMS_MAX_REQUESTS,
+            ..Default::default()
+        };
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let Ok(run) = pd::run_on(shared.clone(), &origin, &e.req_raw, &cfg, &stop) else {
+            continue;
+        };
+        if run.hits.is_empty() {
+            continue;
+        }
+        let names: Vec<&str> = run.hits.iter().map(|h| h.name.as_str()).collect();
+        let values: Vec<String> = names.iter().map(|_| "1".to_string()).collect();
+        let req = pd::inject(&e.req_raw, pd::ParamLocation::Query, &names, &values);
+        shared.event(
+            Level::Info,
+            "crawl.params.found",
+            "Hidden parameters found before auditing",
+            &[Field::Count("names", names.len() as u64)],
+        );
+        if let Ok(item) = crate::crawl::fetch_request(shared, e.https, &req) {
+            out.extend(first_seen_items(audited, vec![item]));
+        }
+    }
+    out
+}
+
+/// The items whose location was not seen before in this run, in order;
+/// `seen` learns them. A location is the method, the origin and the crawl's
+/// location key of the path (the key the crawl itself de-duplicates by
+/// within one start URL). Each start URL of a run is crawled on its own, so
+/// without this a page reachable from many of them was audited once per
+/// start URL: 3,198 audits for 586 start URLs where Burp audited 637 items
+/// (#763).
+fn first_seen_items(
+    seen: &mut std::collections::BTreeSet<String>,
+    items: Vec<HistEntry>,
+) -> Vec<HistEntry> {
+    items
+        .into_iter()
+        .filter(|e| {
+            seen.insert(crate::crawl::location_id(
+                &e.method, e.https, &e.host, e.port, &e.path,
+            ))
+        })
+        .collect()
+}
+
+/// The location of a start URL as [`first_seen_items`] writes the location
+/// of a GET item, or None for something that is not an http(s) URL.
+fn seed_location(url: &str) -> Option<String> {
+    let (scheme, rest) = url.trim().split_once("://")?;
+    let scheme = scheme.to_ascii_lowercase();
+    let default_port = match scheme.as_str() {
+        "http" => 80,
+        "https" => 443,
+        _ => return None,
+    };
+    let rest = rest.split('#').next().unwrap_or_default();
+    let cut = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (authority, path) = rest.split_at(cut);
+    let authority = authority.rsplit('@').next().unwrap_or_default();
+    let (host, port) = match authority.rsplit_once(':') {
+        Some((h, p)) if !h.is_empty() && !p.contains(']') => (h, p.parse().ok()?),
+        _ => (authority, default_port),
+    };
+    if host.is_empty() {
+        return None;
+    }
+    let path = match path {
+        "" => "/".to_string(),
+        p if p.starts_with('?') => format!("/{p}"),
+        p => p.to_string(),
+    };
+    Some(crate::crawl::location_id(
+        "GET",
+        scheme == "https",
+        host,
+        port,
+        &path,
+    ))
+}
+
+/// Whether a start URL (by its [`seed_location`]) need not be fetched: for
+/// an audit-only run, when an earlier start URL's item is already audited
+/// (nothing else would be done with it); for a crawl-and-audit run, only
+/// when an earlier crawl took the links of that page. A page an earlier
+/// crawl merely reached, at its depth limit for example, was audited but
+/// its links were never followed, so crawling from it still finds pages
+/// (#786).
+fn seed_is_covered(
+    audit_only: bool,
+    key: &str,
+    audited: &std::collections::BTreeSet<String>,
+    expanded: &std::collections::BTreeSet<String>,
+) -> bool {
+    if audit_only {
+        audited.contains(key)
+    } else {
+        expanded.contains(key)
+    }
+}
+
+/// Passive checks, then the active audit, of each crawled item in turn.
+/// False when the scan was stopped before the last item.
+/// The login to keep up during `e`'s audit
+/// (scanner.audit_optimization.maintain_session): the run's credentials,
+/// when the setting is on, the run logged in, and the item is not itself a
+/// login page (whose answer always looks logged out).
+fn session_upkeep(shared: &Shared, e: &HistEntry) -> Option<crate::crawl_login::LoginCredentials> {
+    let config = crate::scan_config::run_config(shared);
+    let config = config.lock();
+    let creds = config
+        .crawl
+        .login
+        .clone()
+        .filter(|_| config.maintain_session && !config.crawl.fastest())?;
+    drop(config);
+    let login_page = e
+        .resp_raw
+        .as_ref()
+        .is_some_and(|r| crate::crawl_login::is_login_page(r, &creds));
+    (!login_page).then_some(creds)
+}
+
+/// How many items a batch audits at once: a third of the scan's request
+/// limit (Burp's default pool of 10 gives 3), at most 8, never more than
+/// the items. One when the run keeps a login session up, whose re-login
+/// after a lost session assumes one item at a time.
+fn parallel_items(shared: &Shared, items: usize) -> usize {
+    let config = crate::scan_config::run_config(shared);
+    let config = config.lock();
+    if config.crawl.login.is_some() && config.maintain_session {
+        return 1;
+    }
+    drop(config);
+    (shared.scan_cfg.concurrency() / 3)
+        .clamp(1, 8)
+        .min(items.max(1))
+}
+
+/// The crawl and audit time limit is up: logged once per check that stops.
+fn out_of_time(shared: &Shared) -> bool {
+    let up = crate::scan_config::run_config(shared)
+        .lock()
+        .crawl
+        .out_of_time();
+    if up {
+        shared.event(
+            Level::Info,
+            "scan.time_limit",
+            "Scanner: maximum crawl and audit time reached; the task stops",
+            &[],
+        );
+    }
+    up
+}
+
+fn audit_items(shared: &Arc<Shared>, items: Vec<HistEntry>, collect_gen: u64) -> bool {
+    shared.event(
+        Level::Info,
+        "crawl.finished",
+        "Crawl finished",
+        &[Field::Count("items", items.len() as u64)],
+    );
+    shared.add_crawl_items(items.iter().cloned());
+    if let Some(step) = post_scan() {
+        step(shared, &items);
+    }
+    let static_refs = crate::crawl::static_reference_corpus(&items);
+    // S-04: with static JavaScript analysis on, the same-origin scripts
+    // of the scanned pages that the crawl did not bring are fetched and
+    // analysed too (Burp's "request missing dependencies").
+    let known: std::collections::HashSet<(String, u16, String)> = items
+        .iter()
+        .map(|e| (e.host.clone(), e.port, e.path.clone()))
+        .collect();
+    let fetched = known.clone();
+    let audited: Vec<HistEntry> = items
+        .into_iter()
+        .filter(|e| crate::crawl::auditable(e) || crate::crawl::referenced_static(e, &static_refs))
+        .collect();
+    // #1031: every item is queued for both phases before the first runs.
+    let records = super::audit_record::AuditRecords::of(shared);
+    for e in &audited {
+        records.update(e.id, |r| {
+            r.passive = Some(super::audit_record::Phase::Queued);
+            r.active = Some(super::audit_record::Phase::Queued);
+        });
+    }
+    let outcomes = webprobe_support::sync::Mutex::new(crate::tasks::ItemErrors::default());
+    let fetched = webprobe_support::sync::Mutex::new(fetched);
+    // The client-side desync pause runs on while the next items are audited;
+    // this waits for it before the batch returns.
+    let _beside = checks::defer_beside_checks(shared);
+    // One item's passive and active audit; false when the run was stopped
+    // or is out of time.
+    let audit_one = |e: HistEntry| -> bool {
+        if shared.scan.run().stop.load(Ordering::SeqCst) || out_of_time(shared) {
+            return false;
+        }
+        records.update(e.id, |r| {
+            r.passive = Some(super::audit_record::Phase::Running)
+        });
+        // S-04: the page's external scripts first, so the page is
+        // analysed with them.
+        let mut passive = Vec::new();
+        for script in missing_scripts(shared, &e, &mut fetched.lock()) {
+            passive.extend(passive_check_for(shared, &script));
+            shared.add_crawl_items(std::iter::once(script));
+        }
+        passive.extend(passive_check_for(shared, &e));
+        // The same visibility rule add_passive_issues applies.
+        if !crate::scan_config::run_extra_checks(shared) {
+            passive.retain(burp_visible);
+        }
+        shared.scan.collect(collect_gen, &passive);
+        // The task's own findings (#1483): its card counts them.
+        let owner = shared.scan.is_busy().then(|| shared.scan.current_task());
+        super::passive_merge::add_passive_issues_owned(shared, passive, owner);
+        records.update(e.id, |r| r.passive = Some(super::audit_record::Phase::Done));
+        // scanner.audit_optimization.maintain_session: the run's current
+        // session, and a check after the item that it is still there.
+        let session = session_upkeep(shared, &e);
+        let mut e = e;
+        if session.is_some() {
+            crate::crawl_login::refresh(shared, &mut e);
+        }
+        let again = e.clone();
+        crate::tasks::ItemErrors::begin(shared);
+        let oob = pooled_oob(shared, &e.req_raw);
+        let smtp = pooled_smtp(shared, &e.req_raw);
+        start_active_scan_collecting(shared.clone(), e, &oob, &smtp, collect_gen);
+        // start_active_scan claims the scanner before it returns.
+        shared.scan.wait_idle(None);
+        outcomes
+            .lock()
+            .record(shared, shared.scan.current_task(), &again);
+        if let Some(creds) = session
+            && !shared.scan.run().stop.load(Ordering::SeqCst)
+            && crate::crawl_login::session_lost(shared, &again, &creds)
+        {
+            shared.event(
+                Level::Info,
+                "scan.session.restored",
+                "Scanner: the login session was lost during an item's audit; logging in again and auditing the item once more",
+                &[],
+            );
+            let _ =
+                crate::crawl_login::log_in(shared, &crate::crawl_login::origin_url(&again), &creds);
+            let mut retry = again;
+            crate::crawl_login::refresh(shared, &mut retry);
+            crate::tasks::ItemErrors::begin(shared);
+            let oob = pooled_oob(shared, &retry.req_raw);
+            let smtp = pooled_smtp(shared, &retry.req_raw);
+            start_active_scan_collecting(shared.clone(), retry, &oob, &smtp, collect_gen);
+            shared.scan.wait_idle(None);
+        }
+        true
+    };
+    let workers = parallel_items(shared, audited.len());
+    if workers <= 1 {
+        for e in audited {
+            if !audit_one(e) {
+                return false;
+            }
+        }
+    } else {
+        // Several items at once, each worker in a run of its own (its own
+        // busy flag, progress and failure flag) that shares the batch's
+        // stop token and stored-input store. The scan request pool still
+        // caps the requests in flight across all of them.
+        let queue = webprobe_support::sync::Mutex::new(std::collections::VecDeque::from(audited));
+        let parent = shared.scan.run();
+        let context = crate::net::SendContext::capture();
+        let cut_short = std::sync::atomic::AtomicBool::new(false);
+        // The workers' runs count their own item's requests; the batch's run
+        // shows items done out of items, so its task card still moves.
+        parent.total.store(queue.lock().len(), Ordering::SeqCst);
+        parent.done.store(0, Ordering::SeqCst);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    let _worker = webprobe_support::util::enter_worker("scan-items");
+                    let _context = context.install();
+                    let child = parent.child();
+                    let _run = crate::net::enter_task_run(Arc::clone(&child));
+                    loop {
+                        let Some(e) = queue.lock().pop_front() else {
+                            break;
+                        };
+                        let ok = audit_one(e);
+                        parent.done.fetch_add(1, Ordering::SeqCst);
+                        parent
+                            .errors
+                            .fetch_add(child.errors.swap(0, Ordering::SeqCst), Ordering::SeqCst);
+                        if !ok {
+                            cut_short.store(true, Ordering::SeqCst);
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        if cut_short.load(Ordering::SeqCst) {
+            return false;
+        }
+    }
+    let mut outcomes = outcomes.into_inner();
+    // scanner.error_handling.number_of_follow_up_passes: the failed items'
+    // active audit again, once the others are done.
+    for _ in 0..outcomes.follow_up_passes(shared) {
+        let retry = std::mem::take(&mut outcomes.failed_items);
+        if retry.is_empty() {
+            break;
+        }
+        shared.event(
+            Level::Info,
+            "scan.follow_up_pass",
+            "Scanner: follow-up pass over failed audit items",
+            &[Field::Count("items", retry.len() as u64)],
+        );
+        for e in retry {
+            if shared.scan.run().stop.load(Ordering::SeqCst) || out_of_time(shared) {
+                return false;
+            }
+            let again = e.clone();
+            crate::tasks::ItemErrors::begin(shared);
+            let oob = pooled_oob(shared, &e.req_raw);
+            let smtp = pooled_smtp(shared, &e.req_raw);
+            start_active_scan_collecting(shared.clone(), e, &oob, &smtp, collect_gen);
+            shared.scan.wait_idle(None);
+            outcomes.record_retry(shared, &again);
+        }
+    }
+    true
+}
+
+/// Audit requests given whole ("scan --request FILE"): each is sent once
+/// as written and that exchange is audited like a crawled item.
+pub fn audit_requests(shared: &Arc<Shared>, items: Vec<HistEntry>) {
+    shared.scan.clear_stale_stop();
+    let _stored = StoredBatch::open_with(shared, true, 0);
+    let _tool = crate::net::tool_scope("Scanner");
+    // scanner.audit_project_option_overrides: the audit's own timeouts,
+    // carried to worker threads with the send context.
+    let _timeouts = crate::scan_config::run_config(shared)
+        .lock()
+        .audit_timeouts
+        .enter();
+    let _wanted = OobWanted::new(shared);
+    audit_items(shared, items, 0);
+}
+
+#[cfg(test)]
+mod g11_tests {
+    use super::*;
+
+    /// crawl_strategy "more complete" / "most complete": an overloaded URL
+    /// (one path, a page per parameter value) is crawled per value, so a
+    /// link only one of its pages carries is found; "normal" files them
+    /// as one location and fetches the first only.
+    #[test]
+    fn the_more_complete_strategies_crawl_each_page_of_an_overloaded_url() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { break };
+                let _ = s.set_read_timeout(Some(std::time::Duration::from_secs(2)));
+                let mut buf = [0u8; 4096];
+                let n = s.read(&mut buf).unwrap_or(0);
+                let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                let target = head.split_whitespace().nth(1).unwrap_or("/").to_string();
+                let body = match target.as_str() {
+                    "/" => {
+                        "<a href=\"/index.php?action=view\">v</a> <a href=\"/index.php?action=edit\">e</a>"
+                    }
+                    "/index.php?action=edit" => "<a href=\"/secret\">s</a>",
+                    "/index.php?action=view" => "viewing",
+                    "/secret" => "found",
+                    _ => "",
+                };
+                let status = if body.is_empty() {
+                    "404 Not Found"
+                } else {
+                    "200 OK"
+                };
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: text/html\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes());
+            }
+        });
+        let crawled = |strategy: &str| {
+            let shared = Shared::in_memory();
+            {
+                let config = crate::scan_config::run_config(&shared);
+                let mut config = config.lock();
+                config.crawl.strategy = strategy.into();
+                config.crawl.engine = "none".into();
+            }
+            crawl_only(&shared, &[format!("http://127.0.0.1:{port}/")]);
+            shared
+                .crawl
+                .items
+                .snapshot()
+                .iter()
+                .map(|e| e.path.clone())
+                .collect::<Vec<_>>()
+        };
+        let normal = crawled("normal");
+        assert!(!normal.iter().any(|p| p == "/secret"), "{normal:?}");
+        for strategy in ["more complete", "most complete"] {
+            let got = crawled(strategy);
+            assert!(got.iter().any(|p| p == "/secret"), "{strategy}: {got:?}");
+        }
+    }
+
+    /// crawl_strategy "fastest": the crawl stays static (no browser-driven
+    /// crawl); "normal" tries the browser.
+    #[test]
+    fn the_fastest_crawl_strategy_skips_the_browser_crawl() {
+        let run = |strategy: &str| {
+            let shared = Shared::in_memory();
+            crate::scan_config::run_config(&shared)
+                .lock()
+                .crawl
+                .strategy = strategy.into();
+            crawl_only(&shared, &["http://127.0.0.1:9/".to_string()]);
+            shared
+                .events
+                .lock()
+                .iter()
+                .any(|l| l.contains("crawl.browser.skipped"))
+        };
+        assert!(run("fastest"));
+        assert!(!run("normal"));
+    }
+
+    /// scanner.audit_optimization.maximum_crawl_and_audit_time: once the
+    /// run's deadline has passed, no further item is audited and the crawl
+    /// limits read as exhausted; a run clears its deadline when it ends.
+    #[test]
+    fn the_crawl_and_audit_time_limit_stops_the_run() {
+        let shared = Shared::in_memory();
+        let started = std::time::Instant::now();
+        {
+            let config = crate::scan_config::run_config(&shared);
+            let mut config = config.lock();
+            assert!(!config.crawl.exhausted(started, 0));
+            config.crawl.deadline = Some(started);
+            assert!(config.crawl.exhausted(started, 0));
+        }
+        let item = HistEntry {
+            id: 7,
+            method: "GET".into(),
+            host: "127.0.0.1".into(),
+            port: 9,
+            path: "/a?x=1".into(),
+            req_raw: b"GET /a?x=1 HTTP/1.1\r\nHost: 127.0.0.1:9\r\n\r\n"
+                .to_vec()
+                .into(),
+            resp_raw: Some(resp("<p>a</p>").into()),
+            params: true,
+            ..Default::default()
+        };
+        assert!(!audit_items(&shared, vec![item], 0), "the run stops");
+        assert!(
+            shared
+                .events
+                .lock()
+                .iter()
+                .any(|l| l.contains("scan.time_limit"))
+        );
+        assert!(
+            shared.issues.lock().is_empty(),
+            "nothing audited, not even passively"
+        );
+        // A run sets its own deadline from the setting and clears it after.
+        crate::scan_config::run_config(&shared)
+            .lock()
+            .max_task_minutes = 5;
+        crawl_only(&shared, &["http://127.0.0.1:9/".to_string()]);
+        assert_eq!(
+            crate::scan_config::run_config(&shared)
+                .lock()
+                .crawl
+                .deadline,
+            None
+        );
+    }
+
+    fn resp(body: &str) -> Vec<u8> {
+        format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes()
+    }
+
+    /// A stored URL that comes back only as a form target or a script
+    /// source belongs to those families, not to link manipulation
+    /// (burp.Zi9s maps ZK and Zn against ZV).
+    #[test]
+    fn stored_link_hit_leaves_form_targets_and_script_sources_to_their_families() {
+        let p = "https://abcdefgh.example/ijklmn";
+        let form = resp(&format!("<form action=\"{p}\" method=\"POST\"></form>"));
+        assert!(g11_link_stored_hit(&form, p).is_none());
+        assert!(g11_stored_context_hit(&form, p, g11_form_action_match).is_some());
+        let script = resp(&format!(
+            "<script src=\"{p}\"></script><iframe src=\"{p}\"></iframe>"
+        ));
+        assert!(g11_link_stored_hit(&script, p).is_none());
+        // A link is link manipulation, also beside a form with the same value.
+        let link = resp(&format!(
+            "<a href=\"{p}\">x</a><form action=\"{p}\"></form>"
+        ));
+        assert!(g11_link_stored_hit(&link, p).is_some());
+    }
+
+    /// #763: an item that an earlier start URL already brought is not
+    /// audited again; a different method, origin or parameter set is new.
+    /// A start URL is known when an earlier crawl brought it as a GET item:
+    /// the two keys must be the same text.
+    #[test]
+    fn a_start_url_has_the_location_key_of_its_get_item() {
+        let mut seen = std::collections::BTreeSet::new();
+        first_seen_items(
+            &mut seen,
+            vec![HistEntry {
+                method: "GET".into(),
+                https: false,
+                host: "a.test".into(),
+                port: 8080,
+                path: "/search?q=one&page=1".into(),
+                ..Default::default()
+            }],
+        );
+        let known = |url: &str| seed_location(url).is_some_and(|k| seen.contains(&k));
+        assert!(known("http://a.test:8080/search?page=9&q=two#top"));
+        assert!(
+            !known("http://a.test:8080/search?q=two"),
+            "other parameters"
+        );
+        assert!(
+            !known("https://a.test:8080/search?q=1&page=1"),
+            "other scheme"
+        );
+        assert!(!known("http://a.test/search?q=1&page=1"), "other port");
+        assert_eq!(
+            seed_location("http://b.test").as_deref(),
+            Some("GET http://b.test:80/")
+        );
+        assert_eq!(
+            seed_location("https://b.test?x=1").as_deref(),
+            Some("GET https://b.test:443/?x")
+        );
+        assert!(seed_location("ftp://b.test/").is_none() && seed_location("b.test/").is_none());
+    }
+
+    /// #786: a start URL that an earlier crawl only reached, at its depth
+    /// limit, is not covered: its links were never followed. One whose links
+    /// were followed is covered (crawl mode); an audit-only run needs only
+    /// that the item is audited. A host in another case is the same host.
+    #[test]
+    fn a_start_url_is_covered_only_when_its_links_were_followed() {
+        let mut audited = std::collections::BTreeSet::new();
+        let mut expanded = std::collections::BTreeSet::new();
+        let item = |host: &str, path: &str| HistEntry {
+            method: "GET".into(),
+            host: host.into(),
+            port: 80,
+            path: path.into(),
+            ..Default::default()
+        };
+        // An earlier crawl: "/" fetched and expanded, "/deep" fetched at the
+        // depth limit (an item, links not followed).
+        first_seen_items(
+            &mut audited,
+            vec![item("A.test", "/"), item("A.test", "/deep")],
+        );
+        expanded.insert(crate::crawl::location_id("GET", false, "A.test", 80, "/"));
+        let covered = |audit_only: bool, url: &str| {
+            seed_location(url)
+                .is_some_and(|key| seed_is_covered(audit_only, &key, &audited, &expanded))
+        };
+        assert!(
+            covered(false, "http://a.test/"),
+            "expanded, host case ignored"
+        );
+        assert!(
+            !covered(false, "http://a.test/deep"),
+            "reached at the depth limit: crawl from it"
+        );
+        assert!(
+            covered(true, "http://a.test/deep"),
+            "audit-only: already audited"
+        );
+        assert!(!covered(true, "http://a.test/other"));
+        assert!(!covered(false, "http://a.test/unseen"));
+    }
+
+    #[test]
+    fn items_are_audited_once_per_run_by_location() {
+        let item = |method: &str, https: bool, host: &str, path: &str| HistEntry {
+            method: method.into(),
+            https,
+            host: host.into(),
+            port: 80,
+            path: path.into(),
+            ..Default::default()
+        };
+        let mut seen = std::collections::BTreeSet::new();
+        let first = first_seen_items(
+            &mut seen,
+            vec![
+                item("GET", false, "a.test", "/"),
+                item("GET", false, "a.test", "/search?q=one"),
+                item("GET", false, "a.test", "/"),
+            ],
+        );
+        assert_eq!(first.len(), 2, "a repeat inside one crawl");
+        let second = first_seen_items(
+            &mut seen,
+            vec![
+                item("GET", false, "a.test", "/"),
+                item("GET", false, "a.test", "/search?q=two"),
+                item("POST", false, "a.test", "/search?q=two"),
+                item("GET", true, "a.test", "/"),
+                item("GET", false, "b.test", "/"),
+                item("GET", false, "a.test", "/search?q=1&page=2"),
+            ],
+        );
+        let kept: Vec<String> = second
+            .iter()
+            .map(|e| format!("{} {} {} {}", e.method, e.https, e.host, e.path))
+            .collect();
+        assert_eq!(
+            kept,
+            [
+                "POST false a.test /search?q=two",
+                "GET true a.test /",
+                "GET false b.test /",
+                "GET false a.test /search?q=1&page=2",
+            ]
+        );
+    }
+
+    #[test]
+    fn stored_rounds_continue_after_send_and_retrieval_failures() {
+        let probes: Vec<String> = ["send-fails", "retrieve-fails", "hit"]
+            .into_iter()
+            .map(str::to_owned)
+            .collect();
+        let mut retrieved = 0;
+        let hit = run_g11_stored(
+            &probes,
+            |p| {
+                if p == "send-fails" {
+                    None
+                } else {
+                    Some(vec![])
+                }
+            },
+            || {
+                retrieved += 1;
+                if retrieved == 1 {
+                    None
+                } else {
+                    Some(resp("<style>hit</style>"))
+                }
+            },
+            |r, p| g11_stored_context_hit(r, p, g11_css_match),
+        );
+        assert_eq!(retrieved, 2);
+        assert_eq!(hit.unwrap().0, "hit");
+    }
+
+    #[test]
+    fn stylesheet_selector_requires_an_exact_rel_token() {
+        for (rel, expected) in [
+            ("preload-stylesheet", false),
+            ("stylesheet-extra", false),
+            ("alternate STYLESHEET", true),
+        ] {
+            let response = resp(&format!("<link rel='{rel}' href='PROBEBODY'>"));
+            let hit = g11_stored_context_hit(&response, "PROBEBODY", g11_css_match);
+            assert_eq!(hit.is_some(), expected, "{rel}");
+        }
+    }
+
+    #[test]
+    fn link_probes_cover_the_four_zpyp_prefixes() {
+        let probes = g11_link_probes();
+        assert_eq!(probes.len(), 4);
+        assert!(probes[0].starts_with("http://"), "{}", probes[0]);
+        assert!(probes[1].starts_with("https://"), "{}", probes[1]);
+        assert!(
+            probes[2].starts_with("//") && !probes[2].starts_with("///"),
+            "{}",
+            probes[2]
+        );
+        assert!(probes[3].starts_with('\\'), "{}", probes[3]);
+        // The same random host/path under each prefix.
+        let tail = probes[0].trim_start_matches("http://").to_string();
+        for p in &probes[1..] {
+            assert!(p.ends_with(&tail), "{p}");
+        }
+    }
+
+    #[test]
+    fn stored_rounds_inject_then_retrieve_and_classify() {
+        // A probe returned in <style> text is a stored CSS hit; the
+        // injection went out first.
+        let mut sent = Vec::new();
+        let hit = run_g11_stored(
+            &["tokaaaaa".to_string()],
+            |p: &str| {
+                sent.push(p.to_string());
+                Some(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok".to_vec())
+            },
+            || Some(resp("<style>body{color:tokaaaaa}</style>")),
+            |r: &[u8], p: &str| g11_stored_context_hit(r, p, g11_css_match),
+        );
+        assert_eq!(sent, ["tokaaaaa"]);
+        let (p, what) = hit.expect("stored css hit");
+        assert_eq!(
+            (p.as_str(), what.as_str()),
+            ("tokaaaaa", "a <style> element")
+        );
+        // Plain body text is not a CSS position.
+        let none = run_g11_stored(
+            &["tokbbbbb".to_string()],
+            |_: &str| Some(vec![]),
+            || Some(resp("<p>tokbbbbb</p>")),
+            |r: &[u8], p: &str| g11_stored_context_hit(r, p, g11_css_match),
+        );
+        assert!(none.is_none());
+        // The stored HPP probe in a URL-bearing attribute value.
+        let hit = run_g11_stored(
+            &["abc&def".to_string()],
+            |_: &str| Some(vec![]),
+            || Some(resp("<a href=\"/go?next=abc&def\">y</a>")),
+            |r: &[u8], p: &str| g11_stored_context_hit(r, p, g11_hpp_match),
+        );
+        assert!(hit.is_some());
+        // A non-URL attribute is not a client-side navigation context.
+        let hit = run_g11_stored(
+            &["abc&def".to_string()],
+            |_: &str| Some(vec![]),
+            || Some(resp("<div data-x=\"abc&def\">y</div>")),
+            |r: &[u8], p: &str| g11_stored_context_hit(r, p, g11_hpp_match),
+        );
+        assert!(hit.is_none(), "non-URL attribute must not flag: {hit:?}");
+        // Stored link manipulation: the injected URL as a link target.
+        let hit = run_g11_stored(
+            &["http://tokcccc.example/dddddd".to_string()],
+            |_: &str| Some(vec![]),
+            || Some(resp("<a href=\"http://tokcccc.example/dddddd\">x</a>")),
+            g11_link_stored_hit,
+        );
+        assert!(hit.unwrap().1.contains("link/redirect target"));
+        // Form action: formaction on a button.
+        let hit = run_g11_stored(
+            &["https://tokeeee.example/ffffff".to_string()],
+            |_: &str| Some(vec![]),
+            || {
+                Some(resp(
+                    "<button formaction=\"https://tokeeee.example/ffffff\">go</button>",
+                ))
+            },
+            |r: &[u8], p: &str| g11_stored_context_hit(r, p, g11_form_action_match),
+        );
+        assert!(hit.is_some());
+        // A retrieval failure abandons the family.
+        let none = run_g11_stored(
+            &["t".to_string()],
+            |_: &str| Some(vec![]),
+            || None,
+            g11_link_stored_hit,
+        );
+        assert!(none.is_none());
+    }
+
+    #[test]
+    fn many_reflections_have_bounded_classification_work() {
+        let response = resp(&"<p>PROBEBODY</p>".repeat(20_000));
+        let start = std::time::Instant::now();
+        let contexts = g11_contexts(&response, "PROBEBODY");
+        assert_eq!(contexts.len(), 32);
+        assert!(start.elapsed() < std::time::Duration::from_secs(2));
+        assert!(g11_contexts(&response, "").is_empty());
+    }
+
+    #[test]
+    fn contexts_cover_style_attr_script_and_head() {
+        let r = resp("<html><style>body{color:PROBEBODY}</style></html>");
+        assert_eq!(g11_contexts(&r, "PROBEBODY"), vec![G11Context::StyleText]);
+        let r = resp("<div style=\"background:PROBEBODY\">x</div>");
+        assert!(
+            matches!(g11_contexts(&r, "PROBEBODY").as_slice(), [G11Context::Attr { tag, attr, .. }] if tag == "div" && attr == "style")
+        );
+        let r = resp("<script>var x = 'PROBEBODY';</script>");
+        assert_eq!(g11_contexts(&r, "PROBEBODY"), vec![G11Context::JsText]);
+        // A reflection in the response head.
+        let r =
+            b"HTTP/1.1 302 Found\r\nLocation: https://x/PROBEBODY\r\nContent-Length: 2\r\n\r\nok"
+                .to_vec();
+        assert_eq!(g11_contexts(&r, "PROBEBODY"), vec![G11Context::Head]);
+        // Plain body text is Other; rel before href and href before rel both match.
+        let r = resp("<p>PROBEBODY</p>");
+        assert_eq!(g11_contexts(&r, "PROBEBODY"), vec![G11Context::Other]);
+        let r = resp("<link href=\"/x?c=PROBEBODY\" rel=\"stylesheet\">");
+        assert!(
+            matches!(g11_contexts(&r, "PROBEBODY").as_slice(), [G11Context::Attr { tag, attr, attrs }] if tag == "link" && attr == "href" && attrs.iter().any(|(k, _)| k == "rel"))
+        );
+    }
+
+    #[test]
+    fn contexts_survive_script_text_void_tags_and_invalid_utf8() {
+        // A '<' inside script text is not a tag; the probe stays JsText.
+        let r = resp("<script>if (a<b) { x = 'PROBEBODY'; }</script><p>y</p>");
+        assert_eq!(g11_contexts(&r, "PROBEBODY"), vec![G11Context::JsText]);
+        // A probe after a script close tag parses normally (regression:
+        // landing exactly on the close tag must not spin).
+        let r = resp("<script>var a=1;</script><p>PROBEBODY</p>");
+        assert_eq!(g11_contexts(&r, "PROBEBODY"), vec![G11Context::Other]);
+        // Void elements never open, so text after <br>/<img> is Other.
+        let r = resp("<div><br><img src=x>PROBEBODY</div>");
+        assert_eq!(g11_contexts(&r, "PROBEBODY"), vec![G11Context::Other]);
+        // Invalid UTF-8 in a header must not shift the head/body split:
+        // a header reflection still classifies as Head.
+        let raw = b"HTTP/1.1 302 Found\r\nX-Loc: \xff\xfe/PROBEBODY\r\nContent-Length: 2\r\n\r\nok"
+            .to_vec();
+        assert_eq!(g11_contexts(&raw, "PROBEBODY"), vec![G11Context::Head]);
+        // HTML attribute values have no escape mechanism: a backslash
+        // does not keep the value open, so the probe after the closing
+        // quote is plain text.
+        let r = resp("<a title=\"x \\\" PROBEBODY\">y</a>");
+        assert_eq!(g11_contexts(&r, "PROBEBODY"), vec![G11Context::Other]);
+        // An LF-only head/body split still classifies header reflections.
+        let raw = b"HTTP/1.1 302 Found\nLocation: https://x/PROBEBODY\n\nok".to_vec();
+        assert_eq!(g11_contexts(&raw, "PROBEBODY"), vec![G11Context::Head]);
+    }
+
+    #[test]
+    fn css_reflected_only_in_css_positions() {
+        let hit = run_css_reflected(|p| Some(resp(&format!("<style>body{{color:{p}}}</style>"))));
+        assert!(hit.is_some());
+        let hit = run_css_reflected(|p| Some(resp(&format!("<p>{p}</p>"))));
+        assert!(hit.is_none());
+        let hit = run_css_reflected(|p| Some(resp(&format!("<div style=\"x:{p}\">y</div>"))));
+        assert!(hit.is_some());
+        let hit = run_css_reflected(|p| {
+            Some(resp(&format!(
+                "<link rel=\"stylesheet\" href=\"/x?c={p}\">"
+            )))
+        });
+        assert!(hit.is_some());
+    }
+
+    #[test]
+    fn hpp_reflected_in_url_attr_js_and_header_only() {
+        let hit = run_hpp_reflected(|p| Some(resp(&format!("<a href=\"/go?next={p}\">x</a>"))));
+        assert!(hit.is_some());
+        // A non-URL attribute is not a client-side navigation context.
+        let hit = run_hpp_reflected(|p| Some(resp(&format!("<div data-x=\"{p}\">x</div>"))));
+        assert!(hit.is_none(), "non-URL attribute must not flag: {hit:?}");
+        let hit = run_hpp_reflected(|p| Some(resp(&format!("<p>{p}</p>"))));
+        assert!(hit.is_none());
+        let hit = run_hpp_reflected(|p| {
+            Some(
+                format!("HTTP/1.1 302 Found\r\nLocation: /next?{p}\r\nContent-Length: 2\r\n\r\nok")
+                    .into_bytes(),
+            )
+        });
+        assert!(hit.is_some());
+    }
+
+    #[test]
+    fn form_action_reflected_on_submission_targets() {
+        let hit = run_form_action_reflected(|p| {
+            Some(resp(&format!(
+                "<form action=\"{p}\"><input type=\"text\"></form>"
+            )))
+        });
+        assert!(hit.is_some());
+        let hit = run_form_action_reflected(|p| {
+            Some(resp(&format!("<button formaction=\"{p}\">go</button>")))
+        });
+        assert!(hit.is_some());
+        let hit = run_form_action_reflected(|p| Some(resp(&format!("<a href=\"{p}\">x</a>"))));
+        assert!(hit.is_none());
+    }
+}

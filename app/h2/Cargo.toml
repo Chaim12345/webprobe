@@ -1,0 +1,19 @@
+[package]
+name = "webprobe-h2"
+# Never published: a private application, not a crates.io library.
+publish = false
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+webprobe-codec = { path = "../codec" }
+webprobe-primitives = { path = "../primitives" }
+webprobe-support = { path = "../support" }
+base64.workspace = true
+hpack = { package = "hpack-patched", version = "=0.3.0" }
+thiserror = "2"
+time.workspace = true

@@ -1,0 +1,13 @@
+editor_send_request {"targetHostname":"127.0.0.1","targetPort":18765,"usesHttps":false}
+
+HttpRequestResponse{httpRequest=POST /two HTTP/1.1
+Host: 127.0.0.1:18765
+Content-Type: application/x-www-form-urlencoded
+Content-Length: 7
+
+x=9&y=2, httpResponse=HTTP/1.1 200 OK
+Content-Type: application/json
+Content-Length: 68
+Connection: close
+
+{"n": 7, "head_len": 113, "body_len": 7, "body_b64": "eD05Jnk9Mg=="}, messageAnnotations=Annotations{comment='', highlightColor=NONE}}

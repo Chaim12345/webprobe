@@ -1,0 +1,6 @@
+Burp Suite Professional v2026.7.3, isolated profile, Xvfb :92, 2026-12-09.
+
+1. Proxy > HTTP history rows 1 and 2 > right-click > "Send to Comparer (response)". Comparer lists both items in "Select item 1" and "Select item 2" (columns #, Length, Data; data shown as one line with line breaks removed). Burp pre-selects item 1 in the first list and item 2 in the second; the item selected in one list is greyed in the other. Side buttons Paste, Load, Remove, Clear; "Compare ..." Words, Bytes. Shot c01.
+2. Words opens a separate window "Word compare of #1 and #2 (1 difference)": two panes, each with Text and Hex tabs and a pane menu icon, "Length: 190" under each, previous/next arrows under each pane, Key: Modified (blue) / Deleted (red) / Added (green), "Sync views" checkbox (off by default). The differing token is highlighted as Modified in both panes. Shot c02.
+3. The next arrow under the left pane moves the caret to the next difference (the modified token). Shot c03.
+4. With Sync views on, switching the left pane to Hex switches the right pane to Hex too. Hex rows: 8-digit offset, 16 byte columns, ASCII column; modified bytes highlighted in both the byte cells and the ASCII column. Shot c04.

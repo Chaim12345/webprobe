@@ -1,0 +1,146 @@
+sc.in.0.http://a.test/app/ = false
+sc.in.0.http://a.test/app/x?y=1 = false
+sc.in.0.http://a.test/apple = false
+sc.in.0.http://a.test/app = false
+sc.in.0.http://a.test/ = false
+sc.in.0.https://a.test/app/ = false
+sc.in.0.http://a.test:80/app/ = false
+sc.in.0.http://A.TEST/app/ = false
+sc.in.0.http://a.test:8080/app/ = false
+sc.in.0.http://b.a.test/app/ = false
+sc.in.0.http://a.test/APP/ = false
+sc.in.0.http://a.test/app/admin = false
+sc.in.0.http://a.test/app/admin2 = false
+sc.in.0.http://a.test/app/admin/x = false
+sc.in.0.https://b.test/ = false
+sc.in.0.https://b.test/x = false
+sc.in.0.http://b.test/ = false
+sc.in.0.https://b.test:443/y = false
+sc.in.0.https://b.test:8443/y = false
+sc.in.null = java.lang.IllegalArgumentException: URL cannot be null
+sc.in.empty = java.lang.IllegalArgumentException: Invalid URL
+sc.in.bad = java.lang.IllegalArgumentException: Invalid URL
+sc.include.app = ok
+sc.in.1.http://a.test/app/ = true
+sc.in.1.http://a.test/app/x?y=1 = true
+sc.in.1.http://a.test/apple = false
+sc.in.1.http://a.test/app = false
+sc.in.1.http://a.test/ = false
+sc.in.1.https://a.test/app/ = false
+sc.in.1.http://a.test:80/app/ = true
+sc.in.1.http://A.TEST/app/ = true
+sc.in.1.http://a.test:8080/app/ = false
+sc.in.1.http://b.a.test/app/ = false
+sc.in.1.http://a.test/APP/ = true
+sc.in.1.http://a.test/app/admin = true
+sc.in.1.http://a.test/app/admin2 = true
+sc.in.1.http://a.test/app/admin/x = true
+sc.in.1.https://b.test/ = false
+sc.in.1.https://b.test/x = false
+sc.in.1.http://b.test/ = false
+sc.in.1.https://b.test:443/y = false
+sc.in.1.https://b.test:8443/y = false
+sc.include.b = ok
+sc.in.2.http://a.test/app/ = true
+sc.in.2.http://a.test/app/x?y=1 = true
+sc.in.2.http://a.test/apple = false
+sc.in.2.http://a.test/app = false
+sc.in.2.http://a.test/ = false
+sc.in.2.https://a.test/app/ = false
+sc.in.2.http://a.test:80/app/ = true
+sc.in.2.http://A.TEST/app/ = true
+sc.in.2.http://a.test:8080/app/ = false
+sc.in.2.http://b.a.test/app/ = false
+sc.in.2.http://a.test/APP/ = true
+sc.in.2.http://a.test/app/admin = true
+sc.in.2.http://a.test/app/admin2 = true
+sc.in.2.http://a.test/app/admin/x = true
+sc.in.2.https://b.test/ = true
+sc.in.2.https://b.test/x = true
+sc.in.2.http://b.test/ = false
+sc.in.2.https://b.test:443/y = true
+sc.in.2.https://b.test:8443/y = false
+sc.exclude.admin = ok
+sc.in.3.http://a.test/app/ = true
+sc.in.3.http://a.test/app/x?y=1 = true
+sc.in.3.http://a.test/apple = false
+sc.in.3.http://a.test/app = false
+sc.in.3.http://a.test/ = false
+sc.in.3.https://a.test/app/ = false
+sc.in.3.http://a.test:80/app/ = true
+sc.in.3.http://A.TEST/app/ = true
+sc.in.3.http://a.test:8080/app/ = false
+sc.in.3.http://b.a.test/app/ = false
+sc.in.3.http://a.test/APP/ = true
+sc.in.3.http://a.test/app/admin = false
+sc.in.3.http://a.test/app/admin2 = false
+sc.in.3.http://a.test/app/admin/x = false
+sc.in.3.https://b.test/ = true
+sc.in.3.https://b.test/x = true
+sc.in.3.http://b.test/ = false
+sc.in.3.https://b.test:443/y = true
+sc.in.3.https://b.test:8443/y = false
+sc.include.null = java.lang.IllegalArgumentException: Invalid URL
+sc.include.empty = java.lang.IllegalArgumentException: Invalid URL
+sc.include.bad = java.lang.IllegalArgumentException: Invalid URL
+sc.exclude.null = java.lang.IllegalArgumentException: URL is invalid
+sc.exclude.bad = java.lang.IllegalArgumentException: URL is invalid
+sc.in.4.http://a.test/app/ = true
+sc.in.4.http://a.test/app/x?y=1 = true
+sc.in.4.http://a.test/apple = false
+sc.in.4.http://a.test/app = false
+sc.in.4.http://a.test/ = false
+sc.in.4.https://a.test/app/ = false
+sc.in.4.http://a.test:80/app/ = true
+sc.in.4.http://A.TEST/app/ = true
+sc.in.4.http://a.test:8080/app/ = false
+sc.in.4.http://b.a.test/app/ = false
+sc.in.4.http://a.test/APP/ = true
+sc.in.4.http://a.test/app/admin = false
+sc.in.4.http://a.test/app/admin2 = false
+sc.in.4.http://a.test/app/admin/x = false
+sc.in.4.https://b.test/ = true
+sc.in.4.https://b.test/x = true
+sc.in.4.http://b.test/ = false
+sc.in.4.https://b.test:443/y = true
+sc.in.4.https://b.test:8443/y = false
+sc.sm.start = 0
+sc.sm.add1 = ok
+sc.sm.add2 = ok
+sc.sm.add3 = ok
+sc.sm.add4 = ok
+sc.sm.add5 = ok
+sc.sm.add.dup = ok
+sc.sm.add.null = java.lang.NullPointerException: Cannot invoke "burp.api.montoya.http.message.HttpRequestResponse.request()" because "<parameter1>" is null
+sc.sm.mid = 6 [http://s.test/a/b, http://s.test/a/b?q=1 200, http://s.test/a/c 404, http://s.test:8080/z 302, http://t.test/, https://s.test/a/b 200]
+sc.sm.fill.query = ok
+sc.sm.fill.none = ok
+sc.sm.add.q2 = ok
+sc.sm.add.deep = ok
+sc.sm.all = 9 [http://s.test/a/b 201, http://s.test/a/b?q=1 200, http://s.test/a/b?q=2 200, http://s.test/a/c 404, http://s.test:8080/z 302, http://t.test/ 200, http://u.test/x/y/z, http://u.test/x/y/z?k=v 200, https://s.test/a/b 200]
+sc.sm.filter.http://s.test/a/ = 4 [http://s.test/a/b 201, http://s.test/a/b?q=1 200, http://s.test/a/b?q=2 200, http://s.test/a/c 404]
+sc.sm.filter.http://s.test/a = 4 [http://s.test/a/b 201, http://s.test/a/b?q=1 200, http://s.test/a/b?q=2 200, http://s.test/a/c 404]
+sc.sm.filter.http://s.test/ = 4 [http://s.test/a/b 201, http://s.test/a/b?q=1 200, http://s.test/a/b?q=2 200, http://s.test/a/c 404]
+sc.sm.filter.http://s.test = 5 [http://s.test/a/b 201, http://s.test/a/b?q=1 200, http://s.test/a/b?q=2 200, http://s.test/a/c 404, http://s.test:8080/z 302]
+sc.sm.filter.https://s.test/ = 1 [https://s.test/a/b 200]
+sc.sm.filter.http://s.test:8080/ = 1 [http://s.test:8080/z 302]
+sc.sm.filter.http://t.test/ = 1 [http://t.test/ 200]
+sc.sm.filter.http:// = 8 [http://s.test/a/b 201, http://s.test/a/b?q=1 200, http://s.test/a/b?q=2 200, http://s.test/a/c 404, http://s.test:8080/z 302, http://t.test/ 200, http://u.test/x/y/z, http://u.test/x/y/z?k=v 200]
+sc.sm.filter. = 9 [http://s.test/a/b 201, http://s.test/a/b?q=1 200, http://s.test/a/b?q=2 200, http://s.test/a/c 404, http://s.test:8080/z 302, http://t.test/ 200, http://u.test/x/y/z, http://u.test/x/y/z?k=v 200, https://s.test/a/b 200]
+sc.sm.filter.s.test = 0 []
+sc.sm.filter.http://S.TEST/a/ = 0 []
+sc.sm.filter.null = 9 [http://s.test/a/b 201, http://s.test/a/b?q=1 200, http://s.test/a/b?q=2 200, http://s.test/a/c 404, http://s.test:8080/z 302, http://t.test/ 200, http://u.test/x/y/z, http://u.test/x/y/z?k=v 200, https://s.test/a/b 200]
+sc.sm.filter.nullFilter = 0 []
+sc.sm.issues.start = 0
+sc.sm.issue1 = ok
+sc.sm.issue2 = ok
+sc.sm.issue.dup = ok
+sc.sm.issue.null = java.lang.IllegalArgumentException: Issue cannot be null
+sc.sm.issues = 3 [Corpus issue@http://s.test/a/b/LOW, Corpus issue@http://s.test/a/b/LOW, Other issue@http://t.test//HIGH]
+sc.sm.issues.filter.http://s.test/ = 2 [Corpus issue, Corpus issue]
+sc.sm.issues.filter.http://s.test/a/b = 2 [Corpus issue, Corpus issue]
+sc.sm.issues.filter.http://t.test/ = 1 [Other issue]
+sc.sm.issues.filter.https:// = 0 []
+sc.sm.issues.filter. = 3 [Corpus issue, Corpus issue, Other issue]
+sc.sm.issues.in.all = 9
+sc.done

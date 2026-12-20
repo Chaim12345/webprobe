@@ -1,0 +1,612 @@
+//! Session management checks on a login request (WebProbe extras, run only
+//! with "WebProbe extra checks" on).
+//!
+//! A login is a POST with a username and a password field whose answer
+//! sets a cookie. The check first finds a page that shows the signed-in
+//! user: a sibling of the login (`me`, `profile`, `home`, `account`,
+//! `dashboard`) or a page beside it in the site map. The page must name the
+//! user with the fresh cookie and not with a made-up one, so a page that
+//! names the user to anyone is never used. Then:
+//!
+//! - Predictable session token: four logins' tokens, decoded (hex,
+//!   base64url or plain), differ only in one number. Either it moves by a
+//!   fixed step and the next login's token is the one predicted from it,
+//!   or it is a Unix time (s, ms or us) at a steady offset from the
+//!   scanner's clock.
+//! - Session fixation: a login sent with a made-up cookie value, and that
+//!   value then opens the user's page.
+//! - Session not invalidated after logout: the sibling logout (same path
+//!   with `logout`, or `action=logout`) expires the cookie, yet the old
+//!   value still opens the user's page.
+
+use super::*;
+
+pub const SESSION_PREDICT_ISSUE: &str = "Predictable session token";
+pub const SESSION_FIXATION_ISSUE: &str = "Session fixation";
+pub const SESSION_LOGOUT_ISSUE: &str = "Session not invalidated after logout";
+
+/// The cookies a response sets: name, value, and whether it expires them.
+pub fn set_cookies(resp: &[u8]) -> Vec<(String, String, bool)> {
+    let p = util::parse_http(resp);
+    p.headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
+        .filter_map(|(_, v)| {
+            let mut parts = v.split(';');
+            let (name, value) = parts.next()?.split_once('=')?;
+            let attrs: Vec<String> = parts.map(|a| a.trim().to_ascii_lowercase()).collect();
+            let expired = value.trim().is_empty()
+                || attrs.iter().any(|a| {
+                    a.strip_prefix("max-age=")
+                        .and_then(|n| n.trim().parse::<i64>().ok())
+                        .is_some_and(|n| n <= 0)
+                        || a.strip_prefix("expires=").is_some_and(|d| {
+                            d.contains("1970") || d.contains("1969") || d.contains(" 2000 ")
+                        })
+                });
+            Some((name.trim().to_string(), value.trim().to_string(), expired))
+        })
+        .collect()
+}
+
+/// `raw` re-aimed at `target` (path and query) with `method`, its Cookie
+/// header set to `name=value`, and `body` (form-less when None).
+fn aimed(
+    raw: &str,
+    method: &str,
+    target: &str,
+    cookie: Option<(&str, &str)>,
+    body: Option<&str>,
+) -> String {
+    let (head, old_body) = raw.split_once("\r\n\r\n").unwrap_or((raw, ""));
+    let mut lines = head.split("\r\n");
+    let first = lines.next().unwrap_or("");
+    let version = first.rsplit(' ').next().unwrap_or("HTTP/1.1");
+    let body = body.unwrap_or(if method == "GET" { "" } else { old_body });
+    let mut out = format!("{method} {target} {version}\r\n");
+    for l in lines {
+        let n = l
+            .split(':')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_ascii_lowercase();
+        if n == "cookie" || n == "content-length" || (body.is_empty() && n == "content-type") {
+            continue;
+        }
+        out.push_str(l);
+        out.push_str("\r\n");
+    }
+    if let Some((k, v)) = cookie {
+        out.push_str(&format!("Cookie: {k}={v}\r\n"));
+    }
+    if !body.is_empty() || method != "GET" {
+        out.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    out.push_str("\r\n");
+    out.push_str(body);
+    out
+}
+
+/// The request target of `raw`.
+fn target_of(raw: &str) -> String {
+    raw.split(' ').nth(1).unwrap_or("/").to_string()
+}
+
+/// Pages that may show the signed-in user, and the logout, for a login at
+/// `target`: siblings by name, or the same path with `action=`.
+pub fn siblings(target: &str, word: &str) -> Vec<String> {
+    let (path, query) = target.split_once('?').unwrap_or((target, ""));
+    let mut out = Vec::new();
+    if query.contains("action=") {
+        let q: Vec<String> = query
+            .split('&')
+            .map(|kv| {
+                if kv.starts_with("action=") {
+                    format!("action={word}")
+                } else {
+                    kv.to_string()
+                }
+            })
+            .collect();
+        out.push(format!("{path}?{}", q.join("&")));
+        out.push(format!("{}/{word}", path.trim_end_matches('/')));
+    }
+    if let Some((dir, last)) = path.rsplit_once('/')
+        && last.to_ascii_lowercase().contains("login")
+    {
+        out.push(format!("{dir}/{word}"));
+    }
+    out
+}
+
+/// A decoded token split into its text and its numbers.
+fn shape(tok: &str) -> (String, Vec<u128>) {
+    let decoded = decode(tok);
+    let mut text = String::new();
+    let mut nums = Vec::new();
+    let mut cur = String::new();
+    for c in decoded.chars().chain(std::iter::once(' ')) {
+        if c.is_ascii_digit() {
+            cur.push(c);
+        } else {
+            if !cur.is_empty() {
+                nums.push(cur.parse::<u128>().unwrap_or(0));
+                text.push('#');
+                cur.clear();
+            }
+            text.push(c);
+        }
+    }
+    (text, nums)
+}
+
+/// `tok` as text: hex or base64url decoded when that gives printable text.
+fn decode(tok: &str) -> String {
+    let printable = |b: &[u8]| !b.is_empty() && b.iter().all(|c| (0x20..0x7f).contains(c));
+    if tok.len().is_multiple_of(2) && tok.len() >= 4 && tok.chars().all(|c| c.is_ascii_hexdigit()) {
+        let b: Vec<u8> = (0..tok.len())
+            .step_by(2)
+            .filter_map(|i| u8::from_str_radix(&tok[i..i + 2], 16).ok())
+            .collect();
+        if printable(&b) {
+            return String::from_utf8_lossy(&b).into_owned();
+        }
+    }
+    if tok.len() >= 6
+        && tok
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        let mut t = tok.replace('-', "+").replace('_', "/");
+        while !t.len().is_multiple_of(4) {
+            t.push('=');
+        }
+        if let Ok(b) = util::b64_decode(&t)
+            && printable(&b)
+        {
+            return String::from_utf8_lossy(&b).into_owned();
+        }
+    }
+    tok.to_string()
+}
+
+/// `tok` with its numbers replaced, in the same encoding.
+fn rebuild(tok: &str, nums: &[u128]) -> String {
+    let decoded = decode(tok);
+    let mut out = String::new();
+    let mut it = nums.iter();
+    let mut in_num = false;
+    for c in decoded.chars() {
+        if c.is_ascii_digit() {
+            if !in_num {
+                out.push_str(&it.next().map(u128::to_string).unwrap_or_default());
+                in_num = true;
+            }
+        } else {
+            in_num = false;
+            out.push(c);
+        }
+    }
+    if decoded == tok {
+        out
+    } else if tok.chars().all(|c| c.is_ascii_hexdigit()) && tok.len() == decoded.len() * 2 {
+        out.bytes().map(|b| format!("{b:02x}")).collect()
+    } else {
+        util::b64_encode(out.as_bytes())
+            .trim_end_matches('=')
+            .replace('+', "-")
+            .replace('/', "_")
+    }
+}
+
+/// What the tokens' shape says: the one varying number's index and either
+/// a fixed step or a clock offset (in the number's own unit).
+#[derive(Debug, PartialEq)]
+pub enum Pattern {
+    Step { index: usize, step: i128 },
+    Clock { unit: &'static str },
+}
+
+/// The pattern in `tokens`, given the scanner's Unix time in microseconds
+/// when each was issued.
+pub fn pattern(tokens: &[String], issued_us: &[u128]) -> Option<Pattern> {
+    let shapes: Vec<(String, Vec<u128>)> = tokens.iter().map(|t| shape(t)).collect();
+    let first = &shapes.first()?.0;
+    if shapes
+        .iter()
+        .any(|(t, n)| t != first || n.len() != shapes[0].1.len())
+    {
+        return None;
+    }
+    let varying: Vec<usize> = (0..shapes[0].1.len())
+        .filter(|&i| shapes.iter().any(|(_, n)| n[i] != shapes[0].1[i]))
+        .collect();
+    let &[index] = varying.as_slice() else {
+        return None;
+    };
+    let vals: Vec<u128> = shapes.iter().map(|(_, n)| n[index]).collect();
+    for (unit, div) in [("s", 1_000_000u128), ("ms", 1_000), ("us", 1)] {
+        let offs: Vec<i128> = vals
+            .iter()
+            .zip(issued_us)
+            .map(|(v, t)| (*v as i128) * div as i128 - *t as i128)
+            .collect();
+        let near = offs.iter().all(|o| o.abs() < 86_400 * 1_000_000);
+        let spread = offs.iter().max()? - offs.iter().min()?;
+        if near && spread <= 2_000_000 {
+            return Some(Pattern::Clock { unit });
+        }
+    }
+    let steps: Vec<i128> = vals
+        .windows(2)
+        .map(|w| w[1] as i128 - w[0] as i128)
+        .collect();
+    // Other checks may log in between two of ours, so a gap can span a few
+    // steps: the step is the gaps' common divisor, every gap at most
+    // MAX_SKIPPED_STEPS of it and all in one direction.
+    if steps.contains(&0) || !(steps.iter().all(|s| *s > 0) || steps.iter().all(|s| *s < 0)) {
+        return None;
+    }
+    let step = steps.iter().fold(0i128, |g, s| gcd(g, s.abs())) * steps[0].signum();
+    // Random numbers are almost never a few steps apart every time, so
+    // step 1 with small gaps is a counter too.
+    steps
+        .iter()
+        .all(|s| s / step <= MAX_SKIPPED_STEPS)
+        .then_some(Pattern::Step { index, step })
+}
+
+/// Most steps one gap between our logins may span: other checks log in
+/// between ours (every payload that keeps the login valid). Random numbers
+/// are practically never this close every time.
+const MAX_SKIPPED_STEPS: i128 = 1000;
+
+fn gcd(a: i128, b: i128) -> i128 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+/// Whether `next` is `last` moved on by one to [`MAX_SKIPPED_STEPS`] steps.
+pub fn follows(last: &str, next: &str, index: usize, step: i128) -> bool {
+    (1..=MAX_SKIPPED_STEPS).any(|k| predict_next(last, index, step * k) == next)
+}
+
+/// The token predicted to follow `last` under a step pattern.
+pub fn predict_next(last: &str, index: usize, step: i128) -> String {
+    let (_, mut nums) = shape(last);
+    nums[index] = (nums[index] as i128 + step).max(0) as u128;
+    rebuild(last, &nums)
+}
+
+fn now_us() -> u128 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_micros())
+        .unwrap_or(0)
+}
+
+/// Session management on a login request.
+pub struct SessionManagement;
+
+impl RequestCheck for SessionManagement {
+    fn id(&self) -> &'static str {
+        "active.session-management"
+    }
+    fn issue(&self) -> &'static str {
+        SESSION_PREDICT_ISSUE
+    }
+    fn scope(&self) -> Scope {
+        Scope::Request
+    }
+    fn run(&self, cx: &ScanCtx) {
+        if cx.stopped() || !cx.runs(self.issue()) || !cx.entry.method.eq_ignore_ascii_case("POST") {
+            return;
+        }
+        let Some((_, fields)) = body_fields(&cx.req) else {
+            return;
+        };
+        let user = fields
+            .iter()
+            .find(|(k, v)| !v.is_empty() && reset_user_field(k))
+            .map(|(_, v)| v.clone());
+        let has_pw = fields
+            .iter()
+            .any(|(k, v)| !v.is_empty() && password_field(k));
+        let (Some(user), true) = (user, has_pw) else {
+            return;
+        };
+        let target = target_of(&cx.req);
+        let key = format!(
+            "session|{}|{}",
+            cx.entry.host,
+            target.split('?').next().unwrap_or("")
+        );
+        if !cx.state().openapi_hosts.lock().insert(key) {
+            return;
+        }
+        // A fresh login: its session cookie.
+        let login = |cookie: Option<(&str, &str)>| -> Option<(Vec<u8>, u128)> {
+            let t0 = now_us();
+            let r = cx.send(aimed(&cx.req, "POST", &target, cookie, None).as_bytes())?;
+            let t1 = now_us();
+            Some((r, (t0 + t1) / 2))
+        };
+        let Some((first, _)) = login(None) else {
+            return;
+        };
+        if !util::parse_http(&first).status.starts_with('2') {
+            return;
+        }
+        let Some((name, value, _)) = set_cookies(&first)
+            .into_iter()
+            .find(|(_, v, e)| !e && v.len() >= 3)
+        else {
+            return;
+        };
+        // The page that shows the user to this session, and only to it.
+        let get = |path: &str, val: &str| {
+            cx.send(aimed(&cx.req, "GET", path, Some((&name, val)), None).as_bytes())
+        };
+        let names_user = |r: &Option<Vec<u8>>| {
+            r.as_deref().is_some_and(|r| {
+                let p = util::parse_http(r);
+                p.status.starts_with('2')
+                    && String::from_utf8_lossy(&r[p.head_len.min(r.len())..]).contains(&user)
+            })
+        };
+        let made_up = util::rnd_id(32).to_ascii_lowercase();
+        let mut pages: Vec<String> = ["me", "profile", "home", "account", "dashboard"]
+            .iter()
+            .flat_map(|w| siblings(&target, w))
+            .collect();
+        let dir = target
+            .split('?')
+            .next()
+            .unwrap_or("")
+            .rsplit_once('/')
+            .map(|(d, _)| format!("{d}/"))
+            .unwrap_or_default();
+        cx.shared.history.with_rows(|rows| {
+            for e in rows {
+                if e.host == cx.entry.host
+                    && e.method == "GET"
+                    && e.path.starts_with(&dir)
+                    && !e.path[dir.len()..].contains('/')
+                    && !pages.contains(&e.path)
+                {
+                    pages.push(e.path.clone());
+                }
+            }
+        });
+        let page = pages.into_iter().take(12).find(|p| {
+            !cx.stopped() && names_user(&get(p, &value)) && !names_user(&get(p, &made_up))
+        });
+        let Some(page) = page else {
+            return;
+        };
+        let mut issues = Vec::new();
+        let h = util::html_encode;
+
+        // Predictable token.
+        let mut tokens = vec![value.clone()];
+        let mut issued = vec![0u128];
+        for _ in 0..4 {
+            let Some((r, t)) = login(None) else {
+                return;
+            };
+            if let Some((_, v, _)) = set_cookies(&r)
+                .into_iter()
+                .find(|(n, _, e)| *n == name && !e)
+            {
+                tokens.push(v);
+                issued.push(t);
+            }
+        }
+        // The first login's time is unknown (sent before timing); judge the rest.
+        let (toks, times) = (&tokens[1..], &issued[1..]);
+        if toks.len() >= 3 {
+            match pattern(&toks[..toks.len() - 1], &times[..times.len() - 1]) {
+                Some(Pattern::Step { index, step }) => {
+                    let issued = &toks[toks.len() - 1];
+                    if follows(&toks[toks.len() - 2], issued, index, step)
+                        && names_user(&get(&page, issued))
+                    {
+                        let mut i = mk(
+                            "high",
+                            SESSION_PREDICT_ISSUE,
+                            &cx.entry,
+                            format!(
+                                "Successive logins were given the session tokens {}. The token's number moves in steps of {step}, and the next token issued, <b>{}</b>, was one of the few predicted from the last before it was issued (it opens the signed-in page): an attacker can work out other users' session tokens.",
+                                toks[..toks.len() - 1]
+                                    .iter()
+                                    .map(|t| format!("<b>{}</b>", h(t)))
+                                    .collect::<Vec<_>>()
+                                    .join(", "),
+                                h(issued)
+                            ),
+                        );
+                        i.confidence = "Firm".into();
+                        issues.push(i.with_evidence(vec![ScanEvidence::new(
+                            cx.req.as_bytes(),
+                            Some(&first),
+                        )]));
+                    }
+                }
+                Some(Pattern::Clock { unit }) if pattern(toks, times).is_some() => {
+                    let mut i = mk(
+                        "high",
+                        SESSION_PREDICT_ISSUE,
+                        &cx.entry,
+                        format!(
+                            "Successive logins were given the session tokens {}. Decoded, each holds the time it was issued (Unix time in {unit}), and nothing else in it changes: an attacker who knows roughly when someone logged in can work out their session token.",
+                            toks.iter()
+                                .map(|t| format!("<b>{}</b>", h(t)))
+                                .collect::<Vec<_>>()
+                                .join(", ")
+                        ),
+                    );
+                    i.confidence = "Firm".into();
+                    issues.push(
+                        i.with_evidence(vec![ScanEvidence::new(cx.req.as_bytes(), Some(&first))]),
+                    );
+                }
+                _ => {}
+            }
+        }
+
+        // Fixation.
+        let planted = format!("wpfix{}", util::rnd_id(24).to_ascii_lowercase());
+        if let Some((r, _)) = login(Some((&name, &planted))) {
+            let reissued = set_cookies(&r)
+                .into_iter()
+                .any(|(n, v, _)| n == name && v != planted);
+            if !reissued && names_user(&get(&page, &planted)) {
+                let mut i = mk(
+                    "high",
+                    SESSION_FIXATION_ISSUE,
+                    &cx.entry,
+                    format!(
+                        "The login was sent with the made-up session cookie <b>{name}={planted}</b>. The application kept that value and bound it to the signed-in user: <b>{}</b> then showed the user's account to it. An attacker who can plant a cookie in a victim's browser takes over the session once the victim logs in.",
+                        h(&page)
+                    ),
+                );
+                i.confidence = "Firm".into();
+                issues.push(i.with_evidence(vec![ScanEvidence::new(
+                    aimed(&cx.req, "POST", &target, Some((&name, &planted)), None).as_bytes(),
+                    Some(&r),
+                )]));
+            }
+        }
+
+        // Logout.
+        if let Some((r, _)) = login(None)
+            && let Some((_, live, _)) = set_cookies(&r)
+                .into_iter()
+                .find(|(n, _, e)| *n == name && !e)
+            && names_user(&get(&page, &live))
+        {
+            for out in siblings(&target, "logout") {
+                let req = aimed(&cx.req, "POST", &out, Some((&name, &live)), Some(""));
+                let Some(resp) = cx.send(req.as_bytes()) else {
+                    continue;
+                };
+                let expired = set_cookies(&resp)
+                    .into_iter()
+                    .any(|(n, _, e)| n == name && e);
+                if !expired {
+                    continue;
+                }
+                if names_user(&get(&page, &live)) {
+                    let mut i = mk(
+                        "medium",
+                        SESSION_LOGOUT_ISSUE,
+                        &cx.entry,
+                        format!(
+                            "After <b>{}</b> logged the session out (it told the browser to drop the <b>{name}</b> cookie), the old cookie value still opened <b>{}</b> as the signed-in user: the session lives on at the server, and anyone holding the token can keep using it.",
+                            h(&out),
+                            h(&page)
+                        ),
+                    );
+                    i.confidence = "Firm".into();
+                    issues.push(
+                        i.with_evidence(vec![ScanEvidence::new(req.as_bytes(), Some(&resp))]),
+                    );
+                }
+                break;
+            }
+        }
+        if !issues.is_empty() {
+            cx.report(issues);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn token_patterns() {
+        let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+        let t = [
+            1_797_600_000_000_000u128,
+            1_797_600_000_500_000,
+            1_797_600_001_000_000,
+        ];
+        assert_eq!(
+            pattern(&s(&["S-4001", "S-4002", "S-4003"]), &t),
+            Some(Pattern::Step { index: 0, step: 1 })
+        );
+        assert_eq!(predict_next("S-4003", 0, 1), "S-4004");
+        // Other logins in between: gaps of one and two steps of 37.
+        assert_eq!(
+            pattern(&s(&["acct-100", "acct-137", "acct-211"]), &t),
+            Some(Pattern::Step { index: 0, step: 37 })
+        );
+        assert!(follows("acct-211", "acct-285", 0, 37));
+        assert!(!follows("acct-211", "acct-290", 0, 37));
+        // A counter with other logins in between.
+        assert_eq!(
+            pattern(&s(&["n-10", "n-11", "n-13"]), &t),
+            Some(Pattern::Step { index: 0, step: 1 })
+        );
+        // Far apart: not a counter.
+        assert_eq!(pattern(&s(&["n-10", "n-11", "n-91300"]), &t), None);
+        assert_eq!(pattern(&s(&["n-10", "n-30", "n-20"]), &t), None);
+        let enc = |n: u32| {
+            util::b64_encode(format!("acct-{n}").as_bytes())
+                .trim_end_matches('=')
+                .replace('+', "-")
+                .replace('/', "_")
+        };
+        let e = s(&[&enc(52037), &enc(52074), &enc(52111)]);
+        assert_eq!(pattern(&e, &t), Some(Pattern::Step { index: 0, step: 37 }));
+        assert_eq!(predict_next(&e[2], 0, 37), enc(52148));
+        let now = 1_797_600_000_000_000u128;
+        let hexed = |us: u128| {
+            format!("t{us}")
+                .bytes()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>()
+        };
+        let c = s(&[&hexed(now + 10), &hexed(now + 900), &hexed(now + 2000)]);
+        assert_eq!(
+            pattern(&c, &[now, now + 880, now + 1990]),
+            Some(Pattern::Clock { unit: "us" })
+        );
+        assert_eq!(
+            pattern(&s(&["S-7001-123456", "S-7002-998877", "S-7003-000111"]), &t),
+            None
+        );
+        assert_eq!(
+            pattern(
+                &s(&["a1b2c3d4e5f60718", "9f8e7d6c5b4a3921", "00112233aabbccdd"]),
+                &t
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn siblings_and_cookies() {
+        assert_eq!(
+            siblings("/session/keep?action=login", "logout"),
+            vec![
+                "/session/keep?action=logout".to_string(),
+                "/session/keep/logout".to_string()
+            ]
+        );
+        assert_eq!(
+            siblings("/session/fixation/login", "me"),
+            vec!["/session/fixation/me".to_string()]
+        );
+        let r = b"HTTP/1.1 200 OK\r\nSet-Cookie: ksid=; Path=/session; Max-Age=0; HttpOnly\r\nSet-Cookie: a=b\r\n\r\n";
+        assert_eq!(
+            set_cookies(r),
+            vec![
+                ("ksid".into(), "".into(), true),
+                ("a".into(), "b".into(), false)
+            ]
+        );
+    }
+}

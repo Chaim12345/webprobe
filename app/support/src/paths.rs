@@ -52,6 +52,42 @@ impl fmt::Display for Missing {
 
 impl std::error::Error for Missing {}
 
+/// Zip entry the embedded Montoya bridge sources need (added in Montoya
+/// 2026.7; the request-engine API in `sidecar/Bridge.java`). A jar
+/// without it cannot compile the bridge (#575).
+const REQUIRED_API_ENTRY: &str = "burp/api/montoya/http/execution/RequestStatus.class";
+
+/// Whether the zip/jar at `path` carries `entry`. Zip entry names appear
+/// as plain bytes in the local file headers and again in the central
+/// directory, so a streaming scan finds them without a zip dependency;
+/// the tail of each chunk is carried over so a name straddling a chunk
+/// boundary still matches.
+fn jar_has_entry(path: &Path, entry: &str) -> bool {
+    use std::io::Read;
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let needle = entry.as_bytes();
+    let mut buf = vec![0u8; 1 << 20];
+    let mut tail: Vec<u8> = Vec::new();
+    loop {
+        let Ok(n) = f.read(&mut buf) else {
+            return false;
+        };
+        if n == 0 {
+            return false;
+        }
+        let mut window = std::mem::take(&mut tail);
+        window.extend_from_slice(&buf[..n]);
+        if window.windows(needle.len()).any(|w| w == needle) {
+            return true;
+        }
+        let keep = needle.len().saturating_sub(1);
+        let from = window.len().saturating_sub(keep);
+        tail = window.split_off(from);
+    }
+}
+
 /// Where a set of Burp resource files is read from: an extracted
 /// directory (for scan configurations, the `BuiltInConfigs` directory; its
 /// sibling `Preferences` holds Burp's defaults) or the burpsuite.jar itself.
@@ -190,7 +226,7 @@ impl Lookup {
         looked.iter().find(|p| p.is_file()).cloned().ok_or(Missing {
             what: "Burp's JWT secret list (Scanner/jwt_secrets.txt)",
             looked,
-            how: "\"JWT weak HMAC secret\" is not checked. Extract resources/ from your burpsuite.jar and set WEBPROBE_BURP_RESOURCES, or set WEBPROBE_JWT_SECRETS to the file.",
+            how: "\"JWT weak HMAC secret\" tries only WebProbe's short built-in list. Extract resources/ from your burpsuite.jar and set WEBPROBE_BURP_RESOURCES, or set WEBPROBE_JWT_SECRETS to the file.",
         })
     }
 
@@ -205,6 +241,21 @@ impl Lookup {
             return Ok(BurpResources::Dir(d));
         }
         let mut looked = dirs;
+        let jars = self.burp_jar_candidates();
+        if let Some(j) = jars.iter().find(|p| p.is_file()) {
+            return Ok(BurpResources::Jar(j.clone()));
+        }
+        looked.extend(jars);
+        Err(Missing {
+            what: "Burp's built-in scan configurations (BuiltInConfigs/*.json or burpsuite.jar)",
+            looked,
+            how: "Only WebProbe's own library entries are listed. Set WEBPROBE_BURP_JAR to your burpsuite.jar, or extract resources/ from it and set WEBPROBE_BURP_RESOURCES.",
+        })
+    }
+
+    /// Where a burpsuite.jar may be: `$WEBPROBE_BURP_JAR` (unless it names
+    /// the Montoya API jar), then the Burp install directories.
+    fn burp_jar_candidates(&self) -> Vec<PathBuf> {
         let mut jars: Vec<PathBuf> = self
             .var("WEBPROBE_BURP_JAR")
             .into_iter()
@@ -215,15 +266,12 @@ impl Lookup {
             jars.push(d.join("burpsuite_pro.jar"));
             jars.push(d.join("burpsuite_community.jar"));
         }
-        if let Some(j) = jars.iter().find(|p| p.is_file()) {
-            return Ok(BurpResources::Jar(j.clone()));
-        }
-        looked.extend(jars);
-        Err(Missing {
-            what: "Burp's built-in scan configurations (BuiltInConfigs/*.json or burpsuite.jar)",
-            looked,
-            how: "Only WebProbe's own library entries are listed. Set WEBPROBE_BURP_JAR to your burpsuite.jar, or extract resources/ from it and set WEBPROBE_BURP_RESOURCES.",
-        })
+        jars
+    }
+
+    /// The burpsuite.jar to read resources from, when there is one.
+    pub fn burp_jar(&self) -> Option<PathBuf> {
+        self.burp_jar_candidates().into_iter().find(|p| p.is_file())
     }
 
     /// A retire.js vulnerability repository: `$WEBPROBE_RETIREJS`, then
@@ -238,7 +286,7 @@ impl Lookup {
         looked.iter().find(|p| p.is_file()).cloned().ok_or(Missing {
             what: "a retire.js repository (retirejs_repository.json or jsrepository.json)",
             looked,
-            how: "\"Vulnerable JavaScript dependency\" is not checked. Set WEBPROBE_RETIREJS to a retire.js jsrepository.json, or extract resources/ from your burpsuite.jar and set WEBPROBE_BURP_RESOURCES.",
+            how: "\"Vulnerable JavaScript dependency\" is not checked. Download retire.js's repository (https://raw.githubusercontent.com/RetireJS/retire.js/master/repository/jsrepository-v4.json) to ~/.config/webprobe/RetireJS/jsrepository.json, or set WEBPROBE_RETIREJS to it, set WEBPROBE_BURP_JAR to your burpsuite.jar, or extract resources/ from it and set WEBPROBE_BURP_RESOURCES.",
         })
     }
 
@@ -248,11 +296,20 @@ impl Lookup {
     /// Maven repository (`~/.m2`), then a Burp installation. WebProbe does
     /// not ship the API: its POM names the Burp Suite Professional Licence
     /// Agreement, not an open licence.
+    ///
+    /// The two explicit sources (environment variable, config jar) win as
+    /// before. Among the discovered ones (`~/.m2`, Burp installs), the
+    /// first jar that carries [`REQUIRED_API_ENTRY`] wins, so a stale
+    /// `.m2` jar cannot shadow a newer bundled Burp jar whose API the
+    /// embedded bridge sources compile against (#575). When no discovered
+    /// jar carries it, the first existing candidate is used as before and
+    /// the bridge compile error names the gap.
     pub fn montoya_jar(&self) -> Result<PathBuf, Missing> {
         let mut looked: Vec<PathBuf> = self.var("WEBPROBE_BURP_JAR").into_iter().collect();
         if let Some(c) = self.config_dir() {
             looked.push(c.join("montoya-api.jar"));
         }
+        let explicit = looked.len();
         if let Some(h) = self.home() {
             let repo = h.join(".m2/repository/net/portswigger/burp/extensions/montoya-api");
             let mut versions: Vec<PathBuf> = std::fs::read_dir(&repo)
@@ -288,7 +345,21 @@ impl Lookup {
             looked.push(d.join("burpsuite_pro.jar"));
             looked.push(d.join("burpsuite_community.jar"));
         }
-        looked.iter().find(|p| p.is_file()).cloned().ok_or(Missing {
+        let existing: Vec<&PathBuf> = looked.iter().filter(|p| p.is_file()).collect();
+        // An explicit choice (env var or config jar) stands even when it
+        // predates the required entry; only discovery is capability-aware.
+        let chosen = looked[..explicit]
+            .iter()
+            .find(|p| p.is_file())
+            .cloned()
+            .or_else(|| {
+                existing
+                    .iter()
+                    .find(|p| jar_has_entry(p, REQUIRED_API_ENTRY))
+                    .map(|p| (*p).clone())
+                    .or_else(|| existing.first().map(|p| (*p).clone()))
+            });
+        chosen.ok_or(Missing {
             what: "a jar with the Montoya API (burpsuite.jar or montoya-api.jar)",
             looked,
             how: "Java (Montoya) extensions cannot load. Set WEBPROBE_BURP_JAR to burpsuite.jar or to montoya-api.jar from Maven Central (net.portswigger.burp.extensions:montoya-api).",
@@ -344,6 +415,25 @@ impl Lookup {
         })
     }
 
+    /// The Obscura headless browser for the browser crawl: `$WEBPROBE_OBSCURA`,
+    /// `obscura` on `$PATH` or in `~/.local/bin`, then `~/.local/opt/obscura/`
+    /// (docs/EVAL-OBSCURA.md).
+    pub fn obscura(&self) -> Result<PathBuf, Missing> {
+        let mut looked: Vec<PathBuf> = self.var("WEBPROBE_OBSCURA").into_iter().collect();
+        if let Some(path) = self.var("PATH") {
+            looked.extend(std::env::split_paths(&path).map(|d| d.join("obscura")));
+        }
+        if let Some(home) = self.home() {
+            looked.push(home.join(".local/bin/obscura"));
+            looked.push(home.join(".local/opt/obscura/obscura"));
+        }
+        looked.iter().find(|p| p.is_file()).cloned().ok_or(Missing {
+            what: "the Obscura headless browser",
+            looked,
+            how: "The Obscura browser crawl is skipped. Install Obscura (docs/EVAL-OBSCURA.md), or set WEBPROBE_OBSCURA to its binary.",
+        })
+    }
+
     /// A `java` launcher (11+, it runs the bridge as a source file):
     /// `$WEBPROBE_JAVA`, then `$JAVA_HOME/bin/java`, then `java` on `$PATH`.
     pub fn java(&self) -> Result<PathBuf, Missing> {
@@ -391,7 +481,7 @@ impl Lookup {
         )
             .hash(&mut h);
         let out = dir.join(format!("classes-{:016x}", h.finish()));
-        let _one = COMPILING.lock().unwrap();
+        let _one = COMPILING.lock();
         if out.join("MontoyaBridge.class").is_file() {
             mark_used(&out);
             prune_bridge_classes(&dir, &out);
@@ -408,26 +498,10 @@ impl Lookup {
             NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
         ));
         let _ = std::fs::remove_dir_all(&tmp);
-        let result = std::process::Command::new(java)
-            .args([
-                "-m",
-                "jdk.compiler/com.sun.tools.javac.Main",
-                "-nowarn",
-                "-proc:none",
-                "-encoding",
-                "UTF-8",
-                "-cp",
-            ])
-            .arg(api_jar)
-            .arg("-d")
-            .arg(&tmp)
-            .args(
-                MONTOYA_BRIDGE_SOURCES
-                    .iter()
-                    .map(|(name, _)| dir.join(name)),
-            )
-            .output()
-            .map_err(|e| format!("could not run the Java compiler: {e}"))?;
+        let result = compile_bridge(java, api_jar, &tmp).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&tmp);
+            format!("could not run the Java compiler: {e}")
+        })?;
         if !result.status.success() {
             let _ = std::fs::remove_dir_all(&tmp);
             return Err(format!(
@@ -503,6 +577,29 @@ pub fn predefined_payload_lists() -> Vec<String> {
     payload_list_names(&dir)
 }
 
+/// Burp's predefined lists, then the `*.pay` lists of the user's own
+/// directory (`custom`, empty for none) that are not already named. Each
+/// name comes with the directory it is read from.
+pub fn predefined_payload_lists_with(custom: &str) -> Vec<(String, PathBuf)> {
+    let mut out: Vec<(String, PathBuf)> = match payload_strings() {
+        Ok(dir) => payload_list_names(&dir)
+            .into_iter()
+            .map(|n| (n, dir.clone()))
+            .collect(),
+        Err(_) => Vec::new(),
+    };
+    let custom = custom.trim();
+    if !custom.is_empty() {
+        let dir = PathBuf::from(custom);
+        for n in payload_list_names(&dir) {
+            if !out.iter().any(|(m, _)| *m == n) {
+                out.push((n, dir.clone()));
+            }
+        }
+    }
+    out
+}
+
 /// One predefined list's entries, from the resolved directory.
 pub fn predefined_payload_list(name: &str) -> Result<Vec<String>, String> {
     let dir = payload_strings().map_err(|m| m.to_string())?;
@@ -541,6 +638,11 @@ pub fn payload_list(dir: &Path, name: &str) -> Result<Vec<String>, String> {
         .collect())
 }
 
+/// [`Lookup::burp_jar`] in the process environment.
+pub fn burp_jar() -> Option<PathBuf> {
+    Lookup::process().burp_jar()
+}
+
 /// [`Lookup::retirejs_repository`] in the process environment.
 pub fn retirejs_repository() -> Result<PathBuf, Missing> {
     Lookup::process().retirejs_repository()
@@ -559,6 +661,11 @@ pub fn burp_browser_roots() -> Vec<PathBuf> {
 /// [`Lookup::chromium`] in the process environment.
 pub fn chromium() -> Result<PathBuf, Missing> {
     Lookup::process().chromium()
+}
+
+/// [`Lookup::obscura`] in the process environment.
+pub fn obscura() -> Result<PathBuf, Missing> {
+    Lookup::process().obscura()
 }
 
 /// [`Lookup::java`] in the process environment.
@@ -586,6 +693,46 @@ fn mark_used(classes: &Path) {
         classes.join(USED_STAMP),
         crate::util::now_secs().to_string(),
     );
+}
+
+/// Compile the embedded bridge sources into `tmp`, from a private copy
+/// written under `tmp/src` and removed afterwards. Not from the shared
+/// sources beside the class directories: another WebProbe (another build,
+/// a test run in another checkout) rewrites those at every launch, and a
+/// compile that read them half-way could store another build's classes
+/// under this build's key.
+fn compile_bridge(
+    java: &Path,
+    api_jar: &Path,
+    tmp: &Path,
+) -> std::io::Result<std::process::Output> {
+    let src = tmp.join("src");
+    let written = MONTOYA_BRIDGE_SOURCES
+        .iter()
+        .try_for_each(|(name, text)| write_out(&src.join(name), text.as_bytes()));
+    let result = written.and_then(|()| {
+        std::process::Command::new(java)
+            .args([
+                "-m",
+                "jdk.compiler/com.sun.tools.javac.Main",
+                "-nowarn",
+                "-proc:none",
+                "-encoding",
+                "UTF-8",
+                "-cp",
+            ])
+            .arg(api_jar)
+            .arg("-d")
+            .arg(tmp)
+            .args(
+                MONTOYA_BRIDGE_SOURCES
+                    .iter()
+                    .map(|(name, _)| src.join(name)),
+            )
+            .output()
+    });
+    let _ = std::fs::remove_dir_all(&src);
+    result
 }
 
 /// Drop bridge builds no WebProbe has launched for a week (another
@@ -657,7 +804,7 @@ fn first_dir_with(cands: &[PathBuf], ok: impl Fn(&Path) -> bool) -> Option<PathB
 /// The Montoya bridge's source (WebProbe's own), compiled into the binary.
 /// The Montoya bridge sources (one per API area; Java's multi-file source
 /// launcher compiles them together from `MontoyaBridge.java`).
-pub const MONTOYA_BRIDGE_SOURCES: [(&str, &str); 13] = [
+pub const MONTOYA_BRIDGE_SOURCES: [(&str, &str); 24] = [
     (
         "MontoyaBridge.java",
         include_str!("../../sidecar/MontoyaBridge.java"),
@@ -665,8 +812,21 @@ pub const MONTOYA_BRIDGE_SOURCES: [(&str, &str); 13] = [
     ("Api.java", include_str!("../../sidecar/Api.java")),
     ("Wire.java", include_str!("../../sidecar/Wire.java")),
     ("Logs.java", include_str!("../../sidecar/Logs.java")),
+    ("Legacy.java", include_str!("../../sidecar/Legacy.java")),
+    ("Python.java", include_str!("../../sidecar/Python.java")),
     ("Messages.java", include_str!("../../sidecar/Messages.java")),
+    ("BurpHttp.java", include_str!("../../sidecar/BurpHttp.java")),
+    (
+        "MimeSniff.java",
+        include_str!("../../sidecar/MimeSniff.java"),
+    ),
     ("Factory.java", include_str!("../../sidecar/Factory.java")),
+    (
+        "JsonNodes.java",
+        include_str!("../../sidecar/JsonNodes.java"),
+    ),
+    ("Http2.java", include_str!("../../sidecar/Http2.java")),
+    ("Settings.java", include_str!("../../sidecar/Settings.java")),
     ("Bridge.java", include_str!("../../sidecar/Bridge.java")),
     ("Ui.java", include_str!("../../sidecar/Ui.java")),
     ("Persist.java", include_str!("../../sidecar/Persist.java")),
@@ -680,6 +840,10 @@ pub const MONTOYA_BRIDGE_SOURCES: [(&str, &str); 13] = [
         "VariationAnalysis.java",
         include_str!("../../sidecar/VariationAnalysis.java"),
     ),
+    ("Ranking.java", include_str!("../../sidecar/Ranking.java")),
+    ("Shell.java", include_str!("../../sidecar/Shell.java")),
+    ("WsClient.java", include_str!("../../sidecar/WsClient.java")),
+    ("Bytes.java", include_str!("../../sidecar/Bytes.java")),
 ];
 const DEMO_EXT_JAR: &[u8] = include_bytes!("../../sidecar/demo-ext/demo-ext.jar");
 const CATALOGUE_JSON: &str = include_str!("../../extensions/catalogue.json");
@@ -714,6 +878,22 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
         std::fs::create_dir_all(&d).unwrap();
         d
+    }
+
+    /// "Configure predefined payload lists": the user's directory adds
+    /// its lists, read from that directory; an empty setting adds none.
+    #[test]
+    fn a_custom_list_directory_adds_its_lists() {
+        let dir = scratch("customlists");
+        std::fs::write(dir.join("zz-mine-only.pay"), "x\ny\n").unwrap();
+        let base = predefined_payload_lists_with("");
+        let with = predefined_payload_lists_with(&dir.to_string_lossy());
+        assert_eq!(with.len(), base.len() + 1);
+        let (_, from) = with
+            .iter()
+            .find(|(n, _)| n == "zz-mine-only")
+            .expect("the custom list");
+        assert_eq!(payload_list(from, "zz-mine-only").unwrap(), vec!["x", "y"]);
     }
 
     #[test]
@@ -850,8 +1030,77 @@ mod tests {
         );
     }
 
+    /// #575: a stale discovered jar (`.m2` 2026.4, no `http.execution`)
+    /// must not shadow a capable bundled Burp jar; with no capable jar
+    /// anywhere, the first existing candidate is still used.
+    #[test]
+    fn montoya_jar_prefers_a_capable_discovered_jar() {
+        let home = scratch("montoya-home");
+        let burp = scratch("montoya-burp");
+        let stale = home.join(".m2/repository/net/portswigger/burp/extensions/montoya-api/2026.4");
+        std::fs::create_dir_all(&stale).unwrap();
+        let stale_jar = stale.join("montoya-api-2026.4.jar");
+        std::fs::write(&stale_jar, b"PK no execution api here").unwrap();
+        let bundled = burp.join("burpsuite.jar");
+        let mut capable = vec![b'P', b'K'];
+        capable.extend_from_slice(b"pad");
+        capable.extend_from_slice(REQUIRED_API_ENTRY.as_bytes());
+        std::fs::write(&bundled, &capable).unwrap();
+        let lk = Lookup::with_vars([("HOME", home.clone()), ("WEBPROBE_BURP_HOME", burp.clone())]);
+        assert_eq!(
+            lk.montoya_jar().unwrap(),
+            bundled,
+            "capable bundled jar wins over stale .m2 jar"
+        );
+        // No capable jar anywhere: the first existing candidate stands.
+        std::fs::write(&bundled, b"PK also stale").unwrap();
+        assert_eq!(lk.montoya_jar().unwrap(), stale_jar);
+        // An explicit env choice stands even when it is the stale jar.
+        let lk = Lookup::with_vars([
+            ("HOME", home.clone()),
+            ("WEBPROBE_BURP_HOME", burp.clone()),
+            ("WEBPROBE_BURP_JAR", stale_jar.clone()),
+        ]);
+        assert_eq!(lk.montoya_jar().unwrap(), stale_jar);
+    }
+
+    #[test]
+    fn jar_has_entry_matches_across_chunk_boundaries() {
+        let dir = scratch("jar-entry");
+        let needle = REQUIRED_API_ENTRY.as_bytes();
+        // Entry name straddling the probe's 1 MiB read chunk.
+        let mut bytes = vec![b'x'; (1 << 20) - 10];
+        bytes.extend_from_slice(needle);
+        bytes.extend_from_slice(b"tail");
+        let hit = dir.join("hit.jar");
+        std::fs::write(&hit, &bytes).unwrap();
+        assert!(jar_has_entry(&hit, REQUIRED_API_ENTRY));
+        let miss = dir.join("miss.jar");
+        std::fs::write(&miss, b"no entry here").unwrap();
+        assert!(!jar_has_entry(&miss, REQUIRED_API_ENTRY));
+        assert!(!jar_has_entry(&dir.join("absent.jar"), REQUIRED_API_ENTRY));
+    }
+
     /// The bridge is compiled once into `classes-<key>`; a partial
     /// directory is never used, and builds unused for a week are pruned.
+    #[test]
+    fn bridge_compiles_from_its_own_sources_not_the_shared_copy() {
+        let (Ok(java), Ok(api)) = (super::java(), super::montoya_jar()) else {
+            eprintln!("skipping: no JDK or Montoya API jar");
+            return;
+        };
+        let data = std::env::temp_dir().join(format!("wp-bridge-private-{}", std::process::id()));
+        // The shared copy as another build left it: not this build's code.
+        let shared = data.join("sidecar");
+        std::fs::create_dir_all(&shared).unwrap();
+        std::fs::write(shared.join("Engine.java"), "class Engine { broken").unwrap();
+        let tmp = data.join("classes-tmp-test");
+        assert!(compile_bridge(&java, &api, &tmp).unwrap().status.success());
+        assert!(tmp.join("Engine.class").is_file() && tmp.join("MontoyaBridge.class").is_file());
+        assert!(!tmp.join("src").exists(), "the private sources are removed");
+        let _ = std::fs::remove_dir_all(&data);
+    }
+
     #[test]
     fn bridge_classes_are_compiled_once_and_old_ones_pruned() {
         let (Ok(java), Ok(api)) = (super::java(), super::montoya_jar()) else {

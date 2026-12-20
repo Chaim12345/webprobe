@@ -15,6 +15,30 @@ pub const EVIDENCE_MAX_BYTES: usize = 256 * 1024;
 pub struct ScanEvidence {
     pub request: Arc<[u8]>,
     pub response: Option<Arc<[u8]>>,
+    /// Highlighted parts of the request and response, as byte ranges
+    /// `(start, end)` into the stored (bounded) message: the part of the
+    /// message the user selected in an editor when recording an issue by
+    /// hand (Burp's docs: "select ... part of one, in the message editor";
+    /// #1334). Empty for scanner evidence.
+    pub request_marks: Vec<(usize, usize)>,
+    pub response_marks: Vec<(usize, usize)>,
+}
+
+#[cfg(test)]
+mod evidence_mark_tests {
+    use super::*;
+
+    /// #1334: highlight ranges are cut to the stored message, and empty or
+    /// inverted ranges are dropped.
+    #[test]
+    fn marks_stay_inside_the_stored_messages() {
+        let ev = ScanEvidence::new(b"GET / HTTP/1.1", Some(b"HTTP/1.1 200 OK"))
+            .marked(&[(4, 5), (10, 99), (3, 3), (8, 2)], &[(9, 12)]);
+        assert_eq!(ev.request_marks, [(4, 5), (10, 14)]);
+        assert_eq!(ev.response_marks, [(9, 12)]);
+        let no_resp = ScanEvidence::new(b"GET /", None).marked(&[], &[(0, 4)]);
+        assert!(no_resp.response_marks.is_empty());
+    }
 }
 
 impl ScanEvidence {
@@ -24,7 +48,32 @@ impl ScanEvidence {
         ScanEvidence {
             request: cap(request),
             response: response.map(cap),
+            request_marks: Vec::new(),
+            response_marks: Vec::new(),
         }
+    }
+
+    /// The same evidence with highlight ranges (#1334). Each range is cut
+    /// to its message's stored length; empty or inverted ranges are dropped,
+    /// so a range read from a project file can never point past the bytes.
+    pub fn marked(
+        mut self,
+        request_marks: &[(usize, usize)],
+        response_marks: &[(usize, usize)],
+    ) -> Self {
+        let clean = |marks: &[(usize, usize)], len: usize| -> Vec<(usize, usize)> {
+            marks
+                .iter()
+                .map(|&(a, b)| (a.min(len), b.min(len)))
+                .filter(|&(a, b)| a < b)
+                .collect()
+        };
+        self.request_marks = clean(request_marks, self.request.len());
+        self.response_marks = clean(
+            response_marks,
+            self.response.as_ref().map_or(0, |r| r.len()),
+        );
+        self
     }
 }
 
@@ -57,6 +106,28 @@ pub struct ScanIssue {
     /// (an SSN, a cookie name, a library and version). Part of the merge
     /// key; empty for issues keyed by location only.
     pub ident: String,
+    /// The URL an extension reported the issue at (`AuditIssue.baseUrl()`),
+    /// kept as given so its scheme and port survive; None for WebProbe's own
+    /// findings, which are located by host and path.
+    pub base_url: Option<String>,
+    /// The insertion point an active check found the issue at, as Burp's
+    /// short wording names it ("q parameter", "sid cookie"); empty for
+    /// passive, request-level and extension issues (#1411).
+    pub insertion_point: String,
+}
+
+/// Detail text for an issue whose words come from outside (an extension, a
+/// BCheck): only plain formatting survives, and a remediation is appended
+/// as its own paragraph (#959, #980).
+pub fn untrusted_detail(detail: &str, remediation: &str) -> String {
+    let mut out = crate::util::sanitize_issue_html(detail);
+    if !remediation.is_empty() {
+        out.push_str(&format!(
+            "<p><b>Remediation:</b> {}</p>",
+            crate::util::sanitize_issue_html(remediation)
+        ));
+    }
+    out
 }
 
 impl ScanIssue {
@@ -69,9 +140,12 @@ impl ScanIssue {
 // ---------------------------------------------------------------- issue types
 
 /// Burp's numeric issue type for every name in kb_issue_names.txt, from the
-/// `typeIndex` field of Burp's KnowledgeBase (resources/KnowledgeBase/Issues
-/// /*.json of build 52685; the file-name prefix is the same number in hex
-/// except for two entries, where the JSON field wins).
+/// KnowledgeBase of build 52685 (resources/KnowledgeBase/Issues/*.json) and
+/// its issue-type enum burp.Zcot. The JSON `typeIndex` field, the file-name
+/// prefix and the enum agree except for two entries, React2Shell and the
+/// Bambda type, whose JSON field repeats another type's number (Perl code
+/// injection, the BCheck type). There the enum and the file name are used:
+/// the enum is what a running Burp reports, and no two types share an id.
 pub const KB_ISSUE_TYPES: &[(&str, u64)] = &[
     ("ASP.NET ViewState without MAC enabled", 0x00400600),
     ("ASP.NET debugging enabled", 0x00100800),
@@ -87,7 +161,7 @@ pub const KB_ISSUE_TYPES: &[(&str, u64)] = &[
     ),
     ("BCheck generated issue", 0x09000000),
     ("Backup file", 0x006000d8),
-    ("Bambda generated issue", 0x09000000),
+    ("Bambda generated issue", 0x09008000),
     ("Base64-encoded data in parameter", 0x00700200),
     ("Broken access control", 0x00100850),
     ("Browser cross-site scripting filter disabled", 0x005009b0),
@@ -279,7 +353,7 @@ pub const KB_ISSUE_TYPES: &[(&str, u64)] = &[
     ("Python code injection", 0x00100f10),
     (
         "React Server Components remote code execution (React2Shell)",
-        0x00100e00,
+        0x00101200,
     ),
     ("Referer-dependent response", 0x00400100),
     ("Request URL override", 0x00400f00),
@@ -318,6 +392,14 @@ pub const KB_ISSUE_TYPES: &[(&str, u64)] = &[
     ("XPath injection", 0x00100600),
 ];
 
+/// Burp's name for an issue a Bambda scan check raises (type 0x09008000).
+pub const BAMBDA_ISSUE_NAME: &str = "Bambda generated issue";
+
+/// The extension name of a loaded active Bambda scan check: this prefix,
+/// then the script's name. Issues from an extension so named are filed as
+/// Bambda issues.
+pub const BAMBDA_CHECK_EXTENSION_PREFIX: &str = "Bambda scan check: ";
+
 /// Burp's numeric issue type for a KnowledgeBase name (0 when the name is not
 /// in Burp's catalogue, such as a WebProbe-only probe).
 pub fn issue_type_id(name: &str) -> u64 {
@@ -326,4 +408,26 @@ pub fn issue_type_id(name: &str) -> u64 {
         .find(|(n, _)| *n == name)
         .map(|(_, t)| *t)
         .unwrap_or(0)
+}
+
+#[cfg(test)]
+mod untrusted_detail_tests {
+    use super::untrusted_detail;
+
+    #[test]
+    fn keeps_plain_formatting_and_encodes_the_rest() {
+        assert_eq!(
+            untrusted_detail("<b>x</b><script>alert(1)</script>", ""),
+            "<b>x</b>&lt;script&gt;alert(1)&lt;/script&gt;"
+        );
+    }
+
+    #[test]
+    fn remediation_is_its_own_sanitized_paragraph() {
+        assert_eq!(
+            untrusted_detail("d", "fix <img src=x onerror=1>"),
+            "d<p><b>Remediation:</b> fix &lt;img src=x onerror=1&gt;</p>"
+        );
+        assert_eq!(untrusted_detail("d", ""), "d");
+    }
 }

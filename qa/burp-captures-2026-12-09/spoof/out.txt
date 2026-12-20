@@ -1,0 +1,6 @@
+h1.req Extensions /spoof
+send /spoof -> 299 [X-Spoof: 1, Content-Length: 4] body=fake ann=/NONE hasResponse=true timing=true
+h1.req Extensions /spoofAnn
+send /spoofAnn -> 299 [X-Spoof: 1, Content-Length: 4] body=fake ann=spoofnote/GREEN hasResponse=true timing=true
+DONE
+h1.req Proxy /spoofProxy

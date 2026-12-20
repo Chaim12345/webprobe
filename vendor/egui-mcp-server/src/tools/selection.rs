@@ -15,7 +15,7 @@ pub async fn select_item(app_name: &str, id_str: &str, index: i32) -> ToolResult
 
     #[cfg(target_os = "linux")]
     {
-        let client = match AtspiClient::new().await {
+        let client = match AtspiClient::shared().await {
             Ok(c) => c,
             Err(e) => return super::atspi_connection_error(e),
         };
@@ -46,7 +46,7 @@ pub async fn deselect_item(app_name: &str, id_str: &str, index: i32) -> ToolResu
 
     #[cfg(target_os = "linux")]
     {
-        let client = match AtspiClient::new().await {
+        let client = match AtspiClient::shared().await {
             Ok(c) => c,
             Err(e) => return super::atspi_connection_error(e),
         };
@@ -77,7 +77,7 @@ pub async fn get_selected_count(app_name: &str, id_str: &str) -> ToolResult {
 
     #[cfg(target_os = "linux")]
     {
-        let client = match AtspiClient::new().await {
+        let client = match AtspiClient::shared().await {
             Ok(c) => c,
             Err(e) => return super::atspi_connection_error(e),
         };
@@ -114,7 +114,7 @@ pub async fn select_all(app_name: &str, id_str: &str) -> ToolResult {
 
     #[cfg(target_os = "linux")]
     {
-        let client = match AtspiClient::new().await {
+        let client = match AtspiClient::shared().await {
             Ok(c) => c,
             Err(e) => return super::atspi_connection_error(e),
         };
@@ -145,7 +145,7 @@ pub async fn clear_selection(app_name: &str, id_str: &str) -> ToolResult {
 
     #[cfg(target_os = "linux")]
     {
-        let client = match AtspiClient::new().await {
+        let client = match AtspiClient::shared().await {
             Ok(c) => c,
             Err(e) => return super::atspi_connection_error(e),
         };

@@ -1,0 +1,12 @@
+sd.drop=false.option = { "project_options":{ "connections":{ "out_of_scope_requests":{ "advanced_mode":false, "drop_all_out_of_scope":false, "exclude":[], "include":[], "scope_option":"suite" } } } }
+sd.drop=false /in.client = HTTP/1.1 200 OK (59 bytes)
+sd.drop=false /in.events = [proxy.recv /in?false, proxy.send /in?false, http.send Proxy /in?false, server GET /in?false HTTP/1.1, http.resp Proxy /in?false, proxy.resp.recv /in?false, proxy.resp.send /in?false]
+sd.drop=false /out.client = HTTP/1.1 200 OK (59 bytes)
+sd.drop=false /out.events = [proxy.recv /out?false, proxy.send /out?false, http.send Proxy /out?false, server GET /out?false HTTP/1.1, http.resp Proxy /out?false, proxy.resp.recv /out?false, proxy.resp.send /out?false]
+sd.drop=true.option = { "project_options":{ "connections":{ "out_of_scope_requests":{ "advanced_mode":false, "drop_all_out_of_scope":true, "exclude":[], "include":[], "scope_option":"suite" } } } }
+sd.drop=true /in.client = HTTP/1.1 200 OK (59 bytes)
+sd.drop=true /in.events = [proxy.recv /in?true, proxy.send /in?true, http.send Proxy /in?true, server GET /in?true HTTP/1.1, http.resp Proxy /in?true, proxy.resp.recv /in?true, proxy.resp.send /in?true]
+sd.drop=true /out.client = HTTP/1.1 200 OK (1531 bytes)
+sd.drop=true /out.events = [proxy.recv /out?true, proxy.send /out?true]
+sd.history = [/in?false 200, /out?false 200, /in?true 200, /out?true -1]
+sd.done = ok

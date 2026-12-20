@@ -1,0 +1,40 @@
+px.intercept.0 = false
+px.intercept.enable = ok
+px.intercept.1 = true
+px.intercept.disable = ok
+px.intercept.2 = false
+px.history.0 = 0
+px.gone.deregister = ok
+px.gone.registered = false
+px.port.found = true
+px.client.GET /hello = HTTP/1.1 200 OK [Set-Cookie: sid=abc; Path=/, Content-Type: text/plain, Content-Length: 5, X-Resp: 1] body=hello
+px.events./hello = [reqRecv /hello scope=false ann=/NONE, reqSend /hello ann=req-note/BLUE xcorpus=true, respRecv /hello 200 ann=req-note/BLUE, respSend /hello 200 ann=req-note/RED xresp=true]
+px.client.POST /echo?a=1 = HTTP/1.1 200 OK [Content-Type: text/plain, Content-Length: 26] body=POST /echo?a=1 x=2 cookie=
+px.events./echo?a=1 = [reqRecv /echo?a=1 scope=false ann=/NONE, reqSend /echo?a=1 ann=/NONE xcorpus=false, respRecv /echo?a=1 200 ann=/NONE, respSend /echo?a=1 200 ann=/NONE xresp=false]
+px.client.GET /missing = HTTP/1.1 404 Not Found [Content-Type: text/plain, Content-Length: 7] body=missing
+px.events./missing = [reqRecv /missing scope=false ann=/NONE, reqSend /missing ann=/NONE xcorpus=false, respRecv /missing 404 ann=/NONE, respSend /missing 404 ann=/NONE xresp=false]
+px.client.GET /echo?drop=recv = HTTP/1.1 200 OK [Connection: close, Cache-control: no-cache, no-store, Pragma: no-cache, X-Frame-Options: DENY, Content-Type: text/html; charset=utf-8, X-Content-Type-Options: nosniff] body=<html><head><title>Burp Suite</title>\r\n<style type="text/css">\r\nbody { background: #dedede; font-family: Arial, sans-serif; color: #404042; -webkit-font-smoothing: antialiased; }\r\n#container { padding: 0 15px; margin: 10px auto; background-color: #ffffff; }\r\na { word-wrap: break-word; }\r\na:link, a:visited { color: #e06228; text-decoration: none; }\r\na:hover, a:active { color: #404042; text-decoration: underline; }\r\nh1 { font-size: 1.6em; line-height: 1.2em; font-weight: normal; color: #404042; }\r\nh2 { font-size: 1.3em; line-height: 1.2em; padding: 0; margin: 0.8em 0 0.3em 0; font-weight: normal; color: #404042;}\r\n.title, .navbar { color: #ffffff; background: #e06228; padding: 10px 15px; margin: 0 -15px 10px -15px; overflow: hidden; }\r\n.title h1 { color: #ffffff; padding: 0; margin: 0; font-size: 1.8em; }\r\ndiv.navbar {position: absolute; top: 18px; right: 25px;}\r\ndiv.navbar ul {list-style-type: none; margin: 0; padding: 0;}\r\ndiv.navbar li {display: inline; margin-left: 20px;}\r\ndiv.navbar a {color: white; padding: 10px}\r\ndiv.navbar a:hover, div.navbar a:active {text-decoration: none; background: #404042;}\r\n</style>\r\n</head>\r\n<body>\r\n<div id="container">\r\n<div class="title"><h1>Burp Suite</h1></div>\r\n<h1>Error</h1><p>Request&#32;was&#32;dropped&#32;by&#32;Burp&#32;extension&#46;</p>\r\n<p>&nbsp;</p>\r\n</div>\r\n</body>\r\n</html>\r\n
+px.events./echo?drop=recv = [reqRecv /echo?drop=recv scope=false ann=/NONE]
+px.client.GET /echo?drop=send = HTTP/1.1 200 OK [Content-Type: text/plain, Content-Length: 28] body=GET /echo?drop=send  cookie=
+px.events./echo?drop=send = [reqRecv /echo?drop=send scope=false ann=/NONE, reqSend /echo?drop=send ann=/NONE xcorpus=false, respRecv /echo?drop=send 200 ann=/NONE, respSend /echo?drop=send 200 ann=/NONE xresp=false]
+px.client.GET /echo?drop=resp = HTTP/1.1 200 OK [Connection: close, Cache-control: no-cache, no-store, Pragma: no-cache, X-Frame-Options: DENY, Content-Type: text/html; charset=utf-8, X-Content-Type-Options: nosniff] body=<html><head><title>Burp Suite</title>\r\n<style type="text/css">\r\nbody { background: #dedede; font-family: Arial, sans-serif; color: #404042; -webkit-font-smoothing: antialiased; }\r\n#container { padding: 0 15px; margin: 10px auto; background-color: #ffffff; }\r\na { word-wrap: break-word; }\r\na:link, a:visited { color: #e06228; text-decoration: none; }\r\na:hover, a:active { color: #404042; text-decoration: underline; }\r\nh1 { font-size: 1.6em; line-height: 1.2em; font-weight: normal; color: #404042; }\r\nh2 { font-size: 1.3em; line-height: 1.2em; padding: 0; margin: 0.8em 0 0.3em 0; font-weight: normal; color: #404042;}\r\n.title, .navbar { color: #ffffff; background: #e06228; padding: 10px 15px; margin: 0 -15px 10px -15px; overflow: hidden; }\r\n.title h1 { color: #ffffff; padding: 0; margin: 0; font-size: 1.8em; }\r\ndiv.navbar {position: absolute; top: 18px; right: 25px;}\r\ndiv.navbar ul {list-style-type: none; margin: 0; padding: 0;}\r\ndiv.navbar li {display: inline; margin-left: 20px;}\r\ndiv.navbar a {color: white; padding: 10px}\r\ndiv.navbar a:hover, div.navbar a:active {text-decoration: none; background: #404042;}\r\n</style>\r\n</head>\r\n<body>\r\n<div id="container">\r\n<div class="title"><h1>Burp Suite</h1></div>\r\n<h1>Error</h1><p>Response&#32;was&#32;dropped&#32;by&#32;Burp&#32;extension&#46;</p>\r\n<p>&nbsp;</p>\r\n</div>\r\n</body>\r\n</html>\r\n
+px.events./echo?drop=resp = [reqRecv /echo?drop=resp scope=false ann=/NONE, reqSend /echo?drop=resp ann=/NONE xcorpus=false, respRecv /echo?drop=resp 200 ann=/NONE]
+px.client.GET /echo?donot=1 = HTTP/1.1 200 OK [Content-Type: text/plain, Content-Length: 26] body=GET /echo?donot=1  cookie=
+px.events./echo?donot=1 = [reqRecv /echo?donot=1 scope=false ann=/NONE, reqSend /echo?donot=1 ann=/NONE xcorpus=false, respRecv /echo?donot=1 200 ann=/NONE, respSend /echo?donot=1 200 ann=/NONE xresp=false]
+px.client.GET /redir = HTTP/1.1 302 Found [Location: /hello, Content-Type: text/plain, Content-Length: 0] body=
+px.events./redir = [reqRecv /redir scope=false ann=/NONE, reqSend /redir ann=/NONE xcorpus=false, respRecv /redir 302 ann=/NONE, respSend /redir 302 ann=/NONE xresp=false]
+px.req.deregister = ok
+px.resp.deregister = ok
+px.client.after = HTTP/1.1 200 OK [Content-Type: text/plain, Content-Length: 26] body=GET /echo?after=1  cookie=
+px.events.after = []
+px.history.n = 9
+px.history.GET /hello = 200 edited=true notes=req-note hl=RED req.x=true resp.x=false orig.x=false resp.h=[Set-Cookie: sid=abc; Path=/, Content-Type: text/plain, Content-Length: 5]
+px.history.POST /echo?a=1 = 200 edited=false notes= hl=NONE req.x=false resp.x=false orig.x=false resp.h=[Content-Type: text/plain, Content-Length: 26]
+px.history.GET /missing = 404 edited=false notes= hl=NONE req.x=false resp.x=false orig.x=false resp.h=[Content-Type: text/plain, Content-Length: 7]
+px.history.GET /echo?drop=recv = no response edited=false notes= hl=NONE req.x=false resp.x=false orig.x=false resp.h=-
+px.history.GET /echo?drop=send = 200 edited=false notes= hl=NONE req.x=false resp.x=false orig.x=false resp.h=[Content-Type: text/plain, Content-Length: 28]
+px.history.GET /echo?drop=resp = 200 edited=false notes= hl=NONE req.x=false resp.x=false orig.x=false resp.h=[Content-Type: text/plain, Content-Length: 28]
+px.history.GET /echo?donot=1 = 200 edited=false notes= hl=NONE req.x=false resp.x=false orig.x=false resp.h=[Content-Type: text/plain, Content-Length: 26]
+px.history.GET /redir = 302 edited=false notes= hl=NONE req.x=false resp.x=false orig.x=false resp.h=[Location: /hello, Content-Type: text/plain, Content-Length: 0]
+px.history.GET /echo?after=1 = 200 edited=false notes= hl=NONE req.x=false resp.x=false orig.x=false resp.h=[Content-Type: text/plain, Content-Length: 26]
+px.done = ok

@@ -32,6 +32,9 @@ mod server;
 
 pub use log_layer::{DEFAULT_MAX_MESSAGE_LENGTH, LogBuffer, McpLogLayer, level_to_priority};
 pub use server::IpcServer;
+pub use server::bind_listener;
+#[cfg(unix)]
+pub use server::{restrict_socket_to_owner, restrict_to_owner_dir};
 
 // Re-export egui types for convenience
 pub use egui;
@@ -78,9 +81,11 @@ pub struct Highlight {
 /// The IPC socket: `EGUI_MCP_SOCKET` when set (one per app, so several apps
 /// can be driven at once), else the protocol default
 /// (`$XDG_RUNTIME_DIR/egui-mcp.sock`). The server reads the same variable.
-pub fn socket_path_from_env() -> std::path::PathBuf {
-    std::env::var_os("EGUI_MCP_SOCKET").map(std::path::PathBuf::from).unwrap_or_else(egui_mcp_protocol::default_socket_path)
-}
+/// When `XDG_RUNTIME_DIR` is unset, both sides use a user-private directory
+/// instead of the temp dir. See `vendor/socket_path.rs`.
+#[path = "../../socket_path.rs"]
+mod socket_path;
+pub use socket_path::{fallback_socket_path, resolve_socket_path, socket_path_from_env};
 
 /// Shared state for the MCP client
 #[derive(Clone)]
@@ -124,6 +129,44 @@ struct PerfRecording {
     duration_ms: u64,
 }
 
+impl ClientState {
+    fn take_inputs(&mut self) -> Vec<PendingInput> {
+        std::mem::take(&mut self.pending_inputs)
+    }
+
+    fn push_input(&mut self, input: PendingInput) {
+        self.pending_inputs.push(input);
+    }
+
+    fn record_frame_time(&mut self, frame_time: std::time::Duration) {
+        let max_samples = self.max_frame_samples;
+        self.frame_times.push_back(frame_time);
+        while self.frame_times.len() > max_samples {
+            self.frame_times.pop_front();
+        }
+        if let Some(recording) = self.perf_recording.as_mut() {
+            recording.frame_times.push(frame_time);
+            // The limit is honored when the report is collected; reading it
+            // here keeps the requested duration part of the recording.
+            if recording.duration_ms > 0 {
+                let elapsed = recording.start_time.elapsed().as_millis() as u64;
+                if elapsed >= recording.duration_ms {
+                    // get_perf_report ends the session.
+                }
+            }
+        }
+    }
+
+    fn live_highlights(&mut self) -> Vec<Highlight> {
+        let now = std::time::Instant::now();
+        self.highlights.retain(|h| match h.expires_at {
+            None => true,
+            Some(expires) => expires > now,
+        });
+        self.highlights.clone()
+    }
+}
+
 impl McpClient {
     /// Create a new MCP client with default socket path
     pub fn new() -> Self {
@@ -155,7 +198,12 @@ impl McpClient {
 
     /// Wake the UI (no-op until a waker is installed).
     pub fn wake(&self) {
-        if let Some(w) = self.waker.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
+        if let Some(w) = self
+            .waker
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .as_ref()
+        {
             w();
         }
     }
@@ -196,6 +244,13 @@ impl McpClient {
         self.state.read().await.screenshot_sender.is_some()
     }
 
+    /// Non-blocking form of [`Self::take_screenshot_request`].
+    /// `None` means the state lock was busy; try again next frame.
+    pub fn try_take_screenshot_request(&self) -> Option<bool> {
+        let state = self.state.try_read().ok()?;
+        Some(state.screenshot_sender.is_some())
+    }
+
     /// Set screenshot data (PNG encoded) - sends through the oneshot channel.
     /// Called by the UI after capturing a screenshot.
     pub async fn set_screenshot(&self, data: Vec<u8>) {
@@ -210,12 +265,31 @@ impl McpClient {
 
     /// Queue an input event to be processed by the egui app
     pub async fn queue_input(&self, input: PendingInput) {
-        self.state.write().await.pending_inputs.push(input);
+        self.state.write().await.push_input(input);
+    }
+
+    /// Queue an input without waiting on the async runtime.
+    /// `false` means the state lock was busy.
+    pub fn try_queue_input(&self, input: PendingInput) -> bool {
+        match self.state.try_write() {
+            Ok(mut state) => {
+                state.push_input(input);
+                true
+            }
+            Err(_) => false,
+        }
     }
 
     /// Take all pending input events (clears the queue)
     pub async fn take_pending_inputs(&self) -> Vec<PendingInput> {
-        std::mem::take(&mut self.state.write().await.pending_inputs)
+        self.state.write().await.take_inputs()
+    }
+
+    /// Non-blocking form of [`Self::take_pending_inputs`].
+    /// `None` means the state lock was busy (the queue is left intact).
+    pub fn try_take_pending_inputs(&self) -> Option<Vec<PendingInput>> {
+        let mut state = self.state.try_write().ok()?;
+        Some(state.take_inputs())
     }
 
     // Highlight methods
@@ -232,13 +306,14 @@ impl McpClient {
 
     /// Get active highlights (removes expired ones)
     pub async fn get_highlights(&self) -> Vec<Highlight> {
-        let mut state = self.state.write().await;
-        let now = std::time::Instant::now();
-        // Remove expired highlights
-        state
-            .highlights
-            .retain(|h| h.expires_at.is_none() || h.expires_at.unwrap() > now);
-        state.highlights.clone()
+        self.state.write().await.live_highlights()
+    }
+
+    /// Non-blocking form of [`Self::get_highlights`].
+    /// `None` means the state lock was busy.
+    pub fn try_get_highlights(&self) -> Option<Vec<Highlight>> {
+        let mut state = self.state.try_write().ok()?;
+        Some(state.live_highlights())
     }
 
     // Log methods
@@ -304,26 +379,18 @@ impl McpClient {
     /// Record a frame time for performance monitoring (manual timing version)
     /// Call this at the end of each frame (in eframe::App::update)
     pub async fn record_frame(&self, frame_time: std::time::Duration) {
-        let mut state = self.state.write().await;
-        let max_samples = state.max_frame_samples;
+        self.state.write().await.record_frame_time(frame_time);
+    }
 
-        // Add to rolling window
-        state.frame_times.push_back(frame_time);
-        while state.frame_times.len() > max_samples {
-            state.frame_times.pop_front();
-        }
-
-        // Add to recording if active
-        if let Some(ref mut recording) = state.perf_recording {
-            recording.frame_times.push(frame_time);
-
-            // Check if recording should auto-stop
-            if recording.duration_ms > 0 {
-                let elapsed = recording.start_time.elapsed().as_millis() as u64;
-                if elapsed >= recording.duration_ms {
-                    // Recording will be stopped when get_perf_report is called
-                }
+    /// Non-blocking form of [`Self::record_frame`].
+    /// `false` means the state lock was busy and the sample was not stored.
+    pub fn try_record_frame(&self, frame_time: std::time::Duration) -> bool {
+        match self.state.try_write() {
+            Ok(mut state) => {
+                state.record_frame_time(frame_time);
+                true
             }
+            Err(_) => false,
         }
     }
 

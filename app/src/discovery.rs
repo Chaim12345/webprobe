@@ -21,533 +21,10 @@
 
 use eframe::egui;
 
-use std::collections::{BTreeSet, VecDeque};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 
-use crate::sync::Mutex;
-
-/// burp.Zrf3 "Discover:".
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum DiscoverMode {
-    FilesAndDirectories,
-    FilesOnly,
-    DirectoriesOnly,
-}
-
-/// burp.Zrft "Case sensitivity:".
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum CaseMode {
-    Sensitive,
-    Insensitive,
-    AutoDetect,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct DiscoveryConfig {
-    pub mode: DiscoverMode,
-    /// Branch to start from, e.g. "/" or "/app/".
-    pub start_dir: String,
-    pub recurse: bool,
-    pub max_depth: usize,
-    pub file_words: Vec<String>,
-    pub dir_words: Vec<String>,
-    /// "Test these extensions:" (inferred default).
-    pub extensions: Vec<String>,
-    /// "Test file stems with no extension".
-    pub test_no_extension: bool,
-    /// "Test these variant extensions on discovered files:" (inferred default).
-    pub variant_extensions: Vec<String>,
-    pub test_variants: bool,
-    pub case: CaseMode,
-    /// "Number of discovery threads:" (inferred default 4).
-    pub threads: usize,
-    /// Hard cap on requests for one run (WebProbe safety limit).
-    pub max_requests: usize,
-}
-
-impl Default for DiscoveryConfig {
-    fn default() -> Self {
-        Self {
-            mode: DiscoverMode::FilesAndDirectories,
-            start_dir: "/".into(),
-            recurse: true,
-            max_depth: 16,
-            file_words: Vec::new(),
-            dir_words: Vec::new(),
-            extensions: [
-                "php", "asp", "aspx", "jsp", "html", "txt", "js", "json", "bak",
-            ]
-            .iter()
-            .map(|s| s.to_string())
-            .collect(),
-            test_no_extension: true,
-            variant_extensions: ["bak", "old", "orig", "~", "1", "txt"]
-                .iter()
-                .map(|s| s.to_string())
-                .collect(),
-            test_variants: true,
-            case: CaseMode::AutoDetect,
-            threads: 4,
-            max_requests: 5000,
-        }
-    }
-}
-
-/// Small built-in fallback lists (WebProbe's own).
-pub const BUILTIN_FILES: &[&str] = &[
-    "index",
-    "default",
-    "home",
-    "login",
-    "logout",
-    "admin",
-    "config",
-    "configuration",
-    "settings",
-    "backup",
-    "test",
-    "debug",
-    "info",
-    "phpinfo",
-    "readme",
-    "README",
-    "changelog",
-    "CHANGELOG",
-    "license",
-    "robots",
-    "sitemap",
-    "web",
-    "server-status",
-    "console",
-    "api",
-    "swagger",
-    "openapi",
-    "package",
-    "composer",
-    "Dockerfile",
-    ".env",
-    ".htaccess",
-    ".git/config",
-    ".DS_Store",
-    "crossdomain",
-    "clientaccesspolicy",
-    "status",
-    "health",
-    "metrics",
-    "version",
-    "upload",
-    "download",
-    "register",
-    "signup",
-    "user",
-    "users",
-    "account",
-    "profile",
-    "search",
-    "error",
-    "dump",
-    "db",
-    "database",
-    "old",
-    "temp",
-    "tmp",
-];
-
-pub const BUILTIN_DIRS: &[&str] = &[
-    "admin",
-    "administrator",
-    "api",
-    "app",
-    "assets",
-    "backup",
-    "backups",
-    "bin",
-    "cgi-bin",
-    "config",
-    "css",
-    "data",
-    "db",
-    "debug",
-    "dev",
-    "docs",
-    "download",
-    "downloads",
-    "files",
-    "ftp",
-    "images",
-    "img",
-    "include",
-    "includes",
-    "js",
-    "lib",
-    "log",
-    "logs",
-    "old",
-    "private",
-    "public",
-    "rest",
-    "scripts",
-    "secret",
-    "server",
-    "static",
-    "test",
-    "tests",
-    "tmp",
-    "upload",
-    "uploads",
-    "user",
-    "users",
-    "v1",
-    "v2",
-    "vendor",
-    "web",
-    "webadmin",
-    ".git",
-    ".svn",
-    "console",
-    "manage",
-    "management",
-    "portal",
-    "internal",
-];
-
-/// One-entry-per-line list, blank lines and `#` comments dropped.
-pub fn parse_wordlist(text: &str) -> Vec<String> {
-    text.lines()
-        .map(str::trim)
-        .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(str::to_string)
-        .collect()
-}
-
-/// Burp's named list ("Filenames - short", ...) from the directory
-/// `paths::payload_strings` resolves, or the built-in fallback; the source
-/// string says which, and why when Burp's lists are not found.
-pub fn load_named_list(name: &str, fallback: &[&str]) -> (Vec<String>, String) {
-    let builtin = || fallback.iter().map(|s| s.to_string()).collect();
-    match webprobe_core::paths::payload_strings() {
-        Ok(d) => {
-            let p = d.join(format!("{name}.pay"));
-            match std::fs::read_to_string(&p).map(|t| parse_wordlist(&t)) {
-                Ok(words) if !words.is_empty() => (words, p.display().to_string()),
-                _ => (builtin(), format!("built-in ({} not found)", p.display())),
-            }
-        }
-        Err(missing) => (builtin(), format!("built-in ({missing})")),
-    }
-}
-
-/// One reported item.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Found {
-    pub path: String,
-    pub status: u16,
-    pub length: usize,
-    pub is_dir: bool,
-    pub request: Vec<u8>,
-    pub response: Vec<u8>,
-}
-
-/// Shared run state, read by the UI each frame.
-#[derive(Default)]
-pub struct Progress {
-    pub sent: AtomicUsize,
-    pub queued_dirs: AtomicUsize,
-    pub done: AtomicBool,
-    pub stop: AtomicBool,
-    pub found: Mutex<Vec<Found>>,
-    pub current: Mutex<String>,
-    pub error: Mutex<Option<String>>,
-}
-
-/// Sends a raw request, returns the raw response.
-pub type Sender = Arc<dyn Fn(&[u8]) -> Result<Vec<u8>, String> + Send + Sync>;
-
-/// A response reduced to what the comparison needs.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Sig {
-    pub status: u16,
-    pub length: usize,
-}
-
-fn status_of(resp: &[u8]) -> u16 {
-    let line = resp.split(|b| *b == b'\n').next().unwrap_or(&[]);
-    String::from_utf8_lossy(line)
-        .split_whitespace()
-        .nth(1)
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0)
-}
-
-fn body_len(resp: &[u8]) -> usize {
-    let head = crate::util::find_head_end(resp).unwrap_or(resp.len());
-    resp.len().saturating_sub(head)
-}
-
-/// Whether a response looks like the not-found baseline for its kind. A
-/// soft 404 answers like a random name: same status and a body length within
-/// 5% (+16 bytes, for names echoed back in the page).
-pub fn is_like_baseline(r: Sig, baseline: Option<Sig>) -> bool {
-    if r.status == 404 || r.status == 0 {
-        return true;
-    }
-    match baseline {
-        Some(b) if b.status == r.status => {
-            let tol = b.length / 20 + 16;
-            r.length.abs_diff(b.length) <= tol
-        }
-        _ => false,
-    }
-}
-
-/// Candidates for one directory: (path, is_dir).
-pub fn candidates(dir: &str, cfg: &DiscoveryConfig, case_insensitive: bool) -> Vec<(String, bool)> {
-    let norm = |w: &str| {
-        if case_insensitive {
-            w.to_lowercase()
-        } else {
-            w.to_string()
-        }
-    };
-    let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    if cfg.mode != DiscoverMode::FilesOnly {
-        for w in &cfg.dir_words {
-            let p = format!("{dir}{}/", norm(w.trim_matches('/')));
-            if seen.insert(p.clone()) {
-                out.push((p, true));
-            }
-        }
-    }
-    if cfg.mode != DiscoverMode::DirectoriesOnly {
-        for w in &cfg.file_words {
-            let w = norm(w.trim_start_matches('/'));
-            if cfg.test_no_extension && seen.insert(format!("{dir}{w}")) {
-                out.push((format!("{dir}{w}"), false));
-            }
-            for e in &cfg.extensions {
-                let p = format!("{dir}{w}.{}", e.trim_start_matches('.'));
-                if seen.insert(p.clone()) {
-                    out.push((p, false));
-                }
-            }
-        }
-    }
-    out
-}
-
-/// Variant names for a discovered file (`index.php` -> `index.php.bak`,
-/// `index.php~`).
-pub fn variants(path: &str, cfg: &DiscoveryConfig) -> Vec<String> {
-    if !cfg.test_variants {
-        return Vec::new();
-    }
-    cfg.variant_extensions
-        .iter()
-        .map(|v| {
-            if v.starts_with('~') {
-                format!("{path}{v}")
-            } else {
-                format!("{path}.{}", v.trim_start_matches('.'))
-            }
-        })
-        .collect()
-}
-
-fn random_name() -> String {
-    use rand::Rng;
-    let mut r = rand::thread_rng();
-    (0..12)
-        .map(|_| (b'a' + r.gen_range(0..26)) as char)
-        .collect()
-}
-
-/// `GET <path>` for the target authority.
-pub fn build_request(host_header: &str, path: &str) -> Vec<u8> {
-    format!("GET {path} HTTP/1.1\r\nHost: {host_header}\r\nUser-Agent: Mozilla/5.0 (WebProbe content discovery)\r\nAccept: */*\r\nConnection: close\r\n\r\n").into_bytes()
-}
-
-/// (path, checked, signature, request, response) of one probe hit.
-type ProbeHit = (String, bool, Sig, Vec<u8>, Vec<u8>);
-
-struct Run {
-    cfg: DiscoveryConfig,
-    host_header: String,
-    send: Sender,
-    prog: Arc<Progress>,
-}
-
-impl Run {
-    /// One request, counted against the cap. None once stopped or capped.
-    fn probe(&self, path: &str) -> Option<(Sig, Vec<u8>, Vec<u8>)> {
-        if self.prog.stop.load(Ordering::SeqCst) {
-            return None;
-        }
-        let n = self.prog.sent.fetch_add(1, Ordering::SeqCst);
-        if n >= self.cfg.max_requests {
-            self.prog.sent.fetch_sub(1, Ordering::SeqCst);
-            self.prog.stop.store(true, Ordering::SeqCst);
-            *self.prog.error.lock().unwrap() =
-                Some(format!("Request cap of {} reached", self.cfg.max_requests));
-            return None;
-        }
-        let req = build_request(&self.host_header, path);
-        match (self.send)(&req) {
-            Ok(resp) => Some((
-                Sig {
-                    status: status_of(&resp),
-                    length: body_len(&resp),
-                },
-                req,
-                resp,
-            )),
-            Err(_) => Some((
-                Sig {
-                    status: 0,
-                    length: 0,
-                },
-                req,
-                Vec::new(),
-            )),
-        }
-    }
-
-    /// Probe `paths` with the configured thread count.
-    fn probe_all(&self, paths: &[(String, bool)]) -> Vec<ProbeHit> {
-        let next = AtomicUsize::new(0);
-        let out = Mutex::new(Vec::new());
-        std::thread::scope(|s| {
-            for _ in 0..self.cfg.threads.clamp(1, 16) {
-                s.spawn(|| {
-                    loop {
-                        let _tool = crate::net::tool_scope("Target");
-                        let i = next.fetch_add(1, Ordering::SeqCst);
-                        let Some((p, d)) = paths.get(i) else { break };
-                        let Some((sig, req, resp)) = self.probe(p) else {
-                            break;
-                        };
-                        out.lock().unwrap().push((p.clone(), *d, sig, req, resp));
-                    }
-                });
-            }
-        });
-        let mut v = out.into_inner().unwrap();
-        v.sort_by(|a, b| a.0.cmp(&b.0));
-        v
-    }
-
-    fn record(&self, path: &str, is_dir: bool, sig: Sig, req: Vec<u8>, resp: Vec<u8>) -> bool {
-        let mut f = self.prog.found.lock().unwrap();
-        if f.iter().any(|x| x.path == path) {
-            return false;
-        }
-        f.push(Found {
-            path: path.to_string(),
-            status: sig.status,
-            length: sig.length,
-            is_dir,
-            request: req,
-            response: resp,
-        });
-        true
-    }
-
-    fn run(&self) {
-        let mut start = self.cfg.start_dir.clone();
-        if !start.starts_with('/') {
-            start.insert(0, '/');
-        }
-        if !start.ends_with('/') {
-            start.push('/');
-        }
-        let mut queue: VecDeque<(String, usize)> = VecDeque::from([(start, 0)]);
-        let mut visited = BTreeSet::new();
-        // Case: Insensitive dedupes lower case from the start; AutoDetect
-        // decides on the first discovered file.
-        let mut case_insensitive = self.cfg.case == CaseMode::Insensitive;
-        let mut case_known = self.cfg.case != CaseMode::AutoDetect;
-        while let Some((dir, depth)) = queue.pop_front() {
-            self.prog.queued_dirs.store(queue.len(), Ordering::SeqCst);
-            if !visited.insert(dir.clone()) || self.prog.stop.load(Ordering::SeqCst) {
-                continue;
-            }
-            *self.prog.current.lock().unwrap() = dir.clone();
-            let rnd = random_name();
-            let Some((file_base, _, _)) = self.probe(&format!("{dir}{rnd}.html")) else {
-                break;
-            };
-            let Some((dir_base, _, _)) = self.probe(&format!("{dir}{rnd}/")) else {
-                break;
-            };
-            let todo = candidates(&dir, &self.cfg, case_insensitive);
-            let mut found_files = Vec::new();
-            for (path, is_dir, sig, req, resp) in self.probe_all(&todo) {
-                let base = if is_dir { dir_base } else { file_base };
-                if is_like_baseline(sig, Some(base)) {
-                    continue;
-                }
-                if self.record(&path, is_dir, sig, req, resp) {
-                    if is_dir {
-                        if self.cfg.recurse && depth + 1 < self.cfg.max_depth {
-                            queue.push_back((path.clone(), depth + 1));
-                        }
-                    } else {
-                        found_files.push(path.clone());
-                    }
-                }
-            }
-            if !case_known && let Some(f) = found_files.first() {
-                let upper = flip_case(f);
-                if upper != *f
-                    && let Some((sig, _, _)) = self.probe(&upper)
-                {
-                    case_insensitive = !is_like_baseline(sig, Some(file_base));
-                    case_known = true;
-                }
-            }
-            let vars: Vec<(String, bool)> = found_files
-                .iter()
-                .flat_map(|f| variants(f, &self.cfg))
-                .map(|p| (p, false))
-                .collect();
-            for (path, is_dir, sig, req, resp) in self.probe_all(&vars) {
-                if !is_like_baseline(sig, Some(file_base)) {
-                    self.record(&path, is_dir, sig, req, resp);
-                }
-            }
-        }
-        self.prog.queued_dirs.store(0, Ordering::SeqCst);
-    }
-}
-
-/// Upper-case the last path segment (case-sensitivity probe).
-fn flip_case(path: &str) -> String {
-    match path.rsplit_once('/') {
-        Some((a, b)) => format!("{a}/{}", b.to_uppercase()),
-        None => path.to_uppercase(),
-    }
-}
-
-/// Start a run on a background thread. `host_header` is the authority
-/// (`host[:port]`).
-pub fn start(cfg: DiscoveryConfig, host_header: String, send: Sender) -> Arc<Progress> {
-    let prog = Arc::new(Progress::default());
-    let p = prog.clone();
-    webprobe_core::util::spawn_contained("discovery", move || {
-        let _tool = crate::net::tool_scope("Target");
-        let run = Run {
-            cfg,
-            host_header,
-            send,
-            prog: p.clone(),
-        };
-        run.run();
-        p.done.store(true, Ordering::SeqCst);
-    });
-    prog
-}
-
+pub use webprobe_core::discovery::*;
 // ---------------------------------------------------------------------------
 // UI
 
@@ -561,6 +38,8 @@ pub struct DiscoveryUi {
     pub threads: String,
     pub max_depth: String,
     pub max_requests: String,
+    pub rate_limit: String,
+    pub time_limit: String,
     pub short_files: bool,
     pub long_files: bool,
     pub short_dirs: bool,
@@ -587,6 +66,8 @@ impl Default for DiscoveryUi {
             threads: cfg.threads.to_string(),
             max_depth: cfg.max_depth.to_string(),
             max_requests: cfg.max_requests.to_string(),
+            rate_limit: cfg.rate_limit.to_string(),
+            time_limit: cfg.time_limit_secs.to_string(),
             cfg,
             short_files: true,
             long_files: false,
@@ -625,40 +106,6 @@ fn split_list(s: &str) -> Vec<String> {
         .collect()
 }
 
-/// Names observed in use under `origin`: path segments of stored items, split
-/// into directory names and file stems.
-pub fn observed_names(
-    entries: &[crate::net::HistEntry],
-    origin: &str,
-) -> (Vec<String>, Vec<String>) {
-    let mut files = BTreeSet::new();
-    let mut dirs = BTreeSet::new();
-    for e in entries
-        .iter()
-        .filter(|e| crate::ui::history_host(e) == origin)
-    {
-        let p = e.path.split(['?', '#']).next().unwrap_or("");
-        let segs: Vec<&str> = p.split('/').filter(|s| !s.is_empty()).collect();
-        for (i, s) in segs.iter().enumerate() {
-            if i + 1 < segs.len() || p.ends_with('/') {
-                dirs.insert(s.to_string());
-            } else {
-                files.insert(s.split('.').next().unwrap_or(s).to_string());
-            }
-        }
-    }
-    (files.into_iter().collect(), dirs.into_iter().collect())
-}
-
-/// Parse `scheme://host[:port]` into (https, host, port, Host header).
-pub fn parse_origin(origin: &str) -> Option<(bool, String, u16, String)> {
-    let (scheme, rest) = origin.split_once("://")?;
-    let https = scheme.eq_ignore_ascii_case("https");
-    let authority = rest.split('/').next().unwrap_or(rest);
-    let (host, port) = crate::net::split_h_p(authority, if https { 443 } else { 80 });
-    Some((https, host, port, authority.to_string()))
-}
-
 fn start_from_ui(app: &mut crate::App) {
     let d = &mut app.eng.discovery;
     let Some((https, host, port, authority)) = parse_origin(&d.origin) else {
@@ -668,17 +115,20 @@ fn start_from_ui(app: &mut crate::App) {
     let mut cfg = d.cfg.clone();
     cfg.extensions = split_list(&d.extensions);
     cfg.variant_extensions = split_list(&d.variants);
-    cfg.threads = d.threads.trim().parse().unwrap_or(4).clamp(1, 16);
+    cfg.threads = d.threads.trim().parse().unwrap_or(50).clamp(1, MAX_THREADS);
     cfg.max_depth = d.max_depth.trim().parse().unwrap_or(16).max(1);
-    cfg.max_requests = d.max_requests.trim().parse().unwrap_or(5000).max(1);
+    // Blank or 0: no cap.
+    cfg.max_requests = d.max_requests.trim().parse().unwrap_or(0);
+    cfg.rate_limit = d.rate_limit.trim().parse().unwrap_or(0);
+    cfg.time_limit_secs = d.time_limit.trim().parse().unwrap_or(0);
     let mut files = Vec::new();
     let mut dirs = Vec::new();
     let mut sources = Vec::new();
     for (on, name, fb, files_side) in [
-        (d.short_files, "Filenames - short", BUILTIN_FILES, true),
-        (d.long_files, "Filenames - long", BUILTIN_FILES, true),
-        (d.short_dirs, "Directories - short", BUILTIN_DIRS, false),
-        (d.long_dirs, "Directories - long", BUILTIN_DIRS, false),
+        (d.short_files, "Filenames - short", seclists_files(), true),
+        (d.long_files, "Filenames - long", seclists_files(), true),
+        (d.short_dirs, "Directories - short", seclists_dirs(), false),
+        (d.long_dirs, "Directories - long", seclists_dirs(), false),
     ] {
         if on {
             let (w, src) = load_named_list(name, fb);
@@ -715,22 +165,14 @@ fn start_from_ui(app: &mut crate::App) {
     let d_observed = d.observed_names;
     let origin = d.origin.clone();
     if d_observed {
-        let (f, dd) = observed_names(&crate::engagement::site_entries(app), &origin);
+        let (f, dd) = observed_names(&crate::site_index::site_entries(app), &origin);
         files.extend(f);
         dirs.extend(dd);
     }
     let d = &mut app.eng.discovery;
     cfg.file_words = files;
     cfg.dir_words = dirs;
-    let shared = app.shared.clone();
-    let send: Sender = Arc::new(move |req: &[u8]| {
-        let up = if https {
-            crate::net::send_tls_raw(&shared, &host, port, req)
-        } else {
-            crate::net::send_raw(&shared, &host, port, req)
-        };
-        up.resp.ok_or_else(|| up.error.unwrap_or_default())
-    });
+    let send = sender_for(app.shared.clone(), https, host, port);
     d.status = format!(
         "Started on {origin}{} ({})",
         cfg.start_dir,
@@ -751,36 +193,20 @@ fn add_new_to_site_map(app: &mut crate::App) {
     let Some((https, host, port, _)) = parse_origin(&app.eng.discovery.origin) else {
         return;
     };
-    let found = run.found.lock().unwrap().clone();
+    let found = run.found.lock().clone();
     if found.len() <= app.eng.discovery.added {
         return;
     }
-    let mut items = Vec::new();
-    for f in &found[app.eng.discovery.added..] {
-        let mut e = crate::net::HistEntry {
-            id: app.shared.next_crawl_id.fetch_add(1, Ordering::SeqCst),
-            ts: crate::util::now_secs(),
-            method: "GET".into(),
-            host: host.clone(),
-            port,
-            https,
-            path: f.path.clone(),
-            status: f.status.to_string(),
-            resp_len: f.response.len(),
-            req_raw: f.request.clone().into(),
-            resp_raw: Some(f.response.clone().into()),
-            ..Default::default()
-        };
-        let (params, extension, title, cookies) = crate::net::derive_history_fields(&e);
-        e.params = params;
-        e.extension = extension;
-        e.title = title;
-        e.cookies = cookies;
-        items.push(e);
-    }
+    let items = site_map_items(
+        &app.shared,
+        https,
+        &host,
+        port,
+        &found[app.eng.discovery.added..],
+    );
     app.eng.discovery.added = found.len();
     app.shared.add_crawl_items(items);
-    app.map_cache_len = usize::MAX;
+    app.target.map_cache_len = usize::MAX;
 }
 
 /// The "Discover content" window: configuration, Start/Stop, results table.
@@ -863,15 +289,25 @@ pub fn discovery_window(app: &mut crate::App, ctx: &egui::Context) {
                     ui.horizontal(|ui| {
                         ui.label("Number of discovery threads:");
                         ui.add(egui::TextEdit::singleline(&mut d.threads).desired_width(40.0));
-                        ui.label("Request limit:");
+                        ui.label("Request limit (0 = none):");
                         ui.add(egui::TextEdit::singleline(&mut d.max_requests).desired_width(60.0));
                     });
+                    ui.horizontal(|ui| {
+                        ui.label("Requests per second (0 = no limit):");
+                        ui.add(egui::TextEdit::singleline(&mut d.rate_limit).desired_width(50.0));
+                        ui.label("Time limit in seconds (0 = none):");
+                        ui.add(egui::TextEdit::singleline(&mut d.time_limit).desired_width(50.0));
+                    });
+                    ui.checkbox(
+                        &mut d.cfg.extract_links,
+                        "Follow links found in responses (feroxbuster's --extract-links)",
+                    );
                     ui.checkbox(&mut d.add_to_site_map, "Add discovered content to suite site map");
                 });
             });
             ui.separator();
             if out_of_scope && !running {
-                ui.label(egui::RichText::new("This URL is outside the current target scope. Starting will send requests to it.").color(crate::theme::c(crate::theme::ORANGE)));
+                ui.label(egui::RichText::new("This URL is outside the current target scope. Starting will send requests to it.").color(crate::theme::accent()));
             }
             ui.horizontal(|ui| {
                 // burp.Zrfz "Discovery session status" toggle.
@@ -884,16 +320,16 @@ pub fn discovery_window(app: &mut crate::App, ctx: &egui::Context) {
                     start_now = true;
                 }
                 if let Some(r) = &d.run {
-                    let cur = r.current.lock().unwrap().clone();
+                    let cur = r.current.lock().clone();
                     ui.label(format!(
                         "{} | Requests made: {} | Tasks queued: {} | Found: {}{}",
                         if running { "Running" } else { "Finished" },
                         r.sent.load(Ordering::SeqCst),
                         r.queued_dirs.load(Ordering::SeqCst),
-                        r.found.lock().unwrap().len(),
+                        r.found.lock().len(),
                         if running { format!(" | {cur}") } else { String::new() }
                     ));
-                    if let Some(e) = r.error.lock().unwrap().clone() {
+                    if let Some(e) = r.error.lock().clone() {
                         ui.label(egui::RichText::new(e).color(crate::theme::ink_faint()));
                     }
                 }
@@ -902,9 +338,9 @@ pub fn discovery_window(app: &mut crate::App, ctx: &egui::Context) {
                 ui.label(egui::RichText::new(&d.status).size(11.5).color(crate::theme::ink_dim()));
             }
             ui.separator();
-            let found = d.run.as_ref().map(|r| r.found.lock().unwrap().clone()).unwrap_or_default();
+            let found = d.run.as_ref().map(|r| r.found.lock().clone()).unwrap_or_default();
             egui::ScrollArea::vertical().id_salt("discover_rows").max_height(200.0).show(ui, |ui| {
-                egui::Grid::new("discover_grid").striped(true).num_columns(4).show(ui, |ui| {
+                egui::Grid::new("discover_grid").striped(crate::ui_prefs::striped()).num_columns(4).show(ui, |ui| {
                     for h in ["URL", "Type", "Status", "Length"] {
                         ui.strong(h);
                     }
@@ -957,9 +393,15 @@ mod tests {
                     let req = String::from_utf8_lossy(&buf[..n]).into_owned();
                     let path = req.split_whitespace().nth(1).unwrap_or("/").to_string();
                     let (st, body) = handler(&path);
+                    // A redirect points at the slash form of the path.
+                    let loc = if (300..400).contains(&st) {
+                        format!("Location: {path}/\r\n")
+                    } else {
+                        String::new()
+                    };
                     let _ = write!(
                         s,
-                        "HTTP/1.1 {st} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        "HTTP/1.1 {st} X\r\n{loc}Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
                         body.len()
                     );
                 });
@@ -970,11 +412,11 @@ mod tests {
 
     fn tcp_sender(port: u16) -> Sender {
         Arc::new(move |req: &[u8]| {
-            let mut s =
-                std::net::TcpStream::connect(("127.0.0.1", port)).map_err(|e| e.to_string())?;
-            s.write_all(req).map_err(|e| e.to_string())?;
+            let fail = |e: std::io::Error| SendFailed(e.to_string());
+            let mut s = std::net::TcpStream::connect(("127.0.0.1", port)).map_err(fail)?;
+            s.write_all(req).map_err(fail)?;
             let mut out = Vec::new();
-            s.read_to_end(&mut out).map_err(|e| e.to_string())?;
+            s.read_to_end(&mut out).map_err(fail)?;
             Ok(out)
         })
     }
@@ -997,6 +439,243 @@ mod tests {
             variant_extensions: vec!["bak".into()],
             ..Default::default()
         }
+    }
+
+    /// Like `serve`, but the handler also sees the method.
+    fn serve_m(handler: fn(&str, &str) -> (u16, String)) -> u16 {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = l.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for s in l.incoming() {
+                let Ok(mut s) = s else { continue };
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let n = s.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let mut it = req.split_whitespace();
+                    let method = it.next().unwrap_or("GET").to_string();
+                    let path = it.next().unwrap_or("/").to_string();
+                    let (st, body) = handler(&method, &path);
+                    let sent = if method == "HEAD" { "" } else { body.as_str() };
+                    let _ = write!(
+                        s,
+                        "HTTP/1.1 {st} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{sent}",
+                        body.len()
+                    );
+                });
+            }
+        });
+        port
+    }
+
+    #[test]
+    fn rate_and_time_limits_bound_the_run() {
+        let sent = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let n = sent.clone();
+        let send: Sender = Arc::new(move |_req: &[u8]| {
+            n.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            Ok(b"HTTP/1.1 404 Not Found\r\nContent-Length: 4\r\n\r\nnope".to_vec())
+        });
+        let words: Vec<String> = (0..5000).map(|i| format!("w{i}")).collect();
+        let words: Vec<&str> = words.iter().map(String::as_str).collect();
+        let mut c = cfg(&words, &[]);
+        c.rate_limit = 40;
+        c.time_limit_secs = 1;
+        let t0 = std::time::Instant::now();
+        let p = start(c, "example.test".into(), send);
+        wait(&p);
+        let took = t0.elapsed();
+        let n = sent.load(std::sync::atomic::Ordering::SeqCst);
+        assert!(took < std::time::Duration::from_secs(4), "{took:?}");
+        // About 40 requests in one second, never the whole list.
+        assert!((10..=60).contains(&n), "{n} requests");
+        assert!(
+            p.error
+                .lock()
+                .as_deref()
+                .unwrap_or("")
+                .contains("Time limit")
+        );
+    }
+
+    #[test]
+    fn head_first_falls_back_to_get_and_keeps_a_get_as_evidence() {
+        // HEAD is refused everywhere but on /index.php, which answers HEAD.
+        let port = serve_m(|m, p| match (m, p) {
+            ("HEAD", "/index.php") => (200, "index page".into()),
+            ("HEAD", _) => (405, String::new()),
+            ("GET", "/admin.php") | ("GET", "/index.php") => (200, "hello admin".into()),
+            _ => (404, "nope".into()),
+        });
+        let mut c = cfg(&["admin", "index", "missing"], &[]);
+        c.head_first = true;
+        c.test_variants = false;
+        let p = start(c, format!("127.0.0.1:{port}"), tcp_sender(port));
+        wait(&p);
+        let found = p.found.lock().clone();
+        let paths: Vec<&str> = found.iter().map(|f| f.path.as_str()).collect();
+        assert!(paths.contains(&"/admin.php"), "{paths:?}");
+        assert!(paths.contains(&"/index.php"), "{paths:?}");
+        assert!(!paths.iter().any(|p| p.contains("missing")), "{paths:?}");
+        for f in &found {
+            assert!(
+                f.request.starts_with(b"GET "),
+                "evidence for {} is a GET",
+                f.path
+            );
+            assert!(
+                f.response.ends_with(b"hello admin") || f.response.ends_with(b"index page"),
+                "{}",
+                f.path
+            );
+        }
+    }
+
+    #[test]
+    fn filters_hide_results_but_hidden_directories_are_still_walked() {
+        let port = serve(|p| match p {
+            "/admin.php" => (200, "12345".into()),
+            "/login.php" => (200, "a longer login page".into()),
+            "/secret/" => (403, "forbidden".into()),
+            "/secret/admin.php" => (200, "the key".into()),
+            _ => (404, "nope".into()),
+        });
+        let mut c = cfg(&["admin", "login"], &["secret"]);
+        c.test_variants = false;
+        c.test_no_extension = false;
+        c.hide_status = vec![403];
+        c.hide_lengths = vec![5];
+        let p = start(c.clone(), format!("127.0.0.1:{port}"), tcp_sender(port));
+        wait(&p);
+        let mut paths: Vec<String> = p.found.lock().iter().map(|f| f.path.clone()).collect();
+        paths.sort();
+        assert_eq!(paths, vec!["/login.php", "/secret/admin.php"]);
+        assert!(passes_filters(
+            Sig {
+                status: 200,
+                length: 7
+            },
+            &c
+        ));
+        c.match_status = vec![301];
+        assert!(!passes_filters(
+            Sig {
+                status: 200,
+                length: 7
+            },
+            &c
+        ));
+        assert!(head_refused(405) && head_refused(501) && head_refused(0) && !head_refused(404));
+    }
+
+    #[test]
+    fn links_in_results_are_followed_within_the_start_directory() {
+        // /app/index.php links to a file and a directory no word list has.
+        let port = serve(|p| {
+            match p {
+            "/app/index.php" => (
+                200,
+                "<a href='hidden/deep.php?x=1'>x</a> <img src=\"/app/img/logo.png\"> \
+                 <a href=\"https://elsewhere.test/app/no.php\">o</a> <a href=\"/other/out.php\">o</a>"
+                    .into(),
+            ),
+            "/app/hidden/" => (403, "forbidden".into()),
+            "/app/hidden/deep.php" => (200, "deep page".into()),
+            "/app/img/" => (403, "forbidden".into()),
+            "/app/img/logo.png" => (200, "PNG....".into()),
+            "/other/out.php" => (200, "outside".into()),
+            _ => (404, "nope".into()),
+        }
+        });
+        let mut c = cfg(&["index"], &[]);
+        c.start_dir = "/app/".into();
+        c.test_variants = false;
+        c.extract_links = true;
+        let p = start(c, format!("127.0.0.1:{port}"), tcp_sender(port));
+        wait(&p);
+        let mut paths: Vec<String> = p.found.lock().iter().map(|f| f.path.clone()).collect();
+        paths.sort();
+        assert_eq!(
+            paths,
+            vec![
+                "/app/hidden/",
+                "/app/hidden/deep.php",
+                "/app/img/",
+                "/app/img/logo.png",
+                "/app/index.php"
+            ]
+        );
+    }
+
+    #[test]
+    fn link_extraction_resolves_and_keeps_to_the_host() {
+        let resp = b"HTTP/1.1 200 OK\r\n\r\n<A HREF=\"../up/a.js#f\">a</A> <form action=go.php> \
+            <script src='//h:1/s/b.js'></script> http://h:1/abs/c.txt, javascript:void(0) \
+            <a href=\"mailto:x@y\">m</a> <a href=\"//other/x\">x</a>";
+        assert_eq!(
+            extract_links(resp, "h:1", "/dir/page.html"),
+            vec!["/abs/c.txt", "/dir/go.php", "/s/b.js", "/up/a.js"]
+        );
+        let robots = b"HTTP/1.1 200 OK\r\n\r\nUser-agent: *\nDisallow: /private/\nAllow: /pub*\nDisallow: /\n";
+        assert_eq!(
+            extract_links(robots, "h", "/robots.txt"),
+            vec!["/private/", "/pub"]
+        );
+        assert_eq!(parent_dir("/a/b/", true), "/a/");
+        assert_eq!(parent_dir("/a/x.php", false), "/a/");
+        assert_eq!(parent_dir("/x.php", false), "/");
+    }
+
+    #[test]
+    fn a_redirect_to_the_slash_form_is_walked_and_spaces_are_encoded() {
+        assert!(redirects_to_dir(
+            b"HTTP/1.1 307 X\r\nLocation: /fu/\r\n\r\n",
+            "/fu",
+            "h"
+        ));
+        assert!(redirects_to_dir(
+            b"HTTP/1.1 301 X\r\nlocation: http://h/fu/?a\r\n\r\n",
+            "/fu",
+            "h"
+        ));
+        assert!(redirects_to_dir(
+            b"HTTP/1.1 302 X\r\nLocation: fu/\r\n\r\n",
+            "/fu",
+            "h"
+        ));
+        assert!(!redirects_to_dir(
+            b"HTTP/1.1 302 X\r\nLocation: /login\r\n\r\n",
+            "/fu",
+            "h"
+        ));
+        assert!(!redirects_to_dir(
+            b"HTTP/1.1 302 X\r\nLocation: http://evil/fu/\r\n\r\n",
+            "/fu",
+            "h"
+        ));
+        assert_eq!(encode_word("About Us#1"), "About%20Us%231");
+        assert_eq!(encode_word("a%20b"), "a%20b");
+        // `/fu` redirects to `/fu/`, which is a 404 itself but holds a file.
+        let port = serve(|p| match p {
+            "/fu" => (307, String::new()),
+            "/fu/upload.php" => (200, "upload form".into()),
+            _ => (404, "nope".into()),
+        });
+        let mut c = cfg(&["fu", "upload"], &[]);
+        c.test_variants = false;
+        let p = start(c, format!("127.0.0.1:{port}"), tcp_sender(port));
+        wait(&p);
+        let paths: Vec<String> = p.found.lock().iter().map(|f| f.path.clone()).collect();
+        assert!(paths.contains(&"/fu/upload.php".to_string()), "{paths:?}");
+    }
+
+    #[test]
+    fn bundled_word_lists_load_and_defaults_have_no_cap() {
+        assert!(seclists_dirs().len() > 29_000 && seclists_dirs().contains(&"admin"));
+        assert!(seclists_files().len() > 17_000);
+        let c = DiscoveryConfig::default();
+        assert_eq!((c.threads, c.max_requests), (50, 0));
+        assert_eq!((c.rate_limit, c.time_limit_secs), (0, 0));
     }
 
     #[test]
@@ -1104,7 +783,6 @@ mod tests {
         let found: Vec<(String, bool)> = p
             .found
             .lock()
-            .unwrap()
             .iter()
             .map(|f| (f.path.clone(), f.is_dir))
             .collect();
@@ -1117,7 +795,7 @@ mod tests {
                 ("/admin/config.php.bak".to_string(), false),
             ]
         );
-        let f = &p.found.lock().unwrap()[0];
+        let f = &p.found.lock()[0];
         assert!(String::from_utf8_lossy(&f.request).starts_with(&format!(
             "GET /admin/ HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n"
         )));
@@ -1134,7 +812,7 @@ mod tests {
             tcp_sender(port),
         );
         wait(&p);
-        assert!(p.found.lock().unwrap().is_empty());
+        assert!(p.found.lock().is_empty());
     }
 
     #[test]
@@ -1150,27 +828,14 @@ mod tests {
         c.max_depth = 3;
         let p = start(c.clone(), format!("127.0.0.1:{port}"), tcp_sender(port));
         wait(&p);
-        let paths: Vec<String> = p
-            .found
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|f| f.path.clone())
-            .collect();
+        let paths: Vec<String> = p.found.lock().iter().map(|f| f.path.clone()).collect();
         assert_eq!(paths, vec!["/a/", "/a/a/", "/a/a/a/"]);
         c.max_depth = 16;
         c.max_requests = 7;
         let p = start(c, format!("127.0.0.1:{port}"), tcp_sender(port));
         wait(&p);
         assert_eq!(p.sent.load(Ordering::SeqCst), 7);
-        assert!(
-            p.error
-                .lock()
-                .unwrap()
-                .as_deref()
-                .unwrap_or("")
-                .contains("cap")
-        );
+        assert!(p.error.lock().as_deref().unwrap_or("").contains("cap"));
     }
 
     #[test]

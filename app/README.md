@@ -10,7 +10,7 @@ Extensions.
 |---|---|
 | `core/` | `webprobe-core`: the engine, with no GUI dependency (proxy, TLS MITM, HTTP/2, scanner and checks, Intruder runner, session handling, project files, reports, Collaborator, extensions, headless engines) |
 | `core/src/bin/webprobe-headless.rs` | `webprobe-headless`: `proxy` (records traffic, live passive audit, saves a project) and `scan` (audits URLs, prints JSON issues, writes HTML/XML reports) |
-| `src/` | the desktop app (egui 0.37) on top of the engine |
+| `src/` | the desktop app (egui 0.38) on top of the engine |
 | `extensions/` | extension catalogue and example extensions (see `docs/extensions.md`) |
 | `sidecar/` | JVM bridge that runs Burp Montoya `.jar` extensions (one source per API area, run with Java's multi-file source launcher) |
 | `docs/` | `extensions.md` (extension API v1), `collaborator-private-server.md` |
@@ -41,6 +41,7 @@ Useful environment variables:
 | `WEBPROBE_CONFIG_DIR` | where recent projects and the extension list live |
 | `WEBPROBE_EXTENSIONS_DIR` | extension catalogue location |
 | `WEBPROBE_BODY_DIR` | where history bodies are kept while running (default `$XDG_CACHE_HOME/webprobe`; avoid tmpfs) |
+| `WEBPROBE_EXTRA_CA` | PEM file of extra roots for verified service TLS (a private Collaborator server's CA); see `docs/collaborator-private-server.md` |
 
 External resources (`core/src/paths.rs`). Nothing of PortSwigger's is bundled; where a resource is missing, the
 feature that needs it says what is missing, where it looked and how to provide it.
@@ -50,7 +51,7 @@ feature that needs it says what is missing, where it looked and how to provide i
 | `WEBPROBE_BURP_RESOURCES` | a `resources/` directory extracted from burpsuite.jar (`unzip burpsuite.jar 'resources/*'`) | — |
 | `WEBPROBE_KB_DIR` | issue texts for reports | `$WEBPROBE_BURP_RESOURCES/KnowledgeBase/Issues`, `~/.config/webprobe/KnowledgeBase/Issues`, `<data>/KnowledgeBase/Issues` |
 | `WEBPROBE_WORDLIST_DIR` | content discovery wordlists (`*.pay`) | `…/PayloadStrings` in the same places |
-| `WEBPROBE_RETIREJS` | a retire.js `jsrepository.json` | `…/RetireJS/retirejs_repository.json` or `jsrepository.json` in the same places |
+| `WEBPROBE_RETIREJS` | a retire.js `jsrepository.json` for "Vulnerable JavaScript dependency"; read from burpsuite.jar when there is one. Without a jar, one step: `mkdir -p ~/.config/webprobe/RetireJS && curl -o ~/.config/webprobe/RetireJS/jsrepository.json https://raw.githubusercontent.com/RetireJS/retire.js/master/repository/jsrepository-v4.json`. A headless scan says at start when the check has no repository. | `…/RetireJS/retirejs_repository.json` or `jsrepository.json` in the same places |
 | `WEBPROBE_BURP_JAR` | Montoya API classes for Java extensions (burpsuite.jar or montoya-api.jar; not shipped, its licence is PortSwigger's) | `~/.config/webprobe/montoya-api.jar`, `~/.m2/.../montoya-api/<newest>/`, `$WEBPROBE_BURP_HOME`, `/opt/BurpSuite*`, `~/BurpSuite*` |
 | `WEBPROBE_JAVA` | `java` 22+ for Java (Montoya) extensions | `$JAVA_HOME/bin/java`, `java` on `$PATH` |
 | `WEBPROBE_CHROMIUM`, `WEBPROBE_BURP_BROWSER` | browser for the crawler / Open browser | `/usr/bin/chromium` etc., Burp's `burpbrowser/` |
@@ -60,7 +61,7 @@ SIGTERM or SIGINT closes the app cleanly: the project is saved and no crash-reco
 
 ## UI automation
 
-Build with `--features mcp` to drive the app through [egui-mcp]. The vendored server and client are in
+A build with `--features mcp` (opt-in; the default build has no socket) listens for [egui-mcp]. The vendored server and client are in
 `../vendor/egui-mcp-{server,client}`. The app publishes its widget tree and accepts:
 
 - clicks and drags;
@@ -68,13 +69,22 @@ Build with `--features mcp` to drive the app through [egui-mcp]. The vendored se
 - screenshots;
 - frame statistics.
 
-`EGUI_MCP_SOCKET` gives each instance its own socket.
+`EGUI_MCP_SOCKET` gives each instance its own socket. Build it with
+`cargo build --features mcp`.
+
+The same `mcp` feature also enables eframe's `inspection` protocol for
+[rerun's egui_mcp](https://github.com/rerun-io/egui_crates/tree/main/crates/egui_mcp)
+(`ui_attach`, `ui_widget_tree`, `ui_click` — in-process, no AT-SPI).
+Launch such a build with `EGUI_INSPECTION=1` and it listens on
+`127.0.0.1:5719`; drive it with the `egui-mcp` binary (0.4.0), e.g.
+`ui_click` by widget id from a filtered `ui_widget_tree` (secondary
+button included). Both stacks can coexist; see #695 for the evaluation.
 
 ## Tests and CI
 
 ```
 WP_APP_DIR=$PWD wp-queue test                    # engine + desktop suites
-../scripts/ci.sh                                 # suites, headless binary, MCP build, vendored server tests
+../scripts/ci.sh                                 # suites, headless binary, desktop build, vendored server tests
 ```
 
 The suites include parser fuzzing (3000 seeded cases) and a live-proxy test with hostile connections.

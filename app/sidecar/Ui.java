@@ -7,6 +7,7 @@
 // runs the item's action here. Without a display (headless) nothing is
 // shown, registration still succeeds, and WebProbe says why.
 
+import burp.api.montoya.core.ByteArray;
 import burp.api.montoya.core.HighlightColor;
 import burp.api.montoya.core.Range;
 import burp.api.montoya.core.ToolSource;
@@ -21,6 +22,10 @@ import burp.api.montoya.ui.contextmenu.ContextMenuItemsProvider;
 import burp.api.montoya.ui.contextmenu.InvocationType;
 import burp.api.montoya.ui.contextmenu.MessageEditorHttpRequestResponse;
 import burp.api.montoya.ui.editor.EditorOptions;
+import burp.api.montoya.ui.hotkey.HotKey;
+import burp.api.montoya.ui.hotkey.HotKeyContext;
+import burp.api.montoya.ui.hotkey.HotKeyEvent;
+import burp.api.montoya.ui.hotkey.HotKeyHandler;
 import burp.api.montoya.ui.editor.extension.EditorCreationContext;
 import burp.api.montoya.ui.editor.extension.EditorMode;
 import burp.api.montoya.ui.editor.extension.ExtensionProvidedEditor;
@@ -42,6 +47,7 @@ import java.util.Optional;
 import java.util.concurrent.CopyOnWriteArrayList;
 import javax.swing.AbstractButton;
 import javax.swing.JComponent;
+import javax.swing.JPanel;
 import javax.swing.JFrame;
 import javax.swing.JMenu;
 import javax.swing.JScrollPane;
@@ -57,12 +63,39 @@ final class Ui {
     /** Loaded at WebProbe start: the window opens on demand only. */
     static boolean startup;
 
-    /** Suite tabs and editor tabs, by title, in registration order. */
-    static final Map<String, Component> TABS = new LinkedHashMap<>();
+    /** A tab of the extension's window. Tabs are told apart by identity, not
+     *  by title: two suite tabs may share a caption, and removing one must not
+     *  take the other (Burp allows it). */
+    static final class Tab {
+        final String title;
+        final Component component;
+        /** Suite tabs always get their own entry; editor and settings tabs
+         *  replace the tab of the same title. */
+        final boolean suite;
+        /** The editor provider this tab was made for (null for suite and
+         *  settings tabs): deregistering a provider removes its own tabs only,
+         *  even when another provider shares the same component. */
+        final Object owner;
+        /** For an owned tab: whether the owner is a WebSocket editor provider. */
+        final boolean ws;
+
+        Tab(String title, Component component, boolean suite) { this(title, component, suite, null, false); }
+
+        Tab(String title, Component component, boolean suite, Object owner, boolean ws) {
+            this.title = title;
+            this.component = component;
+            this.suite = suite;
+            this.owner = owner;
+            this.ws = ws;
+        }
+    }
+
+    /** Suite tabs and editor tabs, in registration order. */
+    static final List<Tab> TABS = java.util.Collections.synchronizedList(new ArrayList<>());
     static final List<ContextMenuItemsProvider> MENUS = new CopyOnWriteArrayList<>();
     static final List<HttpRequestEditorProvider> REQUEST_EDITORS = new CopyOnWriteArrayList<>();
     static final List<HttpResponseEditorProvider> RESPONSE_EDITORS = new CopyOnWriteArrayList<>();
-    static final List<Object> WS_EDITORS = new CopyOnWriteArrayList<>();
+    static final List<burp.api.montoya.ui.editor.extension.WebSocketMessageEditorProvider> WS_EDITORS = new CopyOnWriteArrayList<>();
     static JFrame frame;
     static JTabbedPane pane;
 
@@ -77,17 +110,39 @@ final class Ui {
 
     /** What WebProbe's Extensions tab shows about this extension's UI. */
     static void pushState() {
+        // Snapshot and send under one lock: two threads pushing at once must not
+        // let the older snapshot reach the host last and show a stale count.
+        synchronized (PUSH) { pushStateLocked(); }
+    }
+
+    private static final Object PUSH = new Object();
+
+    private static void pushStateLocked() {
         StringBuilder s = new StringBuilder("{\"type\":\"ui\",\"tabs\":[");
         int k = 0;
-        for (String t : TABS.keySet()) s.append(k++ > 0 ? "," : "").append(Wire.Json.esc(t));
+        for (String t : tabTitles()) s.append(k++ > 0 ? "," : "").append(Wire.Json.esc(t));
         s.append("],\"headless\":").append(HEADLESS)
          .append(",\"visible\":").append(frame != null && frame.isVisible())
          .append(",\"menus\":").append(MENUS.size())
          .append(",\"requestEditors\":").append(REQUEST_EDITORS.size())
          .append(",\"responseEditors\":").append(RESPONSE_EDITORS.size())
+         .append(",\"wsEditors\":").append(WS_EDITORS.size())
+         .append(",\"madeEditors\":").append(madeCount())
          .append(",\"activeChecks\":").append(Engine.activeCount())
          .append(",\"passiveChecks\":").append(Engine.passiveCount())
          .append(",\"wsHandlers\":").append(Engine.wsCount());
+        s.append(",\"hotkeys\":[");
+        synchronized (HOTKEYS) {
+            int h = 0;
+            for (Map.Entry<String, HotKeyReg> e : HOTKEYS.entrySet()) {
+                HotKeyReg r = e.getValue();
+                s.append(h++ > 0 ? "," : "").append("{\"id\":").append(Wire.Json.esc(e.getKey()))
+                 .append(",\"context\":").append(Wire.Json.esc(r.context))
+                 .append(",\"name\":").append(Wire.Json.esc(r.name))
+                 .append(",\"keys\":").append(Wire.Json.esc(r.keys)).append('}');
+            }
+        }
+        s.append(']');
         for (String key : new String[] { "generators", "processors", "sessionActions" }) {
             s.append(",\"").append(key).append("\":[");
             int j = 0;
@@ -99,6 +154,10 @@ final class Ui {
         Wire.send(s.toString());
     }
 
+    private static int madeCount() {
+        synchronized (MADE) { return MADE.size() + WS_MADE.size(); }
+    }
+
     /** Rebuilding the tabs: selection changes are ours, not the extension's. */
     private static boolean rebuilding;
 
@@ -106,23 +165,93 @@ final class Ui {
      *  a JTabbedPane, as Burp's suite tabs do (extensions walk up to it to
      *  select their tab; selecting one brings the window up, like Burp
      *  switching to the tab). */
-    static void addTab(String title, Component c) {
-        TABS.put(title, c);
-        if (!HEADLESS) {
-            onEdt(() -> {
-                ensureFrame();
-                rebuilding = true;
-                try {
-                    pane.removeAll();
-                    for (Map.Entry<String, Component> e : TABS.entrySet()) pane.addTab(e.getKey(), e.getValue());
-                    pane.setSelectedIndex(new ArrayList<>(TABS.keySet()).indexOf(title));
-                } finally {
-                    rebuilding = false;
+    static Tab addTab(String title, Component c) {
+        return add(new Tab(title, c, false));
+    }
+
+    /** One settings panel per extension (Burp's Zeed). */
+    static boolean settingsPanelRegistered;
+
+    /** A holder that asks for its content the first time it is shown. */
+    static javax.swing.JPanel lazy(java.util.function.Supplier<? extends Component> content) {
+        javax.swing.JPanel holder = new javax.swing.JPanel(new java.awt.BorderLayout());
+        holder.addHierarchyListener(new java.awt.event.HierarchyListener() {
+            @Override public void hierarchyChanged(java.awt.event.HierarchyEvent e) {
+                if ((e.getChangeFlags() & java.awt.event.HierarchyEvent.SHOWING_CHANGED) == 0 || !holder.isShowing()) return;
+                holder.removeHierarchyListener(this);
+                holder.add(content.get(), java.awt.BorderLayout.CENTER);
+                holder.revalidate();
+            }
+        });
+        return holder;
+    }
+
+    /** An editor tab: it belongs to `owner`, the provider that made the editor. */
+    static Tab addEditorTab(String title, Component c, Object owner, boolean ws) {
+        return add(new Tab(title, c, false, owner, ws));
+    }
+
+    /** Add a suite tab: it never replaces another tab, whatever its caption. */
+    static Tab addSuiteTab(String title, Component c) {
+        return add(new Tab(title, c, true));
+    }
+
+    private static Tab add(Tab t) {
+        synchronized (TABS) {
+            int at = -1;
+            if (!t.suite) {
+                for (int i = 0; i < TABS.size(); i++) {
+                    Tab o = TABS.get(i);
+                    if (!o.suite && o.title.equals(t.title)) { at = i; break; }
                 }
-                frame.revalidate();
-                frame.repaint();
-            });
+            }
+            if (at >= 0) TABS.set(at, t);
+            else TABS.add(t);
         }
+        if (!HEADLESS) {
+            try {
+                onEdt(() -> rebuildPane(t));
+            } catch (RuntimeException | Error e) {
+                // A failed add must not leave a tab the extension cannot remove.
+                // The tab it replaced is not restored: that add may itself have
+                // failed, and an editor or settings tab is added again with the
+                // next message.
+                TABS.remove(t);
+                throw e;
+            }
+        }
+        return t;
+    }
+
+    /** Take a tab out of the extension's window, also when it is already built. */
+    static void removeTab(Tab t) {
+        TABS.remove(t);
+        if (!HEADLESS && frame != null) onEdt(() -> rebuildPane(null));
+        pushState();
+    }
+
+    /** The tab titles now, in order (a copy: the list is changed from several threads). */
+    static List<String> tabTitles() {
+        List<String> titles = new ArrayList<>();
+        synchronized (TABS) { for (Tab t : TABS) titles.add(t.title); }
+        return titles;
+    }
+
+    /** On the EDT: the pane shows the tabs now registered; `select` is selected. */
+    private static void rebuildPane(Tab select) {
+        ensureFrame();
+        List<Tab> now;
+        synchronized (TABS) { now = new ArrayList<>(TABS); }
+        rebuilding = true;
+        try {
+            pane.removeAll();
+            for (Tab t : now) pane.addTab(t.title, t.component);
+            if (select != null) pane.setSelectedIndex(now.indexOf(select));
+        } finally {
+            rebuilding = false;
+        }
+        frame.revalidate();
+        frame.repaint();
     }
 
     /** The extension's window (Burp's suite frame), made on first use. */
@@ -165,11 +294,10 @@ final class Ui {
     static UserInterface userInterface() {
         return Api.obj()
                 .on("registerSuiteTab", a -> {
-                    String title = String.valueOf(a[0]);
-                    addTab(title, (Component) a[1]);
+                    Tab tab = addSuiteTab(String.valueOf(a[0]), (Component) a[1]);
                     if (!startup) show();
                     pushState();
-                    return Api.registration(() -> { TABS.remove(title); pushState(); });
+                    return Api.registration(() -> removeTab(tab));
                 })
                 .on("registerContextMenuItemsProvider", a -> {
                     MENUS.add((ContextMenuItemsProvider) a[0]);
@@ -179,24 +307,44 @@ final class Ui {
                 .on("registerHttpRequestEditorProvider", a -> {
                     REQUEST_EDITORS.add((HttpRequestEditorProvider) a[0]);
                     pushState();
-                    return Api.registration(() -> { REQUEST_EDITORS.remove(a[0]); pushState(); });
+                    return Api.registration(() -> { REQUEST_EDITORS.remove(a[0]); evictEditor(a[0], false); pushState(); });
                 })
                 .on("registerHttpResponseEditorProvider", a -> {
                     RESPONSE_EDITORS.add((HttpResponseEditorProvider) a[0]);
                     pushState();
-                    return Api.registration(() -> { RESPONSE_EDITORS.remove(a[0]); pushState(); });
+                    return Api.registration(() -> { RESPONSE_EDITORS.remove(a[0]); evictEditor(a[0], false); pushState(); });
                 })
-                // WebProbe has no WebSocket message editor slot: the provider
-                // is kept but never asked for an editor.
+                // Shown like the HTTP editors: a WebSockets history row's
+                // "Open in extension editors" sends its message here.
                 .on("registerWebSocketMessageEditorProvider", a -> {
-                    WS_EDITORS.add(a[0]);
-                    Logs.output("[bridge] WebSocket message editor tabs are not shown by WebProbe; the provider is registered but not used");
-                    return Api.registration(() -> WS_EDITORS.remove(a[0]));
+                    WS_EDITORS.add((burp.api.montoya.ui.editor.extension.WebSocketMessageEditorProvider) a[0]);
+                    pushState();
+                    return Api.registration(() -> { WS_EDITORS.remove(a[0]); evictEditor(a[0], true); pushState(); });
                 })
                 .on("createRawEditor", a -> TextEditor.create(burp.api.montoya.ui.editor.RawEditor.class, a))
                 .on("createHttpRequestEditor", a -> TextEditor.create(burp.api.montoya.ui.editor.HttpRequestEditor.class, a))
                 .on("createHttpResponseEditor", a -> TextEditor.create(burp.api.montoya.ui.editor.HttpResponseEditor.class, a))
                 .on("createWebSocketMessageEditor", a -> TextEditor.create(burp.api.montoya.ui.editor.WebSocketMessageEditor.class, a))
+                // registerHotKeyHandler(HotKey, handler), (context, keys, handler)
+                // and (context, HotKey, handler). WebProbe is told of each one
+                // and asks for the handler to run when the keys are pressed.
+                .on("registerHotKeyHandler", a -> {
+                    int at = a[0] instanceof HotKeyContext ? 1 : 0;
+                    String context = at == 1 ? ((HotKeyContext) a[0]).name() : "";
+                    String name = a[at] instanceof HotKey hk ? String.valueOf(hk.name()) : "";
+                    String keys = a[at] instanceof HotKey hk ? String.valueOf(hk.hotkey()) : String.valueOf(a[at]);
+                    HotKeyHandler handler = (HotKeyHandler) a[at + 1];
+                    String id;
+                    synchronized (HOTKEYS) {
+                        id = String.valueOf(++hotKeySeq);
+                        HOTKEYS.put(id, new HotKeyReg(context, name, keys, handler));
+                    }
+                    pushState();
+                    return Api.registration(() -> {
+                        synchronized (HOTKEYS) { HOTKEYS.remove(id); }
+                        pushState();
+                    });
+                })
                 .on("applyThemeToComponent", a -> null)
                 .on("currentTheme", a -> Theme.LIGHT)
                 .on("currentEditorFont", a -> new Font(Font.MONOSPACED, Font.PLAIN, 13))
@@ -205,10 +353,20 @@ final class Ui {
                 .on("menuBar", a -> menuBar())
                 // Burp's Settings dialog: the panel is a tab of the extension's window.
                 .on("registerSettingsPanel", a -> {
-                    String title = "Settings";
-                    addTab(title, ((burp.api.montoya.ui.settings.SettingsPanel) a[0]).uiComponent());
+                    // Burp's Zeed: one settings panel per extension.
+                    if (settingsPanelRegistered) throw new IllegalStateException("Can only register a single settings panel.");
+                    settingsPanelRegistered = true;
+                    String label = "Settings";
+                    burp.api.montoya.ui.settings.SettingsPanel panel = (burp.api.montoya.ui.settings.SettingsPanel) a[0];
+                    if (a[0] instanceof Settings.Panel sp) {
+                        sp.attach(Bridge.name.isEmpty() ? "extension" : Bridge.name);
+                        if (sp.title != null && !sp.title.isEmpty()) label = sp.title;
+                    }
+                    // Burp builds the panel (and stores its defaults) only when
+                    // it is first shown, so the tab holds it until then.
+                    Tab tab = addTab(label, lazy(panel::uiComponent));
                     pushState();
-                    return Api.registration(() -> { TABS.remove(title); pushState(); });
+                    return Api.registration(() -> removeTab(tab));
                 })
                 .on("openSettingsWindow", a -> { show(); return null; })
                 .as(UserInterface.class);
@@ -243,7 +401,10 @@ final class Ui {
         onEdt(() -> {
             javax.swing.JMenuBar bar = new javax.swing.JMenuBar();
             for (javax.swing.JMenu m : BAR_MENUS) bar.add(m);
-            frame.setJMenuBar(BAR_MENUS.isEmpty() ? null : bar);
+            // Always set, even with no extension menus: Burp's suite frame
+            // always has a menu bar, and BApps such as Sharpener read it
+            // through suiteFrame().getJMenuBar() and fail on null (#627).
+            frame.setJMenuBar(bar);
             frame.revalidate();
         });
     }
@@ -252,8 +413,10 @@ final class Ui {
     static burp.api.montoya.ui.menu.Menu menu(String caption, List<burp.api.montoya.ui.menu.MenuItem> items) {
         Api.Obj o = Api.obj();
         o.on("caption", a -> caption).on("menuItems", a -> items)
-         .on("withCaption", a -> menu(String.valueOf(a[0]), items))
+         .on("withCaption", a -> menu((String) a[0], items))
          .on("withMenuItems", a -> {
+             // Burp copies the items with Arrays.asList / the list given: null throws.
+             if (a[0] == null) throw new NullPointerException();
              List<burp.api.montoya.ui.menu.MenuItem> l = new ArrayList<>();
              for (Object x : Messages.many(a)) l.add((burp.api.montoya.ui.menu.MenuItem) x);
              return menu(caption, l);
@@ -265,7 +428,7 @@ final class Ui {
         return Api.obj().on("caption", a -> caption)
                 .on("action", a -> { if (action != null) action.run(); return null; })
                 .on("withAction", a -> basicMenuItem(caption, (Runnable) a[0]))
-                .on("withCaption", a -> basicMenuItem(String.valueOf(a[0]), action))
+                .on("withCaption", a -> basicMenuItem((String) a[0], action))
                 .as(burp.api.montoya.ui.menu.BasicMenuItem.class);
     }
 
@@ -297,6 +460,37 @@ final class Ui {
         }
     }
 
+    // ------------------------------------------------------------ hotkeys
+
+    /** One registered hotkey. `context` is a HotKeyContext name, or empty
+     *  when the extension named none. */
+    record HotKeyReg(String context, String name, String keys, HotKeyHandler handler) {}
+    static final Map<String, HotKeyReg> HOTKEYS = new LinkedHashMap<>();
+    static int hotKeySeq = 0;
+
+    /** WebProbe saw a registered hotkey pressed: run its handler with the
+     *  message it was pressed on; reply with any message the handler set. */
+    static String hotkey(int id, Map<String, Object> m) {
+        edited = new byte[2][];
+        HotKeyReg r;
+        synchronized (HOTKEYS) { r = HOTKEYS.get(Wire.str(m, "hotkey", "")); }
+        boolean ok = r != null;
+        if (ok) {
+            try {
+                HotKeyEvent ev = eventObject(m).as(HotKeyEvent.class);
+                HotKeyHandler handler = r.handler();
+                onEdt(() -> handler.handle(ev));
+            } catch (Throwable t) {
+                Logs.error("[bridge] hotkey handler failed: " + Logs.trace(t));
+                ok = false;
+            }
+        }
+        StringBuilder s = new StringBuilder("{\"id\":" + id + ",\"ok\":" + ok);
+        if (edited[0] != null) s.append(",\"request\":").append(Wire.Json.esc(Wire.b64(edited[0])));
+        if (edited[1] != null) s.append(",\"response\":").append(Wire.Json.esc(Wire.b64(edited[1])));
+        return s.append('}').toString();
+    }
+
     // ------------------------------------------------------------ context menus
 
     /** Items of the last menu, by id, for menu-invoke. */
@@ -309,13 +503,15 @@ final class Ui {
     static String menu(int id, Map<String, Object> m) {
         ITEMS.clear();
         edited = new byte[2][];
-        ContextMenuEvent ev = event(m);
+        boolean ws = Wire.str(m, "invocation", "").startsWith(WS_HISTORY);
+        ContextMenuEvent ev = ws ? null : event(m);
+        burp.api.montoya.ui.contextmenu.WebSocketContextMenuEvent wsEv = ws ? wsEvent(m) : null;
         List<String[]> out = new ArrayList<>();
         for (ContextMenuItemsProvider p : MENUS) {
             List<Component> items;
             try {
                 List<List<Component>> got = new ArrayList<>();
-                onEdt(() -> got.add(p.provideMenuItems(ev)));
+                onEdt(() -> got.add(ws ? p.provideMenuItems(wsEv) : p.provideMenuItems(ev)));
                 items = got.get(0);
             } catch (Throwable t) {
                 Logs.error("[bridge] context menu provider failed: " + Logs.trace(t));
@@ -328,6 +524,114 @@ final class Ui {
             s.append(i > 0 ? "," : "").append("{\"id\":").append(Wire.Json.esc(out.get(i)[0])).append(",\"label\":").append(Wire.Json.esc(out.get(i)[1])).append('}');
         }
         return s.append("]}").toString();
+    }
+
+    /** Invocation prefix WebProbe sends for a WebSockets history row:
+     *  "WEBSOCKET_HISTORY:client" or ":server" (the message's direction).
+     *  The message's request is the upgrade request, its response the
+     *  message payload. */
+    static final String WS_HISTORY = "WEBSOCKET_HISTORY";
+
+    static burp.api.montoya.ui.contextmenu.WebSocketMessage wsMessage(HttpRequest upgrade, ByteArray payload, burp.api.montoya.websocket.Direction direction) {
+        // One annotations object per message, so notes set on it can be read back.
+        var notes = Messages.annotations("", HighlightColor.NONE);
+        return Api.obj()
+                .on("annotations", a -> notes)
+                .on("direction", a -> direction)
+                .on("payload", a -> payload)
+                .on("upgradeRequest", a -> upgrade)
+                .as(burp.api.montoya.ui.contextmenu.WebSocketMessage.class);
+    }
+
+    /** The WebSocket message editors: each enabled one gets the message of
+     *  a WebSockets history row and is shown as a tab, like the HTTP ones. */
+    static String wsEditors(int id, Map<String, Object> m) {
+        var direction = Wire.str(m, "tool", "").endsWith(":client") ? burp.api.montoya.websocket.Direction.CLIENT_TO_SERVER : burp.api.montoya.websocket.Direction.SERVER_TO_CLIENT;
+        var message = wsMessage(pair(m).request(), Messages.bytes(Wire.unb64(Wire.str(m, "response", ""))), direction);
+        EditorCreationContext ctx = Api.obj()
+                .on("toolSource", a -> Messages.tool("Proxy"))
+                .on("editorMode", a -> EditorMode.DEFAULT)
+                .as(EditorCreationContext.class);
+        StringBuilder s = new StringBuilder("{\"id\":" + id + ",\"editors\":[");
+        int k = 0;
+        for (var p : WS_EDITORS) {
+            try {
+                burp.api.montoya.ui.editor.extension.ExtensionProvidedWebSocketMessageEditor[] ed = new burp.api.montoya.ui.editor.extension.ExtensionProvidedWebSocketMessageEditor[1];
+                boolean[] enabled = { false };
+                String[] caption = { "" };
+                onEdt(() -> {
+                    // Deregistered since the snapshot was taken: make nothing.
+                    if (!holds(WS_EDITORS, p)) return;
+                    ed[0] = WS_MADE.computeIfAbsent(p, x -> ((burp.api.montoya.ui.editor.extension.WebSocketMessageEditorProvider) x).provideMessageEditor(ctx));
+                    enabled[0] = ed[0].isEnabledFor(message);
+                    caption[0] = ed[0].caption();
+                    if (enabled[0]) {
+                        ed[0].setMessage(message);
+                        addEditorTab("Editor: " + caption[0], ed[0].uiComponent(), p, true);
+                    }
+                });
+                if (ed[0] == null) continue;
+                s.append(k++ > 0 ? "," : "").append("{\"caption\":").append(Wire.Json.esc(caption[0])).append(",\"enabled\":").append(enabled[0])
+                 .append(",\"request\":false}");
+            } catch (Throwable t) {
+                Logs.error("[bridge] WebSocket editor provider failed: " + Logs.trace(t));
+            }
+        }
+        show();
+        pushState();
+        return s.append("]}").toString();
+    }
+
+    static final Map<Object, burp.api.montoya.ui.editor.extension.ExtensionProvidedWebSocketMessageEditor> WS_MADE = java.util.Collections.synchronizedMap(new LinkedHashMap<>());
+
+    /** Whether `p` is still registered in `list` (by identity: one object may
+     *  be registered more than once, or as several kinds of provider). */
+    static boolean holds(List<?> list, Object p) {
+        for (Object o : list) if (o == p) return true;
+        return false;
+    }
+
+    /** An editor provider registration was withdrawn: once the provider has no
+     *  registration of that kind left, drop the editor made for it and its
+     *  tabs, so no stale instance stays referenced or is offered after the
+     *  extension is gone (#994). A provider still registered (a second
+     *  registration, or the other kind: HTTP and WebSocket editors are kept
+     *  apart) keeps its editor, and only tabs the provider owns are removed. */
+    static void evictEditor(Object provider, boolean ws) {
+        onEdt(() -> {
+            boolean gone = ws ? !holds(WS_EDITORS, provider)
+                    : !holds(REQUEST_EDITORS, provider) && !holds(RESPONSE_EDITORS, provider);
+            if (!gone) return;
+            boolean tabs;
+            synchronized (MADE) {
+                if (ws) WS_MADE.remove(provider); else MADE.remove(provider);
+            }
+            synchronized (TABS) { tabs = TABS.removeIf(t -> !t.suite && t.owner == provider && t.ws == ws); }
+            if (tabs && !HEADLESS && frame != null) rebuildPane(null);
+        });
+    }
+
+    @SuppressWarnings("unchecked")
+    static burp.api.montoya.ui.contextmenu.WebSocketContextMenuEvent wsEvent(Map<String, Object> m) {
+        List<burp.api.montoya.ui.contextmenu.WebSocketMessage> selected = new ArrayList<>();
+        boolean toServer = Wire.str(m, "invocation", "").endsWith(":client");
+        var direction = toServer ? burp.api.montoya.websocket.Direction.CLIENT_TO_SERVER : burp.api.montoya.websocket.Direction.SERVER_TO_CLIENT;
+        if (m.get("messages") instanceof List<?> l) {
+            for (Object o : l) {
+                Map<String, Object> mm = (Map<String, Object>) o;
+                HttpRequest upgrade = pair(mm).request();
+                ByteArray payload = Messages.bytes(Wire.unb64(Wire.str(mm, "response", "")));
+                selected.add(wsMessage(upgrade, payload, direction));
+            }
+        }
+        ToolSource tool = Messages.tool(Wire.str(m, "tool", "Proxy"));
+        return Api.obj()
+                .on("messageEditorWebSocket", a -> Optional.empty())
+                .on("selectedWebSocketMessages", a -> selected)
+                .on("toolType", a -> tool.toolType())
+                .on("isFromTool", a -> tool.isFromTool((burp.api.montoya.core.ToolType[]) Messages.many(a).toArray(new burp.api.montoya.core.ToolType[0])))
+                .on("inputEvent", a -> { throw Api.unsupported("WebSocketContextMenuEvent", "inputEvent"); })
+                .as(burp.api.montoya.ui.contextmenu.WebSocketContextMenuEvent.class);
     }
 
     private static void flatten(Component c, String prefix, List<String[]> out) {
@@ -372,8 +676,14 @@ final class Ui {
         return Messages.requestResponse(req, resp, Messages.annotations("", HighlightColor.NONE));
     }
 
-    @SuppressWarnings("unchecked")
     static ContextMenuEvent event(Map<String, Object> m) {
+        return eventObject(m).on("selectedIssues", a -> List.of()).as(ContextMenuEvent.class);
+    }
+
+    /** What ContextMenuEvent and HotKeyEvent share: the messages, the
+     *  editor, the tool and where it happened. */
+    @SuppressWarnings("unchecked")
+    static Api.Obj eventObject(Map<String, Object> m) {
         List<HttpRequestResponse> selected = new ArrayList<>();
         Object msgs = m.get("messages");
         if (msgs instanceof List<?> l) for (Object o : l) selected.add(pair((Map<String, Object>) o));
@@ -389,13 +699,11 @@ final class Ui {
         return Api.obj()
                 .on("messageEditorRequestResponse", a -> ed)
                 .on("selectedRequestResponses", a -> ed.isPresent() ? List.of() : selected)
-                .on("selectedIssues", a -> List.of())
                 .on("invocationType", a -> invocation)
                 .on("isFrom", a -> { for (Object x : Messages.many(a)) if (x == invocation) return true; return false; })
                 .on("toolType", a -> tool.toolType())
                 .on("isFromTool", a -> tool.isFromTool((burp.api.montoya.core.ToolType[]) Messages.many(a).toArray(new burp.api.montoya.core.ToolType[0])))
-                .on("inputEvent", a -> { throw Api.unsupported("ContextMenuEvent", "inputEvent"); })
-                .as(ContextMenuEvent.class);
+                .on("inputEvent", a -> { throw Api.unsupported("ContextMenuEvent", "inputEvent"); });
     }
 
     static MessageEditorHttpRequestResponse editorMessage(Map<String, Object> em, HttpRequestResponse rr) {
@@ -413,22 +721,31 @@ final class Ui {
     }
 
     static Range range(int start, int end) {
-        return Api.obj()
-                .on("startIndexInclusive", a -> start)
-                .on("endIndexExclusive", a -> end)
-                .on("contains", a -> { int i = ((Number) a[0]).intValue(); return i >= start && i < end; })
-                .text(start + ".." + end)
-                .as(Range.class);
+        return new RangeV(start, end);
+    }
+
+    /** burp.Zx4t: a value, printed as "[start, end]". */
+    record RangeV(int start, int end) implements Range {
+        @Override public int startIndexInclusive() { return start; }
+        @Override public int endIndexExclusive() { return end; }
+        @Override public boolean contains(int i) { return start <= i && i < end; }
+        @Override public String toString() { return "[" + start + ", " + end + "]"; }
+    }
+
+    /** burp.Zg9_: a record over its range. */
+    record MarkerV(Range range) implements burp.api.montoya.core.Marker {
+        @Override public String toString() { return "Marker{range=" + range + "}"; }
     }
 
     // ------------------------------------------------------------ extension-provided editors
 
     /** One editor per provider, made on first use and kept. */
-    static final Map<Object, ExtensionProvidedEditor> MADE = new LinkedHashMap<>();
+    static final Map<Object, ExtensionProvidedEditor> MADE = java.util.Collections.synchronizedMap(new LinkedHashMap<>());
 
     /** WebProbe sends its selected message to the extension's editors: each
      *  enabled one gets it and is shown as a tab of the window. */
     static String editors(int id, Map<String, Object> m) {
+        if (Wire.str(m, "tool", "").startsWith(WS_HISTORY)) return wsEditors(id, m);
         HttpRequestResponse rr = pair(m);
         EditorCreationContext ctx = Api.obj()
                 .on("toolSource", a -> Messages.tool(Wire.str(m, "tool", "Repeater")))
@@ -442,9 +759,12 @@ final class Ui {
             try {
                 ExtensionProvidedEditor[] ed = new ExtensionProvidedEditor[1];
                 onEdt(() -> {
+                    // Deregistered since the snapshot was taken: make nothing.
+                    if (!holds(REQUEST_EDITORS, p) && !holds(RESPONSE_EDITORS, p)) return;
                     ed[0] = MADE.computeIfAbsent(p, x -> x instanceof HttpRequestEditorProvider q ? q.provideHttpRequestEditor(ctx)
                             : ((HttpResponseEditorProvider) x).provideHttpResponseEditor(ctx));
                 });
+                if (ed[0] == null) continue;
                 boolean[] enabled = { false };
                 String[] caption = { "" };
                 onEdt(() -> {
@@ -453,7 +773,7 @@ final class Ui {
                     if (enabled[0]) {
                         ed[0].setRequestResponse(rr);
                         // "Editor: " keeps an editor apart from a suite tab of the same name.
-                        addTab("Editor: " + caption[0], ed[0].uiComponent());
+                        addEditorTab("Editor: " + caption[0], ed[0].uiComponent(), p, false);
                     }
                 });
                 s.append(k++ > 0 ? "," : "").append("{\"caption\":").append(Wire.Json.esc(caption[0])).append(",\"enabled\":").append(enabled[0])
@@ -471,7 +791,9 @@ final class Ui {
     static String edited(int id) {
         byte[][] got = new byte[1][];
         onEdt(() -> {
-            for (ExtensionProvidedEditor e : MADE.values()) {
+            List<ExtensionProvidedEditor> made;
+            synchronized (MADE) { made = new ArrayList<>(MADE.values()); }
+            for (ExtensionProvidedEditor e : made) {
                 if (e instanceof ExtensionProvidedHttpRequestEditor r && r.isModified()) {
                     HttpRequest q = r.getRequest();
                     if (q != null) { got[0] = Messages.rawOf(q); break; }
@@ -483,23 +805,49 @@ final class Ui {
 
     // ------------------------------------------------------------ editors WebProbe creates for extensions
 
-    /** Plain text-area editors (createRawEditor / createHttpRequestEditor
-     *  / ...): what extensions embed in their own panels. */
+    /** Text-area editors (createRawEditor / createHttpRequestEditor /
+     *  ...): what extensions embed in their own panels. They behave as
+     *  Burp 2026.7.1's do (golden qa/burp-captures-2026-12-09/montoya-editors/):
+     *  null options throw, setting a message leaves the editor unmodified, a
+     *  user's edit marks it modified, the caret is clamped to the text,
+     *  setRequest(null) empties it (getRequest() is then null), a request
+     *  keeps its own service (none when it has none), and setContents(null)
+     *  empties it. */
     static final class TextEditor {
         static Object create(Class<?> iface, Object[] a) {
+            // Burp's messages (List.of over the varargs array).
+            if (a.length == 1 && a[0] == null)
+                throw new NullPointerException("Cannot read the array length because \"elements\" is null");
             boolean readOnly = false;
-            for (Object o : Messages.many(a)) if (o == EditorOptions.READ_ONLY) readOnly = true;
+            for (Object o : Messages.many(a)) {
+                if (o == null) throw new NullPointerException();
+                if (o == EditorOptions.READ_ONLY) readOnly = true;
+            }
             JTextArea area = new JTextArea();
             area.setFont(new Font(Font.MONOSPACED, Font.PLAIN, 13));
             area.setEditable(!readOnly);
-            JComponent ui = new JScrollPane(area);
+            JScrollPane scroll = new JScrollPane(area);
+            // Burp's names: the text area is "syntaxTextArea" inside a
+            // "messageEditor"; an HTTP or WebSocket editor's own component is
+            // the "messageAnalyser" around it, a raw editor's is unnamed.
+            // Extensions look the text area up by name: InQL's initialize()
+            // fails without it (#606).
+            area.setName("syntaxTextArea");
+            scroll.setName("messageEditor");
+            JPanel ui = new JPanel(new java.awt.BorderLayout());
+            ui.add(scroll, java.awt.BorderLayout.CENTER);
+            if (iface != burp.api.montoya.ui.editor.RawEditor.class) ui.setName("messageAnalyser");
             String[] original = { "" };
-            Messages.Svc[] svc = { new Messages.Svc("", 80, false) };
+            Messages.Svc[] svc = { null };
             Api.Obj o = Api.obj()
                     .on("uiComponent", x -> ui)
                     .on("isModified", x -> !area.getText().equals(original[0]))
                     .on("caretPosition", x -> area.getCaretPosition())
-                    .on("setCaretPosition", x -> { area.setCaretPosition(((Number) x[0]).intValue()); return null; })
+                    .on("setCaretPosition", x -> {
+                        int at = ((Number) x[0]).intValue();
+                        onEdt(() -> area.setCaretPosition(Math.max(0, Math.min(at, area.getDocument().getLength()))));
+                        return null;
+                    })
                     .on("setSearchExpression", x -> null)
                     .on("setEditable", x -> { area.setEditable((Boolean) x[0]); return null; })
                     .on("selection", x -> {
@@ -509,11 +857,16 @@ final class Ui {
                         return Optional.of(selection(Messages.bytes(b), s, e));
                     })
                     .on("getContents", x -> Messages.bytes(area.getText().getBytes(Messages.L1)))
-                    .on("setContents", x -> { set(area, original, new String(((burp.api.montoya.core.ByteArray) x[0]).getBytes(), Messages.L1)); return null; })
-                    .on("getRequest", x -> Messages.request(area.getText().getBytes(Messages.L1), svc[0], null, HttpRequest.class))
+                    .on("setContents", x -> {
+                        burp.api.montoya.core.ByteArray b = (burp.api.montoya.core.ByteArray) x[0];
+                        set(area, original, b == null ? "" : new String(b.getBytes(), Messages.L1));
+                        return null;
+                    })
+                    .on("getRequest", x -> area.getText().isEmpty() ? null
+                            : Messages.request(area.getText().getBytes(Messages.L1), svc[0], null, HttpRequest.class))
                     .on("setRequest", x -> {
                         HttpRequest q = (HttpRequest) x[0];
-                        if (q != null && q.httpService() != null) svc[0] = Messages.svcOf(q.httpService());
+                        svc[0] = q == null || q.httpService() == null ? null : Messages.svcOf(q.httpService());
                         set(area, original, q == null ? "" : new String(Messages.rawOf(q), Messages.L1));
                         return null;
                     })
@@ -530,6 +883,7 @@ final class Ui {
 
     static Selection selection(burp.api.montoya.core.ByteArray contents, int start, int end) {
         Range r = range(start, end);
-        return Api.obj().on("contents", a -> contents).on("offsets", a -> r).as(Selection.class);
+        return (Selection) Factory.value(Api.obj().on("contents", a -> contents).on("offsets", a -> r), Selection.class,
+                "Selection{selectionContents=" + contents + ", startIndexInclusive=" + start + ", endIndexExclusive=" + end + "}", contents, start, end);
     }
 }

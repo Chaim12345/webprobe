@@ -1,8 +1,11 @@
 use webprobe_core::net::{
-    SessionRule, Shared, apply_session_rules_for, expand_placeholders, in_session,
+    SendContext, SessionRule, Shared, apply_session_rules_for, expand_placeholders,
     set_request_cookie,
 };
 use webprobe_core::util;
+
+mod test_support;
+use test_support::shared;
 
 const REQUEST: &[u8] = b"GET /api HTTP/1.1\r\nHost: app.test\r\n\r\n";
 
@@ -22,7 +25,11 @@ fn rule(action: &str, value: &str) -> SessionRule {
 }
 
 fn apply(shared: &Shared) -> Vec<u8> {
-    apply_session_rules_for(shared, "Repeater", REQUEST, 80, false).unwrap()
+    apply_with(shared, &SendContext::capture())
+}
+
+fn apply_with(shared: &Shared, ctx: &SendContext) -> Vec<u8> {
+    apply_session_rules_for(shared, ctx, "Repeater", REQUEST, 80, false).unwrap()
 }
 
 #[test]
@@ -113,7 +120,7 @@ fn cookie_update_ignores_nameless_and_non_pair_fragments() {
 
 #[test]
 fn placeholders_without_a_response_remain_literal() {
-    let shared = Shared::new();
+    let shared = shared();
     assert_eq!(
         expand_placeholders(&shared, "Bearer {token} / {} / {unfinished"),
         "Bearer {token} / {} / {unfinished"
@@ -122,7 +129,7 @@ fn placeholders_without_a_response_remain_literal() {
 
 #[test]
 fn placeholder_free_unicode_is_unchanged() {
-    let shared = Shared::new();
+    let shared = shared();
     assert_eq!(
         expand_placeholders(&shared, "שלום token } literal"),
         "שלום token } literal"
@@ -131,9 +138,11 @@ fn placeholder_free_unicode_is_unchanged() {
 
 #[test]
 fn repeated_adjacent_and_unknown_placeholders_are_independent() {
-    let shared = Shared::new();
-    *shared.macro_last_response.lock().unwrap() =
-        b"HTTP/1.1 200 OK\r\n\r\n{\"token\":\"abc\"}".to_vec();
+    let shared = shared();
+    *shared
+        .tool_state
+        .get_or_insert::<webprobe_core::net::MacroLastResponse>()
+        .lock() = b"HTTP/1.1 200 OK\r\n\r\n{\"token\":\"abc\"}".to_vec();
     assert_eq!(
         expand_placeholders(&shared, "{token}{token}/{missing}/{}"),
         "abcabc/{missing}/{}"
@@ -142,9 +151,11 @@ fn repeated_adjacent_and_unknown_placeholders_are_independent() {
 
 #[test]
 fn unmatched_opening_brace_does_not_discard_suffix() {
-    let shared = Shared::new();
-    *shared.macro_last_response.lock().unwrap() =
-        b"HTTP/1.1 200 OK\r\n\r\n{\"token\":\"abc\"}".to_vec();
+    let shared = shared();
+    *shared
+        .tool_state
+        .get_or_insert::<webprobe_core::net::MacroLastResponse>()
+        .lock() = b"HTTP/1.1 200 OK\r\n\r\n{\"token\":\"abc\"}".to_vec();
     assert_eq!(
         expand_placeholders(&shared, "{token}/tail{unfinished"),
         "abc/tail{unfinished"
@@ -153,8 +164,11 @@ fn unmatched_opening_brace_does_not_discard_suffix() {
 
 #[test]
 fn placeholder_cookie_value_takes_precedence_over_body_member() {
-    let shared = Shared::new();
-    *shared.macro_last_response.lock().unwrap() =
+    let shared = shared();
+    *shared
+        .tool_state
+        .get_or_insert::<webprobe_core::net::MacroLastResponse>()
+        .lock() =
         b"HTTP/1.1 200 OK\r\nSet-Cookie: token=cookie==; HttpOnly\r\n\r\n{\"token\":\"body\"}"
             .to_vec();
     assert_eq!(
@@ -165,8 +179,8 @@ fn placeholder_cookie_value_takes_precedence_over_body_member() {
 
 #[test]
 fn placeholders_extract_form_fields_with_either_attribute_order() {
-    let shared = Shared::new();
-    *shared.macro_last_response.lock().unwrap() = b"HTTP/1.1 200 OK\r\n\r\n<input name='csrf' value='form-token'><input value='second' name='nonce'>".to_vec();
+    let shared = shared();
+    *shared.tool_state.get_or_insert::<webprobe_core::net::MacroLastResponse>().lock() = b"HTTP/1.1 200 OK\r\n\r\n<input name='csrf' value='form-token'><input value='second' name='nonce'>".to_vec();
     assert_eq!(
         expand_placeholders(&shared, "{csrf}/{nonce}"),
         "form-token/second"
@@ -175,9 +189,11 @@ fn placeholders_extract_form_fields_with_either_attribute_order() {
 
 #[test]
 fn placeholders_extract_json_numbers_booleans_and_empty_strings() {
-    let shared = Shared::new();
-    *shared.macro_last_response.lock().unwrap() =
-        b"HTTP/1.1 200 OK\r\n\r\n{\"count\":-12,\"ready\":false,\"empty\":\"\"}".to_vec();
+    let shared = shared();
+    *shared
+        .tool_state
+        .get_or_insert::<webprobe_core::net::MacroLastResponse>()
+        .lock() = b"HTTP/1.1 200 OK\r\n\r\n{\"count\":-12,\"ready\":false,\"empty\":\"\"}".to_vec();
     assert_eq!(
         expand_placeholders(&shared, "{count}/{ready}/{empty}"),
         "-12/false/"
@@ -186,40 +202,46 @@ fn placeholders_extract_json_numbers_booleans_and_empty_strings() {
 
 #[test]
 fn placeholder_reads_the_latest_macro_response_not_a_cached_value() {
-    let shared = Shared::new();
-    *shared.macro_last_response.lock().unwrap() =
-        b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=first\r\n\r\n".to_vec();
+    let shared = shared();
+    *shared
+        .tool_state
+        .get_or_insert::<webprobe_core::net::MacroLastResponse>()
+        .lock() = b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=first\r\n\r\n".to_vec();
     assert_eq!(expand_placeholders(&shared, "{sid}"), "first");
-    *shared.macro_last_response.lock().unwrap() =
-        b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=second\r\n\r\n".to_vec();
+    *shared
+        .tool_state
+        .get_or_insert::<webprobe_core::net::MacroLastResponse>()
+        .lock() = b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=second\r\n\r\n".to_vec();
     assert_eq!(expand_placeholders(&shared, "{sid}"), "second");
 }
 
 #[test]
 fn substituted_values_are_not_recursively_expanded() {
-    let shared = Shared::new();
-    *shared.macro_last_response.lock().unwrap() =
-        b"HTTP/1.1 200 OK\r\n\r\n{\"token\":\"{other}\",\"other\":\"secret\"}".to_vec();
+    let shared = shared();
+    *shared
+        .tool_state
+        .get_or_insert::<webprobe_core::net::MacroLastResponse>()
+        .lock() = b"HTTP/1.1 200 OK\r\n\r\n{\"token\":\"{other}\",\"other\":\"secret\"}".to_vec();
     assert_eq!(expand_placeholders(&shared, "{token}"), "{other}");
 }
 
 #[test]
 fn rules_require_enabled_matching_tool_and_matching_host() {
-    let shared = Shared::new();
+    let shared = shared();
     let mut disabled = rule("set header", "X-Disabled: no");
     disabled.enabled = false;
     let mut other_tool = rule("set header", "X-Tool: no");
     other_tool.tools = vec!["Scanner".into()];
     let mut other_host = rule("set header", "X-Host: no");
     other_host.host_match = "different.test".into();
-    *shared.session_rules.lock().unwrap() = vec![disabled, other_tool, other_host];
+    *shared.session.rules.lock() = vec![disabled, other_tool, other_host];
     assert_eq!(apply(&shared), REQUEST);
 }
 
 #[test]
 fn later_cookie_rule_overrides_earlier_rule_for_the_same_name() {
-    let shared = Shared::new();
-    *shared.session_rules.lock().unwrap() = vec![
+    let shared = shared();
+    *shared.session.rules.lock() = vec![
         rule("set cookie", "sid=first"),
         rule("set cookie", "sid=second"),
     ];
@@ -228,13 +250,15 @@ fn later_cookie_rule_overrides_earlier_rule_for_the_same_name() {
 
 #[test]
 fn set_header_expands_placeholders_and_preserves_colons_in_value() {
-    let shared = Shared::new();
-    *shared.macro_last_response.lock().unwrap() =
-        b"HTTP/1.1 200 OK\r\n\r\n{\"token\":\"abc\"}".to_vec();
+    let shared = shared();
+    *shared
+        .tool_state
+        .get_or_insert::<webprobe_core::net::MacroLastResponse>()
+        .lock() = b"HTTP/1.1 200 OK\r\n\r\n{\"token\":\"abc\"}".to_vec();
     shared
-        .session_rules
+        .session
+        .rules
         .lock()
-        .unwrap()
         .push(rule("set header", " Authorization : Bearer {token}:tail "));
     let result = util::parse_http(&apply(&shared));
     assert_eq!(
@@ -245,21 +269,23 @@ fn set_header_expands_placeholders_and_preserves_colons_in_value() {
 
 #[test]
 fn set_cookie_expands_and_trims_while_preserving_equals_in_value() {
-    let shared = Shared::new();
-    *shared.macro_last_response.lock().unwrap() =
-        b"HTTP/1.1 200 OK\r\nSet-Cookie: token=abc==\r\n\r\n".to_vec();
+    let shared = shared();
+    *shared
+        .tool_state
+        .get_or_insert::<webprobe_core::net::MacroLastResponse>()
+        .lock() = b"HTTP/1.1 200 OK\r\nSet-Cookie: token=abc==\r\n\r\n".to_vec();
     shared
-        .session_rules
+        .session
+        .rules
         .lock()
-        .unwrap()
         .push(rule("set cookie", " sid = {token} "));
     assert_eq!(cookie(&apply(&shared)), "sid=abc==");
 }
 
 #[test]
 fn malformed_and_unknown_actions_leave_request_untouched() {
-    let shared = Shared::new();
-    *shared.session_rules.lock().unwrap() = vec![
+    let shared = shared();
+    *shared.session.rules.lock() = vec![
         rule("set header", "no colon"),
         rule("set cookie", "no equals"),
         rule("unknown", "ignored"),
@@ -268,49 +294,36 @@ fn malformed_and_unknown_actions_leave_request_untouched() {
 }
 
 #[test]
-fn nested_session_suspension_restores_outer_guard_and_then_normal_rules() {
-    let shared = Shared::new();
+fn session_rules_are_suspended_for_a_session_handling_send() {
+    let shared = shared();
     shared
-        .session_rules
+        .session
+        .rules
         .lock()
-        .unwrap()
         .push(rule("set cookie", "sid=active"));
-    let result = in_session(|| {
-        assert_eq!(apply(&shared), REQUEST);
-        assert_eq!(in_session(|| apply(&shared)), REQUEST);
-        apply(&shared)
-    });
-    assert_eq!(result, REQUEST);
+    // A session-handling send (a macro, a validation request) carries the
+    // suspension on its own explicit context.
+    let session = SendContext::capture().for_session();
+    assert_eq!(apply_with(&shared, &session), REQUEST);
     assert_eq!(cookie(&apply(&shared)), "sid=active");
 }
 
 #[test]
-fn session_suspension_is_restored_when_the_closure_panics() {
-    let shared = Shared::new();
+fn session_suspension_does_not_leak_to_another_send() {
+    let shared = shared();
     shared
-        .session_rules
+        .session
+        .rules
         .lock()
-        .unwrap()
         .push(rule("set cookie", "sid=active"));
-    let panic = std::panic::catch_unwind(|| in_session(|| panic!("intentional guard-unwind test")));
-    assert!(panic.is_err());
+    let session = SendContext::capture().for_session();
+    assert_eq!(apply_with(&shared, &session), REQUEST);
+    // Neither a context captured afterwards on this thread nor one on
+    // another thread is suspended: nothing travels through the thread.
     assert_eq!(cookie(&apply(&shared)), "sid=active");
-}
-
-#[test]
-fn session_suspension_does_not_leak_to_another_thread() {
-    let shared = Shared::new();
-    shared
-        .session_rules
-        .lock()
-        .unwrap()
-        .push(rule("set cookie", "sid=active"));
-    in_session(|| {
-        assert_eq!(apply(&shared), REQUEST);
-        let other = shared.clone();
-        assert_eq!(
-            cookie(&std::thread::spawn(move || apply(&other)).join().unwrap()),
-            "sid=active"
-        );
-    });
+    let other = shared.clone();
+    assert_eq!(
+        cookie(&std::thread::spawn(move || apply(&other)).join().unwrap()),
+        "sid=active"
+    );
 }

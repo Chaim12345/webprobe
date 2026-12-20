@@ -360,7 +360,7 @@
   {
    "name": "custom scope precedence",
    "group": "scope",
-   "value": "include match AND NOT exclude match; no include rules means all included; malformed URLs rejected",
+   "value": "include match AND NOT exclude match; no include rules in the simple list means all included (the advanced list with no enabled include holds nothing, #853); malformed URLs rejected",
    "source": "live 52685 burp.Zk1j.ZF offsets 0001-001b and burp.Z_dm.isInScope offsets 0000-004e (ev_29446127e073a6869304544e805f3afbcc172db2c442262c94f390ab0972e49f, ev_32d8383707509cd47c6dcf729a52d3737a60319063d6e733912fa0beba17ad45)"
   },
   {

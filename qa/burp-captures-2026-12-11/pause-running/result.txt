@@ -1,0 +1,11 @@
+pause.started = 1.79694750611E9
+pause.at = 1.796947526111E9
+resume.at = 1.796947556112E9
+pause.a1.requests = 41 status=scanning
+pause.a2.requests = 41 status=scanning
+pause.done = ok
+
+server log: 84 requests
+requests started in the 10 s before the pause: 20
+requests started from the pause to the resume (30 s): 0
+requests started in the 10 s after the resume: 20

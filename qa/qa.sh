@@ -34,14 +34,14 @@ x_up() { xdpyinfo >/dev/null 2>&1; }
 
 ensure_x() {
   if ! x_up; then
-    (Xvfb "$DISP" -screen 0 "$SCREEN" -nolisten tcp -ac +extension GLX +extension XTEST \
-        +extension RANDR +render -noreset >/tmp/webprobe-xvfb.log 2>&1 &)
+    (setsid Xvfb "$DISP" -screen 0 "$SCREEN" -nolisten tcp -ac +extension GLX +extension XTEST \
+        +extension RANDR +render -noreset >/tmp/webprobe-xvfb.log 2>&1 </dev/null &)
     for _ in $(seq 1 20); do x_up && break; sleep 0.5; done
     x_up || { echo "Xvfb $DISP did not start, see /tmp/webprobe-xvfb.log" >&2; exit 1; }
   fi
   # A window manager gives the app real focus, which keyboard input needs.
   if ! xprop -root _NET_SUPPORTING_WM_CHECK 2>/dev/null | grep -q 'window id'; then
-    (openbox >/tmp/webprobe-openbox.log 2>&1 &)
+    (setsid "${QA_WM:-openbox}" >/tmp/webprobe-openbox.log 2>&1 </dev/null &)
     sleep 1
   fi
 }
@@ -78,10 +78,18 @@ cmd_up() {
   ensure_x
   stop_app && sleep 1
   rm -f "$WIDFILE"
-  [ -x "$BIN" ] || { echo "build first: (cd $ROOT/app && cargo build)" >&2; exit 1; }
+  [ -x "$BIN" ] || { echo "build first: (cd $ROOT/app && cargo build --features mcp)" >&2; exit 1; }
   # Test ports, never the defaults: 8080/8081 belong to working tools on this
   # machine. Later assignments win, so an explicit VAR=val argument overrides.
-  env WEBPROBE_PORT="${QA_PORT:-6566}" WEBPROBE_COLLAB_PORT="${QA_COLLAB_PORT:-6567}" \
+  # Its own data directory, never the user's: without this the app opens the
+  # default project in ~/.local/share/webprobe and autosaves the QA traffic
+  # into it, and adds the QA project to the user's recent list (config dir).
+  # QA_DATA_DIR keeps a run's project across restarts on purpose.
+  mkdir -p "${QA_DATA_DIR:-/tmp/webprobe-qa-data}"
+  mkdir -p "${QA_DATA_DIR:-/tmp/webprobe-qa-data}/config"
+  env WEBPROBE_DATA_DIR="${QA_DATA_DIR:-/tmp/webprobe-qa-data}" \
+      WEBPROBE_CONFIG_DIR="${QA_DATA_DIR:-/tmp/webprobe-qa-data}/config" \
+      WEBPROBE_PORT="${QA_PORT:-6566}" WEBPROBE_COLLAB_PORT="${QA_COLLAB_PORT:-6567}" \
       "$@" setsid nohup "$BIN" >"$LOG" 2>&1 </dev/null &
   echo $! >"$PIDFILE"
   local w="" start=$SECONDS

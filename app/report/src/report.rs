@@ -36,6 +36,31 @@ use webprobe_core::util::html_encode;
 pub enum ReportFormat {
     Html,
     Xml,
+    /// SARIF 2.1.0 (not a Burp format): for CI and code-scanning tools.
+    Sarif,
+}
+
+impl ReportFormat {
+    /// The file extension of the format.
+    pub fn extension(self) -> &'static str {
+        match self {
+            ReportFormat::Html => "html",
+            ReportFormat::Xml => "xml",
+            ReportFormat::Sarif => "sarif",
+        }
+    }
+
+    /// The format a report path asks for by its extension (HTML otherwise).
+    pub fn for_path(path: &str) -> Self {
+        let lower = path.to_ascii_lowercase();
+        if lower.ends_with(".xml") {
+            ReportFormat::Xml
+        } else if lower.ends_with(".sarif") || lower.ends_with(".sarif.json") {
+            ReportFormat::Sarif
+        } else {
+            ReportFormat::Html
+        }
+    }
 }
 
 /// "Issue organization" (burp.Zraz combo: "By type", "By severity", "By URL").
@@ -105,7 +130,7 @@ impl Default for ReportOptions {
     fn default() -> Self {
         Self {
             format: ReportFormat::Html,
-            title: "Burp Scanner Report".into(),
+            title: "WebProbe Scan Report".into(),
             organization: Organization::ByType,
             toc_levels: 2,
             summary_table: true,
@@ -180,6 +205,9 @@ pub struct KbEntry {
     pub remediation: Option<String>,
     pub references: Option<String>,
     pub classifications: Option<String>,
+    /// Burp's "Typical severity" (High, Medium, Low, Information), shown in
+    /// Target > Issues (#955).
+    pub typical_severity: Option<String>,
 }
 
 /// Issue definitions keyed by lower-case issue name.
@@ -231,6 +259,16 @@ impl KnowledgeBase {
             remediation: s("remediation"),
             references: link_list(v.get("references")),
             classifications: link_list(v.get("vulnerabilityClassifications")),
+            typical_severity: s("typicalSeverity").map(|sev| {
+                match sev.to_ascii_uppercase().as_str() {
+                    "HIGH" => "High",
+                    "MEDIUM" => "Medium",
+                    "LOW" => "Low",
+                    "INFO" | "INFORMATION" => "Information",
+                    _ => return sev,
+                }
+                .to_string()
+            }),
         })
     }
 
@@ -355,6 +393,54 @@ impl ReportIssue {
     }
 }
 
+/// The port named by the Host header of the issue's first evidence request:
+/// `Some(Some(port))` for an explicit port, `Some(None)` for a Host header
+/// without one (the scheme's default), `None` when there is no evidence or
+/// no Host header for the issue's host.
+fn evidence_port(i: &ScanIssue) -> Option<Option<u16>> {
+    let req = &i.evidence.first()?.request;
+    let head_end = req
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(req.len());
+    let head = String::from_utf8_lossy(&req[..head_end]);
+    let value = head.lines().skip(1).find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim()
+            .eq_ignore_ascii_case("host")
+            .then(|| v.trim().to_string())
+    })?;
+    let (h, port) = match value.rsplit_once(':') {
+        Some((h, _)) if !h.ends_with(']') && h.contains(':') => (value.as_str(), None),
+        Some((h, p)) => match p.parse::<u16>() {
+            Ok(n) => (h, Some(n)),
+            Err(_) => return None,
+        },
+        None => (value.as_str(), None),
+    };
+    h.trim_start_matches('[')
+        .trim_end_matches(']')
+        .eq_ignore_ascii_case(i.host.trim_start_matches('[').trim_end_matches(']'))
+        .then_some(port)
+}
+
+/// Whether a history entry was sent to `port` (`None`: a default port).
+fn port_matches(e: &webprobe_core::net::HistEntry, port: Option<u16>) -> bool {
+    match port {
+        Some(p) => e.port == p || (e.port == 0 && (p == 80 || p == 443)),
+        None => e.port == 0 || e.port == 80 || e.port == 443,
+    }
+}
+
+/// An origin for an issue whose history entry is missing or on another port.
+fn origin_with_port(host: &str, port: Option<u16>) -> String {
+    match port {
+        Some(443) => format!("https://{host}"),
+        Some(80) | None => format!("http://{host}"),
+        Some(p) => format!("http://{host}:{p}"),
+    }
+}
+
 /// Assemble report issues. The evidence is the exchange(s) the scanner stored
 /// with the issue (for an active check, the probe that confirmed it). Issues
 /// without stored evidence (loaded from a project file) fall back to the most
@@ -369,17 +455,52 @@ pub fn build_report_issues(
     issues
         .iter()
         .map(|i| {
-            let ev = history
-                .iter()
-                .filter(|e| e.host == i.host && e.path.split('?').next().unwrap_or("") == i.path)
-                .max_by_key(|e| e.id);
-            let origin = ev
-                .map(webprobe_core::net::history_host)
-                .unwrap_or_else(|| format!("http://{}", i.host));
-            let k = kb.lookup(&i.name);
+            // The issue names its host but not its port, so two services on
+            // one host (separate listeners) would share every issue's origin.
+            // The evidence request's Host header carries the port: match it
+            // first, and fall back to the host alone.
+            let want_port = evidence_port(i);
+            let same_path = |e: &&webprobe_core::net::HistEntry| {
+                e.host == i.host && e.path.split('?').next().unwrap_or("") == i.path
+            };
+            let ev = want_port
+                .and_then(|p| {
+                    history
+                        .iter()
+                        .filter(same_path)
+                        .filter(|e| port_matches(e, p))
+                        .max_by_key(|e| e.id)
+                })
+                .or_else(|| history.iter().filter(same_path).max_by_key(|e| e.id));
+            let origin = match (ev, want_port) {
+                (Some(e), Some(p)) if !port_matches(e, p) => origin_with_port(&i.host, p),
+                (Some(e), _) => webprobe_core::net::history_host(e),
+                (None, Some(p)) => origin_with_port(&i.host, p),
+                (None, None) => format!("http://{}", i.host),
+            };
+            // A manual issue carries the user's name; its type and
+            // definition are those of MANUALLY_GENERATED (burp.Zcxr.ZD).
+            let manual = webprobe_core::scan::is_manual_issue(i);
+            let k = if manual {
+                kb.lookup(webprobe_core::scan::MANUAL_ISSUE_TYPE)
+            } else {
+                kb.lookup(&i.name)
+            };
             ReportIssue {
                 serial: i.id,
-                type_index: k.map(|k| k.type_index).unwrap_or(EXTENSION_TYPE),
+                type_index: if manual {
+                    i.type_id
+                } else {
+                    // Preserve a stored type the KB cannot name (BCheck
+                    // issues carry the check's display name under the
+                    // BCheck generated type) instead of misclassifying
+                    // the export as an extension issue.
+                    k.map(|k| k.type_index).unwrap_or(if i.type_id != 0 {
+                        i.type_id
+                    } else {
+                        EXTENSION_TYPE
+                    })
+                },
                 name: i.name.clone(),
                 origin,
                 ip: ev.map(|e| e.ip.clone()).unwrap_or_default(),
@@ -884,7 +1005,17 @@ h2{font-size:15px;margin:18px 0 6px}\n\
 .summary_table{font-size:13px}.summary_table td{padding:2px 4px}\n\
 .rr_div{border:1px solid #c4c4c4;background:#f9f9f9;padding:8px;font-family:Consolas,Courier,monospace;font-size:12px;white-space:pre-wrap;word-break:break-all;max-height:600px;overflow:auto}\n\
 .PREVNEXT{font-size:12px}\n\
-a{color:#0d6eb8}";
+a{color:#0d6eb8}\n\
+.brand{font-size:12px;font-weight:bold;letter-spacing:3px;color:#e8692c}\n\
+@media print{\n\
+body{background:#fff}\n\
+#container{width:auto;margin:0;padding:0;border:0}\n\
+.brand,.title h1,.sev_high,.sev_medium,.sev_low,.sev_information,.sev_false_positive,.bar{-webkit-print-color-adjust:exact;print-color-adjust:exact}\n\
+h1,h2,.BODH0,.BODH1,.BODH2{page-break-after:avoid}\n\
+tr{page-break-inside:avoid}\n\
+.rr_div{max-height:none;overflow:visible;page-break-inside:avoid}\n\
+a{color:#404042;text-decoration:none}\n\
+}";
 
 fn sev_class(label: &str) -> String {
     format!("sev_{}", label.to_ascii_lowercase().replace(' ', "_"))
@@ -1035,6 +1166,18 @@ fn issue_body_html(is: &ReportIssue, o: &ReportOptions, out: &mut String) {
         "<tr><td>Confidence:&nbsp;&nbsp;</td><td><b>{}</b></td></tr>\n",
         is.confidence_label()
     ));
+    // Roadmap F-24: a built-in issue type's CVSS vector with its computed
+    // base score. Types with no vector (hygiene notes, extension and
+    // BCheck issues) show no row.
+    if let Some(vector) = crate::cvss::vector_for(&is.name) {
+        let score = crate::cvss::base_score(vector)
+            .map(|s| format!("{s:.1}"))
+            .unwrap_or_default();
+        out.push_str(&format!(
+            "<tr><td>CVSS:&nbsp;&nbsp;</td><td><b>{score}</b> ({})</td></tr>\n",
+            html_encode(vector)
+        ));
+    }
     out.push_str(&format!(
         "<tr><td>Host:&nbsp;&nbsp;</td><td><b>{}</b></td></tr>\n",
         html_encode(&is.origin)
@@ -1150,7 +1293,7 @@ fn body_html(
 pub fn html_report(issues: &[ReportIssue], o: &ReportOptions, generated: &str) -> String {
     let title = html_encode(&o.title);
     let mut out = format!(
-        "<!DOCTYPE html>\n<html>\n<head>\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n<title>{title}</title>\n<style type=\"text/css\">\n{HTML_STYLE}\n</style>\n</head>\n<body>\n<div id=\"container\">\n<div class=\"title\"><h1>{title}</h1></div>\n"
+        "<!DOCTYPE html>\n<html>\n<head>\n<meta http-equiv=\"Content-Type\" content=\"text/html; charset=utf-8\">\n<title>{title}</title>\n<style type=\"text/css\">\n{HTML_STYLE}\n</style>\n</head>\n<body>\n<div id=\"container\">\n<div class=\"title\"><div class=\"brand\">WebProbe</div>\n<h1>{title}</h1></div>\n"
     );
     if o.summary_table {
         summary_table_html(issues, o, &mut out);
@@ -1177,18 +1320,40 @@ pub fn html_report(issues: &[ReportIssue], o: &ReportOptions, generated: &str) -
     out
 }
 
-/// Generate the report in the chosen format.
-pub fn render(issues: &[ReportIssue], o: &ReportOptions, now_secs: u64) -> String {
+/// The HTML or XML report, or `None` for SARIF: the SARIF module writes
+/// that one and the crate root picks the format, so this module does not
+/// depend on the SARIF module (which uses the types here).
+pub fn render_markup(issues: &[ReportIssue], o: &ReportOptions, now_secs: u64) -> Option<String> {
     let when = export_time(now_secs);
     match o.format {
-        ReportFormat::Html => html_report(issues, o, &when),
-        ReportFormat::Xml => xml_report(issues, o, &when),
+        ReportFormat::Html => Some(html_report(issues, o, &when)),
+        ReportFormat::Xml => Some(xml_report(issues, o, &when)),
+        ReportFormat::Sarif => None,
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #955: Target > Issues shows Burp's typical severity in its own words.
+    #[test]
+    fn parse_entry_reads_typical_severity() {
+        let e = KnowledgeBase::parse_entry(
+            r#"{"typeIndex":1048832,"name":"OS command injection","typicalSeverity":"HIGH"}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            (e.type_index, e.typical_severity.as_deref()),
+            (1_048_832, Some("High"))
+        );
+        let info =
+            KnowledgeBase::parse_entry(r#"{"typeIndex":1,"name":"x","typicalSeverity":"INFO"}"#)
+                .unwrap();
+        assert_eq!(info.typical_severity.as_deref(), Some("Information"));
+        let none = KnowledgeBase::parse_entry(r#"{"typeIndex":1,"name":"x"}"#).unwrap();
+        assert_eq!(none.typical_severity, None);
+    }
 
     #[test]
     fn stored_evidence_is_preferred_over_the_history_lookup() {
@@ -1229,6 +1394,44 @@ mod tests {
         assert_eq!(r[0].evidence[0].request, probe.to_vec());
         assert_eq!(r[0].evidence[0].method, "GET");
         assert_eq!(r[1].evidence[0].request, e.req_raw);
+    }
+
+    #[test]
+    fn origin_follows_the_evidence_port_when_one_host_serves_several() {
+        use webprobe_core::scan::{ScanEvidence, ScanIssue};
+        let entry = |id, port| webprobe_core::net::HistEntry {
+            id,
+            host: "127.0.0.1".into(),
+            port,
+            path: "/robots.txt".into(),
+            method: "GET".into(),
+            ip: format!("ip-{port}"),
+            ..Default::default()
+        };
+        // The later entry is on the other listener.
+        let history = [entry(1, 45637), entry(2, 44435)];
+        let issue = |req: &[u8]| ScanIssue {
+            sev: "high".into(),
+            name: "HTTP request smuggling".into(),
+            host: "127.0.0.1".into(),
+            path: "/robots.txt".into(),
+            confidence: "Firm".into(),
+            evidence: vec![ScanEvidence::new(req, None)],
+            ..Default::default()
+        };
+        let a = issue(b"POST /robots.txt HTTP/1.1\r\nHost: 127.0.0.1:45637\r\n\r\n");
+        let b = issue(b"POST /robots.txt HTTP/1.1\r\nhost: 127.0.0.1:9999\r\n\r\n");
+        let c = ScanIssue {
+            evidence: Vec::new(),
+            ..issue(b"")
+        };
+        let r = build_report_issues(&[a, b, c], &history, &KnowledgeBase::default());
+        assert_eq!(r[0].origin, "http://127.0.0.1:45637");
+        assert_eq!(r[0].ip, "ip-45637");
+        // No history on the evidence port: the origin still names it.
+        assert_eq!(r[1].origin, "http://127.0.0.1:9999");
+        // No evidence: the newest entry for the host and path, as before.
+        assert_eq!(r[2].origin, "http://127.0.0.1:44435");
     }
 
     fn issue(id: u64, sev: &str, conf: &str, name: &str, host: &str, path: &str) -> ScanIssue {
@@ -1276,7 +1479,7 @@ mod tests {
     #[test]
     fn defaults_match_burp_wizard_model() {
         let o = ReportOptions::default();
-        assert_eq!(o.title, "Burp Scanner Report");
+        assert_eq!(o.title, "WebProbe Scan Report");
         assert_eq!(o.organization, Organization::ByType);
         assert_eq!(o.toc_levels, 2);
         assert_eq!(o.requests, MessageMode::Extract);
@@ -1417,7 +1620,12 @@ mod tests {
             ..Default::default()
         };
         let h = html_report(&issues, &o, "now");
-        assert!(h.contains("<title>Burp Scanner Report</title>"));
+        assert!(h.contains("<title>WebProbe Scan Report</title>"));
+        // F-24: the WebProbe wordmark heads the report, and the print rules
+        // keep the severity colors and unroll the request/response boxes.
+        assert!(h.contains(r#"<div class="brand">WebProbe</div>"#));
+        assert!(h.contains("@media print"));
+        assert!(h.contains(".rr_div{max-height:none"));
         assert!(h.contains("<h1>Summary</h1>"));
         assert!(h.contains("<h1>Contents</h1>"));
         // By type: the SQL injection group has two instances numbered 1.1, 1.2.
@@ -1542,6 +1750,11 @@ mod tests {
         assert_eq!(r[0].evidence[0].method, "POST");
         assert_eq!(r[0].type_index, EXTENSION_TYPE);
         assert_eq!(r[0].severity_label(), "Medium");
+        // A manually generated issue keeps its type whatever it is called.
+        let mut manual = issue(10, "low", "Certain", "SQL injection", "shop.local", "/");
+        manual.type_id = webprobe_core::scan::issue_type_id("Manually generated issue");
+        let r = build_report_issues(&[manual], &[], &KnowledgeBase::default());
+        assert_eq!(r[0].type_index, 0x0800_8000);
         // No history: plain http origin, no evidence.
         let r = build_report_issues(&issues, &[], &KnowledgeBase::default());
         assert_eq!(r[0].origin, "http://shop.local");

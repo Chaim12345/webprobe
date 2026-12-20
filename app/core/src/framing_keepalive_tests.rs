@@ -268,7 +268,7 @@ fn authoritative_reuse_decision_pins() {
             b"GET / HTTP/1.1\r\nHost: fixture\r\n\r\n",
             None,
         )
-        .map(|(response, complete)| complete && response_headers_allow_reuse(&response))
+        .map(|(response, complete, _timing)| complete && response_headers_allow_reuse(&response))
         .unwrap_or(false);
         assert_eq!(reuse, *want, "{name}");
     }

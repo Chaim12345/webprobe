@@ -15,7 +15,7 @@ pub async fn get_bounds(app_name: &str, id_str: &str) -> ToolResult {
 
     #[cfg(target_os = "linux")]
     {
-        let client = match AtspiClient::new().await {
+        let client = match AtspiClient::shared().await {
             Ok(c) => c,
             Err(e) => return super::atspi_connection_error(e),
         };
@@ -52,7 +52,7 @@ pub async fn focus_element(app_name: &str, id_str: &str) -> ToolResult {
 
     #[cfg(target_os = "linux")]
     {
-        let client = match AtspiClient::new().await {
+        let client = match AtspiClient::shared().await {
             Ok(c) => c,
             Err(e) => return super::atspi_connection_error(e),
         };
@@ -83,7 +83,7 @@ pub async fn scroll_to_element(app_name: &str, id_str: &str) -> ToolResult {
 
     #[cfg(target_os = "linux")]
     {
-        let client = match AtspiClient::new().await {
+        let client = match AtspiClient::shared().await {
             Ok(c) => c,
             Err(e) => return super::atspi_connection_error(e),
         };

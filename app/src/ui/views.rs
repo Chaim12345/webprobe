@@ -29,6 +29,7 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
     ui.label(RichText::new("This function lets you do a word- or byte-level comparison between different data. You can load, paste, or send data here from other tools and then select the comparison you want to perform.").size(12.5).color(theme::ink_dim()));
     ui.add_space(8.0);
     let items = app.comparer.items.clone();
+    let lens: Vec<usize> = (0..items.len()).map(|i| app.comparer.len_of(i)).collect();
     let cols = [
         table::Column::new("#", 70.0),
         table::Column::new("Length", 70.0),
@@ -54,7 +55,13 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                         app.comparer.sel2
                     };
                     let mut pick = None;
-                    let rows: Vec<(usize, String)> = items.iter().cloned().enumerate().collect();
+                    let mut rows: Vec<(usize, String)> =
+                        items.iter().cloned().enumerate().collect();
+                    table::sort_rows(&mut rows, &st, |r, col| match col {
+                        0 => format!("{:020}", r.0),
+                        1 => format!("{:020}", lens.get(r.0).copied().unwrap_or(0)),
+                        _ => r.1.clone(),
+                    });
                     let h = (full_h / 2.0 - 70.0).max(100.0);
                     ui.allocate_ui(egui::vec2(ui.available_width(), h + 28.0), |ui| {
                         table::table_body(
@@ -96,7 +103,14 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                                         19.0,
                                         &[
                                             (0, (i + 1).to_string(), None),
-                                            (1, d.len().to_string(), None),
+                                            (
+                                                1,
+                                                lens.get(*i)
+                                                    .copied()
+                                                    .unwrap_or(d.len())
+                                                    .to_string(),
+                                                None,
+                                            ),
                                             (2, preview, None),
                                         ],
                                     );
@@ -134,9 +148,7 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                 }
                 if b(ui, "Load") {
                     if let Ok(t) = std::fs::read(app.comparer.load_path.trim()) {
-                        app.comparer
-                            .items
-                            .push(String::from_utf8_lossy(&t).into_owned());
+                        app.comparer.push_bytes(&t);
                     } else {
                         feedback::toast(
                             feedback::Level::Error,
@@ -144,22 +156,24 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                         );
                     }
                 }
-                ui.add(
-                    egui::TextEdit::singleline(&mut app.comparer.load_path)
-                        .hint_text("file path")
-                        .desired_width(btn_w),
+                // #991: the typed path stays; "Select file..." opens the chooser.
+                crate::file_chooser::path_field(
+                    ui,
+                    "comparer_load",
+                    &mut app.comparer.load_path,
+                    "file path",
+                    btn_w,
+                    crate::file_chooser::Mode::Open,
                 );
                 if b(ui, "Remove")
                     && let Some(i) = app.comparer.sel1.or(app.comparer.sel2)
                 {
-                    if i < app.comparer.items.len() {
-                        app.comparer.items.remove(i);
-                    }
+                    app.comparer.remove(i);
                     app.comparer.sel1 = None;
                     app.comparer.sel2 = None;
                 }
                 if b(ui, "Clear") {
-                    app.comparer.items.clear();
+                    app.comparer.clear();
                     app.comparer.sel1 = None;
                     app.comparer.sel2 = None;
                 }
@@ -176,20 +190,22 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                         .clicked()
                     {
                         let (a, b) = (app.comparer.sel1.unwrap(), app.comparer.sel2.unwrap());
-                        app.comparer_state.left =
+                        app.comparer.analysis.left =
                             app.comparer.items.get(a).cloned().unwrap_or_default();
-                        app.comparer_state.right =
+                        app.comparer.analysis.right =
                             app.comparer.items.get(b).cloned().unwrap_or_default();
-                        app.comparer_state.recompute();
+                        app.comparer.analysis.recompute();
                         let unit = match label {
                             "Bytes" => crate::compare::Unit::Bytes,
                             "Characters" => crate::compare::Unit::Chars,
                             _ => crate::compare::Unit::Words,
                         };
                         app.comparer.unit_label = label;
+                        // The items' real bytes: a binary body's text is lossy.
+                        app.comparer.diff_cursor = [None; 2];
                         app.comparer.result = Some(crate::compare::compare(
-                            app.comparer_state.left.as_bytes(),
-                            app.comparer_state.right.as_bytes(),
+                            &app.comparer.bytes_of(a),
+                            &app.comparer.bytes_of(b),
                             unit,
                         ));
                         app.comparer.window = Some((a, b, bytes));
@@ -226,10 +242,15 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
             _ => "Word",
         };
         let title = format!(
-            "{unit_name} compare of #{} and #{} ({} differences)",
+            "{unit_name} compare of #{} and #{} ({} {})",
             a + 1,
             b + 1,
-            result.differences
+            result.differences,
+            if result.differences == 1 {
+                "difference"
+            } else {
+                "differences"
+            }
         );
         egui::Window::new(title.clone())
             .default_pos(crate::theme::window_pos(ui.ctx()))
@@ -288,9 +309,13 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                                 ),
                             }
                         }
-                        ui.add(
-                            egui::TextEdit::singleline(&mut app.comparer.export_path)
-                                .desired_width(220.0),
+                        crate::file_chooser::path_field(
+                            ui,
+                            "comparer_export",
+                            &mut app.comparer.export_path,
+                            "diff.html",
+                            250.0,
+                            crate::file_chooser::Mode::Save,
                         );
                     });
                 });
@@ -314,6 +339,9 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                 };
                 let (hex, sync) = (app.comparer.hex, app.comparer.sync);
                 let mut scroll = app.comparer.scroll;
+                let mut cursor = app.comparer.diff_cursor;
+                let pending = app.comparer.diff_pending;
+                let mut new_pending: [Option<f32>; 2] = [None; 2];
                 ui.columns(2, |cols2| {
                     for (side, col) in cols2.iter_mut().enumerate() {
                         let raw = if side == 0 {
@@ -321,7 +349,7 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                         } else {
                             &result.right
                         };
-                        let len: usize = raw.iter().map(|s| s.text.len()).sum();
+                        let len: usize = raw.iter().map(|s| s.raw.len()).sum();
                         let hexed;
                         let spans = if hex {
                             hexed = crate::compare::hex_spans(raw);
@@ -329,14 +357,56 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                         } else {
                             raw
                         };
-                        col.label(
-                            RichText::new(format!(
-                                "#{}  Length: {len}",
-                                if side == 0 { a + 1 } else { b + 1 }
-                            ))
-                            .size(12.5)
-                            .color(theme::ink_dim()),
-                        );
+                        // Where each difference starts, in shown characters
+                        // (adjacent changed spans are one difference).
+                        let starts: Vec<usize> = {
+                            let (mut v, mut at, mut in_diff) = (Vec::new(), 0usize, false);
+                            for sp in spans.iter() {
+                                let diff = sp.kind != crate::compare::Kind::Same;
+                                if diff && !in_diff {
+                                    v.push(at);
+                                }
+                                in_diff = diff;
+                                at += sp.text.chars().count();
+                            }
+                            v
+                        };
+                        // Burp's previous/next difference arrows for each pane.
+                        let mut moved = false;
+                        col.horizontal(|ui| {
+                            ui.label(
+                                RichText::new(format!(
+                                    "#{}  Length: {len}",
+                                    if side == 0 { a + 1 } else { b + 1 }
+                                ))
+                                .size(12.5)
+                                .color(theme::ink_dim()),
+                            );
+                            let cur = cursor[side];
+                            let last = starts.len().checked_sub(1);
+                            if ui
+                                .add_enabled(
+                                    cur.is_some_and(|k| k > 0),
+                                    egui::Button::new(theme::icon::CARET_LEFT).small(),
+                                )
+                                .on_hover_text("Previous difference")
+                                .clicked()
+                            {
+                                cursor[side] = cur.map(|k| k - 1);
+                                moved = true;
+                            }
+                            if ui
+                                .add_enabled(
+                                    last.is_some_and(|l| cur.is_none_or(|k| k < l)),
+                                    egui::Button::new(theme::icon::CARET_RIGHT).small(),
+                                )
+                                .on_hover_text("Next difference")
+                                .clicked()
+                            {
+                                cursor[side] = Some(cur.map_or(0, |k| k + 1));
+                                moved = true;
+                            }
+                        });
                         let mut area = egui::ScrollArea::both()
                             .id_salt(("cmpw", side))
                             .auto_shrink([false, false]);
@@ -345,10 +415,30 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                                 .vertical_scroll_offset(scroll.y)
                                 .horizontal_scroll_offset(scroll.x);
                         }
+                        if let Some(y) = pending[side] {
+                            area = area.vertical_scroll_offset(y);
+                            if sync {
+                                scroll.y = y;
+                            }
+                        }
                         let shown_area = area.show(col, |ui| {
                             let font = egui::FontId::monospace(12.5);
                             let mut job = egui::text::LayoutJob::default();
+                            let mut ordinal: Option<usize> = None;
+                            let mut in_diff = false;
                             for sp in spans {
+                                let diff = sp.kind != crate::compare::Kind::Same;
+                                if diff && !in_diff {
+                                    ordinal = Some(ordinal.map_or(0, |o| o + 1));
+                                }
+                                in_diff = diff;
+                                // The difference the arrows are on is underlined.
+                                let underline =
+                                    if diff && ordinal.is_some() && ordinal == cursor[side] {
+                                        egui::Stroke::new(2.0, egui::Color32::BLACK)
+                                    } else {
+                                        egui::Stroke::NONE
+                                    };
                                 let bg = match sp.kind {
                                     crate::compare::Kind::Same => egui::Color32::TRANSPARENT,
                                     crate::compare::Kind::Modified => c(0x9FBBD4),
@@ -372,6 +462,7 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                                         font_id: font.clone(),
                                         color: fg,
                                         background: bg,
+                                        underline,
                                         ..Default::default()
                                     },
                                 );
@@ -381,8 +472,21 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                             } else {
                                 ui.available_width()
                             };
-                            ui.label(job);
+                            let galley = ui.painter().layout_job(job);
+                            let target = cursor[side]
+                                .filter(|_| moved)
+                                .and_then(|k| starts.get(k))
+                                .map(|&at| {
+                                    galley.pos_from_cursor(egui::text::CCursor::new(at)).min.y
+                                });
+                            ui.label(galley);
+                            target
                         });
+                        // Bring the difference into view, a third of the way down.
+                        if let Some(y) = shown_area.inner {
+                            new_pending[side] =
+                                Some((y - shown_area.inner_rect.height() / 3.0).max(0.0));
+                        }
                         // With Sync views, whichever side moved leads both.
                         if sync && shown_area.state.unclamped_offset() != scroll {
                             scroll = shown_area.state.unclamped_offset();
@@ -390,6 +494,11 @@ pub(crate) fn comparer(app: &mut App, ui: &mut Ui) {
                     }
                 });
                 app.comparer.scroll = scroll;
+                app.comparer.diff_cursor = cursor;
+                app.comparer.diff_pending = new_pending;
+                if new_pending.iter().any(Option::is_some) {
+                    ui.ctx().request_repaint();
+                }
             });
         if !open {
             app.comparer.window = None;
@@ -413,7 +522,7 @@ pub(crate) fn burp_ai(app: &mut App, ui: &mut Ui) {
         );
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if ui.button("New chat").clicked() {
-                app.ai.messages.lock().unwrap().clear();
+                app.ai.messages.lock().clear();
             }
         });
     });
@@ -435,7 +544,7 @@ pub(crate) fn burp_ai(app: &mut App, ui: &mut Ui) {
             hint(ui, "Requests and responses you send to WebProbe AI are transmitted to this endpoint. Use a local model server to keep traffic on your machine.");
         });
     ui.add_space(6.0);
-    let msgs = app.ai.messages.lock().unwrap().clone();
+    let msgs = app.ai.messages.lock().clone();
     let busy = app.ai.busy.load(Ordering::SeqCst);
     let h = (ui.available_height() - 90.0).max(120.0);
     egui::ScrollArea::vertical().id_salt("ai_chat").max_height(h).auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
@@ -478,7 +587,7 @@ pub(crate) fn burp_ai(app: &mut App, ui: &mut Ui) {
             .add_enabled(
                 can,
                 egui::Button::new(RichText::new("Send").strong().color(egui::Color32::WHITE))
-                    .fill(c(theme::ORANGE_1))
+                    .fill(theme::accent_strong())
                     .min_size(egui::vec2(70.0, 26.0)),
             )
             .on_disabled_hover_text("Set the model endpoint first")
@@ -489,6 +598,168 @@ pub(crate) fn burp_ai(app: &mut App, ui: &mut Ui) {
             app.ai.send(app.shared.clone(), text);
         }
     });
+}
+
+/// Organizer item menu, send-to entries (#933 slice 1): Burp's labels and
+/// order, the same commands as the Logger and Proxy history menus.
+pub(crate) const ORGANIZER_SEND_TO: &[(&str, &str)] = &[
+    ("Send to Intruder\tCtrl+I", "intruder"),
+    ("Send to Repeater\tCtrl+R", "repeater"),
+    ("Send to Sequencer", "sequencer"),
+    ("Send to Organizer\tCtrl+O", "organizer"),
+    ("Send to Comparer (request)", "cmp_req"),
+    ("Send to Comparer (response)", "cmp_resp"),
+];
+
+/// An Organizer item as a history entry, so the send-to commands of the
+/// other tools apply to it unchanged. The service is the one stored with
+/// the item (or its Host header, for older items).
+pub(crate) fn organizer_entry(item: &crate::organizer::OrganizerItem) -> net::HistEntry {
+    let (host, port, https) = item.http_service();
+    let mut first = item.request.lines().next().unwrap_or_default().split(' ');
+    let method = first.next().unwrap_or_default().to_string();
+    let path = first.next().unwrap_or_default().to_string();
+    let status = item
+        .response
+        .lines()
+        .next()
+        .and_then(|l| l.split(' ').nth(1))
+        .unwrap_or_default()
+        .to_string();
+    net::HistEntry {
+        id: item.id,
+        ts: item.created,
+        method,
+        host,
+        port,
+        https,
+        path,
+        status,
+        resp_len: item.response.len(),
+        req_raw: item.request.as_bytes().to_vec().into(),
+        resp_raw: (!item.response.is_empty()).then(|| item.response.as_bytes().to_vec().into()),
+        ..Default::default()
+    }
+}
+
+/// Organizer item menu, slice 4 of #933: scan the item's message, as the
+/// Proxy history menu does.
+pub(crate) const ORGANIZER_SCAN: &[(&str, &str)] = &[
+    ("Passive scan selected message", "passive"),
+    ("Active scan selected message", "scan"),
+];
+
+/// Organizer item menu, slice 5 of #933: the item in WebProbe's browser.
+/// The response entry needs a response.
+pub(crate) const ORGANIZER_BROWSER: &[(&str, &str)] = &[
+    ("Open response in browser", "show_browser"),
+    ("Request in browser", "req_browser"),
+];
+
+/// The browser URL for an Organizer item command (`show_browser` or
+/// `req_browser`): the proxy answers it from the stored item.
+pub(crate) fn organizer_browser_url(id: u64, cmd: &str) -> Option<(String, String)> {
+    match cmd {
+        "show_browser" => Some((
+            "Show response in browser".into(),
+            format!("http://webprobe/show/organizer/{id}"),
+        )),
+        "req_browser" => Some((
+            "Request in browser".into(),
+            format!("http://webprobe/repeat/organizer/{id}"),
+        )),
+        _ => None,
+    }
+}
+
+/// Organizer item menu, slice 2 of #933: Burp's copy and notes entries
+/// (Export as CSV is a submenu with its file field).
+pub(crate) const ORGANIZER_ITEM_ACTIONS: &[(&str, &str)] = &[
+    // Slice 3.
+    ("Add to scope", "scope"),
+    ("Delete item", "delete"),
+    // Slice 2.
+    ("Copy URL", "copy_url"),
+    ("Copy as curl command (bash)", "copy_curl"),
+    ("Add notes", "notes"),
+];
+
+/// What Copy URL / Copy as curl command (bash) put on the clipboard for an
+/// item: the same text as the Proxy history entries.
+pub(crate) fn organizer_copy_text(
+    item: &crate::organizer::OrganizerItem,
+    cmd: &str,
+) -> Option<String> {
+    let e = organizer_entry(item);
+    match cmd {
+        "copy_url" => Some(history_url(&e)),
+        "copy_curl" => Some(curl_command_of(&e)),
+        _ => None,
+    }
+}
+
+/// Export one item as CSV: the Organizer export's columns, one row.
+pub(crate) fn export_organizer_item(
+    item: &crate::organizer::OrganizerItem,
+    path: &str,
+) -> std::io::Result<()> {
+    std::fs::write(path.trim(), crate::organizer::to_csv(&[item], history_time))
+}
+
+/// Id of the "focus the Notes field" request that Add notes leaves.
+pub(crate) fn org_notes_focus_id() -> egui::Id {
+    egui::Id::unique("organizer_focus_notes")
+}
+
+/// One Organizer item menu command: copy, export, notes, or a send-to.
+pub(crate) fn organizer_item_action(app: &mut App, ctx: &egui::Context, id: u64, cmd: &str) {
+    let Some(item) = app.shared.organizer().lock().get(id).cloned() else {
+        return;
+    };
+    match cmd {
+        "copy_url" | "copy_curl" => {
+            if let Some(text) = organizer_copy_text(&item, cmd) {
+                ctx.copy_text(text);
+            }
+        }
+        "delete" => {
+            app.shared.organizer().lock().remove(id);
+            if app.org.sel == Some(id) {
+                app.org.sel = None;
+            }
+        }
+        "show_browser" | "req_browser" => app.hist.browser_url = organizer_browser_url(id, cmd),
+        "notes" => {
+            app.org.sel = Some(id);
+            ctx.data_mut(|d| d.insert_temp(org_notes_focus_id(), true));
+        }
+        "export_csv" => {
+            let path: String = ctx
+                .data_mut(|d| d.get_temp(egui::Id::unique("organizer_item_export_path")))
+                .unwrap_or_else(|| "webprobe-organizer-item.csv".into());
+            match export_organizer_item(&item, &path) {
+                Ok(()) => feedback::toast(
+                    feedback::Level::Success,
+                    format!("Exported the item to {}", path.trim()),
+                ),
+                Err(e) => feedback::toast(feedback::Level::Error, format!("Export failed: {e}")),
+            }
+        }
+        _ => organizer_command(app, id, cmd),
+    }
+}
+
+/// Run one Organizer send-to command on item `id`.
+pub(crate) fn organizer_command(app: &mut App, id: u64, cmd: &str) {
+    let Some(item) = app.shared.organizer().lock().get(id).cloned() else {
+        return;
+    };
+    let e = organizer_entry(&item);
+    if cmd == "organizer" {
+        send_entry_to_organizer(app, &e, "Organizer");
+    } else {
+        logger_command(app, &e, cmd);
+    }
 }
 
 /// Logger right-click menu: label and command; an empty label is a separator.
@@ -509,57 +780,320 @@ pub(crate) const LOGGER_MENU: &[(&str, &str)] = &[
 /// Burp-style HTTP Logger view over the bounded `logger` engine. The tab name
 /// is jar-grounded: build 52685 `burp.Zi96` addTab("Logger", ...) (Zi96.java:16).
 pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
+    logger_view_of(app, ui, None);
+}
+
+/// The Logger's capture filter settings (Burp's "Capture filter" window):
+/// which exchanges become rows at all. Changes apply to traffic from now on;
+/// rows already captured stay.
+fn capture_filter_menu(ui: &mut Ui, f: &mut crate::logger::CaptureFilter) {
+    egui::menu::MenuButton::new("Capture filter")
+        .config(
+            egui::menu::MenuConfig::new()
+                .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+        )
+        .ui(ui, |ui| {
+            ui.set_min_width(300.0);
+            ui.checkbox(&mut f.capture_enabled, "Apply the capture filter");
+            ui.add_enabled_ui(f.capture_enabled, |ui| {
+                ui.separator();
+                ui.label(RichText::new("By request type").strong());
+                let t = &mut f.by_request_type;
+                ui.checkbox(
+                    &mut t.capture_only_in_scope_items,
+                    "Capture only in-scope items",
+                );
+                ui.checkbox(
+                    &mut t.capture_only_parameterized_requests,
+                    "Capture only parameterized requests",
+                );
+                ui.checkbox(
+                    &mut t.discard_items_without_responses,
+                    "Discard items without responses",
+                );
+                ui.separator();
+                ui.label(RichText::new("By MIME type").strong());
+                let m = &mut f.by_mime_type;
+                ui.horizontal_wrapped(|ui| {
+                    ui.checkbox(&mut m.capture_html, "HTML");
+                    ui.checkbox(&mut m.capture_script, "Script");
+                    ui.checkbox(&mut m.capture_xml, "XML");
+                    ui.checkbox(&mut m.capture_css, "CSS");
+                    ui.checkbox(&mut m.capture_other_text, "Other text");
+                    ui.checkbox(&mut m.capture_images, "Images");
+                    ui.checkbox(&mut m.capture_flash, "Flash");
+                    ui.checkbox(&mut m.capture_other_binary, "Other binary");
+                });
+                ui.separator();
+                ui.label(RichText::new("By status code").strong());
+                let s = &mut f.by_status_code;
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut s.capture_2xx, "2xx");
+                    ui.checkbox(&mut s.capture_3xx, "3xx");
+                    ui.checkbox(&mut s.capture_4xx, "4xx");
+                    ui.checkbox(&mut s.capture_5xx, "5xx");
+                });
+                ui.separator();
+                ui.label(RichText::new("By tool").strong());
+                ui.horizontal_wrapped(|ui| {
+                    for tool in [
+                        "Proxy",
+                        "Repeater",
+                        "Intruder",
+                        "Scanner",
+                        "Sequencer",
+                        "Target",
+                        "Session",
+                        "Extensions",
+                    ] {
+                        let at = f
+                            .by_tool
+                            .dropped
+                            .iter()
+                            .position(|t| t.trim().eq_ignore_ascii_case(tool));
+                        let mut captured = at.is_none();
+                        if ui.checkbox(&mut captured, tool).changed() {
+                            match at {
+                                Some(i) => {
+                                    f.by_tool.dropped.remove(i);
+                                }
+                                None => f.by_tool.dropped.push(tool.to_string()),
+                            }
+                        }
+                    }
+                });
+                ui.separator();
+                ui.label(RichText::new("By search term").strong());
+                let q = &mut f.by_search;
+                ui.add(
+                    egui::TextEdit::singleline(&mut q.term)
+                        .hint_text("Capture only items containing")
+                        .desired_width(280.0),
+                );
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut q.regex, "Regex");
+                    ui.checkbox(&mut q.case_sensitive, "Case sensitive");
+                    ui.checkbox(&mut q.negative_search, "Negative search");
+                });
+            });
+            ui.separator();
+            if ui.button("Restore defaults").clicked() {
+                *f = crate::logger::CaptureFilter::default();
+            }
+        });
+}
+
+/// The Logger, or with `task` a scan task's own Logger on the Dashboard:
+/// only the rows that task's Scanner sent, as Burp scopes it.
+pub(crate) fn logger_view_of(app: &mut App, ui: &mut Ui, task: Option<u64>) {
     // Burp's Logger (live 52685): a capture-filter bar with the "Logging on"
     // switch, then the log table and the message panes.
     ui.horizontal(|ui| {
-        let w = (ui.available_width() - 395.0).max(200.0);
+        let w = (ui.available_width() - 760.0).max(120.0);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(w, 20.0), egui::Sense::hover());
-        ui.painter().rect(rect, 2.0, theme::header_bg(), egui::Stroke::new(1.0, theme::line()), egui::StrokeKind::Outside);
+        ui.painter().rect(
+            rect,
+            2.0,
+            theme::header_bg(),
+            egui::Stroke::new(1.0, theme::line()),
+            egui::StrokeKind::Outside,
+        );
         ui.painter().with_clip_rect(rect.shrink(2.0)).text(
             egui::pos2(rect.left() + 8.0, rect.center().y),
             egui::Align2::LEFT_CENTER,
-            format!("{}  Capture filter: Logger memory limit set to {} entries | Capturing requests and responses in full", theme::icon::FUNNEL, app.logger.cap),
+            format!(
+                "{}  Capture filter: {}",
+                theme::icon::FUNNEL,
+                app.log.logger.capture_filter_text()
+            ),
             egui::FontId::proportional(12.5),
             theme::ink_dim(),
         );
         ui.add_space(8.0);
-        ui.add(egui::TextEdit::singleline(&mut app.log_filter.text).hint_text("Search").desired_width(180.0));
+        ui.add(
+            egui::TextEdit::singleline(&mut app.log.filter.text)
+                .hint_text("Search")
+                .desired_width(180.0),
+        );
         ui.add_space(6.0);
-        ui.add(crate::history_filter::toggle(&mut app.log_on));
-        ui.label(RichText::new("Logging on").size(12.5).color(theme::ink_dim()));
-        if ui.add(egui::Button::new(RichText::new(theme::icon::TRASH).size(14.0)).frame(false)).on_hover_text("Clear log").clicked() {
-            app.logger.clear();
-            app.log_sel = None;
+        // View filters the engine already has (#270): tool, status class, MIME.
+        let mut tools: Vec<String> = app
+            .log
+            .logger
+            .filter(&crate::logger::LogQuery::default())
+            .into_iter()
+            .map(|e| e.tool.clone())
+            .collect();
+        tools.sort();
+        tools.dedup();
+        egui::ComboBox::from_id_salt("log_tool")
+            .width(90.0)
+            .selected_text(
+                app.log
+                    .filter
+                    .tool
+                    .clone()
+                    .unwrap_or_else(|| "All tools".into()),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut app.log.filter.tool, None, "All tools");
+                for t in tools {
+                    ui.selectable_value(&mut app.log.filter.tool, Some(t.clone()), t);
+                }
+            });
+        egui::ComboBox::from_id_salt("log_status")
+            .width(70.0)
+            .selected_text(
+                app.log
+                    .filter
+                    .status_class
+                    .map_or("Any status".to_string(), |c| format!("{c}xx")),
+            )
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut app.log.filter.status_class, None, "Any status");
+                for c in 1..=5u8 {
+                    ui.selectable_value(
+                        &mut app.log.filter.status_class,
+                        Some(c),
+                        format!("{c}xx"),
+                    );
+                }
+            });
+        ui.add(
+            egui::TextEdit::singleline(&mut app.log.filter.mime)
+                .hint_text("MIME")
+                .desired_width(70.0),
+        );
+        ui.add_space(6.0);
+        capture_filter_menu(ui, &mut app.log.logger.capture);
+        ui.add(crate::history_filter::toggle(&mut app.log.on));
+        ui.label(
+            RichText::new("Logging on")
+                .size(12.5)
+                .color(theme::ink_dim()),
+        );
+        if ui
+            .add(egui::Button::new(RichText::new(theme::icon::TRASH).size(14.0)).frame(false))
+            .on_hover_text("Clear log")
+            .clicked()
+        {
+            app.log.logger.clear();
+            app.log.sel = None;
         }
         // L-04: export the rows the table shows (filtered, newest first).
-        egui::menu::MenuButton::new("Export").config(egui::menu::MenuConfig::new().close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)).ui(ui, |ui| {
-            if app.eng.log_export_path.is_empty() {
-                app.eng.log_export_path = std::env::current_dir()
-                    .map(|d| d.join("webprobe-logger.csv").display().to_string())
-                    .unwrap_or_else(|_| "webprobe-logger.csv".into());
-            }
-            ui.label("Save to");
-            ui.add(egui::TextEdit::singleline(&mut app.eng.log_export_path).desired_width(320.0));
-            if ui.button("Export as CSV").clicked() {
-                let rows: Vec<crate::logger::LogEntry> = app.logger.filter(&app.log_filter).into_iter().rev().cloned().collect();
-                let csv = crate::logger::to_csv(&rows, history_time);
-                match std::fs::write(&app.eng.log_export_path, csv) {
-                    Ok(()) => feedback::toast(feedback::Level::Success, format!("Exported {} row(s) to {}", rows.len(), app.eng.log_export_path)),
-                    Err(e) => feedback::toast(feedback::Level::Error, format!("Export failed: {e}")),
+        egui::menu::MenuButton::new("Export")
+            .config(egui::menu::MenuConfig::new().close_behavior(
+                crate::file_chooser::close_behavior(ui.ctx(), &["logger_export"]),
+            ))
+            .ui(ui, |ui| {
+                if app.eng.log_export_path.is_empty() {
+                    app.eng.log_export_path = std::env::current_dir()
+                        .map(|d| d.join("webprobe-logger.csv").display().to_string())
+                        .unwrap_or_else(|_| "webprobe-logger.csv".into());
                 }
-                ui.close();
-            }
-        });
+                ui.label("Save to");
+                crate::file_chooser::path_field(
+                    ui,
+                    "logger_export",
+                    &mut app.eng.log_export_path,
+                    "webprobe-logger.csv",
+                    350.0,
+                    crate::file_chooser::Mode::Save,
+                );
+                if ui.button("Export as CSV").clicked()
+                    && crate::export_guard::may_write(ui.ctx(), "logger", &app.eng.log_export_path)
+                {
+                    // L-04/R-16: the export writes the rows the table shows, so a
+                    // Bambda filter applies here too.
+                    let rows: Vec<crate::logger::LogEntry> = app
+                        .log
+                        .logger
+                        .filter(&app.log.filter)
+                        .into_iter()
+                        .rev()
+                        .filter(|e| task.is_none_or(|t| e.task == t))
+                        .filter(|e| app.bambdas.tables.logger.keeps(e.id))
+                        .cloned()
+                        .collect();
+                    let csv = crate::logger::to_csv(&rows, history_time);
+                    match std::fs::write(&app.eng.log_export_path, csv) {
+                        Ok(()) => feedback::toast(
+                            feedback::Level::Success,
+                            format!(
+                                "Exported {} row(s) to {}",
+                                rows.len(),
+                                app.eng.log_export_path
+                            ),
+                        ),
+                        Err(e) => {
+                            feedback::toast(feedback::Level::Error, format!("Export failed: {e}"))
+                        }
+                    }
+                    ui.close();
+                }
+            });
     });
     ui.add_space(6.0);
-    let rows: Vec<crate::logger::LogEntry> = app
+    // R-16: a Bambda filter or custom column for the Logger table.
+    app.bambdas.ensure_loaded();
+    {
+        let shared = app.shared.clone();
+        let logger = &app.log.logger;
+        let stamp = webprobe_core::bambda_rows::Stamp {
+            rows: logger.len(),
+            last_id: logger.next_id.saturating_sub(1),
+        };
+        let crate::bambda_ui::State {
+            scripts, tables, ..
+        } = &mut app.bambdas;
+        crate::bambda_tables::bar(
+            ui,
+            crate::bambda_tables::Table::Logger,
+            &mut tables.logger,
+            scripts,
+            stamp,
+            || {
+                webprobe_core::bambda_rows::log_snapshot(
+                    logger,
+                    &shared.history,
+                    webprobe_core::bambda::MAX_TABLE_ROWS,
+                )
+            },
+        );
+    }
+    let mut rows: Vec<crate::logger::LogEntry> = app
+        .log
         .logger
-        .filter(&app.log_filter)
+        .filter(&app.log.filter)
         .into_iter()
         .rev()
+        .filter(|e| task.is_none_or(|t| e.task == t))
+        .filter(|e| app.bambdas.tables.logger.keeps(e.id))
         .cloned()
         .collect();
+    table::sort_rows(&mut rows, &app.log.table, |e, col| match col {
+        0 => format!("{:020}", e.id),
+        1 => format!("{:020}", e.ts),
+        2 => e.tool.clone(),
+        3 => e.method.clone(),
+        4 => e.host.clone(),
+        5 => e.path.clone(),
+        6 => e.status.clone(),
+        7 => format!("{:020}", e.resp_len),
+        8 => e.mime.clone(),
+        _ => e.note.clone(),
+    });
     if rows.is_empty() {
+        if !app.log.logger.is_empty() {
+            // Filtered out, not empty: the log still holds rows.
+            ui.add_space(6.0);
+            ui.label(
+                RichText::new("No Logger rows match the filter.")
+                    .size(12.5)
+                    .color(theme::ink_hint()),
+            );
+            return;
+        }
         ui.add_space(ui.available_height() * 0.25);
         ui.vertical_centered(|ui| {
             ui.label(RichText::new(theme::icon::LIST_BULLETS).size(52.0).color(c(0x26649D)));
@@ -570,7 +1104,7 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
         });
         return;
     }
-    let cols = [
+    let mut cols = vec![
         table::Column::new("#", 50.0),
         table::Column::new("Time", 150.0),
         table::Column::new("Tool", 70.0),
@@ -580,17 +1114,29 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
         table::Column::new("Status code", 80.0),
         table::Column::new("Length", 70.0),
         table::Column::new("MIME type", 90.0),
+        table::Column::new("Notes", 160.0),
     ];
+    let bambda_run = app.bambdas.tables.logger.column_run();
+    let bambda_column = bambda_run.as_ref().map(|applied| {
+        cols.push(table::Column::new(applied.label.clone(), 160.0));
+        cols.len() - 1
+    });
+    // F-26: server-sequenced annotations when attached to a team server.
+    let team_rows = crate::team_ui::row_map(app);
     let full = ui.available_height();
     egui_extras::StripBuilder::new(ui)
         .size(egui_extras::Size::relative(0.45))
         .size(egui_extras::Size::remainder())
         .vertical(|mut col| {
             col.cell(|ui| {
-                let mut st = app.log_table.clone();
+                let mut st = app.log.table.clone();
                 let mut pick = None;
                 let mut menu: Option<(u64, &'static str)> = None;
-                let sel = app.log_sel;
+                // #270: annotations set from the row menu, applied after the
+                // table is drawn (the rows are a copy).
+                let mut note_set: Option<(u64, String)> = None;
+                let mut highlight_set: Option<(u64, Option<u8>)> = None;
+                let sel = app.log.sel;
                 let h = ui.available_height();
                 table::table_body(
                     ui,
@@ -605,27 +1151,64 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
                             ui.cursor().min,
                             egui::vec2(ui.available_width(), 19.0),
                         );
+                        // F-26: server-sequenced highlight when attached.
+                        let hl = if team_rows.is_active() {
+                            team_rows.highlight_of(e.item_uuid.as_deref())
+                        } else {
+                            e.highlight
+                        };
                         if sel == Some(e.id) {
                             ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
+                            highlight_strip(ui, rr, hl);
+                        } else if let Some(k) = hl {
+                            ui.painter().rect_filled(rr, 0.0, highlight_colours(k).0);
                         }
+                        // A highlighted row uses the colour's own ink, as in
+                        // Proxy history; a selected row keeps the selection's.
+                        let ink = match hl {
+                            Some(k) if sel != Some(e.id) => Some(highlight_colours(k).1),
+                            _ => None,
+                        };
                         let row = ui
                             .horizontal(|ui| {
+                                let mut cells = vec![
+                                    (0, e.id.to_string(), ink),
+                                    (1, crate::timefmt::display_time(e.ts), ink),
+                                    (2, e.tool.clone(), ink),
+                                    (3, e.method.clone(), ink),
+                                    (4, e.host.clone(), ink),
+                                    (5, e.path.clone(), ink),
+                                    (6, e.status.clone(), ink),
+                                    (7, e.resp_len.to_string(), ink),
+                                    (8, e.mime.clone(), ink),
+                                    (
+                                        9,
+                                        if team_rows.is_active() {
+                                            team_rows
+                                                .note_of(e.item_uuid.as_deref())
+                                                .unwrap_or("")
+                                                .to_string()
+                                        } else {
+                                            e.note.clone()
+                                        },
+                                        ink,
+                                    ),
+                                ];
+                                if let Some(index) = bambda_column {
+                                    cells.push((
+                                        index,
+                                        crate::bambda_tables::cell_text(
+                                            bambda_run.as_deref().and_then(|a| a.cell(e.id)),
+                                        ),
+                                        None,
+                                    ));
+                                }
                                 table::cells(
                                     ui,
                                     &cols,
                                     &table::TableState::default(),
                                     19.0,
-                                    &[
-                                        (0, e.id.to_string(), None),
-                                        (1, history_time(e.ts), None),
-                                        (2, e.tool.clone(), None),
-                                        (3, e.method.clone(), None),
-                                        (4, e.host.clone(), None),
-                                        (5, e.path.clone(), None),
-                                        (6, e.status.clone(), None),
-                                        (7, e.resp_len.to_string(), None),
-                                        (8, e.mime.clone(), None),
-                                    ],
+                                    &cells,
                                 );
                             })
                             .response
@@ -646,6 +1229,46 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
                                     menu = Some((e.id, *cmd));
                                 }
                             }
+                            // The note field must survive a click into it:
+                            // a menu closes on any click by default.
+                            egui::containers::menu::SubMenuButton::new(
+                                RichText::new("Add notes").size(13.0),
+                            )
+                            .config(
+                                egui::containers::menu::MenuConfig::new()
+                                    .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
+                            )
+                            .ui(ui, |ui| {
+                                let mut text = e.note.clone();
+                                let edit = ui.add(
+                                    egui::TextEdit::singleline(&mut text)
+                                        .hint_text("Note for this row")
+                                        .desired_width(240.0),
+                                );
+                                if edit.changed() {
+                                    note_set = Some((e.id, text));
+                                }
+                            });
+                            ui.menu_button(RichText::new("Highlight").size(13.0), |ui| {
+                                for (k, name) in HIGHLIGHT_NAMES.iter().enumerate() {
+                                    let (bg, _) = highlight_colours(k as u8);
+                                    if ui
+                                        .add(
+                                            egui::Button::new(RichText::new(*name).size(13.0))
+                                                .fill(bg),
+                                        )
+                                        .clicked()
+                                    {
+                                        highlight_set = Some((e.id, Some(k as u8)));
+                                        ui.close();
+                                    }
+                                }
+                                if ui.button(RichText::new("None").size(13.0)).clicked() {
+                                    highlight_set = Some((e.id, None));
+                                    ui.close();
+                                }
+                            });
+                            ui.separator();
                             if menu_action(ui, "Copy URL") {
                                 menu = Some((e.id, "copy_url"));
                             }
@@ -655,13 +1278,32 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
                         });
                     },
                 );
-                app.log_table = st;
+                app.log.table = st;
                 if pick.is_some() {
-                    app.log_sel = pick;
+                    app.log.sel = pick;
+                }
+                if let Some((id, text)) = note_set {
+                    let uuid = app.log.logger.get(id).and_then(|e| e.item_uuid.clone());
+                    let handled = uuid
+                        .as_deref()
+                        .is_some_and(|uuid| crate::team_ui::add_note(app, uuid, &text));
+                    if !handled {
+                        app.log.logger.annotate(id, |e| e.note = text);
+                    }
+                }
+                if let Some((id, k)) = highlight_set {
+                    let uuid = app.log.logger.get(id).and_then(|e| e.item_uuid.clone());
+                    let handled = uuid
+                        .as_deref()
+                        .is_some_and(|uuid| crate::team_ui::set_highlight(app, uuid, k));
+                    if !handled {
+                        app.log.logger.annotate(id, |e| e.highlight = k);
+                    }
                 }
                 if let Some((id, cmd)) = menu {
-                    app.log_sel = Some(id);
+                    app.log.sel = Some(id);
                     let entry = app
+                        .log
                         .logger
                         .get(id)
                         .cloned()
@@ -680,7 +1322,7 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
             col.cell(|ui| {
                 // A proxy row shows the history item it mirrors; a tool row
                 // (Repeater, Intruder, Scanner, ...) carries its own messages.
-                let row = app.log_sel.and_then(|id| app.logger.get(id).cloned());
+                let row = app.log.sel.and_then(|id| app.log.logger.get(id).cloned());
                 // The history response is held as the stored Body (a cheap
                 // handle), never copied: the pane previews a bounded prefix.
                 let (req, hist_resp, tool_resp) = match &row {
@@ -700,6 +1342,18 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
                     None => (None, None, None),
                 };
                 let resp = logger_response(&hist_resp, &tool_resp);
+                if row.as_ref().is_some_and(|r| r.truncated) {
+                    // #1206: the stored message was cut at the capture cap.
+                    ui.label(
+                        RichText::new(format!(
+                            "Message truncated: Logger captures requests up to {} and responses up to {}",
+                            crate::logger::size_label(app.log.logger.request_cap),
+                            crate::logger::size_label(app.log.logger.response_cap)
+                        ))
+                        .size(12.0)
+                        .color(theme::ink_dim()),
+                    );
+                }
                 let h = ui.available_height().max(full * 0.5);
                 egui_extras::StripBuilder::new(ui)
                     .size(egui_extras::Size::remainder())
@@ -711,7 +1365,7 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
                                 "log_req",
                                 "Request",
                                 req.as_deref(),
-                                &mut app.log_req_pane,
+                                &mut app.log.req_pane,
                                 false,
                                 h,
                             )
@@ -722,7 +1376,7 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
                                 "log_resp",
                                 "Response",
                                 resp,
-                                &mut app.log_resp_pane,
+                                &mut app.log.resp_pane,
                                 true,
                                 h,
                             )
@@ -734,6 +1388,27 @@ pub(crate) fn logger_view(app: &mut App, ui: &mut Ui) {
 
 /// Saved request/response collection view. The tab name is jar-grounded:
 /// build 52685 `burp.Zr86` setText("Organizer") (Zr86.java:612).
+/// The service an Organizer item's request was sent to, from its Host
+/// header (items store raw request text only).
+fn organizer_service(request: &str) -> webprobe_core::ext_host::HttpService {
+    let host_line = request
+        .lines()
+        .find_map(|l| {
+            let (n, v) = l.split_once(':')?;
+            n.trim()
+                .eq_ignore_ascii_case("host")
+                .then(|| v.trim().to_string())
+        })
+        .unwrap_or_default();
+    let (host, port) = match host_line.rsplit_once(':') {
+        Some((h, p)) if !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()) => {
+            (h.to_string(), p.parse().unwrap_or(80))
+        }
+        _ => (host_line, 80),
+    };
+    webprobe_core::ext_host::HttpService::new(&host, port, false)
+}
+
 pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
     organizer_modals(app, ui.ctx());
     // Burp's Organizer (Community 2026.11.2, measured): a Collections rail
@@ -768,7 +1443,8 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                             .clicked()
                         {
                             let (id, name) = {
-                                let mut org = app.shared.organizer.lock().unwrap();
+                                let organizer_slot = app.shared.organizer();
+                                let mut org = organizer_slot.lock();
                                 let id = org.add_collection("");
                                 let name = org
                                     .collections
@@ -778,10 +1454,10 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                     .unwrap_or_default();
                                 (id, name)
                             };
-                            app.org_coll = id;
-                            app.org_sel = None;
-                            app.org_renaming = Some(id);
-                            app.org_rename_buf = name;
+                            app.org.coll = id;
+                            app.org.sel = None;
+                            app.org.renaming = Some(id);
+                            app.org.rename_buf = name;
                         }
                     });
                 });
@@ -789,7 +1465,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                 ui.horizontal(|ui| {
                     ui.add_space(6.0);
                     ui.add(
-                        egui::TextEdit::singleline(&mut app.org_search)
+                        egui::TextEdit::singleline(&mut app.org.search)
                             .hint_text("Search")
                             .desired_width(250.0),
                     );
@@ -798,11 +1474,11 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                 // Inbox on top, then a separator, then custom collections
                 // (newest first), matching Burp's rail. The Inbox shows an
                 // orange dot when items arrived while it was not selected.
-                let sel = app.org_coll == 0;
-                let inbox_new = app.shared.organizer.lock().unwrap().inbox_new;
+                let sel = app.org.coll == 0;
+                let inbox_new = app.shared.organizer().lock().inbox_new;
                 if rail_row(ui, theme::icon::TRAY, "Inbox", sel, inbox_new > 0 && !sel).clicked() {
-                    app.org_coll = 0;
-                    app.org_sel = None;
+                    app.org.coll = 0;
+                    app.org.sel = None;
                 }
                 ui.add_space(2.0);
                 let rr = ui.cursor();
@@ -813,7 +1489,8 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                 );
                 ui.add_space(4.0);
                 let rail: Vec<(u64, String)> = {
-                    let org = app.shared.organizer.lock().unwrap();
+                    let organizer_slot = app.shared.organizer();
+                    let org = organizer_slot.lock();
                     org.collections
                         .iter()
                         .rev()
@@ -821,40 +1498,40 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                         .collect()
                 };
                 for (id, name) in rail {
-                    if app.org_renaming == Some(id) {
+                    if app.org.renaming == Some(id) {
                         // A new collection starts with its name selected in an
                         // inline edit; Enter (or clicking away) accepts.
-                        let len = app.org_rename_buf.chars().count();
+                        let len = app.org.rename_buf.chars().count();
                         let resp = ui.add(
-                            egui::TextEdit::singleline(&mut app.org_rename_buf)
+                            egui::TextEdit::singleline(&mut app.org.rename_buf)
                                 .desired_width(ui.available_width() - 12.0),
                         );
                         if ui.input(|i| i.key_pressed(egui::Key::Escape)) && resp.has_focus() {
-                            app.org_renaming = None;
+                            app.org.renaming = None;
                         } else if resp.lost_focus() {
-                            let buf = app.org_rename_buf.clone();
+                            let buf = app.org.rename_buf.clone();
                             app.shared
-                                .organizer
+                                .organizer()
                                 .lock()
-                                .unwrap()
                                 .rename_collection(id, &buf);
-                            app.org_renaming = None;
+                            app.org.renaming = None;
                         } else if !resp.has_focus() {
                             resp.request_focus();
                             select_all_text(ui.ctx(), resp.id, len);
                         }
                         continue;
                     }
-                    let sel = app.org_coll == id;
+                    let sel = app.org.coll == id;
                     let resp = rail_row(ui, theme::icon::STACK_SIMPLE, &name, sel, false);
                     if resp.clicked() {
-                        app.org_coll = id;
-                        app.org_sel = None;
+                        app.org.coll = id;
+                        app.org.sel = None;
                     }
                     resp.context_menu(|ui| {
                         if ui.button("Create collection").clicked() {
                             let (nid, nname) = {
-                                let mut org = app.shared.organizer.lock().unwrap();
+                                let organizer_slot = app.shared.organizer();
+                                let mut org = organizer_slot.lock();
                                 let nid = org.add_collection("");
                                 let nname = org
                                     .collections
@@ -864,32 +1541,41 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                     .unwrap_or_default();
                                 (nid, nname)
                             };
-                            app.org_coll = nid;
-                            app.org_sel = None;
-                            app.org_renaming = Some(nid);
-                            app.org_rename_buf = nname;
+                            app.org.coll = nid;
+                            app.org.sel = None;
+                            app.org.renaming = Some(nid);
+                            app.org.rename_buf = nname;
                             ui.close();
                         }
                         if ui.button("Rename collection").clicked() {
-                            app.org_rename_modal = Some(id);
-                            app.org_rename_buf = name.clone();
+                            app.org.rename_modal = Some(id);
+                            app.org.rename_buf = name.clone();
                             ui.close();
                         }
                         if ui.button("Duplicate collection").clicked() {
                             let nid = app
                                 .shared
-                                .organizer
+                                .organizer()
                                 .lock()
-                                .unwrap()
                                 .duplicate_collection(id);
                             if let Some(nid) = nid {
-                                app.org_coll = nid;
-                                app.org_sel = None;
+                                app.org.coll = nid;
+                                app.org.sel = None;
                             }
                             ui.close();
                         }
+                        // #930: the header's Share, from the rail too.
+                        if ui.button("Share collection").clicked() {
+                            if app.org.coll != id {
+                                // The old collection's item is not shown any more.
+                                app.org.coll = id;
+                                app.org.sel = None;
+                            }
+                            app.org.share_modal = Some(id);
+                            ui.close();
+                        }
                         if ui.button("Delete collection").clicked() {
-                            app.org_delete_modal = Some(id);
+                            app.org.delete_modal = Some(id);
                             ui.close();
                         }
                     });
@@ -898,28 +1584,32 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
             strip.cell(|ui| {
                 let cur = app
                     .shared
-                    .organizer
+                    .organizer()
                     .lock()
-                    .unwrap()
                     .collections
                     .iter()
-                    .find(|c| c.id == app.org_coll)
+                    .find(|c| c.id == app.org.coll)
                     .map(|c| (c.name.clone(), c.description.clone()));
-                if app.org_coll != 0 && cur.is_none() {
-                    app.org_coll = 0;
+                if app.org.coll != 0 && cur.is_none() {
+                    app.org.coll = 0;
                 }
-                if app.org_coll == 0 {
-                    app.shared.organizer.lock().unwrap().mark_inbox_seen();
+                if app.org.coll == 0 {
+                    app.shared.organizer().lock().mark_inbox_seen();
                 }
                 // Send to Organizer files into the selected collection.
-                if app.org_tab_coll != app.org_coll {
-                    app.org_tab_coll = app.org_coll;
-                    app.org_tab = if app.org_coll == 0 { 0 } else { 1 };
+                if app.org.tab_coll != app.org.coll {
+                    app.org.tab_coll = app.org.coll;
+                    app.org.tab = if app.org.coll == 0 { 0 } else { 1 };
                 }
                 let (name, is_inbox) = match &cur {
                     Some((n, _)) => (n.clone(), false),
                     None => ("Inbox".to_string(), true),
                 };
+                // #271: the status filter lives in egui's memory, not in an
+                // `App` field (ADR 0002).
+                let org_status_id = egui::Id::unique("org_status_filter_value");
+                let mut org_status_filter: Option<crate::organizer::Status> =
+                    ui.data_mut(|d| d.get_temp(org_status_id)).flatten();
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
                     let icon = if is_inbox {
@@ -935,19 +1625,66 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     );
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.add_space(8.0);
+                        // #271: export the items shown (collection, search and
+                        // status filter applied) as CSV.
+                        egui::menu::MenuButton::new("Export").config(egui::menu::MenuConfig::new().close_behavior(crate::file_chooser::close_behavior(ui.ctx(), &["organizer_export"]))).ui(ui, |ui| {
+                            let path_id = egui::Id::unique("org_export_path");
+                            let mut path = ui.data_mut(|d| d.get_temp::<String>(path_id)).unwrap_or_else(|| {
+                                std::env::current_dir()
+                                    .map(|d| d.join("webprobe-organizer.csv").display().to_string())
+                                    .unwrap_or_else(|_| "webprobe-organizer.csv".into())
+                            });
+                            ui.label("Save to");
+                            crate::file_chooser::path_field(ui, "organizer_export", &mut path, "webprobe-organizer.csv", 350.0, crate::file_chooser::Mode::Save);
+                            ui.data_mut(|d| d.insert_temp(path_id, path.clone()));
+                            if ui.button("Export as CSV").clicked()
+                                && crate::export_guard::may_write(ui.ctx(), "organizer", &path)
+                            {
+                                let q = app.org.search.to_ascii_lowercase();
+                                let organizer_slot = app.shared.organizer();
+                                let org = organizer_slot.lock();
+                                let shown: Vec<&crate::organizer::OrganizerItem> = org
+                                    .list()
+                                    .into_iter()
+                                    .filter(|i| i.collection == app.org.coll)
+                                    .filter(|i| org_status_filter.is_none_or(|s| i.status == s))
+                                    .filter(|i| q.is_empty() || i.name.to_ascii_lowercase().contains(&q) || i.note.to_ascii_lowercase().contains(&q))
+                                    .collect();
+                                let csv = crate::organizer::to_csv(&shown, history_time);
+                                match std::fs::write(&path, csv) {
+                                    Ok(()) => feedback::toast(feedback::Level::Success, format!("Exported {} item(s) to {path}", shown.len())),
+                                    Err(e) => feedback::toast(feedback::Level::Error, format!("Export failed: {e}")),
+                                }
+                                ui.close();
+                            }
+                        });
+                        let mut picked = org_status_filter;
+                        egui::ComboBox::from_id_salt("org_status_filter")
+                            .width(100.0)
+                            .selected_text(picked.map_or("Any status", |s| s.label()))
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut picked, None, "Any status");
+                                for status in crate::organizer::Status::ALL {
+                                    ui.selectable_value(&mut picked, Some(status), status.label());
+                                }
+                            });
+                        if picked != org_status_filter {
+                            org_status_filter = picked;
+                            ui.data_mut(|d| d.insert_temp(org_status_id, picked));
+                        }
                         if !is_inbox
                             && ui
                                 .button(format!("{} Share", theme::icon::SHARE))
                                 .on_hover_text("Share this collection")
                                 .clicked()
                         {
-                            app.org_share_modal = Some(app.org_coll);
+                            app.org.share_modal = Some(app.org.coll);
                         }
                         if ui
-                            .add_enabled(app.org_sel.is_some(), egui::Button::new("Delete"))
+                            .add_enabled(app.org.sel.is_some(), egui::Button::new("Delete"))
                             .clicked()
-                            && let Some(id) = app.org_sel.take() {
-                                app.shared.organizer.lock().unwrap().remove(id);
+                            && let Some(id) = app.org.sel.take() {
+                                app.shared.organizer().lock().remove(id);
                             }
                     });
                 });
@@ -961,10 +1698,10 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     if let Some(t) = crate::msgpane::underline_tabs(
                         ui,
                         tabs,
-                        if is_inbox { 0 } else { app.org_tab.min(1) },
+                        if is_inbox { 0 } else { app.org.tab.min(1) },
                         13.0,
                     ) {
-                        app.org_tab = t;
+                        app.org.tab = t;
                     }
                 });
                 let r = ui.cursor();
@@ -974,7 +1711,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     egui::Stroke::new(1.0, theme::line()),
                 );
                 ui.add_space(6.0);
-                if !is_inbox && app.org_tab == 0 {
+                if !is_inbox && app.org.tab == 0 {
                     // About tab: the collection's (blank by default) description.
                     let Some((_, desc)) = cur.clone() else { return };
                     let mut desc = desc;
@@ -986,22 +1723,21 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     );
                     if resp.changed() {
                         app.shared
-                            .organizer
+                            .organizer()
                             .lock()
-                            .unwrap()
-                            .set_collection_description(app.org_coll, &desc);
+                            .set_collection_description(app.org.coll, &desc);
                     }
                     return;
                 }
-                let q = app.org_search.to_ascii_lowercase();
+                let q = app.org.search.to_ascii_lowercase();
                 let items: Vec<crate::organizer::OrganizerItem> = app
                     .shared
-                    .organizer
+                    .organizer()
                     .lock()
-                    .unwrap()
                     .list()
                     .into_iter()
-                    .filter(|i| i.collection == app.org_coll)
+                    .filter(|i| i.collection == app.org.coll)
+                    .filter(|i| org_status_filter.is_none_or(|s| i.status == s))
                     .filter(|i| {
                         q.is_empty()
                             || i.name.to_ascii_lowercase().contains(&q)
@@ -1045,19 +1781,17 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     });
                     return;
                 }
-                let cols = [
-                    table::Column::new("#", 50.0),
-                    table::Column::new("Time", 150.0),
-                    table::Column::new("Item", 300.0),
-                    table::Column::new("Notes", 300.0),
-                ];
+                // #931: Burp's Contents columns, the same in the Inbox and
+                // every collection; notes stay in the lower pane.
+                let cols = ORGANIZER_COLUMNS.map(|(name, w)| table::Column::new(name, w));
                 // Right-click move/copy targets: Inbox plus every other
                 // custom collection.
                 let targets: Vec<(u64, String)> = {
-                    let org = app.shared.organizer.lock().unwrap();
+                    let organizer_slot = app.shared.organizer();
+                    let org = organizer_slot.lock();
                     std::iter::once((0, "Inbox".to_string()))
                         .chain(org.collections.iter().map(|c| (c.id, c.name.clone())))
-                        .filter(|(cid, _)| *cid != app.org_coll)
+                        .filter(|(cid, _)| *cid != app.org.coll)
                         .collect()
                 };
                 let full = ui.available_height();
@@ -1066,10 +1800,15 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                     .size(egui_extras::Size::remainder())
                     .vertical(|mut col| {
                         col.cell(|ui| {
-                            let mut st = app.org_table.clone();
+                            let mut st = app.org.table.clone();
+                            let items = organizer_rows(&items, &st, &mut app.org.columns);
                             let mut pick = None;
                             let mut act: Option<(u64, u8, u64)> = None;
-                            let sel = app.org_sel;
+                            // #271: status and highlight set from the row menu.
+                            let mut status_set: Option<(u64, crate::organizer::Status)> = None;
+                            let mut highlight_set: Option<(u64, Option<u8>)> = None;
+                            let mut send_to: Option<(u64, &'static str)> = None;
+                            let sel = app.org.sel;
                             let h = ui.available_height();
                             table::table_body(
                                 ui,
@@ -1079,14 +1818,21 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                 &mut st,
                                 19.0,
                                 h,
-                                &mut |it, ui| {
+                                &mut |(it, ic), ui| {
                                     let rr = egui::Rect::from_min_size(
                                         ui.cursor().min,
                                         egui::vec2(ui.available_width(), 19.0),
                                     );
                                     if sel == Some(it.id) {
                                         ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
+                                        highlight_strip(ui, rr, it.highlight);
+                                    } else if let Some(k) = it.highlight {
+                                        ui.painter().rect_filled(rr, 0.0, highlight_colours(k).0);
                                     }
+                                    let ink = match it.highlight {
+                                        Some(k) if sel != Some(it.id) => Some(highlight_colours(k).1),
+                                        _ => None,
+                                    };
                                     let row = ui
                                         .horizontal(|ui| {
                                             table::cells(
@@ -1094,12 +1840,12 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                                 &cols,
                                                 &table::TableState::default(),
                                                 19.0,
-                                                &[
-                                                    (0, it.id.to_string(), None),
-                                                    (1, history_time(it.created), None),
-                                                    (2, it.name.clone(), None),
-                                                    (3, it.note.clone(), None),
-                                                ],
+                                                &it
+                                                    .cells(ic, crate::timefmt::display_time)
+                                                    .into_iter()
+                                                    .enumerate()
+                                                    .map(|(i, text)| (i, text, ink))
+                                                    .collect::<Vec<_>>(),
                                             );
                                         })
                                         .response
@@ -1108,7 +1854,77 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                         pick = Some(it.id);
                                     }
                                     row.context_menu(|ui| {
-                                        ui.menu_button("Move to collection", |ui| {
+                                        // #933 slice 4: scan the item's message.
+                                        for (label, cmd) in ORGANIZER_SCAN {
+                                            if menu_action(ui, label) {
+                                                send_to = Some((it.id, *cmd));
+                                            }
+                                        }
+                                        ui.separator();
+                                        // #933 slice 1: Burp's send-to entries.
+                                        for (label, cmd) in ORGANIZER_SEND_TO {
+                                            if menu_action(ui, label) {
+                                                send_to = Some((it.id, *cmd));
+                                            }
+                                        }
+                                        // #933 slice 5: the item in the browser.
+                                        for (label, cmd) in ORGANIZER_BROWSER {
+                                            if (*cmd != "show_browser" || !it.response.is_empty())
+                                                && menu_action(ui, label)
+                                            {
+                                                send_to = Some((it.id, *cmd));
+                                            }
+                                        }
+                                        ui.separator();
+                                        // #933 slice 2: copy, export and notes.
+                                        for (label, cmd) in ORGANIZER_ITEM_ACTIONS {
+                                            if menu_action(ui, label) {
+                                                send_to = Some((it.id, *cmd));
+                                            }
+                                        }
+                                        egui::menu::MenuButton::new("Export as CSV")
+                                            .config(egui::menu::MenuConfig::new().close_behavior(
+                                                crate::file_chooser::close_behavior(ui.ctx(), &["organizer_item_export"]),
+                                            ))
+                                            .ui(ui, |ui| {
+                                                let pid = egui::Id::unique("organizer_item_export_path");
+                                                let mut path: String = ui.data_mut(|d| d.get_temp(pid)).unwrap_or_else(|| {
+                                                    std::env::current_dir()
+                                                        .map(|d| d.join("webprobe-organizer-item.csv").display().to_string())
+                                                        .unwrap_or_else(|_| "webprobe-organizer-item.csv".into())
+                                                });
+                                                ui.label("Save to");
+                                                crate::file_chooser::path_field(ui, "organizer_item_export", &mut path, "webprobe-organizer-item.csv", 320.0, crate::file_chooser::Mode::Save);
+                                                if ui.button("Export").clicked() {
+                                                    send_to = Some((it.id, "export_csv"));
+                                                    ui.close();
+                                                }
+                                                ui.data_mut(|d| d.insert_temp(pid, path));
+                                            });
+                                        ui.separator();
+                                        ui.menu_button("Status", |ui| {
+                                            for status in crate::organizer::Status::ALL {
+                                                if ui.selectable_label(it.status == status, status.label()).clicked() {
+                                                    status_set = Some((it.id, status));
+                                                    ui.close();
+                                                }
+                                            }
+                                        });
+                                        ui.menu_button("Highlight", |ui| {
+                                            for (k, name) in HIGHLIGHT_NAMES.iter().enumerate() {
+                                                let (bg, _) = highlight_colours(k as u8);
+                                                if ui.add(egui::Button::new(*name).fill(bg)).clicked() {
+                                                    highlight_set = Some((it.id, Some(k as u8)));
+                                                    ui.close();
+                                                }
+                                            }
+                                            if ui.button("None").clicked() {
+                                                highlight_set = Some((it.id, None));
+                                                ui.close();
+                                            }
+                                        });
+                                        ui.separator();
+                                        ui.menu_button("Move to", |ui| {
                                             for (cid, cname) in &targets {
                                                 if ui.button(cname).clicked() {
                                                     act = Some((it.id, 0, *cid));
@@ -1116,7 +1932,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                                 }
                                             }
                                         });
-                                        ui.menu_button("Copy to collection", |ui| {
+                                        ui.menu_button("Copy to", |ui| {
                                             for (cid, cname) in &targets {
                                                 if ui.button(cname).clicked() {
                                                     act = Some((it.id, 1, *cid));
@@ -1127,13 +1943,54 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                     });
                                 },
                             );
-                            app.org_table = st;
+                            app.org.table = st;
                             if pick.is_some() {
-                                app.org_sel = pick;
+                                app.org.sel = pick;
+                            }
+                            // Extension hotkeys of the Organizer entries:
+                            // on the selected item, while no text field
+                            // has the keyboard.
+                            if let Some(id) = app.org.sel
+                                && !ui.ctx().egui_wants_keyboard_input()
+                                && let Some(item) = app
+                                    .shared
+                                    .organizer()
+                                    .lock()
+                                    .items
+                                    .iter()
+                                    .find(|i| i.id == id)
+                                    .cloned()
+                            {
+                                crate::ext_menu::hotkeys(ui, &app.shared, "ORGANIZER_ENTRIES", None, move || {
+                                    Some(webprobe_core::ext_host::MenuContext {
+                                        tool: "Organizer".into(),
+                                        // No dedicated InvocationType for the
+                                        // Organizer in this Montoya build; the
+                                        // bridge falls back to PROXY_HISTORY.
+                                        invocation: "ORGANIZER_ENTRIES".into(),
+                                        messages: vec![webprobe_core::ext_host::MenuMessage {
+                                            request: item.request.as_bytes().to_vec(),
+                                            response: (!item.response.is_empty())
+                                                .then(|| item.response.as_bytes().to_vec()),
+                                            service: organizer_service(&item.request),
+                                        }],
+                                        editor: None,
+                                    })
+                                });
+                            }
+                            if let Some((id, cmd)) = send_to {
+                                organizer_item_action(app, ui.ctx(), id, cmd);
+                            }
+                            if let Some((id, status)) = status_set {
+                                app.shared.organizer().lock().set_status(id, status);
+                            }
+                            if let Some((id, k)) = highlight_set {
+                                app.shared.organizer().lock().set_highlight(id, k);
                             }
                             if let Some((item_id, kind, cid)) = act {
                                 {
-                                    let mut org = app.shared.organizer.lock().unwrap();
+                                    let organizer_slot = app.shared.organizer();
+                                    let mut org = organizer_slot.lock();
                                     if kind == 0 {
                                         org.move_item(item_id, cid);
                                     } else {
@@ -1141,30 +1998,31 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                     }
                                 }
                                 if kind == 0 {
-                                    app.org_sel = None;
+                                    app.org.sel = None;
                                 }
                             }
                         });
                         col.cell(|ui| {
-                            let Some(id) = app.org_sel else { return };
+                            let Some(id) = app.org.sel else { return };
                             let Some(mut item) =
-                                app.shared.organizer.lock().unwrap().get(id).cloned()
+                                app.shared.organizer().lock().get(id).cloned()
                             else {
                                 return;
                             };
                             ui.horizontal(|ui| {
                                 ui.label(RichText::new("Notes").size(12.5).color(theme::ink()));
-                                if ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut item.note)
-                                            .desired_width(ui.available_width() - 10.0),
-                                    )
-                                    .changed()
-                                {
+                                let notes = ui.add(
+                                    egui::TextEdit::singleline(&mut item.note)
+                                        .desired_width(ui.available_width() - 10.0),
+                                );
+                                // #933: "Add notes" puts the caret here.
+                                if ui.data_mut(|d| d.remove_temp::<bool>(org_notes_focus_id())).unwrap_or(false) {
+                                    notes.request_focus();
+                                }
+                                if notes.changed() {
                                     app.shared
-                                        .organizer
+                                        .organizer()
                                         .lock()
-                                        .unwrap()
                                         .set_note(id, &item.note);
                                 }
                             });
@@ -1183,7 +2041,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                             "org_req",
                                             "Request",
                                             req.as_deref(),
-                                            &mut app.org_req_pane,
+                                            &mut app.org.req_pane,
                                             false,
                                             h,
                                         )
@@ -1194,7 +2052,7 @@ pub(crate) fn organizer_view(app: &mut App, ui: &mut Ui) {
                                             "org_resp",
                                             "Response",
                                             resp.as_deref(),
-                                            &mut app.org_resp_pane,
+                                            &mut app.org.resp_pane,
                                             true,
                                             h,
                                         )
@@ -1225,7 +2083,7 @@ fn rail_row(ui: &mut Ui, icon: &str, name: &str, sel: bool, dot: bool) -> egui::
         ui.painter().circle_filled(
             rect.right_center() - egui::vec2(14.0, 0.0),
             3.5,
-            c(theme::ORANGE),
+            theme::accent(),
         );
     }
     resp
@@ -1247,7 +2105,7 @@ fn select_all_text(ctx: &egui::Context, id: egui::Id, len: usize) {
 /// Organizer collection modals (Burp 2026.11.2 wording): rename, delete
 /// confirmation, and the share sheet.
 fn organizer_modals(app: &mut App, ctx: &egui::Context) {
-    if let Some(id) = app.org_rename_modal {
+    if let Some(id) = app.org.rename_modal {
         let mut open = true;
         let mut cancel = false;
         let mut done = false;
@@ -1263,9 +2121,9 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
                         .color(theme::ink()),
                 );
                 ui.add_space(4.0);
-                let len = app.org_rename_buf.chars().count();
+                let len = app.org.rename_buf.chars().count();
                 let resp = ui
-                    .add(egui::TextEdit::singleline(&mut app.org_rename_buf).desired_width(280.0));
+                    .add(egui::TextEdit::singleline(&mut app.org.rename_buf).desired_width(280.0));
                 if !resp.has_focus() && !resp.lost_focus() {
                     resp.request_focus();
                     select_all_text(ctx, resp.id, len);
@@ -1283,20 +2141,16 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
                     });
                 });
                 if commit {
-                    let buf = app.org_rename_buf.clone();
-                    app.shared
-                        .organizer
-                        .lock()
-                        .unwrap()
-                        .rename_collection(id, &buf);
+                    let buf = app.org.rename_buf.clone();
+                    app.shared.organizer().lock().rename_collection(id, &buf);
                     done = true;
                 }
             });
         if !open || cancel || done {
-            app.org_rename_modal = None;
+            app.org.rename_modal = None;
         }
     }
-    if let Some(id) = app.org_delete_modal {
+    if let Some(id) = app.org.delete_modal {
         let mut open = true;
         let mut cancel = false;
         let mut done = false;
@@ -1331,20 +2185,21 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
         if done {
             // The collection goes; its items move to the Inbox (D-CEO-02),
             // they are not deleted.
-            app.shared.organizer.lock().unwrap().remove_collection(id);
-            if app.org_coll == id {
-                app.org_coll = 0;
-                app.org_sel = None;
+            app.shared.organizer().lock().remove_collection(id);
+            if app.org.coll == id {
+                app.org.coll = 0;
+                app.org.sel = None;
             }
         }
         if !open || cancel || done {
-            app.org_delete_modal = None;
+            app.org.delete_modal = None;
         }
     }
-    if let Some(id) = app.org_share_modal {
+    if let Some(id) = app.org.share_modal {
         let mut cancel = false;
         let export = {
-            let org = app.shared.organizer.lock().unwrap();
+            let organizer_slot = app.shared.organizer();
+            let org = organizer_slot.lock();
             let c = org.collections.iter().find(|c| c.id == id);
             let items: Vec<serde_json::Value> = org
                 .items
@@ -1370,7 +2225,7 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
             })
         };
         let Some(export) = export else {
-            app.org_share_modal = None;
+            app.org.share_modal = None;
             return;
         };
         let mut open = true;
@@ -1381,26 +2236,31 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
             .default_size(egui::vec2(420.0, 320.0))
             .show(ctx, |ui| {
                 ui.label(
-                    RichText::new("Copy this export and send it to the person you want to share the collection with.")
+                    RichText::new(SHARE_COLLECTION_NOTE)
                         .size(12.5)
                         .color(theme::ink_dim()),
                 );
                 ui.add_space(4.0);
                 let avail = ui.available_height() - 30.0;
-                egui::ScrollArea::vertical().max_height(avail).show(ui, |ui| {
-                    let mut t = export.clone();
-                    ui.add(
-                        egui::TextEdit::multiline(&mut t)
-                            .desired_width(f32::INFINITY)
-                            .font(egui::TextStyle::Monospace),
-                    );
-                });
+                egui::ScrollArea::vertical()
+                    .max_height(avail)
+                    .show(ui, |ui| {
+                        let mut t = export.clone();
+                        ui.add(
+                            egui::TextEdit::multiline(&mut t)
+                                .desired_width(f32::INFINITY)
+                                .font(egui::TextStyle::Monospace),
+                        );
+                    });
                 ui.add_space(6.0);
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if ui.button("Copy to clipboard").clicked() {
                             ctx.copy_text(export.clone());
-                            feedback::toast(feedback::Level::Success, "Collection copied to the clipboard".to_string());
+                            feedback::toast(
+                                feedback::Level::Success,
+                                "Collection copied to the clipboard".to_string(),
+                            );
                         }
                         if ui.button("Close").clicked() {
                             cancel = true;
@@ -1409,10 +2269,14 @@ fn organizer_modals(app: &mut App, ctx: &egui::Context) {
                 });
             });
         if !open || cancel {
-            app.org_share_modal = None;
+            app.org.share_modal = None;
         }
     }
 }
+
+/// What the Share collection dialog says (#930): sharing is a local JSON
+/// copy; nothing is uploaded anywhere.
+pub(crate) const SHARE_COLLECTION_NOTE: &str = "Copy this JSON to share the collection; nothing is uploaded. Send it to the person you want to share it with.";
 
 /// The response the Logger pane shows: the mirrored history entry's stored
 /// body or the tool row's own copy, borrowed as is (no whole-body copy; the
@@ -1428,6 +2292,18 @@ fn logger_response<'a>(
 mod logger_selection_tests {
     use super::*;
 
+    /// #930: the Share dialog says plainly that sharing uploads nothing.
+    #[test]
+    fn share_note_says_nothing_is_uploaded() {
+        assert!(SHARE_COLLECTION_NOTE.contains("Copy this JSON"));
+        assert!(SHARE_COLLECTION_NOTE.contains("nothing is uploaded"));
+        // No other claim about uploading, which could contradict it.
+        assert_eq!(SHARE_COLLECTION_NOTE.matches("upload").count(), 1);
+        // The dialog shows this constant, not a copy of the text.
+        let src = include_str!("views.rs");
+        assert!(src.contains("RichText::new(SHARE_COLLECTION_NOTE)"));
+    }
+
     #[test]
     fn logger_selection_borrows_the_response_instead_of_copying_it() {
         let body: webprobe_core::body::Body = vec![7u8; 8 * 1024 * 1024].into();
@@ -1438,5 +2314,187 @@ mod logger_selection_tests {
         let tool: Option<std::sync::Arc<[u8]>> = Some(vec![1u8, 2, 3].into());
         assert_eq!(logger_response(&None, &tool), Some(&[1u8, 2, 3][..]));
         assert_eq!(logger_response(&None, &None), None);
+    }
+}
+
+/// The Organizer Contents columns, Burp's set and order (#931), with their
+/// starting widths.
+pub(crate) const ORGANIZER_COLUMNS: [(&str, f32); 10] = [
+    (crate::organizer::COLUMNS[0], 50.0),
+    (crate::organizer::COLUMNS[1], 140.0),
+    (crate::organizer::COLUMNS[2], 90.0),
+    (crate::organizer::COLUMNS[3], 80.0),
+    (crate::organizer::COLUMNS[4], 70.0),
+    (crate::organizer::COLUMNS[5], 180.0),
+    (crate::organizer::COLUMNS[6], 220.0),
+    (crate::organizer::COLUMNS[7], 160.0),
+    (crate::organizer::COLUMNS[8], 90.0),
+    (crate::organizer::COLUMNS[9], 90.0),
+];
+
+/// The Contents table's rows: each item with its parsed columns (from
+/// `cache` when it has them), sorted as `state` says.
+pub(crate) fn organizer_rows(
+    items: &[crate::organizer::OrganizerItem],
+    state: &table::TableState,
+    cache: &mut crate::organizer::ColumnCache,
+) -> Vec<(
+    crate::organizer::OrganizerItem,
+    crate::organizer::ItemColumns,
+)> {
+    if cache.len() > 100_000 {
+        cache.clear();
+    }
+    let mut rows: Vec<_> = items
+        .iter()
+        .map(|i| {
+            let key = (i.request.len(), i.response.len());
+            let cols = match cache.get(&i.id) {
+                Some((k, c)) if *k == key => c.clone(),
+                _ => {
+                    let c = i.columns();
+                    cache.insert(i.id, (key, c.clone()));
+                    c
+                }
+            };
+            (i.clone(), cols)
+        })
+        .collect();
+    table::sort_rows(&mut rows, state, |(it, ic), col| {
+        organizer_sort_key(it, ic, col)
+    });
+    rows
+}
+
+/// The sort key of an Organizer row in column `col` of [`ORGANIZER_COLUMNS`].
+pub(crate) fn organizer_sort_key(
+    it: &crate::organizer::OrganizerItem,
+    ic: &crate::organizer::ItemColumns,
+    col: usize,
+) -> String {
+    match col {
+        0 => format!("{:020}", it.id),
+        1 => format!("{:020}", it.created),
+        2 => it.status.label().to_string(),
+        3 => it.tool.clone(),
+        4 => ic.method.clone(),
+        5 => ic.host.clone(),
+        6 => ic.path.clone(),
+        7 => ic.query.clone(),
+        8 => format!("{:020}", ic.params),
+        _ => ic.status_code.clone(),
+    }
+}
+
+#[cfg(test)]
+mod organizer_column_tests {
+    use crate::organizer::{ItemColumns, Organizer};
+
+    /// #931: Burp's columns, and the parsed values behind them: method,
+    /// host, path and query from the request, URL + form body + cookie
+    /// parameters, the response's status code, and the tool it came from.
+    #[test]
+    fn organizer_rows_show_burps_parsed_columns() {
+        assert_eq!(
+            super::ORGANIZER_COLUMNS.map(|(n, _)| n),
+            [
+                "#",
+                "Time",
+                "Status",
+                "Tool",
+                "Method",
+                "Host",
+                "Path",
+                "Query",
+                "Param count",
+                "Status code"
+            ]
+        );
+        let mut org = Organizer::default();
+        let id = org.add_with_service(
+            "POST /login",
+            "",
+            "POST http://app.test/login?next=/home&x=1 HTTP/1.1\r\nHost: app.test\r\nCookie: s=1; t=2\r\nContent-Type: application/x-www-form-urlencoded\r\n\r\nuser=a&pass=b",
+            "HTTP/1.1 302 Found\r\nLocation: /home\r\n\r\n",
+            1,
+            "app.test",
+            443,
+            true,
+        );
+        org.set_tool(id, "Proxy");
+        let it = org.items.iter().find(|i| i.id == id).unwrap().clone();
+        assert_eq!(it.tool, "Proxy");
+        assert_eq!(
+            it.columns(),
+            ItemColumns {
+                method: "POST".into(),
+                host: "app.test".into(),
+                path: "/login".into(),
+                query: "next=/home&x=1".into(),
+                params: 6,
+                status_code: "302".into(),
+            }
+        );
+        let id2 = org.add("GET /", "", "GET / HTTP/1.1\r\nHost: b.test\r\n\r\n", "", 2);
+        let c = org.items.iter().find(|i| i.id == id2).unwrap().columns();
+        assert_eq!(
+            (c.params, c.status_code.as_str(), c.query.as_str()),
+            (0, "", "")
+        );
+        // The table's rows, through the same path the tab uses: sorted by
+        // Param count, numerically, and shown with these cells.
+        let mut org = Organizer::default();
+        for (n, q) in [
+            (1, "?a=1"),
+            (2, "?a=1&b=2&c=3&d=4&e=5&f=6&g=7&h=8&i=9&j=10"),
+            (3, "?a=1&b=2"),
+        ] {
+            org.add(
+                &n.to_string(),
+                "",
+                &format!("GET /x{q} HTTP/1.1\r\nHost: h\r\n\r\n"),
+                "",
+                n,
+            );
+        }
+        let state = crate::table::TableState {
+            sort_col: 8,
+            sort_asc: true,
+            ..crate::table::TableState::sorted()
+        };
+        let mut cache = crate::organizer::ColumnCache::new();
+        let rows = super::organizer_rows(&org.items, &state, &mut cache);
+        let counts: Vec<usize> = rows.iter().map(|(_, c)| c.params).collect();
+        assert_eq!(counts, [1, 2, 10]);
+        assert_eq!(cache.len(), 3);
+        let (most, most_cols) = &rows[2];
+        assert_eq!(
+            most.cells(most_cols, |t| format!("t{t}")),
+            [
+                "2",
+                "t2",
+                "New",
+                "",
+                "GET",
+                "h",
+                "/x",
+                "a=1&b=2&c=3&d=4&e=5&f=6&g=7&h=8&i=9&j=10",
+                "10",
+                ""
+            ]
+            .map(String::from)
+        );
+        // Sorting by Param count is numeric.
+        let k = |n: usize| {
+            super::organizer_sort_key(
+                &it,
+                &ItemColumns {
+                    params: n,
+                    ..Default::default()
+                },
+                8,
+            )
+        };
+        assert!(k(9) < k(10));
     }
 }

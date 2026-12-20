@@ -1,0 +1,182 @@
+version = Burp Suite Professional 2026.11.3
+== Dashboard
+  label: Task execution is paused
+  button: Resume
+  label: Tasks
+  button: New scan
+  button: New live task
+  button: (tip: Resume task processing)
+  button: (tip: Settings)
+  button: (tip: Help)
+  label: Filter
+  field: searchBarTextField
+  label: 2. Live audit from Proxy (all traffic)
+  button: (tip: Pause)
+  button: (tip: Options)
+  label: Capturing
+  check: [x]
+  label: Issues:
+  label: 0
+  label: 1. Live passive crawl from Proxy (all traffic)
+  button: (tip: Rename task)
+  tabs: *Summary | Audit items | Issues | Event log | Logger | Audit log |
+  label: Most serious vulnerabilities found (live)
+  label: View all
+  table: Issue type | Host | Time |
+  label: Task configuration
+  label: View configuration
+  label: Task type:
+  label: Live audit
+  label: Scope:
+  label: Proxy (all traffic)
+  label: Configuration:
+  label: Task progress
+  label: Total audit items:
+  label: Audit items pending:
+  label: Audit items in progress:
+  label: Audit items completed:
+  label: Requests:
+  label: Network errors:
+  label: Task log
+== Target
+  tabs: *Site map | Scope | Issues |
+  label: URL view
+  label: Crawl paths view
+  label: Task execution is paused - Site map will not be populated
+  button: Resume
+  button: (tip: Cya!)
+  button: Learn more
+  button: Open browser
+== Proxy
+  tabs: *Intercept | HTTP history | WebSockets history | Match and replace |
+  button: Intercept off (tip: Toggle message interception)
+  button: Forward
+  button: Drop
+  button: Open browser (tip: Open pre-configured browser)
+  button: (tip: Help)
+  button: (tip: Options)
+  button: Learn more
+  button: Open browser
+  button: Proxy settings (tip: Open settings window)
+== Intruder
+  button: (tip: Close)
+  button: Learn more
+  label: Don't show this again
+== Repeater
+  tabs: *1 |
+  button: (tip: Tabs options)
+  button: (tip: Search tabs)
+  button: (tip: Toggle tab view)
+  label: Ready
+  button: Cancel
+  label: Send
+  button: Explore request in Burp AT (tip: Burp AT can explore this tab. Set a target to get started.)
+  label: Target: Not specified
+  button: (tip: Edit target)
+  button: (tip: Help)
+  label: Inspector
+  button: (tip: Expand all)
+  button: (tip: Collapse all)
+  button: (tip: Close)
+  button: Learn more
+  label: Request
+  tabs: Pretty | *Raw | Hex |
+  button: (tip: Message actions)
+  button: (tip: Settings)
+  field: messageEditorSearchPanelTextField
+  label: 0 highlights
+  label: Response
+  tabs: *Inspector | Notes | Custom actions |
+  label: Notes
+  label: Custom actions
+== Collaborator
+  button: (tip: Close)
+  button: Learn more
+  button: Get started
+  label: Don't show this again
+== Sequencer
+  tabs: *Live capture | Manual load |
+  button: Remove (tip: Remove the selected item)
+  button: Clear (tip: Remove all items from the list)
+  button: Start live capture
+  radio: Cookie: ( )
+  radio: Form field: ( )
+  radio: Custom location: (o)
+  button: Configure
+  table: # | Host | Request |
+  button: (tip: Help)
+  label: Token location within response
+  label: Select live capture request
+  button: Sequencer settings (tip: Open settings window)
+== Decoder
+  combo: Decode as ...
+  combo: Encode as ...
+  button: Smart decode (tip: Try to decode automatically)
+  combo: Hash ...
+  radio: Text (o)
+  radio: Hex ( )
+  button: (tip: Help)
+== Comparer
+  table: # | Length | Data |
+  button: Paste (tip: Paste data from the clipboard)
+  button: Load (tip: Load data from file)
+  button: Remove (tip: Remove the selected item)
+  button: Clear (tip: Remove all items from the list)
+  label: Compare ...
+  button: Words
+  button: Bytes
+  button: (tip: Help)
+  label: Comparer
+  label: Select item 1:
+  label: Select item 2:
+== Logger
+  label: Capture filter:
+  label: Logger memory limit set to 100MB | Capturing requests up to 1MB; capturing responses up to 1MB
+  check: Logging on [x]
+  button: (tip: Help)
+  button: Learn more
+== Organizer
+  label: Collections
+  button: New
+  field: organiserCollectionsSearchTextField
+  label: Inbox
+  tabs: *Contents |
+  button: Learn more
+== Extensions
+  tabs: *Installed | BApp Store | APIs | Custom scan checks | Bambda library |
+  label: Total estimated system impact:
+  label: Low
+  label: Burp extensions
+  button: (tip: Help)
+  field: installedExtensionsSearchBar
+  button: Add
+  button: Up
+  button: Down
+  button: Remove
+  table: Loaded | Type | Name | AI enabled | AI credits used | System impact | Auto-reload |
+  tabs: *Details | Output | Errors |
+  check: Extension loaded [x]
+  table: Item | Detail |
+  button: Extensions settings (tip: Open settings window)
+== Academy
+  button: Sign in
+  label: About the Web Security Academy
+== Discover
+  label: Burp,
+  label: redefined.
+  button: Launch Burp AT
+  button: Learn more
+  label: Web Security Academy
+  label: 274 interactive labs
+  label: Documentation
+  label: 250+ pages
+  label: Discord
+  label: 18,000+ members
+  label: LinkedIn
+  label: 160,000+ followers
+  label: YouTube
+  label: 40,000+ subscribers
+  label: Discover more
+  button: Take me there
+  label: Learn more
+inv.done = ok

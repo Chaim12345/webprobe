@@ -1,0 +1,77 @@
+scan.reg.active.null = java.lang.IllegalArgumentException: Scan check cannot be null.
+scan.reg.passive.null = java.lang.IllegalArgumentException: Scan check cannot be null.
+scan.reg.provider.null = java.lang.IllegalArgumentException: Insertion point provider cannot be null.
+scan.reg.handler.null = java.lang.IllegalArgumentException: Handler cannot be null.
+scan.reg.active.PER_HOST = true
+scan.reg.passive.PER_HOST = true
+scan.reg.active.PER_REQUEST = true
+scan.reg.passive.PER_REQUEST = true
+scan.reg.active.PER_INSERTION_POINT = true
+scan.reg.passive.PER_INSERTION_POINT = java.lang.IllegalArgumentException: Scan check type must be PER_HOST or PER_REQUEST
+scan.engine.run = RUNNING
+scan.passive.base = 200
+scan.p.status = finished
+scan.p.requestCount = 0
+scan.p.insertionPointCount = 7
+scan.p.errorCount = 0
+scan.p.issues.hasCorpus = false
+scan.after.passive.handler = [Corpus passive http://127.0.0.1:18779/page x1]
+scan.after.passive.legacy.passive = [GET /page?p=1 resp=200 x1]
+scan.after.passive.passive.PER_HOST = [GET /page?p=1 resp=200 x1]
+scan.after.passive.passive.PER_REQUEST = [GET /page?p=1 resp=200 x1]
+scan.p2.status = finished
+scan.p2.requestCount = 0
+scan.p2.insertionPointCount = 7
+scan.p2.errorCount = 0
+scan.p2.issues.hasCorpus = false
+scan.after.passive2.consolidate.passive.PER_REQUEST = [Corpus passive vs Corpus passive new=GET /page?p=1 HTTP/1.1 old=GET /page?p=1 HTTP/1.1 x1]
+scan.after.passive2.legacy.passive = [GET /page?p=1 resp=200 x1]
+scan.after.passive2.passive.PER_REQUEST = [GET /page?p=1 resp=200 x1]
+scan.count.root = 2
+scan.count.file = 3
+scan.count.dirs = 5
+scan.count.dirslash = 4
+scan.count.q1 = 6
+scan.count.q2 = 9
+scan.count.cookie = 6
+scan.count.cookie2 = 9
+scan.count.ua = 4
+scan.count.referer = 3
+scan.count.origin = 3
+scan.count.form = 8
+scan.count.form2 = 12
+scan.count.json = 5
+scan.count.xml = 5
+scan.count.plain = 8
+scan.count.ext = 8
+scan.after.counts.legacy.passive = [GET / resp=200 x1, GET /d1/d2/ resp=200 x1, GET /d1/d2/page resp=200 x1, GET /d1/page.php?p=1 resp=200 x1, GET /page resp=200 x6, GET /page?p=1 resp=200 x1, GET /page?p=1&q=2 resp=200 x1, POST /page resp=200 x5]
+scan.after.counts.passive.PER_HOST = [GET / resp=200 x1]
+scan.after.counts.passive.PER_REQUEST = [GET / resp=200 x1, GET /d1/d2/ resp=200 x1, GET /d1/d2/page resp=200 x1, GET /d1/page.php?p=1 resp=200 x1, GET /page resp=200 x6, GET /page?p=1 resp=200 x1, GET /page?p=1&q=2 resp=200 x1, POST /page resp=200 x5]
+scan.a.ran = true
+scan.a.insertionPointCount = 12
+scan.a.errorCount = 0
+scan.a.issues.hasCorpus = false
+scan.after.active.active.PER_INSERTION_POINT = [GET /scan?a=1&b=two @ 1|URL_PATH_FILENAME|scan x1, GET /scan?a=1&b=two @ Referer|HEADER|https://example.com/ x1, GET /scan?a=1&b=two @ a|PARAM_URL|1 x1, GET /scan?a=1&b=two @ b|PARAM_URL|two x1, GET /scan?a=1&b=two @ corpus-path|EXTENSION_PROVIDED|scan x1, GET /scan?a=1&b=two @ c|PARAM_COOKIE|3 x1, GET /scan?a=1&b=two @ |PARAM_NAME_URL|1 x1]
+scan.after.active.active.PER_REQUEST = [GET /scan?a=1&b=two @ point x1]
+scan.after.active.handler = [Corpus active http://127.0.0.1:18779/scan x1, Corpus passive http://127.0.0.1:18779/scan x1]
+scan.after.active.highlight.a = [[[12, 14]] x1]
+scan.after.active.highlight.corpus-path = [[[5, 9]] x1]
+scan.after.active.legacy.active = [GET /scan?a=1&b=two @ 1|URL_PATH_FILENAME|scan x1, GET /scan?a=1&b=two @ Referer|HEADER|https://example.com/ x1, GET /scan?a=1&b=two @ a|PARAM_URL|1 x1, GET /scan?a=1&b=two @ b|PARAM_URL|two x1, GET /scan?a=1&b=two @ corpus-path|EXTENSION_PROVIDED|scan x1, GET /scan?a=1&b=two @ c|PARAM_COOKIE|3 x1, GET /scan?a=1&b=two @ |PARAM_NAME_URL|1 x1]
+scan.after.active.legacy.passive = [GET /scan?a=1&b=two resp=200 x1]
+scan.after.active.passive.PER_REQUEST = [GET /scan?a=1&b=two resp=200 x1]
+scan.after.active.payload.a = [GET /scan?a=ZZ&b=two body= x1]
+scan.after.active.payload.corpus-path = [GET /ZZ?a=1&b=two body= x1]
+scan.after.active.provider = [GET /scan?a=1&b=two resp=200 x1]
+scan.after.active.sent.a = [200 x1]
+scan.after.active.sent.corpus-path = [200 x1]
+scan.n.ran = true
+scan.n.insertionPointCount = 8
+scan.after.nested.active.PER_INSERTION_POINT = [GET /d1/d2/file?z=1 @ 1|URL_PATH_FOLDER|d1 x1, GET /d1/d2/file?z=1 @ 2|URL_PATH_FOLDER|d2 x1, GET /d1/d2/file?z=1 @ 3|URL_PATH_FILENAME|file x1, GET /d1/d2/file?z=1 @ Referer|HEADER|https://example.com/ x1, GET /d1/d2/file?z=1 @ z|PARAM_URL|1 x1, GET /d1/d2/file?z=1 @ |PARAM_NAME_URL|1 x1]
+scan.after.nested.active.PER_REQUEST = [GET /d1/d2/file?z=1 @ point x1]
+scan.after.nested.handler = [Corpus active http://127.0.0.1:18779/d1/d2/file x1, Corpus passive http://127.0.0.1:18779/d1/d2/file x1]
+scan.after.nested.legacy.active = [GET /d1/d2/file?z=1 @ 1|URL_PATH_FOLDER|d1 x1, GET /d1/d2/file?z=1 @ 2|URL_PATH_FOLDER|d2 x1, GET /d1/d2/file?z=1 @ 3|URL_PATH_FILENAME|file x1, GET /d1/d2/file?z=1 @ Referer|HEADER|https://example.com/ x1, GET /d1/d2/file?z=1 @ z|PARAM_URL|1 x1, GET /d1/d2/file?z=1 @ |PARAM_NAME_URL|1 x1]
+scan.after.nested.legacy.passive = [GET /d1/d2/file?z=1 resp=200 x1]
+scan.after.nested.passive.PER_REQUEST = [GET /d1/d2/file?z=1 resp=200 x1]
+scan.after.nested.provider = [GET /d1/d2/file?z=1 resp=200 x1]
+scan.sitemap.corpus.issues = 5 [Corpus active@http://127.0.0.1:18779/d1/d2/file, Corpus active@http://127.0.0.1:18779/scan, Corpus passive@http://127.0.0.1:18779/d1/d2/file, Corpus passive@http://127.0.0.1:18779/page, Corpus passive@http://127.0.0.1:18779/scan]
+scan.done = ok

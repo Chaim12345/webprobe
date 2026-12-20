@@ -6,9 +6,9 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::group_exchange::{self, GroupItem, GroupResult, SequenceEnd};
 use crate::h2::{self, Conn};
 use crate::net::{Shared, UpstreamConn};
-use crate::send_group::{self, GroupItem, GroupResult, SequenceEnd};
 
 /// Send every item over one h2 connection, in order. Opens the connection
 /// on the first item's target (single-connection groups pass validation
@@ -26,12 +26,25 @@ pub fn run_single_connection(
         return SequenceEnd::Cancelled(0);
     }
     let _tool = crate::net::tool_scope("Repeater");
-    let conn = match send_group::open_conn(shared, &first.host, first.port, first.https, true) {
+    let conn = match group_exchange::open_conn(
+        shared,
+        &first.host,
+        first.port,
+        first.https,
+        true,
+        first.sni.as_deref(),
+    ) {
         Ok(c) => c,
         Err(e) => {
             on_result(
                 0,
-                send_group::finish_item(shared, first, &first.request, Err(e), None),
+                group_exchange::finish_item(
+                    shared,
+                    first,
+                    &first.request,
+                    Err(e.to_string()),
+                    None,
+                ),
             );
             return SequenceEnd::Cancelled(0);
         }
@@ -40,7 +53,7 @@ pub fn run_single_connection(
         // h2 without TLS (h2c) is not a Repeater group case.
         on_result(
             0,
-            send_group::finish_item(
+            group_exchange::finish_item(
                 shared,
                 first,
                 &first.request,
@@ -56,7 +69,7 @@ pub fn run_single_connection(
             return SequenceEnd::Cancelled(n);
         }
         let t0 = std::time::Instant::now();
-        let (req, hook, prepared) = match send_group::hooked(shared, item) {
+        let (req, hook, prepared) = match group_exchange::hooked(shared, item) {
             Ok((r, h)) => (r, h, Ok(())),
             Err(e) => (item.request.clone(), None, Err(e)),
         };
@@ -68,9 +81,10 @@ pub fn run_single_connection(
         let unknown = outcome
             .as_ref()
             .err()
-            .is_some_and(|e| send_group::unknown_host(e));
-        let mut r = send_group::finish_item(shared, item, &req, outcome.map(|r| (r, None)), hook);
-        r.elapsed_ms = t0.elapsed().as_millis();
+            .is_some_and(|e| group_exchange::unknown_host(e));
+        let mut r =
+            group_exchange::finish_item(shared, item, &req, outcome.map(|r| (r, None)), hook);
+        r.elapsed = t0.elapsed();
         on_result(n, r);
         if unknown {
             return SequenceEnd::UnknownHost(n);
@@ -99,13 +113,13 @@ pub fn run_parallel_single_packet(
     let _tool = crate::net::tool_scope("Repeater");
     let total = items.len();
     // Transform every request first (cookie jar, session rules — the same
-    // two steps send_group::hooked applies) so the whole burst can go out
+    // two steps group_exchange::hooked applies) so the whole burst can go out
     // in one write.
     let mut requests = Vec::with_capacity(total);
     let mut hooks = Vec::with_capacity(total);
     let mut preparation_error = None;
     for item in items {
-        match send_group::hooked(shared, item) {
+        match group_exchange::hooked(shared, item) {
             Ok((req, hook)) => {
                 requests.push(req);
                 hooks.push(hook);
@@ -142,29 +156,36 @@ pub fn run_parallel_single_packet(
                 let hook = hooks[n].take();
                 on_result(
                     n,
-                    send_group::finish_item(shared, item, &req, Err(e.clone()), hook),
+                    group_exchange::finish_item(shared, item, &req, Err(e.clone()), hook),
                 );
             }
             return SequenceEnd::Completed;
         }
     };
-    let run = send_group::open_conn(shared, &first.host, first.port, first.https, true).and_then(
-        |conn| {
-            let mut conn = Conn::new(conn);
-            let burst = conn.burst_frames(&reqs).map_err(|e| e.message())?;
-            // The single packet: every stream's request in one write.
-            conn.get_mut()
-                .write_all(&burst)
-                .and_then(|()| conn.get_mut().flush())
-                .map_err(|e| format!("write: {e}"))?;
-            let arrival = conn.pump_all().map_err(|e| e.message())?;
-            let mut responses = Vec::with_capacity(total);
-            for sid in (0..total).map(|n| 2 * n as u32 + 1) {
-                responses.push(conn.finish_stream(sid).map_err(|e| e.message()));
-            }
-            Ok((arrival, responses))
-        },
-    );
+    let run = group_exchange::open_conn(
+        shared,
+        &first.host,
+        first.port,
+        first.https,
+        true,
+        first.sni.as_deref(),
+    )
+    .map_err(String::from)
+    .and_then(|conn| {
+        let mut conn = Conn::new(conn);
+        let burst = conn.burst_frames(&reqs).map_err(|e| e.message())?;
+        // The single packet: every stream's request in one write.
+        conn.get_mut()
+            .write_all(&burst)
+            .and_then(|()| conn.get_mut().flush())
+            .map_err(|e| format!("write: {e}"))?;
+        let arrival = conn.pump_all().map_err(|e| e.message())?;
+        let mut responses = Vec::with_capacity(total);
+        for sid in (0..total).map(|n| 2 * n as u32 + 1) {
+            responses.push(conn.finish_stream(sid).map_err(|e| e.message()));
+        }
+        Ok((arrival, responses))
+    });
     let (arrival, responses) = match run {
         Ok(ok) => ok,
         Err(e) => {
@@ -173,7 +194,7 @@ pub fn run_parallel_single_packet(
                 let hook = hooks[n].take();
                 on_result(
                     n,
-                    send_group::finish_item(shared, item, &req, Err(e.clone()), hook),
+                    group_exchange::finish_item(shared, item, &req, Err(e.clone()), hook),
                 );
             }
             return SequenceEnd::Completed;
@@ -190,7 +211,7 @@ pub fn run_parallel_single_packet(
         let outcome = responses[n].clone().map(|r| (r, at));
         on_result(
             n,
-            send_group::finish_item(shared, item, &req, outcome, hook),
+            group_exchange::finish_item(shared, item, &req, outcome, hook),
         );
     }
     SequenceEnd::Completed
@@ -210,7 +231,13 @@ mod tests {
     /// of passing.
     #[test]
     fn parallel_single_packet_one_connection_all_at_once() {
-        const N: usize = 6;
+        // F-10 acceptance scale: a 20-request single-packet group.
+        for n in [6usize, 10, 20] {
+            single_packet_one_connection_all_at_once(n);
+        }
+    }
+
+    fn single_packet_one_connection_all_at_once(n: usize) {
         let mut shared = Shared::new();
         // Trust the lab's CA for the upstream side (the pattern of
         // net::tests::tls_alpn_h2_roundtrip).
@@ -220,27 +247,32 @@ mod tests {
             .with_root_certificates(roots)
             .with_no_client_auth();
         cfg.alpn_protocols = vec![b"h2".to_vec()];
-        Arc::get_mut(&mut shared).unwrap().tls_upstream = Arc::new(cfg);
+        Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = Arc::new(cfg);
         let server_config = shared
             .mitm
             .server_config_with_alpn("localhost", vec![b"h2".to_vec()])
             .unwrap();
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
-        let gate = Arc::new(Barrier::new(N));
+        let gate = Arc::new(Barrier::new(n));
         let server = std::thread::spawn(move || {
             // ONE connection is all the lab serves; a second would hang.
             let (s, _) = l.accept().unwrap();
-            s.set_read_timeout(Some(std::time::Duration::from_secs(60)))
-                .ok();
             let conn = rustls::ServerConnection::new(server_config).unwrap();
             let mut tls = rustls::StreamOwned::new(conn, s);
-            tls.conn.complete_io(&mut tls.sock).ok();
+            while tls.conn.is_handshaking() {
+                tls.conn.complete_io(&mut tls.sock).ok();
+            }
             assert_eq!(
                 tls.conn.alpn_protocol(),
                 Some(b"h2".as_slice()),
                 "the group must negotiate h2"
             );
+            // Nonblocking, as the proxy's own h2 serving runs (engine's
+            // serve_h2_client sets nonblocking io): a blocking read here
+            // stalls the response pump behind the read timeout once the
+            // handlers fan out.
+            tls.sock.set_nonblocking(true).ok();
             let handler: crate::h2_server::Handler = Arc::new(move |raw, mut out| {
                 let path = String::from_utf8_lossy(&raw)
                     .lines()
@@ -262,7 +294,7 @@ mod tests {
             });
             crate::h2_server::serve(&mut tls, handler);
         });
-        let items: Vec<GroupItem> = (0..N)
+        let items: Vec<GroupItem> = (0..n)
             .map(|i| GroupItem {
                 tab: i as u64,
                 host: "localhost".into(),
@@ -271,18 +303,19 @@ mod tests {
                 request: format!("GET /r{i} HTTP/1.1\r\nHost: localhost\r\n\r\n").into_bytes(),
                 http2: true,
                 websocket: false,
+                sni: None,
             })
             .collect();
         let cancel = AtomicBool::new(false);
-        let got = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let got = Arc::new(crate::sync::Mutex::new(Vec::new()));
         let keep = got.clone();
-        let end = send_group::run_parallel(&shared, &items, &cancel, move |n, r| {
-            keep.lock().unwrap().push((n, r))
+        let end = run_parallel_single_packet(&shared, &items, &cancel, move |n, r| {
+            keep.lock().push((n, r))
         });
         assert_eq!(end, SequenceEnd::Completed);
         server.join().unwrap();
-        let got = got.lock().unwrap();
-        assert_eq!(got.len(), N);
+        let got = got.lock();
+        assert_eq!(got.len(), n);
         for (n, r) in got.iter() {
             let body = String::from_utf8_lossy(
                 r.response
@@ -302,12 +335,12 @@ mod tests {
         arrivals.sort_unstable();
         assert_eq!(
             arrivals,
-            (1..=N).collect::<Vec<_>>(),
+            (1..=n).collect::<Vec<_>>(),
             "every stream has its arrival number"
         );
         assert!(
             got.iter()
-                .all(|(_, r)| r.arrival.is_some_and(|(_, total)| total == N))
+                .all(|(_, r)| r.arrival.is_some_and(|(_, total)| total == n))
         );
     }
 }

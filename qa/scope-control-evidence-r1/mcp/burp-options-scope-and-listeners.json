@@ -1,0 +1,40 @@
+{
+ "target.scope": {
+  "advanced_mode": true,
+  "exclude": [],
+  "include": [
+   {
+    "enabled": true,
+    "file": "/in-scope/.*",
+    "host": "127\\.0\\.0\\.1",
+    "port": "18765",
+    "protocol": "http"
+   }
+  ]
+ },
+ "request_listeners": [
+  {
+   "certificate_mode": "per_host",
+   "custom_tls_protocols": [],
+   "enable_http2": true,
+   "listen_mode": "loopback_only",
+   "listener_port": 8080,
+   "running": false,
+   "use_custom_tls_protocols": false
+  },
+  {
+   "certificate_mode": "per_host",
+   "custom_tls_protocols": [
+    "TLSv1",
+    "TLSv1.1",
+    "TLSv1.2",
+    "TLSv1.3"
+   ],
+   "enable_http2": true,
+   "listen_mode": "loopback_only",
+   "listener_port": 46696,
+   "running": true,
+   "use_custom_tls_protocols": false
+  }
+ ]
+}

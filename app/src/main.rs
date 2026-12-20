@@ -7,62 +7,114 @@ use webprobe_core::analysis;
 use webprobe_core::burp_config;
 use webprobe_core::codec;
 mod analysis_ui;
+mod diag_state;
+mod file_chooser;
+mod live_task_ui;
+use diag_state::DiagState;
+mod project_view;
+use project_view::ProjectView;
+mod detail_view;
+use detail_view::DetailView;
+mod shell_state;
+use shell_state::ShellState;
+mod intercept_view;
+use intercept_view::InterceptView;
+mod search_view;
+use search_view::SearchView;
+#[cfg(feature = "agent")]
+mod agent_card;
+mod api_workbench_ui;
+mod dash_view;
+mod event_log_view;
+use dash_view::DashView;
+mod hist_view;
+use hist_view::HistView;
+mod target_view;
+use target_view::TargetView;
+mod ext_view;
+use ext_view::ExtView;
+mod intruder_view;
+use intruder_view::IntruderView;
+mod org_view;
+use org_view::OrgView;
+mod log_view;
+use log_view::LogView;
+mod bambda_tables;
 mod bambda_ui;
+mod custom_actions;
 use webprobe_core::collaborator;
 use webprobe_core::compare;
 use webprobe_core::cookie_jar;
 use webprobe_core::crawl;
+mod collab_runtime;
 mod collaborator_ui;
 use webprobe_core::decoder_ops;
 mod discovery;
 mod engagement;
+mod export_guard;
 mod ext_menu;
-use webprobe_core::ext_host;
 mod feedback;
-mod gl_env;
 use webprobe_core::interactsh;
 use webprobe_core::intercept_rules;
+use webprobe_glenv as gl_env;
 mod history_filter;
 use webprobe_core::intruder;
 mod issue_view;
 use webprobe_core::intruder_run;
+mod intruder_history;
 mod intruder_ui;
 use webprobe_core::logger;
+mod manual_issue_ui;
 mod mcp_hook;
-mod menus;
 use webprobe_core::macros;
 mod msgpane;
+mod nav;
+mod reqfmt;
+mod timefmt;
 use webprobe_core::net;
 use webprobe_core::notice;
+mod browser_launch_task;
 mod onboarding;
+pub(crate) use webprobe_browser as browser_launch;
 use webprobe_core::organizer;
 use webprobe_core::project;
 use webprobe_core::project_files;
 use webprobe_core::rest_api;
+mod extensions_ui;
+mod project_io;
 mod project_start;
 mod proxy_settings;
 mod recovery;
 mod repeater_groups;
 mod repeater_ops;
 mod report;
+mod sequencer_ui;
+mod sessions_ui;
 use webprobe_core::rules;
 mod rules_ui;
 use webprobe_core::scan;
 use webprobe_core::scan_config;
 use webprobe_core::seq_bits;
+mod scan_config_ui;
 mod scan_library_ui;
 mod settings_dialog;
 mod shortcuts;
+mod site_index;
 mod site_map;
 mod sitemap_compare_ui;
 use webprobe_core::sync;
 use webprobe_core::tasks;
+mod tab_order;
 mod table;
+mod team_ui;
 mod theme;
 use webprobe_core::tls;
 mod tool_state;
 mod tools;
 mod ui;
+mod ui_prefs;
+mod ui_prefs_ui;
+mod widgets;
 use webprobe_core::upstream;
 use webprobe_core::util;
 
@@ -74,8 +126,6 @@ use crate::sync::Mutex;
 
 use eframe::egui::{self, ViewportCommand};
 
-use crate::ext_host::ProxyHooks as _;
-
 /// The history and issue rows the site map tree is built from.
 /// The third member says, per entry, whether it is a crawler item (its id comes
 /// from the crawl counter, so selection keys on (is_crawl, id)).
@@ -84,265 +134,54 @@ pub type SiteCache = (Vec<net::HistEntry>, Vec<(String, String)>, Vec<bool>);
 pub struct App {
     pub bambdas: bambda_ui::State,
     pub shared: Arc<net::Shared>,
-    /// Cross-tool HTTP Logger, mirrored from proxy history every frame.
-    pub logger: logger::Logger,
-    /// Filter driving the Logger view.
-    pub log_filter: logger::LogQuery,
-    /// Highest proxy history id already mirrored into `logger`.
-    pub log_seen: u64,
-    /// Logger mirror cursor into proxy history (row count, and the id of the
-    /// row before it), for the incremental [`App::sync_logger`].
-    pub log_cursor: usize,
-    pub log_cursor_id: u64,
-    /// Proxied-message counter seen at the last frame: a change means live
-    /// traffic, which keeps the periodic repaint at the busy cadence so the
-    /// tail of a coalesced wake burst shows without waiting for the idle tick.
-    pub last_messages: usize,
-    /// Selected Logger row.
-    pub log_sel: Option<u64>,
-    /// Selected Organizer item.
-    pub org_sel: Option<u64>,
-    /// Selected Organizer collection; 0 is the Inbox.
-    pub org_coll: u64,
-    /// Intruder sub-tab (0 = Positions, 1 = Payloads).
-    pub intr_sub: usize,
-    /// Intercept split buttons (burp.Zub8 / Zubj): true = "Forward all" /
-    /// "Drop all" mode, chosen from the button's dropdown.
-    pub intercept_fwd_all: bool,
-    pub intercept_drop_all: bool,
-    /// Selected WebSocket history row.
-    pub ws_sel: Option<u64>,
     pub tab: ui::Tab,
-    pub proxy_sub: usize,
-    pub history_sel: Option<u64>,
-    /// Rows selected with Ctrl/Shift in Proxy > HTTP history.
-    pub history_multi: table::MultiSelect,
-    /// Whether the engine's wake-up calls point at this window yet.
-    pub waker_installed: bool,
-    /// UI automation hook (no-op unless built with `--features mcp`).
-    pub mcp: mcp_hook::Mcp,
-    /// Height of the Proxy message pane, dragged by the splitter (B-05).
-    pub split_detail: f32,
-    /// Site map tree's share of the Target width.
-    pub map_split: f32,
-    pub target_host_sel: Option<String>,
-    pub target_hosts: Vec<String>,
-    pub target_items: Vec<(String, String, String, u64)>, // host, method, path, hist id
-    pub map_cache_len: usize,
-    /// Project autosave: when it last ran and the (history, issues,
-    /// repeaters) counts it saw, so it only writes after a change.
-    pub autosave_at: std::time::Instant,
-    pub autosave_sig: (usize, usize, usize),
-    /// Shared table state for proxy history (sort, filter, columns).
-    pub hist_table: table::TableState,
-    /// Proxy HTTP history filter bar (B-01).
-    pub hist_filter: history_filter::HistoryFilter,
-    /// Cached filtered/sorted view of the history (N-02): recomputing it every
-    /// frame is a full scan of every entry, so it is keyed on the inputs.
-    pub hist_cache: Arc<Vec<net::HistEntry>>,
-    pub hist_cache_len: usize,
-    pub hist_cache_key: String,
-    pub hist_cache_truncated: bool,
-    /// Shared table state for the scanner issue list.
-    pub scan_table: table::TableState,
-    /// Shared table state for the intruder result list.
-    pub intr_table: table::TableState,
-    /// Shared table state for the target site map request list.
-    pub target_table: table::TableState,
-    /// Transient toasts (M-04).
-    pub toasts: feedback::Toasts,
-    /// User hotkey bindings (M-06). Burp stores these as user settings, so they
-    /// live in `~/.config/webprobe/hotkeys.json`, not the project file.
-    pub shortcuts: shortcuts::Shortcuts,
-    /// Command palette state (Ctrl+K).
-    pub palette: shortcuts::Palette,
-    /// Action index waiting for a key press in the hotkey settings table.
-    pub hotkey_capture: Option<usize>,
-    /// Last hotkey-settings message (conflict, save error).
-    pub hotkey_notice: Option<String>,
-    /// Burp's Settings window (appearance + hotkeys).
-    pub settings_open: bool,
-    pub settings_help: ui::SettingsPane,
-    /// First-run setup panel dismissed for this session (M-07).
-    pub onboarding_hidden: bool,
-    pub intercept_edit: String,
-    pub detail_sub: usize,
-    /// Burp message panes and Inspector under the Proxy history.
-    pub req_pane: msgpane::PaneState,
-    pub resp_pane: msgpane::PaneState,
-    /// Selected tab of the issue detail view (Advisory, Request, Response, ...)
-    /// and the state of its message pane.
-    pub issue_tab: usize,
-    pub issue_pane: msgpane::PaneState,
-    pub issue_filter: issue_view::IssueFilter,
-    pub insp_state: msgpane::InspectorState,
-    /// Right dock: 0 Inspector, 1 Notes, 2 collapsed.
-    pub dock_sel: usize,
     /// WebProbe AI (Burp AI slot).
     pub ai: ai::AiChat,
-    /// History context-menu dialogs: browser URL, CSRF PoC, extra history window.
-    pub browser_url: Option<(String, String)>,
-    pub csrf_poc: Option<String>,
-    pub hist_window_open: bool,
-    pub hist_window_filter: String,
-    pub hist_window_table: table::TableState,
-    /// Extensions (Burp layout).
-    pub ext_sub: usize,
-    pub ext_sel: Option<usize>,
-    pub ext_table: table::TableState,
-    pub ext_detail: usize,
-    pub ext_add_open: bool,
-    pub ext_add_path: String,
-    /// Add dialog: Java (.jar) or WebProbe process extension.
-    pub ext_add_kind: webprobe_core::ext_store::Kind,
-    /// An extension is being loaded in the background.
-    pub ext_loading: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// Set when a load from the Add dialog succeeded (closes the dialog).
-    pub ext_add_done: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// A tab refresh is in flight / when the last one started (UI time).
-    pub ext_tab_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// Extensions > Custom scan checks: path of the BCheck file to load.
-    pub bcheck_load_path: String,
-    /// Extensions > Custom scan checks: cached parse summaries (R-14).
-    pub bcheck_ui_cache: crate::tools::BcheckUiCache,
-    pub ext_tab_at: f64,
-    /// Intercept: the held item being edited and its text.
-    pub intercept_cur: Option<u64>,
-    pub intercept_text: String,
-    pub intercept_pane: msgpane::PaneState,
-    /// Logger / Organizer (Burp layouts).
-    pub log_on: bool,
-    pub log_table: table::TableState,
-    pub log_req_pane: msgpane::PaneState,
-    pub log_resp_pane: msgpane::PaneState,
-    pub org_search: String,
-    pub org_table: table::TableState,
-    pub org_req_pane: msgpane::PaneState,
-    pub org_resp_pane: msgpane::PaneState,
-    /// Organizer right-pane tab (Inbox: 0 = Contents; custom: 0 = About,
-    /// 1 = Contents) and the collection it belongs to.
-    pub org_tab: usize,
-    pub org_tab_coll: u64,
-    /// Collection being renamed inline in the rail, with the edit buffer.
-    pub org_renaming: Option<u64>,
-    pub org_rename_buf: String,
-    /// Rename / delete-confirmation / share modal target collection.
-    pub org_rename_modal: Option<u64>,
-    pub org_delete_modal: Option<u64>,
-    pub org_share_modal: Option<u64>,
-    /// Intruder (Burp 2026 layout): target, Host update, editor pane, right
-    /// dock (0 Payloads, 1 Resource pool, 2 Settings, 3 closed), selected
-    /// payload set, add/load fields, results window.
-    pub intr_target: String,
-    pub intr_update_host: bool,
-    pub intr_pane: msgpane::PaneState,
-    pub intr_dock: usize,
-    pub intr_set_sel: usize,
-    pub intr_add: String,
-    pub intr_load_path: String,
-    pub intr_paste_pending: bool,
-    pub intr_results_open: bool,
-    pub intr_attack_no: usize,
-    pub intr_row_sel: Option<usize>,
-    pub intr_res_req_pane: msgpane::PaneState,
-    pub intr_res_resp_pane: msgpane::PaneState,
-    /// Intruder attack settings, running attack and results-window state (C-05..C-07).
-    pub intr_x: intruder_ui::IntruderExtra,
-    /// Target: sub-tab, URL/Crawl paths view, selected tree node and entry, panes.
-    pub target_sub: usize,
-    pub target_view: usize,
-    pub target_node: Option<(String, String)>,
-    /// Site map filter, and the filtered contents with the inputs they were
-    /// built from.
-    pub site_filter: site_map::SiteFilter,
-    pub site_cache: Arc<SiteCache>,
-    pub site_cache_key: String,
-    /// The site map tree built from `site_cache`, and the key it was built for.
-    pub(crate) site_tree: Arc<std::collections::BTreeMap<String, ui::MapNode>>,
-    pub site_tree_key: String,
-    /// Indices into `site_cache` for the selected site map node.
-    pub site_rows: Arc<Vec<usize>>,
-    pub site_rows_key: String,
-    /// Selected site map row as (is_crawl, id).
-    pub target_entry: Option<(bool, u64)>,
-    pub site_req_pane: msgpane::PaneState,
-    pub site_resp_pane: msgpane::PaneState,
-    /// Dashboard: selected task (0 crawl, 1 live audit, 2 active scan), task
-    /// sub-tab, task search, New scan dialog, crawl capture switch.
-    pub dash_task: usize,
-    pub dash_sub: usize,
-    pub dash_search: String,
-    pub dash_items_table: table::TableState,
-    pub new_scan_open: bool,
-    pub new_scan_urls: String,
-    /// New scan type: 0 Crawl and audit (Burp's default), 1 Audit selected items.
-    pub new_scan_type: usize,
-    /// R-11: the scan configuration library and the New scan selection.
-    pub scan_lib: scan_library_ui::LibraryState,
-    /// Burp's Search window and Event log window.
-    pub search_open: bool,
-    pub event_log_open: bool,
-    pub event_log_table: table::TableState,
-    /// Status-bar memory gauge cache (process MB, machine MB).
-    pub mem: (f64, f64),
-    pub mem_at: Option<std::time::Instant>,
-    pub detail_view: usize,
-    pub scan_sel: Option<u64>,
-    pub intr_req: String,
-    pub intr_https: bool,
-    pub intr_payloads: String,
-    /// Which of the four attack types (C-01).
-    pub intr_attack: intruder::AttackType,
-    /// Raw payload text per position, one payload per line (C-03 UI side).
-    pub intr_sets: Vec<String>,
-    /// Payload type per set (Burp's "Payload type" dropdown). For "Simple
-    /// list" the text in `intr_sets` is the list; the others generate.
-    pub intr_sources: Vec<intruder::PayloadSource>,
-    /// Per payload set: the extension payload processor its payloads go
-    /// through (Montoya `registerPayloadProcessor`), "" for none.
-    pub intr_ext_proc: Vec<String>,
-    pub scope_only: bool,
-    pub comparer_state: analysis::ComparerState,
-    pub search_query: String,
-    pub search_case: bool,
-    pub search_results: Vec<analysis::SearchHit>,
-    pub project_path: String,
-    pub project_status: String,
-    /// The start window / Project menu chooser.
-    pub chooser: project_start::Chooser,
-    pub collab_state: collaborator::CollaboratorState,
-    pub macro_name: String,
-    pub macro_request: String,
+    pub collab_state: collab_runtime::SharedCollaborator,
     /// Repeater/intercept/WebSockets state (E-02..E-06, P-06, B-09).
     pub rops: repeater_ops::State,
-    pub port_txt: String,
-    pub frames: usize,
-    pub saved: bool,
-    pub shot_added: bool,
-    pub selftest_done: bool,
-    pub grab_done: Option<Arc<Mutex<bool>>>,
-    pub screenshot: Option<PathBuf>,
     /// Reporting, engagement tools, content discovery, crash recovery.
     pub eng: engagement::State,
     pub repeater: tool_state::RepeaterState,
-    /// Repeater tab groups (R-12): membership, colours and bar order,
-    /// persisted in the project file and sent through core's send_group.
-    pub rep_groups: Vec<webprobe_core::send_group::RepGroup>,
-    /// The create/edit group dialog, when open.
-    pub rep_group_dialog: Option<repeater_groups::GroupDialog>,
-    /// The group send in flight, if any.
-    pub rep_group_send: Option<repeater_groups::GroupSend>,
     pub comparer: tool_state::ComparerState,
     pub decoder: tool_state::DecoderState,
     pub sequencer: tool_state::SequencerState,
+    /// The Logger tab: the mirrored log, its filter, selection and panes.
+    pub log: LogView,
+    /// The Organizer tab: selection, collections, search, panes and the rename/delete/share dialogs.
+    pub org: OrgView,
+    /// The Intruder tab: target, request, payload sets, attack options, results and panes.
+    pub intr: IntruderView,
+    /// The Extensions tab: the list, details, the add dialog and BCheck loading.
+    pub ext: ExtView,
+    /// The Target tab: host list, site map tree and cache, selection and panes.
+    pub target: TargetView,
+    /// Proxy history: table, filter, cache, selection and the history window.
+    pub hist: HistView,
+    /// The Dashboard and scanner tab: tasks, search, new scan dialog, scan library and tables.
+    pub dash: DashView,
+    /// The Search window: query, options and results.
+    pub search: SearchView,
+    /// The Proxy intercept tab: held message, its editor and the forward/drop-all switches.
+    pub icpt: InterceptView,
+    /// The window's chrome: toasts, shortcuts and the command palette, Settings and onboarding state.
+    pub shell: ShellState,
+    /// The message detail area shared by Proxy, Dashboard and Target: request/response panes, issue panes and filter, inspector and dock.
+    pub detail: DetailView,
+    /// The open project: its path and status, the chooser, and autosave state.
+    pub proj: ProjectView,
+    /// QA and diagnostics state: frame counter, screenshot hooks and the memory readout.
+    pub diag: DiagState,
 }
 
 /// One proxy history row flattened for mirroring: `(id, ts, method, host,
-/// port, path, status, req_len, resp_len, mime)`.
+/// port, path, status, req_len, resp_len, mime, item_uuid)`.
 ///
 /// `ts` and `mime` are carried alongside the fields the Logger stores so the
 /// mirroring step stays pure: it never touches `Shared` and can be tested
-/// without a window or a `net::Shared`.
+/// without a window or a `net::Shared`. `item_uuid` is the history item's
+/// F-26 identity: the mirrored Logger row carries the same value, so one
+/// exchange has one identity (design D1, #1317).
 type HistRow = (
     u64,
     u64,
@@ -354,29 +193,10 @@ type HistRow = (
     usize,
     usize,
     String,
+    Option<String>,
 );
 
 impl App {
-    /// While a scan off the UI thread asks for them, keep a stock of
-    /// Collaborator payloads in the engine's pool.
-    fn refill_oob_pool(&mut self) {
-        if !self.shared.oob.is_wanted() {
-            return;
-        }
-        let collab = &mut self.collab_state;
-        self.shared.oob.refill(200, 500, || {
-            let p = collab.generate_payload();
-            (p.token, p.dns_name)
-        });
-    }
-
-    /// Raise the issues proved by Collaborator interactions, every frame
-    /// whatever view is open (it used to run only while the Scanner or
-    /// Dashboard was visible). The matching itself lives in the engine.
-    fn match_oob(&mut self) {
-        scan::match_new_interactions(&self.shared, &self.collab_state);
-    }
-
     /// Mirror proxy history into the Logger, once per history id.
     ///
     /// Rows are copied out under the history lock, the lock is dropped, and
@@ -384,12 +204,12 @@ impl App {
     /// mutex (the proxy thread holds it while appending).
     fn sync_logger(&mut self) {
         // Logger's "Logging on" switch: while off, new traffic is not mirrored.
-        if !self.log_on {
+        if !self.log.on {
             let (len, last) = self.shared.history.stamp();
             if len > 0 {
-                self.log_cursor = len;
-                self.log_cursor_id = last;
-                self.log_seen = self.shared.history.max_id();
+                self.log.cursor = len;
+                self.log.cursor_id = last;
+                self.log.seen = self.shared.history.max_id();
             }
             return;
         }
@@ -401,16 +221,40 @@ impl App {
         let (entries, cursor, cursor_id, _resynced) = self
             .shared
             .history
-            .rows_since(self.log_cursor, self.log_cursor_id);
-        self.log_cursor = cursor;
-        self.log_cursor_id = cursor_id;
+            .rows_since(self.log.cursor, self.log.cursor_id);
+        self.log.cursor = cursor;
+        self.log.cursor_id = cursor_id;
         // Loading a project replaces history with ids that can be lower
         // than what was already mirrored; resync rather than go dark.
-        if self.shared.history.max_id() < self.log_seen {
-            self.log_seen = 0;
+        if self.shared.history.max_id() < self.log.seen {
+            self.log.seen = 0;
         }
         let mut rows: Vec<HistRow> = Vec::new();
+        let capture = self.log.logger.capture.clone();
+        let filtering = capture.capture_enabled && !capture.is_default();
+        let newest = entries.iter().map(|e| e.id).max().unwrap_or(0);
         for e in &entries {
+            // The capture filter: an exchange it turns away never becomes
+            // a row (and is not looked at again: `seen` moves past it).
+            if filtering && e.id > self.log.seen {
+                let mime = response_mime(e);
+                let captured = capture.accepts(&logger::CaptureRow {
+                    tool: "Proxy",
+                    status: &e.status,
+                    mime: &mime,
+                    in_scope: self
+                        .shared
+                        .scope
+                        .lock()
+                        .in_scope_exchange(e.https, &e.host, e.port, &e.path),
+                    parameterized: e.params,
+                    request: &e.req_raw,
+                    response: e.resp_raw.as_deref().unwrap_or_default(),
+                });
+                if !captured {
+                    continue;
+                }
+            }
             rows.push((
                 e.id,
                 e.ts,
@@ -422,11 +266,29 @@ impl App {
                 e.req_raw.len(),
                 e.resp_raw.as_ref().map(|r| r.len()).unwrap_or(e.resp_len),
                 response_mime(e),
+                e.item_uuid.clone(),
             ));
         }
-        mirror_history(&mut self.logger, &mut self.log_seen, &rows);
-        let sent = std::mem::take(&mut *self.shared.tool_log.lock().unwrap());
-        mirror_tool_log(&mut self.logger, sent);
+        mirror_history(&mut self.log.logger, &mut self.log.seen, &rows);
+        self.log.seen = self.log.seen.max(newest);
+        let mut sent = self.shared.ui_events.take_tool_exchanges();
+        if filtering {
+            let scope = self.shared.scope.lock().clone();
+            sent.retain(|t| {
+                capture.accepts(&logger::CaptureRow {
+                    tool: t.tool,
+                    status: &t.status,
+                    mime: &t.mime,
+                    in_scope: scope.in_scope_exchange(t.https, &t.host, t.port, &t.path),
+                    parameterized: t.path.contains('?')
+                        || webprobe_core::util::find_head_end(&t.request)
+                            .is_some_and(|end| end < t.request.len()),
+                    request: &t.request,
+                    response: t.response.as_deref().unwrap_or_default(),
+                })
+            });
+        }
+        mirror_tool_log(&mut self.log.logger, sent);
     }
 }
 
@@ -448,6 +310,8 @@ fn mirror_tool_log(logger: &mut logger::Logger, sent: Vec<net::ToolExchange>) {
             source: t.tool.to_ascii_lowercase(),
             request: Some(t.request),
             response: t.response,
+            timing: t.timing,
+            task: t.task,
             ..Default::default()
         });
     }
@@ -456,7 +320,7 @@ fn mirror_tool_log(logger: &mut logger::Logger, sent: Vec<net::ToolExchange>) {
 /// Append `rows` to `logger` in order, skipping any id at or below `*seen`,
 /// and advance `*seen` to the highest id mirrored. Pure: no locks, no I/O.
 fn mirror_history(logger: &mut logger::Logger, seen: &mut u64, rows: &[HistRow]) {
-    for (id, ts, method, host, port, path, status, req_len, resp_len, mime) in rows {
+    for (id, ts, method, host, port, path, status, req_len, resp_len, mime, item_uuid) in rows {
         if *id <= *seen {
             continue;
         }
@@ -473,6 +337,10 @@ fn mirror_history(logger: &mut logger::Logger, seen: &mut u64, rows: &[HistRow])
             mime: mime.clone(),
             source: "proxy".to_string(),
             hist_id: Some(*id),
+            // F-26 (#1317): one exchange, one identity - the mirrored row
+            // carries the history item's uuid; `push` assigns a fresh one
+            // only when this is `None` (tool rows).
+            item_uuid: item_uuid.clone(),
             ..Default::default() // `push` assigns the logger id
         });
         *seen = (*seen).max(*id);
@@ -501,73 +369,188 @@ fn response_mime(entry: &net::HistEntry) -> String {
 
 /// Project autosave/autoload is on unless WEBPROBE_NO_AUTOSAVE is set (QA
 /// rigs and throwaway sessions).
-fn autosave_enabled() -> bool {
+pub(crate) fn autosave_enabled() -> bool {
     std::env::var_os("WEBPROBE_NO_AUTOSAVE").is_none()
 }
 
-fn autosave_signature(app: &App) -> (usize, usize, usize) {
+/// Save on exit whenever a project is in use, not only when traffic changed.
+/// The count signature below sees history, issues and Repeater content; a
+/// project whose only change is a setting (a scope rule, a TLS pass-through
+/// host) keeps signature (0, 0, 0), so gating the exit save on it silently
+/// dropped that project. With the start chooser still open no project is in
+/// use yet, and a file that failed to load keeps its contents, so neither
+/// writes.
+fn should_save_on_exit(autosave: bool, app: &App) -> bool {
+    // Attached to a team server, the server holds the project: there is
+    // nothing local to save on exit.
+    autosave && !app.proj.chooser.open && !app.proj.load_failed && app.proj.team.is_none()
+}
+
+/// Autosave once a minute when the project changed. While the project file
+/// failed to load the tick is inert: no save is queued, and neither the
+/// timer nor the latched signature moves, so a change made before the next
+/// successful load still autosaves afterwards instead of being swallowed by
+/// a latch.
+fn tick_minute_autosave(app: &mut App) {
+    if autosave_enabled()
+        && !app.proj.load_failed
+        // Attached to a team server, the server holds the project.
+        && app.proj.team.is_none()
+        && app.proj.autosave_at.elapsed() >= std::time::Duration::from_secs(60)
+    {
+        app.proj.autosave_at = std::time::Instant::now();
+        let sig = autosave_signature(app);
+        if sig != app.proj.autosave_sig {
+            app.proj.autosave_sig = sig;
+            project_io::autosave_project(app);
+        }
+    }
+}
+
+fn autosave_signature(app: &App) -> (usize, usize, usize, u64) {
     (
         app.shared.history.len(),
-        app.shared.issues.lock().unwrap().len(),
+        app.shared.issues.lock().len(),
         app.shared
             .repeaters
             .lock()
-            .unwrap()
             .iter()
             .map(|r| r.history.len() + r.request.len())
             .sum(),
+        settings_signature(app),
     )
+}
+
+/// The project settings that can change without any traffic: the target
+/// scope, the streaming-response settings and the HTTP options. A change
+/// to one of them (in Settings, or by an extension's project options
+/// import, #704 item 7 and #705 item 5) is a change the minute autosave
+/// must see, not only the save on exit.
+fn settings_signature(app: &App) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    app.shared.scope.lock().cache_key().hash(&mut h);
+    format!("{:?}", *app.shared.streaming().lock()).hash(&mut h);
+    format!(
+        "{:?}",
+        webprobe_core::scan_config::http_options(&app.shared)
+    )
+    .hash(&mut h);
+    // #941: WebSocket match and replace rules and their scope flag are
+    // edited on Proxy > Match and replace, outside the Settings dialog, so
+    // nothing else checkpoints them.
+    format!("{:?}", app.shared.ws.rules.lock().rules()).hash(&mut h);
+    // The HTTP rules and their scope flag sit on the same tab (#939).
+    format!("{:?}", app.shared.mr.request.lock().rules()).hash(&mut h);
+    format!("{:?}", app.shared.mr.response.lock().rules()).hash(&mut h);
+    webprobe_core::net::mr_in_scope_only(&app.shared).hash(&mut h);
+    {
+        let oos = webprobe_core::net::out_of_scope_requests(&app.shared);
+        (oos.drop_all, oos.scope.key(), oos.custom.cache_key()).hash(&mut h);
+    }
+    app.shared
+        .ws
+        .rules_in_scope_only
+        .load(std::sync::atomic::Ordering::SeqCst)
+        .hash(&mut h);
+    h.finish()
 }
 
 impl eframe::App for App {
     fn raw_input_hook(&mut self, ctx: &egui::Context, raw_input: &mut egui::RawInput) {
-        self.mcp.inject(ctx, raw_input);
+        self.diag.mcp.inject(ctx, raw_input);
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         // Held messages (HTTP and WebSocket) go on as they are: no proxy
         // thread stays blocked waiting for a verdict.
         webprobe_core::net::intercept_release_all(&self.shared, false);
-        tools::close_launched_browsers(&self.shared);
-        if autosave_enabled() && autosave_signature(self) != (0, 0, 0) {
-            tools::save_project(self, true);
+        crate::browser_launch_task::wait_for_pending_launch(&self.shared);
+        browser_launch::close_launched_browsers(&self.shared);
+        // A background save still writing finishes first: the process must
+        // not end in the middle of it, nor race the save below (AR-06).
+        webprobe_core::util::wait_for_workers(
+            |name| name == "project-save",
+            std::time::Duration::from_secs(10),
+        );
+        if should_save_on_exit(autosave_enabled(), self) {
+            let _ = project_io::save_project(self, true);
         }
+        // #881: extensions unload while the app is still up (after the save
+        // above, which collects their data), so their unloading handlers
+        // run, as when Burp exits.
+        webprobe_core::ext_store::unload_all(&self.shared);
         recovery::shutdown(self);
     }
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = &ui.ctx().clone();
-        self.mcp.begin_frame();
+        self.diag.mcp.begin_frame();
         // SIGTERM / SIGINT: close through the normal path, so on_exit saves
         // the project and the next start shows no crash-recovery prompt.
         if TERMINATE.load(Ordering::SeqCst) {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         }
         theme::apply_current(ctx);
+        // Montoya project(): the extension bridge learns which file is open.
+        webprobe_core::ext_calls::set_open_project(&self.shared, &self.proj.path);
         // Autosave once a minute when the project changed.
-        if autosave_enabled() && self.autosave_at.elapsed() >= std::time::Duration::from_secs(60) {
-            self.autosave_at = std::time::Instant::now();
-            let sig = autosave_signature(self);
-            if sig != self.autosave_sig {
-                self.autosave_sig = sig;
-                tools::autosave_project(self);
+        tick_minute_autosave(self);
+        // A project being read for Open: switch over when it is ready, and
+        // keep looking while it is not.
+        if project_start::poll_opening(self) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(50));
+        }
+        // Montoya project options: apply an extension's Repeater import,
+        // then mirror Repeater's settings for the next export (#633).
+        {
+            let slot = webprobe_core::burp_config::repeater_state(&self.shared);
+            if let Some(imported) = slot.imported.lock().take() {
+                self.rops.apply_options(&imported);
+            }
+            *slot.current.lock() = self.rops.options_snapshot();
+            // The same for Sequencer's options.
+            let slot = webprobe_core::burp_config::sequencer_state(&self.shared);
+            if let Some(imported) = slot.imported.lock().take() {
+                self.sequencer.settings = imported.settings;
+                self.sequencer.ignore_abnormal = imported.ignore_abnormal_length_tokens;
+            }
+            let mirrored = webprobe_core::burp_config::SequencerOptions {
+                settings: self.sequencer.settings.clone(),
+                ignore_abnormal_length_tokens: self.sequencer.ignore_abnormal,
+            };
+            let mut current = slot.current.lock();
+            if *current != mirrored {
+                *current = mirrored;
             }
         }
-        tools::drain_save_results(self);
+        if team_ui::poll(self) {
+            ctx.request_repaint();
+        }
+        project_io::drain_save_results(self);
         tools::drain_tool_sends(self);
         intruder_ui::poll_preparing(self);
-        feedback::drain(&mut self.toasts);
-        self.toasts.tick(std::time::Instant::now());
+        for text in crate::ext_menu::drain_status() {
+            feedback::toast(feedback::Level::Info, text);
+        }
+        feedback::drain(&mut self.shell.toasts);
+        self.shell.toasts.tick(std::time::Instant::now());
         // Mirror new proxy traffic before drawing, so the Logger view and the
         // history table show the same frame's entries.
         self.sync_logger();
-        self.refill_oob_pool();
-        self.match_oob();
+        // Collaborator refill and interaction matching run on the
+        // collaborator-pump thread, not here. A minimized window does not
+        // repaint, and a scan would otherwise skip its out-of-band probes.
         ui::show(self, ui);
-        self.toasts.show(ctx);
+        // #1253: the attack history's results windows and the close dialog,
+        // over whichever tab is shown.
+        intruder_history::show(self, ctx);
+        // F-21: an unanswered AI consent question, over whichever tab is shown.
+        extensions_ui::show_ai_consent(self, ctx);
+        self.shell.toasts.show(ctx);
         // After the UI: frame-time stats cover the whole build, highlights
         // draw on top.
-        self.mcp.frame(ctx);
+        self.diag.mcp.frame(ctx);
 
         // Poll background state (proxy traffic, scans, Repeater) five times a
         // second instead of redrawing flat out: continuous repaint under the
@@ -577,23 +560,25 @@ impl eframe::App for App {
         // a notice arrives (Shared::set_waker), so idle redraws are rare: once
         // a second for the clock and memory gauge, or five times a second
         // while a tool is working and its progress should move.
-        if !self.waker_installed {
+        if !self.diag.waker_installed {
             let c = ctx.clone();
             self.shared.set_waker(Arc::new(move || c.request_repaint()));
             let c = ctx.clone();
             notice::set_waker(Arc::new(move || c.request_repaint()));
-            self.waker_installed = true;
+            self.diag.waker_installed = true;
         }
         // Live proxy traffic counts as busy: Shared::wake coalesces bursts,
         // so the events at the tail of a burst rely on the periodic repaint;
         // the busy cadence (200 ms) shows them promptly instead of the idle
         // one (1 s).
-        let messages = self.shared.messages.load(Ordering::SeqCst);
-        let fresh_traffic = messages != self.last_messages;
-        self.last_messages = messages;
+        let messages = self.shared.conn.messages.load(Ordering::SeqCst);
+        let fresh_traffic = messages != self.diag.last_messages;
+        self.diag.last_messages = messages;
         let busy = self.shared.scan.is_busy()
             || self.shared.rep.is_busy()
             || crate::intruder_ui::is_running(self)
+            || self.intr.parked_running()
+            || self.dash.attacks.any_running()
             || fresh_traffic
             || self
                 .sequencer
@@ -608,10 +593,10 @@ impl eframe::App for App {
 
         // Optional self test: route one request through our own proxy so the
         // passive-audit pipeline can be exercised in screenshot runs.
-        if !self.selftest_done && self.frames >= 5 {
-            self.selftest_done = true;
+        if !self.diag.selftest_done && self.diag.frames >= 5 {
+            self.diag.selftest_done = true;
             if let Ok(url) = std::env::var("WEBPROBE_SELFTEST") {
-                let port = self.shared.proxy_port.load(Ordering::SeqCst);
+                let port = self.shared.listen.proxy_port.load(Ordering::SeqCst);
                 let sh = self.shared.clone();
                 webprobe_core::util::spawn_contained("main", move || {
                     // absolute-form request through the proxy; the Host header carries the authority
@@ -628,7 +613,7 @@ impl eframe::App for App {
                             out.len()
                         ));
                         // verify a request rule was applied if one was preloaded
-                        if !sh.mr_request.lock().unwrap().is_empty() {
+                        if !sh.mr.request.lock().is_empty() {
                             std::thread::sleep(std::time::Duration::from_millis(500));
                             let hit = sh
                                 .history
@@ -661,26 +646,26 @@ impl eframe::App for App {
             }
         }
 
-        if let Some(path) = self.screenshot.clone() {
-            self.frames += 1;
-            if self.frames == 100 && !self.shot_added {
+        if let Some(path) = self.diag.screenshot.clone() {
+            self.diag.frames += 1;
+            if self.diag.frames == 100 && !self.diag.shot_added {
                 // paint callback runs while the frame's own framebuffer still holds the image
                 let rect = ctx.viewport_rect();
                 let done = Arc::new(Mutex::new(false));
-                self.grab_done = Some(done.clone());
+                self.diag.grab_done = Some(done.clone());
                 schedule_grab(ctx, &path, rect, done);
-                self.shot_added = true;
+                self.diag.shot_added = true;
             }
-            if self.shot_added {
+            if self.diag.shot_added {
                 let mut finished = false;
-                if let Some(done) = &self.grab_done {
-                    finished = *done.lock().unwrap();
+                if let Some(done) = &self.diag.grab_done {
+                    finished = *done.lock();
                 }
-                if !finished && self.frames > 400 {
+                if !finished && self.diag.frames > 400 {
                     tracing::warn!(target: "webprobe", event_code = "ui.screenshot.timeout", "Screenshot paint callback timed out");
                 }
-                if finished || self.frames > 400 {
-                    self.saved = finished;
+                if finished || self.diag.frames > 400 {
+                    self.proj.saved = finished;
                     ctx.send_viewport_cmd(ViewportCommand::Close);
                 }
             }
@@ -710,6 +695,16 @@ pub fn send_internal_probe(port: u16, request: &[u8]) -> Vec<u8> {
     out
 }
 
+/// RGBA byte count for a GL viewport grab. `None` when `w` or `h` is not
+/// positive, or when `w * h * 4` does not fit in `usize`: a minimized window
+/// reports a zero or negative size, and casting that to `usize` would wrap.
+fn gl_grab(w: i32, h: i32) -> Option<usize> {
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    (w as usize).checked_mul(h as usize)?.checked_mul(4)
+}
+
 fn schedule_grab(
     ctx: &egui::Context,
     path: &std::path::Path,
@@ -728,9 +723,14 @@ fn schedule_grab(
         let ppp = info.pixels_per_point;
         let w = ((info.viewport.width()) * ppp).round() as i32;
         let h = ((info.viewport.height()) * ppp).round() as i32;
+        let Some(nbytes) = gl_grab(w, h) else {
+            *done.lock() = false;
+            return;
+        };
+        let stride = nbytes / h as usize;
         let ok = unsafe {
             gl.flush();
-            let mut pixels = vec![0u8; w as usize * h as usize * 4];
+            let mut pixels = vec![0u8; nbytes];
             gl.read_pixels(
                 0,
                 0,
@@ -741,7 +741,6 @@ fn schedule_grab(
                 eframe::glow::PixelPackData::Slice(Some(&mut pixels)),
             );
             // flip rows (GL reads bottom-up) and force opaque alpha if the surface has none
-            let stride = w as usize * 4;
             let mut flipped = pixels.clone();
             for y in 0..h as usize {
                 let (dst, src) = (y * stride, (h as usize - 1 - y) * stride);
@@ -758,7 +757,7 @@ fn schedule_grab(
                 _ => false,
             }
         };
-        *done.lock().unwrap() = ok;
+        *done.lock() = ok;
     });
     painter.add(egui::PaintCallback {
         rect,
@@ -772,201 +771,40 @@ impl App {
     /// project path, Collaborator ports, QA hooks) afterwards; tests build
     /// an `App` the same way.
     pub fn new(shared: Arc<net::Shared>) -> Self {
-        let port_txt = shared.proxy_port.load(Ordering::SeqCst).to_string();
+        let port_txt = shared.listen.proxy_port.load(Ordering::SeqCst).to_string();
+        let collab_state = collab_runtime::SharedCollaborator::start(Arc::clone(&shared));
         App {
             bambdas: bambda_ui::State::default(),
             shared,
-            logger: logger::Logger::new(5000),
-            log_filter: logger::LogQuery::default(),
-            log_seen: 0,
-            log_cursor: 0,
-            log_cursor_id: 0,
-            last_messages: 0,
-            log_sel: None,
-            org_sel: None,
-            org_coll: 0,
-            intr_sub: 0,
-            intercept_fwd_all: false,
-            intercept_drop_all: false,
-            ws_sel: None,
             tab: ui::Tab::Dashboard,
-            proxy_sub: std::env::var("WEBPROBE_PROXY_SUB")
-                .ok()
-                .and_then(|v| v.trim().parse::<usize>().ok())
-                .map(|v| v.min(4))
-                .unwrap_or(1),
-            // QA hook: WEBPROBE_SELECT_ID=<id> preselects a row so the selected-row
-            // highlight can be inspected without a pointer.
-            history_sel: std::env::var("WEBPROBE_SELECT_ID")
-                .ok()
-                .and_then(|v| v.trim().parse().ok()),
-            history_multi: table::MultiSelect::default(),
-            waker_installed: false,
-            mcp: mcp_hook::Mcp::start(),
-            split_detail: 260.0,
-            map_split: 0.24,
-            target_host_sel: None,
-            target_hosts: Vec::new(),
-            target_items: Vec::new(),
-            map_cache_len: usize::MAX,
             // Proxy history opens newest-first, like Burp's HTTP history.
-            hist_table: table::TableState {
-                sort_col: 0,
-                sort_asc: false,
-                ..Default::default()
-            },
-            hist_filter: history_filter::HistoryFilter::default(),
-            hist_cache: Arc::new(Vec::new()),
-            hist_cache_len: 0,
-            hist_cache_key: String::new(),
-            hist_cache_truncated: false,
-            scan_table: table::TableState::new(),
-            intr_table: table::TableState::new(),
-            target_table: table::TableState::new(),
-            toasts: feedback::Toasts::new(),
-            shortcuts: shortcuts::Shortcuts::load(),
-            palette: shortcuts::Palette {
-                open: false,
-                query: String::new(),
-                sel: 0,
-            },
-            hotkey_capture: None,
-            hotkey_notice: None,
-            settings_open: false,
-            settings_help: ui::SettingsPane::Appearance,
-            onboarding_hidden: false,
-            intercept_edit: String::new(),
-            detail_sub: 0,
-            req_pane: msgpane::PaneState::default(),
-            resp_pane: msgpane::PaneState::default(),
-            issue_tab: 0,
-            issue_pane: msgpane::PaneState::default(),
-            issue_filter: issue_view::IssueFilter::default(),
-            insp_state: msgpane::InspectorState::default(),
-            dock_sel: 0,
             ai: ai::AiChat::default(),
-            browser_url: None,
-            csrf_poc: None,
-            hist_window_open: false,
-            hist_window_filter: String::new(),
-            hist_window_table: table::TableState::default(),
-            ext_sub: 0,
-            ext_sel: None,
-            ext_table: table::TableState::default(),
-            ext_detail: 0,
-            ext_add_open: false,
-            ext_add_path: String::new(),
-            ext_add_kind: webprobe_core::ext_store::Kind::Process,
-            ext_loading: Default::default(),
-            ext_add_done: Default::default(),
-            ext_tab_busy: Default::default(),
-            bcheck_load_path: String::new(),
-            bcheck_ui_cache: Default::default(),
-            ext_tab_at: 0.0,
-            intercept_cur: None,
-            intercept_text: String::new(),
-            intercept_pane: msgpane::PaneState {
-                view: 1,
-                ..Default::default()
-            },
-            log_on: true,
-            log_table: table::TableState::default(),
-            log_req_pane: msgpane::PaneState::default(),
-            log_resp_pane: msgpane::PaneState::default(),
-            org_search: String::new(),
-            org_table: table::TableState::default(),
-            org_req_pane: msgpane::PaneState::default(),
-            org_resp_pane: msgpane::PaneState::default(),
-            org_tab: 0,
-            org_tab_coll: u64::MAX,
-            org_renaming: None,
-            org_rename_buf: String::new(),
-            org_rename_modal: None,
-            org_delete_modal: None,
-            org_share_modal: None,
-            intr_target: String::new(),
-            intr_update_host: true,
-            intr_pane: msgpane::PaneState {
-                view: 1,
-                ..Default::default()
-            },
-            intr_dock: 0,
-            intr_set_sel: 0,
-            intr_add: String::new(),
-            intr_load_path: String::new(),
-            intr_paste_pending: false,
-            intr_results_open: false,
-            intr_attack_no: 0,
-            intr_row_sel: None,
-            intr_res_req_pane: msgpane::PaneState::default(),
-            intr_res_resp_pane: msgpane::PaneState::default(),
-            intr_x: intruder_ui::IntruderExtra::default(),
-            target_sub: 0,
-            target_view: 0,
-            target_node: None,
-            site_filter: site_map::SiteFilter::default(),
-            site_cache: Arc::new((Vec::new(), Vec::new(), Vec::new())),
-            site_cache_key: String::new(),
-            site_tree: Default::default(),
-            site_tree_key: String::new(),
-            site_rows: Default::default(),
-            site_rows_key: String::new(),
-            target_entry: None,
-            site_req_pane: msgpane::PaneState::default(),
-            site_resp_pane: msgpane::PaneState::default(),
-            dash_task: 1,
-            dash_sub: 0,
-            dash_search: String::new(),
-            dash_items_table: table::TableState::default(),
-            new_scan_open: false,
-            new_scan_urls: String::new(),
-            new_scan_type: 0,
-            scan_lib: Default::default(),
-            search_open: false,
-            event_log_open: false,
-            event_log_table: table::TableState::default(),
-            mem: (0.0, 0.0),
-            mem_at: None,
-            detail_view: 0,
-            scan_sel: None,
+            // WEBPROBE_EXT_PAGE=<index> opens that Extensions sub-page at
+            // start (scripted runs and screenshots, like WEBPROBE_TAB).
             // Burp starts with no Intruder request (its "To get started" state).
-            intr_req: String::new(),
-            intr_https: false,
-            intr_payloads: "admin\n' OR 1=1--\ntest".to_string(),
-            intr_attack: intruder::AttackType::Sniper,
-            intr_sets: vec![String::new()],
-            intr_sources: Vec::new(),
-            intr_ext_proc: Vec::new(),
-            scope_only: false,
-            comparer_state: analysis::ComparerState::default(),
-            search_query: String::new(),
-            search_case: false,
-            search_results: Vec::new(),
-            project_path: "webprobe-project.json".to_string(),
-            project_status: String::new(),
-            chooser: project_start::Chooser::default(),
-            autosave_at: std::time::Instant::now(),
-            autosave_sig: (0, 0, 0),
-            collab_state: collaborator::CollaboratorState::new(),
-            macro_name: "Macro 1".to_string(),
-            // Empty: a prefilled example host would get real traffic from Test macro.
-            macro_request: String::new(),
+            collab_state,
             rops: repeater_ops::State::default(),
-            port_txt,
-            frames: 0,
-            saved: false,
-            shot_added: false,
-            selftest_done: false,
-            grab_done: None,
-            screenshot: None,
             eng: engagement::State::default(),
             repeater: tool_state::RepeaterState::default(),
-            rep_groups: Vec::new(),
-            rep_group_dialog: None,
-            rep_group_send: None,
             comparer: tool_state::ComparerState::default(),
             decoder: tool_state::DecoderState::default(),
             sequencer: tool_state::SequencerState::default(),
+            log: LogView::default(),
+            org: OrgView::default(),
+            intr: IntruderView::default(),
+            ext: ExtView::default(),
+            target: TargetView::default(),
+            hist: HistView::default(),
+            dash: DashView::default(),
+            search: SearchView::default(),
+            icpt: InterceptView::default(),
+            shell: ShellState {
+                port_txt,
+                ..ShellState::default()
+            },
+            detail: DetailView::default(),
+            proj: ProjectView::default(),
+            diag: DiagState::default(),
         }
     }
 }
@@ -974,59 +812,6 @@ impl App {
 /// Set by SIGTERM / SIGINT (see `main`); the next frame closes the window.
 static TERMINATE: std::sync::LazyLock<Arc<std::sync::atomic::AtomicBool>> =
     std::sync::LazyLock::new(Default::default);
-
-/// All extension startup paths share this gate, including development hooks.
-/// The injected environment reader keeps the disabled-path test free of global
-/// environment mutation and proves that no startup source is inspected.
-fn load_startup_extensions(
-    shared: &Arc<net::Shared>,
-    disable_extensions: bool,
-    env: impl Fn(&str) -> Option<String>,
-) {
-    if disable_extensions {
-        return;
-    }
-    // Test hook: register the built-in example extension, e.g. WEBPROBE_EXT_TEST=1
-    if env("WEBPROBE_EXT_TEST").is_some() {
-        ext_host::with_host(shared, |h| {
-            h.extensions.push(ext_host::LoadedExtension::new(
-                ext_host::ExampleHeaderExtension,
-            ));
-        });
-        shared.log("Registered example extension: Example header add (ProxyRequestHandler)");
-    }
-    // Path B: load a real Montoya .jar extension through the sidecar JVM,
-    // e.g. WEBPROBE_EXT_JAR=app/sidecar/demo-ext/demo-ext.jar
-    if let Some(ext_jar) = env("WEBPROBE_EXT_JAR") {
-        let opts = ext_host::SidecarOptions {
-            startup: true,
-            ..ext_host::SidecarOptions::for_this_session()
-        };
-        match ext_host::JavaSidecar::spawn_opts(
-            &ext_jar,
-            Some(webprobe_core::ext_calls::host_link(shared)),
-            opts,
-        ) {
-            Ok(sidecar) => {
-                shared.log(&format!(
-                    "Sidecar JVM loaded Montoya extension: {} ({})",
-                    sidecar.extension_name(),
-                    sidecar.hooks_registered()
-                ));
-                ext_host::with_host(shared, |h| {
-                    h.extensions.push(ext_host::LoadedExtension::new(sidecar));
-                });
-            }
-            Err(e) => shared.log(&format!("Sidecar JVM failed to load {ext_jar}: {e}")),
-        }
-    }
-    // Extensions the user installed earlier (Extensions > Installed), loaded
-    // in the background. Burp's --disable-extensions skips them, and so does
-    // WEBPROBE_NO_EXTENSIONS=1 (QA runs).
-    if env("WEBPROBE_NO_EXTENSIONS").is_none() {
-        webprobe_core::ext_store::load_all(shared);
-    }
-}
 
 fn startup_settings_pane(value: &str) -> ui::SettingsPane {
     match value {
@@ -1037,11 +822,62 @@ fn startup_settings_pane(value: &str) -> ui::SettingsPane {
     }
 }
 
+/// Whether `--project-file` names a usable project: an existing file, or a
+/// new one in an existing folder (Burp creates the file).
+fn project_file_usable(path: &std::path::Path) -> Result<(), &'static str> {
+    if path.is_file() {
+        return Ok(());
+    }
+    if path.exists() {
+        return Err("not a file");
+    }
+    let parent = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => std::path::Path::new("."),
+    };
+    if parent.is_dir() {
+        Ok(())
+    } else {
+        Err("its folder does not exist")
+    }
+}
+
+/// #1313: whether the desktop app starts with task execution paused: yes,
+/// as Burp 2026.11.3 does, unless `--unpause-spider-and-scanner` was given or
+/// the run is scripted.
+fn start_paused(unpause_flag: bool, scripted: bool) -> bool {
+    !unpause_flag && !scripted
+}
+
 fn startup_chooser_allowed(autosave: bool, project_file: Option<&str>) -> bool {
     autosave && project_file.is_none()
 }
 
+/// `--help`, laid out as Burp 2026.7's (`burpsuite.jar --help`): Burp's
+/// flags in Burp's order with what each does in WebProbe, then WebProbe's
+/// own (F-11, #1305).
+pub(crate) const USAGE: &str = "Usage:
+--help                            Print this message
+--version                         Print version details
+--disable-extensions              Prevent loading of extensions on startup
+--diagnostics                     Print diagnostic information
+--use-defaults                    Start with default settings (the saved hotkeys are not read)
+--collaborator-server             Not supported: WebProbe does not run a Collaborator server
+--collaborator-config             Not supported: WebProbe does not run a Collaborator server
+--data-dir                        Specify data directory
+--project-file                    Open the specified project file
+--config-file                     Load the specified project configuration file(s); this option may be repeated to load multiple files
+--user-config-file                Load the specified user configuration file(s); this option may be repeated to load multiple files
+--auto-repair                     Accepted and ignored; WebProbe does not repair project files
+--unpause-spider-and-scanner      Start with task execution running (by default it starts paused, as in Burp)
+--disable-auto-update             Accepted; WebProbe has no auto update
+--temporary-project               Start a temporary project: nothing is saved or restored
+--screenshot                      Draw about 120 frames without taking focus, save the window as the given PNG file and exit
+";
+
 fn main() {
+    // #1191: Script-mode match and replace rules run through the sidecar.
+    webprobe_core::mr_script::install();
     // Environment mutation precedes diagnostics, signal setup and worker/window libraries.
     gl_env::apply();
     webprobe_core::diagnostics::init_stderr();
@@ -1071,14 +907,16 @@ fn main() {
     // Burp's command line flags (R-15): --project-file FILE opens that
     // project, --config-file FILE applies project options JSON and
     // --user-config-file FILE user options JSON (both repeatable, last
-    // wins), --unpause-spider-and-scanner is accepted for parity,
+    // wins), --unpause-spider-and-scanner starts task execution running,
     // --version / --help print and exit.
     let mut project_file: Option<String> = None;
     let mut config_files: Vec<String> = Vec::new();
     let mut user_config_files: Vec<String> = Vec::new();
     let mut disable_extensions = false;
     let mut diagnostics = false;
-    let args: Vec<String> = std::env::args().collect();
+    let mut unpause = false;
+    // Burp writes `--project-file=FILE`; both spellings are accepted.
+    let args: Vec<String> = webprobe_core::util::split_flag_values(std::env::args());
     let mut i = 1;
     while i < args.len() {
         match args[i].as_str() {
@@ -1104,7 +942,35 @@ fn main() {
                 }
                 i += 2;
             }
-            "--unpause-spider-and-scanner" => i += 1,
+            "--unpause-spider-and-scanner" => {
+                unpause = true;
+                i += 1;
+            }
+            // F-11: Burp's other flags. WebProbe has no updater, so there
+            // is nothing to suppress.
+            "--disable-auto-update" => i += 1,
+            "--use-defaults" => {
+                // Start with default settings: the user-level settings
+                // WebProbe keeps (the hotkeys file) are not read. The
+                // previous session's autosave is left alone, so nothing a
+                // later autosave writes can replace it.
+                // SAFETY: no worker threads exist yet; gl_env ran first.
+                unsafe { std::env::set_var("WEBPROBE_USE_DEFAULTS", "1") };
+                i += 1;
+            }
+            "--auto-repair" => {
+                eprintln!(
+                    "--auto-repair: accepted and ignored; WebProbe does not repair project files (a file that cannot be read is reported when it opens)"
+                );
+                i += 1;
+            }
+            "--collaborator-server" | "--collaborator-config" => {
+                eprintln!(
+                    "{}: WebProbe does not run a Collaborator server. Point WebProbe at a Burp Collaborator server or an interactsh server instead (Project options > Collaborator, or webprobe-headless --collaborator SERVER).",
+                    args[i]
+                );
+                std::process::exit(2);
+            }
             "--disable-extensions" => {
                 disable_extensions = true;
                 i += 1;
@@ -1135,9 +1001,7 @@ fn main() {
                 return;
             }
             "--help" => {
-                println!(
-                    "usage: webprobe [--project-file FILE] [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--disable-extensions] [--temporary-project] [--data-dir DIR] [--diagnostics] [--screenshot FILE]"
-                );
+                print!("{USAGE}");
                 return;
             }
             _ => i += 1,
@@ -1152,16 +1016,19 @@ fn main() {
         );
         return;
     }
+    // As Burp, a project file that does not exist yet is created (its
+    // folder must exist); a directory or an unreachable folder is refused.
     if let Some(f) = &project_file
-        && !std::path::Path::new(f).is_file()
+        && let Err(why) = project_file_usable(std::path::Path::new(f))
     {
-        eprintln!("could not open project file {f}");
+        eprintln!("could not open project file {f}: {why}");
         std::process::exit(1);
     }
     // Read and merge the config JSONs (notes name files and sections only;
     // API keys are never logged). Scan-configuration keys go through R-11's
     // model: each --config-file is one library entry, overlaid in order.
     let mut listener = burp_config::ProxyListener::default();
+    let mut http = burp_config::HttpOptions::default();
     let mut api = burp_config::ApiConfig::default();
     let mut scan_configs: Vec<webprobe_core::scan_library::LibraryConfig> = Vec::new();
     let read_config = |path: &str| -> String {
@@ -1170,16 +1037,74 @@ fn main() {
             std::process::exit(1);
         })
     };
+    // Whether a --config-file named http.http2.enable_http2: only then does
+    // it override the value a restored project saved.
+    let mut http_explicit = false;
+    // `target.scope` of the last --config-file that has one.
+    let mut config_scope: Option<net::ScopeRules> = None;
+    let mut config_oos: Option<net::OutOfScopeRequests> = None;
+    let mut config_timeouts: Option<webprobe_core::dns::Timeouts> = None;
+    let mut config_hostnames: Option<Vec<webprobe_core::dns::HostnameOverride>> = None;
+    let mut config_logging: Option<webprobe_core::traffic_log::TrafficLogging> = None;
+    let mut config_redirections: Option<net::Redirections> = None;
+    // Platform authentication from --config-file, and after it from
+    // --user-config-file: put in force again once a project is restored.
+    let mut config_platform_auth: Option<net::platform_auth::PlatformAuth> = None;
+    let mut config_tls_negotiation: Option<webprobe_core::tls::TlsNegotiation> = None;
+    // --config-file's client TLS certificates, resolved now (a file that
+    // cannot be used notes itself and is skipped, like the other config
+    // keys) and put in front of the project's after the restore.
+    let mut config_client_certs: Vec<net::ClientCertRule> = Vec::new();
     for f in &config_files {
         let text = read_config(f);
         let json: serde_json::Value = serde_json::from_str(&text).unwrap_or_else(|e| {
             eprintln!("{f}: not a JSON object: {e}");
             std::process::exit(1);
         });
+        http_explicit |= json.pointer("/http/http2/enable_http2").is_some();
         let mut notes = Vec::new();
-        burp_config::apply_project_options(&json, &mut listener, &mut notes);
+        burp_config::apply_project_options(&json, &mut listener, &mut http, &mut notes);
+        if let Some(scope) = burp_config::scope_from_options(&json, &mut notes) {
+            config_scope = Some(scope);
+        }
+        if let Some(oos) = burp_config::out_of_scope_from_options(&json, &mut notes) {
+            config_oos = Some(oos);
+        }
+        if let Some(t) = burp_config::timeouts_from_options(&json, &mut notes) {
+            config_timeouts = Some(t);
+        }
+        if let Some(rows) = burp_config::hostname_resolution_from_options(&json, &mut notes) {
+            config_hostnames = Some(rows);
+        }
+        if let Some(l) = burp_config::traffic_logging_from_options(&json, &mut notes) {
+            config_logging = Some(l);
+        }
+        if let Some(r) = burp_config::redirections_from_options(&json, &mut notes) {
+            config_redirections = Some(r);
+        }
+        if let Some(a) = burp_config::platform_auth_from_options(&json, &mut notes) {
+            config_platform_auth = Some(a);
+        }
+        if let Some(n) = burp_config::tls_negotiation_from_options(&json, &mut notes) {
+            config_tls_negotiation = Some(n);
+        }
         for n in notes {
             eprintln!("{f}: {n}");
+        }
+        for cf in burp_config::client_cert_files(&json) {
+            for host in &cf.hosts {
+                match net::ClientCertRule::from_files(
+                    host,
+                    &cf.certificate_file,
+                    &cf.private_key_file,
+                    &cf.password,
+                ) {
+                    Ok(rule) => config_client_certs.push(rule),
+                    Err(e) => {
+                        eprintln!("{f}: client certificate for {host} not imported: {e}")
+                    }
+                }
+            }
         }
         match webprobe_core::scan_library::parse_config(f, text.as_bytes(), false) {
             Ok(mut c) => {
@@ -1203,48 +1128,157 @@ fn main() {
         }
     }
 
-    // The scanner registers its hooks so net's live crawl / passive audit
-    // work without net naming scan (issue #38).
-    webprobe_core::scan::register_scan_hooks();
-    webprobe_core::scan::register_task_ops();
-    webprobe_core::scan::register_type_checks();
-    webprobe_core::headless::register_browser_crawl();
+    // One registration call for every seam between the engine and this
+    // front end (AR-10): scanner hooks, task operations, check catalogue and
+    // the browser crawl driver.
+    webprobe_core::register_runtime();
+    #[cfg(feature = "agent")]
+    webprobe_report::agent_tools::register();
     let shared = net::Shared::new();
+    // Upstream and SOCKS proxies from `--user-config-file` need `shared`.
+    for f in &user_config_files {
+        if let Ok(json) = serde_json::from_str::<serde_json::Value>(&read_config(f)) {
+            let mut notes = Vec::new();
+            burp_config::apply_user_connections(&json, &shared, &mut notes);
+            if let Some(a) = burp_config::platform_auth_from_options(&json, &mut Vec::new()) {
+                config_platform_auth = Some(a);
+            }
+            for n in notes {
+                eprintln!("{f}: {n}");
+            }
+        }
+    }
+    // A project options file's own upstream and SOCKS proxies (its
+    // `use_user_options` false) win over the user options, as in Burp.
+    // Applied again after a project restored at startup, which brings its
+    // own upstream settings.
+    let apply_config_connections = |shared: &net::Shared| -> bool {
+        let mut any = false;
+        for f in &config_files {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&read_config(f)) {
+                let mut notes = Vec::new();
+                if burp_config::apply_project_connections(&json, shared, &mut notes) {
+                    any = true;
+                    eprintln!("{f}: applied the project's upstream proxy settings");
+                }
+                for n in notes {
+                    eprintln!("{f}: {n}");
+                }
+            }
+        }
+        any
+    };
+    let config_connections_applied = apply_config_connections(&shared);
+    // A config file's proxy message handling (interception and match and
+    // replace rules, response modification, the miscellaneous switches,
+    // streaming responses, macros, the cookie jar's tools), as the
+    // headless binary applies it. Applied again after a restore.
+    let apply_config_messages = |shared: &net::Shared| {
+        for f in &config_files {
+            if let Ok(json) = serde_json::from_str::<serde_json::Value>(&read_config(f)) {
+                let mut notes = Vec::new();
+                let applied = burp_config::apply_proxy_message_options(&json, shared, &mut notes);
+                if !applied.is_empty() {
+                    eprintln!("{f}: applied {}", applied.join(", "));
+                }
+                for n in notes {
+                    eprintln!("{f}: {n}");
+                }
+            }
+        }
+    };
+    apply_config_messages(&shared);
+    // #690: built with the `keychain` feature, the desktop keeps
+    // client-certificate keys in the OS keychain (project files carry the
+    // reference). Default builds and the headless binary keep the
+    // in-memory store: a restart takes the "supply the key again" path.
+    #[cfg(feature = "keychain")]
+    webprobe_core::keystore::set_key_store(std::sync::Arc::new(
+        webprobe_core::keystore::OsKeyStore,
+    ));
     if let Some(p) = std::env::var("WEBPROBE_PORT")
         .ok()
         .and_then(|v| v.trim().parse::<u16>().ok())
     {
-        shared.proxy_port.store(p, Ordering::SeqCst);
+        shared.listen.proxy_port.store(p, Ordering::SeqCst);
     }
     if std::env::var("WEBPROBE_INTERCEPT").as_deref() == Ok("1") {
-        shared.intercept_on.store(true, Ordering::SeqCst);
+        shared.intercept.on.store(true, Ordering::SeqCst);
     }
     // --config-file's proxy listener wins over WEBPROBE_PORT (the later,
     // explicit source). A disabled listener only notes itself: the desktop
     // listener toggle is the UI for it.
     if !config_files.is_empty() {
-        shared.proxy_port.store(listener.port, Ordering::SeqCst);
+        shared
+            .listen
+            .proxy_port
+            .store(listener.port, Ordering::SeqCst);
+        webprobe_core::scan_config::apply_http_options(&shared, &http);
+        if let Some(scope) = config_scope.clone() {
+            *shared.scope.lock() = scope;
+        }
+        if let Some(oos) = config_oos.clone() {
+            net::set_out_of_scope_requests(&shared, oos);
+        }
+        if let Some(t) = config_timeouts {
+            webprobe_core::dns::set_project_timeouts(t);
+        }
+        if let Some(rows) = config_hostnames.clone() {
+            webprobe_core::dns::set_hostname_overrides(rows);
+        }
+        if let Some(logging) = config_logging.clone() {
+            webprobe_core::traffic_log::set(&shared, logging);
+        }
+        if let Some(r) = config_redirections {
+            net::set_redirections(&shared, r);
+        }
+        if let Some(a) = config_platform_auth.clone() {
+            net::platform_auth::set(&shared, a);
+        }
+        if let Some(n) = config_tls_negotiation.clone()
+            && let Err(e) = net::set_tls_negotiation(&shared, n)
+        {
+            // Asked to narrow TLS and unable to: do not run wider than
+            // asked (the headless commands do the same).
+            eprintln!("--config-file: ssl.negotiation: {e}");
+            std::process::exit(1);
+        }
         if !listener.running {
             eprintln!("note: proxy listener disabled by configuration");
         }
     }
     if !scan_configs.is_empty() {
         let refs: Vec<&webprobe_core::scan_library::LibraryConfig> = scan_configs.iter().collect();
-        for line in webprobe_core::scan_library::not_applied(&refs) {
+        for line in webprobe_core::scan_library::not_applied_config_file(
+            &refs,
+            &webprobe_core::scan_library::config_file_applied(
+                config_connections_applied,
+                true,
+                true,
+            ),
+        ) {
             eprintln!("not applied by WebProbe: {line}");
         }
+        for c in &scan_configs {
+            let mut notes = Vec::new();
+            webprobe_core::resource_pool::apply_to(&shared, &c.tree, &mut notes);
+            for n in notes {
+                eprintln!("{}: {n}", c.name);
+            }
+        }
         let slot = scan_config::shared_config(&shared);
-        let base = slot.lock().unwrap().clone();
+        let base = slot.lock().clone();
         let applied = webprobe_core::scan_library::apply(
             &refs,
             &base,
-            shared.scan_speed.load(Ordering::SeqCst),
-            shared.scan_accuracy.load(Ordering::SeqCst),
+            shared.scan_cfg.speed.load(Ordering::SeqCst),
+            shared.scan_cfg.accuracy.load(Ordering::SeqCst),
         );
-        *slot.lock().unwrap() = applied.config;
-        shared.scan_speed.store(applied.speed, Ordering::SeqCst);
+        *slot.lock() = applied.config;
+        shared.scan_cfg.speed.store(applied.speed, Ordering::SeqCst);
         shared
-            .scan_accuracy
+            .scan_cfg
+            .accuracy
             .store(applied.accuracy, Ordering::SeqCst);
     }
     if api.enabled {
@@ -1252,7 +1286,9 @@ fn main() {
         match rest_api::start(&shared, &api, defs) {
             Ok(api_address) => {
                 eprintln!("REST API listening on {api_address}");
-                shared.api_started.store(true, Ordering::SeqCst);
+                webprobe_core::burp_config::api_state(&shared)
+                    .started
+                    .store(true, Ordering::SeqCst);
             }
             Err(e) => {
                 eprintln!("{e}");
@@ -1260,14 +1296,7 @@ fn main() {
             }
         }
     }
-    *shared.api_config.lock().unwrap() = api;
-    let mut collab_state = collaborator::CollaboratorState::new();
-    if let Some(p) = std::env::var("WEBPROBE_COLLAB_PORT")
-        .ok()
-        .and_then(|v| v.trim().parse::<u16>().ok())
-    {
-        collab_state.http.port = p;
-    }
+    *webprobe_core::burp_config::api_state(&shared).config.lock() = api;
     // Test hook: seed synthetic history, e.g. WEBPROBE_SEED_HISTORY=10000.
     // Used by the performance checks (N-02) and by screenshot runs that need a
     // populated table without network access.
@@ -1275,7 +1304,7 @@ fn main() {
         .ok()
         .and_then(|v| v.trim().parse::<usize>().ok())
     {
-        let base = shared.next_id.load(Ordering::SeqCst);
+        let base = shared.ids.next_id.load(Ordering::SeqCst);
         let mut hist = Vec::with_capacity(n);
         for i in 0..n {
             let id = base + i as u64 + 1;
@@ -1292,6 +1321,7 @@ fn main() {
             hist.push(net::HistEntry {
                 id,
                 ts: i as u64,
+                item_uuid: None,
                 method: method.into(),
                 host,
                 port: if i % 3 == 0 { 443 } else { 80 },
@@ -1308,6 +1338,9 @@ fn main() {
                 audited: false,
                 params: i % 2 == 0,
                 edited: false,
+                orig_req: None,
+                orig_resp: None,
+                timing: None,
                 extension: "json".to_string(),
                 title: String::new(),
                 cookies: String::new(),
@@ -1319,7 +1352,10 @@ fn main() {
         shared.history.extend(hist);
         // Seeded ids are base+1..=base+n; the next real exchange must not reuse
         // the last one (two rows with one id select and send as the first).
-        shared.next_id.store(base + n as u64 + 1, Ordering::SeqCst);
+        shared
+            .ids
+            .next_id
+            .store(base + n as u64 + 1, Ordering::SeqCst);
         shared.log(&format!("Seeded {n} history entries"));
     }
 
@@ -1329,18 +1365,32 @@ fn main() {
         let m = parts.next().unwrap_or_default().to_string();
         let r = parts.next().unwrap_or_default().to_string();
         if !m.is_empty() {
-            shared.mr_request.lock().unwrap().push(rules::MrRule {
+            let mut list = shared.mr.request.lock().rules().to_vec();
+            list.push(rules::MrRule {
                 enabled: true,
                 match_: m,
                 replacement: r,
                 comment: String::new(),
                 is_regex: false,
                 scope: rules::MrScope::RequestHeader,
+                script: None,
             });
+            *shared.mr.request.lock() =
+                std::sync::Arc::new(webprobe_core::rules::CompiledMrRules::new(list));
         }
     }
-    load_startup_extensions(&shared, disable_extensions, |k| std::env::var(k).ok());
-    // This front end refills the Collaborator payload pool (refill_oob_pool).
+    // #1007: the enabled checks of the user's BCheck library run in every
+    // audit.
+    webprobe_core::bcheck_library::install(
+        &shared,
+        webprobe_core::bcheck_library::library_dir().as_deref(),
+    );
+    webprobe_core::ext_store::load_startup_extensions(&shared, disable_extensions, |k| {
+        std::env::var(k).ok()
+    });
+    // The desktop Collaborator pump (started with App) is the payload
+    // supplier. Mark it before the window exists so a scan at startup waits
+    // for the pool instead of skipping out-of-band probes.
     shared.oob.set_supplier(true);
     net::start_proxy(shared.clone());
 
@@ -1366,7 +1416,14 @@ fn main() {
         options
     };
 
-    let port_txt = shared.proxy_port.load(Ordering::SeqCst).to_string();
+    let port_txt = shared.listen.proxy_port.load(Ordering::SeqCst).to_string();
+    // The user's UI customizations (accent, colours, tabs, status bar...).
+    crate::ui_prefs::load();
+    // The user's chosen startup tab (Settings > Appearance), unless a
+    // scripted run names one.
+    let startup = crate::ui_prefs::with(|p| p.startup_tab.clone())
+        .and_then(|name| ui::tab_by_name(&name))
+        .unwrap_or(ui::Tab::Dashboard);
     let tab = match std::env::var("WEBPROBE_TAB")
         .unwrap_or_default()
         .to_ascii_lowercase()
@@ -1387,7 +1444,7 @@ fn main() {
         "logger" => ui::Tab::Logger,
         "organizer" => ui::Tab::Organizer,
         "discover" => ui::Tab::Discover,
-        _ => ui::Tab::Dashboard,
+        _ => startup,
     };
     // The default project lives in WebProbe's data directory, not in the
     // directory WebProbe was started from (a checkout must not collect one).
@@ -1424,22 +1481,114 @@ fn main() {
         sel: 0,
     };
     let mut app = App::new(shared);
+    if let Some(p) = std::env::var("WEBPROBE_COLLAB_PORT")
+        .ok()
+        .and_then(|v| v.trim().parse::<u16>().ok())
+    {
+        app.collab_state.lock().http.port = p;
+    }
     app.tab = tab;
-    app.palette = palette;
-    app.settings_open = settings_open;
-    app.settings_help = settings_help;
-    app.project_path = project_path;
-    app.collab_state = collab_state;
-    app.port_txt = port_txt;
-    app.screenshot = screenshot;
+    app.shell.palette = palette;
+    app.shell.settings_open = settings_open;
+    app.shell.settings_help = settings_help;
+    app.proj.path = project_path;
+    // Remembered on the project view (not a new `App` field) so every later
+    // restore can put these back in front of the project's certificates.
+    app.proj.config_client_certs = config_client_certs;
+    app.proj.config_tls_negotiation = config_tls_negotiation.clone();
+    app.proj.config_trees = config_files
+        .iter()
+        .filter_map(|f| serde_json::from_str(&read_config(f)).ok())
+        .collect();
+    // The view settings need the app; the engine's were applied above.
+    // Only what these could not read is new here.
+    {
+        let trees = app.proj.config_trees.clone();
+        let mut notes = Vec::new();
+        for tree in &trees {
+            tools::apply_view_options(&mut app, tree, &mut notes);
+        }
+        for n in notes {
+            eprintln!("--config-file: {n}");
+        }
+    }
+    app.shell.port_txt = port_txt;
+    app.diag.screenshot = screenshot;
+    // QA hook: WEBPROBE_NEW_SCAN_API=<definition file>[#tab] opens New scan
+    // as an API-only scan with that definition's operations loaded, on the
+    // workbench tab given (0-4; used by the screenshot checks).
+    if let Ok(spec) = std::env::var("WEBPROBE_NEW_SCAN_API") {
+        let (path, tab) = spec.rsplit_once('#').unwrap_or((spec.as_str(), "0"));
+        app.dash.new_scan_open = true;
+        app.dash.new_scan_type = 3;
+        app.dash.new_scan_api_path = path.to_string();
+        app.dash.api.load(path, "");
+        app.dash.api.tab = tab.parse().unwrap_or(0).min(4);
+    }
 
     // Reopen the project as Burp reopens its project file: history, issues,
     // Repeater tabs and rules come back after a restart.
     // J-02: an unclean previous exit asks first (recovery::startup).
-    if autosave_enabled() && recovery::startup(&mut app) {
-        tools::restore_project(&mut app, true);
-        app.autosave_sig = autosave_signature(&app);
+    // #1313: as Burp 2026.11.3, start with task execution paused, and open
+    // every project paused (`qa/burp-captures-2026-12-10/restart-2026.11.3/`).
+    // `--unpause-spider-and-scanner` starts unpaused, as Burp's documentation
+    // describes the flag (the 2026.11.3 desktop build ignored it). Scripted
+    // runs (a fixed tab, no start screen) are not paused either.
+    if start_paused(
+        unpause,
+        std::env::var_os("WEBPROBE_TAB").is_some()
+            || std::env::var_os("WEBPROBE_NO_START_SCREEN").is_some(),
+    ) {
+        webprobe_core::tasks::set_pause_on_open(&app.shared, true);
+        webprobe_core::tasks::set_task_execution_paused(&app.shared, true);
     }
+    let restoring = autosave_enabled() && recovery::startup(&mut app);
+    if !restoring {
+        // #940: no project file to restore, so this is a new session: it
+        // starts with the preset rules (a later restore replaces them).
+        project_io::install_preset_rules(&app);
+    }
+    if restoring {
+        project_io::restore_project(&mut app, true);
+        // The command line is the later, explicit source: it wins over the
+        // setting the project was saved with.
+        if http_explicit {
+            webprobe_core::scan_config::apply_http_options(&app.shared, &http);
+        }
+        if let Some(scope) = config_scope.clone() {
+            *app.shared.scope.lock() = scope;
+        }
+        if let Some(oos) = config_oos.clone() {
+            net::set_out_of_scope_requests(&app.shared, oos);
+        }
+        if let Some(t) = config_timeouts {
+            webprobe_core::dns::set_project_timeouts(t);
+        }
+        if let Some(rows) = config_hostnames.clone() {
+            webprobe_core::dns::set_hostname_overrides(rows);
+        }
+        if let Some(logging) = config_logging.clone() {
+            webprobe_core::traffic_log::set(&app.shared, logging);
+        }
+        if let Some(r) = config_redirections {
+            net::set_redirections(&app.shared, r);
+        }
+        if let Some(a) = config_platform_auth.clone() {
+            net::platform_auth::set(&app.shared, a);
+        }
+        if let Some(n) = config_tls_negotiation.clone()
+            && let Err(e) = net::set_tls_negotiation(&app.shared, n)
+        {
+            eprintln!("--config-file: ssl.negotiation: {e}");
+            std::process::exit(1);
+        }
+        project_io::apply_config_file_options(&mut app);
+        app.proj.autosave_sig = autosave_signature(&app);
+    }
+    // A successful restore already put `--config-file` certificates in front
+    // of the project's. This covers a skipped, deferred or failed restore,
+    // and a second call leaves a single copy.
+    project_io::install_config_client_certs(&app);
     // Burp opens on its project chooser. Not when a recovery prompt is
     // already up, nor in scripted runs (no autosave, a fixed tab, or
     // WEBPROBE_NO_START_SCREEN).
@@ -1449,9 +1598,9 @@ fn main() {
         && std::env::var_os("WEBPROBE_NO_START_SCREEN").is_none()
         && std::env::var_os("WEBPROBE_TEMP_PROJECT").is_none()
     {
-        app.chooser.open = true;
-        app.chooser.at_start = true;
-        project_files::note_used(&app.project_path.clone());
+        app.proj.chooser.open = true;
+        app.proj.chooser.at_start = true;
+        project_files::note_used(&app.proj.path.clone());
     }
 
     // Test hook: WEBPROBE_SEED_REP_GROUP=1 seeds three Repeater tabs with
@@ -1459,7 +1608,7 @@ fn main() {
     // the R-12 group UI screenshot check.
     if std::env::var("WEBPROBE_SEED_REP_GROUP").is_ok() {
         {
-            let mut reps = app.shared.repeaters.lock().unwrap();
+            let mut reps = app.shared.repeaters.lock();
             reps.clear();
             for (n, path) in [(1, "/login"), (2, "/login/step2"), (3, "/account")] {
                 let id = app.shared.rep.new_tab_id();
@@ -1476,29 +1625,36 @@ fn main() {
                 reps.push(tab);
             }
         }
-        let mut order: Vec<u64> = app
-            .shared
-            .repeaters
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|r| r.id)
-            .collect();
+        let mut order: Vec<u64> = app.shared.repeaters.lock().iter().map(|r| r.id).collect();
         let gid = app.shared.rep.new_tab_id();
         let members = order[..2].to_vec();
         webprobe_core::send_group::create_group(
-            &mut app.rep_groups,
+            &mut app.repeater.groups.groups,
             &mut order,
             gid,
             "login",
             5,
             &members,
         );
-        app.rep_group_dialog = Some(repeater_groups::GroupDialog {
+        app.repeater.groups.dialog = Some(repeater_groups::GroupDialog {
             group: Some(gid),
             tab: members[0],
             name: "login".into(),
             colour: 5,
+        });
+    }
+
+    // F-21: an extension's first ai().prompt() asks before it sends (per
+    // extension, per session; the frame loop shows the question). The
+    // bridge's AI connection is the AI tab's session configuration.
+    {
+        let shared = Arc::clone(&app.shared);
+        webprobe_core::ext_ai::ext_ai()
+            .set_consent_hook(app.ext.ai_consent.hook(move || shared.wake()));
+        webprobe_core::ext_ai::ext_ai().set_config(webprobe_core::ext_ai::ExtAiConfig {
+            endpoint: app.ai.endpoint.clone(),
+            model: app.ai.model.clone(),
+            key: app.ai.api_key.clone(),
         });
     }
 
@@ -1522,14 +1678,127 @@ fn main() {
 }
 
 #[cfg(test)]
+mod ar09_binary_tool_state_tests;
+#[cfg(test)]
+mod autosave_guard_tests;
+
+#[cfg(test)]
 mod tests {
+
+    /// Burp creates a `--project-file` that does not exist yet; WebProbe
+    /// opens it as a new project, and refuses a directory or a missing folder.
+    #[test]
+    fn a_new_project_file_is_accepted_in_an_existing_folder() {
+        let dir = std::env::temp_dir().join(format!("wp-pf-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let existing = dir.join("old.burp");
+        std::fs::write(&existing, "{}").unwrap();
+        assert_eq!(super::project_file_usable(&existing), Ok(()));
+        assert_eq!(super::project_file_usable(&dir.join("new.burp")), Ok(()));
+        assert_eq!(super::project_file_usable(&dir), Err("not a file"));
+        assert_eq!(
+            super::project_file_usable(&dir.join("missing/new.burp")),
+            Err("its folder does not exist")
+        );
+        assert_eq!(
+            super::project_file_usable(std::path::Path::new("bare.burp")),
+            Ok(())
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
     use super::*;
+
+    #[test]
+    fn mcp_app_new_skips_hook_during_tests() {
+        let app = App::new(net::Shared::in_memory());
+        assert!(
+            !app.diag.mcp.is_running(),
+            "App::new under cfg(test) must not bind the egui-mcp socket"
+        );
+    }
+
+    #[test]
+    fn gl_grab_rejects_non_positive_and_overflowing_viewports() {
+        assert_eq!(super::gl_grab(0, 10), None);
+        assert_eq!(super::gl_grab(10, 0), None);
+        assert_eq!(super::gl_grab(-1, 8), None);
+        assert_eq!(super::gl_grab(8, -3), None);
+        assert_eq!(super::gl_grab(1, 1), Some(4));
+        assert_eq!(super::gl_grab(2, 3), Some(24));
+        let widest = (i32::MAX as usize)
+            .checked_mul(i32::MAX as usize)
+            .and_then(|pixels| pixels.checked_mul(4));
+        assert_eq!(super::gl_grab(i32::MAX, i32::MAX), widest);
+    }
 
     #[test]
     fn explicit_project_skips_startup_chooser() {
         assert!(!startup_chooser_allowed(true, Some("chosen.json")));
         assert!(startup_chooser_allowed(true, None));
         assert!(!startup_chooser_allowed(false, None));
+    }
+
+    /// #1313: the desktop app starts paused, as Burp 2026.11.3, unless
+    /// `--unpause-spider-and-scanner` was given or the run is scripted.
+    #[test]
+    fn the_desktop_app_starts_with_task_execution_paused() {
+        assert!(start_paused(false, false));
+        assert!(!start_paused(true, false));
+        assert!(!start_paused(false, true));
+    }
+
+    /// #506's Settings check: a project whose only change is a setting (a
+    /// TLS pass-through host) has an all-zero traffic signature, so gating the
+    /// exit save on the signature never wrote it.
+    #[test]
+    fn a_settings_only_project_is_saved_on_exit() {
+        let app = App::new(net::Shared::in_memory());
+        let (history, issues, repeater, _settings) = autosave_signature(&app);
+        assert_eq!((history, issues, repeater), (0, 0, 0), "no traffic yet");
+        assert!(should_save_on_exit(true, &app), "a project is in use");
+        assert!(
+            !should_save_on_exit(false, &app),
+            "WEBPROBE_NO_AUTOSAVE stays an opt-out"
+        );
+        let mut at_chooser = App::new(net::Shared::in_memory());
+        at_chooser.proj.chooser.open = true;
+        assert!(
+            !should_save_on_exit(true, &at_chooser),
+            "quitting from the start chooser writes nothing"
+        );
+    }
+
+    /// A `--project-file` that does not parse keeps its bytes: the default
+    /// session must not be saved over it on exit or from Settings.
+    #[test]
+    fn a_project_that_failed_to_load_is_not_overwritten() {
+        let dir = std::env::temp_dir().join(format!("wp-load-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let broken = dir.join("broken.json");
+        std::fs::write(&broken, "not a project").unwrap();
+        let mut app = App::new(net::Shared::in_memory());
+        app.proj.path = broken.display().to_string();
+        project_io::restore_project(&mut app, true);
+        assert!(
+            app.proj.status.contains("restore failed"),
+            "{}",
+            app.proj.status
+        );
+        assert!(app.proj.load_failed);
+        assert!(
+            !should_save_on_exit(true, &app),
+            "a file that failed to load keeps its contents"
+        );
+        // A project that loads clears the flag and is saved again.
+        let good = dir.join("good.json");
+        webprobe_core::project::save(&good, &webprobe_core::project::ProjectData::default())
+            .unwrap();
+        app.proj.path = good.display().to_string();
+        project_io::restore_project(&mut app, true);
+        assert!(!app.proj.load_failed);
+        assert!(should_save_on_exit(true, &app));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1548,33 +1817,6 @@ mod tests {
         ));
     }
 
-    #[test]
-    fn disable_extensions_blocks_all_startup_sources() {
-        let shared = net::Shared::new();
-        load_startup_extensions(&shared, true, |key| {
-            panic!("disabled extensions must not inspect startup source {key}")
-        });
-        ext_host::with_host(&shared, |host| assert!(host.extensions.is_empty()));
-        assert!(
-            !shared
-                .events
-                .lock()
-                .unwrap()
-                .iter()
-                .any(|e| e.contains("extension"))
-        );
-    }
-
-    #[test]
-    fn enabled_startup_can_load_example_hook() {
-        let shared = net::Shared::new();
-        load_startup_extensions(&shared, false, |key| match key {
-            "WEBPROBE_EXT_TEST" | "WEBPROBE_NO_EXTENSIONS" => Some("1".into()),
-            _ => None,
-        });
-        ext_host::with_host(&shared, |host| assert_eq!(host.extensions.len(), 1));
-    }
-
     fn row(id: u64, path: &str) -> HistRow {
         (
             id,
@@ -1587,7 +1829,24 @@ mod tests {
             42,
             128,
             "text/html".to_string(),
+            None,
         )
+    }
+
+    /// F-26 (#1317, design D1): one exchange, one identity - a mirrored
+    /// Logger row carries the history item's uuid, not a fresh one.
+    #[test]
+    fn mirrored_row_carries_the_history_items_identity() {
+        let mut log = logger::Logger::new(10);
+        let mut seen = 0;
+        let mut r = row(1, "/a");
+        r.10 = Some("0190a5d2-3f4e-7c1b-8f2a-1d2c3b4a5968".to_string());
+        mirror_history(&mut log, &mut seen, &[r]);
+        assert_eq!(log.entries[0].hist_id, Some(1));
+        assert_eq!(
+            log.entries[0].item_uuid.as_deref(),
+            Some("0190a5d2-3f4e-7c1b-8f2a-1d2c3b4a5968")
+        );
     }
 
     #[test]
@@ -1659,6 +1918,57 @@ mod tests {
         assert_eq!(seen, 9);
     }
 
+    /// The Logger's capture filter: an exchange it turns away never becomes
+    /// a row, and is not looked at again on the next frame.
+    #[test]
+    fn the_capture_filter_keeps_exchanges_out_of_the_logger() {
+        let mut app = App::new(net::Shared::in_memory());
+        let push = |app: &App, id: u64, path: &str, status: &str| {
+            app.shared.push_history(net::HistEntry {
+                id,
+                method: "GET".into(),
+                host: "example.com".into(),
+                port: 80,
+                path: path.into(),
+                status: status.into(),
+                req_raw: format!("GET {path} HTTP/1.1\r\nHost: example.com\r\n\r\n")
+                    .into_bytes()
+                    .into(),
+                resp_raw: Some(
+                    format!("HTTP/1.1 {status} X\r\nContent-Type: text/html\r\n\r\nhi")
+                        .into_bytes()
+                        .into(),
+                ),
+                ..Default::default()
+            });
+        };
+        app.log.logger.capture.by_status_code.capture_4xx = false;
+        push(&app, 1, "/ok", "200");
+        push(&app, 2, "/missing", "404");
+        app.sync_logger();
+        let paths = |app: &App| -> Vec<String> {
+            app.log
+                .logger
+                .entries
+                .iter()
+                .map(|e| e.path.clone())
+                .collect()
+        };
+        assert_eq!(paths(&app), vec!["/ok"]);
+        assert_eq!(app.log.seen, 2, "the turned-away row is not revisited");
+        // Changing the filter applies to traffic from now on only.
+        app.log.logger.capture = logger::CaptureFilter::default();
+        push(&app, 3, "/gone", "410");
+        app.sync_logger();
+        assert_eq!(paths(&app), vec!["/ok", "/gone"]);
+        // Switched off, the rules do nothing.
+        app.log.logger.capture.by_status_code.capture_2xx = false;
+        app.log.logger.capture.capture_enabled = false;
+        push(&app, 4, "/again", "200");
+        app.sync_logger();
+        assert_eq!(paths(&app), vec!["/ok", "/gone", "/again"]);
+    }
+
     #[test]
     fn mirror_respects_the_logger_cap() {
         let mut log = logger::Logger::new(2);
@@ -1682,6 +1992,7 @@ mod tests {
         let mut entry = net::HistEntry {
             id: 1,
             ts: 0,
+            item_uuid: None,
             method: "GET".into(),
             host: "example.com".into(),
             port: 80,
@@ -1702,6 +2013,9 @@ mod tests {
             audited: false,
             params: false,
             edited: false,
+            orig_req: None,
+            orig_resp: None,
+            timing: None,
             extension: "bin".into(),
             title: String::new(),
             cookies: String::new(),
@@ -1740,5 +2054,45 @@ mod layering_tests {
             });
             assert!(!found, "core/Cargo.toml must not depend on {gui}");
         }
+    }
+}
+
+#[cfg(test)]
+mod usage_tests {
+    /// F-11 (#1305): `--help` lists every flag Burp 2026.7's `--help`
+    /// lists, in Burp's order, and says what each does in WebProbe.
+    #[test]
+    fn help_lists_burps_flags_in_burps_order() {
+        let burp = [
+            "--help",
+            "--version",
+            "--disable-extensions",
+            "--diagnostics",
+            "--use-defaults",
+            "--collaborator-server",
+            "--collaborator-config",
+            "--data-dir",
+            "--project-file",
+            "--developer-extension-class-name",
+            "--config-file",
+            "--user-config-file",
+            "--auto-repair",
+            "--unpause-spider-and-scanner",
+            "--disable-auto-update",
+        ];
+        let flags: Vec<&str> = super::USAGE
+            .lines()
+            .filter_map(|l| l.split_whitespace().next())
+            .filter(|w| w.starts_with("--"))
+            .collect();
+        // Burp's flags appear in Burp's order (WebProbe's own follow).
+        let in_order: Vec<&str> = flags.iter().copied().filter(|f| burp.contains(f)).collect();
+        let expected: Vec<&str> = burp
+            .iter()
+            .copied()
+            .filter(|f| *f != "--developer-extension-class-name")
+            .collect();
+        assert_eq!(in_order, expected);
+        assert!(super::USAGE.starts_with("Usage:\n"));
     }
 }

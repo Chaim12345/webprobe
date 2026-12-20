@@ -2,39 +2,166 @@
 //! from the command line.
 //!
 //!     webprobe-headless proxy [--port N] [--project FILE] [--seconds N]
+//!                             [--bambda-filter FILE] [--bambda-column FILE]
+//!                             [--bambda-check FILE]
+//!         --bambda-check (proxy and scan) runs a Bambda passive scan check:
+//!         Java that returns an AuditResult for one exchange. What it raises
+//!         is reported as "Bambda generated issue".
 //!         Run the intercepting proxy (with the live passive scan) and print
 //!         one line per exchange. With --project, the history and issues are
 //!         saved to FILE when it stops (after N seconds, or on Ctrl+C /
-//!         end of standard input).
+//!         end of standard input). --bambda-filter keeps only the exchanges
+//!         a Bambda VIEW_FILTER script returns true for; --bambda-column
+//!         appends the value of a CUSTOM_COLUMN script as a last field
+//!         (R-16). A script that fails to compile or throws prints its
+//!         error to stderr and the run continues unfiltered.
 //!
-//!     webprobe-headless scan URL... [--crawl] [--speed fast|normal|thorough]
-//!                           [--report FILE.html|FILE.xml]
-//!         Audit the given URLs (crawl first with --crawl) and print every
-//!         issue as one JSON object per line. --report also writes Burp's
+//!         --project FILE (proxy and scan): when FILE exists it is opened
+//!         first, as Burp's --project-file does. Its settings apply (scope,
+//!         match and replace, session rules, upstream proxies, scanner
+//!         settings) and the run adds to its history and issues; what the
+//!         desktop app keeps there (Repeater tabs, Organizer) is saved back
+//!         untouched. `--scan-concurrency`, `--speed` and `--config-file`
+//!         apply to this run and are not written back into the project,
+//!         and neither is a client certificate used for the run.
+//!
+//!         --client-cert HOST=CERT.pem[,KEY.pem] or HOST=FILE.p12[,PASSWORD]
+//!         (proxy and scan, repeatable): the client TLS certificate for hosts
+//!         matching HOST (a name or *.example.com). Without KEY the key is
+//!         read from CERT. A .p12 or .pfx file needs its password, which may
+//!         be blank.
+//!
+//!         --scope-urls FILE, --scope-exclude-urls FILE (proxy and scan,
+//!         repeatable): add a rule to Target > Scope's "Include in scope" or
+//!         "Exclude from scope" table for each URL in FILE, one per line
+//!         (blank lines and # comments skipped), as the Scope tab's Load
+//!         does (#953). Advanced scope control is then on for the run.
+//!
+//!         --export-ca DIR (proxy and scan): write the CA certificate as
+//!         webprobe-ca.pem and webprobe-ca.der into DIR before the run, as
+//!         Discover and Proxy settings do (#1038).
+//!
+//!     webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH]
+//!         The Decoder without a window: run the named operations in order
+//!         over the input (standard input when neither --input nor --file is
+//!         given) and print the result. The input is used exactly as given,
+//!         so `echo text | ... decode sha256` hashes "text\n". OP is
+//!         `url-encode`, `url-decode`, `html-encode`, `html-decode`,
+//!         `base64-encode`, `base64-decode`, `ascii-hex-encode`,
+//!         `ascii-hex-decode`, `hex-encode`, `hex-decode`, `octal-encode`,
+//!         `octal-decode`, `binary-encode`, `binary-decode`, `gzip-encode`,
+//!         `gzip-decode`, `rot13`, `md5`, `sha1`, `sha256`, `sha512`,
+//!         `smart-decode`, or `hash:LABEL` for an entry of Burp's Hash menu
+//!         (`hash:SHA-384`). `decode --list` prints every name. A step that
+//!         fails exits 1 and names the step; nothing is printed to stdout.
+//!
+//!     webprobe-headless scan [URL...] [--request FILE]... [--https] [--api-definition FILE]... [--api-base URL] [--api-workspace FILE] [--api-env FILE]... [--api-var NAME=VALUE]... [--api-var-env NAME=ENVVAR]... [--api-list] [--api-fail-on-test] [--burp-items FILE]... [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--disable-check ID[,ID...]]... [--list-checks] [--parallel-timing] [--discover-content] [--discover-params] [--extended-crawl] [--crawl-engine auto|chromium|obscura|lightpanda] [--scan-concurrency N]
+//!                           [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--check-stats FILE.json] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]
+//!         Audit the given URLs (crawl first with --crawl) and print each
+//!         issue this run found as one JSON object per line. Issues already
+//!         stored in an opened project are not printed. `--https` sends
+//!         every `--request` file over TLS. --report also writes Burp's
 //!         HTML report or XML issue export, by the file's extension.
+//!         --junit FILE writes the run's issues as JUnit XML: an issue at
+//!         or above the --fail-on severity (High when --fail-on is absent)
+//!         fails its test case; a false positive is skipped. API scan
+//!         pm.test results follow as a second suite, webprobe-api-tests.
+//!         --fail-on
+//!         high|medium|low|info exits 4 when the run found an issue at or
+//!         above that severity (0 clean, 1 error, 2 usage); the check runs
+//!         last, after the project and report files are written.
+//!         --baseline PROJECT compares the run's issues with an earlier
+//!         project's by the engine's merge key: the summary prints new /
+//!         still open / resolved counts, --diff-report writes that
+//!         comparison as HTML, and --fail-on then counts only NEW issues,
+//!         so CI fails on newly introduced risk, not known findings.
+//!         `--collaborator-from-project` (also in proxy mode) uses the
+//!         Collaborator server saved in the --project file. Only use it
+//!         with a project file you trust: a project can name any server,
+//!         and payload hits then go to it. The token for such a server
+//!         comes from `--collaborator-token-env NAME` or
+//!         `--collaborator-token-file PATH`, never from the command line.
+//!
+//!     webprobe-headless api [--port N] [--key KEY | --key-env NAME] [--insecure]
+//!                           [--proxy-port N] [--project FILE]
+//!         Serve the REST API on 127.0.0.1 with no window: the tool catalog
+//!         (`GET /KEY/v0.1/tools`, `POST /KEY/v0.1/tools/call`), scans, the
+//!         dashboard snapshot and the OpenAPI document. --proxy-port also
+//!         starts the proxy listener and --project opens a project first;
+//!         a client can do both later with the `proxy_start` and
+//!         `project_open` tools. --key-env reads the key from the
+//!         environment, so it is not on the command line.
+//!
+//!     webprobe-headless tools | tool NAME [JSON] [--api URL [--key KEY | --key-env NAME]]
+//!         List the tool catalog, or call one tool with JSON arguments.
+//!         With --api the call goes to a running `api` (or desktop) instance
+//!         and works on its history, issues and settings; without it the
+//!         tool runs in a session that lasts for the one call.
+//!
+//!     webprobe-headless openapi [--server URL]
+//!         Print the REST API's OpenAPI 3 document.
+//!
+//!     webprobe-headless mcp
+//!         Serve the same tool catalog as a Model Context Protocol server
+//!         on standard input and output (`webprobe-mcp` is the same server).
 //!
 //! Burp's command line flags (R-15), accepted before or after the
 //! subcommand: --config-file FILE (project options JSON, repeatable,
 //! last wins), --user-config-file FILE (user options JSON, repeatable),
 //! --project-file FILE (alias of --project), --unpause-spider-and-scanner
-//! (accepted for parity; the headless binary never starts paused),
-//! --data-dir DIR, --diagnostics, --version, --help.
+//! (`proxy` opening an existing project starts with task execution paused,
+//! as Burp does, unless it is given; `scan` never starts paused),
+//! --data-dir DIR, --diagnostics, --version, --help. WebProbe adds
+//! --keep-alive: Burp's `http.http1.enable_keep_alive` project option
+//! (reuse HTTP/1 connections) without writing a config file.
 //!
 //! Only point it at hosts you are authorised to test.
 
+use std::collections::{HashMap, HashSet};
 use std::io::BufRead;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use webprobe_core::bambda::{Cell, Kind, Program, Verdict};
+use webprobe_core::decoder_ops;
 use webprobe_core::{burp_config, net, project, rest_api, scan, scan_config, scan_library};
 use webprobe_report::report;
 
-const USAGE: &str = "usage:\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N]\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... scan URL... [--crawl] [--speed fast|normal|thorough] [--report FILE.html|FILE.xml]\n  webprobe-headless --version | --help";
+const USAGE: &str = "usage:\n  webprobe-headless decode OP[,OP...] [--input TEXT | --file PATH] | decode --list\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--unpause-spider-and-scanner] [--keep-alive] [--data-dir DIR] [--diagnostics] proxy [--port N] [--project FILE | --project-file FILE] [--seconds N] [--daemon] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--bambda-filter FILE] [--bambda-column FILE] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]...\n  webprobe-headless [--config-file FILE]... [--user-config-file FILE]... [--keep-alive] scan [URL...] [--request FILE]... [--https] [--api-definition FILE]... [--api-base URL] [--api-workspace FILE] [--api-env FILE]... [--api-var NAME=VALUE]... [--api-var-env NAME=ENVVAR]... [--api-list] [--api-fail-on-test] [--burp-items FILE]... [--static-js] [--static-js-seconds N] [--stored-dom] [--reset-mailbox URL] [--crawl] [--collaborator SERVER] [--collaborator-from-project] [--collaborator-token-env NAME | --collaborator-token-file PATH] [--collaborator-wait SECONDS] [--bambda-check FILE] [--extension PATH]... [--installed-extensions] [--disable-extensions] [--extension-timeout SECONDS] [--speed fast|normal|thorough] [--extra-checks] [--disable-check ID[,ID...]]... [--list-checks] [--parallel-timing] [--discover-content] [--discover-params] [--extended-crawl] [--crawl-engine auto|chromium|obscura|lightpanda] [--scan-concurrency N] [--client-cert HOST=CERT.pem[,KEY.pem]|HOST=FILE.p12[,PASSWORD]]... [--export-ca DIR] [--scope-urls FILE]... [--scope-exclude-urls FILE]... [--report FILE.html|FILE.xml|FILE.sarif] [--junit FILE] [--check-stats FILE.json] [--fail-on high|medium|low|info] [--baseline PROJECT] [--diff-report FILE.html] [--project FILE]\n  webprobe-headless [--config-file FILE]... discover URL [--wordlist FILE]... [--dir-wordlist FILE]... [--extensions LIST] [--threads N] [--depth N] [--no-recurse] [--files-only | --dirs-only] [--no-variants] [--max-requests N (0 = none, the default)] [--rate-limit N/s] [--time-limit SECONDS] [--head] [--no-extract-links] [--one-request-per-word] [--match-status LIST] [--hide-status LIST] [--hide-length LIST] [--json] [--client-cert ...]... [--export-ca DIR]\n  webprobe-headless [--config-file FILE]... params (URL | --request FILE [--https]) [--location query|body|json|header] [--wordlist FILE]... [--batch N] [--threads N] [--max-requests N] [--no-cache-buster] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... ports HOST|URL [--ports LIST|top|top100|all] [--concurrency N] [--timeout-ms N] [--no-identify] [--json | --urls] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... vhosts URL [--domain DOMAIN] [--wordlist FILE]... [--threads N] [--max-requests N] [--hide-status LIST] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... tech URL... [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... jsrecon URL... [--no-scripts] [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... fuzz (-u URL | --request FILE [--https]) -w FILE... [-X METHOD] [-H 'Name: value']... [-d DATA] [-t N] [--rate N] [--max-requests N] [--mc LIST] [--fc LIST] [--fs LIST] [--fw LIST] [--fl LIST] [--mr REGEX] [--fr REGEX] [--ac] [--json]   (FUZZ marks the spots)\n  webprobe-headless [--config-file FILE]... bypass URL [-H 'Name: value']... [--json] [--client-cert ...]...\n  webprobe-headless [--config-file FILE]... subdomains DOMAIN [--wordlist FILE]... [--threads N] [--no-probe] [--no-resolve] [--alive] [--json]   (sends DOMAIN to Cert Spotter and crt.sh)\n  webprobe-headless [--config-file FILE]... recon DOMAIN|URL [--no-subdomains] [--discover] [--max-hosts N] [--discover-max-requests N] [--threads N] [--json] [--client-cert ...]...   (a domain is sent to Cert Spotter and crt.sh)\n  webprobe-headless tools [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless tool NAME [JSON] [--origins URL]... [--project NAME] [--api URL [--key KEY | --key-env NAME]]\n  webprobe-headless api [--port N] [--key KEY | --key-env NAME] [--insecure] [--proxy-port N] [--project FILE] [--allow-extension-load]\n  webprobe-headless openapi [--server URL]\n  webprobe-headless mcp [--allow-extension-load]\n  webprobe-headless --version | --help";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
     std::process::exit(2)
+}
+
+/// The usage text after a line saying what was wrong with the command line.
+fn usage_because(problem: &str) -> ! {
+    eprintln!("webprobe-headless: {problem}");
+    usage()
+}
+
+/// What to say about arguments left over after every known option was
+/// taken: the first one is unknown, or (for `scan`) there is no URL.
+fn leftover_problem(args: &[String], wants_urls: bool) -> Option<String> {
+    if let Some(flag) = args.iter().find(|a| a.starts_with("--")) {
+        return Some(format!("unknown option '{flag}'"));
+    }
+    match (wants_urls, args.first()) {
+        (true, None) => Some("no URL to scan".into()),
+        (false, Some(extra)) => Some(format!("unexpected argument '{extra}'")),
+        _ => None,
+    }
+}
+
+/// `scan`'s leftover arguments are URLs, beside or instead of `--request`,
+/// `--api-definition` and `--burp-items` inputs: only an unknown option, or
+/// no URL when there is no other input, is a problem.
+fn scan_leftover_problem(args: &[String], no_other_input: bool) -> Option<String> {
+    if let Some(flag) = args.iter().find(|a| a.starts_with("--")) {
+        return Some(format!("unknown option '{flag}'"));
+    }
+    (no_other_input && args.is_empty()).then(|| "no URL to scan".into())
 }
 
 /// Burp puts its flags before the command word; accept that order too by
@@ -42,7 +169,7 @@ fn usage() -> ! {
 fn burp_command_first(args: &mut Vec<String>) {
     if !matches!(
         args.first().map(String::as_str),
-        Some("proxy" | "scan" | "--version" | "--help")
+        Some("proxy" | "scan" | "decode" | "--version" | "--help")
     ) {
         // Only a bare positional can be the command word: skip the values
         // of flags that take one, so `--config-file proxy` stays a file.
@@ -73,6 +200,9 @@ struct BurpFlags {
     config_files: Vec<String>,
     user_config_files: Vec<String>,
     unpause_spider_and_scanner: bool,
+    /// `--keep-alive`: Burp's `http.http1.enable_keep_alive` project
+    /// option without a config file. Applied after the config files.
+    keep_alive: bool,
 }
 
 fn take_burp_flags(args: &mut Vec<String>) -> BurpFlags {
@@ -84,6 +214,7 @@ fn take_burp_flags(args: &mut Vec<String>) -> BurpFlags {
         flags.user_config_files.push(f);
     }
     flags.unpause_spider_and_scanner = take_flag(args, "--unpause-spider-and-scanner");
+    flags.keep_alive = take_flag(args, "--keep-alive");
     flags
 }
 
@@ -91,16 +222,56 @@ fn take_burp_flags(args: &mut Vec<String>) -> BurpFlags {
 /// R-11's model (`scan_library`): each --config-file is one library entry,
 /// overlaid in order (Burp: last wins per key). Notes name files and
 /// sections only; API keys are never logged (pinned by burp_config tests).
+/// Also the client TLS certificates of
+/// `project_options.ssl.client_certificates`, resolved from their files in
+/// file order; a file that cannot be used notes itself and is skipped.
+/// A --config-file's `target.scope` and its out-of-scope request handling
+/// (#831), each from the last file that has one.
+type ConfigScope = (
+    Option<net::ScopeRules>,
+    Option<net::OutOfScopeRequests>,
+    Option<webprobe_core::dns::Timeouts>,
+    // `proxy.ssl_pass_through` hosts.
+    Option<Vec<String>>,
+    // `dns.hostname_resolution` overrides.
+    Option<Vec<webprobe_core::dns::HostnameOverride>>,
+    // `misc.logging` files.
+    Option<webprobe_core::traffic_log::TrafficLogging>,
+    // `http.redirections` types.
+    Option<net::Redirections>,
+    // `connections.platform_authentication`.
+    Option<net::platform_auth::PlatformAuth>,
+    // `ssl.negotiation`.
+    Option<webprobe_core::tls::TlsNegotiation>,
+);
+
 fn load_burp_configs(
     flags: &BurpFlags,
 ) -> (
     burp_config::ProxyListener,
+    burp_config::HttpOptions,
     burp_config::ApiConfig,
     Vec<scan_library::LibraryConfig>,
+    Vec<net::ClientCertRule>,
+    ConfigScope,
 ) {
     let mut listener = burp_config::ProxyListener::default();
+    let mut http = burp_config::HttpOptions::default();
     let mut api = burp_config::ApiConfig::default();
     let mut configs = Vec::new();
+    let mut client_certs = Vec::new();
+    // `target.scope` of the last config file that has one.
+    let mut scope = None;
+    // `connections.out_of_scope_requests` likewise (#831).
+    let mut out_of_scope = None;
+    // `connections.timeouts` likewise.
+    let mut timeouts = None;
+    let mut tls_pass_through = None;
+    let mut hostname_resolution = None;
+    let mut traffic_logging = None;
+    let mut redirections = None;
+    let mut platform_auth = None;
+    let mut tls_negotiation = None;
     let read = |path: &str| -> String {
         std::fs::read_to_string(path).unwrap_or_else(|e| {
             eprintln!("cannot read {path}: {e}");
@@ -114,9 +285,51 @@ fn load_burp_configs(
             std::process::exit(1);
         });
         let mut notes = Vec::new();
-        burp_config::apply_project_options(&json, &mut listener, &mut notes);
+        burp_config::apply_project_options(&json, &mut listener, &mut http, &mut notes);
+        if let Some(s) = burp_config::scope_from_options(&json, &mut notes) {
+            scope = Some(s);
+        }
+        if let Some(o) = burp_config::out_of_scope_from_options(&json, &mut notes) {
+            out_of_scope = Some(o);
+        }
+        if let Some(t) = burp_config::timeouts_from_options(&json, &mut notes) {
+            timeouts = Some(t);
+        }
+        if let Some(hosts) = burp_config::tls_pass_through_from_options(&json, &mut notes) {
+            tls_pass_through = Some(hosts);
+        }
+        if let Some(rows) = burp_config::hostname_resolution_from_options(&json, &mut notes) {
+            hostname_resolution = Some(rows);
+        }
+        if let Some(l) = burp_config::traffic_logging_from_options(&json, &mut notes) {
+            traffic_logging = Some(l);
+        }
+        if let Some(r) = burp_config::redirections_from_options(&json, &mut notes) {
+            redirections = Some(r);
+        }
+        if let Some(a) = burp_config::platform_auth_from_options(&json, &mut notes) {
+            platform_auth = Some(a);
+        }
+        if let Some(n) = burp_config::tls_negotiation_from_options(&json, &mut notes) {
+            tls_negotiation = Some(n);
+        }
         for n in notes {
             eprintln!("{f}: {n}");
+        }
+        for cf in burp_config::client_cert_files(&json) {
+            for host in &cf.hosts {
+                match net::ClientCertRule::from_files(
+                    host,
+                    &cf.certificate_file,
+                    &cf.private_key_file,
+                    &cf.password,
+                ) {
+                    Ok(rule) => client_certs.push(rule),
+                    Err(e) => {
+                        eprintln!("{f}: client certificate for {host} not imported: {e}");
+                    }
+                }
+            }
         }
         match scan_library::parse_config(f, text.as_bytes(), false) {
             Ok(mut c) => {
@@ -139,44 +352,341 @@ fn load_burp_configs(
             eprintln!("{f}: {n}");
         }
     }
-    (listener, api, configs)
+    (
+        listener,
+        http,
+        api,
+        configs,
+        client_certs,
+        (
+            scope,
+            out_of_scope,
+            timeouts,
+            tls_pass_through,
+            hostname_resolution,
+            traffic_logging,
+            redirections,
+            platform_auth,
+            tls_negotiation,
+        ),
+    )
+}
+
+/// A `--config-file`'s message handling, for the proxy and for a scan:
+/// response modification, the miscellaneous switches, the interception
+/// and match and replace rules, streaming responses, session macros and
+/// the cookie jar's tools.
+fn apply_config_message_options(shared: &net::Shared, flags: &BurpFlags) {
+    for f in &flags.config_files {
+        let Some(json) = std::fs::read_to_string(f)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        else {
+            continue;
+        };
+        let mut notes = Vec::new();
+        let applied = burp_config::apply_proxy_message_options(&json, shared, &mut notes);
+        if !applied.is_empty() {
+            eprintln!("{f}: applied {}", applied.join(", "));
+        }
+        for n in notes {
+            eprintln!("{f}: {n}");
+        }
+    }
+    if flags.keep_alive {
+        webprobe_core::scan_config::set_keep_alive(shared, true);
+    }
 }
 
 /// Overlay the loaded scan configurations on the shared scan settings
 /// (Burp applies --config-file before the run starts) and note the keys
 /// WebProbe does not apply.
-fn apply_scan_configs(shared: &net::Shared, configs: &[scan_library::LibraryConfig]) {
+fn apply_scan_configs(
+    shared: &net::Shared,
+    configs: &[scan_library::LibraryConfig],
+    connections: bool,
+) {
     if configs.is_empty() {
         return;
     }
     let refs: Vec<&scan_library::LibraryConfig> = configs.iter().collect();
-    for line in scan_library::not_applied(&refs) {
+    // What load_burp_configs and the message-handling pass applied is
+    // not listed as left out.
+    let applied = scan_library::config_file_applied(connections, true, false);
+    for line in scan_library::not_applied_config_file(&refs, &applied) {
         eprintln!("not applied by WebProbe: {line}");
     }
+    for c in configs {
+        let mut notes = Vec::new();
+        webprobe_core::resource_pool::apply_to(shared, &c.tree, &mut notes);
+        for n in notes {
+            eprintln!("{}: {n}", c.name);
+        }
+    }
     let slot = scan_config::shared_config(shared);
-    let base = slot.lock().unwrap().clone();
+    let base = slot.lock().clone();
     let applied = scan_library::apply(
         &refs,
         &base,
-        shared.scan_speed.load(Ordering::SeqCst),
-        shared.scan_accuracy.load(Ordering::SeqCst),
+        shared.scan_cfg.speed.load(Ordering::SeqCst),
+        shared.scan_cfg.accuracy.load(Ordering::SeqCst),
     );
-    *slot.lock().unwrap() = applied.config;
-    shared.scan_speed.store(applied.speed, Ordering::SeqCst);
+    *slot.lock() = applied.config;
+    shared.scan_cfg.speed.store(applied.speed, Ordering::SeqCst);
     shared
-        .scan_accuracy
+        .scan_cfg
+        .accuracy
         .store(applied.accuracy, Ordering::SeqCst);
 }
 
 /// Value of `--name V` in `args`, removing both.
+/// `--scan-concurrency N`: insertion points an active scan audits at once
+/// (1..=999; absent: 10, Burp's default).
+fn take_scan_concurrency(args: &mut Vec<String>) -> Option<usize> {
+    let value = take_opt(args, "--scan-concurrency")?;
+    match value.parse::<usize>() {
+        Ok(n) if (1..=net::MAX_SCAN_CONCURRENCY).contains(&n) => Some(n),
+        _ => usage_because("--scan-concurrency takes a number from 1 to 999"),
+    }
+}
+
+/// #964: the extensions a run asks for, and how long to wait for them.
+struct ExtensionArgs {
+    request: webprobe_core::ext_store::HeadlessExtensions,
+    timeout: Duration,
+}
+
+const EXTENSION_TIMEOUT_DEFAULT: u64 = 60;
+
+/// `--extension PATH` (repeatable), `--installed-extensions`,
+/// `--disable-extensions` (wins over both) and `--extension-timeout SECONDS`.
+/// `env` reads the environment: WEBPROBE_EXT_JAR counts as one more
+/// `--extension`, and WEBPROBE_NO_EXTENSIONS (the opt-out the desktop app
+/// honours) is the same as `--disable-extensions`.
+fn take_extension_args(
+    args: &mut Vec<String>,
+    env: impl Fn(&str) -> Option<String>,
+) -> ExtensionArgs {
+    let mut jars = Vec::new();
+    while let Some(path) = take_opt(args, "--extension") {
+        jars.push(path);
+    }
+    jars.extend(env("WEBPROBE_EXT_JAR").filter(|j| !j.trim().is_empty()));
+    let installed = take_flag(args, "--installed-extensions");
+    let disabled =
+        take_flag(args, "--disable-extensions") || env("WEBPROBE_NO_EXTENSIONS").is_some();
+    let seconds = take_opt(args, "--extension-timeout").map_or(EXTENSION_TIMEOUT_DEFAULT, |v| {
+        match v.parse::<u64>() {
+            Ok(n) if (1..=3600).contains(&n) => n,
+            _ => usage_because("--extension-timeout takes a number of seconds from 1 to 3600"),
+        }
+    });
+    ExtensionArgs {
+        request: webprobe_core::ext_store::HeadlessExtensions {
+            jars,
+            installed,
+            disabled,
+        },
+        timeout: Duration::from_secs(seconds),
+    }
+}
+
+/// Load the requested extensions before any traffic: restore the opened
+/// project's saved extension data first, print the egress note, wait, and exit
+/// 1 with every reason if one did not load. A run that asked for checks it did
+/// not get must not scan without them. Call this after the run's settings
+/// (scope, upstream, certificates) are in place, so an extension's own
+/// start-up requests see them.
+fn load_extensions_or_exit(
+    shared: &Arc<net::Shared>,
+    ext: &ExtensionArgs,
+    project: Option<&project::ProjectData>,
+) {
+    use webprobe_core::ext_store;
+    if !ext.request.is_requested() {
+        return;
+    }
+    // The installed list is read once: the note and the load name the same
+    // extensions, and one that cannot be read stops the run.
+    let plan = ext.request.prepare().unwrap_or_else(|e| {
+        eprintln!("webprobe-headless: cannot read the installed extensions: {e}");
+        std::process::exit(1)
+    });
+    if let Some(data) = project {
+        webprobe_core::ext_host::with_host(shared, |h| h.restore_data(data.extension_data.clone()));
+    }
+    if let Some(note) = ext_store::egress_note(&plan) {
+        eprint!("{note}");
+    }
+    match ext_store::load_headless(shared, &plan, ext.timeout) {
+        Ok(names) => eprintln!("extensions loaded: {}", names.join(", ")),
+        Err(failures) => {
+            for failure in failures {
+                eprintln!("webprobe-headless: extension failed to load: {failure}");
+            }
+            std::process::exit(1);
+        }
+    }
+}
+
 fn take_opt(args: &mut Vec<String>, name: &str) -> Option<String> {
     let i = args.iter().position(|a| a == name)?;
     if i + 1 >= args.len() {
-        usage();
+        usage_because(&format!("option '{name}' needs a value"));
     }
     let v = args.remove(i + 1);
     args.remove(i);
     Some(v)
+}
+
+/// S-04: `--static-js` and `--static-js-seconds N` (Burp's
+/// `use_static_analysis` and `max_static_time_per_item`). Each is applied
+/// only when given, so a `--config-file` that sets them still counts.
+struct StaticJsOptions {
+    on: bool,
+    seconds: Option<u64>,
+    /// `--stored-dom`: the stored DOM-based variants (roadmap review R-7).
+    stored_dom: bool,
+    /// `--reset-mailbox URL`: the password reset flow checks' test mailbox.
+    reset_mailbox: Option<String>,
+}
+
+impl StaticJsOptions {
+    fn apply(&self, shared: &net::Shared) {
+        let slot = webprobe_core::scan_config::shared_config(shared);
+        let mut config = slot.lock();
+        if self.on {
+            config.static_js = true;
+        }
+        if let Some(seconds) = self.seconds {
+            config.static_js_seconds = seconds;
+        }
+        if self.stored_dom {
+            config.stored_dom = true;
+        }
+        if let Some(m) = &self.reset_mailbox {
+            config.reset_mailbox = m.clone();
+        }
+    }
+}
+
+fn take_static_js(args: &mut Vec<String>) -> StaticJsOptions {
+    let on = take_flag(args, "--static-js");
+    let seconds = take_opt(args, "--static-js-seconds").map(|v| match v.parse::<u64>() {
+        Ok(n) if n <= webprobe_core::scan_config::MAX_STATIC_JS_SECONDS => n,
+        _ => usage_because(&format!(
+            "option '--static-js-seconds' needs a whole number from 0 to {}, got '{v}'",
+            webprobe_core::scan_config::MAX_STATIC_JS_SECONDS
+        )),
+    });
+    let stored_dom = take_flag(args, "--stored-dom");
+    let reset_mailbox = take_opt(args, "--reset-mailbox");
+    if let Some(m) = &reset_mailbox
+        && !(m.starts_with("http://") || m.starts_with("https://"))
+    {
+        usage_because(&format!(
+            "option '--reset-mailbox' needs an http:// or https:// URL, got '{m}'"
+        ));
+    }
+    StaticJsOptions {
+        on,
+        seconds,
+        stored_dom,
+        reset_mailbox,
+    }
+}
+
+/// The API workbench set up from the command line: `--api-workspace FILE`
+/// (JSON), then each `--api-env FILE` (a Postman environment or a JSON
+/// object), then each `--api-var NAME=VALUE` and `--api-var-env
+/// NAME=ENVVAR` (the value read from that environment variable, so a token
+/// stays off the command line). Later ones win.
+fn api_workspace_from_args(
+    args: &mut Vec<String>,
+    env: impl Fn(&str) -> Option<String>,
+) -> Result<webprobe_core::api_workbench::ApiWorkspace, String> {
+    use webprobe_core::api_workbench::{ApiVar, ApiWorkspace, environment_vars};
+    let mut ws = match take_opt(args, "--api-workspace") {
+        Some(path) => {
+            let text = std::fs::read_to_string(&path)
+                .map_err(|e| format!("could not read {path}: {e}"))?;
+            serde_json::from_str::<ApiWorkspace>(&text).map_err(|e| format!("{path}: {e}"))?
+        }
+        None => ApiWorkspace::default(),
+    };
+    let set = |ws: &mut ApiWorkspace, v: ApiVar| {
+        ws.variables.retain(|o| o.name != v.name);
+        ws.variables.push(v);
+    };
+    while let Some(path) = take_opt(args, "--api-env") {
+        let text =
+            std::fs::read_to_string(&path).map_err(|e| format!("could not read {path}: {e}"))?;
+        for v in environment_vars(&text).map_err(|e| format!("{path}: {e}"))? {
+            set(&mut ws, v);
+        }
+    }
+    while let Some(pair) = take_opt(args, "--api-var") {
+        let (name, value) = pair
+            .split_once('=')
+            .ok_or_else(|| format!("--api-var {pair}: expected NAME=VALUE"))?;
+        set(
+            &mut ws,
+            ApiVar {
+                name: name.to_string(),
+                value: value.to_string(),
+                enabled: true,
+            },
+        );
+    }
+    while let Some(pair) = take_opt(args, "--api-var-env") {
+        let (name, var) = pair
+            .split_once('=')
+            .ok_or_else(|| format!("--api-var-env {pair}: expected NAME=ENVVAR"))?;
+        let value = env(var).ok_or_else(|| format!("--api-var-env: {var} is not set"))?;
+        set(
+            &mut ws,
+            ApiVar {
+                name: name.to_string(),
+                value,
+                enabled: true,
+            },
+        );
+    }
+    Ok(ws)
+}
+
+/// The operations of each `--api-definition` file, with the file they came
+/// from and the workbench they run with (the file's own Postman variables,
+/// auth and scripts under the command line's). A file that cannot be read
+/// or parsed ends the run with the reason.
+fn api_definition_requests(
+    files: &[String],
+    base: Option<&str>,
+    ws: &webprobe_core::api_workbench::ApiWorkspace,
+) -> Vec<(
+    String,
+    Vec<webprobe_core::api_workbench::Operation>,
+    webprobe_core::api_workbench::ApiWorkspace,
+)> {
+    let mut out = Vec::new();
+    for path in files {
+        let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
+            eprintln!("could not read {path}: {e}");
+            std::process::exit(1);
+        });
+        match webprobe_core::api_workbench::load_definition(&text, base, ws) {
+            Ok((ops, merged)) => {
+                let on = webprobe_core::api_workbench::enabled(&ops, &merged).count();
+                eprintln!("{path}: {on} of {} operation(s) to audit", ops.len());
+                out.push((path.clone(), ops, merged));
+            }
+            Err(e) => {
+                eprintln!("{path}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    out
 }
 
 /// Consume both project aliases in their original order, including repeats.
@@ -205,6 +715,22 @@ fn take_flag(args: &mut Vec<String>, name: &str) -> bool {
     }
 }
 
+/// Issues `scan` prints. Ids already stored in the opened project are left
+/// out, so a saved project does not dump its history into the scan log.
+/// With no opened project every issue is from this run.
+fn issues_found_this_run<'a>(
+    issues: &'a [scan::ScanIssue],
+    opened: Option<&project::ProjectData>,
+) -> Vec<&'a scan::ScanIssue> {
+    let stored: HashSet<u64> = opened
+        .map(|data| data.issues.iter().map(|issue| issue.id).collect())
+        .unwrap_or_default();
+    issues
+        .iter()
+        .filter(|issue| !stored.contains(&issue.id))
+        .collect()
+}
+
 fn issue_json(i: &scan::ScanIssue) -> String {
     serde_json::json!({
         "name": i.name,
@@ -219,29 +745,406 @@ fn issue_json(i: &scan::ScanIssue) -> String {
     .to_string()
 }
 
-fn save_project(shared: &net::Shared, path: &str) -> Result<(), String> {
-    let data = project::ProjectData {
-        history: shared
-            .history
-            .snapshot()
-            .iter()
-            .map(project::ProjectHistory::from_entry)
-            .collect(),
-        issues: shared
-            .issues
-            .lock()
-            .unwrap()
-            .iter()
-            .map(project::ProjectIssue::from_issue)
-            .collect(),
-        ..Default::default()
+fn save_project(
+    shared: &net::Shared,
+    path: &str,
+    opened: Option<project::ProjectData>,
+) -> Result<(), String> {
+    // AR-02: everything the engine holds, not only history and issues. An
+    // opened project keeps the rest of what it had (settings, Repeater tabs).
+    let data = project::capture_engine_over(shared, opened.unwrap_or_default());
+    project::save(std::path::Path::new(path), &data).map_err(String::from)?;
+    // #886 item 4: the desktop's warning for a file that holds keys.
+    if project::snapshot_holds_client_keys(&data) {
+        eprintln!(
+            "{path} holds client certificate private keys as cleartext. Do not share it or attach it to a report."
+        );
+    }
+    Ok(())
+}
+
+/// `--client-cert HOST=CERT.pem[,KEY.pem]` or `HOST=FILE.p12[,PASSWORD]`
+/// (repeatable): the client TLS certificate presented to hosts matching
+/// HOST. A .p12 or .pfx file needs its password, which may be blank. A file
+/// that cannot be used ends the run before anything is sent.
+fn take_client_certs(args: &mut Vec<String>) -> Vec<net::ClientCertRule> {
+    let mut rules = Vec::new();
+    while let Some(spec) = take_opt(args, "--client-cert") {
+        match net::ClientCertRule::from_option(&spec) {
+            Ok(rule) => rules.push(rule),
+            Err(e) => {
+                eprintln!("--client-cert {spec}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    rules
+}
+
+/// `--scope-urls FILE` and `--scope-exclude-urls FILE` (#953), each
+/// repeatable: the URL lists for the Scope tab's two tables.
+#[derive(Default)]
+struct ScopeLists {
+    include: Vec<String>,
+    exclude: Vec<String>,
+}
+
+fn take_scope_lists(args: &mut Vec<String>) -> ScopeLists {
+    let mut lists = ScopeLists::default();
+    while let Some(path) = take_opt(args, "--scope-urls") {
+        lists.include.push(path);
+    }
+    while let Some(path) = take_opt(args, "--scope-exclude-urls") {
+        lists.exclude.push(path);
+    }
+    lists
+}
+
+/// Add each list's rules to the scope, as the Scope tab's Load does, and
+/// turn advanced scope control on, since those tables are what decide.
+/// A file that cannot be read ends the run.
+fn apply_scope_lists(shared: &net::Shared, lists: &ScopeLists) {
+    let files = lists
+        .include
+        .iter()
+        .map(|p| (p, true))
+        .chain(lists.exclude.iter().map(|p| (p, false)));
+    let mut any = false;
+    for (path, include) in files {
+        any = true;
+        let option = if include {
+            "--scope-urls"
+        } else {
+            "--scope-exclude-urls"
+        };
+        let text = net::read_url_list(std::path::Path::new(path)).unwrap_or_else(|e| {
+            eprintln!("{option} {path}: {e}");
+            std::process::exit(1);
+        });
+        let out = shared.scope.lock().import_url_list(&text, include);
+        eprintln!(
+            "scope: {path}: added {} {} rule(s), {} already there, {} line(s) not URLs",
+            out.added,
+            if include { "include" } else { "exclude" },
+            out.present,
+            out.bad
+        );
+    }
+    if any {
+        let mut scope = shared.scope.lock();
+        if !scope.advanced_mode() {
+            *scope = net::ScopeRules::with_advanced(
+                scope.rules().to_vec(),
+                scope.advanced_rules().to_vec(),
+                true,
+            );
+            eprintln!("scope: advanced scope control is on for this run");
+        }
+    }
+}
+
+/// `--export-ca DIR` (#1038): write the CA certificate as PEM and DER into
+/// DIR, as Discover and Proxy settings do, and say where. A folder that
+/// cannot be written ends the run.
+fn export_ca(shared: &net::Shared, dir: &str) {
+    use webprobe_core::ca_export::{DER_NAME, PEM_NAME, write_ca};
+    for (name, bytes) in [
+        (PEM_NAME, shared.mitm.ca_pem().as_bytes().to_vec()),
+        (DER_NAME, shared.mitm.ca_der().to_vec()),
+    ] {
+        match write_ca(dir, name, &bytes) {
+            Ok(path) => eprintln!("CA certificate written to {}", path.display()),
+            Err(e) => {
+                eprintln!("--export-ca {dir}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+}
+
+/// Command-line certificates go before the project's: the first match wins.
+fn add_client_certs(shared: &net::Shared, rules: Vec<net::ClientCertRule>) {
+    if !rules.is_empty() {
+        shared.egress.client_certs.lock().splice(0..0, rules);
+    }
+}
+
+/// --config-file's certificates go in front of the project's, merged the
+/// way the desktop merges them: a project entry with the same host and
+/// certificate is dropped, and each drop is printed (#698 l, #886 item 4).
+fn add_config_certs(shared: &net::Shared, config: Vec<net::ClientCertRule>) {
+    if config.is_empty() {
+        return;
+    }
+    let (merged, notes) = {
+        let certs = shared.egress.client_certs.lock();
+        net::ClientCertRule::merge_config_rules(&config, &certs)
     };
-    project::save(std::path::Path::new(path), &data).map_err(String::from)
+    *shared.egress.client_certs.lock() = merged;
+    for note in notes {
+        eprintln!("{note}");
+    }
+}
+
+/// --project names a file that exists: open it, as Burp's --project-file
+/// does. Its settings and what it recorded go into the engine, and the run
+/// adds to it. A file that cannot be read as a project ends the run, so it
+/// is never overwritten.
+#[cfg(test)]
+fn open_project(shared: &net::Shared, path: Option<&str>) -> Option<project::ProjectData> {
+    let mut certs = None;
+    let data = open_project_with(shared, path, &mut certs);
+    print_client_cert_notes(shared, certs.as_ref());
+    data
+}
+
+/// The client-certificate notes for the rules in effect (#698 a, i;
+/// #886 item 6): printed once the config-file and command-line rules are in,
+/// so a project entry they replaced gets no note about its key.
+fn print_client_cert_notes(shared: &net::Shared, load: Option<&project::ClientCertLoad>) {
+    let Some(load) = load else {
+        return;
+    };
+    let rules = shared.egress.client_certs.lock().clone();
+    for note in project::notes_for_effective_client_certs(load, &rules) {
+        eprintln!("{note}");
+    }
+}
+
+/// [`open_project`] that hands back the client-certificate load in `certs`
+/// instead of printing its notes.
+fn open_project_with(
+    shared: &net::Shared,
+    path: Option<&str>,
+    certs: &mut Option<project::ClientCertLoad>,
+) -> Option<project::ProjectData> {
+    let path = path?;
+    let file = std::path::Path::new(path);
+    if !file.exists() {
+        // #642: a new project at this path gets its own id.
+        webprobe_core::ext_calls::open_project_identity(shared, path, None);
+        return None;
+    }
+    match project::load(file) {
+        Ok(data) => {
+            // The port is --port, a headless proxy never holds a message,
+            // and unfinished tasks stay in the file: listeners, interception
+            // and those tasks are not restored.
+            // #698 a, i: the desktop shows the certificate notes on open; a
+            // headless run prints them, from the same one read of the key
+            // files, once the rules in effect are known.
+            *certs = Some(project::apply_engine_settings(shared, &data));
+            project::apply_engine_content(shared, &data);
+            // #642: the project's saved id (an older file: its path's id).
+            webprobe_core::ext_calls::open_project_identity(shared, path, Some(&data.project_id));
+            // #698 g: a project written by a newer build says so on load.
+            if let Some(warning) = project::version_floor_warning(&data) {
+                eprintln!("{warning}");
+            }
+            eprintln!(
+                "opened {path}: {} exchange(s), {} issue(s)",
+                data.history.len(),
+                data.issues.len()
+            );
+            Some(data)
+        }
+        Err(e) => {
+            eprintln!("could not open {path}: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// R-16: the Bambda filter and custom column of headless proxy mode. Rows are
+/// evaluated in bounded chunks; a script that fails to compile or throws is
+/// reported and the run continues, so a broken script never stops the proxy.
+struct BambdaPrint {
+    filter: Option<(Program, String)>,
+    column: Option<(Program, String)>,
+}
+
+/// Per-batch deadline: the same bound the desktop tables use.
+const BAMBDA_BATCH: Duration = Duration::from_secs(10);
+
+/// Compile deadline: a cold JVM + javac start can exceed the batch bound
+/// (same 60 s budget as the desktop preview/tables/scan checks).
+const BAMBDA_COMPILE: Duration = Duration::from_secs(60);
+
+/// S-03: run a passive-check Bambda over `rows` and report what it raises
+/// as "Bambda generated issue". A failed run is reported and skipped; it
+/// never stops the proxy or the scan.
+fn bambda_check(shared: &net::Shared, check: &(Program, String), rows: &[net::HistEntry]) {
+    if rows.is_empty() {
+        return;
+    }
+    let (program, name) = check;
+    match webprobe_core::bambda_scan::run_passive(program, rows, BAMBDA_BATCH) {
+        Ok(report) => {
+            if report.row_errors > 0 || report.skipped > 0 {
+                eprintln!(
+                    "bambda check {name}: {} exchange(s) threw or returned no AuditResult, {} too large to check",
+                    report.row_errors, report.skipped
+                );
+            }
+            scan::add_passive_issues(shared, report.issues);
+        }
+        Err(e) => eprintln!("bambda check {name} failed: {e}"),
+    }
+}
+
+fn cell_text(cell: Option<&Cell>) -> String {
+    match cell {
+        Some(Cell::Text(text)) => text.clone(),
+        Some(Cell::Failed(error)) => format!("Error: {error}"),
+        None => String::new(),
+    }
+}
+
+impl BambdaPrint {
+    fn new(filter: Option<&str>, column: Option<&str>) -> Self {
+        Self {
+            filter: Self::load(filter, Kind::Filter),
+            column: Self::load(column, Kind::Column),
+        }
+    }
+
+    fn load(path: Option<&str>, kind: Kind) -> Option<(Program, String)> {
+        let path = path?;
+        let name = std::path::Path::new(path)
+            .file_name()
+            .map_or_else(|| path.to_string(), |n| n.to_string_lossy().into_owned());
+        let source = match std::fs::read_to_string(path) {
+            Ok(source) => source,
+            Err(e) => {
+                eprintln!("bambda: cannot read {path}: {e}");
+                return None;
+            }
+        };
+        let (java, api) = match (
+            webprobe_core::paths::java(),
+            webprobe_core::paths::montoya_jar(),
+        ) {
+            (Ok(java), Ok(api)) => (java, api),
+            (Err(e), _) | (_, Err(e)) => {
+                eprintln!("bambda: {path} needs a JDK 17+ and the Montoya API jar: {e}");
+                return None;
+            }
+        };
+        match Program::compile(&java, &api, kind, &source, BAMBDA_COMPILE) {
+            Ok(program) => Some((program, name)),
+            Err(e) => {
+                eprintln!("bambda: {path}: {e}");
+                None
+            }
+        }
+    }
+
+    /// The lines to print for these rows, in order.
+    fn render(&mut self, rows: &[net::HistEntry]) -> Vec<String> {
+        let mut out = Vec::new();
+        for chunk in rows.chunks(webprobe_core::bambda::MAX_TABLE_ROWS) {
+            let (exchanges, skipped) = webprobe_core::bambda_rows::history_rows(chunk);
+            for id in &skipped {
+                eprintln!("bambda: exchange {id} is larger than one batch; printed unfiltered");
+            }
+            let mut keep: Option<HashMap<u64, bool>> = None;
+            if let Some((program, name)) = self.filter.take() {
+                match program.apply(Kind::Filter, &exchanges, BAMBDA_BATCH) {
+                    Ok(outcome) => {
+                        if outcome.row_errors > 0 {
+                            eprintln!(
+                                "bambda filter {name}: {} row(s) threw; those rows are printed",
+                                outcome.row_errors
+                            );
+                        }
+                        keep = Some(
+                            outcome
+                                .verdicts
+                                .iter()
+                                .map(|(id, verdict)| (*id, *verdict != Verdict::Hide))
+                                .collect(),
+                        );
+                        self.filter = Some((program, name));
+                    }
+                    Err(e) => {
+                        eprintln!("bambda filter {name} failed: {e}; printing unfiltered")
+                    }
+                }
+            }
+            let mut cells: Option<HashMap<u64, String>> = None;
+            if let Some((program, name)) = self.column.take() {
+                match program.apply(Kind::Column, &exchanges, BAMBDA_BATCH) {
+                    Ok(outcome) => {
+                        if outcome.row_errors > 0 {
+                            eprintln!("bambda column {name}: {} row error(s)", outcome.row_errors);
+                        }
+                        cells = Some(
+                            outcome
+                                .cells
+                                .iter()
+                                .map(|(id, cell)| (*id, cell_text(Some(cell))))
+                                .collect(),
+                        );
+                        self.column = Some((program, name));
+                    }
+                    Err(e) => {
+                        eprintln!("bambda column {name} failed: {e}; no column from here")
+                    }
+                }
+            }
+            for entry in chunk {
+                if keep
+                    .as_ref()
+                    .is_some_and(|keep| keep.get(&entry.id) == Some(&false))
+                {
+                    continue;
+                }
+                let mut line = format!(
+                    "{}\t{}\t{}\t{}\t{}",
+                    entry.id,
+                    entry.method,
+                    net::history_host(entry),
+                    entry.path,
+                    entry.status
+                );
+                if let Some(cells) = &cells {
+                    line.push('\t');
+                    line.push_str(cells.get(&entry.id).map_or("", String::as_str));
+                }
+                out.push(line);
+            }
+        }
+        out
+    }
+}
+
+/// #1313: whether `proxy` starts with task execution paused: when it opened
+/// an existing project and `--unpause-spider-and-scanner` was not given, as
+/// Burp documents the flag. `scan` never starts paused: it runs its scan.
+fn proxy_starts_paused(opened_existing: bool, unpause: bool) -> bool {
+    opened_existing && !unpause
 }
 
 fn proxy(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
-    let (listener, api, scan_configs) = load_burp_configs(&flags);
+    let (
+        listener,
+        http,
+        api,
+        scan_configs,
+        config_certs,
+        (
+            config_scope,
+            config_oos,
+            config_timeouts,
+            config_pass_through,
+            config_hostnames,
+            config_logging,
+            config_redirections,
+            config_platform_auth,
+            config_tls_negotiation,
+        ),
+    ) = load_burp_configs(&flags);
     // Without a --config-file the headless default stays 8090; with one,
     // the config's listener port applies and an explicit --port beats it.
     let default_port = if flags.config_files.is_empty() {
@@ -260,11 +1163,129 @@ fn proxy(mut args: Vec<String>) {
     let project_file = take_project_file(&mut args);
     let seconds: Option<u64> =
         take_opt(&mut args, "--seconds").map(|s| s.parse().unwrap_or_else(|_| usage()));
-    if !args.is_empty() {
-        usage();
+    // R-16: the headless entry point applies the same Bambda filter and custom
+    // column the desktop tables do.
+    // Run as a service: with no terminal, standard input is closed (or
+    // /dev/null) from the start, and "stop on end of input" would end the
+    // proxy at once. --daemon stops only on SIGINT / SIGTERM (or --seconds).
+    let daemon = take_flag(&mut args, "--daemon");
+    // Scans started over the REST API in this mode need payloads too.
+    let collaborator = take_opt(&mut args, "--collaborator");
+    let collab_args = take_collab_args(&mut args);
+    let bambda_filter = take_opt(&mut args, "--bambda-filter");
+    let bambda_column = take_opt(&mut args, "--bambda-column");
+    let bambda_check_file = take_opt(&mut args, "--bambda-check");
+    let scan_concurrency = take_scan_concurrency(&mut args);
+    let static_js = take_static_js(&mut args);
+    let client_certs = take_client_certs(&mut args);
+    let export_ca_dir = take_opt(&mut args, "--export-ca");
+    let scope_lists = take_scope_lists(&mut args);
+    let extensions = take_extension_args(&mut args, |k| std::env::var(k).ok());
+    if let Some(problem) = leftover_problem(&args, false) {
+        usage_because(&problem);
     }
     let shared = net::Shared::new();
-    apply_scan_configs(&shared, &scan_configs);
+    // The project's settings first; options given on the command line win.
+    let mut cert_load = None;
+    let opened = open_project_with(&shared, project_file.as_deref(), &mut cert_load);
+    // #1313: Burp pauses the scanner when it opens an existing project,
+    // unless --unpause-spider-and-scanner is given (R-15 research notes).
+    if proxy_starts_paused(opened.is_some(), flags.unpause_spider_and_scanner) {
+        webprobe_core::tasks::set_task_execution_paused(&shared, true);
+        eprintln!(
+            "task execution is paused: an existing project was opened (--unpause-spider-and-scanner runs it)"
+        );
+    }
+    // Upstream and SOCKS proxies from --user-config-file, over the project's.
+    for f in &flags.user_config_files {
+        if let Some(json) = std::fs::read_to_string(f)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        {
+            let mut notes = Vec::new();
+            burp_config::apply_user_connections(&json, &shared, &mut notes);
+            for n in notes {
+                eprintln!("{f}: {n}");
+            }
+        }
+    }
+    // A project options file's own upstream and SOCKS proxies (its
+    // `use_user_options` false) win over the user options, as in Burp.
+    let mut config_connections = false;
+    for f in &flags.config_files {
+        if let Some(json) = std::fs::read_to_string(f)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        {
+            let mut notes = Vec::new();
+            if burp_config::apply_project_connections(&json, &shared, &mut notes) {
+                config_connections = true;
+                eprintln!("{f}: applied the project's upstream proxy settings");
+            }
+            for n in notes {
+                eprintln!("{f}: {n}");
+            }
+        }
+    }
+    // --config-file's certificates sit between the project's and the
+    // --client-cert ones: the later, explicit source wins, so splicing the
+    // command line last leaves it first.
+    add_config_certs(&shared, config_certs);
+    add_client_certs(&shared, client_certs);
+    print_client_cert_notes(&shared, cert_load.as_ref());
+    if let Some(dir) = export_ca_dir.as_deref() {
+        export_ca(&shared, dir);
+    }
+    static_js.apply(&shared);
+    webprobe_core::scan_config::apply_http_options(&shared, &http);
+    apply_config_message_options(&shared, &flags);
+    // A --config-file's target.scope replaces the project's scope.
+    if let Some(scope) = config_scope.clone() {
+        *shared.scope.lock() = scope;
+    }
+    // #831: and its out-of-scope request handling.
+    if let Some(oos) = config_oos.clone() {
+        net::set_out_of_scope_requests(&shared, oos);
+    }
+    // And its connection timeouts.
+    if let Some(t) = config_timeouts {
+        webprobe_core::dns::set_project_timeouts(t);
+    }
+    if let Some(rows) = config_hostnames {
+        webprobe_core::dns::set_hostname_overrides(rows);
+    }
+    if let Some(logging) = config_logging {
+        webprobe_core::traffic_log::set(&shared, logging);
+    }
+    if let Some(r) = config_redirections {
+        net::set_redirections(&shared, r);
+    }
+    if let Some(a) = config_platform_auth {
+        net::platform_auth::set(&shared, a);
+    }
+    if let Some(n) = config_tls_negotiation
+        && let Err(e) = net::set_tls_negotiation(&shared, n)
+    {
+        // Asked to narrow TLS and unable to: do not run wider than asked.
+        eprintln!("--config-file: ssl.negotiation: {e}");
+        std::process::exit(1);
+    }
+    if let Some(hosts) = config_pass_through {
+        *shared.egress.tls_bypass.lock() = hosts;
+    }
+    // #1007: the user's enabled library BChecks run here too.
+    webprobe_core::bcheck_library::install(
+        &shared,
+        webprobe_core::bcheck_library::library_dir().as_deref(),
+    );
+    apply_scope_lists(&shared, &scope_lists);
+    apply_scan_configs(&shared, &scan_configs, config_connections);
+    // After the config files' resource pool, so the flag wins.
+    if let Some(n) = scan_concurrency {
+        shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
+    }
+    let collab_pump = pick_collaborator(collaborator, &collab_args, opened.as_ref())
+        .map(|choice| start_collaborator(&shared, &choice, collab_timing(opened.as_ref())));
     if api.enabled {
         // Burp serves the REST API from the running app; for the headless
         // binary that is the long-lived proxy mode. The key is never
@@ -274,7 +1295,9 @@ fn proxy(mut args: Vec<String>) {
         match rest_api::start(&shared, &api, defs) {
             Ok(api_address) => {
                 eprintln!("REST API listening on {api_address}");
-                shared.api_started.store(true, Ordering::SeqCst);
+                webprobe_core::burp_config::api_state(&shared)
+                    .started
+                    .store(true, Ordering::SeqCst);
             }
             Err(e) => {
                 eprintln!("{e}");
@@ -282,11 +1305,14 @@ fn proxy(mut args: Vec<String>) {
             }
         }
     }
-    *shared.api_config.lock().unwrap() = api;
-    shared.proxy_port.store(port, Ordering::SeqCst);
+    *webprobe_core::burp_config::api_state(&shared).config.lock() = api;
+    // The run's settings, scope and certificates are all in place: extensions
+    // start now, so their own start-up requests see them.
+    load_extensions_or_exit(&shared, &extensions, opened.as_ref());
+    shared.listen.proxy_port.store(port, Ordering::SeqCst);
     net::start_proxy(shared.clone());
     let started = Instant::now();
-    while !shared.listener_running.load(Ordering::SeqCst) {
+    while !shared.listen.running.load(Ordering::SeqCst) {
         if started.elapsed() > Duration::from_secs(5) {
             eprintln!("could not listen on 127.0.0.1:{port}");
             std::process::exit(1);
@@ -300,52 +1326,71 @@ fn proxy(mut args: Vec<String>) {
     for sig in [signal_hook::consts::SIGINT, signal_hook::consts::SIGTERM] {
         let _ = signal_hook::flag::register(sig, stdin_closed.clone());
     }
-    if seconds.is_none() {
+    if seconds.is_none() && !daemon {
         let flag = stdin_closed.clone();
         webprobe_core::util::spawn_contained("webprobe-headless", move || {
             for _ in std::io::stdin().lock().lines() {}
             flag.store(true, Ordering::SeqCst);
         });
     }
-    let mut printed = 0usize;
+    let mut printer = BambdaPrint::new(bambda_filter.as_deref(), bambda_column.as_deref());
+    let check = BambdaPrint::load(bambda_check_file.as_deref(), Kind::PassiveCheck);
+    // The rows printed so far, as `rows_since` wants them: the count and
+    // the id of the last one.
+    let (mut printed, mut printed_id) = (0usize, 0u64);
+    // AR-06: the engine's wake-up call ends the wait below as soon as there
+    // is something new, instead of this loop looking every 200 ms.
+    let (woken_tx, woken) = std::sync::mpsc::channel::<()>();
+    shared.set_waker(Arc::new(move || {
+        let _ = woken_tx.send(());
+    }));
     loop {
-        // Copy the new rows out first: printing to a slow pipe must not hold
-        // the history lock every proxy thread needs to record.
-        let fresh: Vec<String> = {
-            let history = shared.history.snapshot();
-            let rows = history
-                .iter()
-                .skip(printed)
-                .map(|e| {
-                    format!(
-                        "{}\t{}\t{}\t{}\t{}",
-                        e.id,
-                        e.method,
-                        net::history_host(e),
-                        e.path,
-                        e.status
-                    )
-                })
-                .collect();
-            printed = history.len();
-            rows
-        };
-        for row in fresh {
-            println!("{row}");
+        // Only when there is something new: an idle proxy no longer copies
+        // its whole history five times a second.
+        if shared.history.len() != printed {
+            // Copy only the new rows out, and before printing: a slow pipe
+            // must not hold the history lock every proxy thread needs to
+            // record, and copying the whole history for each new row made a
+            // busy proxy slower the longer it ran. Rows removed meanwhile
+            // (nothing in a headless run does that) are not printed twice.
+            let (rows, total, last_id, resynced) = shared.history.rows_since(printed, printed_id);
+            let fresh: Vec<_> = if resynced {
+                rows.into_iter().skip(printed).collect()
+            } else {
+                rows
+            };
+            (printed, printed_id) = (total, last_id);
+            for row in printer.render(&fresh) {
+                println!("{row}");
+            }
+            if let Some(check) = &check {
+                bambda_check(&shared, check, &fresh);
+            }
         }
         let done = stdin_closed.load(Ordering::SeqCst)
             || seconds.is_some_and(|s| started.elapsed() >= Duration::from_secs(s));
         if done {
             break;
         }
-        std::thread::sleep(Duration::from_millis(200));
+        // The bound is for the end conditions, which are flags and a clock.
+        let _ = woken.recv_timeout(Duration::from_millis(200));
+        while woken.try_recv().is_ok() {}
     }
-    let issues = shared.issues.lock().unwrap().clone();
+    if let Some(pump) = collab_pump {
+        // One last poll and match before the issues are listed and saved.
+        pump.finish(Duration::from_secs(2));
+    }
+    // AR-05: live audits run on their own thread; let the last ones finish
+    // before the issues are listed and saved.
+    if !net::live_audit(&shared).wait_idle(Duration::from_secs(10)) {
+        eprintln!("some passive audits were still running after 10 s; their issues are not listed");
+    }
+    let issues = shared.issues.lock().clone();
     for i in &issues {
         eprintln!("issue: {}", issue_json(i));
     }
     if let Some(path) = project_file {
-        match save_project(&shared, &path) {
+        match save_project(&shared, &path, opened) {
             Ok(()) => eprintln!(
                 "saved {printed} exchange(s) and {} issue(s) to {path}",
                 issues.len()
@@ -358,47 +1403,649 @@ fn proxy(mut args: Vec<String>) {
     }
 }
 
+/// AR-02: start the engine's Collaborator worker for `server`
+/// (`webprobe_core::collab_pump`). Exits the process when the server cannot
+/// be registered with.
+/// The poll interval and retention the opened project saves (#1308): the
+/// desktop app applies them to its Collaborator, so a headless run does too.
+fn collab_timing(opened: Option<&project::ProjectData>) -> webprobe_core::collab_pump::Timing {
+    opened
+        .map(|d| webprobe_core::collab_pump::Timing {
+            poll_secs: d.collaborator.poll_secs,
+            retention_secs: d.collaborator.retention_secs,
+        })
+        .unwrap_or_default()
+}
+
+fn start_collaborator(
+    shared: &Arc<net::Shared>,
+    choice: &CollabChoice,
+    timing: webprobe_core::collab_pump::Timing,
+) -> webprobe_core::collab_pump::Pump {
+    let server = &choice.server;
+    if choice.restored {
+        eprintln!("{}", egress_note(server));
+    }
+    match webprobe_core::collab_pump::start_configured(shared, server, &choice.token, timing) {
+        Ok(pump) => {
+            eprintln!("Collaborator payloads use {}", pump.domain);
+            pump
+        }
+        Err(e) => {
+            eprintln!("--collaborator {server}: {e}");
+            if choice.token.is_empty() {
+                eprintln!(
+                    "If this server needs an auth token, give it with --collaborator-token-env NAME or --collaborator-token-file PATH."
+                );
+            }
+            std::process::exit(1);
+        }
+    }
+}
+
+/// The Collaborator server a run uses, its token, and whether it came from
+/// the project file.
+#[derive(PartialEq, Eq)]
+struct CollabChoice {
+    server: String,
+    token: String,
+    restored: bool,
+}
+
+/// The token never shows in debug output or a failed assertion.
+impl std::fmt::Debug for CollabChoice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CollabChoice")
+            .field("server", &self.server)
+            .field(
+                "token",
+                &if self.token.is_empty() {
+                    ""
+                } else {
+                    "<redacted>"
+                },
+            )
+            .field("restored", &self.restored)
+            .finish()
+    }
+}
+
+/// What `--collaborator-from-project` and the token options say, taken out of
+/// the arguments. The token is read from the environment or a file, never
+/// from the command line.
+struct CollabArgs {
+    from_project: bool,
+    token_env: Option<String>,
+    token_file: Option<String>,
+}
+
+fn take_collab_args(args: &mut Vec<String>) -> CollabArgs {
+    CollabArgs {
+        from_project: take_flag(args, "--collaborator-from-project"),
+        token_env: take_opt(args, "--collaborator-token-env"),
+        token_file: take_opt(args, "--collaborator-token-file"),
+    }
+}
+
+/// The Collaborator token from --collaborator-token-env or
+/// --collaborator-token-file, with the environment lookup given, so a test does
+/// not depend on the process environment (#887). A token with a control
+/// character is refused here, naming where it came from.
+fn read_collab_token_with(
+    a: &CollabArgs,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<String, String> {
+    let (token, source) = match (&a.token_env, &a.token_file) {
+        (Some(_), Some(_)) => {
+            return Err(
+                "give --collaborator-token-env or --collaborator-token-file, not both".into(),
+            );
+        }
+        (Some(name), None) => (
+            env(name).map(|t| t.trim().to_string()).ok_or_else(|| {
+                format!("--collaborator-token-env {name}: the variable is not set")
+            })?,
+            format!("--collaborator-token-env {name}"),
+        ),
+        (None, Some(path)) => (
+            std::fs::read_to_string(path)
+                .map(|t| t.trim().to_string())
+                .map_err(|e| format!("--collaborator-token-file {path}: {e}"))?,
+            format!("--collaborator-token-file {path}"),
+        ),
+        (None, None) => return Ok(String::new()),
+    };
+    webprobe_core::interactsh::check_token(&token).map_err(|e| format!("{source}: {e}"))?;
+    Ok(token)
+}
+
+/// Pick the Collaborator server. An explicit `--collaborator SERVER` wins.
+/// The server saved in the project is used only when asked for with
+/// `--collaborator-from-project`: restoring it unasked would send payload
+/// traffic to a server the user did not name on this run.
+fn choose_collaborator(
+    explicit: Option<String>,
+    args: &CollabArgs,
+    saved: Option<&str>,
+) -> Result<Option<CollabChoice>, String> {
+    choose_collaborator_with(explicit, args, saved, &|name| std::env::var(name).ok())
+}
+
+fn choose_collaborator_with(
+    explicit: Option<String>,
+    args: &CollabArgs,
+    saved: Option<&str>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Option<CollabChoice>, String> {
+    let token = read_collab_token_with(args, env)?;
+    if let Some(server) = explicit {
+        return Ok(Some(CollabChoice {
+            server,
+            token,
+            restored: false,
+        }));
+    }
+    if !args.from_project {
+        return Ok(None);
+    }
+    match saved.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(server) => Ok(Some(CollabChoice {
+            server: server.to_string(),
+            token,
+            restored: true,
+        })),
+        None => Err("--collaborator-from-project: the project file saves no Collaborator server (use --project FILE, or --collaborator SERVER)".into()),
+    }
+}
+
+fn egress_note(server: &str) -> String {
+    format!(
+        "Collaborator: using the server saved in the project, {server}. Payload hits leave this machine for that server; a public relay is a third party and can see them. Only use a project file you trust, since a project can name any server."
+    )
+}
+
+fn pick_collaborator(
+    explicit: Option<String>,
+    args: &CollabArgs,
+    opened: Option<&project::ProjectData>,
+) -> Option<CollabChoice> {
+    let saved = opened.and_then(|d| d.collaborator.server.as_deref());
+    match choose_collaborator(explicit, args, saved) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// The catalogue ids named by `--disable-check`: an exact id, or an id
+/// without its `active.`/`passive.` prefix. The first unknown name is the
+/// error.
+fn resolve_check_ids(names: &[String]) -> Result<Vec<&'static str>, String> {
+    let catalogue = webprobe_core::scan::check_catalogue();
+    names
+        .iter()
+        .map(|name| {
+            catalogue
+                .iter()
+                .map(|(id, _, _)| *id)
+                .find(|id| *id == name || id.split_once('.').is_some_and(|(_, bare)| bare == name))
+                .ok_or_else(|| name.clone())
+        })
+        .collect()
+}
+
+/// Says at scan start when the vulnerable-JavaScript check is on but has no
+/// retire.js repository (roadmap review G-4): without it the check reports
+/// nothing, which would otherwise look like a clean result.
+fn vulnerable_js_note(shared: &net::Shared) {
+    let id = scan::retirejs::CH_VULNERABLE_JS.id;
+    if !scan_config::run_config(shared).lock().check_enabled(id) {
+        return;
+    }
+    if let Some(note) = scan::check_note(id) {
+        eprintln!("note: {note}");
+    }
+}
+
 fn scan_urls(mut args: Vec<String>) {
     let flags = take_burp_flags(&mut args);
-    let (_listener, _api, scan_configs) = load_burp_configs(&flags);
+    let (
+        _listener,
+        http,
+        _api,
+        scan_configs,
+        config_certs,
+        (
+            config_scope,
+            config_oos,
+            config_timeouts,
+            config_pass_through,
+            config_hostnames,
+            config_logging,
+            config_redirections,
+            config_platform_auth,
+            config_tls_negotiation,
+        ),
+    ) = load_burp_configs(&flags);
     let crawl = take_flag(&mut args, "--crawl");
     let report_file = take_opt(&mut args, "--report");
-    let speed = match take_opt(&mut args, "--speed").as_deref() {
-        None | Some("normal") => 1,
-        Some("fast") => 0,
-        Some("thorough") => 2,
+    // Roadmap F-20: JUnit XML beside --report's formats, and a severity
+    // threshold that decides the process exit code.
+    let junit_file = take_opt(&mut args, "--junit");
+    // RV-17: requests sent per check, as JSON.
+    let check_stats_file = take_opt(&mut args, "--check-stats");
+    // Roadmap F-24: compare the run's issues with an earlier project's.
+    let baseline_file = take_opt(&mut args, "--baseline");
+    let diff_report_file = take_opt(&mut args, "--diff-report");
+    let fail_on = match take_opt(&mut args, "--fail-on").as_deref() {
+        None => None,
+        Some("high") => Some(0),
+        Some("medium") => Some(1),
+        Some("low") => Some(2),
+        Some("info") | Some("information") => Some(3),
         Some(_) => usage(),
     };
-    if args.is_empty() || args.iter().any(|a| a.starts_with("--")) {
-        usage();
+    // AR-02: out-of-band checks need Collaborator payloads, which only the
+    // desktop app used to mint. Opt-in: the scan contacts this server.
+    let collaborator = take_opt(&mut args, "--collaborator");
+    let collab_args = take_collab_args(&mut args);
+    let collaborator_wait: u64 = take_opt(&mut args, "--collaborator-wait")
+        .map(|s| s.parse().unwrap_or_else(|_| usage()))
+        .unwrap_or(10);
+    let bambda_check_file = take_opt(&mut args, "--bambda-check");
+    let scan_concurrency = take_scan_concurrency(&mut args);
+    // AR-02: keep the scan as a project the desktop app can open.
+    let project_file = take_opt(&mut args, "--project");
+    // S-04: static JavaScript analysis (off unless asked for).
+    let static_js = take_static_js(&mut args);
+    // Settings > Scanner > "WebProbe extra checks" (checks Burp does not
+    // have, such as gRPC field injection), off unless asked for.
+    let extra_checks = take_flag(&mut args, "--extra-checks");
+    let discover_content = take_flag(&mut args, "--discover-content");
+    let discover_params = take_flag(&mut args, "--discover-params");
+    let extended_crawl = take_flag(&mut args, "--extended-crawl");
+    // WebProbe: time-based probes beside the host's other requests.
+    let parallel_timing = take_flag(&mut args, "--parallel-timing");
+    // Checks to leave out, by id (`active.client-side-desync`) or by id
+    // without its `active.`/`passive.` prefix; `--list-checks` prints them.
+    if take_flag(&mut args, "--list-checks") {
+        for (id, issue, scope) in webprobe_core::scan::check_catalogue() {
+            println!("{id}\t{scope}\t{issue}");
+        }
+        return;
     }
+    let mut disable_names = Vec::new();
+    while let Some(name) = take_opt(&mut args, "--disable-check") {
+        disable_names.extend(
+            name.split(',')
+                .map(str::trim)
+                .filter(|n| !n.is_empty())
+                .map(str::to_string),
+        );
+    }
+    let disabled_checks = match resolve_check_ids(&disable_names) {
+        Ok(ids) => ids,
+        Err(unknown) => {
+            eprintln!(
+                "unknown check {unknown:?}; `webprobe-headless scan --list-checks` lists them"
+            );
+            std::process::exit(2);
+        }
+    };
+    // Settings > Crawl > "JavaScript crawl engine": auto (the default: the
+    // WebProbe build of Obscura when installed, else Chromium), chromium,
+    // obscura (driven over DevTools behind a confining proxy) or lightpanda.
+    let crawl_engine = match take_opt(&mut args, "--crawl-engine").as_deref() {
+        None => None,
+        Some(e) if e.eq_ignore_ascii_case("auto") => Some(String::new()),
+        Some(e) if e.eq_ignore_ascii_case("chromium") => Some("Chromium".to_string()),
+        Some(e) if e.eq_ignore_ascii_case("obscura") => Some("Obscura".to_string()),
+        Some(e) if e.eq_ignore_ascii_case("lightpanda") => Some("Lightpanda".to_string()),
+        Some(_) => usage(),
+    };
+    let speed = match take_opt(&mut args, "--speed").as_deref() {
+        None => None,
+        Some("normal") => Some(1),
+        Some("fast") => Some(0),
+        Some("thorough") => Some(2),
+        Some(_) => usage(),
+    };
+    // Whole requests to audit as written (a POST, a JSON body, a session
+    // cookie), beside or instead of URLs. --https sends every --request
+    // file over TLS.
+    let mut request_files = Vec::new();
+    while let Some(path) = take_opt(&mut args, "--request") {
+        request_files.push(path);
+    }
+    let request_https = take_flag(&mut args, "--https");
+    // R-16: Burp's API-only scan. Each operation of an OpenAPI / Swagger
+    // JSON, Postman collection or WSDL becomes a request to audit;
+    // --api-base replaces the definition's server URL.
+    let mut api_files = Vec::new();
+    while let Some(path) = take_opt(&mut args, "--api-definition") {
+        api_files.push(path);
+    }
+    let api_base = take_opt(&mut args, "--api-base");
+    let api_list = take_flag(&mut args, "--api-list");
+    let api_fail_on_test = take_flag(&mut args, "--api-fail-on-test");
+    let api_ws = api_workspace_from_args(&mut args, |k| std::env::var(k).ok())
+        .unwrap_or_else(|why| usage_because(&why));
+    // G-6: items Burp saved as XML (Save items) are audited as they are.
+    let mut burp_item_files = Vec::new();
+    while let Some(path) = take_opt(&mut args, "--burp-items") {
+        burp_item_files.push(path);
+    }
+    let client_certs = take_client_certs(&mut args);
+    let export_ca_dir = take_opt(&mut args, "--export-ca");
+    let scope_lists = take_scope_lists(&mut args);
+    let extensions = take_extension_args(&mut args, |k| std::env::var(k).ok());
+    if let Some(problem) = scan_leftover_problem(
+        &args,
+        request_files.is_empty() && api_files.is_empty() && burp_item_files.is_empty(),
+    ) {
+        usage_because(&problem);
+    }
+    let api_requests = api_definition_requests(&api_files, api_base.as_deref(), &api_ws);
+    if api_list {
+        for (_, ops, ws) in &api_requests {
+            for op in ops {
+                let off = if ws.disabled.contains(&op.name) {
+                    "\toff"
+                } else {
+                    ""
+                };
+                println!("{}{off}", op.name);
+            }
+        }
+        return;
+    }
+    let burp_items: Vec<webprobe_core::net::HistEntry> = burp_item_files
+        .iter()
+        .flat_map(|path| {
+            let text = std::fs::read_to_string(path).unwrap_or_else(|e| {
+                eprintln!("could not read {path}: {e}");
+                std::process::exit(1);
+            });
+            let items = webprobe_core::burp_items::parse(&text).unwrap_or_else(|e| {
+                eprintln!("{path}: {e}");
+                std::process::exit(1);
+            });
+            eprintln!("{path}: {} item(s) to audit", items.len());
+            items
+        })
+        .collect();
+    let requests: Vec<Vec<u8>> = request_files
+        .iter()
+        .map(|path| {
+            std::fs::read(path).unwrap_or_else(|e| {
+                eprintln!("could not read {path}: {e}");
+                std::process::exit(1);
+            })
+        })
+        .collect();
     let shared = net::Shared::new();
-    shared.scan_speed.store(speed, Ordering::SeqCst);
-    apply_scan_configs(&shared, &scan_configs);
+    // The project's settings first; options given on the command line win.
+    let mut cert_load = None;
+    let opened = open_project_with(&shared, project_file.as_deref(), &mut cert_load);
+    // Upstream and SOCKS proxies from --user-config-file, over the project's.
+    for f in &flags.user_config_files {
+        if let Some(json) = std::fs::read_to_string(f)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        {
+            let mut notes = Vec::new();
+            burp_config::apply_user_connections(&json, &shared, &mut notes);
+            for n in notes {
+                eprintln!("{f}: {n}");
+            }
+        }
+    }
+    // A project options file's own upstream and SOCKS proxies (its
+    // `use_user_options` false) win over the user options, as in Burp.
+    let mut config_connections = false;
+    for f in &flags.config_files {
+        if let Some(json) = std::fs::read_to_string(f)
+            .ok()
+            .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+        {
+            let mut notes = Vec::new();
+            if burp_config::apply_project_connections(&json, &shared, &mut notes) {
+                config_connections = true;
+                eprintln!("{f}: applied the project's upstream proxy settings");
+            }
+            for n in notes {
+                eprintln!("{f}: {n}");
+            }
+        }
+    }
+    // --config-file's certificates sit between the project's and the
+    // --client-cert ones: the later, explicit source wins, so splicing the
+    // command line last leaves it first.
+    add_config_certs(&shared, config_certs);
+    add_client_certs(&shared, client_certs);
+    print_client_cert_notes(&shared, cert_load.as_ref());
+    if let Some(dir) = export_ca_dir.as_deref() {
+        export_ca(&shared, dir);
+    }
+    if let Some(speed) = speed {
+        shared.scan_cfg.speed.store(speed, Ordering::SeqCst);
+    }
+    if extra_checks {
+        shared.scan_cfg.extra_checks.store(true, Ordering::SeqCst);
+    }
+    if let Some(engine) = crawl_engine {
+        webprobe_core::scan_config::shared_config(&shared)
+            .lock()
+            .crawl
+            .engine = engine;
+    }
+    if parallel_timing {
+        webprobe_core::scan_config::shared_config(&shared)
+            .lock()
+            .parallel_timing = true;
+    }
+    if !disabled_checks.is_empty() {
+        webprobe_core::scan_config::shared_config(&shared)
+            .lock()
+            .disabled_checks
+            .extend(disabled_checks.iter().map(|id| id.to_string()));
+    }
+    if discover_content || discover_params || extended_crawl {
+        let config = webprobe_core::scan_config::shared_config(&shared);
+        let mut config = config.lock();
+        config.crawl.discover_content |= discover_content;
+        config.crawl.discover_params |= discover_params;
+        config.crawl.extended_links |= extended_crawl;
+    }
+    // A --config-file's http.http2.enable_http2 gates Hidden HTTP/2 here
+    // too, not only in proxy mode.
+    webprobe_core::scan_config::apply_http_options(&shared, &http);
+    apply_config_message_options(&shared, &flags);
+    // A --config-file's target.scope replaces the project's scope.
+    if let Some(scope) = config_scope.clone() {
+        *shared.scope.lock() = scope;
+    }
+    // #831: and its out-of-scope request handling.
+    if let Some(oos) = config_oos.clone() {
+        net::set_out_of_scope_requests(&shared, oos);
+    }
+    // And its connection timeouts.
+    if let Some(t) = config_timeouts {
+        webprobe_core::dns::set_project_timeouts(t);
+    }
+    if let Some(rows) = config_hostnames {
+        webprobe_core::dns::set_hostname_overrides(rows);
+    }
+    if let Some(logging) = config_logging {
+        webprobe_core::traffic_log::set(&shared, logging);
+    }
+    if let Some(r) = config_redirections {
+        net::set_redirections(&shared, r);
+    }
+    if let Some(a) = config_platform_auth {
+        net::platform_auth::set(&shared, a);
+    }
+    if let Some(n) = config_tls_negotiation
+        && let Err(e) = net::set_tls_negotiation(&shared, n)
+    {
+        // Asked to narrow TLS and unable to: do not run wider than asked.
+        eprintln!("--config-file: ssl.negotiation: {e}");
+        std::process::exit(1);
+    }
+    if let Some(hosts) = config_pass_through {
+        *shared.egress.tls_bypass.lock() = hosts;
+    }
+    // #1007: the user's enabled library BChecks run here too.
+    webprobe_core::bcheck_library::install(
+        &shared,
+        webprobe_core::bcheck_library::library_dir().as_deref(),
+    );
+    apply_scope_lists(&shared, &scope_lists);
+    apply_scan_configs(&shared, &scan_configs, config_connections);
+    // After the config files' resource pool, so the flag wins.
+    if let Some(n) = scan_concurrency {
+        shared.scan_cfg.concurrency.store(n, Ordering::SeqCst);
+    }
+    static_js.apply(&shared);
+    // The run's settings, scope and certificates are all in place: extensions
+    // start now, so their own start-up requests see them.
+    load_extensions_or_exit(&shared, &extensions, opened.as_ref());
+    // S-03: enabled active Bambda checks take part in this scan, so they
+    // are loaded before it starts.
+    let active_checks = webprobe_core::bambda_active::load_enabled(&shared);
+    if active_checks > 0 {
+        eprintln!("{active_checks} Bambda active scan check(s) loaded");
+    }
+    let pump = pick_collaborator(collaborator, &collab_args, opened.as_ref())
+        .map(|choice| start_collaborator(&shared, &choice, collab_timing(opened.as_ref())));
     let started = Instant::now();
+    let mut sent = Vec::new();
+    for (path, raw) in request_files.iter().zip(&requests) {
+        match webprobe_core::crawl::fetch_request(&shared, request_https, raw) {
+            Ok(e) => sent.push(e),
+            Err(why) => {
+                eprintln!("{path}: {why}");
+                std::process::exit(1);
+            }
+        }
+    }
+    sent.extend(burp_items);
+    let mut api_tests_failed = 0;
+    let mut api_test_cases: Vec<webprobe_report::junit::ApiTestCase> = Vec::new();
+    for (file, ops, ws) in &api_requests {
+        let run = webprobe_core::api_workbench::run_operations(&shared, ops, ws, &mut |line| {
+            eprintln!("{file}: {line}")
+        });
+        if !run.tests.is_empty() {
+            eprintln!(
+                "{file}: tests: {} passed, {} failed, {} not run",
+                run.passed(),
+                run.failed(),
+                run.tests.len() - run.passed() - run.failed()
+            );
+        }
+        webprobe_core::api_workbench::session::install(&shared, ops, ws, &run, &mut |line| {
+            eprintln!("{file}: {line}")
+        });
+        api_tests_failed += run.failed();
+        api_test_cases.extend(run.tests.iter().map(|t| {
+            use webprobe_core::api_workbench::TestOutcome;
+            webprobe_report::junit::ApiTestCase {
+                classname: format!("{file}: {}", t.operation),
+                name: t.name.clone(),
+                failure: match &t.outcome {
+                    TestOutcome::Failed(why) => Some(why.clone()),
+                    _ => None,
+                },
+                skipped: match &t.outcome {
+                    TestOutcome::NotRun(why) => Some(why.clone()),
+                    _ => None,
+                },
+            }
+        }));
+        sent.extend(run.entries);
+    }
+    vulnerable_js_note(&shared);
+    if !sent.is_empty() {
+        scan::audit_requests(&shared, sent);
+    }
     scan::crawl_and_audit(&shared, &args, !crawl);
     // crawl_and_audit returns once the last item's audit has finished.
     shared.scan.wait_idle(None);
-    let issues = shared.issues.lock().unwrap().clone();
-    for i in &issues {
+    // S-03: the custom passive check sees every exchange the scan recorded.
+    if let Some(check) = BambdaPrint::load(bambda_check_file.as_deref(), Kind::PassiveCheck) {
+        let mut seen = shared.history.snapshot();
+        seen.extend(shared.crawl.items.snapshot());
+        bambda_check(&shared, &check, &seen);
+    }
+    if let Some(pump) = pump {
+        eprintln!("waiting {collaborator_wait} s for Collaborator interactions");
+        pump.finish(Duration::from_secs(collaborator_wait));
+    }
+    let issues = shared.issues.lock().clone();
+    let found = issues_found_this_run(&issues, opened.as_ref());
+    for i in &found {
         println!("{}", issue_json(i));
     }
     eprintln!(
         "{} issue(s) in {:.1} s",
-        issues.len(),
+        found.len(),
         started.elapsed().as_secs_f32()
     );
+    // Roadmap F-24: with --baseline, compare against that project's stored
+    // issues by the engine's merge key (name, host, path, pervasive id).
+    let baseline_diff =
+        baseline_file
+            .as_deref()
+            .map(|path| match project::load(std::path::Path::new(path)) {
+                Ok(data) => {
+                    let d = webprobe_report::diff::diff(&data.issues, &issues);
+                    eprintln!(
+                        "baseline {path}: {} new, {} still open, {} resolved",
+                        d.new_issues.len(),
+                        d.open.len(),
+                        d.resolved.len()
+                    );
+                    d
+                }
+                Err(e) => {
+                    eprintln!("could not read baseline {path}: {e}");
+                    std::process::exit(1);
+                }
+            });
+    if let Some(path) = diff_report_file {
+        match &baseline_diff {
+            Some(d) => match std::fs::write(&path, webprobe_report::diff::render_html(d)) {
+                Ok(()) => eprintln!("scan diff written to {path}"),
+                Err(e) => {
+                    eprintln!("could not write {path}: {e}");
+                    std::process::exit(1);
+                }
+            },
+            None => {
+                eprintln!("--diff-report needs --baseline");
+                std::process::exit(1);
+            }
+        }
+    }
+    if let Some(path) = &project_file {
+        match save_project(&shared, path, opened) {
+            Ok(()) => eprintln!("saved the scan to {path}"),
+            Err(e) => {
+                eprintln!("could not save {path}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
     if let Some(path) = report_file {
-        let format = if path.to_ascii_lowercase().ends_with(".xml") {
-            report::ReportFormat::Xml
-        } else {
-            report::ReportFormat::Html
-        };
+        let format = report::ReportFormat::for_path(&path);
         let options = report::ReportOptions {
             format,
             ..Default::default()
         };
-        let mut known: Vec<net::HistEntry> = shared.crawl_items.snapshot();
+        let mut known: Vec<net::HistEntry> = shared.crawl.items.snapshot();
         known.extend(shared.history.snapshot().iter().cloned());
         let chosen = report::select_issues(&issues, &options);
         let kb = report::KnowledgeBase::discover_checked().unwrap_or_else(|missing| {
@@ -406,7 +2053,7 @@ fn scan_urls(mut args: Vec<String>) {
             report::KnowledgeBase::default()
         });
         let items = report::build_report_issues(&chosen, &known, &kb);
-        let text = report::render(&items, &options, webprobe_core::util::now_secs());
+        let text = webprobe_report::render(&items, &options, webprobe_core::util::now_secs());
         match std::fs::write(&path, text) {
             Ok(()) => eprintln!("report of {} issue(s) written to {path}", items.len()),
             Err(e) => {
@@ -415,15 +2062,1341 @@ fn scan_urls(mut args: Vec<String>) {
             }
         }
     }
+    if let Some(path) = check_stats_file {
+        let stats = webprobe_core::net::check_stats::report(&shared);
+        let text = serde_json::to_string_pretty(&stats).unwrap_or_default();
+        match std::fs::write(&path, text) {
+            Ok(()) => eprintln!(
+                "requests per check ({} in all, {} unattributed) written to {path}",
+                stats.requests_total, stats.unattributed
+            ),
+            Err(e) => {
+                eprintln!("could not write {path}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    if let Some(path) = junit_file {
+        // A fresh selection with default options: JUnit has no per-format
+        // choices, and --report's options stay its own.
+        let mut known: Vec<net::HistEntry> = shared.crawl.items.snapshot();
+        known.extend(shared.history.snapshot().iter().cloned());
+        let chosen = report::select_issues(&issues, &report::ReportOptions::default());
+        let kb = report::KnowledgeBase::discover_checked().unwrap_or_else(|missing| {
+            eprintln!("{missing}");
+            report::KnowledgeBase::default()
+        });
+        let items = report::build_report_issues(&chosen, &known, &kb);
+        let text = webprobe_report::junit::junit_report_with_tests(
+            &items,
+            fail_on.unwrap_or(0),
+            &api_test_cases,
+        );
+        match std::fs::write(&path, text) {
+            Ok(()) => eprintln!("JUnit report of {} issue(s) written to {path}", items.len()),
+            Err(e) => {
+                eprintln!("could not write {path}: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+    // The threshold gate runs last, after every artifact is written, so a
+    // CI run keeps its reports on a breach.
+    if api_fail_on_test && api_tests_failed > 0 {
+        eprintln!("--api-fail-on-test: {api_tests_failed} API test(s) failed");
+        std::process::exit(5);
+    }
+    if let Some(threshold) = fail_on {
+        // With --baseline the gate counts only New issues: CI fails on
+        // newly introduced risk, not on findings it already knows.
+        let (breaches, scope) = match &baseline_diff {
+            Some(d) => (d.new_breaches(threshold), "new "),
+            None => (
+                found
+                    .iter()
+                    .filter(|i| !i.false_positive && report::severity_index(&i.sev) <= threshold)
+                    .count(),
+                "",
+            ),
+        };
+        if breaches > 0 {
+            eprintln!(
+                "--fail-on {}: {breaches} {scope}issue(s) at or above it",
+                report::SEVERITIES[threshold].to_ascii_lowercase()
+            );
+            std::process::exit(4);
+        }
+    }
+}
+
+/// #985: the operations `decode` accepts, one per line.
+fn decode_op_list() -> String {
+    let mut out: Vec<String> = decoder_ops::OP_NAMES
+        .iter()
+        .map(|(name, _)| (*name).to_string())
+        .collect();
+    out.extend(
+        decoder_ops::hash_menu_ops()
+            .into_iter()
+            .filter_map(|op| match op {
+                decoder_ops::Op::Hash(spec) => Some(format!("hash:{}", spec.label)),
+                _ => None,
+            }),
+    );
+    out.join("\n")
+}
+
+/// Run a comma-separated list of `decode` operations over `input`. A name
+/// that is not an operation is an `Err` before anything runs; a step that
+/// fails names itself (`decoder_ops::pipeline`).
+/// Largest input `decode` reads, and largest result of any one step. An
+/// operation list can multiply its text (ASCII-hex encoding makes it four times
+/// as long per step), so a short list over a large input must stop with an
+/// error before it allocates without bound.
+const DECODE_MAX_INPUT: usize = 16 * 1024 * 1024;
+const DECODE_MAX_STEP_OUTPUT: usize = 64 * 1024 * 1024;
+
+/// The operations named by a comma-separated list. An empty field (a leading,
+/// trailing or doubled comma) or an unknown name is an error: a chain that is
+/// quietly shorter than the one asked for gives a plausible wrong result.
+fn parse_decode_ops(spec: &str) -> Result<Vec<decoder_ops::Op>, String> {
+    if spec.trim().is_empty() {
+        return Err("no operation given".into());
+    }
+    spec.split(',')
+        .map(|name| {
+            if name.trim().is_empty() {
+                return Err("empty operation in the list (check for a stray comma)".to_string());
+            }
+            decoder_ops::parse_op(name)
+                .ok_or_else(|| format!("unknown operation '{}' (see decode --list)", name.trim()))
+        })
+        .collect()
+}
+
+fn run_decode(spec: &str, input: &str) -> Result<String, String> {
+    run_decode_within(spec, input, DECODE_MAX_INPUT, DECODE_MAX_STEP_OUTPUT)
+}
+
+fn run_decode_within(
+    spec: &str,
+    input: &str,
+    max_input: usize,
+    max_step_output: usize,
+) -> Result<String, String> {
+    let ops = parse_decode_ops(spec)?;
+    if input.len() > max_input {
+        return Err(format!("input is larger than {max_input} bytes"));
+    }
+    let mut current = input.to_string();
+    for (idx, op) in ops.iter().enumerate() {
+        current = decoder_ops::apply(*op, &current)
+            .map_err(|e| format!("step {} ({op:?}): {e}", idx + 1))?;
+        if current.len() > max_step_output {
+            return Err(format!(
+                "step {} ({op:?}): result is larger than {max_step_output} bytes",
+                idx + 1
+            ));
+        }
+    }
+    Ok(current)
+}
+
+/// The result as it is shown on a terminal: control characters other than
+/// newline and tab are written as `\u{..}` escapes, so decoded text cannot
+/// move the cursor, retitle the window or draw over earlier output. A
+/// redirected stdout gets the bytes as they are.
+fn printable(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c.is_control() && c != '\n' && c != '\t' {
+            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Read at most `DECODE_MAX_INPUT` bytes of `source` as UTF-8 text; more than
+/// that is an error rather than an unbounded buffer.
+fn read_decode_input(source: impl std::io::Read, what: &str) -> Result<String, String> {
+    use std::io::Read as _;
+    let mut bytes = Vec::new();
+    source
+        .take(DECODE_MAX_INPUT as u64 + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read {what}: {e}"))?;
+    if bytes.len() > DECODE_MAX_INPUT {
+        return Err(format!(
+            "{what} is larger than {} MiB",
+            DECODE_MAX_INPUT / (1024 * 1024)
+        ));
+    }
+    String::from_utf8(bytes).map_err(|_| format!("{what} is not valid UTF-8 text"))
+}
+
+/// `decode OP[,OP...] [--input TEXT | --file PATH]` (#985).
+/// `discover`: content discovery (Burp's Engagement tools > Discover
+/// content) from the command line, on the same engine as the desktop
+/// dialog. Prints one line per result (`STATUS LENGTH URL`, `/` ending a
+/// directory) or JSON lines with `--json`.
+/// `subdomains`: passive subdomain enumeration and live-host probing
+/// (subfinder / httpx style).
+fn subdomains_cmd(mut args: Vec<String>) {
+    use webprobe_core::subdomains::{self as sd, SubdomainConfig};
+    let flags = take_burp_flags(&mut args);
+    let mut cfg = SubdomainConfig::default();
+    while let Some(p) = take_opt(&mut args, "--wordlist") {
+        let t = std::fs::read_to_string(&p).unwrap_or_else(|e| {
+            eprintln!("webprobe-headless: subdomains: cannot read {p}: {e}");
+            std::process::exit(1)
+        });
+        cfg.extra
+            .extend(webprobe_core::discovery::parse_wordlist(&t));
+    }
+    if let Some(v) = take_opt(&mut args, "--threads") {
+        cfg.threads = v
+            .parse::<usize>()
+            .unwrap_or_else(|_| usage_because(&format!("--threads takes a number, not '{v}'")))
+            .clamp(1, 256);
+    }
+    cfg.probe = !take_flag(&mut args, "--no-probe");
+    cfg.resolve = cfg.probe || !take_flag(&mut args, "--no-resolve");
+    let alive_only = take_flag(&mut args, "--alive");
+    let json = take_flag(&mut args, "--json");
+    if let Some(flag) = args.iter().find(|a| a.starts_with('-')) {
+        usage_because(&format!("unknown option '{flag}'"));
+    }
+    if args.len() != 1 {
+        usage_because("subdomains takes one domain, such as example.com");
+    }
+    let shared = net::Shared::new();
+    apply_config_message_options(&shared, &flags);
+    let start = Instant::now();
+    match sd::run_on(
+        shared,
+        &args[0],
+        &cfg,
+        &std::sync::atomic::AtomicBool::new(false),
+    ) {
+        Ok(done) => {
+            eprintln!(
+                "webprobe-headless: subdomains: sources: {}",
+                done.sources.join(", ")
+            );
+            for s in done.found.iter().filter(|s| !alive_only || s.url.is_some()) {
+                if json {
+                    println!("{}", serde_json::to_string(s).unwrap_or_default());
+                } else {
+                    println!(
+                        "{:<40} {:<16} {}{}",
+                        s.name,
+                        s.addresses.first().map(String::as_str).unwrap_or("-"),
+                        s.url
+                            .as_ref()
+                            .map(|u| format!("{u} [{}]", s.status.unwrap_or(0)))
+                            .unwrap_or_default(),
+                        s.title
+                            .as_ref()
+                            .map(|t| format!(" {t}"))
+                            .unwrap_or_default()
+                    );
+                }
+            }
+            eprintln!(
+                "webprobe-headless: subdomains: {} name(s), {} resolving, {} serving HTTP, in {:.1}s",
+                done.found.len(),
+                done.found
+                    .iter()
+                    .filter(|s| !s.addresses.is_empty())
+                    .count(),
+                done.found.iter().filter(|s| s.url.is_some()).count(),
+                start.elapsed().as_secs_f64()
+            );
+        }
+        Err(e) => {
+            eprintln!("webprobe-headless: subdomains: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `recon`: subdomains, live sites, technologies, endpoints and secrets,
+/// and optionally content, in one run.
+fn recon_cmd(mut args: Vec<String>) {
+    use webprobe_core::recon::{self as rc, ReconConfig};
+    let flags = take_burp_flags(&mut args);
+    let mut cfg = ReconConfig::default();
+    let num = |name: &str, v: String| -> usize {
+        v.parse()
+            .unwrap_or_else(|_| usage_because(&format!("{name} takes a number, not '{v}'")))
+    };
+    if let Some(v) = take_opt(&mut args, "--max-hosts") {
+        cfg.max_hosts = num("--max-hosts", v).max(1);
+    }
+    if let Some(v) = take_opt(&mut args, "--discover-max-requests") {
+        cfg.discover_max_requests = num("--discover-max-requests", v);
+    }
+    if let Some(v) = take_opt(&mut args, "--threads") {
+        cfg.threads = num("--threads", v).clamp(1, 64);
+    }
+    cfg.subdomains = !take_flag(&mut args, "--no-subdomains");
+    cfg.discover = take_flag(&mut args, "--discover");
+    let json = take_flag(&mut args, "--json");
+    let certs = take_client_certs(&mut args);
+    if let Some(flag) = args.iter().find(|a| a.starts_with('-')) {
+        usage_because(&format!("unknown option '{flag}'"));
+    }
+    if args.len() != 1 {
+        usage_because("recon takes one domain or URL");
+    }
+    let shared = net::Shared::new();
+    apply_config_message_options(&shared, &flags);
+    add_client_certs(&shared, certs);
+    let start = Instant::now();
+    let r = rc::run_on(
+        shared,
+        &args[0],
+        &cfg,
+        &|_| true,
+        &std::sync::atomic::AtomicBool::new(false),
+    )
+    .unwrap_or_else(|e| {
+        eprintln!("webprobe-headless: recon: {e}");
+        std::process::exit(1)
+    });
+    if json {
+        println!("{}", serde_json::to_string(&r).unwrap_or_default());
+    } else {
+        for h in &r.hosts {
+            println!(
+                "== {} [{}]{}",
+                h.url,
+                h.status.map_or("-".to_string(), |s| s.to_string()),
+                h.title
+                    .as_ref()
+                    .map(|t| format!(" {t}"))
+                    .unwrap_or_default()
+            );
+            for t in &h.technologies {
+                println!(
+                    "   tech     {}{}",
+                    t.name,
+                    t.version
+                        .as_ref()
+                        .map(|v| format!(" {v}"))
+                        .unwrap_or_default()
+                );
+            }
+            for e in &h.endpoints {
+                println!("   endpoint {e}");
+            }
+            for s in &h.secrets {
+                println!("   secret   {}: {}  ({})", s.kind, s.masked, s.source);
+            }
+            for c in &h.content {
+                println!("   content  {c}");
+            }
+        }
+    }
+    eprintln!(
+        "webprobe-headless: recon: {} subdomain(s), {} live site(s) examined{}, in {:.1}s",
+        r.subdomains.len(),
+        r.hosts.len(),
+        if r.over_limit > 0 {
+            format!(" ({} more over --max-hosts)", r.over_limit)
+        } else {
+            String::new()
+        },
+        start.elapsed().as_secs_f64()
+    );
+    if r.hosts.is_empty() {
+        std::process::exit(1);
+    }
+}
+
+/// `bypass`: 401/403 bypass testing (403 Bypasser / byp4xx style).
+fn bypass_cmd(mut args: Vec<String>) {
+    use webprobe_core::forbidden_bypass as fb;
+    let flags = take_burp_flags(&mut args);
+    let mut extra = Vec::new();
+    while let Some(h) = take_opt(&mut args, "-H") {
+        let Some((k, v)) = h.split_once(':') else {
+            usage_because(&format!("-H takes 'Name: value', not '{h}'"))
+        };
+        extra.push((k.trim().to_string(), v.trim().to_string()));
+    }
+    let json = take_flag(&mut args, "--json");
+    let certs = take_client_certs(&mut args);
+    if let Some(flag) = args.iter().find(|a| a.starts_with('-')) {
+        usage_because(&format!("unknown option '{flag}'"));
+    }
+    if args.len() != 1 {
+        usage_because("bypass takes one URL, such as https://example.test/admin");
+    }
+    let shared = net::Shared::new();
+    apply_config_message_options(&shared, &flags);
+    add_client_certs(&shared, certs);
+    match fb::run_on(
+        shared,
+        &args[0],
+        &extra,
+        &std::sync::atomic::AtomicBool::new(false),
+    ) {
+        Ok(done) => {
+            for b in &done.found {
+                if json {
+                    println!("{}", serde_json::to_string(b).unwrap_or_default());
+                } else {
+                    println!("{} {:>8}  {}", b.status, b.length, b.technique);
+                }
+            }
+            eprintln!(
+                "webprobe-headless: bypass: {} bypass(es) of a {} from {} request(s)",
+                done.found.len(),
+                done.baseline_status,
+                done.sent
+            );
+        }
+        Err(e) => {
+            eprintln!("webprobe-headless: bypass: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `fuzz`: ffuf-style keyword fuzzing.
+fn fuzz_cmd(mut args: Vec<String>) {
+    use webprobe_core::fuzz::{self as fz, FuzzConfig};
+    let flags = take_burp_flags(&mut args);
+    let mut cfg = FuzzConfig::default();
+    let num = |name: &str, v: String| -> usize {
+        v.parse()
+            .unwrap_or_else(|_| usage_because(&format!("{name} takes a number, not '{v}'")))
+    };
+    let nums = |name: &str, v: String| -> Vec<usize> {
+        v.split(',')
+            .filter(|x| !x.trim().is_empty())
+            .map(|x| {
+                x.trim()
+                    .parse()
+                    .unwrap_or_else(|_| usage_because(&format!("{name} takes numbers, not '{x}'")))
+            })
+            .collect()
+    };
+    let url = take_opt(&mut args, "-u").or_else(|| take_opt(&mut args, "--url"));
+    let request = take_opt(&mut args, "--request");
+    let https = take_flag(&mut args, "--https");
+    let method = take_opt(&mut args, "-X").unwrap_or_else(|| "GET".into());
+    let data = take_opt(&mut args, "-d");
+    let mut headers = Vec::new();
+    while let Some(h) = take_opt(&mut args, "-H") {
+        headers.push(h);
+    }
+    while let Some(p) = take_opt(&mut args, "-w").or_else(|| take_opt(&mut args, "--wordlist")) {
+        let t = std::fs::read_to_string(&p).unwrap_or_else(|e| {
+            eprintln!("webprobe-headless: fuzz: cannot read {p}: {e}");
+            std::process::exit(1)
+        });
+        cfg.words
+            .extend(webprobe_core::discovery::parse_wordlist(&t));
+    }
+    if let Some(v) = take_opt(&mut args, "-t") {
+        cfg.threads = num("-t", v).clamp(1, 512);
+    }
+    if let Some(v) = take_opt(&mut args, "--rate") {
+        cfg.rate_limit = num("--rate", v).min(u32::MAX as usize) as u32;
+    }
+    if let Some(v) = take_opt(&mut args, "--max-requests") {
+        cfg.max_requests = num("--max-requests", v);
+    }
+    if let Some(v) = take_opt(&mut args, "--mc") {
+        cfg.filters.match_status = nums("--mc", v).into_iter().map(|n| n as u16).collect();
+    }
+    if let Some(v) = take_opt(&mut args, "--fc") {
+        cfg.filters.filter_status = nums("--fc", v).into_iter().map(|n| n as u16).collect();
+    }
+    if let Some(v) = take_opt(&mut args, "--fs") {
+        cfg.filters.filter_size = nums("--fs", v);
+    }
+    if let Some(v) = take_opt(&mut args, "--fw") {
+        cfg.filters.filter_words = nums("--fw", v);
+    }
+    if let Some(v) = take_opt(&mut args, "--fl") {
+        cfg.filters.filter_lines = nums("--fl", v);
+    }
+    cfg.filters.match_regex = take_opt(&mut args, "--mr");
+    cfg.filters.filter_regex = take_opt(&mut args, "--fr");
+    cfg.auto_calibrate = take_flag(&mut args, "--ac");
+    let json = take_flag(&mut args, "--json");
+    let certs = take_client_certs(&mut args);
+    if let Some(flag) = args.iter().find(|a| a.starts_with('-')) {
+        usage_because(&format!("unknown option '{flag}'"));
+    }
+    if !args.is_empty() {
+        usage_because("fuzz takes -u URL or --request FILE, not bare arguments");
+    }
+    if cfg.words.is_empty() {
+        usage_because("fuzz needs a word list (-w FILE)");
+    }
+    let (origin, template) = match (url, request) {
+        (Some(u), None) => fz::template_from(&u, &method, &headers, data.as_deref())
+            .unwrap_or_else(|e| usage_because(&e.0)),
+        (None, Some(path)) => {
+            let raw = std::fs::read(&path).unwrap_or_else(|e| {
+                eprintln!("webprobe-headless: fuzz: cannot read {path}: {e}");
+                std::process::exit(1)
+            });
+            let raw = webprobe_core::param_discovery::crlf_head(&raw);
+            let origin = webprobe_core::param_discovery::origin_of_request(&raw, https)
+                .unwrap_or_else(|| usage_because("the request file has no Host header"));
+            (origin, raw)
+        }
+        _ => usage_because("fuzz takes -u URL or --request FILE"),
+    };
+    let shared = net::Shared::new();
+    apply_config_message_options(&shared, &flags);
+    add_client_certs(&shared, certs);
+    let start = Instant::now();
+    match fz::run_on(
+        shared,
+        &origin,
+        &template,
+        &cfg,
+        &std::sync::atomic::AtomicBool::new(false),
+    ) {
+        Ok(done) => {
+            if let Some(c) = &done.calibrated {
+                eprintln!("webprobe-headless: fuzz: auto-calibration: {c}");
+            }
+            for h in &done.hits {
+                if json {
+                    println!("{}", serde_json::to_string(h).unwrap_or_default());
+                } else {
+                    println!(
+                        "{:<30} [Status: {}, Size: {}, Words: {}, Lines: {}, Duration: {}ms]",
+                        h.word, h.status, h.size, h.words, h.lines, h.millis
+                    );
+                }
+            }
+            eprintln!(
+                "webprobe-headless: fuzz: {} result(s) from {} request(s) in {:.1}s{}",
+                done.hits.len(),
+                done.sent,
+                start.elapsed().as_secs_f64(),
+                done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+            );
+        }
+        Err(e) => {
+            eprintln!("webprobe-headless: fuzz: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `jsrecon`: endpoints and secrets in pages and the scripts they load
+/// (LinkFinder / jsluice / gitleaks style).
+fn jsrecon_cmd(mut args: Vec<String>) {
+    use webprobe_core::js_recon as jr;
+    let flags = take_burp_flags(&mut args);
+    let json = take_flag(&mut args, "--json");
+    let no_follow = take_flag(&mut args, "--no-scripts");
+    let certs = take_client_certs(&mut args);
+    if let Some(flag) = args.iter().find(|a| a.starts_with("--")) {
+        usage_because(&format!("unknown option '{flag}'"));
+    }
+    if args.is_empty() {
+        usage_because("jsrecon takes one or more page or script URLs");
+    }
+    let shared = net::Shared::new();
+    apply_config_message_options(&shared, &flags);
+    add_client_certs(&shared, certs);
+    let fetch = |url: &str| -> Option<Vec<u8>> {
+        let (origin, req) = webprobe_core::param_discovery::request_for_url(url)?;
+        let (https, host, port, _) = webprobe_core::discovery::parse_origin(&origin)?;
+        webprobe_core::discovery::sender_for(shared.clone(), https, host, port)(&req)
+            .map_err(|e| eprintln!("webprobe-headless: jsrecon: {url}: {e}"))
+            .ok()
+    };
+    let mut c = jr::Collector::default();
+    let mut seen = std::collections::BTreeSet::new();
+    let mut queue: Vec<String> = args.clone();
+    let mut fetched = 0;
+    while let Some(url) = queue.pop() {
+        if !seen.insert(url.clone()) || fetched >= 200 {
+            continue;
+        }
+        let Some(resp) = fetch(&url) else { continue };
+        fetched += 1;
+        c.add(&resp, &url);
+        if !no_follow && args.contains(&url) {
+            queue.extend(jr::script_urls(&resp, &url));
+        }
+    }
+    let r = c.finish();
+    if json {
+        println!("{}", serde_json::to_string(&r).unwrap_or_default());
+    } else {
+        for e in &r.endpoints {
+            println!("endpoint {}", e.value);
+        }
+        for s in &r.secrets {
+            println!("secret   {}: {}  ({})", s.kind, s.masked, s.source);
+        }
+    }
+    eprintln!(
+        "webprobe-headless: jsrecon: {} endpoint(s), {} secret(s) from {} response(s)",
+        r.endpoints.len(),
+        r.secrets.len(),
+        fetched
+    );
+}
+
+/// `tech`: technology fingerprinting of fetched pages (Wappalyzer style).
+fn tech_cmd(mut args: Vec<String>) {
+    use webprobe_core::tech_detect as td;
+    let flags = take_burp_flags(&mut args);
+    let json = take_flag(&mut args, "--json");
+    let certs = take_client_certs(&mut args);
+    if let Some(flag) = args.iter().find(|a| a.starts_with("--")) {
+        usage_because(&format!("unknown option '{flag}'"));
+    }
+    if args.is_empty() {
+        usage_because("tech takes one or more URLs");
+    }
+    let shared = net::Shared::new();
+    apply_config_message_options(&shared, &flags);
+    add_client_certs(&shared, certs);
+    let mut pages = Vec::new();
+    for url in &args {
+        let Some((origin, req)) = webprobe_core::param_discovery::request_for_url(url) else {
+            usage_because(&format!("not a URL: {url}"))
+        };
+        let Some((https, host, port, _)) = webprobe_core::discovery::parse_origin(&origin) else {
+            usage_because(&format!("not a URL: {url}"))
+        };
+        match webprobe_core::discovery::sender_for(shared.clone(), https, host, port)(&req) {
+            Ok(resp) => pages.push((resp, url.clone())),
+            Err(e) => eprintln!("webprobe-headless: tech: {url}: {e}"),
+        }
+    }
+    let found = td::detect_all(pages.iter().map(|(r, u)| (r.as_slice(), u.clone())));
+    for t in &found {
+        if json {
+            println!("{}", serde_json::to_string(t).unwrap_or_default());
+        } else {
+            println!(
+                "{:<22} {}{}  [{}]",
+                t.category,
+                t.name,
+                t.version
+                    .as_ref()
+                    .map(|v| format!(" {v}"))
+                    .unwrap_or_default(),
+                t.evidence
+            );
+        }
+    }
+    eprintln!(
+        "webprobe-headless: tech: {} technolog{} on {} page(s)",
+        found.len(),
+        if found.len() == 1 { "y" } else { "ies" },
+        pages.len()
+    );
+    if pages.is_empty() {
+        std::process::exit(1);
+    }
+}
+
+/// `vhosts`: virtual-host discovery (gobuster vhost / ffuf Host fuzzing).
+fn vhosts_cmd(mut args: Vec<String>) {
+    use webprobe_core::vhost_discovery::{self as vd, VhostConfig};
+    let flags = take_burp_flags(&mut args);
+    let mut cfg = VhostConfig::default();
+    let num = |name: &str, v: String| -> usize {
+        v.parse()
+            .unwrap_or_else(|_| usage_because(&format!("{name} takes a number, not '{v}'")))
+    };
+    if let Some(v) = take_opt(&mut args, "--domain") {
+        cfg.domain = v;
+    }
+    let mut words = Vec::new();
+    while let Some(p) = take_opt(&mut args, "--wordlist") {
+        let t = std::fs::read_to_string(&p).unwrap_or_else(|e| {
+            eprintln!("webprobe-headless: vhosts: cannot read {p}: {e}");
+            std::process::exit(1)
+        });
+        words.extend(webprobe_core::discovery::parse_wordlist(&t));
+    }
+    if let Some(v) = take_opt(&mut args, "--threads") {
+        cfg.threads = num("--threads", v).clamp(1, 256);
+    }
+    if let Some(v) = take_opt(&mut args, "--max-requests") {
+        cfg.max_requests = num("--max-requests", v);
+    }
+    if let Some(v) = take_opt(&mut args, "--hide-status") {
+        cfg.hide_status = v
+            .split(',')
+            .map(|x| {
+                x.trim().parse().unwrap_or_else(|_| {
+                    usage_because(&format!("--hide-status takes numbers, not '{x}'"))
+                })
+            })
+            .collect();
+    }
+    let json = take_flag(&mut args, "--json");
+    let certs = take_client_certs(&mut args);
+    if let Some(flag) = args.iter().find(|a| a.starts_with("--")) {
+        usage_because(&format!("unknown option '{flag}'"));
+    }
+    if args.len() != 1 {
+        usage_because(
+            "vhosts takes one URL, such as https://203.0.113.7/ with --domain example.com",
+        );
+    }
+    cfg.words = if words.is_empty() {
+        vd::default_vhost_words()
+            .iter()
+            .map(|s| s.to_string())
+            .collect()
+    } else {
+        words
+    };
+    let shared = net::Shared::new();
+    apply_config_message_options(&shared, &flags);
+    add_client_certs(&shared, certs);
+    let start = Instant::now();
+    match vd::run_on(
+        shared,
+        &args[0],
+        cfg,
+        &std::sync::atomic::AtomicBool::new(false),
+    ) {
+        Ok(done) => {
+            for v in &done.found {
+                if json {
+                    println!("{}", serde_json::to_string(v).unwrap_or_default());
+                } else {
+                    println!(
+                        "{} {:>8} {}{}",
+                        v.status,
+                        v.length,
+                        v.host,
+                        v.location
+                            .as_ref()
+                            .map(|l| format!(" -> {l}"))
+                            .unwrap_or_default()
+                    );
+                }
+            }
+            eprintln!(
+                "webprobe-headless: vhosts: {} host(s) from {} request(s) in {:.1}s{}",
+                done.found.len(),
+                done.sent,
+                start.elapsed().as_secs_f64(),
+                done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+            );
+        }
+        Err(e) => {
+            eprintln!("webprobe-headless: vhosts: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `ports`: TCP port scan with service identification (RustScan style).
+fn ports_cmd(mut args: Vec<String>) {
+    use webprobe_core::port_scan::{self as ps, PortScanConfig};
+    let flags = take_burp_flags(&mut args);
+    let mut cfg = PortScanConfig::default();
+    let num = |name: &str, v: String| -> u64 {
+        v.parse()
+            .unwrap_or_else(|_| usage_because(&format!("{name} takes a number, not '{v}'")))
+    };
+    if let Some(v) = take_opt(&mut args, "--ports") {
+        cfg.ports = ps::parse_ports(&v).unwrap_or_else(|e| usage_because(&e.0));
+    }
+    if let Some(v) = take_opt(&mut args, "--concurrency") {
+        cfg.concurrency = num("--concurrency", v).clamp(1, 2048) as usize;
+    }
+    if let Some(v) = take_opt(&mut args, "--timeout-ms") {
+        cfg.connect_timeout = std::time::Duration::from_millis(num("--timeout-ms", v).max(50));
+    }
+    cfg.identify = !take_flag(&mut args, "--no-identify");
+    let json = take_flag(&mut args, "--json");
+    let urls_only = take_flag(&mut args, "--urls");
+    let certs = take_client_certs(&mut args);
+    if let Some(flag) = args.iter().find(|a| a.starts_with("--")) {
+        usage_because(&format!("unknown option '{flag}'"));
+    }
+    if args.len() != 1 {
+        usage_because("ports takes one host, address or URL");
+    }
+    let shared = net::Shared::new();
+    apply_config_message_options(&shared, &flags);
+    add_client_certs(&shared, certs);
+    let start = Instant::now();
+    match ps::run_on(
+        shared,
+        &args[0],
+        &cfg,
+        &std::sync::atomic::AtomicBool::new(false),
+    ) {
+        Ok(done) => {
+            for p in &done.open {
+                if urls_only {
+                    if let Some(u) = &p.url {
+                        println!("{u}");
+                    }
+                } else if json {
+                    println!("{}", serde_json::to_string(p).unwrap_or_default());
+                } else {
+                    println!(
+                        "{:>5}/tcp {:<8} {}{}",
+                        p.port,
+                        p.service,
+                        p.banner,
+                        p.url.as_ref().map(|u| format!("  {u}")).unwrap_or_default()
+                    );
+                }
+            }
+            eprintln!(
+                "webprobe-headless: ports: {} open of {} on {} ({}) in {:.1}s",
+                done.open.len(),
+                done.tried,
+                done.host,
+                done.addr,
+                start.elapsed().as_secs_f64()
+            );
+        }
+        Err(e) => {
+            eprintln!("webprobe-headless: ports: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `params`: hidden parameter discovery (x8 / Param Miner style).
+fn params_cmd(mut args: Vec<String>) {
+    use webprobe_core::param_discovery::{self as pd, ParamConfig, ParamLocation};
+    let flags = take_burp_flags(&mut args);
+    let mut cfg = ParamConfig::default();
+    let num = |name: &str, v: String| -> usize {
+        v.parse()
+            .unwrap_or_else(|_| usage_because(&format!("{name} takes a number, not '{v}'")))
+    };
+    if let Some(v) = take_opt(&mut args, "--location") {
+        cfg.location = ParamLocation::parse(&v).unwrap_or_else(|| {
+            usage_because(&format!(
+                "--location takes query, body, json or header, not '{v}'"
+            ))
+        });
+    }
+    let mut words = Vec::new();
+    while let Some(p) = take_opt(&mut args, "--wordlist") {
+        let t = std::fs::read_to_string(&p).unwrap_or_else(|e| {
+            eprintln!("webprobe-headless: params: cannot read {p}: {e}");
+            std::process::exit(1)
+        });
+        words.extend(webprobe_core::discovery::parse_wordlist(&t));
+    }
+    if let Some(v) = take_opt(&mut args, "--batch") {
+        cfg.batch = num("--batch", v).max(1);
+    }
+    if let Some(v) = take_opt(&mut args, "--threads") {
+        cfg.threads = num("--threads", v).clamp(1, 64);
+    }
+    if let Some(v) = take_opt(&mut args, "--max-requests") {
+        cfg.max_requests = num("--max-requests", v);
+    }
+    cfg.cache_buster = !take_flag(&mut args, "--no-cache-buster");
+    let request = take_opt(&mut args, "--request");
+    let https = take_flag(&mut args, "--https");
+    let json = take_flag(&mut args, "--json");
+    let certs = take_client_certs(&mut args);
+    if let Some(flag) = args.iter().find(|a| a.starts_with("--")) {
+        usage_because(&format!("unknown option '{flag}'"));
+    }
+    let (origin, base) = match (request, args.len()) {
+        (Some(path), 0) => {
+            let raw = std::fs::read(&path).unwrap_or_else(|e| {
+                eprintln!("webprobe-headless: params: cannot read {path}: {e}");
+                std::process::exit(1)
+            });
+            let raw = pd::crlf_head(&raw);
+            let origin = pd::origin_of_request(&raw, https)
+                .unwrap_or_else(|| usage_because("the request file has no Host header"));
+            (origin, raw)
+        }
+        (None, 1) => pd::request_for_url(&args[0])
+            .unwrap_or_else(|| usage_because(&format!("not a URL: {}", args[0]))),
+        _ => usage_because("params takes one URL or --request FILE"),
+    };
+    cfg.words = if words.is_empty() {
+        match cfg.location {
+            ParamLocation::Header => pd::DEFAULT_HEADER_WORDS
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+            _ => pd::default_param_words()
+                .iter()
+                .map(|s| s.to_string())
+                .collect(),
+        }
+    } else {
+        words
+    };
+    let shared = net::Shared::new();
+    apply_config_message_options(&shared, &flags);
+    add_client_certs(&shared, certs);
+    let start = Instant::now();
+    match pd::run_on(
+        shared,
+        &origin,
+        &base,
+        &cfg,
+        &std::sync::atomic::AtomicBool::new(false),
+    ) {
+        Ok(done) => {
+            for h in &done.hits {
+                if json {
+                    println!(
+                        "{}",
+                        serde_json::json!({"name": h.name, "location": h.location, "reason": h.reason})
+                    );
+                } else {
+                    println!("{} {} ({})", h.location.as_str(), h.name, h.reason);
+                }
+            }
+            eprintln!(
+                "webprobe-headless: params: {} name(s) from {} request(s) in {:.1}s{}",
+                done.hits.len(),
+                done.sent,
+                start.elapsed().as_secs_f64(),
+                done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+            );
+        }
+        Err(e) => {
+            eprintln!("webprobe-headless: params: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn discover_cmd(mut args: Vec<String>) {
+    let flags = take_burp_flags(&mut args);
+    let mut cfg = webprobe_core::discovery::DiscoveryConfig::default();
+    let mut files = Vec::new();
+    let mut dirs = Vec::new();
+    let read_list = |path: &str| -> Vec<String> {
+        std::fs::read_to_string(path)
+            .map(|t| webprobe_core::discovery::parse_wordlist(&t))
+            .unwrap_or_else(|e| {
+                eprintln!("webprobe-headless: discover: cannot read {path}: {e}");
+                std::process::exit(1)
+            })
+    };
+    // A --wordlist feeds both sides, as in feroxbuster and ffuf.
+    while let Some(p) = take_opt(&mut args, "--wordlist") {
+        let w = read_list(&p);
+        files.extend(w.iter().cloned());
+        dirs.extend(w);
+    }
+    while let Some(p) = take_opt(&mut args, "--dir-wordlist") {
+        dirs.extend(read_list(&p));
+    }
+    let list = |v: String| -> Vec<String> {
+        v.split([',', ' '])
+            .map(|x| x.trim().trim_start_matches('.').to_string())
+            .filter(|x| !x.is_empty())
+            .collect()
+    };
+    let nums = |name: &str, v: String| -> Vec<u64> {
+        list(v)
+            .iter()
+            .map(|x| {
+                x.parse()
+                    .unwrap_or_else(|_| usage_because(&format!("{name} takes numbers, not '{x}'")))
+            })
+            .collect()
+    };
+    let num = |name: &str, v: String| -> usize {
+        v.parse()
+            .unwrap_or_else(|_| usage_because(&format!("{name} takes a number, not '{v}'")))
+    };
+    if let Some(v) = take_opt(&mut args, "--extensions") {
+        cfg.extensions = list(v);
+    }
+    if let Some(v) = take_opt(&mut args, "--threads") {
+        cfg.threads = num("--threads", v).clamp(1, webprobe_core::discovery::MAX_THREADS);
+    }
+    if let Some(v) = take_opt(&mut args, "--depth") {
+        cfg.max_depth = num("--depth", v).max(1);
+    }
+    if let Some(v) = take_opt(&mut args, "--max-requests") {
+        cfg.max_requests = num("--max-requests", v);
+    }
+    if let Some(v) = take_opt(&mut args, "--rate-limit") {
+        cfg.rate_limit = num("--rate-limit", v).min(u32::MAX as usize) as u32;
+    }
+    if let Some(v) = take_opt(&mut args, "--time-limit") {
+        cfg.time_limit_secs = num("--time-limit", v) as u64;
+    }
+    if let Some(v) = take_opt(&mut args, "--match-status") {
+        cfg.match_status = nums("--match-status", v)
+            .into_iter()
+            .map(|n| n as u16)
+            .collect();
+    }
+    if let Some(v) = take_opt(&mut args, "--hide-status") {
+        cfg.hide_status = nums("--hide-status", v)
+            .into_iter()
+            .map(|n| n as u16)
+            .collect();
+    }
+    if let Some(v) = take_opt(&mut args, "--hide-length") {
+        cfg.hide_lengths = nums("--hide-length", v)
+            .into_iter()
+            .map(|n| n as usize)
+            .collect();
+    }
+    cfg.recurse = !take_flag(&mut args, "--no-recurse");
+    cfg.test_variants = !take_flag(&mut args, "--no-variants");
+    cfg.head_first = take_flag(&mut args, "--head");
+    // As in feroxbuster, links in results are followed unless turned off.
+    cfg.extract_links = !take_flag(&mut args, "--no-extract-links");
+    // feroxbuster's request pattern: one request per word, directories from
+    // redirects and links.
+    cfg.slash_probe = !take_flag(&mut args, "--one-request-per-word");
+    let files_only = take_flag(&mut args, "--files-only");
+    let dirs_only = take_flag(&mut args, "--dirs-only");
+    if files_only && dirs_only {
+        usage_because("discover takes --files-only or --dirs-only, not both");
+    }
+    if files_only {
+        cfg.mode = webprobe_core::discovery::DiscoverMode::FilesOnly;
+    } else if dirs_only {
+        cfg.mode = webprobe_core::discovery::DiscoverMode::DirectoriesOnly;
+    }
+    let json = take_flag(&mut args, "--json");
+    let export = take_opt(&mut args, "--export-ca");
+    let certs = take_client_certs(&mut args);
+    if let Some(flag) = args.iter().find(|a| a.starts_with("--")) {
+        usage_because(&format!("unknown option '{flag}'"));
+    }
+    if args.len() != 1 {
+        usage_because("discover takes one URL, such as https://example.test/app/");
+    }
+    let url = args.remove(0);
+    let Some((scheme, rest)) = url.split_once("://") else {
+        usage_because(&format!("not a URL: {url}"))
+    };
+    let (authority, path) = match rest.find('/') {
+        Some(i) => (&rest[..i], &rest[i..]),
+        None => (rest, "/"),
+    };
+    cfg.start_dir = match path.split(['?', '#']).next().unwrap_or("/").rfind('/') {
+        Some(i) => path[..=i].to_string(),
+        None => "/".into(),
+    };
+    let origin = format!("{scheme}://{authority}");
+    if files.is_empty() && dirs.is_empty() {
+        let (f, d, src) = webprobe_core::discovery::default_words();
+        eprintln!("webprobe-headless: discover: word lists: {src}");
+        files = f;
+        dirs = d;
+    } else if dirs.is_empty() {
+        dirs = files.clone();
+    }
+    cfg.file_words = files;
+    cfg.dir_words = dirs;
+    let shared = net::Shared::new();
+    apply_config_message_options(&shared, &flags);
+    add_client_certs(&shared, certs);
+    if let Some(dir) = export {
+        export_ca(&shared, &dir);
+    }
+    let start = Instant::now();
+    let result = webprobe_core::discovery::run_to_end(shared.clone(), &origin, cfg, |f| {
+        let url = format!("{origin}{}", f.path);
+        if json {
+            println!(
+                "{}",
+                serde_json::json!({"url": url, "path": f.path, "status": f.status,
+                    "length": f.length, "directory": f.is_dir})
+            );
+        } else {
+            println!("{} {:>8} {url}", f.status, f.length);
+        }
+    });
+    match result {
+        Ok(done) => {
+            eprintln!(
+                "webprobe-headless: discover: {} result(s) from {} request(s) in {:.1}s{}",
+                done.found.len(),
+                done.sent,
+                start.elapsed().as_secs_f64(),
+                done.stopped.map(|r| format!(" ({r})")).unwrap_or_default()
+            );
+        }
+        Err(e) => {
+            eprintln!("webprobe-headless: discover: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+fn decode_cmd(mut args: Vec<String>) {
+    if take_flag(&mut args, "--list") {
+        println!("{}", decode_op_list());
+        return;
+    }
+    let text = take_opt(&mut args, "--input");
+    let file = take_opt(&mut args, "--file");
+    if text.is_some() && file.is_some() {
+        usage_because("decode takes --input or --file, not both");
+    }
+    if let Some(flag) = args.iter().find(|a| a.starts_with("--")) {
+        usage_because(&format!("unknown option '{flag}'"));
+    }
+    if args.len() != 1 {
+        usage_because("decode takes one operation list, such as base64-decode,url-decode");
+    }
+    let spec = args.remove(0);
+    // Check the list before reading anything: a typo must not wait on stdin.
+    if let Err(reason) = parse_decode_ops(&spec) {
+        eprintln!("webprobe-headless: decode: {reason}");
+        std::process::exit(1);
+    }
+    let input = match (text, file) {
+        (Some(text), _) => text,
+        (None, Some(path)) => std::fs::File::open(&path)
+            .map_err(|e| format!("cannot read {path}: {e}"))
+            .and_then(|f| read_decode_input(f, &path))
+            .unwrap_or_else(|e| {
+                eprintln!("webprobe-headless: {e}");
+                std::process::exit(1)
+            }),
+        (None, None) => read_decode_input(std::io::stdin(), "standard input").unwrap_or_else(|e| {
+            eprintln!("webprobe-headless: {e}");
+            std::process::exit(1)
+        }),
+    };
+    match run_decode(&spec, &input) {
+        Ok(out) if std::io::IsTerminal::is_terminal(&std::io::stdout()) => {
+            println!("{}", printable(&out))
+        }
+        // Redirected: the result and nothing else, so a pipe into another
+        // command or a hash sees exactly the decoded bytes.
+        Ok(out) => {
+            use std::io::Write as _;
+            let mut stdout = std::io::stdout().lock();
+            if stdout
+                .write_all(out.as_bytes())
+                .and_then(|()| stdout.flush())
+                .is_err()
+            {
+                std::process::exit(1);
+            }
+        }
+        Err(reason) => {
+            eprintln!("webprobe-headless: decode: {reason}");
+            std::process::exit(1);
+        }
+    }
+}
+
+/// `--api URL [--key KEY | --key-env NAME]`: the running instance a `tools`
+/// or `tool` command talks to, in place of a session of its own.
+#[cfg(feature = "agent")]
+fn remote_client(args: &mut Vec<String>) -> Option<webprobe_sdk::Client> {
+    let base = take_opt(args, "--api")?;
+    let key = match take_opt(args, "--key-env") {
+        Some(name) => std::env::var(&name).unwrap_or_else(|_| {
+            eprintln!("webprobe-headless: the environment variable {name} is not set");
+            std::process::exit(2);
+        }),
+        None => take_opt(args, "--key").unwrap_or_default(),
+    };
+    Some(webprobe_sdk::Client::new(base.trim_end_matches('/'), key))
+}
+
+/// Print a remote call's answer; a transport or HTTP failure exits 1.
+#[cfg(feature = "agent")]
+fn print_remote(result: Result<serde_json::Value, webprobe_sdk::Error>) {
+    match result {
+        Ok(value) => println!("{value}"),
+        Err(e) => {
+            eprintln!("webprobe-headless: {e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(feature = "agent")]
+fn tools_cmd(mut args: Vec<String>) {
+    if let Some(client) = remote_client(&mut args) {
+        return print_remote(client.tools());
+    }
+    println!("{}", webprobe_core::agent::artex::catalog::list());
+}
+
+#[cfg(feature = "agent")]
+fn tool_cmd(mut args: Vec<String>) {
+    if args.is_empty() {
+        eprintln!(
+            "usage: webprobe-headless tool NAME [JSON] [--origins URL]... [--project NAME] [--api URL [--key KEY | --key-env NAME]]"
+        );
+        std::process::exit(2);
+    }
+    // Options are taken first, so they may stand before or after the name.
+    let mut origins = Vec::new();
+    while let Some(origin) = take_opt(&mut args, "--origins") {
+        origins.push(origin);
+    }
+    let remote = remote_client(&mut args);
+    let project = take_opt(&mut args, "--project").unwrap_or_else(|| "cli".into());
+    if args.is_empty() {
+        eprintln!("tool: a tool name is needed");
+        std::process::exit(2);
+    }
+    let name = args.remove(0);
+    let payload = args.first().cloned().unwrap_or_else(|| "{}".into());
+    let payload: serde_json::Value = serde_json::from_str(&payload).unwrap_or_else(|e| {
+        eprintln!("invalid JSON arguments: {e}");
+        std::process::exit(2);
+    });
+    // With --api the tool runs in that instance, on its history, issues
+    // and settings; without it, in a session that lasts for this one call.
+    if let Some(client) = remote {
+        return print_remote(client.call_in_scope(&name, payload, &origins));
+    }
+    let shared = net::Shared::new();
+    let result = webprobe_core::agent::artex::catalog::call(
+        &shared,
+        0,
+        &project,
+        "headless tool call",
+        &origins,
+        &name,
+        payload,
+    );
+    println!("{result}");
+}
+
+/// Serve the REST API without the proxy or the desktop UI.
+fn api_cmd(mut args: Vec<String>) {
+    let port: u16 = take_opt(&mut args, "--port")
+        .map(|p| p.parse().unwrap_or_else(|_| usage()))
+        .unwrap_or(8080);
+    // --key-env keeps the key off the command line, where other users of
+    // the machine could read it.
+    let key = match take_opt(&mut args, "--key-env") {
+        Some(name) => std::env::var(&name).unwrap_or_else(|_| {
+            usage_because(&format!("the environment variable {name} is not set"))
+        }),
+        None => take_opt(&mut args, "--key").unwrap_or_default(),
+    };
+    let insecure = take_flag(&mut args, "--insecure");
+    let proxy_port: Option<u16> =
+        take_opt(&mut args, "--proxy-port").map(|p| p.parse().unwrap_or_else(|_| usage()));
+    let project_file = take_opt(&mut args, "--project");
+    if let Some(problem) = leftover_problem(&args, false) {
+        usage_because(&problem);
+    }
+    let api = webprobe_core::burp_config::ApiConfig {
+        enabled: true,
+        port,
+        keys: if key.is_empty() {
+            Vec::new()
+        } else {
+            vec![key]
+        },
+        insecure_mode: insecure,
+        ..Default::default()
+    };
+    let shared = net::Shared::new();
+    // The same two steps a client can take later with the project_open and
+    // proxy_start tools, done before the API answers its first request.
+    #[cfg(feature = "agent")]
+    for (tool, args) in [
+        project_file.map(|path| ("project_open", serde_json::json!({ "path": path }))),
+        proxy_port.map(|port| ("proxy_start", serde_json::json!({ "port": port }))),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        let out = webprobe_core::agent::artex::catalog::call(
+            &shared,
+            0,
+            "api",
+            "api start",
+            &[],
+            tool,
+            args,
+        );
+        if out["ok"] != true {
+            eprintln!(
+                "webprobe-headless: {}",
+                out["content"].as_str().unwrap_or("failed")
+            );
+            std::process::exit(1);
+        }
+        eprintln!("{tool}: {}", out["content"].as_str().unwrap_or_default());
+    }
+    #[cfg(not(feature = "agent"))]
+    if project_file.is_some() || proxy_port.is_some() {
+        usage_because("--project and --proxy-port need a build with the agent feature");
+    }
+    let defs = report::KnowledgeBase::discover().rest_api_definitions();
+    match rest_api::start(&shared, &api, defs) {
+        Ok(address) => {
+            eprintln!("REST API listening on {address}");
+            loop {
+                std::thread::park();
+            }
+        }
+        Err(e) => {
+            eprintln!("{e}");
+            std::process::exit(1);
+        }
+    }
+}
+
+#[cfg(feature = "agent")]
+fn openapi_cmd(mut args: Vec<String>) {
+    let server = take_opt(&mut args, "--server").unwrap_or_else(|| "/".into());
+    println!("{}", webprobe_core::openapi::document(&server));
+}
+
+#[cfg(feature = "agent")]
+fn mcp_cmd() {
+    let shared = net::Shared::in_memory();
+    if let Err(e) = webprobe_core::mcp_server::serve_stdio(&shared) {
+        eprintln!("{e}");
+        std::process::exit(1);
+    }
 }
 
 fn main() {
+    // #1191: Script-mode match and replace rules run through the sidecar.
+    webprobe_core::mr_script::install();
     webprobe_core::diagnostics::init_stderr();
-    webprobe_core::scan::register_scan_hooks();
-    webprobe_core::scan::register_task_ops();
-    webprobe_core::scan::register_type_checks();
-    webprobe_core::headless::register_browser_crawl();
-    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    webprobe_core::register_runtime();
+    #[cfg(feature = "agent")]
+    webprobe_report::agent_tools::register();
+    // #1026 (1): built with the `keychain` feature, a headless run uses the
+    // same OS key store as the desktop, so a project's key references
+    // resolve here too. A default build keeps the in-memory store: a
+    // reference reads as missing and says so, and no key is ever written
+    // into the project in its place.
+    #[cfg(feature = "keychain")]
+    webprobe_core::keystore::set_key_store(std::sync::Arc::new(
+        webprobe_core::keystore::OsKeyStore,
+    ));
+    // Burp writes `--config-file=FILE`; both spellings are accepted.
+    let mut args: Vec<String> = webprobe_core::util::split_flag_values(std::env::args().skip(1));
     if args.is_empty() {
         usage();
     }
@@ -433,6 +3406,12 @@ fn main() {
         // here. paths::Lookup reads WEBPROBE_DATA_DIR at call time.
         // SAFETY: no worker threads exist yet.
         unsafe { std::env::set_var("WEBPROBE_DATA_DIR", &dir) };
+    }
+    // The extension_load tool starts code from a path its caller names:
+    // only the operator who starts the process turns it on.
+    #[cfg(feature = "agent")]
+    if take_flag(&mut args, "--allow-extension-load") {
+        webprobe_core::agent_tools::allow_extension_load(true);
     }
     if take_flag(&mut args, "--diagnostics") {
         println!("webprobe-headless {}", env!("CARGO_PKG_VERSION"));
@@ -452,16 +3431,464 @@ fn main() {
         "--help" => println!("{USAGE}"),
         "proxy" => proxy(args),
         "scan" => scan_urls(args),
+        "decode" => decode_cmd(args),
+        "discover" => discover_cmd(args),
+        "params" => params_cmd(args),
+        "ports" => ports_cmd(args),
+        "vhosts" => vhosts_cmd(args),
+        "tech" => tech_cmd(args),
+        "jsrecon" => jsrecon_cmd(args),
+        "fuzz" => fuzz_cmd(args),
+        "bypass" => bypass_cmd(args),
+        "subdomains" => subdomains_cmd(args),
+        "recon" => recon_cmd(args),
+        #[cfg(feature = "agent")]
+        "tools" => tools_cmd(args),
+        #[cfg(feature = "agent")]
+        "tool" => tool_cmd(args),
+        "api" => api_cmd(args),
+        #[cfg(feature = "agent")]
+        "openapi" => openapi_cmd(args),
+        #[cfg(feature = "agent")]
+        "mcp" => mcp_cmd(),
         _ => usage(),
     }
 }
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn disable_check_names_resolve_with_or_without_their_prefix() {
+        let ids = super::resolve_check_ids(&[
+            "active.client-side-desync".to_string(),
+            "client-side-desync".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(
+            ids,
+            ["active.client-side-desync", "active.client-side-desync"]
+        );
+        assert_eq!(
+            super::resolve_check_ids(&["no-such-check".to_string()]),
+            Err("no-such-check".to_string())
+        );
+    }
+
+    /// #1026 (1): a default build installs no OS key store, so a project's
+    /// key reference reads as missing on open, the note names the
+    /// reference, and no key is loaded in its place.
+    #[cfg(not(feature = "keychain"))]
+    #[test]
+    fn a_default_build_reports_a_key_reference_as_missing() {
+        let shared = net::Shared::in_memory();
+        let (cert_pem, _key) = shared.mitm.client_certificate("client").unwrap();
+        let reference =
+            webprobe_core::keystore::new_client_cert_key_reference("kc.test", &cert_pem).unwrap();
+        let mut data = project::ProjectData::default();
+        data.proxy.client_certificates = vec![project::ProjectClientCertificate {
+            host: "kc.test".into(),
+            certificate_pem: cert_pem,
+            key_keychain: reference.clone(),
+            ..Default::default()
+        }];
+        let load = project::apply_engine_settings(&shared, &data);
+        assert_eq!(
+            load.keychain_missing,
+            vec![("kc.test".to_string(), reference.clone())]
+        );
+        assert!(load.rules[0].key_pem.is_empty());
+        assert_eq!(
+            load.rules[0].key_keychain, reference,
+            "the reference is kept"
+        );
+        let notes = project::notes_for_client_cert_load(&load);
+        assert!(notes.iter().any(|n| n.contains(&reference)), "{notes:?}");
+    }
+
+    /// #886 item 6: a project entry a config-file rule replaced gets no
+    /// missing-key note; one still in effect does.
+    #[test]
+    fn notes_describe_only_the_rules_in_effect() {
+        let shared = net::Shared::in_memory();
+        let (cert, key) = shared.mitm.client_certificate("client").unwrap();
+        let mut data = project::ProjectData::default();
+        data.proxy.client_certificates = ["gone.test", "kept.test"]
+            .iter()
+            .map(|h| project::ProjectClientCertificate {
+                host: (*h).into(),
+                certificate_pem: cert.clone(),
+                key_path: "/definitely/not/there/key.pem".into(),
+                ..Default::default()
+            })
+            .collect();
+        let load = project::apply_engine_settings(&shared, &data);
+        add_config_certs(
+            &shared,
+            vec![net::ClientCertRule {
+                host_pattern: "GONE.test".into(),
+                cert_pem: cert.clone(),
+                key_pem: key,
+                ..Default::default()
+            }],
+        );
+        let rules = shared.egress.client_certs.lock().clone();
+        let notes = project::notes_for_effective_client_certs(&load, &rules);
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].contains("kept.test") && !notes[0].contains("gone.test"),
+            "{notes:?}"
+        );
+    }
+
+    #[test]
+    fn config_file_certificates_replace_the_matching_project_entry() {
+        // #886 item 4: a --config-file certificate drops the project entry
+        // with the same host (any case) and certificate, as the desktop does.
+        let shared = net::Shared::in_memory();
+        let rule = |host: &str, cert: &str| net::ClientCertRule {
+            host_pattern: host.into(),
+            cert_pem: cert.into(),
+            ..Default::default()
+        };
+        shared.egress.client_certs.lock().extend([
+            rule("h.test", "CERT"),
+            rule("other.test", "CERT2"),
+            rule("same-cert.test", "CERT"),
+        ]);
+        add_config_certs(&shared, vec![rule("H.test", "CERT")]);
+        let rules = shared.egress.client_certs.lock();
+        assert_eq!(rules.len(), 3);
+        assert_eq!(rules[0].host_pattern, "H.test");
+        assert_eq!(rules[1].host_pattern, "other.test");
+        assert_eq!(
+            rules[2].host_pattern, "same-cert.test",
+            "another host's rule stays"
+        );
+    }
+
+    /// #985: Decoder operations from the command line, chained left to right.
+    #[test]
+    fn decode_runs_the_named_operations_in_order() {
+        assert_eq!(run_decode("hex-encode", "255"), Ok("ff".into()));
+        // "hi?" -> base64 "aGk/" -> URL-encoded, every byte as Burp's
+        // Decoder does (#894).
+        assert_eq!(
+            run_decode("base64-encode,url-encode", "hi?"),
+            Ok("%61%47%6b%2f".into())
+        );
+        assert_eq!(
+            run_decode("Base64-Decode, rot13", "dXJ5eWI="),
+            Ok("hello".into())
+        );
+        assert_eq!(
+            run_decode("sha256", "abc"),
+            Ok("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad".into())
+        );
+        assert_eq!(
+            run_decode("hash:md5", "abc"),
+            Ok("900150983cd24fb0d6963f7d28e17f72".into())
+        );
+    }
+
+    #[test]
+    fn decode_refuses_an_unknown_name_before_running_anything() {
+        let err = run_decode("base64-encode,frobnicate", "x").unwrap_err();
+        assert!(err.contains("unknown operation 'frobnicate'"), "{err}");
+        assert!(run_decode("", "x").is_err());
+        assert!(run_decode(" , ", "x").is_err());
+        // A stray comma is refused, not skipped: the chain would be shorter
+        // than the one asked for.
+        for spec in [",hex-encode", "hex-encode,", "hex-encode,,sha256"] {
+            let err = run_decode(spec, "x").unwrap_err();
+            assert!(err.contains("empty operation"), "{spec}: {err}");
+        }
+        assert!(parse_decode_ops("hex-encode,frobnicate").is_err());
+    }
+
+    /// The reason for a failed smart decode never repeats the input (it may be
+    /// a secret and the message goes to logs).
+    #[test]
+    fn a_failed_decode_does_not_echo_the_input() {
+        let err = run_decode("smart-decode", "hunter2-secret").unwrap_err();
+        assert!(!err.contains("hunter2"), "{err}");
+    }
+
+    /// An operation list that multiplies its text stops with an error instead
+    /// of allocating without bound.
+    #[test]
+    fn a_growing_operation_list_stops_at_the_step_limit() {
+        // Each ASCII-hex step makes the text four times as long: 4 -> 16 ->
+        // 64 -> 256 -> 1024 bytes, so a 500-byte step limit stops step 4.
+        let spec = ["ascii-hex-encode"; 8].join(",");
+        let err = run_decode_within(&spec, &"a".repeat(4), 100, 500).unwrap_err();
+        assert!(err.starts_with("step 4"), "{err}");
+        assert!(err.contains("larger than 500 bytes"), "{err}");
+        let err = run_decode_within("md5", &"a".repeat(101), 100, 500).unwrap_err();
+        assert!(err.contains("input is larger"), "{err}");
+        // Within both limits the chain runs.
+        assert!(run_decode_within("md5", "a", 100, 500).is_ok());
+    }
+
+    #[test]
+    fn input_is_read_up_to_the_limit_and_no_further() {
+        use std::io::Read as _;
+        let ok = read_decode_input(std::io::repeat(b'a').take(1000), "standard input");
+        assert_eq!(ok.unwrap().len(), 1000);
+        let err = read_decode_input(std::io::repeat(b'a'), "standard input").unwrap_err();
+        assert!(err.contains("larger than 16 MiB"), "{err}");
+        assert!(
+            read_decode_input(&[0xff, 0xfe][..], "x")
+                .unwrap_err()
+                .contains("UTF-8")
+        );
+    }
+
+    #[test]
+    fn terminal_output_escapes_control_characters() {
+        assert_eq!(
+            printable("a\x1b[31mb\n\tc\u{7}"),
+            "a\\u{1b}[31mb\n\tc\\u{7}"
+        );
+        assert_eq!(printable("plain é"), "plain é");
+    }
+
+    #[test]
+    fn a_failing_decode_step_names_itself() {
+        let err = run_decode("url-encode,base64-decode", "!!").unwrap_err();
+        assert!(err.starts_with("step 2 (Base64Decode)"), "{err}");
+    }
+
+    #[test]
+    fn decode_list_names_every_operation_and_the_hash_menu() {
+        let list = decode_op_list();
+        let lines: Vec<&str> = list.lines().collect();
+        assert!(lines.contains(&"smart-decode"));
+        assert!(lines.contains(&"hash:SHA-384"));
+        assert_eq!(
+            lines.len(),
+            decoder_ops::OP_NAMES.len() + decoder_ops::hash_menu_ops().len()
+        );
+        for line in lines {
+            assert!(decoder_ops::parse_op(line).is_some(), "{line}");
+        }
+    }
+
+    /// #1308: a headless run polls and keeps interactions as the project
+    /// says, as the desktop app does with it.
+    #[test]
+    fn the_projects_collaborator_timing_reaches_a_headless_run() {
+        assert_eq!(collab_timing(None), Default::default());
+        let mut data = project::ProjectData::default();
+        data.collaborator.poll_secs = Some(30);
+        data.collaborator.retention_secs = Some(3600);
+        assert_eq!(
+            collab_timing(Some(&data)),
+            webprobe_core::collab_pump::Timing {
+                poll_secs: Some(30),
+                retention_secs: Some(3600),
+            }
+        );
+    }
+
+    fn collab_args(from_project: bool, env: Option<&str>, file: Option<&str>) -> CollabArgs {
+        CollabArgs {
+            from_project,
+            token_env: env.map(str::to_string),
+            token_file: file.map(str::to_string),
+        }
+    }
+
+    /// #842: a run that does not ask for it never contacts the server a
+    /// project saved.
+    #[test]
+    fn the_saved_collaborator_server_is_not_used_by_default() {
+        let args = collab_args(false, None, None);
+        assert_eq!(
+            choose_collaborator(None, &args, Some("collab.example")),
+            Ok(None)
+        );
+    }
+
+    /// #842: the flag restores the saved server, with the token read from a
+    /// file, and flags it as restored so the egress note prints.
+    #[test]
+    fn the_flag_restores_the_saved_server_with_a_token_from_a_file() {
+        let path = std::env::temp_dir().join(format!("wp-collab-token-{}", std::process::id()));
+        std::fs::write(&path, "s3cret\n").unwrap();
+        let args = collab_args(true, None, path.to_str());
+        let got = choose_collaborator(None, &args, Some(" collab.example:8443 ")).unwrap();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            got,
+            Some(CollabChoice {
+                server: "collab.example:8443".into(),
+                token: "s3cret".into(),
+                restored: true
+            })
+        );
+        assert!(egress_note("collab.example:8443").contains("leave this machine"));
+        // An explicit --collaborator still wins over the saved one.
+        let explicit = choose_collaborator(
+            Some("other.example".into()),
+            &collab_args(true, None, None),
+            Some("collab.example"),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            (explicit.server.as_str(), explicit.restored),
+            ("other.example", false)
+        );
+    }
+
+    /// #842: the flag with nothing saved, or a token source that is missing,
+    /// fails with a message that names the problem.
+    #[test]
+    fn a_token_with_a_control_character_is_refused() {
+        for bad in ["abc\r\nX-Evil: 1", "a\nb", "a\u{0}b", "a\tb"] {
+            let err = choose_collaborator_with(
+                Some("collab.example".into()),
+                &collab_args(false, Some("WP_TOKEN"), None),
+                None,
+                &|_| Some(bad.to_string()),
+            )
+            .unwrap_err();
+            assert!(err.contains("--collaborator-token-env WP_TOKEN"), "{err}");
+            assert!(err.contains("control character"), "{err}");
+        }
+        // Surrounding whitespace, a trailing newline included, is trimmed.
+        let ok = choose_collaborator_with(
+            Some("collab.example".into()),
+            &collab_args(false, Some("WP_TOKEN"), None),
+            None,
+            &|_| Some(" s3cret-token\n".to_string()),
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(ok.token, "s3cret-token");
+    }
+
+    #[test]
+    fn a_missing_saved_server_or_token_source_is_a_clear_error() {
+        let none = choose_collaborator(None, &collab_args(true, None, None), None).unwrap_err();
+        assert!(none.contains("saves no Collaborator server"), "{none}");
+        // The lookup is injected, so a variable of that name in the test's
+        // environment cannot make this pass or fail (#887).
+        let env = choose_collaborator_with(
+            None,
+            &collab_args(true, Some("WP_NO_SUCH_COLLAB_TOKEN_842"), None),
+            Some("collab.example"),
+            &|_| None,
+        )
+        .unwrap_err();
+        assert!(
+            env.contains("WP_NO_SUCH_COLLAB_TOKEN_842") && env.contains("not set"),
+            "{env}"
+        );
+        let file = choose_collaborator(
+            None,
+            &collab_args(true, None, Some("/nonexistent/wp-collab-token")),
+            Some("collab.example"),
+        )
+        .unwrap_err();
+        assert!(file.contains("--collaborator-token-file"), "{file}");
+        let both = choose_collaborator(None, &collab_args(true, Some("A"), Some("B")), Some("c"))
+            .unwrap_err();
+        assert!(both.contains("not both"), "{both}");
+    }
     use super::*;
 
     fn strings(args: &[&str]) -> Vec<String> {
         args.iter().map(|s| s.to_string()).collect()
+    }
+
+    fn hist_entry(id: u64) -> net::HistEntry {
+        net::HistEntry {
+            id,
+            method: "GET".into(),
+            host: "example.test".into(),
+            path: "/".into(),
+            status: "200".into(),
+            req_raw: webprobe_core::body::Body::from(&b"GET / HTTP/1.1\r\n\r\n"[..]),
+            ..net::HistEntry::default()
+        }
+    }
+
+    /// R-16: the two Bambda flags are consumed like every other option, and a
+    /// missing script file leaves the run unfiltered instead of aborting it.
+    #[test]
+    fn bambda_flags_are_consumed_and_a_broken_script_does_not_stop_the_run() {
+        let mut args = strings(&[
+            "--bambda-filter",
+            "f.bambda",
+            "--bambda-column",
+            "c.bambda",
+            "--seconds",
+            "2",
+        ]);
+        assert_eq!(
+            take_opt(&mut args, "--bambda-filter").as_deref(),
+            Some("f.bambda")
+        );
+        assert_eq!(
+            take_opt(&mut args, "--bambda-column").as_deref(),
+            Some("c.bambda")
+        );
+        assert_eq!(args, strings(&["--seconds", "2"]));
+
+        let missing = std::env::temp_dir().join("webprobe-r16-missing.bambda");
+        let mut print = BambdaPrint::new(Some(missing.to_str().unwrap()), None);
+        assert!(print.filter.is_none());
+        assert_eq!(
+            print.render(&[hist_entry(1), hist_entry(2)]),
+            vec![
+                "1\tGET\thttp://example.test\t/\t200".to_string(),
+                "2\tGET\thttp://example.test\t/\t200".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn bambda_cell_text_shows_values_and_row_errors() {
+        assert_eq!(cell_text(Some(&Cell::Text("fixture".into()))), "fixture");
+        assert_eq!(cell_text(Some(&Cell::Failed("boom".into()))), "Error: boom");
+        assert_eq!(cell_text(None), "");
+    }
+
+    #[test]
+    fn leftover_arguments_are_named() {
+        let unknown = strings(&["http://a.test/", "--bogus"]);
+        assert_eq!(
+            leftover_problem(&unknown, true).as_deref(),
+            Some("unknown option '--bogus'")
+        );
+        assert_eq!(
+            leftover_problem(&[], true).as_deref(),
+            Some("no URL to scan")
+        );
+        assert_eq!(leftover_problem(&strings(&["http://a.test/"]), true), None);
+        assert_eq!(leftover_problem(&[], false), None);
+        assert_eq!(
+            leftover_problem(&strings(&["extra"]), false).as_deref(),
+            Some("unexpected argument 'extra'")
+        );
+    }
+
+    #[test]
+    fn scan_takes_urls_beside_request_files() {
+        let url = strings(&["http://a.test/"]);
+        assert_eq!(scan_leftover_problem(&url, false), None);
+        assert_eq!(scan_leftover_problem(&url, true), None);
+        assert_eq!(scan_leftover_problem(&[], false), None);
+        assert_eq!(
+            scan_leftover_problem(&[], true).as_deref(),
+            Some("no URL to scan")
+        );
+        assert_eq!(
+            scan_leftover_problem(&strings(&["http://a.test/", "--bogus"]), false).as_deref(),
+            Some("unknown option '--bogus'")
+        );
     }
 
     #[test]
@@ -505,6 +3932,15 @@ mod tests {
         assert_eq!(args, strings(&["--crawl", "http://x/"]));
     }
 
+    /// #1313: `proxy` opening an existing project starts paused unless
+    /// `--unpause-spider-and-scanner` is given; a new project never does.
+    #[test]
+    fn proxy_on_an_existing_project_starts_paused_unless_unpaused() {
+        assert!(proxy_starts_paused(true, false));
+        assert!(!proxy_starts_paused(true, true));
+        assert!(!proxy_starts_paused(false, false));
+    }
+
     /// --config-file feeds both the proxy listener and R-11's scan
     /// configuration model; the proxy section is applied to the listener
     /// and kept out of the scan overlay.
@@ -520,7 +3956,7 @@ mod tests {
         .unwrap();
         let mut args = strings(&["--config-file", f.to_str().unwrap()]);
         let flags = take_burp_flags(&mut args);
-        let (listener, _api, configs) = load_burp_configs(&flags);
+        let (listener, _http, _api, configs, _certs, _scope) = load_burp_configs(&flags);
         assert_eq!(listener.port, 9091);
         assert_eq!(configs.len(), 1);
         assert!(configs[0].tree.get("proxy").is_none());
@@ -552,5 +3988,225 @@ mod tests {
         let mut args = strings(&["--project", "a", "--project", "b", "--project-file", "c"]);
         assert_eq!(take_project_file(&mut args).as_deref(), Some("c"));
         assert!(args.is_empty());
+    }
+
+    /// #964: no flag, no extension: a default run asks for nothing.
+    #[test]
+    fn extension_flags_default_to_none() {
+        let mut args = strings(&["--port", "8080"]);
+        let ext = take_extension_args(&mut args, |_| None);
+        assert!(!ext.request.is_requested());
+        assert_eq!(ext.timeout, Duration::from_secs(60));
+        assert_eq!(args, ["--port", "8080"], "other options are left alone");
+    }
+
+    /// Repeatable `--extension`, the environment jar counts as one more,
+    /// `--disable-extensions` wins over every source.
+    #[test]
+    fn extension_flags_collect_every_source_and_disable_wins() {
+        let mut args = strings(&[
+            "--extension",
+            "a.jar",
+            "--installed-extensions",
+            "--extension",
+            "b.jar",
+            "--extension-timeout",
+            "5",
+        ]);
+        let ext = take_extension_args(&mut args, |k| {
+            (k == "WEBPROBE_EXT_JAR").then(|| "env.jar".into())
+        });
+        assert_eq!(ext.request.jars, ["a.jar", "b.jar", "env.jar"]);
+        assert!(ext.request.installed && ext.request.is_requested());
+        assert_eq!(ext.timeout, Duration::from_secs(5));
+        assert!(args.is_empty(), "{args:?}");
+        let mut args = strings(&["--disable-extensions", "--extension", "a.jar"]);
+        let ext = take_extension_args(&mut args, |k| {
+            (k == "WEBPROBE_EXT_JAR").then(|| "env.jar".into())
+        });
+        assert!(!ext.request.is_requested(), "disable beats every source");
+        // WEBPROBE_NO_EXTENSIONS is the same opt-out as the flag.
+        let mut args = strings(&["--extension", "a.jar", "--installed-extensions"]);
+        let ext = take_extension_args(&mut args, |k| {
+            (k == "WEBPROBE_NO_EXTENSIONS").then(|| "1".into())
+        });
+        assert!(!ext.request.is_requested(), "the environment opt-out wins");
+        // An empty environment value is not an extension.
+        let ext = take_extension_args(&mut Vec::new(), |k| {
+            (k == "WEBPROBE_EXT_JAR").then(|| "  ".into())
+        });
+        assert!(ext.request.jars.is_empty());
+    }
+
+    fn stored_issue(name: &str, id: u64) -> project::ProjectIssue {
+        project::ProjectIssue {
+            id,
+            severity: "high".into(),
+            name: name.into(),
+            host: "old.test".into(),
+            path: "/was".into(),
+            detail: "already in the file".into(),
+            false_positive: false,
+            confidence: "Firm".into(),
+            timestamp: 1,
+            type_id: 1,
+            evidence: Vec::new(),
+            ident: String::new(),
+            insertion_point: String::new(),
+        }
+    }
+
+    /// `scan --project` prints issues this run recorded. An issue the opened
+    /// project already held is not among the lines the scan log prints, and
+    /// it is still in the file afterwards.
+    #[test]
+    fn scan_print_skips_issues_already_in_the_opened_project() {
+        let dir =
+            std::env::temp_dir().join(format!("webprobe-509-scan-print-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("opened.webprobe");
+        let mut data = project::ProjectData::default();
+        data.issues.push(stored_issue("Old stored issue", 4));
+        project::save(&path, &data).unwrap();
+
+        let shared = net::Shared::in_memory();
+        let path_str = path.to_str().unwrap();
+        let opened = open_project(&shared, Some(path_str)).expect("project opens");
+        let before = shared.issues.lock().clone();
+        let lines: Vec<String> = issues_found_this_run(&before, Some(&opened))
+            .into_iter()
+            .map(issue_json)
+            .collect();
+        assert!(
+            lines.is_empty(),
+            "a scan that found nothing new printed the stored issue: {lines:?}"
+        );
+
+        scan::add_issues(
+            &shared,
+            vec![scan::ScanIssue {
+                name: "Found this run".into(),
+                host: "new.test".into(),
+                path: "/now".into(),
+                sev: "low".into(),
+                ..Default::default()
+            }],
+        );
+        let after = shared.issues.lock().clone();
+        let lines: Vec<String> = issues_found_this_run(&after, Some(&opened))
+            .into_iter()
+            .map(issue_json)
+            .collect();
+        assert_eq!(lines.len(), 1, "{lines:?}");
+        assert!(lines[0].contains("Found this run"), "{lines:?}");
+        assert!(!lines[0].contains("Old stored issue"), "{lines:?}");
+        // With no opened project the filter keeps every issue on the list.
+        assert_eq!(issues_found_this_run(&after, None).len(), after.len());
+
+        save_project(&shared, path_str, Some(opened)).unwrap();
+        let saved = project::load(&path).unwrap();
+        let names: Vec<&str> = saved
+            .issues
+            .iter()
+            .map(|issue| issue.name.as_str())
+            .collect();
+        assert_eq!(names, ["Old stored issue", "Found this run"]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `--config-file`'s `project_options.resource_pools` (Burp's own
+    /// export shape) sets the scan pool: its limit, delay and back-off. A
+    /// project saved with a pool gives it back when opened.
+    #[test]
+    fn a_config_files_resource_pool_is_applied() {
+        let dir = std::env::temp_dir().join(format!("webprobe-pool-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let config = dir.join("pool.json");
+        std::fs::write(
+            &config,
+            r#"{"project_options":{"resource_pools":{"custom_resource_pools":[],"default_resource_pool":{"auto_backoff":true,"auto_backoff_after_429_status_returned":true,"auto_backoff_after_503_status_returned":true,"concurrent_request_limit":3,"concurrent_request_limit_enabled":true,"custom_auto_backoff_status_codes":[],"custom_auto_backoff_status_codes_enabled":false,"name":"Default resource pool","throttle_interval_enabled":true,"throttle_interval_millis":750,"throttle_random_enabled":false}}}}"#,
+        )
+        .unwrap();
+        let mut args = strings(&["--config-file", config.to_str().unwrap()]);
+        let flags = take_burp_flags(&mut args);
+        let (_listener, _http, _api, configs, _certs, _scope) = load_burp_configs(&flags);
+        assert!(
+            scan_library::not_applied_options_import(&configs.iter().collect::<Vec<_>>())
+                .is_empty(),
+            "every pool key is applied"
+        );
+        let shared = net::Shared::in_memory();
+        apply_scan_configs(&shared, &configs, false);
+        let pool = webprobe_core::resource_pool::pool_state(&shared).options();
+        assert_eq!(shared.scan_cfg.concurrency(), 3);
+        assert!(pool.throttle_interval_enabled && pool.auto_backoff_after_503_status_returned);
+        assert_eq!(pool.throttle_interval_millis, 750);
+
+        let path = dir.join("pool.webprobe");
+        let mut data = project::ProjectData::default();
+        data.scanner.resource_pool = Some(pool.clone());
+        project::save(&path, &data).unwrap();
+        let fresh = net::Shared::in_memory();
+        open_project(&fresh, Some(path.to_str().unwrap())).expect("project opens");
+        assert_eq!(
+            webprobe_core::resource_pool::pool_state(&fresh).options(),
+            pool
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `--scan-concurrency`, `--speed` and `--config-file` change the run.
+    /// Saving writes the project's scanner settings back, not those
+    /// overrides, and a client certificate used for the run stays out of
+    /// the file.
+    #[test]
+    fn run_flags_are_not_written_back_into_the_project() {
+        let dir = std::env::temp_dir().join(format!("webprobe-509-flags-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("opened.webprobe");
+        let mut data = project::ProjectData::default();
+        data.scanner.speed = 2;
+        data.scanner.concurrency = Some(4);
+        project::save(&path, &data).unwrap();
+
+        let shared = net::Shared::in_memory();
+        let path_str = path.to_str().unwrap();
+        let opened = open_project(&shared, Some(path_str)).expect("project opens");
+        // The same stores `scan` and `proxy` do for the two flags, after open.
+        shared.scan_cfg.concurrency.store(9, Ordering::SeqCst);
+        shared.scan_cfg.speed.store(0, Ordering::SeqCst);
+        let config = dir.join("scan.json");
+        std::fs::write(
+            &config,
+            r#"{"scanner":{"javascript_analysis":{"use_static_analysis":true}}}"#,
+        )
+        .unwrap();
+        let mut args = strings(&["--config-file", config.to_str().unwrap()]);
+        let flags = take_burp_flags(&mut args);
+        let (_listener, _http, _api, configs, _certs, _scope) = load_burp_configs(&flags);
+        apply_scan_configs(&shared, &configs, false);
+        shared.egress.client_certs.lock().push(net::ClientCertRule {
+            host_pattern: "mtls.test".into(),
+            cert_pem: "CERT-NOT-SAVED".into(),
+            key_pem: "KEY-NOT-SAVED".into(),
+            ..Default::default()
+        });
+        assert_eq!(shared.scan_cfg.concurrency.load(Ordering::SeqCst), 9);
+        assert_eq!(shared.scan_cfg.speed.load(Ordering::SeqCst), 0);
+        assert!(
+            webprobe_core::scan_config::shared_config(&shared)
+                .lock()
+                .static_js
+        );
+
+        save_project(&shared, path_str, Some(opened)).unwrap();
+        let saved = project::load(&path).unwrap();
+        assert_eq!(saved.scanner.speed, 2);
+        assert_eq!(saved.scanner.concurrency, Some(4));
+        assert!(!saved.scanner.static_js_analysis);
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(!text.contains("CERT-NOT-SAVED"), "{text}");
+        assert!(!text.contains("KEY-NOT-SAVED"), "{text}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -90,7 +90,10 @@ flows:
       - Two different local fixture messages available for item 1 and item 2.
     cases:
       - id: comparer.items-and-compare
-        status: known_failure
+        # One item list shown twice, with the two panes choosing a selection
+        # each, is Burp 52685's layout (app/src/ui/views.rs); #392 was closed
+        # as parity. Expectation: two selections over one list.
+        status: partially_exercised
         evidence:
           - qa/mcp-uat-shots/88-comparer-paste-item1.png
           - qa/mcp-uat-shots/91-comparer-clear-item1.png
@@ -98,19 +101,19 @@ flows:
         actions:
           - control: 'item 1 / item 2 tables and Select item 1: / Select item 2:'
             do: Load two distinct messages and switch each selection.
-            expect: Length and Data columns correspond to the chosen side, and the two sides remain independent.
+            expect: Both tables list the same items (Burp 52685 shows one list twice); each side keeps its own selected row, and the comparison uses the two selected rows.
             risk: ui_only
           - control: Paste (per side)
-            do: Paste a short text value into each side.
-            expect: Pasted text appears in that side only and updates its length.
+            do: Paste a short text value.
+            expect: The value is added to the shared list and appears in both tables with its length.
             risk: ui_only
           - control: Load (per side)
-            do: Load a small text file into each side; also test a missing path.
-            expect: A valid file replaces that side; failure is reported without clearing the other side.
+            do: Load a small text file; also test a missing path.
+            expect: A valid file is added to the shared list; failure is reported without clearing the list.
             risk: temporary_project_write
           - control: Remove / Clear (per side)
-            do: Remove one side, then clear both.
-            expect: Remove affects only its side; Clear empties both sides and disables Compare as appropriate.
+            do: Remove one item, then clear the list.
+            expect: Remove drops the selected item from the shared list; Clear empties it and disables Compare as appropriate.
             risk: temporary_project_write
           - control: Compare ... Words / Bytes / Characters
             do: Compare the same pair with each unit.

@@ -20,15 +20,10 @@ public class Stage1Extension implements BurpExtension {
         TaskExecutionEngine engine = api.burpSuite().taskExecutionEngine();
         engine.setState(TaskExecutionEngine.TaskExecutionEngineState.PAUSED);
         api.logging().logToOutput("state=" + engine.getState() + " args=" + api.burpSuite().commandLineArguments().size());
-        for (int i = 0; i < 2; i++) {
-            try {
-                api.bambda();
-            } catch (UnsupportedOperationException e) {
-                api.logging().logToOutput("caught: " + e.getMessage());
-            }
-        }
+        // Bambda is bridged now (M4 row 4): the accessor answers.
+        api.logging().logToOutput("bambda accessor answers: " + (api.bambda() != null));
         try {
-            api.burpSuite().exportProjectOptionsAsJson();
+            api.burpSuite().shutdown();
         } catch (UnsupportedOperationException e) {
             api.logging().logToOutput("caught: " + e.getMessage());
         }

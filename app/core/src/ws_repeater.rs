@@ -14,6 +14,7 @@ use std::io::Read;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, mpsc};
 
+use crate::idle_backoff::IdleBackoff;
 use crate::net::{self, Shared};
 
 /// One message of a session's history pane.
@@ -60,16 +61,16 @@ pub struct WsSession {
 
 impl WsSession {
     pub fn state(&self) -> WsRepState {
-        self.state.lock().unwrap().clone()
+        self.state.lock().clone()
     }
 
     fn set_state(&self, s: WsRepState) {
-        *self.state.lock().unwrap() = s;
+        *self.state.lock() = s;
         self.stamp.fetch_add(1, Ordering::SeqCst);
     }
 
     pub fn messages(&self) -> Vec<WsRepMessage> {
-        self.messages.lock().unwrap().clone()
+        self.messages.lock().clone()
     }
 
     /// Changes whenever the state or the message list changes.
@@ -78,7 +79,7 @@ impl WsSession {
     }
 
     fn push(&self, m: WsRepMessage) {
-        self.messages.lock().unwrap().push(m);
+        self.messages.lock().push(m);
         self.stamp.fetch_add(1, Ordering::SeqCst);
     }
 
@@ -108,13 +109,13 @@ pub fn new_session(
     handshake: &str,
     attached: Option<u64>,
 ) -> Arc<WsSession> {
-    let state = if attached.is_some_and(|s| shared.ws_live.lock().unwrap().contains_key(&s)) {
+    let state = if attached.is_some_and(|s| shared.ws.live.lock().contains_key(&s)) {
         WsRepState::Connected
     } else {
         WsRepState::Disconnected
     };
     let s = Arc::new(WsSession {
-        id: shared.next_ws_id.fetch_add(1, Ordering::SeqCst),
+        id: shared.ws.next_socket.fetch_add(1, Ordering::SeqCst),
         host: host.to_string(),
         port,
         tls,
@@ -137,7 +138,7 @@ pub fn new_session(
 /// connection while that is live, else ready to open a new one with the
 /// connection's upgrade request.
 pub fn from_history(shared: &Shared, socket: u64, host: &str, tls_hint: bool) -> Arc<WsSession> {
-    let live = shared.ws_live.lock().unwrap().get(&socket).cloned();
+    let live = shared.ws.live.lock().get(&socket).cloned();
     if let Some(live) = live {
         return new_session(
             shared,
@@ -148,7 +149,7 @@ pub fn from_history(shared: &Shared, socket: u64, host: &str, tls_hint: bool) ->
             Some(socket),
         );
     }
-    let handshake = shared.ws_history.with_rows(|rows| {
+    let handshake = shared.ws.history.with_rows(|rows| {
         rows.iter()
             .find(|e| {
                 e.socket == socket
@@ -166,16 +167,40 @@ pub fn from_history(shared: &Shared, socket: u64, host: &str, tls_hint: bool) ->
 /// Burp's "Clone": a new session with the same target and upgrade request,
 /// on a connection of its own.
 pub fn clone_session(shared: &Shared, s: &WsSession) -> Arc<WsSession> {
-    let hs = s.handshake.lock().unwrap().clone();
+    let hs = s.handshake.lock().clone();
     new_session(shared, &s.host, s.port, s.tls, &hs, None)
+}
+
+/// Why a WebSocket Repeater action failed. The text is what the toast shows.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum WsRepError {
+    #[error("This session uses a proxied connection; clone it to open a new one")]
+    ProxiedSession,
+    /// The connection or handshake failed (the transport's own words).
+    #[error("{0}")]
+    Connect(String),
+    #[error("{0}")]
+    NonBlocking(String),
+    #[error("The proxied connection has closed")]
+    ProxiedClosed,
+    #[error("A connection opened from Repeater can only send to the server")]
+    ServerOnly,
+    #[error("Not connected")]
+    NotConnected,
+    #[error("not hex")]
+    NotHex,
+    #[error("odd number of hex digits")]
+    OddHexDigits,
+    #[error("not hex: {0}")]
+    BadHexPair(String),
 }
 
 /// Open (or reopen: Burp's "Reconnect") the session's own connection with
 /// its current upgrade request; a reader thread records what arrives.
 /// Blocks for the connect and handshake: call it off the UI thread.
-pub fn connect(shared: &Arc<Shared>, s: &Arc<WsSession>) -> Result<(), String> {
+pub fn connect(shared: &Arc<Shared>, s: &Arc<WsSession>) -> Result<(), WsRepError> {
     if s.attached.is_some() {
-        return Err("This session uses a proxied connection; clone it to open a new one".into());
+        return Err(WsRepError::ProxiedSession);
     }
     close(s);
     let generation = s.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -183,7 +208,6 @@ pub fn connect(shared: &Arc<Shared>, s: &Arc<WsSession>) -> Result<(), String> {
     let hs = s
         .handshake
         .lock()
-        .unwrap()
         .replace("\r\n", "\n")
         .replace('\n', "\r\n");
     let hs = if hs.ends_with("\r\n\r\n") {
@@ -196,14 +220,15 @@ pub fn connect(shared: &Arc<Shared>, s: &Arc<WsSession>) -> Result<(), String> {
             Ok(c) => c,
             Err(e) => {
                 s.set_state(WsRepState::Closed(e.clone()));
-                return Err(e);
+                return Err(WsRepError::Connect(e));
             }
         };
-    conn.set_nonblocking(true).map_err(|e| e.to_string())?;
+    conn.set_nonblocking(true)
+        .map_err(|e| WsRepError::NonBlocking(e.to_string()))?;
     let (tx, rx) = mpsc::channel::<Vec<u8>>();
     let stop = Arc::new(AtomicBool::new(false));
-    *s.out.lock().unwrap() = Some(tx);
-    *s.stop.lock().unwrap() = Some(Arc::clone(&stop));
+    *s.out.lock() = Some(tx);
+    *s.stop.lock() = Some(Arc::clone(&stop));
     s.set_state(WsRepState::Connected);
     let (session, shared) = (Arc::clone(s), Arc::clone(shared));
     crate::util::spawn_contained("ws_repeater", move || {
@@ -227,6 +252,7 @@ fn run(
     let mut buf: Vec<u8> = Vec::new();
     let mut partial: Option<(u8, Vec<u8>)> = None;
     let mut chunk = [0u8; 16384];
+    let mut backoff = IdleBackoff::standard();
     loop {
         if stop.load(Ordering::SeqCst) {
             let _ = conn.write_frame(&net::ws_close_frame(1000, "", true));
@@ -299,8 +325,8 @@ fn run(
         if buf.len() > net::WS_MAX_MESSAGE + 16 {
             return "Frame too big".into();
         }
-        if !progressed {
-            std::thread::sleep(std::time::Duration::from_millis(5));
+        if let Some(wait) = backoff.observe(progressed) {
+            std::thread::sleep(wait);
         }
     }
 }
@@ -324,30 +350,30 @@ pub fn send(
     to_server: bool,
     binary: bool,
     payload: &[u8],
-) -> Result<(), String> {
+) -> Result<(), WsRepError> {
     let frame = net::ws_frame(if binary { 0x82 } else { 0x81 }, payload, to_server);
     match s.attached {
         Some(socket) => {
             let live = shared
-                .ws_live
+                .ws
+                .live
                 .lock()
-                .unwrap()
                 .get(&socket)
                 .cloned()
-                .ok_or("The proxied connection has closed")?;
+                .ok_or(WsRepError::ProxiedClosed)?;
             live.inject
                 .send((to_server, frame))
-                .map_err(|_| "The proxied connection has closed".to_string())?;
+                .map_err(|_| WsRepError::ProxiedClosed)?;
         }
         None => {
             if !to_server {
-                return Err("A connection opened from Repeater can only send to the server".into());
+                return Err(WsRepError::ServerOnly);
             }
-            let out = s.out.lock().unwrap().clone().ok_or("Not connected")?;
+            let out = s.out.lock().clone().ok_or(WsRepError::NotConnected)?;
             if s.state() != WsRepState::Connected {
-                return Err("Not connected".into());
+                return Err(WsRepError::NotConnected);
             }
-            out.send(frame).map_err(|_| "Not connected".to_string())?;
+            out.send(frame).map_err(|_| WsRepError::NotConnected)?;
         }
     }
     s.push(WsRepMessage {
@@ -360,28 +386,46 @@ pub fn send(
     Ok(())
 }
 
+/// #1131: close a session and drop it from the registry (its tab closed or
+/// the project changed), so no session or reader stays behind.
+pub fn forget(shared: &Shared, id: u64) {
+    let mut all = sessions(shared);
+    if let Some(i) = all.iter().position(|s| s.id == id) {
+        close(&all.remove(i));
+        shared.tool_state.insert(all);
+    }
+}
+
+/// [`forget`] every session.
+pub fn forget_all(shared: &Shared) {
+    for s in sessions(shared) {
+        close(&s);
+    }
+    shared.tool_state.insert(Vec::<Arc<WsSession>>::new());
+}
+
 /// Close the session's own connection (attached sessions just detach).
 pub fn close(s: &WsSession) {
-    if let Some(stop) = s.stop.lock().unwrap().take() {
+    if let Some(stop) = s.stop.lock().take() {
         stop.store(true, Ordering::SeqCst);
     }
-    *s.out.lock().unwrap() = None;
+    *s.out.lock() = None;
 }
 
 /// Parse "41 42 ff" / "4142ff" hex into bytes (the binary editor).
-pub fn parse_hex(text: &str) -> Result<Vec<u8>, String> {
+pub fn parse_hex(text: &str) -> Result<Vec<u8>, WsRepError> {
     let digits: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     if !digits.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("not hex".into());
+        return Err(WsRepError::NotHex);
     }
     if !digits.len().is_multiple_of(2) {
-        return Err("odd number of hex digits".into());
+        return Err(WsRepError::OddHexDigits);
     }
     (0..digits.len())
         .step_by(2)
         .map(|i| {
             u8::from_str_radix(&digits[i..i + 2], 16)
-                .map_err(|_| format!("not hex: {}", &digits[i..i + 2]))
+                .map_err(|_| WsRepError::BadHexPair(digits[i..i + 2].to_string()))
         })
         .collect()
 }

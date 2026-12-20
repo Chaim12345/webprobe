@@ -1,0 +1,9 @@
+timing.status = finished
+timing.requestCount = 854
+timing.issue = Unencrypted communications | LOW | CERTAIN
+timing.url = http://127.0.0.1:18795/ | reqs=0
+timing.issue = HTML does not specify charset | INFORMATION | CERTAIN
+timing.url = http://127.0.0.1:18795/search | reqs=1
+timing.issue = Spoofable client IP address | INFORMATION | FIRM
+timing.url = http://127.0.0.1:18795/search | reqs=2
+timing.done = ok

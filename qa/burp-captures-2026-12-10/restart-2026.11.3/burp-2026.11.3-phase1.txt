@@ -1,0 +1,15 @@
+rp1.version = Burp Suite Professional 2026.11.3-55239
+rp1.start.tab = Dashboard
+rp1.start.execution_paused_bar = true
+rp1.start.args = -Xmx1500m  
+rp1.start.all_button = dashboardPauseAllTasksButton tip=Pause all tasks
+rp1.start.taskListEntry2 = 2. Live audit from Proxy (all traffic) | button=Pause | 
+rp1.start.taskListEntry1 = 1. Live passive crawl from Proxy (all traffic) | button=Pause | 
+rp1.clicked_at = 305,105
+rp1.before_exit.tab = Repeater
+rp1.before_exit.execution_paused_bar = false
+rp1.before_exit.args = -Xmx1500m  
+rp1.before_exit.all_button = dashboardPauseAllTasksButton tip=Pause all tasks
+rp1.before_exit.taskListEntry2 = 2. Live audit from Proxy (all traffic) | button=Resume | 
+rp1.before_exit.taskListEntry1 = 1. Live passive crawl from Proxy (all traffic) | button=Pause | 
+rp1.done = ok

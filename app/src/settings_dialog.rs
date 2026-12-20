@@ -10,8 +10,9 @@
 use eframe::egui::{self, RichText, Ui};
 
 use crate::App;
+use crate::nav::SettingsPane;
 use crate::theme;
-use crate::ui::SettingsPane;
+use std::sync::atomic::Ordering;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -34,14 +35,14 @@ pub const PAGES: &[PageDef] = &[
         label: "Proxy",
         pane: SettingsPane::Proxy,
         kind: Kind::Project,
-        keywords: "listeners interception intercept websockets match replace tls pass through certificate ca",
+        keywords: "listeners interception intercept websockets match replace tls pass through certificate ca http/2 http/1 keep-alive streaming responses",
     },
     PageDef {
         group: "Tools",
         label: "Intruder",
         pane: SettingsPane::Intruder,
         kind: Kind::User,
-        keywords: "resource pool concurrent requests delay retries grep match extract payloads attack",
+        keywords: "resource pool concurrent requests delay retries grep match extract payloads attack closing result windows history",
     },
     PageDef {
         group: "Tools",
@@ -83,7 +84,14 @@ pub const PAGES: &[PageDef] = &[
         label: "Tasks",
         pane: SettingsPane::Tasks,
         kind: Kind::Project,
-        keywords: "scan speed accuracy live passive audit crawl",
+        keywords: "scan speed accuracy live passive audit crawl scanner concurrency resource pool delay throttle back-off backoff 429 503",
+    },
+    PageDef {
+        group: "Project",
+        label: "Logging",
+        pane: SettingsPane::Logging,
+        kind: Kind::Project,
+        keywords: "logging log requests responses file traffic",
     },
     PageDef {
         group: "Sessions",
@@ -97,7 +105,7 @@ pub const PAGES: &[PageDef] = &[
         label: "Connections",
         pane: SettingsPane::Network,
         kind: Kind::Project,
-        keywords: "upstream proxy socks platform authentication timeouts hostname resolution",
+        keywords: "upstream proxy socks platform authentication timeouts hostname resolution tls client certificate certificates mtls mutual pem",
     },
     PageDef {
         group: "User interface",
@@ -182,16 +190,27 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
                     .on_hover_text("Put the settings on this page back to their defaults")
                     .clicked()
                 {
-                    match snapshot(app).and_then(|current| {
-                        install(
-                            app,
-                            &crate::project::with_section_defaults(&current, section),
-                        )
+                    // #698 c: never drop an unrecoverable key silently.
+                    match crate::project_io::reset_keeping_client_keys(app, |app| {
+                        snapshot(app).and_then(|current| {
+                            install(
+                                app,
+                                &crate::project::with_section_defaults(&current, section),
+                            )
+                        })
                     }) {
-                        Ok(()) => crate::feedback::toast(
-                            crate::feedback::Level::Success,
-                            "Settings on this page restored to their defaults",
-                        ),
+                        Ok(n) => {
+                            if n > 0 {
+                                crate::feedback::toast(
+                                    crate::feedback::Level::Warn,
+                                    format!("Restore defaults kept {n} client certificate private key(s): they have no file to come back from."),
+                                );
+                            }
+                            crate::feedback::toast(
+                                crate::feedback::Level::Success,
+                                "Settings on this page restored to their defaults",
+                            )
+                        }
                         Err(e) => crate::feedback::toast(
                             crate::feedback::Level::Error,
                             format!("Could not restore defaults: {e}"),
@@ -204,8 +223,8 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
     match pane {
         SettingsPane::Appearance => crate::tools::appearance_options(ui),
         SettingsPane::Hotkeys => crate::shortcuts::settings_panel(app, ui),
-        SettingsPane::Proxy => crate::ui::proxy_options(app, ui),
-        SettingsPane::Sessions => crate::tools::sessions(app, ui),
+        SettingsPane::Proxy => proxy_options(app, ui),
+        SettingsPane::Sessions => crate::sessions_ui::sessions(app, ui),
         SettingsPane::Intruder => {
             title(ui, "Intruder");
             note(
@@ -213,9 +232,13 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
                 "Defaults for new attacks. They apply to the next attack you start.",
             );
             ui.add_space(6.0);
-            crate::intruder_ui::resource_pool_panel(ui, &mut app.intr_x);
+            crate::intruder_history::settings_panel(ui, &mut app.dash.attacks.close);
             ui.add_space(8.0);
-            crate::intruder_ui::settings_panel(ui, &mut app.intr_x);
+            crate::intruder_ui::resource_pool_panel(ui, &mut app.intr.x);
+            ui.add_space(8.0);
+            predefined_lists_panel(ui, &mut app.intr.x.settings.custom_lists_dir);
+            ui.add_space(8.0);
+            crate::intruder_ui::settings_panel(ui, &mut app.intr.x);
         }
         SettingsPane::Repeater => {
             title(ui, "Repeater");
@@ -256,28 +279,30 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
         }
         SettingsPane::Collaborator => {
             title(ui, "Collaborator");
-            crate::collaborator_ui::settings_panel(&mut app.collab_state, ui, &app.shared);
+            let shared = &app.shared;
+            let mut state = app.collab_state.lock();
+            crate::collaborator_ui::settings_panel(&mut state, ui, shared);
         }
         SettingsPane::Tasks => {
             title(ui, "Tasks");
             note(ui, "Settings used by scans and by the live passive audit.");
             use std::sync::atomic::Ordering;
-            let mut live = app.shared.scan_enabled.load(Ordering::SeqCst);
+            let mut live = app.shared.scan_cfg.enabled.load(Ordering::SeqCst);
             if ui
                 .checkbox(&mut live, "Live passive audit of proxied traffic")
                 .changed()
             {
-                app.shared.scan_enabled.store(live, Ordering::SeqCst);
+                app.shared.scan_cfg.enabled.store(live, Ordering::SeqCst);
             }
             for (label, atom, names) in [
                 (
                     "Audit speed",
-                    &app.shared.scan_speed,
+                    &app.shared.scan_cfg.speed,
                     ["Fast", "Normal", "Thorough"],
                 ),
                 (
                     "Audit accuracy",
-                    &app.shared.scan_accuracy,
+                    &app.shared.scan_cfg.accuracy,
                     [
                         "Minimize false negatives",
                         "Normal",
@@ -300,11 +325,28 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
                 });
             }
             ui.add_space(10.0);
+            resource_pool(app, ui);
+            ui.add_space(10.0);
             scan_configuration(app, ui);
+        }
+        SettingsPane::Logging => {
+            title(ui, "Logging");
+            crate::tools::traffic_logging(app, ui);
         }
         SettingsPane::Network => {
             title(ui, "Connections");
             crate::tools::upstream_options(app, ui);
+            ui.add_space(14.0);
+            crate::tools::connection_timeouts(ui);
+            ui.add_space(10.0);
+            crate::tools::hostname_resolution(ui);
+            ui.add_space(10.0);
+            crate::tools::platform_authentication(app, ui);
+            ui.add_space(12.0);
+            crate::tools::tls_negotiation(app, ui);
+            ui.add_space(14.0);
+            title(ui, "TLS");
+            crate::tools::client_certificates(app, ui);
         }
         SettingsPane::Suite => {
             title(ui, "Project file");
@@ -313,9 +355,9 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
                 "The project is saved automatically every minute and on exit. Save it elsewhere or restore a saved file here.",
             );
             ui.add_space(4.0);
-            crate::tools::project_controls(app, ui);
+            crate::project_io::project_controls(app, ui);
         }
-        SettingsPane::Extensions => crate::tools::extensions(app, ui),
+        SettingsPane::Extensions => crate::extensions_ui::extensions(app, ui),
         SettingsPane::ConfigurationLibrary => {
             title(ui, "Configuration library");
             crate::scan_library_ui::library_page(app, ui);
@@ -325,15 +367,63 @@ fn page(app: &mut App, ui: &mut Ui, pane: SettingsPane) {
 
 /// The project as data, built in memory by the same code that saves it.
 pub(crate) fn snapshot(app: &mut App) -> Result<crate::project::ProjectData, String> {
-    Ok(crate::tools::project_snapshot(app))
+    Ok(crate::project_io::project_snapshot(app))
 }
 
 /// Apply the settings in `data` to the running app through the same code that
 /// loads a project. Recorded traffic, issues, Repeater tabs and scan tasks
 /// are left alone, so nothing that arrived meanwhile is lost.
 pub(crate) fn install(app: &mut App, data: &crate::project::ProjectData) -> Result<(), String> {
-    crate::tools::apply_project(app, data, false);
+    crate::project_io::apply_project(app, data, false);
     Ok(())
+}
+
+/// Intruder > "Configure predefined payload lists": a directory of the
+/// user's own `*.pay` lists, shown in "Add from list" after Burp's.
+/// Choosing one of its files selects the file's directory.
+fn predefined_lists_panel(ui: &mut Ui, dir: &mut String) {
+    ui.label(
+        RichText::new("Predefined payload lists")
+            .strong()
+            .size(13.0)
+            .color(theme::ink()),
+    );
+    ui.label(
+        RichText::new("A directory of your own .pay files (one payload per line). Its lists appear in \"Add from list\" after the built-in ones.")
+            .size(12.5)
+            .color(theme::ink_dim()),
+    );
+    let resp = crate::file_chooser::path_field(
+        ui,
+        "intruder_custom_lists",
+        dir,
+        "directory of .pay lists",
+        420.0,
+        crate::file_chooser::Mode::Open,
+    );
+    if resp.changed() {
+        *dir = lists_dir_of(dir);
+    }
+    let found = webprobe_core::paths::payload_list_names(std::path::Path::new(dir.trim()));
+    if !dir.trim().is_empty() {
+        ui.label(
+            RichText::new(format!("{} list(s) found", found.len()))
+                .size(12.5)
+                .color(theme::ink_dim()),
+        );
+    }
+}
+
+/// The directory a chosen path names: itself, or a chosen file's folder.
+pub(crate) fn lists_dir_of(path: &str) -> String {
+    let p = std::path::Path::new(path.trim());
+    if p.is_file() {
+        p.parent()
+            .map(|d| d.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    } else {
+        path.trim().to_string()
+    }
 }
 
 fn manage_menu(app: &mut App, ui: &mut Ui) {
@@ -348,11 +438,15 @@ fn manage_menu(app: &mut App, ui: &mut Ui) {
             .size(12.0)
             .color(theme::ink_faint()),
     );
-    ui.add(
-        egui::TextEdit::singleline(&mut path)
-            .desired_width(300.0)
-            .font(egui::TextStyle::Monospace),
+    crate::file_chooser::path_field(
+        ui,
+        "settings_file",
+        &mut path,
+        "settings .json",
+        330.0,
+        crate::file_chooser::Mode::Any,
     );
+    let existing = crate::file_chooser::names_a_file(ui, "settings_file", &path);
     if ui.button("Save settings").clicked() {
         match snapshot(app).and_then(|d| {
             crate::project::save(
@@ -366,12 +460,21 @@ fn manage_menu(app: &mut App, ui: &mut Ui) {
         }
         ui.close();
     }
-    if ui.button("Load settings").clicked() {
+    if ui
+        .add_enabled(existing, egui::Button::new("Load settings"))
+        .on_disabled_hover_text("Load needs an existing settings file")
+        .clicked()
+    {
         let result = crate::project::load(std::path::Path::new(path.trim()))
             .map_err(|e| e.to_string())
             .and_then(|settings| {
                 let current = snapshot(app)?;
-                install(app, &crate::project::apply_settings(&current, &settings))
+                // Installing settings resets traffic logging, as opening a
+                // project does; what this session set stays in force.
+                let logging = webprobe_core::traffic_log::settings(&app.shared);
+                let installed = install(app, &crate::project::apply_settings(&current, &settings));
+                webprobe_core::traffic_log::set(&app.shared, logging);
+                installed
             });
         match result {
             Ok(()) => toast(
@@ -384,10 +487,21 @@ fn manage_menu(app: &mut App, ui: &mut Ui) {
     }
     ui.separator();
     if ui.button("Restore defaults").clicked() {
-        match snapshot(app)
-            .and_then(|current| install(app, &crate::project::with_default_settings(&current)))
-        {
-            Ok(()) => toast(Level::Success, "Settings restored to their defaults"),
+        match crate::project_io::reset_keeping_client_keys(app, |app| {
+            snapshot(app)
+                .and_then(|current| install(app, &crate::project::with_default_settings(&current)))
+        }) {
+            Ok(n) => {
+                if n > 0 {
+                    toast(
+                        Level::Warn,
+                        format!(
+                            "Restore defaults kept {n} client certificate private key(s): they have no file to come back from."
+                        ),
+                    );
+                }
+                toast(Level::Success, "Settings restored to their defaults")
+            }
             Err(e) => toast(Level::Error, format!("Could not restore defaults: {e}")),
         }
         ui.close();
@@ -399,257 +513,29 @@ fn manage_menu(app: &mut App, ui: &mut Ui) {
 fn scan_configuration(app: &mut App, ui: &mut Ui) {
     let mut config = webprobe_core::scan_config::shared_config(&app.shared)
         .lock()
-        .unwrap()
         .clone();
     let before = config.clone();
-    scan_config_editor(ui, &mut config, "settings");
+    crate::scan_config_ui::scan_config_editor(ui, &mut config, "settings");
     if config != before {
-        *webprobe_core::scan_config::shared_config(&app.shared)
-            .lock()
-            .unwrap() = config;
+        *webprobe_core::scan_config::shared_config(&app.shared).lock() = config;
     }
 }
 
-/// The scan configuration editor (crawl limits, issues reported, insertion
-/// point types, audit checks), used by Settings > Scanner and by the
-/// configuration library's New / Edit. `salt` keeps widget ids apart.
-pub(crate) fn scan_config_editor(
-    ui: &mut Ui,
-    config: &mut crate::scan_config::ScanConfig,
-    salt: &str,
-) {
-    // Burp's crawl settings (CrawlDefaults.json) for "Crawl and audit".
-    ui.label(
-        RichText::new("Crawl limits")
-            .strong()
-            .size(13.5)
-            .color(theme::ink()),
-    );
-    ui.horizontal(|ui| {
-        ui.label("Maximum link depth");
-        ui.add(egui::DragValue::new(&mut config.crawl.max_depth).range(1..=50));
-        ui.add_space(16.0);
-        ui.label("Maximum unique locations");
-        ui.add(egui::DragValue::new(&mut config.crawl.max_locations).range(1..=100_000));
-    });
-    ui.horizontal(|ui| {
-        ui.label("Maximum crawl time (minutes, 0 = none)");
-        ui.add(egui::DragValue::new(&mut config.crawl.max_minutes).range(0..=100_000));
-        ui.add_space(16.0);
-        ui.label("Maximum request count (0 = none)");
-        ui.add(egui::DragValue::new(&mut config.crawl.max_requests).range(0..=10_000_000));
-    });
-    ui.horizontal(|ui| {
-        ui.checkbox(&mut config.crawl.robots, "Request robots.txt");
-        ui.checkbox(&mut config.crawl.sitemap, "Request sitemap.xml");
-    });
-    ui.horizontal(|ui| {
-        ui.label("JavaScript crawl engine");
-        let shown = if config.crawl.engine.is_empty() {
-            "Chromium (default)".to_string()
-        } else {
-            config.crawl.engine.clone()
-        };
-        egui::ComboBox::from_id_salt(("crawl_engine", salt))
-            .selected_text(shown)
-            .show_ui(ui, |ui| {
-                ui.selectable_value(
-                    &mut config.crawl.engine,
-                    String::new(),
-                    "Chromium (default)",
-                );
-                for e in webprobe_core::headless::engines()
-                    .iter()
-                    .filter(|e| e.name() != "Chromium")
-                {
-                    let label = if e.binary().is_some() {
-                        e.name().to_string()
-                    } else {
-                        format!("{} (not installed)", e.name())
-                    };
-                    ui.selectable_value(&mut config.crawl.engine, e.name().to_string(), label);
-                }
-            });
-    });
-    ui.add_space(8.0);
-    issues_reported_editor(ui, config);
-    ui.add_space(8.0);
-    ui.label(
-        RichText::new("Insertion point types")
-            .strong()
-            .size(13.5)
-            .color(theme::ink()),
-    );
-    ui.horizontal_wrapped(|ui| {
-        for (key, label) in crate::scan_config::INSERTION_TYPES {
-            let mut on = config.insertion_enabled(key);
-            if ui.checkbox(&mut on, label).changed() {
-                if on {
-                    config.disabled_insertion.remove(key);
-                } else {
-                    config.disabled_insertion.insert(key.to_string());
-                }
-            }
-        }
-        let key = crate::scan_config::NESTED_KEY;
-        let mut on = config.insertion_enabled(key);
-        if ui
-            .checkbox(&mut on, crate::scan_config::NESTED_LABEL)
-            .changed()
-        {
-            if on {
-                config.disabled_insertion.remove(key);
-            } else {
-                config.disabled_insertion.insert(key.to_string());
-            }
-        }
-    });
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("Audit checks")
-                .strong()
-                .size(13.5)
-                .color(theme::ink()),
-        );
-        if ui.small_button("Select all").clicked() {
-            config.disabled_checks.clear();
-        }
-        if ui.small_button("Select none").clicked() {
-            config.disabled_checks = crate::scan::check_catalogue()
-                .into_iter()
-                .map(|(id, _, _)| id.to_string())
-                .collect();
-        }
-    });
-    ui.label(RichText::new("Checks per insertion point, then per request or host, then the passive checks. A check that is off does not run and reports nothing.").size(12.0).color(theme::ink_faint()));
-    egui::Grid::new(("scan_checks", salt))
-        .striped(true)
-        .num_columns(3)
-        .spacing([12.0, 2.0])
-        .show(ui, |ui| {
-            for (id, issue, scope) in crate::scan::check_catalogue() {
-                let mut on = config.check_enabled(id);
-                if ui.checkbox(&mut on, "").changed() {
-                    if on {
-                        config.disabled_checks.remove(id);
-                    } else {
-                        config.disabled_checks.insert(id.to_string());
-                    }
-                }
-                ui.label(RichText::new(issue).size(12.5).color(theme::ink()));
-                // The id names the method, which tells apart checks reporting the
-                // same issue (error-based and boolean SQL injection, say).
-                let method = id
-                    .trim_start_matches("active.")
-                    .trim_start_matches("passive.")
-                    .replace('-', " ");
-                let label = ui.label(
-                    RichText::new(format!("{method} \u{b7} {scope}"))
-                        .size(12.0)
-                        .color(theme::ink_faint()),
-                );
-                if let Some(note) = crate::scan::check_note(id) {
-                    label.on_hover_text(&note);
-                    ui.end_row();
-                    ui.label("");
-                    ui.label(RichText::new(note).size(11.5).color(theme::c(theme::WARN)));
-                    ui.label("");
-                }
-                ui.end_row();
-            }
-        });
-}
-
-/// Burp's "Issues reported": the scan types, or an individual selection of
-/// issue types (shown with each type's switch; the list itself comes from
-/// a library configuration).
-fn issues_reported_editor(ui: &mut Ui, config: &mut crate::scan_config::ScanConfig) {
-    use webprobe_core::scan_library::{
-        CAT_INTRUSIVE, CAT_JAVASCRIPT, CAT_LIGHT, CAT_MEDIUM, CAT_PASSIVE, IssueFilter,
-    };
-    const ALL: u8 = CAT_PASSIVE | CAT_LIGHT | CAT_MEDIUM | CAT_INTRUSIVE | CAT_JAVASCRIPT;
-    ui.label(
-        RichText::new("Issues reported")
-            .strong()
-            .size(13.5)
-            .color(theme::ink()),
-    );
-    let mut f = config.issues.clone().unwrap_or(IssueFilter {
-        types_on: ALL,
-        selected: None,
-    });
-    let mut individual = f.selected.is_some();
-    if ui
-        .checkbox(&mut individual, "Select individual issues")
-        .changed()
-    {
-        f.selected = individual.then(Default::default);
-    }
-    if let Some(sel) = &mut f.selected {
-        if sel.is_empty() {
-            ui.label(
-                RichText::new(
-                    "No issue types selected: an audit with this selection reports nothing.",
-                )
-                .size(12.0)
-                .color(theme::c(theme::WARN)),
-            );
-        }
-        egui::ScrollArea::vertical()
-            .id_salt("issues_selected")
-            .max_height(180.0)
-            .show(ui, |ui| {
-                for (id, on) in sel.iter_mut() {
-                    let name = webprobe_core::scan_library::issue_type_name(*id)
-                        .map_or_else(|| format!("0x{id:08x}"), str::to_string);
-                    let missing = webprobe_core::scan::checks_for_issue_type(*id).is_empty();
-                    let label = if missing {
-                        format!("{name} (no WebProbe check: kept, not applied)")
-                    } else {
-                        name
-                    };
-                    ui.checkbox(on, label);
-                }
-            });
-    } else {
-        ui.horizontal_wrapped(|ui| {
-            for (bit, label) in [
-                (CAT_PASSIVE, "Passive"),
-                (CAT_LIGHT, "Light active"),
-                (CAT_MEDIUM, "Medium active"),
-                (CAT_INTRUSIVE, "Intrusive active"),
-                (CAT_JAVASCRIPT, "JavaScript analysis"),
-            ] {
-                let mut on = f.types_on & bit != 0;
-                if ui.checkbox(&mut on, label).changed() {
-                    f.types_on = if on {
-                        f.types_on | bit
-                    } else {
-                        f.types_on & !bit
-                    };
-                }
-            }
-        });
-    }
-    let new = (f
-        != IssueFilter {
-            types_on: ALL,
-            selected: None,
-        })
-    .then_some(f);
-    if new != config.issues {
-        config.issues = new;
-    }
+/// Where the dialog keeps its search text and scope pill between frames.
+pub(crate) fn state_id() -> egui::Id {
+    egui::Id::unique("settings_dialog_state")
 }
 
 pub fn window(app: &mut App, ctx: &egui::Context) {
-    if !app.settings_open {
+    if !app.shell.settings_open {
+        // However it was closed, the next opening starts fresh: an empty
+        // search and the whole tree, as Burp's does (#386).
+        ctx.data_mut(|d| d.remove::<(String, u8)>(state_id()));
         return;
     }
-    let mut open = app.settings_open;
+    let mut open = app.shell.settings_open;
     let mut close = false;
-    let state_id = egui::Id::unique("settings_dialog_state");
+    let state_id = state_id();
     let (mut query, mut pill): (String, u8) =
         ctx.data_mut(|d| d.get_temp(state_id)).unwrap_or_default();
     egui::Window::new("Settings")
@@ -676,20 +562,19 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 // Editing the path is not a menu selection. The default
                 // close-on-any-click behavior dismisses the menu on focus.
                 egui::containers::menu::MenuButton::new("Manage settings")
-                    .config(
-                        egui::containers::menu::MenuConfig::new()
-                            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside),
-                    )
+                    .config(egui::containers::menu::MenuConfig::new().close_behavior(
+                        crate::file_chooser::close_behavior(ui.ctx(), &["settings_file"]),
+                    ))
                     .ui(ui, |ui| manage_menu(app, ui));
             });
             ui.separator();
             let pages = visible_pages(&query, pill);
             // Keep the selected page while it is visible; otherwise show the
             // first match, so typing in the search box always lands on a page.
-            if !pages.iter().any(|p| p.pane == app.settings_help)
+            if !pages.iter().any(|p| p.pane == app.shell.settings_help)
                 && let Some(first) = pages.first()
             {
-                app.settings_help = first.pane;
+                app.shell.settings_help = first.pane;
             }
             ui.horizontal_top(|ui| {
                 ui.vertical(|ui| {
@@ -711,10 +596,10 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                         ui.horizontal(|ui| {
                             ui.add_space(12.0);
                             if ui
-                                .selectable_label(app.settings_help == p.pane, p.label)
+                                .selectable_label(app.shell.settings_help == p.pane, p.label)
                                 .clicked()
                             {
-                                app.settings_help = p.pane;
+                                app.shell.settings_help = p.pane;
                             }
                         });
                     }
@@ -732,7 +617,7 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
                 });
                 ui.separator();
                 ui.vertical(|ui| {
-                    if let Some(def) = pages.iter().find(|p| p.pane == app.settings_help) {
+                    if let Some(def) = pages.iter().find(|p| p.pane == app.shell.settings_help) {
                         ui.label(
                             RichText::new(match def.kind {
                                 Kind::User => "User setting",
@@ -755,7 +640,268 @@ pub fn window(app: &mut App, ctx: &egui::Context) {
         });
     ctx.data_mut(|d| d.insert_temp(state_id, (query, pill)));
     if !open || close {
-        app.settings_open = false;
+        app.shell.settings_open = false;
+        checkpoint_settings(app);
+    }
+}
+
+/// Close the dialog from a page inside it (a link that leads elsewhere in the
+/// app) the way its own Close button does, so the edits made before are
+/// written as well (#941).
+pub(crate) fn close(app: &mut App) {
+    app.shell.settings_open = false;
+    checkpoint_settings(app);
+}
+
+/// Settings edits belong to the project, and the minute autosave only watches
+/// traffic counts: a project whose only change is a setting (a client
+/// certificate, a scope rule) would otherwise wait for the next request or for
+/// exit. Write it as the dialog closes — unless no project is in use yet or
+/// the file at its path failed to load and must keep its contents.
+fn checkpoint_settings(app: &mut App) {
+    if crate::autosave_enabled() && !app.proj.chooser.open && !app.proj.load_failed {
+        crate::project_io::autosave_project(app);
+    }
+}
+
+/// Settings > Tools > Proxy, also shown on the Proxy tab's settings view.
+pub(crate) fn proxy_options(app: &mut App, ui: &mut Ui) {
+    // Burp: the gear tab opens Settings > Tools > Proxy (listeners, interception
+    // rules, WebSockets, response modification).
+    ui.label(
+        RichText::new("Connection and listeners")
+            .color(theme::ink())
+            .size(14.0)
+            .strong(),
+    );
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Listen on")
+                .size(13.0)
+                .color(theme::ink_dim()),
+        );
+        ui.add(
+            egui::TextEdit::singleline(&mut app.shell.port_txt)
+                .desired_width(90.0)
+                .font(egui::TextStyle::Monospace),
+        );
+        ui.label(
+            RichText::new("(127.0.0.1, default 8080)")
+                .size(12.0)
+                .color(theme::ink_faint()),
+        );
+        if ui.button("Restart listener").clicked()
+            && let Ok(p) = app.shell.port_txt.trim().parse::<u16>()
+        {
+            app.shared.listen.proxy_port.store(p, Ordering::SeqCst);
+            app.shared.listen.restart.store(true, Ordering::SeqCst);
+            app.shared
+                .log(&format!("Restarting listener on 127.0.0.1:{p}"));
+        }
+    });
+    ui.add_space(8.0);
+    crate::proxy_settings::listeners_table(app, ui);
+    ui.add_space(10.0);
+    crate::proxy_settings::ca_buttons(app, ui);
+    ui.add_space(10.0);
+    crate::proxy_settings::intercept_rules_table(app, ui);
+    ui.add_space(8.0);
+    crate::proxy_settings::response_rules_and_pass_through(app, ui);
+    ui.add_space(10.0);
+    // Proxy settings > WebSockets: which directions are held while Intercept
+    // is on (Burp default: both, ProjectDefaults intercept_web_sockets_messages).
+    ui.label(
+        RichText::new("WebSockets")
+            .color(theme::ink())
+            .size(14.0)
+            .strong(),
+    );
+    ui.add_space(4.0);
+    ui.horizontal(|ui| {
+        let mut client_flag = app.shared.ws.intercept_client.load(Ordering::SeqCst);
+        if ui
+            .checkbox(&mut client_flag, "Intercept client-to-server messages")
+            .changed()
+        {
+            app.shared
+                .ws
+                .intercept_client
+                .store(client_flag, Ordering::SeqCst);
+        }
+        let mut server_flag = app.shared.ws.intercept_server.load(Ordering::SeqCst);
+        if ui
+            .checkbox(&mut server_flag, "Intercept server-to-client messages")
+            .changed()
+        {
+            app.shared
+                .ws
+                .intercept_server
+                .store(server_flag, Ordering::SeqCst);
+        }
+    });
+    ui.horizontal(|ui| {
+        let mut f = app.shared.ws.intercept_in_scope.load(Ordering::SeqCst);
+        if ui
+            .checkbox(&mut f, "Only intercept in-scope messages")
+            .changed()
+        {
+            app.shared.ws.intercept_in_scope.store(f, Ordering::SeqCst);
+        }
+        let mut f = app.shared.ws.strip_extensions.load(Ordering::SeqCst);
+        if ui
+            .checkbox(
+                &mut f,
+                "Strip Sec-WebSocket-Extensions headers in incoming requests",
+            )
+            .changed()
+        {
+            app.shared.ws.strip_extensions.store(f, Ordering::SeqCst);
+        }
+    });
+    ui.add_space(10.0);
+    // #941: the WebSocket rules live on Proxy > Match and replace, as in Burp.
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("WebSocket match and replace rules are on the Match and replace tab.")
+                .size(12.5)
+                .color(theme::ink_dim()),
+        );
+        if ui.link("Open it").clicked() {
+            app.tab = crate::nav::Tab::Proxy;
+            app.hist.proxy_sub = 3;
+            close(app);
+        }
+    });
+    ui.add_space(10.0);
+    crate::proxy_settings::http2_setting(app, ui);
+    crate::proxy_settings::streaming_responses(app, ui);
+    ui.add_space(10.0);
+    crate::tools::facts(
+        ui,
+        &[
+            ("connect timeout", "120 s (ProjectDefaults.json)"),
+            ("read timeout", "120 s (ProjectDefaults.json)"),
+            ("open-ended response timeout", "10 s (ProjectDefaults.json)"),
+            ("history cap", "none; all session entries retained"),
+            (
+                "HTTPS",
+                "decrypted with per-host certificates signed by the local CA",
+            ),
+        ],
+    );
+    crate::tools::hint(
+        ui,
+        "For HTTPS without browser warnings, export and trust this CA in your browser or test profile. Its private key stays in memory and is never written to disk.",
+    );
+    ui.add_space(10.0);
+    crate::tools::upstream_options(app, ui);
+
+    ui.add_space(8.0);
+    crate::tools::hint(
+        ui,
+        "New rules are enabled with an empty pattern, like the original.",
+    );
+}
+
+/// Burp's default resource pool, shared by every scan and crawl task: the
+/// request limit, a delay between requests and automatic back-off.
+fn resource_pool(app: &mut App, ui: &mut Ui) {
+    use std::sync::atomic::Ordering;
+    let note = |ui: &mut Ui, text: &str| {
+        ui.label(RichText::new(text).size(12.5).color(theme::ink_dim()));
+    };
+    let title = |ui: &mut Ui, text: &str| {
+        ui.label(RichText::new(text).strong().size(15.0).color(theme::ink()));
+        ui.add_space(4.0);
+    };
+    title(ui, "Resource pool");
+    note(
+        ui,
+        "Default resource pool: every scan and crawl task shares it. A delay or a back-off holds the next request of every task.",
+    );
+    let permits = webprobe_core::resource_pool::pool_state(&app.shared);
+    let mut p = permits.options();
+    let before = p.clone();
+    let mut limit = app.shared.scan_cfg.concurrency();
+    ui.horizontal(|ui| {
+        ui.checkbox(
+            &mut p.concurrent_request_limit_enabled,
+            "Maximum concurrent requests:",
+        );
+        ui.add_enabled(
+            p.concurrent_request_limit_enabled,
+            egui::DragValue::new(&mut limit).range(1..=webprobe_core::net::MAX_SCAN_CONCURRENCY),
+        );
+    });
+    ui.horizontal(|ui| {
+        ui.checkbox(
+            &mut p.throttle_interval_enabled,
+            "Delay between requests (milliseconds):",
+        );
+        ui.add_enabled(
+            p.throttle_interval_enabled,
+            egui::DragValue::new(&mut p.throttle_interval_millis).range(0..=3_600_000),
+        );
+        ui.add_enabled(
+            p.throttle_interval_enabled,
+            egui::Checkbox::new(&mut p.throttle_random_enabled, "With random variations"),
+        );
+    });
+    ui.checkbox(
+        &mut p.auto_backoff,
+        "Automatically throttle when the target answers with these status codes:",
+    );
+    ui.add_enabled_ui(p.auto_backoff, |ui| {
+        ui.indent("pool_backoff", |ui| {
+            ui.checkbox(
+                &mut p.auto_backoff_after_429_status_returned,
+                "429 (Too Many Requests)",
+            );
+            ui.checkbox(
+                &mut p.auto_backoff_after_503_status_returned,
+                "503 (Service Unavailable)",
+            );
+            ui.horizontal(|ui| {
+                ui.checkbox(
+                    &mut p.custom_auto_backoff_status_codes_enabled,
+                    "Other codes:",
+                );
+                let mut text = p
+                    .custom_auto_backoff_status_codes
+                    .iter()
+                    .map(u16::to_string)
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                if ui
+                    .add_enabled(
+                        p.custom_auto_backoff_status_codes_enabled,
+                        egui::TextEdit::singleline(&mut text).desired_width(160.0),
+                    )
+                    .on_hover_text("Comma-separated status codes, 100 to 999.")
+                    .changed()
+                {
+                    p.custom_auto_backoff_status_codes = text
+                        .split([',', ' '])
+                        .filter_map(|c| c.trim().parse::<u16>().ok())
+                        .filter(|c| (100..=999).contains(c))
+                        .collect();
+                }
+            });
+            note(
+                ui,
+                "Each matching answer adds a short delay (1 second) before the next request.",
+            );
+        });
+    });
+    if p != before {
+        permits.set_options(p);
+    }
+    if limit != app.shared.scan_cfg.concurrency() {
+        app.shared
+            .scan_cfg
+            .concurrency
+            .store(limit, Ordering::SeqCst);
     }
 }
 
@@ -818,6 +964,7 @@ mod tests {
                 "Scope",
                 "Collaborator",
                 "Tasks",
+                "Logging",
                 "Sessions",
                 "Connections"
             ]
@@ -831,5 +978,42 @@ mod tests {
         );
         assert_eq!(labels("cookie", 1), ["Repeater"]);
         assert!(labels("no-such-setting", 0).is_empty());
+    }
+
+    /// #506's Settings check: a project whose only change is a setting (a
+    /// TLS pass-through host) has no traffic to move the autosave signature,
+    /// so closing the dialog is what writes it.
+    #[test]
+    fn closing_the_dialog_writes_a_settings_only_project() {
+        let dir = std::env::temp_dir().join(format!("wp-settings-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("project.json");
+        let mut app = App::new(webprobe_core::net::Shared::in_memory());
+        app.proj.path = path.display().to_string();
+        app.shared
+            .egress
+            .tls_bypass
+            .lock()
+            .push("bank.example".into());
+        checkpoint_settings(&mut app);
+        webprobe_core::project::wait_for_saves();
+        let text = std::fs::read_to_string(&path).expect("the checkpoint wrote the project");
+        assert!(text.contains("bank.example"), "the setting is in the file");
+        // Nothing is written while the start chooser still has no project.
+        let mut at_chooser = App::new(webprobe_core::net::Shared::in_memory());
+        at_chooser.proj.chooser.open = true;
+        at_chooser.proj.path = dir.join("chooser.json").display().to_string();
+        checkpoint_settings(&mut at_chooser);
+        webprobe_core::project::wait_for_saves();
+        assert!(!dir.join("chooser.json").exists());
+        // Nor over a file that failed to load.
+        let mut failed = App::new(webprobe_core::net::Shared::in_memory());
+        failed.proj.load_failed = true;
+        failed.proj.path = dir.join("failed.json").display().to_string();
+        checkpoint_settings(&mut failed);
+        webprobe_core::project::wait_for_saves();
+        assert!(!dir.join("failed.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

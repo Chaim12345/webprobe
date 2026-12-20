@@ -10,7 +10,12 @@
 use std::io::Write;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use crate::net::{self, Shared, Upstream, UpstreamConn};
+use crate::net::{self, Shared, UpstreamConn};
+
+pub(crate) use crate::group_exchange::{
+    ConnectError, finish_item, hooked, open_conn, unknown_host,
+};
+pub use crate::group_exchange::{GroupItem, GroupResult, SequenceEnd};
 
 /// The number of group colours (burp.Zxpb GROUP_0 .. GROUP_14).
 pub const GROUP_COLOURS: u8 = 15;
@@ -247,20 +252,6 @@ impl GroupMode {
     }
 }
 
-/// One tab of a group as sent: its target and request at send time.
-#[derive(Clone, Debug)]
-pub struct GroupItem {
-    pub tab: u64,
-    pub host: String,
-    pub port: u16,
-    pub https: bool,
-    pub request: Vec<u8>,
-    /// The tab sends over HTTP/2 (only over TLS).
-    pub http2: bool,
-    /// A WebSocket Repeater tab.
-    pub websocket: bool,
-}
-
 /// burp.Zr4d: why a group cannot be sent in a mode.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Problem {
@@ -270,6 +261,9 @@ pub enum Problem {
     ServiceMismatch,
     ProtocolMismatch,
     Http1KeepAlive,
+    /// #1318: a tab set to WebProbe's HTTP/3 entry. A group's requests are
+    /// synchronised on TCP connections, which HTTP/3 does not use.
+    Http3Tab,
 }
 
 impl Problem {
@@ -290,6 +284,7 @@ impl Problem {
             Problem::Http1KeepAlive => {
                 "HTTP/1 connection reuse is enabled for one or more requests in this group"
             }
+            Problem::Http3Tab => "There are HTTP/3 tabs in this group",
         }
     }
 
@@ -297,7 +292,7 @@ impl Problem {
     fn applies(self, mode: GroupMode) -> bool {
         use GroupMode::*;
         match self {
-            Problem::EmptyRequest | Problem::WebSocketTab => true,
+            Problem::EmptyRequest | Problem::WebSocketTab | Problem::Http3Tab => true,
             Problem::TargetMissing => mode == Separate,
             Problem::ServiceMismatch | Problem::ProtocolMismatch => mode != Separate,
             Problem::Http1KeepAlive => mode == Parallel,
@@ -328,6 +323,12 @@ pub fn validate(mode: GroupMode, items: &[GroupItem], keep_alive: bool) -> Vec<P
             .any(|i| i.host.trim().is_empty() || i.port == 0),
     );
     add(Problem::WebSocketTab, items.iter().any(|i| i.websocket));
+    add(
+        Problem::Http3Tab,
+        items
+            .iter()
+            .any(|i| !i.websocket && is_http3_request(&i.request)),
+    );
     let service = |i: &GroupItem| (i.host.to_ascii_lowercase(), i.port, i.https);
     add(
         Problem::ServiceMismatch,
@@ -344,154 +345,16 @@ pub fn validate(mode: GroupMode, items: &[GroupItem], keep_alive: bool) -> Vec<P
     out
 }
 
-/// Raw upstream exchange for one group item: response bytes and, for a
-/// parallel group, the arrival position once all are in.
-type ItemOutcome = Result<(Vec<u8>, Option<(usize, usize)>), String>;
-
-/// Per-item result handed to the UI callback.
-#[derive(Debug, Clone)]
-pub struct GroupResult {
-    pub response: Option<Vec<u8>>,
-    pub error: Option<String>,
-    /// For parallel sends: (arrival position, group size) once all are in.
-    pub arrival: Option<(usize, usize)>,
-    /// The request as it went out (after jar/session rewriting): what the
-    /// tab's history and the tool log show.
-    pub sent: Vec<u8>,
-    /// "HTTP/2" or "HTTP/1.1", for the result line.
-    pub protocol: &'static str,
-    /// Send-to-response time; 0 where the burst makes it meaningless.
-    pub elapsed_ms: u128,
-}
-
-/// How a sequence ended.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SequenceEnd {
-    /// Every tab was sent.
-    Completed,
-    /// Stopped after tab `n` (0-based) because its host is unknown
-    /// (burp.Zrp4.Zh: UnknownHostException returns false and Zx_o stops).
-    UnknownHost(usize),
-    /// Cancelled before tab `n` was sent (burp.Zx_o.ZN).
-    Cancelled(usize),
-}
-
-/// The error of a failed name lookup (dns::resolve), Burp's
-/// UnknownHostException: the sequence stops on it, other errors do not.
-pub(crate) fn unknown_host(error: &str) -> bool {
-    error.starts_with("dns ") && !error.contains("timed out")
-}
-
-/// Shared HTTP/2 group transport lives in h2_group (split out for the
-/// file-length gate). run_sequence dispatches there for the single-
-/// connection mode; the parallel mode's single-packet h2 burst too.
-/// Open a fresh connection to the target, TLS with an h2 ALPN offer when
-/// the tab spoke HTTP/2 (mirrors the conn_reuse upstream-TLS pattern).
-pub(crate) fn open_conn(
-    shared: &Shared,
-    host: &str,
-    port: u16,
-    https: bool,
-    http2: bool,
-) -> Result<UpstreamConn, String> {
-    let config = shared.upstream_for(host);
-    shared.conns_opened.fetch_add(1, Ordering::SeqCst);
-    let tcp = if https {
-        crate::upstream::connect_tls_target(&config, host, port)?
-    } else {
-        crate::upstream::connect_target(&config, host, port)?
-    };
-    tcp.set_read_timeout(Some(std::time::Duration::from_millis(net::READ_TIMEOUT_MS)))
-        .ok();
-    tcp.set_nodelay(true).ok();
-    if !https {
-        return Ok(UpstreamConn::Plain(tcp));
-    }
-    let mut cfg = (*net::tls_client_config_base(shared, host)).clone();
-    cfg.alpn_protocols = vec![if http2 {
-        b"h2".to_vec()
-    } else {
-        b"http/1.1".to_vec()
-    }];
-    let name = rustls::pki_types::ServerName::try_from(host.to_owned())
-        .map_err(|e| format!("invalid upstream TLS name {host}: {e}"))?;
-    let conn = rustls::ClientConnection::new(std::sync::Arc::new(cfg), name)
-        .map_err(|e| format!("configure upstream TLS: {e}"))?;
-    let mut tls = rustls::StreamOwned::new(conn, tcp);
-    while tls.conn.is_handshaking() {
-        tls.conn
-            .complete_io(&mut tls.sock)
-            .map_err(|e| format!("TLS handshake: {e}"))?;
-    }
-    if http2 && tls.conn.alpn_protocol() != Some(b"h2".as_slice()) {
-        return Err(
-            "the server did not agree to HTTP/2 (ALPN); switch the request to HTTP/1".into(),
-        );
-    }
-    Ok(UpstreamConn::Tls(Box::new(tls)))
-}
-
-/// Finish one exchange: jar + session handling, tool log. The calling
-/// thread must hold a `net::tool_scope("Repeater")` guard for the jar,
-/// session rules and log to engage (run_sequence/run_parallel set one).
-pub(crate) fn finish_item(
-    shared: &Shared,
-    item: &GroupItem,
-    request: &[u8],
-    outcome: ItemOutcome,
-    hooked: Option<Vec<u8>>,
-) -> GroupResult {
-    let shown = hooked.unwrap_or_else(|| request.to_vec());
-    let protocol = if item.http2 && item.https {
-        "HTTP/2"
-    } else {
-        "HTTP/1.1"
-    };
-    match outcome {
-        Ok((resp, arrival)) => {
-            let up = Upstream {
-                resp: Some(resp.clone()),
-                error: None,
-            };
-            net::jar_response(shared, &item.host, request, &up);
-            net::session_after(shared, &item.host);
-            net::log_tool_exchange(shared, &item.host, item.port, item.https, &shown, &up);
-            GroupResult {
-                response: Some(resp),
-                error: None,
-                arrival,
-                sent: shown,
-                protocol,
-                elapsed_ms: 0,
-            }
-        }
-        Err(e) => {
-            let up = Upstream {
-                resp: None,
-                error: Some(e.clone()),
-            };
-            net::jar_response(shared, &item.host, request, &up);
-            net::session_after(shared, &item.host);
-            net::log_tool_exchange(shared, &item.host, item.port, item.https, &shown, &up);
-            GroupResult {
-                response: None,
-                error: Some(e),
-                arrival: None,
-                sent: shown,
-                protocol,
-                elapsed_ms: 0,
-            }
-        }
-    }
-}
-
-/// Session rules + cookie jar rewrite a request before it goes out;
-/// returns what should be shown in the log when it differs.
-pub fn hooked(shared: &Shared, item: &GroupItem) -> Result<(Vec<u8>, Option<Vec<u8>>), String> {
-    let req = net::jar_request(shared, &item.host, item.https, &item.request);
-    let req = net::session_request(shared, item.port, item.https, req)?;
-    let hooked = (req.as_ref() != item.request.as_slice()).then(|| req.to_vec());
-    Ok((req.into_owned(), hooked))
+/// Whether the request line's version is HTTP/3 (#1318).
+fn is_http3_request(request: &[u8]) -> bool {
+    let end = request
+        .iter()
+        .position(|&b| b == b'\n')
+        .unwrap_or(request.len());
+    String::from_utf8_lossy(&request[..end])
+        .split_whitespace()
+        .nth(2)
+        .is_some_and(|v| v.eq_ignore_ascii_case("HTTP/3"))
 }
 
 fn http1_wire(shared: &Shared, item: &GroupItem, request: &[u8]) -> Vec<u8> {
@@ -512,7 +375,14 @@ fn http1_wire(shared: &Shared, item: &GroupItem, request: &[u8]) -> Vec<u8> {
 /// h2 one-off send for separate-connections mode: one TLS connection,
 /// one request, done.
 fn h2_exchange(shared: &Shared, item: &GroupItem, req: &[u8]) -> Result<Vec<u8>, String> {
-    let conn = open_conn(shared, &item.host, item.port, item.https, true)?;
+    let conn = open_conn(
+        shared,
+        &item.host,
+        item.port,
+        item.https,
+        true,
+        item.sni.as_deref(),
+    )?;
     let UpstreamConn::Tls(mut tls) = conn else {
         return Err("h2 group over cleartext is not supported".into());
     };
@@ -524,27 +394,34 @@ fn h2_exchange(shared: &Shared, item: &GroupItem, req: &[u8]) -> Result<Vec<u8>,
 /// Keep the group's socket poisoned after any exchange error or incomplete framing.
 /// A later item can report unavailability but must not reconnect or write again.
 fn exchange_single(
-    conn: &mut Option<Result<UpstreamConn, String>>,
+    conn: &mut Option<Result<UpstreamConn, ConnectError>>,
     shared: &Shared,
     item: &GroupItem,
     wire: &[u8],
 ) -> Result<Vec<u8>, String> {
-    let c = conn.get_or_insert_with(|| open_conn(shared, &item.host, item.port, item.https, false));
-    let c = c.as_mut().map_err(|e| e.clone())?;
-    let (resp, reusable) = match net::exchange(c, wire, None) {
+    let c = conn.get_or_insert_with(|| {
+        open_conn(
+            shared,
+            &item.host,
+            item.port,
+            item.https,
+            false,
+            item.sni.as_deref(),
+        )
+    });
+    let c = c.as_mut().map_err(|e| e.to_string())?;
+    let (resp, reusable, _timing) = match net::exchange(c, wire, None) {
         Ok(response) => response,
         Err(error) => {
             // A partial write or response has an unknown outcome.
             // Drop the socket; neither this item nor later items may
             // be replayed or sent on a potentially desynchronized stream.
-            *conn = Some(Err(
-                "the group's connection is unavailable after an exchange error".into(),
-            ));
+            *conn = Some(Err(ConnectError::Poisoned));
             return Err(error);
         }
     };
     if !reusable || !net::response_headers_allow_reuse(&resp) {
-        *conn = Some(Err("the server closed the group's connection".into()));
+        *conn = Some(Err(ConnectError::ServerClosed));
     }
     Ok(resp)
 }
@@ -562,7 +439,7 @@ pub fn run_sequence(
         return crate::h2_group::run_single_connection(shared, items, cancel, on_item);
     }
     let _tool = net::tool_scope("Repeater");
-    let mut conn: Option<Result<UpstreamConn, String>> = None;
+    let mut conn: Option<Result<UpstreamConn, ConnectError>> = None;
     for (n, item) in items.iter().enumerate() {
         if cancel.load(Ordering::SeqCst) {
             return SequenceEnd::Cancelled(n);
@@ -580,13 +457,20 @@ pub fn run_sequence(
             if single_connection {
                 exchange_single(&mut conn, shared, item, &wire)
             } else {
-                let mut c = open_conn(shared, &item.host, item.port, item.https, false)?;
-                net::exchange(&mut c, &wire, None).map(|(r, _)| r)
+                let mut c = open_conn(
+                    shared,
+                    &item.host,
+                    item.port,
+                    item.https,
+                    false,
+                    item.sni.as_deref(),
+                )?;
+                net::exchange(&mut c, &wire, None).map(|(r, _, _)| r)
             }
         });
         let unknown = outcome.as_ref().err().is_some_and(|e| unknown_host(e));
         let mut r = finish_item(shared, item, &req, outcome.map(|r| (r, None)), hook);
-        r.elapsed_ms = t0.elapsed().as_millis();
+        r.elapsed = t0.elapsed();
         on_item(n, r);
         if unknown {
             return SequenceEnd::UnknownHost(n);
@@ -614,8 +498,8 @@ pub fn run_parallel(
     let _tool = net::tool_scope("Repeater");
     let n_items = items.len();
     let gate = std::sync::Arc::new(std::sync::Barrier::new(n_items));
-    let arrival = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
-    let on_item = std::sync::Mutex::new(on_item);
+    let arrival = std::sync::Arc::new(crate::sync::Mutex::new(Vec::new()));
+    let on_item = crate::sync::Mutex::new(on_item);
     let on_item = &on_item;
     std::thread::scope(|s| {
         for (n, item) in items.iter().enumerate() {
@@ -641,12 +525,18 @@ pub fn run_parallel(
                         gate.wait();
                         return Err("empty request".into());
                     }
-                    let mut conn = match open_conn(shared, &item.host, item.port, item.https, false)
-                    {
+                    let mut conn = match open_conn(
+                        shared,
+                        &item.host,
+                        item.port,
+                        item.https,
+                        false,
+                        item.sni.as_deref(),
+                    ) {
                         Ok(c) => c,
                         Err(e) => {
                             gate.wait();
-                            return Err(e);
+                            return Err(e.to_string());
                         }
                     };
                     if wire.is_empty() {
@@ -674,14 +564,14 @@ pub fn run_parallel(
                     Ok(resp)
                 })();
                 let at = {
-                    let mut done = arrival.lock().unwrap();
+                    let mut done = arrival.lock();
                     done.push(n);
                     done.len()
                 };
                 let mut r = finish_item(shared, item, &req, outcome.map(|resp| (resp, None)), hook);
                 r.arrival = Some((at, n_items));
-                r.elapsed_ms = t0.elapsed().as_millis();
-                on_item.lock().unwrap()(n, r);
+                r.elapsed = t0.elapsed();
+                on_item.lock()(n, r);
             });
         }
     });
@@ -826,6 +716,7 @@ mod tests {
             request: req.as_bytes().to_vec(),
             http2: false,
             websocket: false,
+            sni: None,
         }
     }
 
@@ -887,6 +778,16 @@ mod tests {
         );
         // TARGET_MISSING is a Separate-mode problem only (Zr4d); the others
         // see a service mismatch instead.
+        // #1318: an HTTP/3 tab cannot go in a group, in any mode.
+        let mut h3 = a.clone();
+        h3.request = b"GET / HTTP/3\r\nHost: x\r\n\r\n".to_vec();
+        for mode in [Separate, SingleConnection, Parallel] {
+            assert!(
+                validate(mode, &[a.clone(), h3.clone()], false).contains(&Problem::Http3Tab),
+                "{mode:?}"
+            );
+        }
+        assert!(!validate(Separate, std::slice::from_ref(&a), false).contains(&Problem::Http3Tab));
         assert_eq!(
             validate(Parallel, &[a, no_target], false),
             vec![Problem::ServiceMismatch]
@@ -897,14 +798,14 @@ mod tests {
         );
     }
 
-    type LabLog = std::sync::Arc<std::sync::Mutex<Vec<(usize, String)>>>;
+    type LabLog = std::sync::Arc<crate::sync::Mutex<Vec<(usize, String)>>>;
 
     /// A lab recording (connection index, request line) for each request,
     /// answering keep-alive.
     fn h1_lab() -> (u16, LabLog) {
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
-        let log = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = std::sync::Arc::new(crate::sync::Mutex::new(Vec::new()));
         let seen = log.clone();
         std::thread::spawn(move || {
             for (idx, s) in l.incoming().flatten().enumerate() {
@@ -924,7 +825,7 @@ mod tests {
                                 .unwrap_or("")
                                 .to_string();
                             let body = format!("conn{idx} {line}");
-                            seen.lock().unwrap().push((idx, line));
+                            seen.lock().push((idx, line));
                             let _ = s.write_all(
                                 format!(
                                     "HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
@@ -958,7 +859,7 @@ mod tests {
         const SENDERS: usize = 20;
         let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let port = l.local_addr().unwrap().port();
-        let events = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let events = std::sync::Arc::new(crate::sync::Mutex::new(Vec::new()));
         let seen = events.clone();
         std::thread::spawn(move || {
             // Accept every connection before any reading starts: a
@@ -995,11 +896,11 @@ mod tests {
                             }
                         }
                     }
-                    seen.lock().unwrap().push("prefix");
+                    seen.lock().push("prefix");
                     // Every prefix is in: now the last bytes may come.
                     gate.wait();
                     if let Ok(1) = s.read(&mut byte) {
-                        seen.lock().unwrap().push("last");
+                        seen.lock().push("last");
                         let _ = s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
                     }
                 });
@@ -1019,15 +920,16 @@ mod tests {
                 .into_bytes(),
                 http2: false,
                 websocket: false,
+                sni: None,
             })
             .collect();
-        let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let got = std::sync::Arc::new(crate::sync::Mutex::new(Vec::new()));
         let keep = got.clone();
         let end = run_parallel(&shared, &items, &cancel, move |n, r| {
-            keep.lock().unwrap().push((n, r))
+            keep.lock().push((n, r))
         });
         assert_eq!(end, SequenceEnd::Completed);
-        let got = got.lock().unwrap();
+        let got = got.lock();
         assert_eq!(got.len(), 20);
         assert!(
             got.iter()
@@ -1037,7 +939,7 @@ mod tests {
             got.iter()
                 .all(|(_, r)| r.arrival.is_some_and(|(_, total)| total == 20))
         );
-        let ev = events.lock().unwrap();
+        let ev = events.lock();
         assert_eq!(ev.iter().filter(|e| **e == "prefix").count(), 20, "{ev:?}");
         assert_eq!(ev.iter().filter(|e| **e == "last").count(), 20, "{ev:?}");
         let last_prefix = ev.iter().rposition(|e| *e == "prefix").unwrap();
@@ -1089,6 +991,7 @@ mod tests {
             request: get("/ok", port).into_bytes(),
             http2: false,
             websocket: false,
+            sni: None,
         };
         // Nothing listens on this port: the connect fails fast.
         let bad_port = std::net::TcpListener::bind("127.0.0.1:0")
@@ -1104,14 +1007,15 @@ mod tests {
             request: get("/bad", bad_port).into_bytes(),
             http2: false,
             websocket: false,
+            sni: None,
         };
-        let got = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let got = std::sync::Arc::new(crate::sync::Mutex::new(Vec::new()));
         let keep = got.clone();
         let end = run_parallel(&shared, &[good, bad], &cancel, move |n, r| {
-            keep.lock().unwrap().push((n, r))
+            keep.lock().push((n, r))
         });
         assert_eq!(end, SequenceEnd::Completed);
-        let got = got.lock().unwrap();
+        let got = got.lock();
         assert_eq!(got.len(), 2);
         assert!(
             got.iter()
@@ -1147,7 +1051,7 @@ mod tests {
             SequenceEnd::Completed
         );
         assert_eq!(
-            log.lock().unwrap().clone(),
+            log.lock().clone(),
             vec![
                 (0, "GET /a HTTP/1.1".into()),
                 (0, "GET /b HTTP/1.1".into()),
@@ -1176,13 +1080,67 @@ mod tests {
             got.iter().map(|(n, _)| *n).collect::<Vec<_>>(),
             vec![0, 1, 2]
         );
-        log.lock().unwrap().clear();
+        log.lock().clear();
         assert_eq!(
             run_sequence(&shared, &items, false, &cancel, |_, _| {}),
             SequenceEnd::Completed
         );
-        let conns: Vec<usize> = log.lock().unwrap().iter().map(|(c, _)| *c).collect();
+        let conns: Vec<usize> = log.lock().iter().map(|(c, _)| *c).collect();
         assert_eq!(conns, vec![1, 2, 3], "a new connection per request");
+    }
+
+    /// #34: a group item's connection failures are typed and read as they
+    /// always did; an unknown host is still recognised from the text.
+    #[test]
+    fn group_connect_errors_are_typed_and_keep_their_text() {
+        let texts = [
+            (
+                ConnectError::TlsName {
+                    host: "h".into(),
+                    reason: "bad".into(),
+                },
+                "invalid upstream TLS name h: bad",
+            ),
+            (
+                ConnectError::TlsConfig("x".into()),
+                "configure upstream TLS: x",
+            ),
+            (ConnectError::Handshake("y".into()), "TLS handshake: y"),
+            (
+                ConnectError::NoHttp2,
+                "the server did not agree to HTTP/2 (ALPN); switch the request to HTTP/1",
+            ),
+            (
+                ConnectError::Poisoned,
+                "the group's connection is unavailable after an exchange error",
+            ),
+            (
+                ConnectError::ServerClosed,
+                "the server closed the group's connection",
+            ),
+        ];
+        for (error, text) in texts {
+            assert_eq!(error.to_string(), text);
+            assert_eq!(String::from(error), text);
+        }
+        // Nothing listens: the error is the upstream one, with its text.
+        let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = closed.local_addr().unwrap().port();
+        drop(closed);
+        let shared = Shared::new();
+        let error = open_conn(&shared, "127.0.0.1", port, false, false, None)
+            .err()
+            .expect("refused");
+        assert!(matches!(error, ConnectError::Upstream(_)), "{error:?}");
+        assert!(!unknown_host(&error.to_string()));
+        // A name that does not resolve is an unknown host.
+        let error = open_conn(&shared, "no-such-host.invalid", 80, false, false, None)
+            .err()
+            .expect("unresolvable");
+        assert!(
+            matches!(error, ConnectError::Upstream(_)) && unknown_host(&error.to_string()),
+            "{error:?}"
+        );
     }
 
     #[test]
@@ -1215,7 +1173,7 @@ mod tests {
             ),
             item(2, "127.0.0.1", port, &get("/z", port)),
         ];
-        log.lock().unwrap().clear();
+        log.lock().clear();
         let mut got = Vec::new();
         assert_eq!(
             run_sequence(&shared, &items, false, &cancel, |n, r| got
@@ -1223,7 +1181,7 @@ mod tests {
             SequenceEnd::UnknownHost(0)
         );
         assert_eq!(got.len(), 1);
-        assert!(log.lock().unwrap().is_empty());
+        assert!(log.lock().is_empty());
         // Cancelled after the first response: the second never goes out.
         let items = vec![
             item(1, "127.0.0.1", port, &get("/p", port)),
@@ -1236,7 +1194,6 @@ mod tests {
         assert_eq!(end, SequenceEnd::Cancelled(1));
         assert_eq!(
             log.lock()
-                .unwrap()
                 .iter()
                 .map(|(_, l)| l.as_str())
                 .collect::<Vec<_>>(),

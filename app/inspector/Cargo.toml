@@ -1,0 +1,13 @@
+[package]
+name = "webprobe-inspector"
+# Never published: a private application, not a crates.io library.
+publish = false
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+webprobe-support = { path = "../support" }

@@ -54,6 +54,7 @@ pub struct Tokens {
     pub line: Color32,
     pub line_strong: Color32,
     pub zebra: Color32,
+    pub row_hover_bg: Color32,
     pub selection_bg: Color32,
     pub subtle_bg: Color32,
     pub ink: Color32,
@@ -86,6 +87,7 @@ impl Tokens {
                 line: c(0xDFDFDF),
                 line_strong: c(0xC9C9C9),
                 zebra: c(0xFAFAFA),
+                row_hover_bg: c(0xF0F0F0),
                 selection_bg: c(0xEBF1F6),
                 subtle_bg: c(0xEEEEEE),
                 ink: c(0x000000),
@@ -108,6 +110,7 @@ impl Tokens {
                 line: c(MONO2),
                 line_strong: c(MONO3),
                 zebra: c(ZEBRA),
+                row_hover_bg: c(0x46494B),
                 selection_bg: c(SEL_BG),
                 subtle_bg: c(SELECTION_SUBTLE),
                 ink: c(MONO7),
@@ -123,8 +126,160 @@ impl Tokens {
     }
 
     pub fn current() -> Self {
-        Self::for_palette(appearance().0)
+        Self::for_palette(appearance().0).customized(&crate::ui_prefs::with(|p| p.colors.clone()))
     }
+
+    /// The user's colour overrides (Settings > Appearance) on top.
+    pub fn customized(mut self, colors: &crate::ui_prefs::Colors) -> Self {
+        if let Some(bg) = colors.background {
+            let bg = bg.color();
+            let ink = colors.text.map_or_else(|| contrast_ink(bg), |t| t.color());
+            self.chrome = bg;
+            self.chrome_alt = mix(bg, ink, 0.03);
+            self.surface = bg;
+            self.zebra = mix(bg, ink, 0.04);
+            self.row_hover_bg = mix(bg, ink, 0.08);
+            self.subtle_bg = mix(bg, ink, 0.05);
+            self.header_bg = mix(bg, ink, 0.07);
+            if colors.text.is_none() {
+                self.ink = ink;
+                self.ink_dim = mix(ink, bg, 0.25);
+                self.editor_ink = ink;
+                self.header_ink = ink;
+            }
+        }
+        if let Some(text) = colors.text {
+            self.ink = text.color();
+            self.ink_dim = text.color();
+            self.header_ink = text.color();
+            self.editor_ink = text.color();
+        }
+        if let Some(border) = colors.border {
+            self.line = border.color();
+            self.line_strong = border.color();
+        }
+        if let Some(sel) = colors.selection {
+            self.selection_bg = sel.color();
+        }
+        if let Some(header) = colors.header {
+            self.header_bg = header.color();
+        }
+        if let Some(zebra) = colors.zebra {
+            self.zebra = zebra.color();
+        }
+        if let Some(hover) = colors.row_hover {
+            self.row_hover_bg = hover.color();
+        }
+        if let Some(hint) = colors.hint_text {
+            self.ink_hint = hint.color();
+        }
+        if let Some(faint) = colors.secondary_text {
+            self.ink_faint = faint.color();
+        }
+        if let Some(bars) = colors.bars {
+            self.chrome = bars.color();
+            self.chrome_alt = bars.color();
+        }
+        self
+    }
+}
+
+/// Success colour: the user's (Settings > Appearance), else Burp's green.
+pub fn good() -> Color32 {
+    crate::ui_prefs::with(|p| p.colors.success).map_or(c(GOOD), |v| v.color())
+}
+
+/// Warning colour: the user's, else Burp's yellow.
+pub fn warn() -> Color32 {
+    crate::ui_prefs::with(|p| p.colors.warning).map_or(c(WARN), |v| v.color())
+}
+
+/// Error colour: the user's, else Burp's red.
+pub fn bad() -> Color32 {
+    crate::ui_prefs::with(|p| p.colors.error).map_or(c(BAD), |v| v.color())
+}
+
+/// Fill of a tab under the pointer: the user's, else the zebra shade.
+pub fn tab_hover() -> Color32 {
+    crate::ui_prefs::with(|p| p.colors.tab_hover).map_or_else(zebra, |v| v.color())
+}
+
+/// Where the selected tab's underline of width `thick` runs in `rect`:
+/// along the bottom, or the top when the user asked for it.
+pub fn tab_underline_y(rect: egui::Rect, thick: f32) -> f32 {
+    if crate::ui_prefs::with(|p| p.tool_tabs.underline_top) {
+        rect.top() + thick / 2.0
+    } else {
+        rect.bottom() - thick / 2.0
+    }
+}
+
+/// The user's colour for a severity (Settings > Appearance), if any.
+pub fn severity_override(sev: &str) -> Option<Color32> {
+    crate::ui_prefs::with(|p| {
+        let s = &p.severity;
+        match sev.to_ascii_lowercase().as_str() {
+            "high" => s.high,
+            "medium" => s.medium,
+            "low" => s.low,
+            "info" | "information" | "informational" => s.info,
+            _ => None,
+        }
+    })
+    .map(|c| c.color())
+}
+
+/// Thickness of the selected tab's underline.
+pub fn tab_underline() -> f32 {
+    crate::ui_prefs::with(|p| p.tab_underline)
+}
+
+/// Colour of a tab label: the accent on the selected tab when the user
+/// asked for it, else the ink.
+pub fn tab_label_ink(selected: bool) -> Color32 {
+    if selected && crate::ui_prefs::with(|p| p.accent_selected_tab) {
+        accent_strong()
+    } else {
+        ink()
+    }
+}
+
+/// Relative luminance of a colour, 0 (black) to 1 (white).
+fn luminance(c: Color32) -> f32 {
+    (0.2126 * f32::from(c.r()) + 0.7152 * f32::from(c.g()) + 0.0722 * f32::from(c.b())) / 255.0
+}
+
+/// Black or white, whichever reads on `bg`.
+fn contrast_ink(bg: Color32) -> Color32 {
+    if luminance(bg) < 0.5 {
+        Color32::from_rgb(0xE6, 0xE6, 0xE6)
+    } else {
+        Color32::from_rgb(0x1E, 0x1E, 0x1E)
+    }
+}
+
+/// `a` moved `t` (0..1) of the way to `b`.
+fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
+    let m = |x: u8, y: u8| (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8;
+    Color32::from_rgb(m(a.r(), b.r()), m(a.g(), b.g()), m(a.b(), b.b()))
+}
+
+/// The accent colour: the user's (Settings > Appearance), else Burp's
+/// orange.
+pub fn accent() -> Color32 {
+    crate::ui_prefs::with(|p| p.accent).map_or(c(ORANGE), |a| a.color())
+}
+
+/// The strong accent (selected tab underline): the user's accent, else
+/// Burp's orange[1].
+pub fn accent_strong() -> Color32 {
+    crate::ui_prefs::with(|p| p.accent).map_or(c(ORANGE_1), |a| a.color())
+}
+
+/// The message editor font size: the default monospace size times the
+/// user's editor font scale.
+pub fn mono_size() -> f32 {
+    FONT_MONO * crate::ui_prefs::with(|p| p.editor_font_scale)
 }
 
 /// Window chrome behind the menu/tool/status bars.
@@ -154,6 +309,10 @@ pub fn line_strong() -> Color32 {
 /// Alternating table row.
 pub fn zebra() -> Color32 {
     Tokens::current().zebra
+}
+/// Hovered table row, subordinate to selection and manual highlights.
+pub fn row_hover_bg() -> Color32 {
+    Tokens::current().row_hover_bg
 }
 /// Selected table row / list item.
 pub fn selection_bg() -> Color32 {
@@ -197,7 +356,7 @@ pub fn method_color(m: &str) -> Color32 {
     }
 }
 
-#[allow(dead_code)]
+#[expect(dead_code, reason = "no caller at present")]
 pub fn status_color(s: &str) -> Color32 {
     // Burp's history table prints status codes in body ink in the light theme
     // (live 52685 window); the dark palette keeps its tinted codes.
@@ -236,6 +395,32 @@ pub struct EditorColours {
 }
 
 pub fn editor_colours() -> EditorColours {
+    let mut e = palette_editor_colours();
+    crate::ui_prefs::with(|p| {
+        let s = &p.syntax;
+        let set = |slot: &mut Color32, v: Option<crate::ui_prefs::Rgb>| {
+            if let Some(v) = v {
+                *slot = v.color();
+            }
+        };
+        set(&mut e.first_line, s.first_line);
+        set(&mut e.header_name, s.header_name);
+        set(&mut e.header_value, s.header_value);
+        set(&mut e.param_name, s.param_name);
+        set(&mut e.param_value, s.param_value);
+        set(&mut e.literal_string, s.literal_string);
+        set(&mut e.line_numbers, p.colors.line_numbers);
+        set(&mut e.gutter_border, p.colors.gutter_border);
+        set(&mut e.search_highlight, p.colors.search_highlight);
+        if let Some(t) = p.colors.text {
+            e.text = t.color();
+        }
+    });
+    e
+}
+
+/// The palette's own editor colours, before the user's overrides.
+pub fn palette_editor_colours() -> EditorColours {
     if is_light() {
         EditorColours {
             first_line: c(0x141414),
@@ -271,6 +456,9 @@ pub fn editor_colours() -> EditorColours {
 
 /// ui.issue.* severity colours.
 pub fn issue_colour(sev: &str) -> Color32 {
+    if let Some(c) = severity_override(sev) {
+        return c;
+    }
     let light = is_light();
     match sev.to_ascii_lowercase().as_str() {
         "high" => c(if light { 0xD6213F } else { BAD }),
@@ -535,13 +723,33 @@ pub fn apply_as(ctx: &egui::Context, palette: Palette, density: Density, font_sc
         }
         sty.text_styles = base_text_styles(font_scale);
     }
+    let prefs = crate::ui_prefs::get();
+    customize_visuals(&mut sty.visuals, &prefs);
     // egui 0.37 changed these widget defaults; keep the egui 0.29 look.
+    // Square corners are the user's choice (Settings > Appearance).
+    let radius = if prefs.square_corners {
+        0
+    } else {
+        prefs.feel.corner_radius
+    };
+    let (r2, r3) = if prefs.square_corners {
+        (0, 0)
+    } else {
+        (radius, radius.saturating_add(1))
+    };
     let w = &mut sty.visuals.widgets;
-    w.noninteractive.corner_radius = egui::CornerRadius::same(2);
-    w.inactive.corner_radius = egui::CornerRadius::same(2);
-    w.hovered.corner_radius = egui::CornerRadius::same(3);
-    w.active.corner_radius = egui::CornerRadius::same(2);
-    w.open.corner_radius = egui::CornerRadius::same(2);
+    w.noninteractive.corner_radius = egui::CornerRadius::same(r2);
+    w.inactive.corner_radius = egui::CornerRadius::same(r2);
+    w.hovered.corner_radius = egui::CornerRadius::same(r3);
+    w.active.corner_radius = egui::CornerRadius::same(r2);
+    w.open.corner_radius = egui::CornerRadius::same(r2);
+    if prefs.square_corners {
+        sty.visuals.window_corner_radius = egui::CornerRadius::ZERO;
+        sty.visuals.menu_corner_radius = egui::CornerRadius::ZERO;
+    } else if radius != crate::ui_prefs::Feel::default().corner_radius {
+        sty.visuals.window_corner_radius = egui::CornerRadius::same(radius.saturating_mul(2));
+        sty.visuals.menu_corner_radius = egui::CornerRadius::same(radius.saturating_mul(2));
+    }
     w.hovered.expansion = 1.0;
     w.active.expansion = 1.0;
     if palette != Palette::Light {
@@ -549,6 +757,15 @@ pub fn apply_as(ctx: &egui::Context, palette: Palette, density: Density, font_sc
         w.inactive.weak_bg_fill = Color32::from_gray(60);
         w.hovered.weak_bg_fill = Color32::from_gray(70);
         w.active.weak_bg_fill = Color32::from_gray(55);
+    }
+    // The user's control colours go on last, over the fills above.
+    if let Some(b) = prefs.colors.button {
+        w.inactive.bg_fill = b.color();
+        w.inactive.weak_bg_fill = b.color();
+    }
+    if let Some(h) = prefs.colors.button_hover {
+        w.hovered.bg_fill = h.color();
+        w.hovered.weak_bg_fill = h.color();
     }
     // egui 0.29 rasterised glyphs unhinted, at whole-pixel positions, with
     // alpha = coverage^0.55 (matched by ink density against 0.29 shots), and
@@ -563,14 +780,154 @@ pub fn apply_as(ctx: &egui::Context, palette: Palette, density: Density, font_sc
     // Density applies in every palette.
     let row = density.row_height();
     sty.spacing.interact_size = egui::vec2(row, row);
+    customize_feel(&mut sty, &prefs.feel);
     ctx.set_global_style(sty);
 }
 
+/// The user's shape, spacing and motion choices on egui's style. The
+/// defaults change nothing.
+fn customize_feel(sty: &mut egui::Style, feel: &crate::ui_prefs::Feel) {
+    let v = &mut sty.visuals;
+    if (feel.border_width - 1.0).abs() > f32::EPSILON {
+        let k = feel.border_width;
+        v.window_stroke.width *= k;
+        for w in [
+            &mut v.widgets.noninteractive,
+            &mut v.widgets.inactive,
+            &mut v.widgets.hovered,
+            &mut v.widgets.active,
+            &mut v.widgets.open,
+        ] {
+            w.bg_stroke.width *= k;
+        }
+    }
+    if !feel.shadows {
+        v.window_shadow = egui::epaint::Shadow::NONE;
+        v.popup_shadow = egui::epaint::Shadow::NONE;
+    }
+    if !feel.cursor_blink {
+        v.text_cursor.blink = false;
+    }
+    if (feel.cursor_width - 2.0).abs() > f32::EPSILON {
+        v.text_cursor.stroke.width = feel.cursor_width;
+    }
+    if (feel.spacing - 1.0).abs() > f32::EPSILON {
+        sty.spacing.item_spacing *= feel.spacing;
+        sty.spacing.button_padding *= feel.spacing;
+    }
+    if let Some(w) = feel.scrollbar_width {
+        sty.spacing.scroll.bar_width = w;
+    }
+    if feel.floating_scrollbars {
+        sty.spacing.scroll.floating = true;
+    }
+    if !feel.animations {
+        sty.animation_time = 0.0;
+    }
+    // Set every frame (the style carries over between frames), so a value
+    // put back to its default takes effect too.
+    sty.interaction.tooltip_delay = feel.tooltip_delay;
+    if feel.hand_cursor {
+        sty.visuals.interact_cursor = Some(egui::CursorIcon::PointingHand);
+    }
+    if !feel.button_frames {
+        sty.visuals.button_frame = false;
+    }
+    if feel.slider_fill {
+        sty.visuals.slider_trailing_fill = true;
+    }
+    sty.spacing.indent = feel.indent;
+    sty.spacing.icon_width = feel.checkbox_size;
+    // egui's inner mark is 8 of 14 px.
+    sty.spacing.icon_width_inner = feel.checkbox_size * 8.0 / 14.0;
+    sty.scroll_animation = if feel.smooth_scrolling {
+        egui::style::ScrollAnimation::default()
+    } else {
+        egui::style::ScrollAnimation::none()
+    };
+    sty.interaction.resize_grab_radius_side = feel.splitter_grab;
+    sty.visuals.widgets.hovered.expansion = feel.hover_grow;
+    sty.visuals.widgets.active.expansion = feel.hover_grow;
+}
+
+/// The user's accent and colour overrides on egui's own visuals.
+fn customize_visuals(v: &mut egui::Visuals, prefs: &crate::ui_prefs::UiPrefs) {
+    let colors = &prefs.colors;
+    if let Some(bg) = colors.background {
+        // Widget fills follow the chosen background, a step towards the
+        // text colour each, so buttons, fields and check boxes stay visible
+        // on any background and with any palette underneath.
+        let bg = bg.color();
+        let ink = colors.text.map_or_else(|| contrast_ink(bg), |t| t.color());
+        v.dark_mode = luminance(bg) < 0.5;
+        v.panel_fill = bg;
+        v.window_fill = bg;
+        v.extreme_bg_color = mix(bg, ink, 0.03);
+        v.faint_bg_color = mix(bg, ink, 0.05);
+        v.widgets.noninteractive.bg_fill = mix(bg, ink, 0.05);
+        v.widgets.inactive.bg_fill = mix(bg, ink, 0.12);
+        v.widgets.inactive.weak_bg_fill = mix(bg, ink, 0.12);
+        v.widgets.hovered.bg_fill = mix(bg, ink, 0.2);
+        v.widgets.hovered.weak_bg_fill = mix(bg, ink, 0.2);
+        v.widgets.open.bg_fill = mix(bg, ink, 0.16);
+        v.widgets.open.weak_bg_fill = mix(bg, ink, 0.16);
+        if colors.text.is_none() {
+            v.override_text_color = Some(ink);
+            v.widgets.noninteractive.fg_stroke.color = ink;
+            v.widgets.inactive.fg_stroke.color = ink;
+            v.widgets.hovered.fg_stroke.color = ink;
+        }
+    }
+    if let Some(text) = colors.text {
+        v.override_text_color = Some(text.color());
+        v.widgets.noninteractive.fg_stroke.color = text.color();
+        v.widgets.inactive.fg_stroke.color = text.color();
+    }
+    if let Some(border) = colors.border {
+        v.window_stroke.color = border.color();
+        v.widgets.noninteractive.bg_stroke.color = border.color();
+        v.widgets.inactive.bg_stroke.color = border.color();
+    }
+    if let Some(sel) = colors.selection {
+        v.selection.bg_fill = sel.color();
+    }
+    if let Some(accent) = prefs.accent {
+        v.widgets.active.bg_fill = accent.color();
+        v.hyperlink_color = accent.color();
+    }
+    if let Some(link) = colors.link {
+        v.hyperlink_color = link.color();
+    }
+    if let Some(t) = colors.selected_text {
+        v.selection.stroke.color = t.color();
+    }
+    if let Some(z) = colors.zebra {
+        v.faint_bg_color = z.color();
+    }
+    if let Some(e) = colors.editor_background {
+        v.extreme_bg_color = e.color();
+    }
+    if let Some(w) = colors.window_background {
+        v.window_fill = w.color();
+    }
+    if let Some(t) = colors.text_cursor {
+        v.text_cursor.stroke.color = t.color();
+    }
+    if let Some(w) = colors.warning {
+        v.warn_fg_color = w.color();
+    }
+    if let Some(e) = colors.error {
+        v.error_fg_color = e.color();
+    }
+}
+
 fn base_text_styles(font_scale: f32) -> std::collections::BTreeMap<egui::TextStyle, egui::FontId> {
+    // The user's per-style sizes (Settings > Appearance), 1x by default.
+    let f = crate::ui_prefs::with(|p| p.fonts.clone());
     [
         (
             egui::TextStyle::Heading,
-            egui::FontId::proportional(FONT_H1 * font_scale),
+            egui::FontId::proportional(FONT_H1 * font_scale * f.heading_scale),
         ),
         (
             egui::TextStyle::Body,
@@ -578,15 +935,15 @@ fn base_text_styles(font_scale: f32) -> std::collections::BTreeMap<egui::TextSty
         ),
         (
             egui::TextStyle::Button,
-            egui::FontId::proportional(FONT_BODY * font_scale),
+            egui::FontId::proportional(FONT_BODY * font_scale * f.button_scale),
         ),
         (
             egui::TextStyle::Small,
-            egui::FontId::proportional(FONT_SMALL * font_scale),
+            egui::FontId::proportional(FONT_SMALL * font_scale * f.small_scale),
         ),
         (
             egui::TextStyle::Monospace,
-            egui::FontId::monospace(FONT_MONO * font_scale),
+            egui::FontId::monospace(mono_size() * font_scale),
         ),
     ]
     .into()
@@ -711,6 +1068,7 @@ mod tests {
         assert_eq!(t.line, c(MONO2));
         assert_eq!(t.line_strong, c(MONO3));
         assert_eq!(t.zebra, c(ZEBRA));
+        assert_eq!(t.row_hover_bg, c(0x46494B));
         assert_eq!(t.selection_bg, c(SEL_BG));
         assert_eq!(t.ink, c(MONO7));
         assert_eq!(t.ink_dim, c(EDITOR_TEXT));
@@ -731,9 +1089,19 @@ mod tests {
             ("ink_dim", dark.ink_dim, light.ink_dim),
             ("ink_faint", dark.ink_faint, light.ink_faint),
             ("line", dark.line, light.line),
+            ("row_hover_bg", dark.row_hover_bg, light.row_hover_bg),
             ("header_ink", dark.header_ink, light.header_ink),
         ] {
             assert_ne!(d, l, "{name} must flip between palettes");
+        }
+    }
+
+    #[test]
+    fn row_hover_color_is_distinct_from_zebra_and_selection() {
+        for palette in [Palette::Dark, Palette::Light, Palette::HighContrast] {
+            let t = Tokens::for_palette(palette);
+            assert_ne!(t.row_hover_bg, t.zebra, "{palette:?}");
+            assert_ne!(t.row_hover_bg, t.selection_bg, "{palette:?}");
         }
     }
 
@@ -749,6 +1117,7 @@ mod tests {
             ("surface", t.surface),
             ("header_bg", t.header_bg),
             ("zebra", t.zebra),
+            ("row_hover_bg", t.row_hover_bg),
             ("selection_bg", t.selection_bg),
         ] {
             assert!(

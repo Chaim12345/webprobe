@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicI32, Ordering};
+use zeroize::{Zeroize, Zeroizing};
 
 use crate::sync::Mutex;
 
@@ -73,13 +74,20 @@ fn check_ca_pair(cert_der: &[u8], key_pkcs8: &[u8]) -> Result<(Vec<u8>, KeyPair)
 /// and takes effect on the next start. Returns the new CA's SHA-256
 /// fingerprint.
 pub fn import_ca(dir: &std::path::Path, cert: &[u8], key: &[u8]) -> Result<String, String> {
-    let (cert_der, key_der) = (der_of(cert), der_of(key));
+    let (cert_der, key_der) = (der_of(cert), Zeroizing::new(der_of(key)));
     check_ca_pair(&cert_der, &key_der)?;
     let enc = |b: &[u8]| base64::Engine::encode(&base64::engine::general_purpose::STANDARD, b);
-    let saved = serde_json::json!({ "imported": true, "cert_der": enc(&cert_der), "key_pkcs8": enc(&key_der) });
+    // Built as text, not as a JSON value: every copy of the key made here
+    // is wiped when it goes out of scope. Base64 needs no JSON escaping.
+    let key_b64 = Zeroizing::new(enc(&key_der));
+    let saved = Zeroizing::new(format!(
+        r#"{{"imported":true,"cert_der":"{}","key_pkcs8":"{}"}}"#,
+        enc(&cert_der),
+        key_b64.as_str()
+    ));
+    let _lock = lock_ca(dir).map_err(|e| format!("cannot lock CA directory: {e}"))?;
     let file = dir.join("ca.json");
-    write_private(dir, &file, saved.to_string().as_bytes())
-        .map_err(|e| format!("{}: {e}", file.display()))?;
+    write_private(dir, &file, saved.as_bytes()).map_err(|e| format!("{}: {e}", file.display()))?;
     use sha2::Digest;
     Ok(sha2::Sha256::digest(&cert_der)
         .iter()
@@ -88,9 +96,35 @@ pub fn import_ca(dir: &std::path::Path, cert: &[u8], key: &[u8]) -> Result<Strin
         .join(":"))
 }
 
+/// The operating system's random source, in the shape `rsa` 0.10 takes
+/// (rand_core 0.10). The rest of the workspace is on rand 0.8, whose `OsRng`
+/// does the actual work.
+pub struct OsRandom;
+
+impl rsa::rand_core::TryRng for OsRandom {
+    type Error = rand::Error;
+
+    fn try_next_u32(&mut self) -> Result<u32, Self::Error> {
+        let mut b = [0u8; 4];
+        self.try_fill_bytes(&mut b)?;
+        Ok(u32::from_le_bytes(b))
+    }
+
+    fn try_next_u64(&mut self) -> Result<u64, Self::Error> {
+        let mut b = [0u8; 8];
+        self.try_fill_bytes(&mut b)?;
+        Ok(u64::from_le_bytes(b))
+    }
+
+    fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Self::Error> {
+        rand::RngCore::try_fill_bytes(&mut rand::rngs::OsRng, dst)
+    }
+}
+
+impl rsa::rand_core::TryCryptoRng for OsRandom {}
+
 fn generate_rsa_key() -> Result<KeyPair, String> {
-    let mut rng = rand::rngs::OsRng;
-    let key = rsa::RsaPrivateKey::new(&mut rng, RSA_BITS)
+    let key = rsa::PrivateKey::new(&mut OsRandom, RSA_BITS)
         .map_err(|e| format!("generate RSA key: {e}"))?;
     let der = key
         .to_pkcs8_der()
@@ -139,6 +173,7 @@ pub fn default_ca_dir() -> Option<std::path::PathBuf> {
 /// deleted) so the next start creates a new one. Like Burp, the running
 /// session keeps the old CA until restart. Returns the backup path.
 pub fn retire_ca(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
+    let _lock = lock_ca(dir).map_err(|e| format!("cannot lock CA directory: {e}"))?;
     let file = dir.join("ca.json");
     if !file.exists() {
         return Err(format!("No stored CA at {}", file.display()));
@@ -152,27 +187,54 @@ pub fn retire_ca(dir: &std::path::Path) -> Result<std::path::PathBuf, String> {
     Ok(backup)
 }
 
-/// Write a file only its owner can read (the CA private key is inside).
+/// Serialize CA creation/import/retirement across processes. Keep the lock
+/// file in place; removing it could give waiters different inodes to lock.
+fn lock_ca(dir: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::create_dir_all(dir)?;
+    let mut options = std::fs::OpenOptions::new();
+    options.read(true).write(true).create(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let file = options.open(dir.join(".ca.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+/// Write a private key via a fresh, exclusive, owner-only temporary file.
+/// A stale `ca.tmp`, including a symlink, is never opened or truncated.
 fn write_private(
     dir: &std::path::Path,
     file: &std::path::Path,
     bytes: &[u8],
 ) -> std::io::Result<()> {
+    use std::io::Write;
     std::fs::create_dir_all(dir)?;
-    let tmp = file.with_extension("tmp");
+    let mut random = [0u8; 16];
+    rand::rngs::OsRng.fill_bytes(&mut random);
+    let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    let tmp = dir.join(format!(".ca-{}-{suffix}.tmp", std::process::id()));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
     {
-        use std::io::Write;
-        let mut o = std::fs::OpenOptions::new();
-        o.write(true).create(true).truncate(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            o.mode(0o600);
-        }
-        let mut f = o.open(&tmp)?;
-        f.write_all(bytes)?;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
     }
-    std::fs::rename(tmp, file)
+    let mut f = options.open(&tmp)?;
+    let result = f.write_all(bytes).and_then(|()| f.sync_all());
+    drop(f);
+    if let Err(e) = result {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    if let Err(e) = std::fs::rename(&tmp, file) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
 }
 
 /// Per-host TLS configurations kept in memory at most.
@@ -189,26 +251,81 @@ pub struct MitmAuthority {
     /// fresh 2048-bit RSA key per host cost a key generation on every new
     /// site (Burp's generated certificates share one key too).
     leaf_key: std::sync::OnceLock<KeyPair>,
+    /// False for a CA held only in memory (tests): it touched no path.
+    persisted: bool,
+}
+
+/// The parsed `ca.json`. It holds the private key as a string, which is
+/// wiped when this drops.
+struct SavedCa(serde_json::Value);
+
+impl Drop for SavedCa {
+    fn drop(&mut self) {
+        if let Some(serde_json::Value::String(key)) = self.0.get_mut("key_pkcs8") {
+            key.zeroize();
+        }
+    }
+}
+
+/// The CA's and the shared leaf's private keys do not outlive the authority
+/// in memory.
+impl Drop for MitmAuthority {
+    fn drop(&mut self) {
+        self.ca_key.zeroize();
+        if let Some(key) = self.leaf_key.get_mut() {
+            key.zeroize();
+        }
+    }
 }
 
 impl MitmAuthority {
     /// The persistent CA (created on first run), or an in-memory one in tests.
     pub fn new() -> Result<Self, String> {
-        if cfg!(test) {
+        if cfg!(test) || cfg!(feature = "test-ca") {
             return Self::load_or_create(None);
         }
         Self::load_or_create(default_ca_dir())
     }
 
+    /// True when this CA exists only in memory, so no path was read or
+    /// written. Tests assert this to prove the test CA is isolated.
+    pub fn is_in_memory(&self) -> bool {
+        !self.persisted
+    }
+
+    /// A CA held only in memory. Test harnesses use this so no test can read
+    /// or create the real user CA (`$WEBPROBE_CA_DIR` / `$XDG_CONFIG_HOME` /
+    /// `~/.config`), whatever crate boundary the test binary lives on.
+    pub fn in_memory() -> Result<Self, String> {
+        Self::load_or_create(None)
+    }
+
     /// Load the CA saved in `dir`, or create one and save it there.
     pub fn load_or_create(dir: Option<std::path::PathBuf>) -> Result<Self, String> {
+        // Lock before checking for the file and retain the lock until the
+        // newly generated authority is installed. Concurrent first launches
+        // therefore load the same CA rather than replacing each other's key.
+        // A directory that cannot hold the lock (read-only) is not fatal: an
+        // existing CA still loads, and a new one lives for this run only.
+        let _lock = dir.as_ref().and_then(|d| match lock_ca(d) {
+            Ok(lock) => Some(lock),
+            Err(_e) => {
+                tracing::warn!(target: "webprobe", event_code = "tls.ca.lock_failed", "Could not lock the CA directory; continuing without the lock");
+                None
+            }
+        });
         let file = dir.as_ref().map(|d| d.join("ca.json"));
         if let Some(f) = &file
             && let Ok(text) =
                 crate::util::read_text_file_capped(f, crate::util::MAX_TEXT_FILE_BYTES)
         {
+            // The file holds the private key: wipe this copy after use.
+            let text = Zeroizing::new(text);
             match Self::from_saved(&text) {
-                Ok(ca) => return Ok(ca),
+                Ok(mut ca) => {
+                    ca.persisted = dir.is_some();
+                    return Ok(ca);
+                }
                 Err(_) => {
                     tracing::warn!(target: "webprobe", event_code = "tls.ca.unreadable", "Ignoring unreadable CA file");
                 }
@@ -226,21 +343,33 @@ impl MitmAuthority {
         };
         let ca_key = generate_rsa_key()?;
         if let (Some(d), Some(f)) = (&dir, &file) {
-            let saved = serde_json::json!({
-                "serial": seed.serial,
-                "not_before": seed.not_before,
-                "not_after": seed.not_after,
-                "key_pkcs8": base64::Engine::encode(&base64::engine::general_purpose::STANDARD, ca_key.serialize_der()),
-            });
-            if let Err(_e) = write_private(d, f, saved.to_string().as_bytes()) {
+            let key_der = Zeroizing::new(ca_key.serialize_der());
+            let key_b64 = Zeroizing::new(base64::Engine::encode(
+                &base64::engine::general_purpose::STANDARD,
+                key_der.as_slice(),
+            ));
+            // Text, not a JSON value, so each copy of the key is wiped.
+            let saved = Zeroizing::new(format!(
+                r#"{{"serial":{},"not_before":{},"not_after":{},"key_pkcs8":"{}"}}"#,
+                seed.serial,
+                seed.not_before,
+                seed.not_after,
+                key_b64.as_str()
+            ));
+            // Not fatal: a read-only config directory must not stop the
+            // app from starting. The CA then lives for this run only.
+            if let Err(_e) = write_private(d, f, saved.as_bytes()) {
                 tracing::error!(target: "webprobe", event_code = "tls.ca.save_failed", "Could not persist CA; it will change on next start");
             }
         }
-        Self::from_seed(&seed, ca_key)
+        let mut ca = Self::from_seed(&seed, ca_key)?;
+        ca.persisted = dir.is_some();
+        Ok(ca)
     }
 
     fn from_saved(text: &str) -> Result<Self, String> {
-        let v: serde_json::Value = serde_json::from_str(text).map_err(|e| e.to_string())?;
+        let v = SavedCa(serde_json::from_str(text).map_err(|e| e.to_string())?);
+        let v = &v.0;
         if v["imported"].as_bool() == Some(true) {
             let b64 = |k: &str| {
                 base64::Engine::decode(
@@ -249,21 +378,26 @@ impl MitmAuthority {
                 )
                 .map_err(|e| format!("{k}: {e}"))
             };
-            return Self::from_imported(&b64("cert_der")?, &b64("key_pkcs8")?);
+            let key = Zeroizing::new(b64("key_pkcs8")?);
+            return Self::from_imported(&b64("cert_der")?, &key);
         }
         let seed = CaSeed {
             serial: v["serial"].as_u64().ok_or("no serial")?,
             not_before: v["not_before"].as_i64().ok_or("no not_before")?,
             not_after: v["not_after"].as_i64().ok_or("no not_after")?,
         };
-        let der = base64::Engine::decode(
-            &base64::engine::general_purpose::STANDARD,
-            v["key_pkcs8"].as_str().ok_or("no key")?,
+        let der = Zeroizing::new(
+            base64::Engine::decode(
+                &base64::engine::general_purpose::STANDARD,
+                v["key_pkcs8"].as_str().ok_or("no key")?,
+            )
+            .map_err(|e| e.to_string())?,
+        );
+        let key = KeyPair::from_pkcs8_der_and_sign_algo(
+            &PrivatePkcs8KeyDer::from(der.as_slice()),
+            &PKCS_RSA_SHA256,
         )
-        .map_err(|e| e.to_string())?;
-        let key =
-            KeyPair::from_pkcs8_der_and_sign_algo(&PrivatePkcs8KeyDer::from(der), &PKCS_RSA_SHA256)
-                .map_err(|e| format!("CA key: {e}"))?;
+        .map_err(|e| format!("CA key: {e}"))?;
         Self::from_seed(&seed, key)
     }
 
@@ -301,6 +435,7 @@ impl MitmAuthority {
             next_serial: AtomicI32::new(leaf_seed),
             hosts: Mutex::new(HashMap::new()),
             leaf_key: std::sync::OnceLock::new(),
+            persisted: false,
         })
     }
 
@@ -325,6 +460,7 @@ impl MitmAuthority {
             next_serial: AtomicI32::new(leaf_seed),
             hosts: Mutex::new(HashMap::new()),
             leaf_key: std::sync::OnceLock::new(),
+            persisted: false,
         })
     }
 
@@ -362,7 +498,7 @@ impl MitmAuthority {
         } else {
             host.to_string()
         };
-        let mut hosts = self.hosts.lock().unwrap();
+        let mut hosts = self.hosts.lock();
         if let Some(config) = hosts.get(&key) {
             return Ok(config.clone());
         }
@@ -511,15 +647,365 @@ pub fn upstream_config() -> Arc<ClientConfig> {
     Arc::new(config)
 }
 
-/// TLS to WebProbe's own external services (the public OAST server), which
-/// must be the real thing: verified against the WebPKI roots.
-pub fn verified_client_config() -> Arc<ClientConfig> {
-    let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+/// One row of Burp's `enabled_protocols` / `enabled_ciphers` lists. A bare
+/// string reads as an enabled row.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(from = "NamedRowIn")]
+pub struct NamedRow {
+    pub enabled: bool,
+    pub name: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum NamedRowIn {
+    Name(String),
+    Row {
+        #[serde(default = "enabled_by_default")]
+        enabled: bool,
+        #[serde(default)]
+        name: String,
+    },
+}
+
+fn enabled_by_default() -> bool {
+    true
+}
+
+impl From<NamedRowIn> for NamedRow {
+    fn from(row: NamedRowIn) -> Self {
+        match row {
+            NamedRowIn::Name(name) => NamedRow {
+                enabled: true,
+                name,
+            },
+            NamedRowIn::Row { enabled, name } => NamedRow { enabled, name },
+        }
+    }
+}
+
+fn all_supported() -> String {
+    "use_all_supported".to_string()
+}
+
+/// TLS negotiation with destination servers (Burp's
+/// `project_options.ssl.negotiation`, Settings > Network > TLS), in Burp's
+/// key names with Burp 2026.11.3's defaults.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+pub struct TlsNegotiation {
+    /// Kept for round trips; this TLS stack never renegotiates.
+    pub allow_unsafe_renegotiation: bool,
+    pub disable_ssl_session_resume: bool,
+    pub enabled_ciphers: Vec<NamedRow>,
+    pub enabled_protocols: Vec<NamedRow>,
+    /// `use_all_supported`, or a value naming the custom lists above
+    /// (anything with `custom` in it puts them in force).
+    #[serde(default = "all_supported")]
+    pub tls_negotiation_behavior: String,
+    /// Verify the server's certificate chain, name and validity.
+    pub enforce_upstream_trust: bool,
+}
+
+impl Default for TlsNegotiation {
+    fn default() -> Self {
+        TlsNegotiation {
+            allow_unsafe_renegotiation: false,
+            disable_ssl_session_resume: false,
+            enabled_ciphers: Vec::new(),
+            enabled_protocols: Vec::new(),
+            tls_negotiation_behavior: all_supported(),
+            enforce_upstream_trust: false,
+        }
+    }
+}
+
+/// A cipher suite's name as Burp (Java) spells it: TLS 1.3 suites are
+/// `TLS_AES_128_GCM_SHA256` there and `TLS13_AES_128_GCM_SHA256` here.
+fn java_suite_name(suite: &rustls::SupportedCipherSuite) -> String {
+    let name = format!("{:?}", suite.suite());
+    match name.strip_prefix("TLS13_") {
+        Some(rest) => format!("TLS_{rest}"),
+        None => name,
+    }
+}
+
+impl TlsNegotiation {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// The custom protocol and cipher lists are in force.
+    pub fn custom(&self) -> bool {
+        self.tls_negotiation_behavior
+            .to_ascii_lowercase()
+            .contains("custom")
+    }
+
+    /// The protocols this build can speak, in Burp's names.
+    pub fn supported_protocols() -> Vec<&'static str> {
+        vec!["TLSv1.3", "TLSv1.2"]
+    }
+
+    /// The cipher suites this build can offer, in Burp's names.
+    pub fn supported_ciphers() -> Vec<String> {
+        rustls::crypto::ring::default_provider()
+            .cipher_suites
+            .iter()
+            .map(java_suite_name)
+            .collect()
+    }
+
+    /// What these settings ask for that this build cannot do: one line
+    /// each, for the import report and the settings page.
+    pub fn unsupported(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        if self.allow_unsafe_renegotiation {
+            out.push("allow_unsafe_renegotiation: this TLS stack never renegotiates".to_string());
+        }
+        if self.custom() {
+            let protocols = Self::supported_protocols();
+            for row in self.enabled_protocols.iter().filter(|r| r.enabled) {
+                if !protocols.contains(&row.name.as_str()) {
+                    out.push(format!("protocol {} is not supported", row.name));
+                }
+            }
+            let ciphers = Self::supported_ciphers();
+            for row in self.enabled_ciphers.iter().filter(|r| r.enabled) {
+                if !ciphers.contains(&row.name) {
+                    out.push(format!("cipher {} is not supported", row.name));
+                }
+            }
+        }
+        out
+    }
+
+    /// The crypto provider and protocol versions these settings leave.
+    /// An error when a custom list leaves nothing this build can use: the
+    /// caller keeps its previous config rather than widen what was asked.
+    fn parts(
+        &self,
+    ) -> Result<
+        (
+            Arc<rustls::crypto::CryptoProvider>,
+            Vec<&'static rustls::SupportedProtocolVersion>,
+        ),
+        NegotiationError,
+    > {
+        let mut provider = rustls::crypto::ring::default_provider();
+        let mut versions = vec![&rustls::version::TLS13, &rustls::version::TLS12];
+        if self.custom() {
+            if !self.enabled_ciphers.is_empty() {
+                provider.cipher_suites.retain(|suite| {
+                    let name = java_suite_name(suite);
+                    self.enabled_ciphers
+                        .iter()
+                        .any(|row| row.enabled && row.name == name)
+                });
+                if provider.cipher_suites.is_empty() {
+                    return Err(NegotiationError::NoCipher);
+                }
+            }
+            if !self.enabled_protocols.is_empty() {
+                let on = |name: &str| {
+                    self.enabled_protocols
+                        .iter()
+                        .any(|row| row.enabled && row.name == name)
+                };
+                versions.clear();
+                if on("TLSv1.3") {
+                    versions.push(&rustls::version::TLS13);
+                }
+                if on("TLSv1.2") {
+                    versions.push(&rustls::version::TLS12);
+                }
+                if versions.is_empty() {
+                    return Err(NegotiationError::NoProtocol);
+                }
+            }
+        }
+        Ok((Arc::new(provider), versions))
+    }
+
+    /// The config tools and the proxy use for destination servers under
+    /// these settings. `roots` are what a certificate is checked against
+    /// when upstream trust is enforced.
+    pub fn upstream_config(
+        &self,
+        roots: &RootCertStore,
+    ) -> Result<Arc<ClientConfig>, NegotiationError> {
+        let (provider, versions) = self.parts()?;
+        let verifier = self.verifier(&provider, roots)?;
+        let mut config = ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&versions)
+            .map_err(|e| NegotiationError::Settings(e.to_string()))?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_no_client_auth();
+        self.finish(&mut config);
+        Ok(Arc::new(config))
+    }
+
+    fn verifier(
+        &self,
+        provider: &Arc<rustls::crypto::CryptoProvider>,
+        roots: &RootCertStore,
+    ) -> Result<Arc<dyn rustls::client::danger::ServerCertVerifier>, NegotiationError> {
+        if !self.enforce_upstream_trust {
+            return Ok(Arc::new(AcceptAnyServerCert(provider.clone())));
+        }
+        let verifier = rustls::client::WebPkiServerVerifier::builder_with_provider(
+            Arc::new(roots.clone()),
+            provider.clone(),
+        )
+        .build()
+        .map_err(|e| NegotiationError::Trust(e.to_string()))?;
+        Ok(verifier)
+    }
+
+    fn finish(&self, config: &mut ClientConfig) {
+        config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+        if self.disable_ssl_session_resume {
+            config.resumption = rustls::client::Resumption::disabled();
+        }
+    }
+}
+
+/// Why TLS negotiation settings cannot be put in force.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NegotiationError {
+    NoCipher,
+    NoProtocol,
+    Settings(String),
+    Trust(String),
+    /// The client certificate or its key.
+    Identity(String),
+}
+
+impl std::fmt::Display for NegotiationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NegotiationError::NoCipher => f.write_str("none of the enabled ciphers is supported"),
+            NegotiationError::NoProtocol => {
+                f.write_str("none of the enabled protocols is supported")
+            }
+            NegotiationError::Settings(e) => write!(f, "TLS settings: {e}"),
+            NegotiationError::Trust(e) => write!(f, "upstream trust: {e}"),
+            NegotiationError::Identity(e) => f.write_str(e),
+        }
+    }
+}
+
+impl std::error::Error for NegotiationError {}
+
+/// WebPKI roots, optionally extended with one or more PEM-encoded roots.
+/// A malformed or empty configured file is an error, never a reason to fall
+/// back to accepting unverified target certificates.
+pub fn upstream_roots(extra_pem: Option<&str>) -> Result<RootCertStore, String> {
+    let mut roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
+    if let Some(mut rest) = extra_pem {
+        let mut count = 0;
+        const BEGIN: &str = "-----BEGIN CERTIFICATE-----";
+        const END: &str = "-----END CERTIFICATE-----";
+        while let Some(start) = rest.find(BEGIN) {
+            rest = &rest[start + BEGIN.len()..];
+            let end = rest.find(END).ok_or("incomplete upstream CA PEM")?;
+            let encoded: String = rest[..end].chars().filter(|c| !c.is_whitespace()).collect();
+            let der = base64::Engine::decode(&base64::engine::general_purpose::STANDARD, encoded)
+                .map_err(|e| format!("invalid upstream CA PEM: {e}"))?;
+            roots
+                .add(CertificateDer::from(der))
+                .map_err(|e| format!("invalid upstream CA certificate: {e}"))?;
+            count += 1;
+            rest = &rest[end + END.len()..];
+        }
+        if count == 0 {
+            return Err("upstream CA file contains no certificates".into());
+        }
+    }
+    Ok(roots)
+}
+
+/// A verified client for targets or external services, with caller-supplied
+/// roots. Certificate chain, hostname and validity are all checked.
+pub fn verified_client_config_with_roots(roots: RootCertStore) -> Arc<ClientConfig> {
     let mut config = ClientConfig::builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Arc::new(config)
+}
+
+/// TLS to WebProbe's own external services (the public OAST server), which
+/// must be the real thing: verified against the WebPKI roots.
+pub fn verified_client_config() -> Arc<ClientConfig> {
+    verified_client_config_with_roots(upstream_roots(None).expect("built-in roots"))
+}
+
+/// Environment variable naming a PEM file of extra roots for verified
+/// service connections: a private Collaborator server whose certificate
+/// chains to a private CA rather than the WebPKI roots (#610). The file is
+/// read once per process; see `app/docs/collaborator-private-server.md`.
+pub const EXTRA_CA_ENV: &str = "WEBPROBE_EXTRA_CA";
+
+/// Why the verified service config could not be built. Typed rather than a
+/// `String` (ADR 0002 phase 6 direction), and never a reason to fall back
+/// to WebPKI-only or unverified TLS.
+#[derive(Clone, Debug)]
+pub enum ServiceConfigError {
+    /// The [`EXTRA_CA_ENV`] file could not be read. The io error is kept
+    /// as its rendered form so the cached result stays `Clone`.
+    ReadExtraCa { path: String, reason: String },
+    /// The extra-roots PEM is malformed or empty (`upstream_roots`).
+    ExtraCa(String),
+}
+
+impl std::fmt::Display for ServiceConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ReadExtraCa { path, reason } => {
+                write!(f, "read extra CA file {path}: {reason}")
+            }
+            Self::ExtraCa(e) => write!(f, "{e}"),
+        }
+    }
+}
+
+impl std::error::Error for ServiceConfigError {}
+
+/// The production verified config for WebProbe's own services: WebPKI roots
+/// plus the operator-configured extra roots from [`EXTRA_CA_ENV`], if set.
+/// Cached, because polls would otherwise rebuild the root store (and reread
+/// the file) on every request. A configured-but-unreadable or malformed CA
+/// file is an error surfaced to the caller — never a fall back to
+/// WebPKI-only, and never to unverified TLS.
+pub fn verified_service_config() -> Result<Arc<ClientConfig>, ServiceConfigError> {
+    static CONFIG: std::sync::OnceLock<Result<Arc<ClientConfig>, ServiceConfigError>> =
+        std::sync::OnceLock::new();
+    CONFIG
+        .get_or_init(|| match std::env::var_os(EXTRA_CA_ENV) {
+            None => verified_service_config_from(None),
+            Some(path) => {
+                let pem = std::fs::read_to_string(&path).map_err(|e| {
+                    ServiceConfigError::ReadExtraCa {
+                        path: path.to_string_lossy().into_owned(),
+                        reason: e.to_string(),
+                    }
+                })?;
+                verified_service_config_from(Some(&pem))
+            }
+        })
+        .clone()
+}
+
+/// The verified service config for a PEM supplied directly (tests, and the
+/// [`EXTRA_CA_ENV`] wrapper above).
+pub fn verified_service_config_from(
+    extra_pem: Option<&str>,
+) -> Result<Arc<ClientConfig>, ServiceConfigError> {
+    upstream_roots(extra_pem)
+        .map(verified_client_config_with_roots)
+        .map_err(ServiceConfigError::ExtraCa)
 }
 
 #[derive(Debug)]
@@ -570,8 +1056,6 @@ impl rustls::client::danger::ServerCertVerifier for AcceptAnyServerCert {
     }
 }
 
-/// A client config that presents a client certificate (mTLS) to upstream
-/// servers, trusting the given roots.
 pub fn pem_armor(der: &[u8], label: &str) -> String {
     const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut b64 = String::new();
@@ -600,62 +1084,342 @@ pub fn pem_armor(der: &[u8], label: &str) -> String {
     out
 }
 
+/// A client config that presents a client certificate (mTLS) to upstream
+/// servers.
 pub fn client_auth_config(
     cert_pem: &str,
     key_pem: &str,
     roots: RootCertStore,
 ) -> Result<Arc<ClientConfig>, String> {
-    use rustls::pki_types::{CertificateDer, PrivatePkcs8KeyDer};
-    fn pem_to_der(pem: &str) -> Result<Vec<u8>, String> {
-        let normalized = pem.replace("\\n", "\n");
-        let body: String = normalized
-            .lines()
-            .filter(|l| !l.starts_with("-----"))
-            .collect::<Vec<_>>()
-            .join("");
-        data_encoding_decode(&body)
+    client_auth_config_with(cert_pem, key_pem, roots, &TlsNegotiation::default())
+        .map_err(|e| e.to_string())
+}
+
+/// [`client_auth_config`] under the project's TLS negotiation settings.
+pub fn client_auth_config_with(
+    cert_pem: &str,
+    key_pem: &str,
+    roots: RootCertStore,
+    negotiation: &TlsNegotiation,
+) -> Result<Arc<ClientConfig>, NegotiationError> {
+    let (chain, key) = client_identity(cert_pem, key_pem).map_err(NegotiationError::Identity)?;
+    if !negotiation.is_default() {
+        let (provider, versions) = negotiation.parts()?;
+        let verifier = negotiation.verifier(&provider, &roots)?;
+        let mut config = ClientConfig::builder_with_provider(provider)
+            .with_protocol_versions(&versions)
+            .map_err(|e| NegotiationError::Settings(e.to_string()))?
+            .dangerous()
+            .with_custom_certificate_verifier(verifier)
+            .with_client_auth_cert(chain, key)
+            .map_err(|e| {
+                NegotiationError::Identity(format!("configure client certificate: {e}"))
+            })?;
+        negotiation.finish(&mut config);
+        return Ok(Arc::new(config));
     }
-    // Minimal PEM-armour decode (base64 body between BEGIN/END lines).
-    fn data_encoding_decode(body: &str) -> Result<Vec<u8>, String> {
-        const TBL: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-        let mut lut = [255u8; 256];
-        for (i, &c) in TBL.iter().enumerate() {
-            lut[c as usize] = i as u8;
-        }
-        let mut out = Vec::new();
-        let mut buf = 0u32;
-        let mut bits = 0u32;
-        for c in body.bytes() {
-            if c == b'=' || c.is_ascii_whitespace() {
-                continue;
-            }
-            let v = lut[c as usize];
-            if v == 255 {
-                return Err("invalid base64 in PEM body".into());
-            }
-            buf = (buf << 6) | v as u32;
-            bits += 6;
-            if bits >= 8 {
-                bits -= 8;
-                out.push((buf >> bits) as u8);
-            }
-        }
-        Ok(out)
-    }
-    let cert_der = pem_to_der(cert_pem)?;
-    let key_der = pem_to_der(key_pem)?;
-    let key: rustls::pki_types::PrivateKeyDer<'static> =
-        rustls::pki_types::PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(key_der));
-    let mut config = ClientConfig::builder()
-        .with_root_certificates(roots)
-        .with_client_auth_cert(vec![CertificateDer::from(cert_der)], key)
-        .map_err(|e| format!("configure client certificate: {e}"))?;
+    // The server is accepted on the same terms as without a client
+    // certificate (`upstream_config`): a host that asks for one is usually
+    // behind a private CA, and checking it against the public roots made
+    // every such handshake fail with "UnknownIssuer". `roots` still tells
+    // one policy from another for connection reuse.
+    let _ = roots;
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = ClientConfig::builder_with_provider(provider.clone())
+        .with_safe_default_protocol_versions()
+        .map_err(|e| NegotiationError::Settings(e.to_string()))?
+        .dangerous()
+        .with_custom_certificate_verifier(Arc::new(AcceptAnyServerCert(provider)))
+        .with_client_auth_cert(chain, key)
+        .map_err(|e| NegotiationError::Identity(format!("configure client certificate: {e}")))?;
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(Arc::new(config))
 }
 
+/// Why [`server_config_from_pem`] could not build a config.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ServerIdentityError(pub String);
+
+impl std::fmt::Display for ServerIdentityError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// A server config presenting `cert_pem` (leaf first, then any chain) with
+/// `key_pem`, for a WebProbe service that serves TLS itself (the team
+/// server). HTTP/1.1 only.
+pub fn server_config_from_pem(
+    cert_pem: &str,
+    key_pem: &str,
+) -> Result<Arc<ServerConfig>, ServerIdentityError> {
+    let (chain, key) = client_identity(cert_pem, key_pem).map_err(ServerIdentityError)?;
+    let provider = Arc::new(rustls::crypto::ring::default_provider());
+    let mut config = ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .map_err(|e| ServerIdentityError(e.to_string()))?
+        .with_no_client_auth()
+        .with_single_cert(chain, key)
+        .map_err(|e| ServerIdentityError(format!("configure server certificate: {e}")))?;
+    config.alpn_protocols = vec![b"http/1.1".to_vec()];
+    Ok(Arc::new(config))
+}
+
+/// Largest key or certificate file read from a recorded path.
+pub const PEM_FILE_MAX: u64 = 1 << 20;
+
+/// Read a PEM file a rule or project names: only an absolute path to a
+/// regular file (a FIFO or device could block for ever), and at most `max`
+/// bytes. Anything else reads as no file.
+pub fn read_pem_file(path: &str, max: u64) -> Option<String> {
+    use std::io::Read;
+    let path = std::path::Path::new(path);
+    if !path.is_absolute() {
+        return None;
+    }
+    let meta = std::fs::metadata(path).ok()?;
+    if !meta.is_file() || meta.len() > max {
+        return None;
+    }
+    let mut text = String::new();
+    std::fs::File::open(path)
+        .ok()?
+        .take(max + 1)
+        .read_to_string(&mut text)
+        .ok()?;
+    (text.len() as u64 <= max).then_some(text)
+}
+
+/// A client certificate and its key from PEM text. The certificate text may
+/// hold a chain (leaf first). The key is PKCS#8, PKCS#1 (RSA) or SEC1 (EC),
+/// and may sit in the certificate text when no separate key is given.
+/// The DER public key (SubjectPublicKeyInfo) of the first private key in
+/// `pem`, or None when it holds no key or the key's public half cannot be
+/// worked out. Two keys are one key pair exactly when these are equal,
+/// whatever PEM encoding each file used (#845, #1108 review).
+pub fn private_key_public_half(pem: &str) -> Option<Vec<u8>> {
+    use rustls::pki_types::PrivateKeyDer;
+    use rustls::pki_types::pem::PemObject;
+    let pem = pem.replace("\\n", "\n");
+    let key = PrivateKeyDer::from_pem_slice(pem.as_bytes()).ok()?;
+    let signing = rustls::crypto::ring::default_provider()
+        .key_provider
+        .load_private_key(key)
+        .ok()?;
+    signing.public_key().map(|spki| spki.as_ref().to_vec())
+}
+
+/// [`client_identity`]'s refusal of a key that is another certificate's.
+const KEY_MISMATCH: &str = "private key: it does not belong to the certificate";
+
+pub fn client_identity(
+    cert_pem: &str,
+    key_pem: &str,
+) -> Result<
+    (
+        Vec<rustls::pki_types::CertificateDer<'static>>,
+        rustls::pki_types::PrivateKeyDer<'static>,
+    ),
+    String,
+> {
+    use rustls::pki_types::pem::PemObject;
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+    // A PEM pasted into JSON arrives with its line breaks escaped.
+    let cert_pem = cert_pem.replace("\\n", "\n");
+    let key_pem = key_pem.replace("\\n", "\n");
+    let chain: Vec<CertificateDer<'static>> = CertificateDer::pem_slice_iter(cert_pem.as_bytes())
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("certificate: {e}"))?;
+    if chain.is_empty() {
+        return Err("no certificate found (a PEM \"BEGIN CERTIFICATE\" block is needed)".into());
+    }
+    let key_text = if key_pem.trim().is_empty() {
+        &cert_pem
+    } else {
+        &key_pem
+    };
+    let key = PrivateKeyDer::from_pem_slice(key_text.as_bytes())
+        .map_err(|e| format!("private key: {e} (a PEM PKCS#8, RSA or EC private key is needed)"))?;
+    // The key must be the leaf certificate's: one that parses but belongs
+    // to another certificate fails every handshake with no word why
+    // (review of #1096). A key whose public half cannot be worked out is
+    // left to the handshake.
+    let signing = rustls::crypto::ring::default_provider()
+        .key_provider
+        .load_private_key(key.clone_key())
+        .map_err(|e| format!("private key: {e}"))?;
+    let key_spki = signing.public_key().map(|spki| spki.as_ref().to_vec());
+    match rustls::sign::CertifiedKey::new(chain.clone(), signing).keys_match() {
+        Ok(()) | Err(rustls::Error::InconsistentKeys(rustls::InconsistentKeys::Unknown)) => {}
+        Err(rustls::Error::InconsistentKeys(rustls::InconsistentKeys::KeyMismatch)) => {
+            return Err(KEY_MISMATCH.into());
+        }
+        // rustls could not read the certificate itself, as with the X.509
+        // v1 certificate macOS's LibreSSL makes with `req -x509`; that is
+        // no sign of a wrong key. The public halves are compared from a
+        // plain X.509 parse instead. A certificate even that cannot read
+        // is refused here, not left to fail each handshake (#1478).
+        Err(_) => {
+            let cert_spki = x509_parser::parse_x509_certificate(chain[0].as_ref())
+                .map(|(_, cert)| cert.tbs_certificate.subject_pki.raw.to_vec())
+                .map_err(|e| format!("certificate: not a readable X.509 certificate ({e})"))?;
+            if key_spki.is_some_and(|key_spki| cert_spki != key_spki) {
+                return Err(KEY_MISMATCH.into());
+            }
+        }
+    }
+    Ok((chain, key))
+}
+
+/// A client certificate and its key from a PKCS#12 / PFX archive. `password`
+/// may be empty. The leaf is first when the archive ties it to the key; the
+/// key is PKCS#8 PEM, which [`client_identity`] already accepts.
+pub fn pkcs12_to_pem(der: &[u8], password: &str) -> Result<(String, String), String> {
+    let archive = p12_keystore::Pkcs12Archive::from_pkcs12(der, password)
+        .map_err(|e| format!("PKCS#12: {e}"))?;
+    let key = archive
+        .keys
+        .first()
+        .ok_or_else(|| "PKCS#12: no private key".to_string())?;
+    if archive.certs.is_empty() {
+        return Err("PKCS#12: no certificate".into());
+    }
+    let matched: Vec<&[u8]> = key
+        .local_key_id
+        .as_ref()
+        .map(|id| {
+            archive
+                .certs
+                .iter()
+                .filter(|cert| cert.local_key_id.as_deref() == Some(id.as_ref()))
+                .map(|cert| cert.cert.as_der())
+                .collect()
+        })
+        .unwrap_or_default();
+    let mut ordered = matched;
+    if ordered.is_empty() {
+        ordered.extend(archive.certs.iter().map(|cert| cert.cert.as_der()));
+    } else {
+        for cert in &archive.certs {
+            let der = cert.cert.as_der();
+            if !ordered.contains(&der) {
+                ordered.push(der);
+            }
+        }
+    }
+    let mut cert_pem = String::new();
+    for der in ordered {
+        cert_pem.push_str(&pem_armor(der, "CERTIFICATE"));
+    }
+    Ok((cert_pem, pem_armor(key.key.as_der(), "PRIVATE KEY")))
+}
+
+/// The subject common name and SHA-256 fingerprint of the first certificate
+/// in PEM text, for listing a configured client certificate.
+pub fn describe_certificate(cert_pem: &str) -> Option<(String, String)> {
+    use rustls::pki_types::pem::PemObject;
+    use sha2::Digest;
+    let pem = cert_pem.replace("\\n", "\n");
+    let der = rustls::pki_types::CertificateDer::pem_slice_iter(pem.as_bytes())
+        .next()?
+        .ok()?;
+    let (_, cert) = x509_parser::parse_x509_certificate(der.as_ref()).ok()?;
+    let name = cert
+        .subject()
+        .iter_common_name()
+        .next()
+        .and_then(|cn| cn.as_str().ok())
+        .map(str::to_string)
+        .unwrap_or_else(|| cert.subject().to_string());
+    let fingerprint = sha2::Sha256::digest(der.as_ref())
+        .iter()
+        .map(|b| format!("{b:02X}"))
+        .collect::<Vec<_>>()
+        .join(":");
+    Some((name, fingerprint))
+}
+
 #[cfg(test)]
 mod tests {
+    /// Drive one in-memory TLS handshake between a server config and a
+    /// client config; true only if both sides complete it.
+    fn handshake(
+        server_config: std::sync::Arc<rustls::ServerConfig>,
+        client_config: std::sync::Arc<rustls::ClientConfig>,
+        name: &'static str,
+    ) -> bool {
+        let mut client =
+            rustls::ClientConnection::new(client_config, name.try_into().unwrap()).unwrap();
+        let mut server = rustls::ServerConnection::new(server_config).unwrap();
+        for _ in 0..10 {
+            let mut out = Vec::new();
+            client.write_tls(&mut out).unwrap();
+            server.read_tls(&mut out.as_slice()).unwrap();
+            if server.process_new_packets().is_err() {
+                return false;
+            }
+            let mut back = Vec::new();
+            server.write_tls(&mut back).unwrap();
+            client.read_tls(&mut back.as_slice()).unwrap();
+            if client.process_new_packets().is_err() {
+                return false;
+            }
+            if !client.is_handshaking() && !server.is_handshaking() {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[test]
+    fn verified_upstream_rejects_untrusted_and_wrong_hostname() {
+        let ca = super::MitmAuthority::in_memory().unwrap();
+        let server = ca.server_config("service.test").unwrap();
+        let custom = super::upstream_roots(Some(ca.ca_pem())).unwrap();
+        assert!(super::upstream_roots(Some("not a certificate")).is_err());
+        assert!(super::upstream_roots(Some("-----BEGIN CERTIFICATE-----bad")).is_err());
+        assert!(handshake(
+            server.clone(),
+            super::verified_client_config_with_roots(custom.clone()),
+            "service.test"
+        ));
+        assert!(!handshake(
+            server.clone(),
+            super::verified_client_config_with_roots(custom),
+            "wrong.test"
+        ));
+        assert!(!handshake(
+            server.clone(),
+            super::verified_client_config(),
+            "service.test"
+        ));
+        assert!(handshake(
+            server.clone(),
+            super::upstream_config(),
+            "wrong.test"
+        ));
+    }
+
+    /// #610: the production service config chains to an operator-supplied
+    /// private CA (the `WEBPROBE_EXTRA_CA` path), WebPKI-only mode still
+    /// rejects the fixture server, and a malformed CA is an error.
+    #[test]
+    fn service_config_from_extra_pem_chains_to_the_fixture_ca() {
+        let ca = super::MitmAuthority::in_memory().unwrap();
+        let server = ca.server_config("service.test").unwrap();
+
+        let with_ca = super::verified_service_config_from(Some(ca.ca_pem())).unwrap();
+        assert!(handshake(server.clone(), with_ca, "service.test"));
+
+        let webpki_only = super::verified_service_config_from(None).unwrap();
+        assert!(!handshake(server.clone(), webpki_only, "service.test"));
+
+        assert!(super::verified_service_config_from(Some("not a certificate")).is_err());
+        assert!(
+            super::verified_service_config_from(Some("-----BEGIN CERTIFICATE-----bad")).is_err()
+        );
+    }
+
     /// An imported CA (certificate + PKCS#8 key, PEM) is used after the next
     /// load: the trusted certificate is the original one, and host
     /// certificates it issues validate against it in a real TLS handshake.
@@ -764,6 +1528,65 @@ mod tests {
     }
 
     #[test]
+    fn concurrent_first_launches_reuse_one_authority() {
+        let dir = std::env::temp_dir().join(format!(
+            "wp-ca-concurrent-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(4));
+        let threads: Vec<_> = (0..4)
+            .map(|_| {
+                let dir = dir.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    super::MitmAuthority::load_or_create(Some(dir))
+                        .unwrap()
+                        .ca_pem()
+                        .to_string()
+                })
+            })
+            .collect();
+        let authorities: Vec<_> = threads.into_iter().map(|t| t.join().unwrap()).collect();
+        assert!(authorities.iter().all(|pem| pem == &authorities[0]));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn stale_temporary_symlink_is_never_followed_and_new_key_is_private() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = std::env::temp_dir().join(format!(
+            "wp-ca-symlink-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let victim = dir.join("victim");
+        std::fs::write(&victim, b"unchanged").unwrap();
+        symlink(&victim, dir.join("ca.tmp")).unwrap();
+        let file = dir.join("ca.json");
+        std::fs::write(&file, b"old").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+        super::write_private(&dir, &file, b"new private material").unwrap();
+        assert_eq!(std::fs::read(&victim).unwrap(), b"unchanged");
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert!(
+            std::fs::symlink_metadata(dir.join("ca.tmp"))
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn ca_persists_byte_identical_across_restarts() {
         let d = std::env::temp_dir().join(format!("wp-ca-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
@@ -790,9 +1613,260 @@ mod tests {
 
     use super::{CA_NOT_BEFORE_YEAR, ca_not_before_year};
 
+    /// #251: a `ca.json` written by a build on `rsa` 0.9 still loads on 0.10.
+    /// The fixture (`tests/fixtures/ca-rsa-0-9.json`) was generated by a build
+    /// pinned to `rsa` 0.9.10 with the shape the 0.9 build wrote: the key as
+    /// base64 PKCS#8 DER plus the certificate parameters.
+    #[test]
+    fn ca_written_by_rsa_0_9_still_loads() {
+        let fixture = include_str!("../tests/fixtures/ca-rsa-0-9.json");
+        let dir = std::env::temp_dir().join(format!("wp-ca-rsa09-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ca.json");
+        std::fs::write(&path, fixture).unwrap();
+
+        let auth = super::MitmAuthority::load_or_create(Some(dir.clone())).unwrap();
+
+        // A failed parse would create and save a new CA, replacing the fixture.
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            fixture,
+            "the saved CA was loaded, not regenerated"
+        );
+        // The loaded certificate carries the fixture key.
+        let saved: serde_json::Value = serde_json::from_str(fixture).unwrap();
+        let der = base64::Engine::decode(
+            &base64::engine::general_purpose::STANDARD,
+            saved["key_pkcs8"].as_str().unwrap(),
+        )
+        .unwrap();
+        let fixture_key = rcgen::KeyPair::from_pkcs8_der_and_sign_algo(
+            &rustls::pki_types::PrivatePkcs8KeyDer::from(der),
+            &rcgen::PKCS_RSA_SHA256,
+        )
+        .unwrap();
+        let ca_der = auth.ca_der();
+        let (_, cert) = x509_parser::parse_x509_certificate(ca_der.as_ref()).unwrap();
+        assert_eq!(
+            fixture_key.public_key_der().as_slice(),
+            cert.public_key().raw,
+            "the CA certificate is the fixture key's"
+        );
+        // And it still issues host certificates.
+        assert!(auth.server_config("legacy.example.test").is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn ca_not_before_uses_original_year_clamp() {
         assert_eq!(ca_not_before_year(2026), CA_NOT_BEFORE_YEAR);
         assert_eq!(ca_not_before_year(2013), 2013);
+    }
+
+    fn client_pair() -> (String, String) {
+        let key = rcgen::KeyPair::generate().unwrap();
+        let mut params = rcgen::CertificateParams::new(vec!["client.test".into()]).unwrap();
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "client one");
+        let cert = params.self_signed(&key).unwrap();
+        (cert.pem(), key.serialize_pem())
+    }
+
+    #[test]
+    fn a_client_certificate_loads_from_separate_files_or_one_combined_file() {
+        let (cert, key) = client_pair();
+        let (chain, _) = super::client_identity(&cert, &key).unwrap();
+        assert_eq!(chain.len(), 1);
+        let combined = format!("{key}{cert}");
+        let (chain, _) = super::client_identity(&combined, "").unwrap();
+        assert_eq!(chain.len(), 1);
+        assert!(super::client_auth_config(&cert, &key, rustls::RootCertStore::empty()).is_ok());
+    }
+
+    #[test]
+    fn a_certificate_chain_is_sent_whole() {
+        let (leaf, key) = client_pair();
+        let (issuer, _) = client_pair();
+        let (chain, _) = super::client_identity(&format!("{leaf}{issuer}"), &key).unwrap();
+        assert_eq!(chain.len(), 2);
+    }
+
+    #[test]
+    fn a_missing_certificate_or_key_says_which() {
+        let (cert, key) = client_pair();
+        assert!(
+            super::client_identity(&key, &key)
+                .unwrap_err()
+                .contains("no certificate")
+        );
+        assert!(
+            super::client_identity(&cert, "")
+                .unwrap_err()
+                .starts_with("private key")
+        );
+        assert!(
+            super::client_identity(&cert, "garbage")
+                .unwrap_err()
+                .starts_with("private key")
+        );
+    }
+
+    /// One DER element at the start of `der`: (tag, whole element, contents).
+    fn der_take(der: &[u8]) -> (u8, &[u8], &[u8]) {
+        let tag = der[0];
+        let (len, head) = match der[1] {
+            n if n < 0x80 => (n as usize, 2),
+            0x81 => (der[2] as usize, 3),
+            0x82 => (((der[2] as usize) << 8) | der[3] as usize, 4),
+            n => panic!("length form {n:#x}"),
+        };
+        (tag, &der[..head + len], &der[head..head + len])
+    }
+
+    /// A DER element with `tag` around `contents`.
+    fn der_wrap(tag: u8, contents: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag];
+        match contents.len() {
+            n if n < 0x80 => out.push(n as u8),
+            n if n < 0x100 => out.extend([0x81, n as u8]),
+            n => out.extend([0x82, (n >> 8) as u8, n as u8]),
+        }
+        out.extend_from_slice(contents);
+        out
+    }
+
+    /// An X.509 v1 certificate, which rustls cannot read but a server may
+    /// still accept: macOS's LibreSSL makes one with `openssl req -x509`.
+    /// Its own key loads; another key is still refused (GV-5). The v1 form
+    /// is made here from a v3 one by dropping its version and extensions:
+    /// neither check reads the signature, and openssl versions disagree on
+    /// whether `x509 -req` writes v1.
+    #[test]
+    fn a_v1_certificate_loads_with_its_own_key_and_refuses_another() {
+        use rustls::pki_types::pem::PemObject;
+        let (v3, key) = client_pair();
+        let v3 = rustls::pki_types::CertificateDer::from_pem_slice(v3.as_bytes()).unwrap();
+        let (_, _, cert) = der_take(v3.as_ref());
+        let (_, tbs_whole, tbs) = der_take(cert);
+        let rest = &cert[tbs_whole.len()..];
+        let mut fields = Vec::new();
+        let mut at = tbs;
+        while !at.is_empty() {
+            let (tag, whole, _) = der_take(at);
+            // [0] version and [3] extensions go; the rest stays in order.
+            if tag != 0xa0 && tag != 0xa3 {
+                fields.extend_from_slice(whole);
+            }
+            at = &at[whole.len()..];
+        }
+        let mut body = der_wrap(0x30, &fields);
+        body.extend_from_slice(rest);
+        let v1 = der_wrap(0x30, &body);
+        let (_, parsed) = x509_parser::parse_x509_certificate(&v1).unwrap();
+        assert_eq!(parsed.version().0, 0, "a version 1 certificate");
+        let cert = super::pem_armor(&v1, "CERTIFICATE");
+        super::client_identity(&cert, &key).expect("its own key loads");
+        let (_, other_key) = client_pair();
+        let err = super::client_identity(&cert, &other_key).unwrap_err();
+        assert!(err.contains("does not belong"), "{err}");
+    }
+
+    /// #1478: PEM that holds something neither parser reads as a
+    /// certificate is refused at import, not at the first handshake.
+    #[test]
+    fn a_certificate_no_parser_can_read_is_refused() {
+        let (_, key) = client_pair();
+        let junk = super::pem_armor(&der_wrap(0x30, b"not a certificate"), "CERTIFICATE");
+        let err = super::client_identity(&junk, &key).unwrap_err();
+        assert!(err.contains("not a readable X.509 certificate"), "{err}");
+    }
+
+    /// Review of #1096: a key that parses but is another certificate's is
+    /// refused, separate or combined, so a wrong stored key is reported.
+    #[test]
+    fn a_key_from_another_certificate_is_refused() {
+        let (cert, _) = client_pair();
+        let (_, other_key) = client_pair();
+        let err = super::client_identity(&cert, &other_key).unwrap_err();
+        assert!(err.contains("does not belong"), "{err}");
+        assert!(super::client_identity(&format!("{other_key}{cert}"), "").is_err());
+        let (leaf, key) = client_pair();
+        let (issuer, _) = client_pair();
+        // Only the leaf has to match.
+        assert!(super::client_identity(&format!("{leaf}{issuer}"), &key).is_ok());
+    }
+
+    #[test]
+    fn a_configured_certificate_is_listed_by_its_common_name() {
+        let (cert, _) = client_pair();
+        let (name, fingerprint) = super::describe_certificate(&cert).unwrap();
+        assert_eq!(name, "client one");
+        assert_eq!(fingerprint.len(), 32 * 3 - 1);
+        assert!(super::describe_certificate("nothing").is_none());
+    }
+
+    #[test]
+    fn tls_negotiation_narrows_protocols_and_ciphers_only_when_custom() {
+        use super::{NamedRow, TlsNegotiation};
+        let roots = rustls::RootCertStore::empty();
+        let row = |name: &str, enabled| NamedRow {
+            enabled,
+            name: name.to_string(),
+        };
+        // Burp's defaults build, and offer what the plain config offers.
+        let plain = TlsNegotiation::default().upstream_config(&roots).unwrap();
+        assert_eq!(
+            plain.alpn_protocols,
+            super::upstream_config().alpn_protocols
+        );
+        // Lists that are filled in but not in force change nothing.
+        let mut n = TlsNegotiation {
+            enabled_protocols: vec![row("TLSv1.2", true)],
+            enabled_ciphers: vec![row("TLS_AES_128_GCM_SHA256", true)],
+            ..Default::default()
+        };
+        let (provider, versions) = n.parts().unwrap();
+        assert_eq!(versions.len(), 2);
+        assert!(provider.cipher_suites.len() > 1);
+        // In force: TLS 1.2 only, and the one TLS 1.3 suite, cannot agree.
+        n.tls_negotiation_behavior = "use_custom".to_string();
+        let (provider, versions) = n.parts().unwrap();
+        assert_eq!(versions, vec![&rustls::version::TLS12]);
+        assert_eq!(provider.cipher_suites.len(), 1);
+        assert!(n.upstream_config(&roots).is_err());
+        // A Java-named TLS 1.2 suite matches, a disabled row does not count,
+        // and what this build lacks is reported.
+        n.enabled_ciphers = vec![
+            row("TLS_ECDHE_RSA_WITH_AES_128_GCM_SHA256", true),
+            row("TLS_AES_128_GCM_SHA256", false),
+            row("TLS_RSA_WITH_AES_128_CBC_SHA", true),
+        ];
+        n.enabled_protocols.push(row("TLSv1.1", true));
+        assert_eq!(n.parts().unwrap().0.cipher_suites.len(), 1);
+        assert!(n.upstream_config(&roots).is_ok());
+        assert_eq!(n.unsupported().len(), 2, "{:?}", n.unsupported());
+        // Nothing usable left is an error, never a silent widening.
+        n.enabled_protocols = vec![row("SSLv3", true)];
+        assert!(n.parts().is_err());
+    }
+
+    #[test]
+    fn tls_negotiation_reads_burp_rows_and_bare_names() {
+        use super::TlsNegotiation;
+        let n: TlsNegotiation = serde_json::from_str(
+            r#"{"enabled_protocols": [{"enabled": false, "name": "TLSv1.2"}, "TLSv1.3"],
+                "tls_negotiation_behavior": "use_custom", "enforce_upstream_trust": true}"#,
+        )
+        .unwrap();
+        assert!(!n.enabled_protocols[0].enabled);
+        assert!(n.enabled_protocols[1].enabled && n.enabled_protocols[1].name == "TLSv1.3");
+        assert!(n.custom() && n.enforce_upstream_trust && !n.is_default());
+        assert!(
+            TlsNegotiation::supported_ciphers().contains(&"TLS_AES_256_GCM_SHA384".to_string())
+        );
+        // With trust enforced and no roots, the verifier cannot be built.
+        assert!(n.upstream_config(&rustls::RootCertStore::empty()).is_err());
     }
 }

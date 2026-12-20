@@ -1,0 +1,410 @@
+source	property	baseURI	*		URL	0		the 'baseURI' property of a DOM element
+source	property	URL	document		URL	0		document.URL
+source	property	documentURI	document		URL	0		document.documentURI
+source	property	URLUnencoded	document		URL	0		document.URLUnencoded
+source	property	referrer	document		NONE	0		document.referrer
+source	property	location			URL	0		location
+source	property	location	document		URL	0		document.location
+source	property	location	window		URL	0		window.location
+source	property	location	self		URL	0		self.location
+source	property	location	parent		URL	0		parent.location
+source	property	location	top		URL	0		top.location
+source	property	location	*.document		URL	0		document.location
+source	property	location	*.window		URL	0		window.location
+source	property	location	*.self		URL	0		self.location
+source	property	location	*.parent		URL	0		parent.location
+source	property	location	*.top		URL	0		top.location
+source	property	href	location		URL	0		location.href
+source	property	href	document.location		URL	0		document.location.href
+source	property	href	window.location		URL	0		window.location.href
+source	property	href	self.location		URL	0		self.location.href
+source	property	href	parent.location		URL	0		parent.location.href
+source	property	href	top.location		URL	0		top.location.href
+source	property	href	*.document.location		URL	0		document.location.href
+source	property	href	*.window.location		URL	0		window.location.href
+source	property	href	*.self.location		URL	0		self.location.href
+source	property	href	*.parent.location		URL	0		parent.location.href
+source	property	href	*.top.location		URL	0		top.location.href
+source	property	hash	location		NONE	0		location.hash
+source	property	hash	document.location		NONE	0		document.location.hash
+source	property	hash	window.location		NONE	0		window.location.hash
+source	property	hash	self.location		NONE	0		self.location.hash
+source	property	hash	parent.location		NONE	0		parent.location.hash
+source	property	hash	top.location		NONE	0		top.location.hash
+source	property	hash	*.document.location		NONE	0		document.location.hash
+source	property	hash	*.window.location		NONE	0		window.location.hash
+source	property	hash	*.self.location		NONE	0		self.location.hash
+source	property	hash	*.parent.location		NONE	0		parent.location.hash
+source	property	hash	*.top.location		NONE	0		top.location.hash
+source	property	pathname	location		URL	0		location.pathname
+source	property	pathname	document.location		URL	0		document.location.pathname
+source	property	pathname	window.location		URL	0		window.location.pathname
+source	property	pathname	self.location		URL	0		self.location.pathname
+source	property	pathname	parent.location		URL	0		parent.location.pathname
+source	property	pathname	top.location		URL	0		top.location.pathname
+source	property	pathname	*.document.location		URL	0		document.location.pathname
+source	property	pathname	*.window.location		URL	0		window.location.pathname
+source	property	pathname	*.self.location		URL	0		self.location.pathname
+source	property	pathname	*.parent.location		URL	0		parent.location.pathname
+source	property	pathname	*.top.location		URL	0		top.location.pathname
+source	property	search	location		QUERY_STRING	0		location.search
+source	property	search	document.location		QUERY_STRING	0		document.location.search
+source	property	search	window.location		QUERY_STRING	0		window.location.search
+source	property	search	self.location		QUERY_STRING	0		self.location.search
+source	property	search	parent.location		QUERY_STRING	0		parent.location.search
+source	property	search	top.location		QUERY_STRING	0		top.location.search
+source	property	search	*.document.location		QUERY_STRING	0		document.location.search
+source	property	search	*.window.location		QUERY_STRING	0		window.location.search
+source	property	search	*.self.location		QUERY_STRING	0		self.location.search
+source	property	search	*.parent.location		QUERY_STRING	0		parent.location.search
+source	property	search	*.top.location		QUERY_STRING	0		top.location.search
+source	property	cookie	document		COOKIE	1		document.cookie
+source	property	name	window		NONE	2		window.name
+source	property	name	self		NONE	2		self.name
+source	property	name	parent		NONE	2		parent.name
+source	property	name	top		NONE	2		top.name
+source	property	name	*.window		NONE	2		window.name
+source	property	name	*.self		NONE	2		self.name
+source	property	name	*.parent		NONE	2		parent.name
+source	property	name	*.top		NONE	2		top.name
+sink	call	write	document	0	NONE	0	2097936	document.write()
+sink	call	writeln	document	0	NONE	0	2097936	document.writeln()
+sink	property	innerHTML	*		NONE	0	2097936	the 'innerHTML' property of a DOM element
+sink	property	outerHTML	*		NONE	0	2097936	the 'outerHTML' property of a DOM element
+sink	call	insertAdjacentHTML	*	1	NONE	0	2097936	the 'insertAdjacentHTML()' function of a DOM element
+sink	property	on*	*		NONE	0	2097936	the 'on event' property of a DOM element
+sink	call	add	*	0	NONE	0	2097936	the 'add()' function of JQuery
+sink	call	after	*	0	NONE	0	2097936	the 'after()' function of JQuery
+sink	call	append	*	0	NONE	0	2097936	the 'append()' function of JQuery
+sink	call	animate	*	0	NONE	0	2097936	the 'animate()' function of JQuery
+sink	call	insertAfter	*	0	NONE	0	2097936	the 'insertAfter()' function of JQuery
+sink	call	insertBefore	*	0	NONE	0	2097936	the 'insertBefore()' function of JQuery
+sink	call	before	*	0	NONE	0	2097936	the 'before()' function of JQuery
+sink	call	html	*	0	NONE	0	2097936	the 'html()' function of JQuery
+sink	call	prepend	*	0	NONE	0	2097936	the 'prepend()' function of JQuery
+sink	call	replaceAll	*	0	NONE	0	2097936	the 'replaceAll()' function of JQuery
+sink	call	replaceWith	*	0	NONE	0	2097936	the 'replaceWith()' function of JQuery
+sink	call	wrap	*	0	NONE	0	2097936	the 'wrap()' function of function of JQuery
+sink	call	wrapInner	*	0	NONE	0	2097936	the 'wrapInner()' function of JQuery
+sink	call	wrapAll	*	0	NONE	0	2097936	the 'wrapAll()' function of JQuery
+sink	call	has	*	0	NONE	0	2097936	the 'has()' function of function of JQuery
+sink	call	constructor	*	0	NONE	0	2097936	the 'constructor()' function of function of JQuery
+sink	call	init	*	0	NONE	0	2097936	the 'init()' function of function of JQuery
+sink	call	index	*	0	NONE	0	2097936	the 'index()' function of function of JQuery
+sink	call	parseHTML	jQuery	0	NONE	0	2097936	jQuery.parseHTML()
+sink	call	parseHTML	\\$	0	NONE	0	2097936	$.parseHTML()
+sink	call	$		0	NONE	4	2097936	$()
+sink	call	jQuery		0	NONE	4	2097936	jQuery()
+sink	call	execCommand	*	0	NONE	0	2097952	The 'execCommand()' function of a DOM element
+sink	call	Function		0	NONE	0	2097952	the 'Function()' constructor
+sink	call	eval		0	NONE	0	2097952	eval()
+sink	call	eval	*	0	NONE	0	2097952	the 'eval()' function of a DOM element
+sink	call	setTimeout		0	NONE	0	2097952	setTimeout()
+sink	call	setTimeout	*	0	NONE	0	2097952	the setTimeout() function of a DOM element
+sink	call	setInterval		0	NONE	0	2097952	setInterval()
+sink	call	setInterval	*	0	NONE	0	2097952	the 'setInterval()' function of a DOM element
+sink	call	setImmediate		0	NONE	0	2097952	setImmediate()
+sink	call	setImmediate	*	0	NONE	0	2097952	the 'setImmediate()' function of a DOM element
+sink	call	execScript		0	NONE	0	2097952	execScript()
+sink	call	execScript	*	0	NONE	0	2097952	the 'execScript()' function of a DOM element
+sink	call	msSetImmediate		0	NONE	0	2097952	msSetImmediate()
+sink	call	msSetImmediate	*	0	NONE	0	2097952	the 'msSetImmediate()' function of a DOM element
+sink	call	createContextualFragment	*	0	NONE	0	2097952	range.createContextualFragment()
+sink	call	generateCRMFRequest	crypto	4	NONE	0	2097952	crypto.generateCRMFRequest()
+sink	call	globalEval	jQuery	0	NONE	0	2097952	jQuery.globalEval()
+sink	call	globalEval	\\$	0	NONE	0	2097952	$.globalEval()
+sink	call	readAsArrayBuffer	*	0	NONE	0	2098000	the 'readAsArrayBuffer()' function of a FileReader object
+sink	call	readAsBinaryString	*	0	NONE	0	2098000	the 'readAsBinaryString()' function of a FileReader object
+sink	call	readAsDataURL	*	0	NONE	0	2098000	the 'readAsDataURL()' function of a FileReader object
+sink	call	readAsText	*	0	NONE	0	2098000	the 'readAsText()' function of a FileReader object
+sink	call	readAsFile	*	0	NONE	0	2098000	the 'readAsFile()' function of a FileReader object
+sink	call	getFile	*.root	0	NONE	0	2098000	the 'root.getFile()' function of a FileSystem object
+sink	call	getDirectory	*.root	0	NONE	0	2098000	the 'root.getDirectory()' function of a FileSystem object
+sink	call	WebSocket		0	URL	0	2097984	the WebSocket() constructor
+sink	call	evaluate	document	0	NONE	0	2098016	document.evaluate()
+sink	call	evaluate	*	0	NONE	0	2098016	the 'evaluate()' function of a DOM element
+sink	call	parseXML	jQuery	0	NONE	0	2098016	jQuery.parseXML()
+sink	call	parseXML	\\$	0	NONE	0	2098016	$.parseXML()
+sink	call	parse	JSON	0	NONE	0	2098032	JSON.parse()
+sink	call	parseJSON	jQuery	0	NONE	0	2098032	jQuery.parseJSON()
+sink	call	parseJSON	\\$	0	NONE	0	2098032	$.parseJSON()
+sink	property	location			URL	0	5243152	location
+sink	property	location	document		URL	0	5243152	document.location
+sink	property	location	window		URL	0	5243152	window.location
+sink	property	location	self		URL	0	5243152	self.location
+sink	property	location	parent		URL	0	5243152	parent.location
+sink	property	location	top		URL	0	5243152	top.location
+sink	property	location	*.document		URL	0	5243152	document.location
+sink	property	location	*.window		URL	0	5243152	window.location
+sink	property	location	*.self		URL	0	5243152	self.location
+sink	property	location	*.parent		URL	0	5243152	parent.location
+sink	property	location	*.top		URL	0	5243152	top.location
+sink	property	href	location		URL	0	5243152	location.href
+sink	property	href	document.location		URL	0	5243152	document.location.href
+sink	property	href	window.location		URL	0	5243152	window.location.href
+sink	property	href	self.location		URL	0	5243152	self.location.href
+sink	property	href	parent.location		URL	0	5243152	parent.location.href
+sink	property	href	top.location		URL	0	5243152	top.location.href
+sink	property	href	*.document.location		URL	0	5243152	document.location.href
+sink	property	href	*.window.location		URL	0	5243152	window.location.href
+sink	property	href	*.self.location		URL	0	5243152	self.location.href
+sink	property	href	*.parent.location		URL	0	5243152	parent.location.href
+sink	property	href	*.top.location		URL	0	5243152	top.location.href
+sink	property	host	location		URL	0	5243152	location.host
+sink	property	host	document.location		URL	0	5243152	document.location.host
+sink	property	host	window.location		URL	0	5243152	window.location.host
+sink	property	host	self.location		URL	0	5243152	self.location.host
+sink	property	host	parent.location		URL	0	5243152	parent.location.host
+sink	property	host	top.location		URL	0	5243152	top.location.host
+sink	property	host	*.document.location		URL	0	5243152	document.location.host
+sink	property	host	*.window.location		URL	0	5243152	window.location.host
+sink	property	host	*.self.location		URL	0	5243152	self.location.host
+sink	property	host	*.parent.location		URL	0	5243152	parent.location.host
+sink	property	host	*.top.location		URL	0	5243152	top.location.host
+sink	property	hostname	location		URL	0	5243152	location.hostname
+sink	property	hostname	document.location		URL	0	5243152	document.location.hostname
+sink	property	hostname	window.location		URL	0	5243152	window.location.hostname
+sink	property	hostname	self.location		URL	0	5243152	self.location.hostname
+sink	property	hostname	parent.location		URL	0	5243152	parent.location.hostname
+sink	property	hostname	top.location		URL	0	5243152	top.location.hostname
+sink	property	hostname	*.document.location		URL	0	5243152	document.location.hostname
+sink	property	hostname	*.window.location		URL	0	5243152	window.location.hostname
+sink	property	hostname	*.self.location		URL	0	5243152	self.location.hostname
+sink	property	hostname	*.parent.location		URL	0	5243152	parent.location.hostname
+sink	property	hostname	*.top.location		URL	0	5243152	top.location.hostname
+sink	property	pathname	location		URL	0	5243152	location.pathname
+sink	property	pathname	document.location		URL	0	5243152	document.location.pathname
+sink	property	pathname	window.location		URL	0	5243152	window.location.pathname
+sink	property	pathname	self.location		URL	0	5243152	self.location.pathname
+sink	property	pathname	parent.location		URL	0	5243152	parent.location.pathname
+sink	property	pathname	top.location		URL	0	5243152	top.location.pathname
+sink	property	pathname	*.document.location		URL	0	5243152	document.location.pathname
+sink	property	pathname	*.window.location		URL	0	5243152	window.location.pathname
+sink	property	pathname	*.self.location		URL	0	5243152	self.location.pathname
+sink	property	pathname	*.parent.location		URL	0	5243152	parent.location.pathname
+sink	property	pathname	*.top.location		URL	0	5243152	top.location.pathname
+sink	property	protocol	location		URL	0	5243152	location.protocol
+sink	property	protocol	document.location		URL	0	5243152	document.location.protocol
+sink	property	protocol	window.location		URL	0	5243152	window.location.protocol
+sink	property	protocol	self.location		URL	0	5243152	self.location.protocol
+sink	property	protocol	parent.location		URL	0	5243152	parent.location.protocol
+sink	property	protocol	top.location		URL	0	5243152	top.location.protocol
+sink	property	protocol	*.document.location		URL	0	5243152	document.location.protocol
+sink	property	protocol	*.window.location		URL	0	5243152	window.location.protocol
+sink	property	protocol	*.self.location		URL	0	5243152	self.location.protocol
+sink	property	protocol	*.parent.location		URL	0	5243152	parent.location.protocol
+sink	property	protocol	*.top.location		URL	0	5243152	top.location.protocol
+sink	call	assign	location	0	URL	0	5243152	location.assign()
+sink	call	assign	document.location	0	URL	0	5243152	document.location.assign()
+sink	call	assign	window.location	0	URL	0	5243152	window.location.assign()
+sink	call	assign	self.location	0	URL	0	5243152	self.location.assign()
+sink	call	assign	parent.location	0	URL	0	5243152	parent.location.assign()
+sink	call	assign	top.location	0	URL	0	5243152	top.location.assign()
+sink	call	assign	*.document.location	0	URL	0	5243152	document.location.assign()
+sink	call	assign	*.window.location	0	URL	0	5243152	window.location.assign()
+sink	call	assign	*.self.location	0	URL	0	5243152	self.location.assign()
+sink	call	assign	*.parent.location	0	URL	0	5243152	parent.location.assign()
+sink	call	assign	*.top.location	0	URL	0	5243152	top.location.assign()
+sink	call	replace	location	0	URL	0	5243152	location.replace()
+sink	call	replace	document.location	0	URL	0	5243152	document.location.replace()
+sink	call	replace	window.location	0	URL	0	5243152	window.location.replace()
+sink	call	replace	self.location	0	URL	0	5243152	self.location.replace()
+sink	call	replace	parent.location	0	URL	0	5243152	parent.location.replace()
+sink	call	replace	top.location	0	URL	0	5243152	top.location.replace()
+sink	call	replace	*.document.location	0	URL	0	5243152	document.location.replace()
+sink	call	replace	*.window.location	0	URL	0	5243152	window.location.replace()
+sink	call	replace	*.self.location	0	URL	0	5243152	self.location.replace()
+sink	call	replace	*.parent.location	0	URL	0	5243152	parent.location.replace()
+sink	call	replace	*.top.location	0	URL	0	5243152	top.location.replace()
+sink	call	location		0	URL	0	5243152	location()
+sink	call	location	document	0	URL	0	5243152	document.location()
+sink	call	location	window	0	URL	0	5243152	window.location()
+sink	call	location	self	0	URL	0	5243152	self.location()
+sink	call	location	parent	0	URL	0	5243152	parent.location()
+sink	call	location	top	0	URL	0	5243152	top.location()
+sink	call	location	*.document	0	URL	0	5243152	document.location()
+sink	call	location	*.window	0	URL	0	5243152	window.location()
+sink	call	location	*.self	0	URL	0	5243152	self.location()
+sink	call	location	*.parent	0	URL	0	5243152	parent.location()
+sink	call	location	*.top	0	URL	0	5243152	top.location()
+sink	call	navigate		0	URL	0	5243152	navigate()
+sink	call	navigate	window	0	URL	0	5243152	window.navigate()
+sink	call	navigate	self	0	URL	0	5243152	self.navigate()
+sink	call	navigate	parent	0	URL	0	5243152	parent.navigate()
+sink	call	navigate	top	0	URL	0	5243152	top.navigate()
+sink	call	navigate	*.window	0	URL	0	5243152	window.navigate()
+sink	call	navigate	*.self	0	URL	0	5243152	self.navigate()
+sink	call	navigate	*.parent	0	URL	0	5243152	parent.navigate()
+sink	call	navigate	*.top	0	URL	0	5243152	top.navigate()
+sink	call	showModalDialog		0	URL	0	5243152	showModalDialog()
+sink	call	showModalDialog	window	0	URL	0	5243152	window.showModalDialog()
+sink	call	showModalDialog	self	0	URL	0	5243152	self.showModalDialog()
+sink	call	showModalDialog	parent	0	URL	0	5243152	parent.showModalDialog()
+sink	call	showModalDialog	top	0	URL	0	5243152	top.showModalDialog()
+sink	call	showModalDialog	*.window	0	URL	0	5243152	window.showModalDialog()
+sink	call	showModalDialog	*.self	0	URL	0	5243152	self.showModalDialog()
+sink	call	showModalDialog	*.parent	0	URL	0	5243152	parent.showModalDialog()
+sink	call	showModalDialog	*.top	0	URL	0	5243152	top.showModalDialog()
+sink	call	showModelessDialog		0	URL	0	5243152	showModelessDialog()
+sink	call	showModelessDialog	window	0	URL	0	5243152	window.showModelessDialog()
+sink	call	showModelessDialog	self	0	URL	0	5243152	self.showModelessDialog()
+sink	call	showModelessDialog	parent	0	URL	0	5243152	parent.showModelessDialog()
+sink	call	showModelessDialog	top	0	URL	0	5243152	top.showModelessDialog()
+sink	call	showModelessDialog	*.window	0	URL	0	5243152	window.showModelessDialog()
+sink	call	showModelessDialog	*.self	0	URL	0	5243152	self.showModelessDialog()
+sink	call	showModelessDialog	*.parent	0	URL	0	5243152	parent.showModelessDialog()
+sink	call	showModelessDialog	*.top	0	URL	0	5243152	top.showModelessDialog()
+sink	call	ajax	jQuery	0	NONE	0	5243152	jQuery.ajax()
+sink	call	ajax	\\$	0	NONE	0	5243152	$.ajax()
+sink	call	open		0	URL	0	5243152	open()
+sink	call	open	window	0	URL	0	5243152	window.open()
+sink	call	open	self	0	URL	0	5243152	self.open()
+sink	call	open	parent	0	URL	0	5243152	parent.open()
+sink	call	open	top	0	URL	0	5243152	top.open()
+sink	call	open	*window	0	URL	0	5243152	open()
+sink	call	open	*self	0	URL	0	5243152	open()
+sink	call	open	*parent	0	URL	0	5243152	open()
+sink	call	open	*top	0	URL	0	5243152	open()
+sink	property	srcdoc	*		NONE	0	5243152	the 'srcdoc' property of a DOM element
+sink	call	open	*	1	URL	0	5243152	the 'open()' function of an XMLHttpRequest object
+sink	call	send	*	0	URL	0	5243152	the 'send()' function of an XMLHttpRequest object
+sink	property	cookie	document		COOKIE	0	5245696	document.cookie
+sink	call	setRequestHeader	*	0	NONE	0	5245952	the 'setRequestHeader()' function of an XMLHttpRequest object
+sink	call	setRequestHeader	*	1	NONE	0	5245952	the 'setRequestHeader()' function of an XMLHttpRequest object
+sink	call	requestFileSystem		1	NONE	0	5246208	requestFileSystem()
+sink	call	requestFileSystem	window	1	NONE	0	5246208	window.requestFileSystem()
+sink	call	requestFileSystem	self	1	NONE	0	5246208	self.requestFileSystem()
+sink	call	requestFileSystem	parent	1	NONE	0	5246208	parent.requestFileSystem()
+sink	call	requestFileSystem	top	1	NONE	0	5246208	top.requestFileSystem()
+sink	call	requestFileSystem	*.window	1	NONE	0	5246208	window.requestFileSystem()
+sink	call	requestFileSystem	*.self	1	NONE	0	5246208	self.requestFileSystem()
+sink	call	requestFileSystem	*.parent	1	NONE	0	5246208	parent.requestFileSystem()
+sink	call	requestFileSystem	*.top	1	NONE	0	5246208	top.requestFileSystem()
+sink	call	requestQuota		1	NONE	0	5246208	requestQuota()
+sink	call	requestQuota	window	1	NONE	0	5246208	window.requestQuota()
+sink	call	requestQuota	self	1	NONE	0	5246208	self.requestQuota()
+sink	call	requestQuota	parent	1	NONE	0	5246208	parent.requestQuota()
+sink	call	requestQuota	top	1	NONE	0	5246208	top.requestQuota()
+sink	call	requestQuota	*.window	1	NONE	0	5246208	window.requestQuota()
+sink	call	requestQuota	*.self	1	NONE	0	5246208	self.requestQuota()
+sink	call	requestQuota	*.parent	1	NONE	0	5246208	parent.requestQuota()
+sink	call	requestQuota	*.top	1	NONE	0	5246208	top.requestQuota()
+sink	call	RegExp		0	NONE	0	5246208	the RegExp() constructor
+sink	call	postMessage	*	0	NONE	0	5246464	the 'postMessage()' function of an iframe element
+sink	call	setItem	sessionStorage	0	NONE	0	5246720	sessionStorage.setItem()
+sink	call	setItem	window.sessionStorage	0	NONE	0	5246720	window.sessionStorage.setItem()
+sink	call	setItem	self.sessionStorage	0	NONE	0	5246720	self.sessionStorage.setItem()
+sink	call	setItem	parent.sessionStorage	0	NONE	0	5246720	parent.sessionStorage.setItem()
+sink	call	setItem	top.sessionStorage	0	NONE	0	5246720	top.sessionStorage.setItem()
+sink	call	setItem	*.window.sessionStorage	0	NONE	0	5246720	window.sessionStorage.setItem()
+sink	call	setItem	*.self.sessionStorage	0	NONE	0	5246720	self.sessionStorage.setItem()
+sink	call	setItem	*.parent.sessionStorage	0	NONE	0	5246720	parent.sessionStorage.setItem()
+sink	call	setItem	*.top.sessionStorage	0	NONE	0	5246720	top.sessionStorage.setItem()
+sink	call	setItem	localStorage	0	NONE	0	5246720	localStorage.setItem()
+sink	call	setItem	window.localStorage	0	NONE	0	5246720	window.localStorage.setItem()
+sink	call	setItem	self.localStorage	0	NONE	0	5246720	self.localStorage.setItem()
+sink	call	setItem	parent.localStorage	0	NONE	0	5246720	parent.localStorage.setItem()
+sink	call	setItem	top.localStorage	0	NONE	0	5246720	top.localStorage.setItem()
+sink	call	setItem	*.window.localStorage	0	NONE	0	5246720	window.localStorage.setItem()
+sink	call	setItem	*.self.localStorage	0	NONE	0	5246720	self.localStorage.setItem()
+sink	call	setItem	*.parent.localStorage	0	NONE	0	5246720	parent.localStorage.setItem()
+sink	call	setItem	*.top.localStorage	0	NONE	0	5246720	top.localStorage.setItem()
+sink	call	setItem	sessionStorage	1	NONE	0	5246720	sessionStorage.setItem()
+sink	call	setItem	window.sessionStorage	1	NONE	0	5246720	window.sessionStorage.setItem()
+sink	call	setItem	self.sessionStorage	1	NONE	0	5246720	self.sessionStorage.setItem()
+sink	call	setItem	parent.sessionStorage	1	NONE	0	5246720	parent.sessionStorage.setItem()
+sink	call	setItem	top.sessionStorage	1	NONE	0	5246720	top.sessionStorage.setItem()
+sink	call	setItem	*.window.sessionStorage	1	NONE	0	5246720	window.sessionStorage.setItem()
+sink	call	setItem	*.self.sessionStorage	1	NONE	0	5246720	self.sessionStorage.setItem()
+sink	call	setItem	*.parent.sessionStorage	1	NONE	0	5246720	parent.sessionStorage.setItem()
+sink	call	setItem	*.top.sessionStorage	1	NONE	0	5246720	top.sessionStorage.setItem()
+sink	call	setItem	localStorage	1	NONE	0	5246720	localStorage.setItem()
+sink	call	setItem	window.localStorage	1	NONE	0	5246720	window.localStorage.setItem()
+sink	call	setItem	self.localStorage	1	NONE	0	5246720	self.localStorage.setItem()
+sink	call	setItem	parent.localStorage	1	NONE	0	5246720	parent.localStorage.setItem()
+sink	call	setItem	top.localStorage	1	NONE	0	5246720	top.localStorage.setItem()
+sink	call	setItem	*.window.localStorage	1	NONE	0	5246720	window.localStorage.setItem()
+sink	call	setItem	*.self.localStorage	1	NONE	0	5246720	self.localStorage.setItem()
+sink	call	setItem	*.parent.localStorage	1	NONE	0	5246720	parent.localStorage.setItem()
+sink	call	setItem	*.top.localStorage	1	NONE	0	5246720	top.localStorage.setItem()
+sink	property	href	*		NONE	0	5246976	the 'href' property of a DOM element
+sink	property	src	*		NONE	0	5246976	the 'source' property of a DOM element
+sink	property	action	*		NONE	0	5246976	the 'action' property of a DOM element
+sink	property	domain	document		NONE	0	5247232	document.domain
+sink	property	search	*		QUERY_STRING	0	5247488	the 'search' property of a DOM element
+sink	call	setAttribute	*	1	NONE	0	5247488	the 'setAttribute()' function of a DOM element
+sink	property	text	*		NONE	0	5247488	the 'text' property of a DOM element
+sink	property	textContent	*		NONE	0	5247488	the 'textContent' property of a DOM element
+sink	property	innerText	*		NONE	0	5247488	the 'innerText' property of a DOM element
+sink	property	outerText	*		NONE	0	5247488	the 'outerText' property of a DOM element
+sink	property	value	*		NONE	0	5247488	the 'value' property of a DOM element
+sink	property	values	*		NONE	0	5247488	the 'values' property of a DOM element
+sink	property	name	*		NONE	0	5247488	the 'name' property of a DOM element
+sink	property	target	*		NONE	0	5247488	the 'target' property of a DOM element
+sink	property	method	*		NONE	0	5247488	the 'method' property of a DOM element
+sink	property	type	*		NONE	0	5247488	the 'type' property of a DOM element
+sink	property	backgroundImage	*		NONE	0	5247488	the 'backgroundImage' property of a DOM element
+sink	property	cssText	*		NONE	0	5247488	the 'cssText' property of a DOM element
+sink	property	codebase	*		NONE	0	5247488	the 'codebase' property of a DOM element
+sink	property	title	document		NONE	0	5247488	document.title
+sink	call	createHTMLDocument	document.implementation	0	NONE	0	5247488	document.implementation.createHTMLDocument()
+sink	call	pushState	history	2	URL	0	5247488	history.pushState()
+sink	call	pushState	*.history	2	URL	0	5247488	window.history.pushState()
+sink	call	replaceState	history	2	URL	0	5247488	history.replaceState()
+sink	call	replaceState	*.history	2	URL	0	5247488	window.history.replaceState()
+sink	call	text	*	0	NONE	0	5247488	the 'text()' function of JQuery
+sink	call	open		1	NONE	0	5247488	open()
+sink	call	open	window	1	NONE	0	5247488	window.open()
+sink	call	open		2	NONE	0	5247488	open()
+sink	call	open	window	2	NONE	0	5247488	window.open()
+preserver	call	unescape		0	NONE	1		
+preserver	call	decodeURI		0	NONE	1		
+preserver	call	decodeURIComponent		0	NONE	1		
+preserver	call	anchor	*	-1	NONE	1		
+preserver	call	big	*	-1	NONE	1		
+preserver	call	small	*	-1	NONE	1		
+preserver	call	blink	*	-1	NONE	1		
+preserver	call	bold	*	-1	NONE	1		
+preserver	call	fixed	*	-1	NONE	1		
+preserver	call	fontcolor	*	-1	NONE	1		
+preserver	call	fontsize	*	-1	NONE	1		
+preserver	call	italics	*	-1	NONE	1		
+preserver	call	link	*	-1	NONE	1		
+preserver	call	strike	*	-1	NONE	1		
+preserver	call	sub	*	-1	NONE	1		
+preserver	call	sup	*	-1	NONE	1		
+preserver	call	substring	*	-1	NONE	1		
+preserver	call	substr	*	-1	NONE	1		
+preserver	call	charAt	*	-1	NONE	1		
+preserver	call	match	*	-1	NONE	1		
+preserver	call	quote	*	-1	NONE	1		
+preserver	call	replace	*	-1	NONE	1		
+preserver	call	slice	*	-1	NONE	1		
+preserver	call	split	*	-1	NONE	1		
+preserver	call	replace	*	1	NONE	1		
+preserver	call	join	*	-1	NONE	1		
+preserver	call	splice	*	-1	NONE	1		
+preserver	call	parse	JSON	0	NONE	1		
+preserver	call	stringify	JSON	0	NONE	1		
+preserver	call	parseJSON	jQuery	0	NONE	1		
+preserver	call	parseJSON	\\$	0	NONE	1		
+preserver	call	evaluate	document	0	NONE	1		
+preserver	call	evaluate	*	0	NONE	1		
+preserver	call	parseXML	jQuery	0	NONE	1		
+preserver	call	parseXML	\\$	0	NONE	1		
+preserver	call	parseHTML	jQuery	0	NONE	1		
+preserver	call	parseHTML	\\$	0	NONE	1		
+preserver	call	concat	*	-1	NONE	0		
+preserver	call	concat	*	0	NONE	0		
+preserver	call	toLowerCase	*	-1	NONE	0		
+preserver	call	toLocaleUpperCase	*	-1	NONE	0		
+preserver	call	toUpperCase	*	-1	NONE	0		
+preserver	call	toLocaleLowerCase	*	-1	NONE	0		
+preserver	call	toLocaleString	*	-1	NONE	0		
+preserver	call	trimLeft	*	-1	NONE	0		
+preserver	call	trimRight	*	-1	NONE	0		
+preserver	call	toString	*	-1	NONE	0		
+preserver	call	repeat	*	-1	NONE	0		
+preserver	call	normalize	*	-1	NONE	0		
+preserver	call	trim	*	-1	NONE	0		
+preserver	call	valueOf	*	-1	NONE	0		

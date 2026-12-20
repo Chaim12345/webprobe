@@ -1,0 +1,10 @@
+POST /mr1 HTTP/1.1
+Host: 127.0.0.1:18765
+User-Agent: curl/8.23.0
+Accept: */*
+Proxy-Connection: Keep-Alive
+Content-Length: 9
+Content-Type: application/x-www-form-urlencoded
+Connection: close
+
+x=999&y=2

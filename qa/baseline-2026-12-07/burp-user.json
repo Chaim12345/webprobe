@@ -1,0 +1,14 @@
+{
+ "user_options": {
+  "misc": {
+   "api": {
+    "address": "",
+    "enabled": true,
+    "insecure_mode": true,
+    "keys": [],
+    "listen_mode": "loopback_only",
+    "port": 6570
+   }
+  }
+ }
+}

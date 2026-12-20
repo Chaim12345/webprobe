@@ -9,10 +9,14 @@
 //! Note: UI tree access and element-based interactions are handled via AT-SPI.
 
 use egui_mcp_protocol::{
-    FrameStats, LogEntry, MouseButton, PerfReport, ProtocolError, Request, Response,
-    default_socket_path, read_response, write_request,
+    FrameStats, LogEntry, MouseButton, PerfReport, ProtocolError, Request, Response, read_response,
+    write_request,
 };
 use std::path::{Path, PathBuf};
+
+/// Same resolver as `egui_mcp_client` (`vendor/socket_path.rs`).
+#[path = "../../socket_path.rs"]
+mod socket_path;
 use std::time::{Duration, Instant};
 use tokio::net::UnixStream;
 use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
@@ -96,8 +100,9 @@ pub struct IpcClient {
 impl IpcClient {
     /// Create a new IPC client with default socket path
     pub fn new() -> Self {
-        // Same rule as the client: EGUI_MCP_SOCKET picks the app's socket.
-        Self::with_socket_path(std::env::var_os("EGUI_MCP_SOCKET").map(PathBuf::from).unwrap_or_else(default_socket_path))
+        // Same rule as the client: EGUI_MCP_SOCKET, else
+        // `$XDG_RUNTIME_DIR/egui-mcp.sock`, else the private fallback.
+        Self::with_socket_path(socket_path::socket_path_from_env())
     }
 
     /// Create a new IPC client with a custom socket path

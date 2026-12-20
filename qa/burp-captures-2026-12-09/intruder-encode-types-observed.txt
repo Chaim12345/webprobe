@@ -1,0 +1,22 @@
+Burp Suite Professional v2026.7.3, isolated profile, Xvfb :92, 2026-12-09.
+Intruder Sniper attack on POST /two (x=§abc§) to a loopback echo server, Simple list payloads "abc" and "A z9'\"<",
+one payload processing rule: Encode > each constructed-string type. Payload column of the results table:
+
+Encode types listed (in order): URL-encode key characters; URL-encode all characters; URL-encode all characters (Unicode);
+HTML-encode key characters; HTML-encode all characters; HTML-encode all characters (numeric entities);
+HTML-encode all characters (hex entities); Base64-encode; Encode as ASCII hex; Convert to JavaScript constructed string;
+Convert to Microsoft SQL Server constructed string; Convert to Oracle constructed string; Convert to MySQL constructed string.
+
+Convert to JavaScript constructed string: abc -> String.fromCharCode(97,98,99); A z9'"< -> String.fromCharCode(65,32,122,57,39,34,60)
+Convert to Microsoft SQL Server constructed string: abc -> char(97)+char(98)+char(99); A z9'"< -> char(65)+char(32)+char(122)+char(57)+char(39)+char(34)+... (column truncated, same pattern)
+Convert to Oracle constructed string: abc -> chr(97)||chr(98)||chr(99); A z9'"< -> chr(65)||chr(32)||chr(122)||chr(57)||chr(39)||chr(34)||chr(60)
+Convert to MySQL constructed string: abc -> concat(char(97),char(98),char(99)); A z9'"< -> concat(char(65),char(32),char(122),char(57),char(39),char(34),char(... (truncated, same pattern)
+Codes are decimal; separators have no spaces.
+
+Additional Encode types (same session, payloads "a<&é" and "A z9'\""):
+- URL-encode all characters (Unicode): %u0061%u003c%u0026%u00e9 / %u0041%u0020%u007a%u0039%u0027%u0022
+- HTML-encode all characters: &#97;&lt;&amp;&#233; / &#65;&#32;&#122;&#57;&apos;&quot;
+- HTML-encode all characters (numeric entities): &#97;&#60;&#38;&#233; / &#65;&#32;&#122;&#57;&#39;&#34;
+- HTML-encode all characters (hex entities): &#x61;&#x3c;&#x26;&#xe9; / &#x41;&#x20;&#x7a;&#x39;&#x27;&#x22;
+Space is numeric (&#32;) in "HTML-encode all characters"; the named set is " & ' < > (the > entry is from
+Burp's entity table in the 2026.7.3 jar, the other four were observed).

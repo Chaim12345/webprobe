@@ -18,6 +18,11 @@ pub enum IpKind {
         index: usize,
         filename: Option<String>,
     },
+    /// The filename attribute of multipart/form-data part `index`
+    /// (Montoya PARAM_MULTIPART_ATTR): the point's value is the filename.
+    MultipartFilename {
+        index: usize,
+    },
     /// A cookie in the Cookie header (Zg6r.COOKIE).
     Cookie,
     /// A request header value (Zbg8.HEADER); added when absent (Referer).
@@ -56,6 +61,14 @@ pub enum IpKind {
     Base64 {
         url: bool,
     },
+    /// A string argument of a GraphQL document held by the parent (a JSON
+    /// `query` value or a `query` parameter): the literal's content, raw
+    /// range `start..end` inside its quotes. Always nested; the payload is
+    /// written GraphQL-escaped.
+    GraphqlArg {
+        start: usize,
+        end: usize,
+    },
 }
 
 /// Where a parameter-name point adds its `1=1` parameter (Zuq.Zp).
@@ -92,6 +105,35 @@ pub enum PointType {
     EntireBody,
     Base64,
     Base64Url,
+    MultipartAttr,
+}
+
+impl PointType {
+    /// The Montoya `AuditInsertionPointType` an extension sees for a point
+    /// of this type (#968), also the legacy `INS_` constant the sidecar maps
+    /// it to. Multipart part values are body parameters (Burp keeps
+    /// PARAM_MULTIPART_ATTR for attributes such as filename). A nested
+    /// Base64 point has no Montoya type and stays EXTENSION_PROVIDED.
+    pub fn montoya_type(self) -> &'static str {
+        match self {
+            PointType::UrlParam => "PARAM_URL",
+            PointType::BodyParamUrlEncoded | PointType::BodyParamMultipart => "PARAM_BODY",
+            PointType::Cookie => "PARAM_COOKIE",
+            PointType::XmlParam => "PARAM_XML",
+            PointType::XmlAttr => "PARAM_XML_ATTR",
+            PointType::PathFolder => "URL_PATH_FOLDER",
+            PointType::PathFilename => "URL_PATH_FILENAME",
+            PointType::JsonParam => "PARAM_JSON",
+            PointType::ParamNameUrl => "PARAM_NAME_URL",
+            PointType::ParamNameBodyUrlEncoded | PointType::ParamNameBodyMultipart => {
+                "PARAM_NAME_BODY"
+            }
+            PointType::Header => "HEADER",
+            PointType::EntireBody => "ENTIRE_BODY",
+            PointType::Base64 | PointType::Base64Url => "EXTENSION_PROVIDED",
+            PointType::MultipartAttr => "PARAM_MULTIPART_ATTR",
+        }
+    }
 }
 
 impl IpKind {
@@ -101,6 +143,7 @@ impl IpKind {
             IpKind::Body => PointType::BodyParamUrlEncoded,
             IpKind::Json(_) => PointType::JsonParam,
             IpKind::Multipart { .. } => PointType::BodyParamMultipart,
+            IpKind::MultipartFilename { .. } => PointType::MultipartAttr,
             IpKind::Cookie => PointType::Cookie,
             IpKind::Header => PointType::Header,
             IpKind::PathFolder(_) => PointType::PathFolder,
@@ -108,6 +151,9 @@ impl IpKind {
             IpKind::EntireBody => PointType::EntireBody,
             IpKind::XmlParam { .. } | IpKind::XmlTag { .. } => PointType::XmlParam,
             IpKind::XmlAttr { .. } => PointType::XmlAttr,
+            // Montoya has no GraphQL type; the argument sits in the JSON
+            // (or URL) value that holds the document.
+            IpKind::GraphqlArg { .. } => PointType::JsonParam,
             IpKind::ParamName(NameSite::Url | NameSite::PhpPathInfo) => PointType::ParamNameUrl,
             IpKind::ParamName(NameSite::Body) => PointType::ParamNameBodyUrlEncoded,
             IpKind::ParamName(NameSite::Multipart) => PointType::ParamNameBodyMultipart,
@@ -267,6 +313,13 @@ pub fn point_label(t: PointType, name: &str, value_form: bool, bold: bool) -> St
         .into(),
         PointType::Base64 => "Base64-decoded value".into(),
         PointType::Base64Url => "Base64Url-decoded value".into(),
+        PointType::MultipartAttr => {
+            if value_form {
+                format!("filename of the {n} multipart parameter")
+            } else {
+                format!("{n} multipart parameter filename")
+            }
+        }
     }
 }
 
@@ -278,12 +331,27 @@ pub fn describe_chain(chain: &[&InsertionPoint], value_form: bool, bold: bool) -
     let mut s = String::new();
     for i in (0..n).rev() {
         let t = chain[i].kind.point_type();
-        s.push_str(&point_label(
-            t,
-            &chain[i].name,
-            value_form && i == n - 1,
-            bold,
-        ));
+        if matches!(chain[i].kind, IpKind::GraphqlArg { .. }) {
+            // Not a Burp point type (its Montoya type is JSON parameter):
+            // named for what it is.
+            let name = if bold {
+                format!("<b>{}</b>", util::html_encode(&chain[i].name))
+            } else {
+                chain[i].name.clone()
+            };
+            s.push_str(&if value_form && i == n - 1 {
+                format!("value of the {name} GraphQL argument")
+            } else {
+                format!("{name} GraphQL argument")
+            });
+        } else {
+            s.push_str(&point_label(
+                t,
+                &chain[i].name,
+                value_form && i == n - 1,
+                bold,
+            ));
+        }
         if n > 1 && i > 0 {
             if matches!(t, PointType::Base64 | PointType::Base64Url) {
                 s.push_str(" of the ");
@@ -385,26 +453,323 @@ pub fn skipped_by_skip_all(p: &InsertionPoint) -> bool {
     p.chain().iter().any(|q| rule_hits(SKIP_ALL, q))
 }
 
+/// One rule of a scan configuration's ignored-insertion-point lists, as
+/// Burp writes it (`{"enabled", "parameter", "item", "match_type",
+/// "expression"}`): a configuration that sets
+/// `scanner.ignored_insertion_points.*` replaces the built-in lists above
+/// with its own rules (#1303; "Audit coverage - maximum" empties both).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParamRule {
+    pub enabled: bool,
+    /// `any_parameter`, `url_parameter`, `body_parameter`, `cookie`,
+    /// `xml_attribute`, `xml_element`, `json_parameter`, `http_header`,
+    /// `param_name`.
+    pub parameter: String,
+    /// `name` or `value`.
+    pub item: String,
+    /// `is`, `contains` or `matches_regex`.
+    pub match_type: String,
+    pub expression: String,
+}
+
+impl ParamRule {
+    /// A rule from Burp's JSON; `None` when a field is missing or of the
+    /// wrong type.
+    pub fn from_json(v: &serde_json::Value) -> Option<ParamRule> {
+        let text = |k: &str| {
+            v.get(k)
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        };
+        Some(ParamRule {
+            enabled: v
+                .get("enabled")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true),
+            parameter: text("parameter")?,
+            item: text("item").unwrap_or_else(|| "name".into()),
+            match_type: text("match_type")?,
+            expression: text("expression")?,
+        })
+    }
+
+    /// Every rule of a Burp list; entries that cannot be read are dropped.
+    pub fn list_from_json(v: &serde_json::Value) -> Option<Vec<ParamRule>> {
+        Some(
+            v.as_array()?
+                .iter()
+                .filter_map(ParamRule::from_json)
+                .collect(),
+        )
+    }
+
+    pub fn to_json(&self) -> serde_json::Value {
+        serde_json::json!({
+            "enabled": self.enabled,
+            "parameter": self.parameter,
+            "item": self.item,
+            "match_type": self.match_type,
+            "expression": self.expression,
+        })
+    }
+
+    fn param_matches(&self, t: PointType) -> bool {
+        match self.parameter.as_str() {
+            "any_parameter" | "any" => true,
+            "url_parameter" => t == PointType::UrlParam,
+            "body_parameter" => matches!(
+                t,
+                PointType::BodyParamUrlEncoded | PointType::BodyParamMultipart
+            ),
+            "cookie" => t == PointType::Cookie,
+            "xml_attribute" => t == PointType::XmlAttr,
+            "xml_element" => t == PointType::XmlParam,
+            "json_parameter" => t == PointType::JsonParam,
+            "http_header" => t == PointType::Header,
+            "param_name" => matches!(
+                t,
+                PointType::ParamNameUrl
+                    | PointType::ParamNameBodyUrlEncoded
+                    | PointType::ParamNameBodyMultipart
+            ),
+            _ => false,
+        }
+    }
+
+    /// Whether the rule matches `p` itself (burp.Zsc3.Ze): `is` ignores
+    /// case; `matches_regex` is a case-insensitive find, as Burp's
+    /// CASE_INSENSITIVE|DOTALL Matcher.find(); an invalid regex matches
+    /// nothing.
+    pub fn hits(&self, p: &InsertionPoint) -> bool {
+        if !self.enabled || !self.param_matches(p.kind.point_type()) {
+            return false;
+        }
+        let subject = if self.item == "value" {
+            p.decoded_value()
+        } else {
+            p.name.clone()
+        };
+        match self.match_type.as_str() {
+            "is" => subject.eq_ignore_ascii_case(&self.expression),
+            "contains" => subject
+                .to_ascii_lowercase()
+                .contains(&self.expression.to_ascii_lowercase()),
+            "matches_regex" => regex::RegexBuilder::new(&self.expression)
+                .case_insensitive(true)
+                .dot_matches_new_line(true)
+                .size_limit(1 << 20)
+                .build()
+                .is_ok_and(|r| r.is_match(&subject)),
+            _ => false,
+        }
+    }
+}
+
+/// [`skipped_by_skip_all`] with a configuration's own list in place of the
+/// built-in one when it has one.
+pub fn skipped_by_skip_all_with(p: &InsertionPoint, rules: Option<&[ParamRule]>) -> bool {
+    match rules {
+        None => skipped_by_skip_all(p),
+        Some(rules) => p.chain().iter().any(|q| rules.iter().any(|r| r.hits(q))),
+    }
+}
+
+impl InsertionPoint {
+    /// [`InsertionPoint::skips_server_side`] with a configuration's own
+    /// list in place of the built-in one when it has one.
+    pub fn skips_server_side_with(&self, rules: Option<&[ParamRule]>) -> bool {
+        match rules {
+            None => self.skips_server_side(),
+            Some(rules) => rules.iter().any(|r| r.hits(self)),
+        }
+    }
+}
+
 // ---------------------------------------------------------------- vetoes
 
-/// The scan configuration's insertion point type of a base point
-/// ([`crate::scan_config::INSERTION_TYPES`], burp.Zwez's Zick list); None
+/// One Burp insertion point type: what a project stores when the type is
+/// switched off, the Settings label, and Burp's own configuration key
+/// (`scanner.insertion_point_types.<burp>`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct InsertionType {
+    pub key: &'static str,
+    pub label: &'static str,
+    pub burp: &'static str,
+}
+
+/// Every insertion point type, in the order Burp's settings list them.
+/// This is the single table: the settings UI, the Burp configuration import
+/// and export, and [`insertion_type`] all read it.
+pub static INSERTION_TYPES: [InsertionType; 8] = [
+    InsertionType {
+        key: "url",
+        label: "URL parameter values",
+        burp: "insert_url_params",
+    },
+    InsertionType {
+        key: "body",
+        label: "Body parameter values",
+        burp: "insert_body_params",
+    },
+    InsertionType {
+        key: "cookie",
+        label: "Cookie parameter values",
+        burp: "insert_cookies",
+    },
+    InsertionType {
+        key: "param_name",
+        label: "Parameter name",
+        burp: "insert_param_name",
+    },
+    InsertionType {
+        key: "header",
+        label: "HTTP headers",
+        burp: "insert_http_headers",
+    },
+    InsertionType {
+        key: "entire_body",
+        label: "Entire body",
+        burp: "insert_entire_body",
+    },
+    InsertionType {
+        key: "folder",
+        label: "URL path folders",
+        burp: "insert_url_path_folders",
+    },
+    InsertionType {
+        key: "filename",
+        label: "URL path filename",
+        burp: "insert_url_path_filename",
+    },
+];
+
+/// The insertion point type of a base point (burp.Zwez's Zick list); None
 /// for kinds that only exist nested (Zick lets every nested point through).
-pub fn insertion_type(kind: &IpKind) -> Option<&'static str> {
-    match kind {
-        IpKind::Query => Some("url"),
+pub fn insertion_type(kind: &IpKind) -> Option<&'static InsertionType> {
+    let key = match kind {
+        IpKind::Query => "url",
         IpKind::Body
         | IpKind::Json(_)
         | IpKind::Multipart { .. }
+        | IpKind::MultipartFilename { .. }
         | IpKind::XmlParam { .. }
         | IpKind::XmlTag { .. }
-        | IpKind::XmlAttr { .. } => Some("body"),
-        IpKind::Cookie => Some("cookie"),
-        IpKind::Header => Some("header"),
-        IpKind::PathFolder(_) => Some("folder"),
-        IpKind::PathFilename(_) => Some("filename"),
-        IpKind::EntireBody => Some("entire_body"),
-        IpKind::ParamName(_) => Some("param_name"),
-        IpKind::Base64 { .. } => None,
+        | IpKind::XmlAttr { .. } => "body",
+        IpKind::Cookie => "cookie",
+        IpKind::Header => "header",
+        IpKind::PathFolder(_) => "folder",
+        IpKind::PathFilename(_) => "filename",
+        IpKind::EntireBody => "entire_body",
+        IpKind::ParamName(_) => "param_name",
+        IpKind::Base64 { .. } | IpKind::GraphqlArg { .. } => return None,
+    };
+    INSERTION_TYPES.iter().find(|t| t.key == key)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #968: every kind maps to a Montoya type name, and the names are ones
+    /// AuditInsertionPointType defines (montoya-api 2026.4).
+    #[test]
+    fn every_point_kind_has_its_montoya_type() {
+        let montoya = [
+            "PARAM_URL",
+            "PARAM_BODY",
+            "PARAM_COOKIE",
+            "PARAM_XML",
+            "PARAM_XML_ATTR",
+            "PARAM_MULTIPART_ATTR",
+            "PARAM_JSON",
+            "PARAM_AMF",
+            "HEADER",
+            "PARAM_NAME_URL",
+            "PARAM_NAME_BODY",
+            "ENTIRE_BODY",
+            "URL_PATH_FILENAME",
+            "URL_PATH_FOLDER",
+            "USER_PROVIDED",
+            "EXTENSION_PROVIDED",
+            "UNKNOWN",
+        ];
+        let cases = [
+            (IpKind::Query, "PARAM_URL"),
+            (IpKind::Body, "PARAM_BODY"),
+            (
+                IpKind::Multipart {
+                    index: 0,
+                    filename: None,
+                },
+                "PARAM_BODY",
+            ),
+            (
+                IpKind::MultipartFilename { index: 0 },
+                "PARAM_MULTIPART_ATTR",
+            ),
+            (IpKind::Cookie, "PARAM_COOKIE"),
+            (IpKind::Header, "HEADER"),
+            (IpKind::Json(vec!["a".into()]), "PARAM_JSON"),
+            (IpKind::XmlParam { start: 0, end: 0 }, "PARAM_XML"),
+            (IpKind::XmlTag { close: 0, end: 0 }, "PARAM_XML"),
+            (IpKind::XmlAttr { start: 0, end: 0 }, "PARAM_XML_ATTR"),
+            (IpKind::PathFolder(0), "URL_PATH_FOLDER"),
+            (IpKind::PathFilename(0), "URL_PATH_FILENAME"),
+            (IpKind::EntireBody, "ENTIRE_BODY"),
+            (IpKind::ParamName(NameSite::Url), "PARAM_NAME_URL"),
+            (IpKind::ParamName(NameSite::PhpPathInfo), "PARAM_NAME_URL"),
+            (IpKind::ParamName(NameSite::Body), "PARAM_NAME_BODY"),
+            (IpKind::ParamName(NameSite::Multipart), "PARAM_NAME_BODY"),
+            (IpKind::Base64 { url: false }, "EXTENSION_PROVIDED"),
+        ];
+        for (kind, want) in cases {
+            let got = kind.point_type().montoya_type();
+            assert_eq!(got, want, "{kind:?}");
+            assert!(montoya.contains(&got), "{got} is not a Montoya type");
+        }
+    }
+
+    #[test]
+    fn one_table_names_every_insertion_point_type() {
+        let mut keys = std::collections::BTreeSet::new();
+        let mut burp = std::collections::BTreeSet::new();
+        for t in &INSERTION_TYPES {
+            assert!(!t.key.is_empty());
+            assert!(!t.label.is_empty());
+            assert!(!t.burp.is_empty());
+            assert!(keys.insert(t.key), "duplicate key {}", t.key);
+            assert!(burp.insert(t.burp), "duplicate Burp key {}", t.burp);
+        }
+        assert_eq!(keys.len(), 8);
+    }
+
+    #[test]
+    fn every_keyed_kind_resolves_to_its_table_entry() {
+        let kinds = [
+            IpKind::Query,
+            IpKind::Body,
+            IpKind::Json(vec!["a".into()]),
+            IpKind::Multipart {
+                index: 0,
+                filename: None,
+            },
+            IpKind::XmlParam { start: 0, end: 1 },
+            IpKind::XmlTag { close: 0, end: 1 },
+            IpKind::XmlAttr { start: 0, end: 1 },
+            IpKind::Cookie,
+            IpKind::Header,
+            IpKind::PathFolder(1),
+            IpKind::PathFilename(1),
+            IpKind::EntireBody,
+            IpKind::ParamName(NameSite::Url),
+        ];
+        for kind in &kinds {
+            let t = insertion_type(kind).expect("keyed kind");
+            assert!(
+                INSERTION_TYPES.iter().any(|x| std::ptr::eq(x, t)),
+                "{kind:?} is not in the table"
+            );
+        }
+        assert!(insertion_type(&IpKind::Base64 { url: false }).is_none());
     }
 }

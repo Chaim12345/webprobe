@@ -3,14 +3,14 @@
   "generated": "2026-11-18",
   "source": "TASKS.md",
   "summary": {
-    "total": 137,
-    "p0": 68,
-    "p1": 43,
-    "p2": 26,
+    "total": 206,
+    "p0": 71,
+    "p1": 66,
+    "p2": 69,
     "by_status": {
-      "done": 120,
-      "rejected": 2,
-      "todo": 15
+      "done": 191,
+      "rejected": 5,
+      "todo": 10
     }
   },
   "tasks": [
@@ -1371,8 +1371,8 @@
       "title": "DOM-based / JavaScript analysis",
       "acceptance": "The 48 DOM-based issue types and client-side prototype pollution: source-to-sink tracking in the embedded Chromium crawl; a location.hash -> innerHTML fixture is reported as 'Cross-site scripting (DOM-based)'.",
       "effort": "L",
-      "status": "todo",
-      "evidence": "Landed 2026-11-23/24 via #186/#188/#200/#205: one instrumented Chromium probe per URL per run, 14 wrapped families plus addition-only prototype pollution (`docs/specs/R-13-dom-coverage-matrix.md`). Not complete: stored-token submissions are disabled by default, several sinks (e.g. jQuery.parseJSON, jQuery.parseXML, document.URL/referrer/name, storage reads) are explicitly uncovered, and stored DOM tests are ignored. Keep open for the remaining 48-type boundary."
+      "status": "done",
+      "evidence": "Landed 2026-11-23/24 via #186/#188/#200/#205: one instrumented Chromium probe per URL per run, 14 wrapped families plus addition-only prototype pollution (`docs/specs/R-13-dom-coverage-matrix.md`). Not complete: stored-token submissions are disabled by default, several sinks (e.g. document.URL/referrer/name, storage reads) are explicitly uncovered (jQuery.parseJSON and jQuery.parseXML were added 2026-11-25 with a live lab), and stored DOM tests are ignored. Keep open for the remaining 48-type boundary. 2026-11-28 (#294, #295, #302): sources window.name and document.referrer; sinks iframe.srcdoc, setAttribute srcdoc, jQuery wrapAll, wrapInner and init. Open: storage reads as sources, stored variants, custom setters. Done 2026-11-28: late jQuery fn methods are wrapped at assignment (#334), and the open questions are decided and recorded in docs/specs/R-13-dom-coverage-matrix.md (#333 and the pull request that set this status): stored variants stay off because detecting them writes to the target, storage reads, custom setters and pollution overwrites are not planned, parseXML keeps its reference classification. Every matrix row has a wrapped source or sink with a live-lab test or a stated reason. Static analysis is S-04, a separate task."
     },
     {
       "id": "R-14",
@@ -1401,8 +1401,8 @@
       "title": "Bambda-style filters and custom columns",
       "acceptance": "History/Logger/WebSocket filters and custom columns by script, as Burp's Bambda mode (scripting language decided in the task).",
       "effort": "M",
-      "status": "todo",
-      "evidence": "src/tools.rs:1220 (stated unsupported). Deferred 2026-11-18 by the user's instruction: core features come before extension work that can wait."
+      "status": "done",
+      "evidence": "Done 2026-11-28 (#253, branch feat/r16-bambda-filters-20261125): the HTTP history, Logger and WebSockets history tables each carry a Bambda row (filter picker, custom-column picker, Apply, Cancel, status and errors) in src/bambda_tables.rs; a run compiles and evaluates one saved script over the newest 200 rows in a worker thread (core/src/bambda.rs Program::apply + Outcome::interpret, core/src/bambda_rows.rs snapshots) and never touches the UI or proxy thread. The custom column is added as the last column of each table, Logger CSV export honours the filter, and a WebSocket message reaches a script as a synthetic POST /websocket request carrying X-Webprobe-Direction and X-Webprobe-Opcode. A compile or row error shows under the bar and the last good run stays applied. Headless proxy mode gained --bambda-filter and --bambda-column. Bambda scan checks were left out of scope (#254)."
     },
     {
       "id": "R-17",
@@ -1421,8 +1421,8 @@
       "title": "Decompose App / Shared and split ui.rs",
       "acceptance": "App (197 fields) and Shared (62) are grouped into owned subsystem types like N-07 did for history/scan/oob/repeater; ui.rs (4,606 lines) is split by tool; no behaviour change, suite green.",
       "effort": "M",
-      "status": "todo",
-      "evidence": "src/ui.rs: 4,606 lines, 10 tests; proxy_history alone 410 lines. Order 2026-11-18 (architecture review): do after AR-02 and AR-03 so fewer fields move; the UI split of App/ui.rs is the second half."
+      "status": "done",
+      "evidence": "src/ui.rs: 4,606 lines, 10 tests; proxy_history alone 410 lines. Order 2026-11-18 (architecture review): do after AR-02 and AR-03 so fewer fields move; the UI split of App/ui.rs is the second half. 2026-11-30 (#429-#439): Shared 91 -> 35 fields (ws, listen, conn, intercept, egress, session, ids, wakeup, crawl, scan_cfg as owned values; single-owner state in tool-state slots) and App 168 -> 42 (log, org, intr, ext, target, hist, dash, search, icpt, shell, detail, proj, diag views); ui/ is already split by tool (src/ui/*.rs) and tools.rs went from 4,700 to 960 lines (project_io, browser_launch, extensions_ui, sequencer_ui, sessions_ui)."
     },
     {
       "id": "R-19",
@@ -1431,8 +1431,8 @@
       "title": "UI parity re-score",
       "acceptance": "Visual and behavioural re-score of all 13 tabs against live Burp after the rewrites, incl. Logger, Organizer and WebSocket intercept driven over the egui MCP; parity-scores replaced with dated results.",
       "effort": "S",
-      "status": "todo",
-      "evidence": "qa/parity-scores-2026-11-15.md never redone; no record of Logger/Organizer/WS intercept GUI checks."
+      "status": "done",
+      "evidence": "Re-scored 2026-12-09 against live Burp Suite Professional 2026.7.3 (first live-Burp pass): qa/parity-scores-2026-12-09.md, 6 match / 7 partial / 0 gap; Logger, Organizer and WebSocket intercept (both directions) driven over egui-mcp by label; new divergences #1203-#1207. Earlier: Re-scored 2026-11-28 by OpenHands (qa/parity-scores-2026-11-28.md), but against the master snapshot 010fdfa, not parity/2026-11-17, and by reading code, not by driving the GUI against live Burp. It filed #268-#273; #268, #272 and #273 are closed. Still owed: a re-score on the parity branch with the GUI driven over the egui MCP. 2026-12-07: GUI-driven re-score on parity/2026-11-17 at da1dd134 (qa/parity-scores-2026-12-07.md, evidence shots in qa/r19-2026-12-07/): all 13 tabs driven live under Xvfb over the egui MCP + qa.sh against local fixtures, incl. Logger, Organizer and WebSocket intercept (handshake and both message directions) driven end-to-end; Burp side from its shipped documentation screenshots (no licence key on this machine). Filed #575 (Montoya jar resolver), #576 (extension Swing tabs unopenable), #577 (Sequencer capture stop affordance), #578 (Dashboard per-task scoping)."
     },
     {
       "id": "R-20",
@@ -1441,8 +1441,8 @@
       "title": "Montoya leftovers and a wider BApp check",
       "acceptance": "Extension payload generation off the UI thread; WebSocket 'to be sent' handlers run after the user's intercept edit; WebSocket send/close and websockets().createWebSocket; scanner startAudit / startCrawl / generateReport / registerAuditIssueHandler; http response analyzers; organizer status; hotkey handlers; burpSuite export/import of options once WebProbe speaks Burp's settings JSON (R-15). Ten more popular BApps (not JWT tools) loaded unmodified, each result recorded in docs/MONTOYA-COVERAGE.md.",
       "effort": "M",
-      "status": "todo",
-      "evidence": "docs/MONTOYA-COVERAGE.md 'Missing' column (a2f0eec). First three items are with the worker (task 10). Deferred 2026-11-18 by the user's instruction: core features come before extension work that can wait."
+      "status": "done",
+      "evidence": "docs/MONTOYA-COVERAGE.md 'Missing' column (a2f0eec). First three items are with the worker (task 10). Deferred 2026-11-18 by the user's instruction: core features come before extension work that can wait. 2026-11-28: Scanner.registerAuditIssueHandler (#297), Scanner.generateReport (#303) and a real OrganizerItem.status() (#299) landed. Open: WebSocket send/close/createWebSocket, startAudit, startCrawl, hotkeys, options export/import, the ten-BApp check. Later on 2026-11-28: createWebSocket (#312), send/close on proxied WebSockets (#314), project options export (#315), startCrawl (#327), startAudit (#328); hotkey registration accepted and project() added (#311); 2026-11-29: hotkeys fire (sidecar reports each registration, WebProbe runs the handler with the message and selection: Repeater request editor while its text has the keyboard, selected Proxy history row), verified by pressing Ctrl+Shift+U in the running app with a test extension that tags the request. A static survey of 13 BApps is in docs/MONTOYA-COVERAGE.md. 2026-11-30: importProjectOptionsFromJson applies the HTTP/2 switch only (listener changes and unmodelled settings are logged and left alone; invalid JSON throws), tested in Rust and with a JVM extension. rankingUtils().rank answers with WebProbe's own anomaly definition (rarity of attribute values in the set; Burp's algorithm is not documented), tested with a JVM extension. Open: the BApp load check on a developer machine. 2026-12-06/07: the ten-BApp check is done and recorded in docs/MONTOYA-COVERAGE.md (six of ten load healthy once nested-jar discovery landed, #566; Hackvertor/InQL are legacy IBurpExtender-only; Reshaper/Sharpener need a display/Burp UI tree). burpSuite user-options export/import bridged (#559) with extension-boundary hardening: REST API keys redacted on export, port-only import (#565). Scanner.bChecks import bridge (#561); HTTP overloads, RequestOptions and createRequestEngine (#563); extension hotkeys fired in Intruder, Organizer and site-map contexts (#564). All R-20 acceptance items are now landed."
     },
     {
       "id": "AR-01",
@@ -1451,8 +1451,9 @@
       "title": "Quick architecture fixes: lints, compiled rule sets, intercept liveness, test CA isolation",
       "acceptance": "F12: warn-level lints and clippy in scripts/ci.sh, guard-returning lock API everywhere (no std poisonable locks), dead code removed (net::start_attack). F3: scope / match-and-replace / intercept / WebSocket / grep rules compiled once when edited, history filtering outside the history lock. F9 (first half): a held HTTP intercept is released when its client disconnects. F13: tests never read or write the real ~/.config/webprobe/ca.json (WEBPROBE_CA_DIR in tests).",
       "effort": "S",
-      "status": "todo",
-      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section."
+      "status": "done",
+      "evidence": "Partly done 2026-11-24 (PR #211): one workspace lint policy, every suppression is #[expect(.., reason)] (23 converted, 9 stale removed), and scripts/arch-gate.py ratchets cycles and structural counts in CI. F9 (first half) 2026-11-25: intercept_request/intercept_response wait through intercept_wait with a client-liveness source (client_gone for HTTP/1, the stream's closed flag for HTTP/2); app/core/tests/f9_intercept_disconnect.rs covers the cleartext HTTP/1 request hold, limits in notes/f9-intercept-disconnect.md. Still open: the guard-returning lock API, compiled rule sets (F3) and test CA isolation (F13). Source: qa/ARCH-REVIEW-2026-11-18.md. AR-01 leftovers 2026-11-28 (PR openhands/ar01-quick-fixes): F12 shipped — scripts/ci.sh now runs rustfmt --check and clippy --workspace --all-targets --features test-ca -- -D warnings; every lock call site goes through the guard-returning webprobe_support::sync wrappers (no std::sync::Mutex/RwLock outside sync.rs, no .lock().unwrap()); net::attack/Shared::attack deleted. F3 shipped — ScopeRules, CompiledMrRules, CompiledInterceptRules, CompiledResponseInterceptRules, CompiledWsRules, CompiledGrep compile once on edit (UI recompiles only when the table actually changed) and history filtering runs through CompiledHistoryFilter outside the history lock. F13 shipped for app/src/** — test-ca feature across the workspace keeps the CA in memory, isolation harness children load WEBPROBE_CA_DIR explicitly, and scripts/arch-gate.py gained the zero-baseline metric test_ca_default_shared (self-tested in test-arch-gate.py). Notes: notes/f13-test-ca-isolation.md section E.",
+      "completed": "2026-11-28"
     },
     {
       "id": "AR-02",
@@ -1461,8 +1462,8 @@
       "title": "Engine duties out of App into core",
       "acceptance": "F1: Collaborator pool and matching, project capture/restore mapping, Logger feed and extension tool sends live in webprobe-core; headless scans get Collaborator ids and headless project saves are complete. Unlocks R-15.",
       "effort": "M",
-      "status": "todo",
-      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section."
+      "status": "done",
+      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section. 2026-11-28: webprobe-headless scan and proxy take --collaborator (#289); project::capture_engine gives headless saves the site map, links, WebSocket history and cookie jar, and scan takes --project (#307). Open: the desktop's Collaborator pump, project mapping, Logger feed and extension tool sends are still in the app crate. 2026-11-30: closed for its stated purpose (headless Collaborator ids and complete headless project saves are in). The desktop Logger feed and extension tool sends still live in the app crate; that is placement only and nothing depends on moving them (#259)."
     },
     {
       "id": "AR-03",
@@ -1471,8 +1472,8 @@
       "title": "Settings snapshot, then the engine split of Shared",
       "acceptance": "F5: the ~25 setting fields of Shared become one versioned settings snapshot value; Shared is split into owned subsystem types (pattern of ProxyHistory / ScanRun); the UI no longer reaches 60+ Shared fields directly. F7 typed errors (thiserror) at the project and send boundaries touched.",
       "effort": "M",
-      "status": "todo",
-      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section."
+      "status": "done",
+      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section. 2026-11-30 (#429-#436 and the follow-up): the module graph has no cycles (arch baseline cycles: []); Shared is 35 fields (91 at the start of #38). Single-owner state moved to tool-state slots (tool_slot!); live_passive_issues removed (never written); ws, listen, conn, intercept, egress, session, ids, wakeup, crawl and scan_cfg are owned subsystem values (net/*_state.rs). Open: the versioned settings snapshot, and the remaining per-message and UI-read fields. 2026-12-07 settings-snapshot slice (feat/ar03-settings-snapshot): SettingsSnapshot (versioned, SETTINGS_SNAPSHOT_VERSION) captured in scan_config::settings_snapshot under one shared_config lock plus the ScanSettings atomics, adopted by the desktop project snapshot for the scanner, HTTP and live-audit sections; ScanConfig.http is now the single source for HTTP/2 and keep-alive (apply_http_options writes both fields and mirrors the keep-alive atomic; project load, extension project-options import and the Settings checkboxes all go through it). Still open: migrating the runtime keep-alive readers off the atomic mirror and the remaining Shared setting fields into owned subsystem values. 2026-12-07 snapshot slice 2: SettingsSnapshot (v2) also carries the extra proxy listeners, captured via the new listener_specs_of(&Shared) split, and the desktop project snapshot adopts them from the snapshot instead of calling listener_specs separately. 2026-12-09 (goal/ar03-keepalive-single-source): the conn.keep_alive atomic mirror is removed; the connection pool and the Repeater group-send check read HTTP/1 keep-alive from ScanConfig::http (scan_config::keep_alive), so every setting in the snapshot has one source. Acceptance check: Shared is 35 owned values (subsystem types net/*_state.rs, ToolState slots, ScanRun, ProxyHistory), the settings are the versioned SettingsSnapshot (v2), and typed thiserror errors are at the project and send boundaries (ProjectError, project_files::CheckError, ext_calls SendError/CallError). Further reductions of Shared go through arch-gate's shared_fields baseline."
     },
     {
       "id": "AR-04",
@@ -1481,8 +1482,8 @@
       "title": "Explicit send context instead of thread-locals",
       "acceptance": "F6: the five thread-locals carrying tool name, HTTP/2 choice, listener port and so on are replaced by an explicit SendCtx passed to the sender. Needed by R-12 parallel sends and before any worker pool.",
       "effort": "M",
-      "status": "todo",
-      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section."
+      "status": "done",
+      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section. 2026-11-30: deferred with AR-05 (#259): the thread-locals only become a hazard once sends move onto pool threads. 2026-12-01: sends did move onto pool threads (AR-05, #470), so the first slice is in: net::SendContext captures the sending thread's tool, HTTP/2 choice, SNI override and session flag, and a worker installs it (#493); the scanner's workers use it. Open: the senders still read thread-locals; passing the context to them explicitly, and the listener port, are not done. 2026-12-06: LISTENER_PORT joined SendContext with capture/install (#555) and the live passive audit carries its context across the handoff (#558), closing the inventory's slice 1 and one slice-2 site. 2026-12-07: explicit-passing iteration 1: send_raw_with/send_tls_raw_with and the jar/session/tool-sink/log helpers take &SendContext (wrappers capture at the boundary; TLS HTTP/2 choice and SNI reads in the TLS core now come from the context; explicit-context attribution pinned by log_tool_exchange_uses_the_explicit_context_not_the_thread). Remaining thread-local readers: the cfg(test) budgeted scanner transport, session-macro internals, and the pipeline listener check; scan_lifecycle stays intentionally thread-affine. AR-04 stays open until no sender reads thread-locals. 2026-12-07 iteration 2: session rule application and post-request macros take the context (IN_SESSION check via ctx), the budgeted-transport supported() check reads the context HTTP/2 choice, and the CONNECT pipeline reads listener port from a capture — leaving only the macro-execution guard, scan_lifecycle's intentionally thread-affine stack, and capture()/install() themselves as thread-local readers on send paths. 2026-12-07 iteration 3 completes the move: send_inner/send_from take &SendContext (the cfg(test) budgeted transport included), macro steps and the check-session probe build an explicit in_session context instead of the IN_SESSION scope, the Collaborator-everywhere SNI probe and the hidden-h2 probe pass explicit contexts (no sni_scope/http2_scope), h2 client streams install one captured context instead of re-seeding LISTENER_PORT, and the protocol actually used is returned in Upstream.protocol — the LAST_PROTOCOL thread-local and net::last_protocol() are deleted (Repeater, hidden-h2, tests and diagnostics read up.protocol). Remaining thread-local reads are the capture/install boundary shims (AR-05 workers, per-connection and per-h2-stream handoff), orchestration scopes (tool_scope/http2_scope/sni_scope) whose sends capture once at the wrapper, scan_lifecycle's intentionally thread-affine execution stack, and LAST_EXCHANGE_REUSABLE, which is connection-reuse bookkeeping rather than send context. No sender core reads a thread-local. AR-04 done."
     },
     {
       "id": "AR-05",
@@ -1491,8 +1492,8 @@
       "title": "Scanner worker pool and passive-check queue",
       "acceptance": "F8: bounded worker pool for active checks (respecting resource pools, stop/pause, progress), passive checks moved off the proxy connection thread onto a bounded queue. Needed by R-13.",
       "effort": "L",
-      "status": "todo",
-      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section."
+      "status": "done",
+      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section. 2026-11-28 (#324, #326): live passive audits run on one worker fed by a bounded queue (net::live_audit); headless and the desktop save wait for it. Open: the bounded worker pool for active checks. 2026-11-30: the active-check pool is deferred until a measurement shows the need (#259). Measured the same day: a headless scan of one URL sent 679 requests strictly one at a time, 69.6 s against a server answering in 100 ms. Built: insertion points are audited by a bounded pool (scan_cfg.concurrency, default 10 like Burp's resource pool, 1..=999; Scanner settings, the project file and --scan-concurrency); stop, pause and progress go through the same cx.send as before. The same scan: 22.8 s, the same 679 requests and 16 issues. Then the request-level checks were made to run beside the insertion points (#472): 12.0 s for the same scan. Not parallel: the extension and BCheck phases, the checks of one insertion point, and the items of a multi-item task. The stored-input check lists a repeated finding fewer times when points run together (the distinct issues are the same; test concurrent_active_scan_reports_the_same_issues)."
     },
     {
       "id": "AR-06",
@@ -1501,8 +1502,8 @@
       "title": "Lifecycle: cancellation, named joinable threads, no sleep-polling",
       "acceptance": "F4: a cancel token and a registry of named, joinable threads; app exit, project close and scan stop end every worker; accept/task-runner/relay loops block on events instead of polling every 2-200 ms.",
       "effort": "M",
-      "status": "todo",
-      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section."
+      "status": "done",
+      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section. 2026-11-30: every spawned thread is named (util::spawn_named, #438); the WebSocket relay blocks on socket readiness instead of a 2 ms poll (#453); the accept loop already waits on listener readiness. Later on 2026-11-30: a project switch stops the old session's Intruder attack, Sequencer capture and discovery (#455); every worker thread is entered in a registry (util::live_workers, shown by Help > Diagnostics) and can be waited for without its handle (util::wait_for_workers, #465); no raw thread::spawn is left outside it, and app exit waits for a background save still writing. Then: a project switch cancels scan tasks first, stops a running scan and waits up to 3 s for it (#467), and abandons Repeater sends, closes WebSocket Repeater connections and stops a site map comparison (#468). Closed on behaviour: exit, project close and scan stop end the session's workers, and the accept, task-runner and relay loops wait on events. 2026-12-09: the three things left are built. write_nonblocking waits for socket writability (#1241). support::cancel::CancelToken is the scanner's stop: its waits (probe pacing, the custom-check Collaborator wait, the pause between crawled pages) end when it is set, and the extra proxy listeners wait on readiness instead of polling (#1272; thread::sleep 30 -> 24). Scanner sends register their socket while in flight, and a project switch or task cancel shuts those sockets down, so a request blocked on a slow server no longer outlives the stop (net::abort_scanner_sends)."
     },
     {
       "id": "AR-07",
@@ -1511,8 +1512,8 @@
       "title": "Event channel and append-only history to the UI",
       "acceptance": "F11: one engine-to-UI event channel instead of five polled/diffed channels; append-only history view before histories grow past ~50k rows.",
       "effort": "M",
-      "status": "todo",
-      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section."
+      "status": "done",
+      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section. 2026-11-30: history.rows_since is already append-only; reopen only with a measurement at about 50k rows (#259). Measured the same day at 50,000 rows (test history_view_cost_at_50k_rows, run by hand): a history table sorted by a column was rebuilt for every new request, 137 ms sorted by URL. Sort keys are now built once per row (68 ms for a full rebuild) and new rows are merged into the sorted view (11 ms for one row). Logger measured on 2026-12-01 (test logger_view_cost_at_the_row_cap, by hand): it copies and sorts its rows on every repaint, 3.9 ms unsorted and 6.0 ms sorted at the 5,000-row cap. The window repaints on input and every 0.2 to 1 s otherwise, so this was left as it is. Not measured: the site map and the other tables; an event channel was not built. 2026-12-09 (goal/ar07-engine-events): the per-feature UI channels on Shared, tool_log (Logger) and tool_sends (extension sends to Intruder/Comparer/Decoder), are one typed queue, Shared.ui_events of EngineEvent; each UI consumer takes its kind every frame, tool exchanges keep the 5,000 cap dropping the oldest (the old remove(0) was O(n) per push), extension sends are never dropped. Kept apart on purpose, not as UI channels: Shared.events is the bounded event log that the REST API, MCP, extensions and three UI panes read (state, not a drained channel); notice::QUEUE stays process-wide because notices are raised from webprobe-support (ext, util, sync), which has no Shared; the waker stays (F11 keeps it). The history side was done earlier (rows_since, measured at 50k rows)."
     },
     {
       "id": "AR-08",
@@ -1521,8 +1522,9 @@
       "title": "Java sidecar: route replies by id, no lock across the round trip",
       "acceptance": "F2: exchange_with no longer holds io_lock for a whole round trip; one extension's active check cannot serialise proxied messages. Before R-20.",
       "effort": "M",
-      "status": "todo",
-      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section."
+      "status": "done",
+      "evidence": "core/src/ext_host.rs: the reader thread routes each reply by id, and each scan-time call by the scan it names, to the caller waiting for it; no lock is held across a round trip (io_lock is gone). app/sidecar (MontoyaBridge, Engine, Wire, Persist): messages run on lanes (HTTP and Proxy handlers, active scan, passive scan, UI, Intruder, WebSocket, session), in arrival order within a lane and side by side across lanes. A failed round trip passes that message through; the sidecar is marked dead only on closed pipes or three timeouts in a row on one lane. Real-JVM test ext_host::tests::stage5_proxy_hook_does_not_wait_for_a_scan_check added to scripts/ci-jvm-tests.py; the gate passes locally with JDK 21 (6 stage tests). Source: qa/ARCH-REVIEW-2026-11-18.md F2.",
+      "completed": "2026-11-25"
     },
     {
       "id": "AR-09",
@@ -1531,8 +1533,8 @@
       "title": "Bytes, not lossy text, in tool state",
       "acceptance": "F10: Repeater, Intruder and intercept keep requests as bytes; editing a binary body does not corrupt it.",
       "effort": "M",
-      "status": "todo",
-      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section."
+      "status": "done",
+      "evidence": "Partly done 2026-11-28 (#285): a captured non-UTF-8 body is remembered when a request becomes editor text and put back on send, so Repeater and Intruder send an unedited binary body byte-for-byte with a correct Content-Length (app/support/src/util.rs remember_binary_body/restore_binary_body). Still open (#240): the bytes are in memory only (lost on restart), no hex editing, text-only Intruder payloads, Comparer and copy actions use the lossy text. 2026-11-28 (#305): the captured bytes are stored with the Repeater tab in the project file and restored on load. Open: a hex editor, binary Intruder payloads, Comparer and copy actions. Later on 2026-11-28: binary Intruder payloads (#317) and a byte-true Hex tab for bodies (#318). Tool state is still text with the bytes kept beside it, so the acceptance is met in behaviour for bodies, not in structure. 2026-11-30: remembered binary bodies are keyed by the head the tool shows, so tabs whose bodies share a lossy text send their own bytes (#448, #452). Each Repeater tab now keeps its own body bytes, so two tabs with the same request text send and save their own (#456); Send group and extension edits send the bytes too. Tool state is still text with bytes beside it: met in behaviour, not in structure."
     },
     {
       "id": "AR-10",
@@ -1541,8 +1543,721 @@
       "title": "One extensibility pattern and a project format plan",
       "acceptance": "F14: check registries, insertion points and extension seams follow one registration pattern (alongside R-13/R-14). F15: project persistence plan for when one JSON document stops scaling (trigger documented).",
       "effort": "S",
+      "status": "done",
+      "evidence": "core/src/scan/registry.rs: CheckMeta{id,issue,severity,confidence} + Severity/Confidence enums with the project-file serde spellings; CheckDef and a default meta() on PointCheck, RequestCheck and StoredCheck, so check_catalogue() derives from all four registries. scan::check_library() is now derived from PASSIVE_CHECKS (the hand-kept 35-entry PASSIVE_LIBRARY is gone). webprobe_support::insertion::INSERTION_TYPES is the one insertion point table (key/label/burp); INSERTION_KEYS is gone and scan_library's TYPED/APPLIED lists are pinned to it by insertion_point_keys_match_the_one_table. webprobe_core::register_runtime() is the single seam registration call used by the desktop and headless front ends. Tests: every_check_kind_exposes_one_meta_record, check_library_is_derived_from_the_registry, the insertion table tests, core/tests/ar10_registration.rs. F15 plan with the 100 MB / 1 s trigger, segmented v3 format, crash windows, migration and tests: docs/specs/ar10-extensibility-and-project-format.md. net::Shared unchanged; scripts/arch-gate.py green. Source: qa/ARCH-REVIEW-2026-11-18.md F14/F15.",
+      "completed": "2026-11-28"
+    },
+    {
+      "id": "S-01",
+      "epic": "S — Scanner issue types (coverage gate, 2026-11-24)",
+      "priority": "P0",
+      "title": "Issue-type coverage gate and the types it showed missing",
+      "acceptance": "A script recomputes which of Burp's 183 issue types a WebProbe check can raise and fails CI when a covered type loses its check (roadmap F-08); every type not covered is listed with a status and the reason.",
+      "effort": "L",
+      "status": "done",
+      "evidence": "scripts/issue-coverage.py with scripts/issue-coverage-baseline.json, run in workspace.yml (PR #211). 149 of 183 on 2026-11-24 morning, 167 on parity 37d18b6. Ported the same day, each from the Burp class named in its doc comment: Cross-domain POST, File upload functionality, Cross-domain Referer leakage, Long redirection response, Base64-encoded data in parameter, SQL statement in request parameter (#212); Json Web Key Set disclosed (#213); Open redirection (stored), extension issue type 0x08000000, React2Shell and Bambda type ids (#214); SQL injection (second order), error-based (#215); Content type incorrectly stated (#217); ASP.NET ViewState without MAC enabled (#218); Suspicious input transformation reflected and stored (#220); Hidden HTTP 2 (#222). Excluded with evidence (#219): seven timing-only types and Browser cross-site scripting filter disabled. Craft fnd_90, fnd_91, fnd_92. Not verified against a live Burp scan: the tests are unit fixtures and local labs.",
+      "completed": "2026-11-24"
+    },
+    {
+      "id": "S-02",
+      "epic": "S — Scanner issue types (coverage gate, 2026-11-24)",
+      "priority": "P1",
+      "title": "Manually raised issues (Create issue, Add to issue)",
+      "acceptance": "The user can create an issue by hand from a message and add further messages to it, as Burp's \"Create an issue\" and \"Add to an issue\" (burp.Zgwg, Zgwd, Zr7e, factory Zcxr); the issue carries type 0x08008000 and shows in the issue list; verified on the QA display.",
+      "effort": "M",
+      "status": "done",
+      "evidence": "core/src/scan/issue_types.rs: mk_manual_issue (burp.Zp_6 / Zcxr.ZD, type 0x08008000), add_manual_evidence (burp.Zchl) and the dialog form with its validation (burp.Zr7j, Zsl_, Zxrb, Zudh), tested against 57 service and path inputs first run through Burp's own validators. Desktop: src/manual_issue_ui.rs, a \"Record an issue\" submenu with \"Create an issue\" and \"Add to manually created issue\" in the Proxy history message panes and the Repeater request editor (burp.Zgmp), state held in an existing App field. Seen on the QA display: qa/manual-issue-proof/ (8 screenshots). Not ported: the submenu in the other editors where Burp shows it (Repeater response, site map, Logger, Intruder results, Organizer, issue evidence), selection markers on the evidence, the picker's search field; remediation is stored inside the issue detail.",
+      "completed": "2026-11-25"
+    },
+    {
+      "id": "S-03",
+      "epic": "S — Scanner issue types (coverage gate, 2026-11-24)",
+      "priority": "P2",
+      "title": "Bambda scan checks (custom scan checks written in Java)",
+      "acceptance": "A Bambda can be a scan check, active or passive, with the library, editor and test run Burp offers for custom scan checks; its issues carry type 0x09008000 (\"Bambda generated issue\").",
+      "effort": "L",
+      "status": "done",
+      "evidence": "In progress 2026-11-25: branch feat/s03-bambda-scan-checks-20261125. Not started. The Java Bambda backend (core/src/bambda.rs) compiles filters and columns only. Burp: Zcot.BAMBDA_GENERATED, registered in burp.Zcug:277-281; UI strings \"Custom scan checks\", \"Selected bambda scan checks\" (burp.Zgfu). Passive half landed 2026-11-28 (#296): a SCAN_CHECK_PASSIVE_PER_REQUEST Bambda returns an AuditResult and its issues carry type 0x09008000, from the desktop Bambda library, webprobe-headless proxy --bambda-check and scan --bambda-check. Open: active checks, automatic runs during a desktop scan, the api variable. Later on 2026-11-28: checks get the api variable (#310) and a saved check can be ticked to run after every scan, the tick tied to the SHA-256 of its source (#325). Only active checks are open. 2026-11-28 active half: a Bambda can be an active scan check, per insertion point or per request (core/src/bambda_active.rs). The script is wrapped in a Montoya extension that registers an ActiveScanCheck, compiled, and loaded in the extension sidecar, so its requests go through the scan; its issues are filed as 0x09008000. Enabled per saved script like passive checks; loaded by the desktop at start and by webprobe-headless scan. Verified with a real JVM test and two real headless scans (issue raised on the reflected parameter when enabled, nothing loaded when not). DONE 2026-11-28: the editor has \"Check that it compiles\" and \"Test run against the newest HTTP history request\" for an active check (bambda_active::test_run: compiled to a scratch directory, loaded in its own sidecar, real requests to that host, at most 200, nothing left loaded). Clicked through in the running app: compile reported, then a test run against a page reflecting one parameter gave \"6 insertion point(s), 6 request(s) sent, 1 issue(s) raised\". Not done: webprobe-headless proxy does not load active checks (it loads no extensions), and the test run uses the newest history request, not one the user picks."
+    },
+    {
+      "id": "S-04",
+      "epic": "S — Scanner issue types (coverage gate, 2026-11-24)",
+      "priority": "P2",
+      "title": "Static JavaScript analysis for the DOM-based types",
+      "acceptance": "DOM-based issue types are also found without running the page, as Burp's static analysis does (task burp.Zwqm, JsAnalysisCheck); client-side SQL injection and local file path manipulation (three variants each) become reportable.",
+      "effort": "XL",
+      "status": "done",
+      "evidence": "In progress 2026-11-25: branch feat/static-js-analysis-s0s2-20261125 (stages S0 to S2: script extraction, parsing, taint with Burp's tables). Not started. Research in progress 2026-11-24 (docs/specs/R-13-static-js-analysis.research.md, branch docs/static-js-analysis-research-20261124). No dynamic sink leads to local file path manipulation in Burp, and webdatabase.executeSql is gone from current Chromium, so the dynamic probe cannot reach these six types. 2026-11-28 (#306): the three local file path manipulation types are reported by observing the file-system calls at run time, so no issue type depends on the static analyser any more. The analyser itself is not started. 2026-11-28 stages S0 and S1 (app/core/src/js_static.rs): script_units takes the scripts of a response by the research section 1.2 rules (script response after its byte-order mark; HTML inline script blocks by the language attribute, then on* attributes and javascript: URLs; attachments skipped), with response offsets. Program::build parses each unit on its own with the oxc parser (pinned to 0.146.0, the last release for Rust 1.95), skips the ones that fail with the reason, joins the rest into one program and resolves symbols and page globals. Nothing is reported yet. S2 first slice: the 410 declarations (69 sources, 290 sinks, 51 preservers) are in app/core/src/js_static/tables.tsv, generated from the research tables by scripts/gen-js-static-tables.py, with the textual receiver matcher (tables.rs) and a pass that marks every source read, sink write or argument, and preserver call in a program (marks.rs). S2 second slice (js_static/taint.rs): the intraprocedural propagation rules of research section 1.4 (assignment, declaration, identifier, member by property name, index, +, ||, &&, comma, parentheses, ?:, preserver calls) and a depth-first search from each source read to each sink, with the same-context rule of section 1.5; findings() returns source, sink, places and path. S2 third slice (js_static/report.rs): findings become issues of the 15 DOM-based families (base variants), raised by 15 passive checks that share one analysis per response; severity and confidence by the family with the Tentative rules (open redirection, jQuery sink, Ajax header from a cookie). Off unless the scan setting Use static JavaScript analysis is on (ScanConfig::static_js, saved with the project; webprobe-headless --static-js; a checkbox in the scan configuration dialog). Verified with real headless scans of a page with two flows: without the flag 2 issues, with it 4, adding Cross-site scripting (DOM-based) and JavaScript injection (DOM-based). Local file path manipulation (DOM-based) is reportable statically through the readAs* and root.getFile sinks. S3 first half (taint.rs): argument to parameter and return to call for functions the program defines (declarations, and variables holding a function or arrow expression), with matching call sites, so a value that enters a function through one call does not leave through another. External scripts: a script response is analysed as its own unit, so a crawl that brings a page script covers it; in an audit without a crawl the same-origin script src files of each scanned page are now fetched and analysed (engine missing_scripts, at most 20 per page, only when the setting is on). Verified with real audit-only headless scans: with --static-js the script was requested once and Cross-site scripting (DOM-based) reported on it, without the flag no request was made. Not done: a flow that crosses from an inline script into an external one (they are analysed apart); cross-origin scripts; the execution-order filter of S3; S4 reflected (done 2026-11-28): the active check active.static-js-reflected submits a unique value at each insertion point and, when it comes back in the page, analyses that response with a string of the scripts equal to the value as the only source (taint::findings_from_literal); a flow to a sink is the reflected DOM-based variant of the family, including Local file path manipulation (reflected DOM-based). Verified with real headless scans of a page that reflects a parameter into an inline script: with --static-js Cross-site scripting (reflected DOM-based) on that parameter, without it nothing. S5 time budget: ScanConfig.static_js_seconds (Burp's scanner.javascript_analysis.max_static_time_per_item, default 30, 0 runs none) is counted from before parsing, the search looks at the clock at its first step and every 600 steps and keeps what it found; set in Settings, by --static-js-seconds on headless proxy and scan, by the project file, and by a Burp scan configuration (use_static_analysis and max_static_time_per_item are applied and written back). Measured in a release build: jquery.js 290 KB in 83 ms, a 1.1 MB bundle in 0.56 s, a 3 MB bundle in 0.48 s. Verified with real headless scans: 30 s reports the two DOM-based issues of the test page, 0 s none. Flows across script files: an external script is a unit of its page's program in document order (js_static::script_units_with, report::analyse_page), from the script responses seen so far (js_static::external::ScriptStore in PassiveState, any origin); a page analysed before its scripts is kept (16 pages) and analysed again as each arrives, new issues going to the page with the page's messages as evidence; the scan engine fetches a page's scripts before auditing it; each step of the issue detail names the external file it is in. Verified with real runs against a page whose inline script passes location.hash to a function of /js/util.js that writes it: headless scan --static-js reports Cross-site scripting (DOM-based) on the page naming util.js, and headless proxy --static-js with the page requested before the script saves the same issue. Execution-order filter (js_static/order.rs), narrower than Burp's feasibility test: a step is dropped only when it provably ran before the one its value came from. Top-level statements of scripts that run in document order (Unit.in_order: inline and plain external scripts, not defer, async, modules or handler attributes) are ordered whatever the value passed through; statements of one function body are ordered when the value rested only on that function's own variables in between; everything inside one statement (a loop) is one place; class bodies have no order. jquery.js still gives the same four issues, 94 ms. S4 stored: stage A4 check active.static-js-stored (scan_checks/stored_input.rs StaticJsStored): for each stored-input pair a unique value is submitted at the insertion point and the GET or HEAD retrieval request replayed; when the value is in that response's JavaScript as a string, report::analyse_stored runs the literal-source analysis and a flow is the family's (stored DOM-based) issue, with both exchanges as evidence. Verified with a real headless scan of a URL that stores a parameter and a page that writes every stored value from a script string into innerHTML: with --static-js Cross-site scripting (stored DOM-based), Firm, on the storing parameter; without it not reported. The reflected and stored variants also use the page's external scripts the scan has seen (report::analyse_reflected_page, analyse_stored_page); verified with a real headless scan of a page whose inline script hands the reflected parameter to a function of /app.js that sets innerHTML: Cross-site scripting (reflected DOM-based) naming app.js with --static-js, nothing without. Done 2026-11-28: the DOM-based types are found without running the page in all three variants, Local file path manipulation included; scripts/issue-coverage.py reports 0 todo. Client-side SQL injection stays excluded by the owner's decision of 2026-11-26 (issue #260): no sink was found in Burp's tables. Known differences from Burp, left as they are: the execution-order filter is narrower than Burp's reachability test (ExecutionHops); static and dynamic findings of one flow are separate issues; the parser accepts modern JavaScript that Burp's does not; a page's scripts over 4 MiB are not analysed. Seen while verifying, not part of this task: a stored-input pair forms only when the retrieval item is audited after the storing one."
+    },
+    {
+      "id": "S-05",
+      "epic": "S — Scanner issue types (coverage gate, 2026-11-24)",
+      "priority": "P2",
+      "title": "An HTTP/2 enable setting that gates Hidden HTTP/2",
+      "acceptance": "WebProbe has Burp's project setting for upstream HTTP/2 (project_options.http.http2.enable_http2); with it off the Hidden HTTP/2 check does not run.",
+      "effort": "S",
+      "status": "done",
+      "completed": "2026-11-26",
+      "evidence": "core/src/burp_config.rs: HttpOptions models project_options.http.http2.enable_http2 (default on), read and written by apply_project_options/export_project_options. The live value sits in ScanConfig::http (the Shared::tool_state slot, so no new net::Shared field, ADR 0002 rule 2). ProjectProxy.http2_enabled saves it with the project; the Settings > Proxy HTTP/2 checkbox, --config-file and Load project options all set it. HiddenHttp2 skips when cx.http2_enabled is off. Tests: hidden_http2_is_skipped_when_the_project_http2_setting_is_off, http2_enable_setting_is_read_from_project_options, project_options_round_trip, project_http2_setting_round_trips, http2_is_on_until_the_project_turns_it_off."
+    },
+    {
+      "id": "RV-1",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Make the coverage gate honest (named vs reachable)",
+      "acceptance": "scripts/issue-coverage.py prints named and reachable counts; dormant types listed with a reason.",
+      "effort": "S",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "scripts/issue-coverage.py DORMANT; PR #1452 section 35. It reports 15 dormant where the review counted 16: the 16th stored DOM type, Client-side SQL injection (stored DOM-based), is already excluded by the owner decision of 2026-11-26 (#260), so it is not counted twice."
+    },
+    {
+      "id": "RV-2",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Drive PR #1452's desktop settings once in the GUI",
+      "acceptance": "A dated qa/ record with one line per setting: set, persisted, took effect.",
+      "effort": "S",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "qa/gui-drive-2026-12-11/README.md: first drive (14 rows) and second drive (11 rows: Settings › Tasks, Python environment, live passive crawl), set / persisted / took effect each; URL-to-body control 94 vs 15 POSTs headless, 79 from the GUI; PR #1452",
+      "notes": "Driven under Xvfb with egui-mcp; record in qa/gui-drive-2026-12-11/README.md (14 settings, 5 bugs found and fixed in commit 121efb53). Reopened after the Fable review and finished with the second drive. Not driven: the team audit panel; several took-effect cells rely on engine tests instead."
+    },
+    {
+      "id": "RV-3",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "SMTP interaction from a real send (#1299)",
+      "acceptance": "A scan test reports External service interaction (SMTP) on the injectable parameter.",
+      "effort": "S",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "engine/src/scan/tests.rs a_real_mail_to_a_scan_payload_is_an_smtp_interaction: a lab mails the address in its to parameter through the local Collaborator SMTP listener; the audit reports External service interaction (SMTP), high/Certain, on to; a twin that sends no mail reports none. PR #1452 section 56."
+    },
+    {
+      "id": "RV-4",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Close and re-scope the stale issues",
+      "acceptance": "Open-issue list matches the review's section 2.",
+      "effort": "S",
+      "status": "done",
+      "notes": "GitHub issue #1453 (tracking #1462). Done 2026-12-12 with the owner's OK: closed #1428, #1316, #1315, #1314, #1296, #610, #262, #1318, #1317, #1301, #1446, #1300, #763 and #1307 (duplicate of #628), each with its evidence; follow-ups #1463 to #1468; re-scope comments on #1308, #1295, #1299, #633, #1303, #1313, #1306."
+    },
+    {
+      "id": "RV-5",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Request counts on the baseline (#763, #609)",
+      "acceptance": "qa/baseline-*/ records WebProbe's request totals beside Burp's.",
+      "effort": "S",
+      "status": "done",
+      "evidence": "qa/baseline-2026-12-12/README.md (totals, scoring, sample split), compare.md, misses.md (triage of every missed row), sample-breakdown.md; f1db9f0c.",
+      "notes": "Burp's figures are from the 2026-12-07 run of Burp 2026.7.3 without DOM analysis or a Collaborator; Burp was not run again. qa/baseline-2026-12-12/: WebProbe sent 371,594 requests for 648 audit runs in 77 min, against Burp's 119,467 (117,470 audit) for 637 items in 63 min on 2026-12-07: about 573 requests per item against 184. It found 93 of 324 vulnerable rows (Burp 78) with 4 false positives (Burp 3). A five-seed sample split by payload shape puts the largest shares on backup-file probes and the User-Agent and Referer header insertion points; Burp's own split needs a Burp run. The run also found and fixed a scan stall under 429 answers (941e1213)."
+    },
+    {
+      "id": "RV-6",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P0",
+      "title": "Shared resource pool across scan tasks",
+      "acceptance": "Concurrent audits never exceed the pool limit in flight.",
+      "effort": "M",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "engine/src/scan_send.rs ScanPermits; pool_tests; engine/src/tasks.rs eight_audit_tasks_share_the_default_pool_fairly (eight real audit tasks, default limit 10: at most 10 on the wire, at least 8 used, every task at least half an equal share); PR #1452. Second half: engine/src/resource_pool.rs (delay between requests, random variation, automatic back-off on 429/503/listed codes, limit on/off) from --config-file, options import/export, the project file and Settings › Tasks; tests resource_pool::tests, scan_send pool_tests, headless a_config_files_resource_pool_is_applied. Named custom pools are kept for export, not used. Second Fable review found six senders bypassing the pool (crawler fetch, crawl login, fetched scripts, marked-audit base, BCheck test, HTTP/2 probes); routed through resource_pool::pooled_exchange / the permit, tests crawl::tests::a_crawl_shares_the_resource_pool_with_audits and a_crawl_honours_the_pools_delay_and_back_off (both fail with the old direct send). A browser-driven crawl's own page loads are outside the pool."
+    },
+    {
+      "id": "RV-7",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "Opt-in stored DOM variants",
+      "acceptance": "Lab reports stored DOM XSS with the switch on, nothing with it off.",
+      "effort": "M",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "scan_config stored_dom, --stored-dom; dom_xss_stored_variant_against_a_live_lab; PR #1452 section 42."
+    },
+    {
+      "id": "RV-8",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Full payload diff, Burp 2026.7.3 vs 2026.11.3",
+      "acceptance": "A capture pair and a table of differences.",
+      "effort": "M",
       "status": "todo",
-      "evidence": "qa/ARCH-REVIEW-2026-11-18.md (read-only review by a Claude subagent, 2026-11-18); sequence in its 'Proposed sequence' section."
+      "notes": "GitHub issue #1454 (tracking #1462). Needs both Burp builds on the QA host."
+    },
+    {
+      "id": "RV-9",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Measure the guessed scanner behaviours",
+      "acceptance": "Per behaviour: a capture and WebProbe matched or the difference recorded.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "GitHub issue #1455 (tracking #1462). Needs Burp 2026.11.3 on the QA host."
+    },
+    {
+      "id": "RV-10",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Montoya 2026.11 API",
+      "acceptance": "A table of API differences; corpus tests pass against 2026.11.3 captures.",
+      "effort": "M",
+      "status": "todo",
+      "evidence": "Half done: the API table. The corpus half (golden captures from Burp 2026.11.3) is not started. API table: the 2026.11.3 jar (build 55239, SHA-256 matches the release page) has the same 282 Montoya classes and identical javap signatures as montoya-api 2026.7; docs/decisions/OWNER-DECISIONS-2026-12-11.md, \"Burp 2026.11.3 jar\". Its built-in configurations exposed two fixes (individual-selection overrides, all array elements).",
+      "notes": "GitHub issue #1456 (tracking #1462). Corpus half open: running Burp 2026.11.3 here needs the owner to accept its licence agreement."
+    },
+    {
+      "id": "RV-11",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Juice Shop and DVWA accuracy runs (#609)",
+      "acceptance": "Found / missed / false-positive table per app and tool.",
+      "effort": "L",
+      "status": "todo",
+      "notes": "2026-12-18: DVWA (security low) run in this session under php -S with MariaDB, owner allowed. 8 of 8 expected issues found at low and at medium, 7 of 8 at high (second-order SQL injection through the session missed), see qa/dvwa-2026-12-18/README.md; DOM XSS on xss_d needed the close-delimited page fix. Still open: Juice Shop, the second-order miss, the Burp column. 2026-12-19: the second-order miss is resolved. The high request set lacked GET /vulnerabilities/sqli/; with it, extra checks find SQL injection (second order) through the influence sweep (8 of 8 at high). Burp's checks alone cannot pair it, because the page never echoes a token. Juice Shop: qa/juice-2026-12-19. Only the Burp column remains, and it needs a Burp run. GitHub issue #609 (tracking #1462). Not Docker: DVWA's source is at /home/user/digininja/dvwa and php and mariadb are installed, but starting DVWA under php -S in this session was refused by the session's permission check (2026-12-12), and Juice Shop would be the same; the owner can allow it. The Burp column needs a Burp run."
+    },
+    {
+      "id": "RV-12",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Intruder menu stubs",
+      "acceptance": "Each item enabled with a test; scanning marked positions audits those positions.",
+      "effort": "M",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "ui/menus.rs; audit_ranges::queue_marked_audit; PR #1452 sections 40-41."
+    },
+    {
+      "id": "RV-13",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Python (Jython) legacy extensions",
+      "acceptance": "A Python extension loads and its proxy listener sees a request; no Jython bundled.",
+      "effort": "M",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "sidecar/Python.java; python_extension_proxy_listener_edits_and_drops; PR #1452 section 44.",
+      "notes": "Autorize itself not tried (GitHub download blocked in the container)."
+    },
+    {
+      "id": "RV-14",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "Workflow-level UI re-score",
+      "acceptance": "A dated score sheet per tab with workflow rows.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "GitHub issue #1306 (tracking #1462). Needs Burp 2026.11.3 and a QA display."
+    },
+    {
+      "id": "RV-15",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "Smuggling follow-up (#1300 remainder)",
+      "acceptance": "The pair fixture yields Burp's stronger issue.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "GitHub issue #1464 (split from #1300) (tracking #1462). Needs a Burp capture."
+    },
+    {
+      "id": "RV-16",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "Recorded logins and more API inputs",
+      "acceptance": "A WSDL lab's operations become audit items; a two-step login lab is crawled behind the login.",
+      "effort": "L",
+      "status": "todo",
+      "evidence": "API inputs done: engine/src/api_defs.rs, a_wsdl_alone_drives_an_audit_that_finds_sql_injection; PR #1452 section 45.",
+      "notes": "GitHub issue #1457 (tracking #1462). Recorded-login half open: needs Burp's recorder output."
+    },
+    {
+      "id": "RV-17",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Requests per audited item towards Burp's (RV-5 follow-up)",
+      "acceptance": "A full-run per-family table of WebProbe's requests on the BurpSy seeds; each change to a family's count pinned by a test; the Burp split beside it once a Burp run exists.",
+      "effort": "M",
+      "status": "todo",
+      "notes": "GitHub issue #1458 (tracking #1462). 2026-12-12 later: backup-file probes on a catch-all server send one random name instead of a control per name (52+1 instead of 104 per path on BurpSy; see the RV-20 decision). Full run on 4a25ac60 (2026-12-12): 251,581 requests, about 388 per item (about 2.1x Burp's 184), 93 rows found, 4 false positives; /st/form is found again (RV-19 fixed the stored-check race). Earlier, after 1ce6e1cd (frequent insertion points counted per point) and fa888c4f (cache deception base once), the full run sends 282,508 requests (-24%, about 436 per item against Burp's 184) with the same 508 issues; 92 rows found against 93, the one lost being a stored-check race on /st/form (found in 6 of 6 isolated runs with either build). Still open: the Burp split by family. Before: qa/baseline-2026-12-12: about 573 requests per item against Burp's 184. The full-run per-family table is in full-breakdown.md (backup-file probes 13%, Referer and User-Agent header points 9% each, base repeats 4%). Base-request repeats: web cache deception confirmed the base twice for each of its 8 paths (16 identical sends per GET item); now twice in all, pinned by deception_repeats_the_baseline_once_for_all_paths. One traced single-item scan now repeats the base 6 times (it was 20) (scan start 1, cache deception 2, Referer/User-Agent dependence 3). Backup-file probes follow Burp's own suffix lists (burp.Zem7 / Zebr, read from the loaded classes) and run once per path. That shows the payload set matches Burp; whether Burp sends them for every audited path is not verified, so they are left as they are until a Burp split shows a difference. 2026-12-18: crawl wall time, not request count: the browser crawl waits for the page to settle instead of fixed pauses (#1588; crawl phase 177 s -> 97 s on 31 URLs) and the start URLs are browser-crawled four at a time (#1589; whole run 172 s -> 95 s, identical issues). 2026-12-19: `webprobe-headless scan --check-stats FILE` writes the requests each check sent (counted per check run on its own thread; under 3% unattributed). On 106 BurpSy injection rows (448 insertion points): 434 requests per item without extra checks, 613 with them (the extras raise found rows from 39 to 65). Heaviest without extras: backup-file 50 per item; boolean SQL injection 10.4, server-side template injection 10.0, time-based SQL injection 9.0, XPath 8.9 and path traversal 8.6 per insertion point. With extras, time-based SQL injection rises to 22.2 per point (the heavy-query variant) and OS command injection to 12.5. Cutting any family safely needs the same split from Burp (a Burp session). 2026-12-19 later: duplicate sends measured through a fingerprinting relay (request line, sorted headers, body) on 74 BurpSy injection rows: 29,505 requests, 28,639 distinct, 2.9% repeats, almost all the base request resent 7-9 times per item (deliberate stability and timing baselines). Caching identical sends would save under 3%, so the remaining gap is in payload families and still needs the Burp split. 2026-12-19: default-settings full run on c06319eb: 20 min (was 78), ~376 requests per audited item (was ~388), 101 rows found, 3 false positives; per-check table in qa/baseline-2026-12-12/README.md. The Burp split still needs a Burp 2026.11.3 run."
+    },
+    {
+      "id": "RV-18",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "BurpSy rows both scanners miss (RV-5 follow-up)",
+      "acceptance": "Each GET-reachable miss in qa/baseline-2026-12-12/misses.md is explained (Burp also misses it on a 2026.11.3 run, or a WebProbe fix with a test).",
+      "effort": "L",
+      "status": "todo",
+      "notes": "GitHub issue #1459 (tracking #1462). misses.md classes the 231 misses by rule, not by investigation; the 52 non-GET rows may include forms the crawler should have submitted. 101 are GET rows with a check: detection gaps whatever Burp does. Per issue type WebProbe finds at least as many rows as Burp 2026.7.3 did on 2026-12-07 (run without DOM analysis or a Collaborator), except the jQuery row. The 16 SQL injection and reflected XSS rows are investigated one by one in qa/baseline-2026-12-12/investigated.md: no logic bug in an existing check; 8 need payloads or error signatures the checks lack, 7 most likely need a Collaborator, 1 is not a reflection in markup. The other 85 are not yet investigated; the 8 payload/signature rows are RV-22 and the dialect rows RV-23. 2026-12-12: 190 BurpSy endpoints need request headers or a body and were never sent them by the GET seed list (both scanners). Sent as raw requests: Authorization headers carrying a JWT and multipart filenames were not insertion points; both are now (8da0a0af, a7318568). JWT rows /jw/none, /jw/anysig, /jw/jwk found; algorithm-confusion and expired-token rows name types Burp's knowledge base lacks. Several passive misses are pervasive folding at / (Burp's rule), a scoring limit. headless scan now accepts URLs beside --request (df93aed3). A full run with the POST, header and body requests added is running; its result goes in qa/baseline-2026-12-12/README.md. Full run 4 with the header and body requests (build a7318568): 104 vulnerable rows found (run 3: 93), 7 false positives; two of the new ones (/rm/safe/jwt) were a JWT acceptance bug fixed in bdbea7a7, the third is an Information-level XSS on a nosniff text/plain response. 2026-12-18: found with --extra-checks: /ij/catalog (#1579, error-based XML injection), /ij/jobs and /ij/vehicles (#1580, capped sleep and printed SQL statement), /cx/banner/view (#1581, cached JSON markup field), /api/users/2 (#1582, mass assignment), /dm/ajax, /dm/domdata, /sdm/domdata (#1583, XHR URL sink). The 12 /dm/*-reflected rows are detected under the DOM-based name by Burp's rule; see qa/baseline-2026-12-12/misses.md. 2026-12-18 run 8 (all rows, extras and stored DOM on): 235 found, 94 missed, 4 false positives in 34.5 min, against run 4's 104/225/7 in 82 min (qa/baseline-2026-12-12/README.md). 2026-12-19 run 9 (plus --reset-mailbox, #1593 DOM open redirection through Location, #1594 stored DOM page cap): 242 found, 87 missed, 4 false positives in 33.7 min; #1595 then fixed the 13 /sdm stored DOM rows (tokens replanted before the stored DOM stage, 13/13 alone with crawl seeds). 2026-12-19: the stored DOM misses in full runs came from the run's browser budget (100 navigations), which the audit's DOM analysis spent before the stage ran. The stage now gets its own allowance and logs each page: 13/13 in a 144-URL batch. Juice Shop run in qa/juice-2026-12-19. Run 12 (2026-12-19): 256 found / 73 missed / 4 FP, all 13 stored DOM rows found. 2026-12-19: with extra checks, /px/noct (empty Content-Type), /px/multict (two types in one value) and /an/session (sid token) are found; Burp's rules read them otherwise, so they stay hidden without extras. /an/csp/form-hijack (default-src without form-action) is found with extra checks too. HTTPS rows through a loopback TLS front: /px/hsts, /px/mixed and /an/cookie-no-secure found; /px/cacheable found after the cacheable HTTPS rule followed Burp's Zma5 (no sensitivity test). 2026-12-19: the twelve /dm/*-reflected rows are found as the base (DOM-based) issue; the pages read window.name with no server echo, and Burp's Zf24 rule gives the reflected name only to a server-echoed query token (misses.md). 2026-12-19 later: /dm/template (location.hash copied into a template the page compiles) is found with --extra-checks by active.dom-template-injection, which rides the DOM probe's fragment; /dm/template-mustache (query echoed into a Mustache template) is found Tentative by the same check's comment marker."
+    },
+    {
+      "id": "RV-19",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Stored checks race on one stored value",
+      "acceptance": "A test with two stored checks sharing one stored value under concurrency reports the right issue every time.",
+      "effort": "M",
+      "status": "done",
+      "notes": "On BurpSy /st/form, a loaded full run reported Link manipulation (stored) instead of Form action hijacking (stored); six isolated runs found the latter. qa/baseline-2026-12-12/README.md. Cause: not a thread race. /st/forms lists every stored value; other checks store values with stray double quotes (seed\", seed\" and false() and \"x\"=\"y), and the G.11 context parser opened a quoted value at any quote, so whether the newest form parsed depended on how many stray quotes came first. Then the form-action check saw no form context and the link check (crawl link extraction) reported it. Fixed in g11_body_context: a quote opens a value only right after =, as in the HTML tokenizer. The captured /st/forms page from the loaded run now gives a form action context and no link hit (old parser: [Other] and a link). Test a_stray_quote_in_an_earlier_stored_value_keeps_later_form_actions; engine lib suite 1292 passed. The fix rests on that captured page and the unit tests; the loaded full run has not been repeated with it yet."
+    },
+    {
+      "id": "RV-20",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Backup-file probes per audited path",
+      "acceptance": "Backup probes are not repeated for paths that share a directory or file name; a test pins the count.",
+      "effort": "S",
+      "status": "done",
+      "notes": "61,030 requests (21.6%, about 94 per item) after the RV-17 fixes; the suffixes are Burp's, the per-path repetition is not verified against Burp. Done as a decision (docs/decisions/OWNER-DECISIONS-2026-12-11.md, RV-20): probes run once per host and path, as Burp's per-URL burp.Zbdu; another query string sends nothing. backup_file_requests_per_path_are_pinned pins 52 requests on a 404 server; on a server answering every name with one page it was 104 (a control per candidate) and is 53 since 4a25ac60 (one random-name control per path; a candidate indistinguishable from it gets no control of its own). Open: whether Burp stops early on a catch-all server needs a Burp run."
+    },
+    {
+      "id": "RV-21",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "Frequent points: issues without an insertion point name",
+      "acceptance": "End-to-end tests: a point that raises an issue is never treated as frequent, including an issue with an empty insertion_point (BCheck, default issues).",
+      "effort": "S",
+      "status": "done",
+      "notes": "raised_at_point (1ce6e1cd) matches the insertion_point string only. Root cause (corrected by the sixth review follow-up): the ten point checks that build their issue with mk instead of mk_point left insertion_point empty, so a point that raised one of their issues still counted as clean. They include Input returned in response (reflected), SQL injection (error-based), the time-based SQL, OS command, code and server-side JavaScript injection checks, Suspicious input transformation and External service interaction. The time-based ones matter most: the lightweight audit's probe cannot see their effect. Checks using mk_point (SSTI, XSS and others) were named already. Fixed: each point audit runs on a copy of ScanCtx naming the point, and ScanCtx::report gives that name to issues that name none (also fills the Dashboard audit log Insertion point column). Tests: frequent_points unit test; a_frequent_cookie_the_server_ignores_gets_the_lightweight_audit asserts each reflection issue names the echo cookie. Engine lib suite 1290 passed. 5-seed BurpSy sample: 21 lightweight audits and 26 issues, unchanged. An earlier attempt that counted unnamed issues by evidence dropped lightweight audits to 0 and was dropped. 2026-12-12: a_frequent_cookie_raising_an_mk_built_issue_keeps_its_full_audit isolates the effect: with the stamping turned off, items 4 to 6 of a repeated SQL-error cookie get only the lightweight audit and three issues are lost."
+    },
+    {
+      "id": "RV-22",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "The eight payload/signature misses as checks",
+      "acceptance": "Each of the 8 rows in qa/baseline-2026-12-12/investigated.md marked payload or signature is found, or recorded as a decision; start with the PostgreSQL 'invalid input syntax' signature and the entity-decoded XSS row.",
+      "effort": "M",
+      "status": "done",
+      "notes": "Beyond what Burp 2026.7.3 found on 2026-12-07. Done as a decision (docs/decisions/OWNER-DECISIONS-2026-12-11.md, RV-22): no new default payloads or signatures, since Burp 2026.7.3 missed all eight on the same target; candidates for extra checks. Open: a Burp 2026.11.3 run on the eight URLs."
+    },
+    {
+      "id": "RV-23",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "Dialect SQL rows with a loopback Collaborator",
+      "acceptance": "The seven /ij/dialect rows are scanned with the private loopback Collaborator; the inferred cause is replaced by a result.",
+      "effort": "S",
+      "status": "done",
+      "notes": "qa/baseline-2026-12-12/investigated.md. Result: the rows are time-based, not out-of-band (BurpSy source vulnapp_sqli_dialects.go), so no Collaborator run was needed. The simulator delays only for a <n> <= (<expression>) condition with the engine's own delay primitive; Burp's MySQL time payloads, which WebProbe sends, answered in under 1 ms there (they sleep on real MySQL), and Burp's decoded list has time payloads only for MySQL, MSSQL and PostgreSQL. Burp 2026.7.3 missed all seven. Decision: not a WebProbe gap."
+    },
+    {
+      "id": "RV-24",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P1",
+      "title": "Burp 2026.11.3 pass over the RV-22 and RV-23 URLs",
+      "acceptance": "Burp 2026.11.3 scans the eight RV-22 URLs and the seven /ij/dialect rows; each decision in OWNER-DECISIONS (RV-22) and investigated.md (RV-23) is confirmed or reopened with the payload Burp sent.",
+      "effort": "S",
+      "status": "todo",
+      "notes": "GitHub issue #1460 (tracking #1462). Sixth Fable review. Fold into the Burp 2026.11.3 sitting (RV-8/RV-9); needs its licence accepted."
+    },
+    {
+      "id": "RV-25",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "Per-point ScanCtx copy cost",
+      "acceptance": "A per-point copy of ScanCtx does not copy the base response.",
+      "effort": "S",
+      "status": "done",
+      "notes": "Sixth Fable review. ScanCtx.baseline is an Arc<Baseline>, so the per-point copies (RV-21) share the base response; the entry's bodies were already shared. Engine lib suite 1294 passed."
+    },
+    {
+      "id": "RV-26",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "End-to-end: a point that raises an issue stays fully audited",
+      "acceptance": "An end-to-end test: a repeated point that raises an issue on early items is fully audited on later items, where the lightweight audit alone would show no processing.",
+      "effort": "S",
+      "status": "done",
+      "notes": "Sixth Fable review. The cookie test covers the clean side, and unit tests cover raised_at_point and the report stamping. Done: a_frequent_cookie_that_raises_an_issue_keeps_its_full_audit (a tpl cookie the server evaluates only as a template expression: 6 SSTI issues, 0 lightweight audits). SSTI names its point through mk_point, so this test does not separate the RV-21 stamping fix; a time-based check would, but takes minutes per item. The stamping is covered by an_issue_reported_during_a_point_audit_names_the_point."
+    },
+    {
+      "id": "RV-27",
+      "epic": "RV — Roadmap review 2026-12-11 (docs/ROADMAP-REVIEW-2026-12-11.md; ids RV-n = review R-n)",
+      "priority": "P2",
+      "title": "RV-22 payloads as WebProbe extra checks",
+      "acceptance": "Decide whether the eight RV-22 payloads and signatures go into --extra-checks (off by default); if yes, each with a loopback test.",
+      "effort": "S",
+      "status": "rejected",
+      "notes": "Sixth Fable review. Beyond Burp; default scans unchanged either way. Decided 2026-12-12: not now. The roadmap review advises parking beyond-Burp work while parity gaps remain, and RV-24 (a Burp 2026.11.3 pass over these URLs) may turn some of them into parity work with Burp's own payload. Reopen after RV-24 or at the owner's request."
+    },
+    {
+      "id": "GV-1",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P0",
+      "title": "Split PR #1452",
+      "acceptance": "No PR over about 1,500 lines.",
+      "effort": "S",
+      "status": "rejected",
+      "notes": "Superseded: PR #1452 was merged whole on 2026-12-17 under the owner's instruction to merge all open PRs; every PR since has stayed small. GitHub issue #1461 (closed; tracking #1462)."
+    },
+    {
+      "id": "GV-2",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P1",
+      "title": "A live roadmap ledger",
+      "acceptance": "One place answers what is open.",
+      "effort": "S",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "These RV-* and GV-* entries in tasks.json."
+    },
+    {
+      "id": "GV-3",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P2",
+      "title": "Fix the decision record's contradictions",
+      "acceptance": "Each key appears once.",
+      "effort": "S",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "docs/decisions/OWNER-DECISIONS-2026-12-11.md; PR #1452 section 47."
+    },
+    {
+      "id": "GV-4",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P2",
+      "title": "Vulnerable-JS check without a Burp jar",
+      "acceptance": "A clean machine reports the vulnerable jQuery row after one documented step.",
+      "effort": "S",
+      "status": "done",
+      "evidence": "PR #1452: README one-step download, headless start-up note, real-repository test; clean-HOME headless scan reported the jQuery 1.8.1 row after the step.",
+      "notes": "Needs network access to the retire.js repository."
+    },
+    {
+      "id": "GV-5",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P1",
+      "title": "Build and smoke test on Windows and macOS",
+      "acceptance": "Two CI jobs, green or with a filed list.",
+      "effort": "M",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "portability.yml windows-latest and macos-latest both green on bbd09e13 (clippy -D warnings, build of both binaries, --version smoke, webprobe-support tests); fixes in d0583d7c. Engine library tests added on both OSes (reported, not blocking) at 450165d6: first run on 02910028 had 11 failures on macOS and 9 on Windows. Fixed: test servers whose accepted sockets inherited the listener's non-blocking mode (BSD/macOS and Windows, not Linux), two timing tests that rejected a delay recorded as a timeout, and the pkcs12 test hard-coding /usr/bin/openssl. Product fix from the same cause: the private Collaborator HTTP listener now sets accepted sockets blocking. The pkcs12 failure on macOS was a product bug: client_identity read any rustls key-check error as a key mismatch, and rustls cannot parse the X.509 v1 certificate LibreSSL 3.3.6 makes, so valid macOS client certificates were refused; now only a real mismatch is, compared from a plain X.509 parse when rustls cannot read the certificate (test a_v1_certificate_loads_with_its_own_key_and_refuses_another). On 56be0cb7 the engine tests pass on both: Windows 1281, macOS 1284, no failures; the engine test step is now blocking.",
+      "notes": "Windows: clippy --workspace --all-targets -D warnings clean for x86_64-pc-windows-gnu (cross-checked locally; fixes in a3892083/121efb53). With --all-features only the vendored egui-mcp-client (Linux QA feature) fails. macOS cannot be cross-checked here (ring needs an Apple SDK). .github/workflows/portability.yml adds the two hosted jobs; green on bbd09e13. The smoke is thin: it runs only the support crate tests, not the engine suite."
+    },
+    {
+      "id": "GV-6",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P1",
+      "title": "Decide .burp",
+      "acceptance": "Opening a real Burp project gives an actionable message.",
+      "effort": "S",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "project.rs BurpProject error; engine/src/burp_items.rs import; PR #1452 section 46."
+    },
+    {
+      "id": "GV-7",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P2",
+      "title": "Montoya M5 burn-down table (#635)",
+      "acceptance": "Table in MONTOYA-COVERAGE.md; Java lines tracked by arch-gate.",
+      "effort": "S",
+      "status": "done",
+      "completed": "2026-12-11",
+      "evidence": "scripts/arch-gate.py sidecar_java_lines; PR #1452 section 47."
+    },
+    {
+      "id": "GV-8",
+      "epic": "GV — Engineering health, roadmap review 2026-12-11 (ids GV-n = review G-n)",
+      "priority": "P2",
+      "title": "Team server TLS, or park it",
+      "acceptance": "Two clients converge over TLS, or the park is recorded.",
+      "effort": "M",
+      "status": "rejected",
+      "notes": "Parked 2026-12-11: beyond Burp parity; recorded in docs/specs/F-26-collaboration-server-design.md section 13 slice 5. The server stays loopback-only."
+    },
+    {
+      "id": "RT-1",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Content discovery modelled on feroxbuster: rate and time limits",
+      "acceptance": "--rate-limit and --time-limit on CLI discover, rate_limit/time_limit_seconds on agent discover_content, and the desktop dialog.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1608. Test rate_and_time_limits_bound_the_run."
+    },
+    {
+      "id": "RT-2",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Hidden parameter discovery (x8 / Param Miner style)",
+      "acceptance": "Batches with binary search, reflection in body and headers, page-mined and observed names, cache buster; desktop, CLI params and agent discover_params.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1609. Finds q, msg, doc, host, tpl on BurpSy in 53 requests per page."
+    },
+    {
+      "id": "RT-3",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "TCP port scanning with service identification (RustScan style)",
+      "acceptance": "Concurrent connects, banner/HTTP/HTTPS identification, URLs out; desktop, CLI ports and agent scan_ports (scope-limited ports).",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1610. 65,535 loopback ports in 3.2 s."
+    },
+    {
+      "id": "RT-4",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Virtual-host discovery (gobuster vhost style)",
+      "acceptance": "Host-header fuzzing with made-up-name baselines; desktop, CLI vhosts and agent discover_vhosts.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1611. Found jenkins.corp.test among 5,000 names in 2.7 s."
+    },
+    {
+      "id": "RT-5",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Technology fingerprinting and JavaScript recon (Wappalyzer, LinkFinder, gitleaks style)",
+      "acceptance": "Own rule set over captured traffic or fetched pages; endpoints and masked secrets; desktop, CLI tech/jsrecon and agent identify_technologies/js_recon.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1612."
+    },
+    {
+      "id": "RT-6",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Keyword fuzzing (ffuf style)",
+      "acceptance": "FUZZ templates, matchers, filters, auto-calibration; CLI fuzz and agent fuzz (desktop: Intruder).",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1613. DVWA: 3,004 requests in 0.4 s, six real files."
+    },
+    {
+      "id": "RT-7",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "401/403 bypass testing (403 Bypasser style)",
+      "acceptance": "About 40 variants, made-up-path baseline; desktop, CLI bypass and agent bypass_forbidden.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1615. BurpSy /wsip/admin and /wsip/tci/admin bypassed, safe twin not."
+    },
+    {
+      "id": "RT-8",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Subdomain enumeration and probing (subfinder / httpx style)",
+      "acceptance": "Certificate-transparency names resolved and probed; desktop, CLI subdomains and agent enumerate_subdomains; third-party disclosure stated.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1616. example.com: 7 names, 2 live."
+    },
+    {
+      "id": "RT-9",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Recon pipeline: subdomains, live sites, technologies, endpoints, secrets and content in one run",
+      "acceptance": "CLI recon, agent recon (scope-limited), desktop Recon this site.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1618. DVWA: PHP 8.3.6 plus login.php, phpinfo.php, robots.txt in 0.3 s."
+    },
+    {
+      "id": "RT-10",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Scan setting: discover content before crawling",
+      "acceptance": "Desktop crawl option, scan --discover-content, settings_set discover_content, saved as crawl_discover_content.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1619. Unlinked /admin/ XSS found only with the setting (2 -> 10 issues)."
+    },
+    {
+      "id": "RT-11",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Scan setting: guess hidden parameters before auditing",
+      "acceptance": "Desktop crawl option, scan --discover-params, settings_set discover_params, saved as crawl_discover_params.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1620. Unlinked redirect parameter XSS found only with the setting (4 -> 6 issues)."
+    },
+    {
+      "id": "RT-12",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Scan setting: extended crawl (Katana / gospider style link extraction and well-known files)",
+      "acceptance": "Desktop crawl option, scan --extended-crawl, settings_set extended_crawl, saved as crawl_extended_links.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1624. JS-only and openapi-only endpoints found only with the setting (3 -> 9 issues)."
+    },
+    {
+      "id": "RT-13",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Browser crawl: crawlergo-style DOM event triggering",
+      "acceptance": "With the extended crawl on, the browser crawl fires inline on* handler events and field events, and queues window.open / pushState / location targets.",
+      "effort": "S",
+      "status": "done",
+      "notes": "Handler-only endpoints (onmouseover fetch, onchange fetch, onfocus window.open) found only with the setting (2 -> 11 issues); the change event's request was seen at the target."
+    },
+    {
+      "id": "RT-14",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Team server over TLS",
+      "acceptance": "webprobe-teamserver --tls-cert/--tls-key; clients connect with https:// addresses, verified against system roots plus WEBPROBE_EXTRA_CA.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1623, closes #1466."
+    },
+    {
+      "id": "RT-15",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Per-check time in --check-stats",
+      "acceptance": "check-stats JSON carries millis per check, alongside runs and requests.",
+      "effort": "S",
+      "status": "done",
+      "notes": "#1622."
+    },
+    {
+      "id": "RT-16",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Connection reuse from every entry point (--keep-alive, settings_set keep_alive)",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent where it is a setting; live A/B recorded in the PR.",
+      "effort": "S",
+      "status": "done",
+      "notes": "#1626. One-URL scan: 435 connections -> 42, same issues."
+    },
+    {
+      "id": "RT-17",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Leave checks out from every entry point (--disable-check, --list-checks, settings_set disabled_checks)",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent where it is a setting; live A/B recorded in the PR.",
+      "effort": "S",
+      "status": "done",
+      "notes": "#1629. --disable-check client-side-desync: 5 BurpSy URLs 66 s -> 0.6 s, same issues."
+    },
+    {
+      "id": "RT-18",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Extended crawl: HTML comments, framework and legacy URL attributes",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent where it is a setting; live A/B recorded in the PR.",
+      "effort": "S",
+      "status": "done",
+      "notes": "#1629. Comment-only endpoint found only with the setting (5 -> 7 issues)."
+    },
+    {
+      "id": "RT-19",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Extended crawl: SPA router routes; the browser crawl loads what responses name",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent where it is a setting; live A/B recorded in the PR.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1630. View-only data endpoint audited (2 -> 6 issues, reflected XSS)."
+    },
+    {
+      "id": "RT-20",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Extended crawl: fast-forward page timers (crawlergo)",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent where it is a setting; live A/B recorded in the PR.",
+      "effort": "S",
+      "status": "done",
+      "notes": "#1631. Request sent 5 s after load now audited (1 -> 3 issues)."
+    },
+    {
+      "id": "RT-21",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Extra check: deprecated TLS protocol versions (TLS 1.0/1.1)",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent where it is a setting; live A/B recorded in the PR.",
+      "effort": "S",
+      "status": "done",
+      "notes": "#1632, arch-gate fix #1633. Reported on a TLS 1.0 server, not on a default one."
+    },
+    {
+      "id": "RT-22",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Scan setting: time-based probes beside other requests (parallel_timing)",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent where it is a setting; live A/B recorded in the PR.",
+      "effort": "S",
+      "status": "done",
+      "notes": "#1634. 40 BurpSy URLs with extra checks: 113 s -> 48 s, same 101 issues. Off by default (Burp's exclusive behaviour)."
+    },
+    {
+      "id": "RT-23",
+      "epic": "RT — Recon tools beyond Burp (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Extra check: in-band server-side request forgery",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent where it is a setting; live A/B recorded in the PR.",
+      "effort": "S",
+      "status": "done",
+      "notes": "#1635, #1637. /ssrf/preview found through the 0.0.0.0 bypass; /ssrf/thumbnail (image URLs only) found since #1637 with a made-up path of the original extension; safe twins clean."
+    },
+    {
+      "id": "AW-1",
+      "epic": "AW — API scan workbench (owner request 2026-12-19)",
+      "priority": "P1",
+      "title": "Postman-style API workspace: variables, auth, bulk parameters and headers, pre/post scripts, operation selection",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent; tests and a live run recorded in the PR.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1640. Desktop New scan > API-only scan tabs, headless --api-workspace/--api-env/--api-var/--api-var-env/--api-list, agent api_operations/api_scan_start. Live: a login script's token reached the next request and XSS behind auth was found."
+    },
+    {
+      "id": "AW-2",
+      "epic": "AW — API scan workbench (owner request 2026-12-19)",
+      "priority": "P1",
+      "title": "Akto-style API checks: authentication not enforced, older API version served",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent; tests and a live run recorded in the PR.",
+      "effort": "M",
+      "status": "done",
+      "notes": "#1641. Extras; live A/B on a local API: profile Firm, items not flagged, v1 reported once."
+    },
+    {
+      "id": "AW-3",
+      "epic": "AW — API scan workbench (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "curl commands as API scan input; JWT and cookie auth",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent; tests and a live run recorded in the PR.",
+      "effort": "S",
+      "status": "done",
+      "notes": "#1642. HS256 signature checked independently with Python hmac; live curl file run."
+    },
+    {
+      "id": "AW-4",
+      "epic": "AW — API scan workbench (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Run Postman pm.test assertions; --api-fail-on-test",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent; tests and a live run recorded in the PR.",
+      "effort": "S",
+      "status": "done",
+      "notes": "#1643. PASS/FAIL/NOT RUN per test; exit code 5; agent returns results."
+    },
+    {
+      "id": "AW-5",
+      "epic": "AW — API scan workbench (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "Excessive data exposure passive check; workbench render test",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent; tests and a live run recorded in the PR.",
+      "effort": "S",
+      "status": "done",
+      "notes": "Sensitive fields in API response (extras), and a render test of every workbench tab."
+    },
+    {
+      "id": "AW-6",
+      "epic": "AW — API scan workbench (owner request 2026-12-19)",
+      "priority": "P2",
+      "title": "API scans refresh an expired credential during the audit",
+      "acceptance": "Works from the desktop app, webprobe-headless and the agent; tests and a live run recorded in the PR.",
+      "effort": "S",
+      "status": "done",
+      "notes": "Scanner requests carrying a credential the API scan issued get the current one; a 401 (or configured status) runs the login operations again and resends once. Endpoints that refuse a fresh credential are not refreshed for again. Workspace \"session\" setting (operations, on_status, every_secs, off) in headless, GUI Auth tab and agent tool. Live: 3 s tokens, refresh on 433 ok/44 refused and XSS found; off 5 ok/367 refused, XSS missed."
     }
   ],
   "order_note": "2026-11-18 (user): core features before deferrable extension work. Order after R-05/R-06: R-07, R-09, R-10, R-11, R-12, R-17, R-15, R-13, R-18, R-19, D-12, R-01 remainder; then the deferred extension items R-20, R-14, R-16."

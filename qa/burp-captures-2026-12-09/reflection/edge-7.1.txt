@@ -1,0 +1,48 @@
+HTML	&copy;	\xa9
+HTML	&reg;	\xae
+HTML	&eacute;	\xe9
+HTML	&hellip;	&hellip;
+HTML	&euro;	&euro;
+HTML	&Lt;	<
+HTML	&NBSP;	 
+HTML	&Quot;	"
+HTML	&APOS;	'
+HTML	&#;	\x00
+HTML	&#x1F600;	\x00
+HTML	&#X41;	A
+HTML	&#65 ;	&#65 ;
+HTML	&#0065;	A
+HTML	&#-1;	&#-1;
+HTML	&#99999999999;	\xff
+HTML	&amp	&amp
+HTML	&amp;amp;	&amp;
+HTML	&&lt;	&<
+HTML	&#x41	&#x41
+HTML	&#xZZ;	&#xZZ;
+HTML	&lt;&gt	<&gt
+B64	YW\tJj	abc
+B64	YW\rJj	abc
+B64	YWJj=	EXC Input byte array has wrong 4-byte ending unit
+B64	YWJ=j	EXC Input byte array has incorrect ending byte at 4
+B64	YWI=	ab
+B64	YWI	ab
+B64	YQ	a
+B64	YQ=	EXC Input byte array has wrong 4-byte ending unit
+B64	YQ==	a
+B64	Y	EXC Input byte[] should at least have 2 bytes for base64 bytes
+B64	YWJj\0	EXC Illegal base64 character 0
+B64	=YWJj	EXC Input byte array has wrong 4-byte ending unit
+B64	YW Jj Z A = =	abcd
+B64	YWJj\vZA==	EXC Illegal base64 character b
+URL	%	%
+URL	%%41	%A
+URL	%4g	%4g
+URL	%u0041	A
+URL	+%2B+	 + 
+URL	%C3%A9	\xc3\xa9
+URL	%e9%E9	\xe9\xe9
+HEX	4	4
+HEX	41 42	A B
+HEX	4a4A	JJ
+HEX	0x41	0xA
+HEX	ZZ41	ZZA

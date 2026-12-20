@@ -1,10 +1,11 @@
 //! R-05: an in-process HTTP/2 client against the proxy listener (CONNECT,
 //! TLS with ALPN h2) and against the bare server role (hardening).
 
+use crate::sync::Mutex;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, mpsc};
 use std::time::Duration;
 
 use crate::h2::{Frame, PREFACE, parse_frame, write_frame};
@@ -93,7 +94,7 @@ fn upstream(shared: &Shared, release: Arc<Mutex<Option<mpsc::Receiver<()>>>>) ->
                         let _ = tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nTransfer-Encoding: chunked\r\n\r\n");
                         let _ = tls.write_all(b"f\r\ndata: event 1\n\n\r\n");
                         let _ = tls.flush();
-                        let rx = release.lock().unwrap().take();
+                        let rx = release.lock().take();
                         if let Some(rx) = rx {
                             let _ = rx.recv_timeout(Duration::from_secs(30));
                         }
@@ -113,15 +114,16 @@ fn upstream(shared: &Shared, release: Arc<Mutex<Option<mpsc::Receiver<()>>>>) ->
 fn proxy() -> Arc<Shared> {
     let mut shared = Shared::new();
     let ca = shared.mitm.ca_der();
-    Arc::get_mut(&mut shared).unwrap().tls_upstream = tls_client(ca, &[]);
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = tls_client(ca, &[]);
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     shared
+        .listen
         .proxy_port
         .store(l.local_addr().unwrap().port(), Ordering::SeqCst);
     drop(l);
     crate::net::start_proxy(shared.clone());
     for _ in 0..500 {
-        if shared.listener_running.load(Ordering::SeqCst) {
+        if shared.listen.running.load(Ordering::SeqCst) {
             return shared;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -236,7 +238,7 @@ fn connect(
 ) -> rustls::StreamOwned<rustls::ClientConnection, TcpStream> {
     connect_via(
         shared,
-        shared.proxy_port.load(Ordering::SeqCst),
+        shared.listen.proxy_port.load(Ordering::SeqCst),
         up_port,
         alpn,
     )
@@ -342,15 +344,18 @@ fn extension_drop_is_framed_as_h2_html_and_keeps_other_streams_usable() {
             continue;
         }
         let html = std::str::from_utf8(&response[0].1).unwrap();
-        assert!(html.starts_with("<!doctype html>"));
-        assert!(html.contains("An extension dropped the request."));
+        assert!(html.starts_with("<html><head><title>WebProbe</title>"));
+        assert!(html.contains("Request&#32;was&#32;dropped&#32;by&#32;Burp&#32;extension&#46;"));
         assert!(!html.contains("HTTP/1.1"));
     }
     assert_eq!(
         origin.accept().unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
     );
-    assert!(shared.history.snapshot().is_empty());
+    // As in Burp, each dropped request stays in history without a response.
+    let entries = shared.history.snapshot();
+    assert_eq!(entries.len(), 3);
+    assert!(entries.iter().all(|e| e.resp_raw.is_none()));
 }
 
 #[test]
@@ -421,14 +426,18 @@ fn a_large_body_flows_under_flow_control() {
 fn an_h2_response_can_be_intercepted_and_edited() {
     let shared = proxy();
     let port = upstream(&shared, Arc::new(Mutex::new(None)));
-    shared.intercept_on.store(true, Ordering::SeqCst);
-    shared.response_rules.lock().unwrap().enabled = true;
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    shared
+        .intercept
+        .response_rules
+        .lock()
+        .update(|r| r.enabled = true);
     let editor = {
         let shared = shared.clone();
         std::thread::spawn(move || {
             let mut handled = 0;
             for _ in 0..3000 {
-                if let Some(item) = shared.queue.lock().unwrap().pop() {
+                if let Some(item) = shared.intercept.queue.lock().pop() {
                     let _ = item
                         .tx
                         .send(Some(item.edited.replace("original", "edited!!")));
@@ -446,6 +455,40 @@ fn an_h2_response_can_be_intercepted_and_edited() {
     let r = c.responses(&[1], |_, _| {});
     editor.join().unwrap();
     assert_eq!(r[0].1, b"<p>edited!!</p>");
+}
+
+/// F9 (#241): a request held by the intercept on an HTTP/2 stream leaves
+/// the queue when the client resets that stream, and is never forwarded.
+#[test]
+fn a_held_h2_request_is_released_when_its_stream_is_reset() {
+    let shared = proxy();
+    let port = upstream(&shared, Arc::new(Mutex::new(None)));
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    shared.intercept.rules.lock().clear();
+    let mut c = Client::new(connect(&shared, port, &[b"h2"]));
+    c.request(1, "GET", "/held", &format!("localhost:{port}"), None);
+    let wait_for = |want: usize| {
+        for _ in 0..500 {
+            if shared.intercept.queue.lock().len() == want {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        false
+    };
+    assert!(wait_for(1), "the HTTP/2 request was not held");
+    // RST_STREAM (type 3) on stream 1 with CANCEL (8).
+    c.io.write_all(&frame(3, 0, 1, &8u32.to_be_bytes()))
+        .unwrap();
+    c.io.flush().unwrap();
+    assert!(
+        wait_for(0),
+        "a held HTTP/2 request outlived the reset of its stream"
+    );
+    assert!(
+        shared.history.snapshot().is_empty(),
+        "the reset request was forwarded"
+    );
 }
 
 #[test]
@@ -790,20 +833,26 @@ fn lab(shared: &Shared, alpn: Vec<Vec<u8>>) -> (u16, std::thread::JoinHandle<Str
 fn repeater_sends_with_the_protocol_the_request_asks_for() {
     let mut shared = Shared::new();
     let ca = shared.mitm.ca_der();
-    Arc::get_mut(&mut shared).unwrap().tls_upstream = tls_client(ca, &[b"h2", b"http/1.1"]);
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = tls_client(ca, &[b"h2", b"http/1.1"]);
     let both = || vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     let send = |port: u16, line: &str, want: Option<bool>| {
-        let _h2 = crate::net::http2_scope(crate::net::Http2Choice {
+        let ctx = crate::net::SendContext::capture().with_http2(Some(crate::net::Http2Choice {
             want_h2: want,
             strip_connection: true,
-        });
-        let up = crate::net::send_tls_raw(
+            force_h2: false,
+            force_h3: false,
+            reuse: Default::default(),
+        }));
+        let up = crate::net::send_tls_raw_with(
             &shared,
+            &ctx,
             "localhost",
             port,
             format!("{line}\r\nHost: localhost\r\n\r\n").as_bytes(),
+            None,
         );
-        (up, crate::net::last_protocol())
+        let proto = up.protocol;
+        (up, proto)
     };
     // HTTP/2 asked for, the server offers it.
     let (port, t) = lab(&shared, both());

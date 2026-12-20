@@ -1,0 +1,15 @@
+Burp Suite Professional v2026.7.3, isolated profile, Xvfb :92, 2026-12-09 (#894).
+
+Setup:
+- A loopback server on 127.0.0.1:18778. GET /token returns
+  <form action="/" method="get"><input type="hidden" name="q" value="!&quot;#$%&amp;'()*+,-./09:;&lt;=&gt;?@AZ[\]^_`az{|}~ a b"></form>
+- Settings > Sessions: a rule (tools: all except Proxy and Extensions; URL scope: include all URLs) with the action "Run a macro".
+  - The macro is the single request GET /token.
+  - "Update current request with parameters matched from final macro response" is on, with "Tolerate URL mismatch".
+- Repeater sends GET /?q=x to 127.0.0.1:18778.
+
+The listener logged:
+GET /token HTTP/1.1
+GET /?q=%21%22%23%24%25%26%27%28%29*%2b%2c-.%2f09%3a%3b%3c%3d%3e%3f@AZ%5b%5c%5d%5e_%60az%7b%7c%7d%7e+a+b HTTP/1.1
+
+Rule: A-Z a-z 0-9 * - . _ @ stay raw, a space becomes +, and every other byte becomes lowercase %xx.

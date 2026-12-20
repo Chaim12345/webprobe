@@ -1,0 +1,22 @@
+{
+  "covered": 179,
+  "not_covered": {
+    "Browser cross-site scripting filter disabled": {
+      "note": "Burp build 52685 defines the type (text class Zwja) but no class raises it: nothing references Zcot.BROWSER_XSS_FILTER_DISABLED",
+      "status": "excluded"
+    },
+    "Client-side SQL injection (DOM-based)": {
+      "note": "Out of scope by the owner's decision of 2026-11-26 (issue #260): the sink it targets, WebSQL's executeSql, is gone from current Chromium, and no detection path was found in the inspected reference build (burp.Zeys, burp.Zcwh; docs/specs/R-13-static-js-analysis.research.md, sections 2.4 and 6). Reopen if static JavaScript analysis (S-04) shows Burp reports it.",
+      "status": "excluded"
+    },
+    "Client-side SQL injection (reflected DOM-based)": {
+      "note": "Out of scope by the owner's decision of 2026-11-26 (issue #260): the sink it targets, WebSQL's executeSql, is gone from current Chromium, and no detection path was found in the inspected reference build (burp.Zeys, burp.Zcwh; docs/specs/R-13-static-js-analysis.research.md, sections 2.4 and 6). Reopen if static JavaScript analysis (S-04) shows Burp reports it.",
+      "status": "excluded"
+    },
+    "Client-side SQL injection (stored DOM-based)": {
+      "note": "Out of scope by the owner's decision of 2026-11-26 (issue #260): the sink it targets, WebSQL's executeSql, is gone from current Chromium, and no detection path was found in the inspected reference build (burp.Zeys, burp.Zcwh; docs/specs/R-13-static-js-analysis.research.md, sections 2.4 and 6). Reopen if static JavaScript analysis (S-04) shows Burp reports it.",
+      "status": "excluded"
+    }
+  },
+  "total": 183
+}

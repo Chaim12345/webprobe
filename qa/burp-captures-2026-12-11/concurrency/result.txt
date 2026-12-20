@@ -1,0 +1,15 @@
+conc.started = 1.796947290608E9
+conc.a1.requests = 150 status=scanning
+conc.a2.requests = 150 status=scanning
+conc.a3.requests = 150 status=scanning
+conc.a4.requests = 150 status=scanning
+conc.a5.requests = 150 status=scanning
+conc.a6.requests = 150 status=scanning
+conc.a7.requests = 150 status=scanning
+conc.a8.requests = 150 status=scanning
+conc.done = ok
+
+server log: 1202 requests
+max requests in flight at once: 10
+max audits with a request in flight at once: 8
+first request per audit: /a1+0.0s /a2+0.0s /a3+0.0s /a4+0.0s /a5+0.0s /a6+1.0s /a7+1.0s /a8+1.0s

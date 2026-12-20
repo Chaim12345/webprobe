@@ -40,7 +40,8 @@ pub enum Items {
 type CompareOutcome = Option<Result<Vec<Row>, String>>;
 
 struct Job {
-    total: usize,
+    /// Requests a re-request run will make; 0 until that is known.
+    total: Arc<AtomicUsize>,
     done: Arc<AtomicUsize>,
     stop: Arc<AtomicBool>,
     result: Arc<Mutex<CompareOutcome>>,
@@ -128,6 +129,13 @@ fn project_site_map(path: &str) -> Result<Vec<HistEntry>, String> {
 }
 
 impl CompareUi {
+    /// Stop a comparison that is still re-requesting.
+    pub fn stop(&self) {
+        if let Some(job) = &self.job {
+            job.stop.store(true, Ordering::SeqCst);
+        }
+    }
+
     /// Open the wizard from a site map node.
     pub fn open_for(&mut self, origin: &str, branch: &str) {
         self.open = true;
@@ -166,77 +174,84 @@ impl CompareUi {
         }
     }
 
-    /// Restrict a site map to the chosen items.
-    fn restrict(&self, shared: &webprobe_core::net::Shared, v: Vec<HistEntry>) -> Vec<HistEntry> {
-        match self.items {
-            Items::All => v,
-            Items::Branch => v
-                .into_iter()
-                .filter(|e| {
-                    crate::engagement::origin_of(e) == self.origin
-                        && smc::path_in_branch(&e.path, &self.branch)
-                })
-                .collect(),
-            Items::InScope => v
-                .into_iter()
-                .filter(|e| webprobe_core::net::in_scope(shared, &crate::engagement::url_of(e)))
-                .collect(),
-        }
-    }
-
     fn start(&mut self, app_shared: &Arc<webprobe_core::net::Shared>, current: Vec<HistEntry>) {
-        let side = |i: usize| -> Result<Option<Vec<HistEntry>>, String> {
-            match self.src[i] {
-                Source::Current => Ok(Some(current.clone())),
-                Source::Project => project_site_map(&self.path[i]).map(Some),
-                Source::Rerequest => Ok(None),
-            }
-        };
-        let (left, right) = match (side(0), side(1)) {
-            (Ok(Some(l)), Ok(r)) => (
-                self.restrict(app_shared, l),
-                r.map(|r| self.restrict(app_shared, r)),
-            ),
-            (Err(e), _) | (_, Err(e)) => {
-                crate::feedback::toast(
-                    crate::feedback::Level::Error,
-                    format!("Site map comparison: {e}"),
-                );
-                return;
-            }
-            (Ok(None), _) => return,
-        };
-        let total = if right.is_none() { left.len() } else { 0 };
+        if self.src[0] == Source::Rerequest {
+            return;
+        }
         let job = Job {
-            total,
+            total: Arc::default(),
             done: Arc::default(),
             stop: Arc::default(),
             result: Arc::default(),
         };
-        let (done, stop, result, shared) = (
+        let (total, done, stop, result, shared) = (
+            job.total.clone(),
             job.done.clone(),
             job.stop.clone(),
             job.result.clone(),
             app_shared.clone(),
         );
         let (m, r) = (self.match_options(), self.response_options());
-        std::thread::Builder::new()
-            .name("sitemap-compare".into())
-            .spawn(move || {
-                let right = right.unwrap_or_else(|| smc::rerequest(&shared, &left, &stop, &done));
-                *result.lock().unwrap() = Some(Ok(smc::compare(&left, &right, &m, &r)));
-                shared.wake();
-            })
-            .expect("site map comparison thread");
+        let (src, path) = (self.src, self.path.clone());
+        let (items, origin, branch) = (self.items, self.origin.clone(), self.branch.clone());
+        // Reading a project file can take a second or more: it is done on
+        // the worker, with the comparison, not on the UI thread.
+        crate::util::try_spawn_named("sitemap-compare", move || {
+            let side = |i: usize| -> Result<Option<Vec<HistEntry>>, String> {
+                let map = match src[i] {
+                    Source::Current => current.clone(),
+                    Source::Project => project_site_map(&path[i])?,
+                    Source::Rerequest => return Ok(None),
+                };
+                Ok(Some(restrict(&shared, items, &origin, &branch, map)))
+            };
+            let outcome = match (side(0), side(1)) {
+                (Ok(Some(left)), Ok(right)) => {
+                    let right = right.unwrap_or_else(|| {
+                        total.store(left.len(), Ordering::SeqCst);
+                        smc::rerequest(&shared, &left, &stop, &done)
+                    });
+                    Ok(smc::compare(&left, &right, &m, &r))
+                }
+                (Err(e), _) | (_, Err(e)) => Err(e),
+                (Ok(None), _) => Ok(Vec::new()),
+            };
+            *result.lock() = Some(outcome);
+            shared.wake();
+        })
+        .expect("site map comparison thread");
+        // Earlier results stay until this run has its own.
         self.job = Some(job);
-        self.results = None;
-        self.sel = None;
         self.step = 3;
+    }
+}
+
+/// Restrict a site map to the chosen items.
+fn restrict(
+    shared: &webprobe_core::net::Shared,
+    items: Items,
+    origin: &str,
+    branch: &str,
+    v: Vec<HistEntry>,
+) -> Vec<HistEntry> {
+    match items {
+        Items::All => v,
+        Items::Branch => v
+            .into_iter()
+            .filter(|e| {
+                crate::site_index::origin_of(e) == origin && smc::path_in_branch(&e.path, branch)
+            })
+            .collect(),
+        Items::InScope => v
+            .into_iter()
+            .filter(|e| webprobe_core::net::in_scope(shared, &crate::site_index::url_of(e)))
+            .collect(),
     }
 }
 
 fn source_picker(
     ui: &mut egui::Ui,
+    id: &str,
     title: &str,
     src: &mut Source,
     path: &mut String,
@@ -246,17 +261,21 @@ fn source_picker(
         RichText::new(title)
             .strong()
             .size(13.0)
-            .color(c(theme::ORANGE)),
+            .color(theme::accent()),
     );
     ui.radio_value(src, Source::Current, "Use current site map");
     ui.horizontal(|ui| {
         ui.radio_value(src, Source::Project, "Load from project file");
-        ui.add_enabled(
-            *src == Source::Project,
-            egui::TextEdit::singleline(path)
-                .hint_text("/path/to/project.json")
-                .desired_width(320.0),
-        );
+        ui.add_enabled_ui(*src == Source::Project, |ui| {
+            crate::file_chooser::path_field(
+                ui,
+                id,
+                path,
+                "/path/to/project.json",
+                350.0,
+                crate::file_chooser::Mode::Open,
+            );
+        });
     });
     if allow_rerequest {
         ui.radio_value(
@@ -285,16 +304,26 @@ pub fn window(app: &mut crate::App, ctx: &egui::Context) {
     if !app.eng.compare.open {
         return;
     }
-    let current = crate::engagement::site_entries(app);
+    let current = crate::site_index::site_entries(app);
     let shared = app.shared.clone();
     let st = &mut app.eng.compare;
     // Pick up a finished job.
-    let finished = st.job.as_ref().map(|job| job.result.lock().unwrap().take());
+    let finished = st.job.as_ref().map(|job| job.result.lock().take());
     match finished {
         Some(Some(res)) => {
             match res {
-                Ok(rows) => st.results = Some(rows),
-                Err(e) => crate::feedback::toast(crate::feedback::Level::Error, e),
+                Ok(rows) => {
+                    st.results = Some(rows);
+                    st.sel = None;
+                }
+                Err(e) => {
+                    // Back to the last wizard page, settings as they were.
+                    st.step = 2;
+                    crate::feedback::toast(
+                        crate::feedback::Level::Error,
+                        format!("Site map comparison: {e}"),
+                    );
+                }
             }
             st.job = None;
         }
@@ -322,12 +351,12 @@ pub fn window(app: &mut crate::App, ctx: &egui::Context) {
             0 => {
                 ui.label(RichText::new("Choose the two site maps. Site map 2 can be site map 1 requested again in another session context: configure session handling rules for the Target tool first.").size(12.5).color(theme::ink_dim()));
                 ui.add_space(6.0);
-                source_picker(ui, "Site map 1", &mut st.src[0], &mut st.path[0], false);
+                source_picker(ui, "sitemap_compare_project_1", "Site map 1", &mut st.src[0], &mut st.path[0], false);
                 ui.add_space(6.0);
                 let (s2, p2) = (&mut st.src[1], &mut st.path[1]);
-                source_picker(ui, "Site map 2", s2, p2, true);
+                source_picker(ui, "sitemap_compare_project_2", "Site map 2", s2, p2, true);
                 ui.add_space(6.0);
-                ui.label(RichText::new("Items").strong().size(13.0).color(c(theme::ORANGE)));
+                ui.label(RichText::new("Items").strong().size(13.0).color(theme::accent()));
                 ui.radio_value(&mut st.items, Items::All, "All site map items");
                 ui.radio_value(&mut st.items, Items::Branch, format!("Selected branch only ({}{})", st.origin, st.branch));
                 ui.radio_value(&mut st.items, Items::InScope, "In-scope items only");
@@ -416,14 +445,14 @@ pub fn window(app: &mut crate::App, ctx: &egui::Context) {
 fn results(ui: &mut egui::Ui, st: &mut CompareUi) {
     if let Some(job) = &st.job {
         let done = job.done.load(Ordering::SeqCst);
+        let total = job.total.load(Ordering::SeqCst);
         ui.horizontal(|ui| {
             ui.spinner();
-            if job.total > 0 {
+            if total > 0 {
                 ui.label(format!(
-                    "Requesting site map 1 in the current session: {done} of {}",
-                    job.total
+                    "Requesting site map 1 in the current session: {done} of {total}"
                 ));
-                ui.add(egui::ProgressBar::new(done as f32 / job.total as f32).desired_width(240.0));
+                ui.add(egui::ProgressBar::new(done as f32 / total as f32).desired_width(240.0));
             } else {
                 ui.label("Comparing...");
             }
@@ -451,7 +480,7 @@ fn results(ui: &mut egui::Ui, st: &mut CompareUi) {
         .auto_shrink([false, false])
         .show(ui, |ui| {
             egui::Grid::new("smc_grid")
-                .striped(true)
+                .striped(crate::ui_prefs::striped())
                 .num_columns(9)
                 .spacing([14.0, 3.0])
                 .show(ui, |ui| {
@@ -479,7 +508,7 @@ fn results(ui: &mut egui::Ui, st: &mut CompareUi) {
                             RichText::new((n + 1).to_string()).font(font.clone()),
                         );
                         for t in [
-                            crate::engagement::origin_of(e),
+                            crate::site_index::origin_of(e),
                             e.method.clone(),
                             e.path.clone(),
                             s1,

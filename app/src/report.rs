@@ -3,6 +3,7 @@
 
 use eframe::egui;
 
+pub use webprobe_report::render;
 pub use webprobe_report::report::*;
 
 use std::path::Path;
@@ -36,11 +37,7 @@ impl ReportDialog {
 
 /// `<cwd>/webprobe-report.html|xml`.
 pub fn default_report_path(fmt: ReportFormat) -> String {
-    let ext = if fmt == ReportFormat::Html {
-        "html"
-    } else {
-        "xml"
-    };
+    let ext = fmt.extension();
     std::env::current_dir()
         .map(|d| {
             d.join(format!("webprobe-report.{ext}"))
@@ -51,14 +48,12 @@ pub fn default_report_path(fmt: ReportFormat) -> String {
 }
 
 fn swap_extension(path: &str, fmt: ReportFormat) -> String {
-    let ext = if fmt == ReportFormat::Html {
-        "html"
-    } else {
-        "xml"
-    };
+    let ext = fmt.extension();
     let p = Path::new(path);
     match p.extension().and_then(|e| e.to_str()) {
-        Some("html") | Some("htm") | Some("xml") => p.with_extension(ext).display().to_string(),
+        Some("html") | Some("htm") | Some("xml") | Some("sarif") => {
+            p.with_extension(ext).display().to_string()
+        }
         _ => path.to_string(),
     }
 }
@@ -112,6 +107,11 @@ pub fn report_window(app: &mut crate::App, ctx: &egui::Context) {
                     let before = o.format;
                     ui.radio_value(&mut o.format, ReportFormat::Html, "Generate report (HTML)");
                     ui.radio_value(&mut o.format, ReportFormat::Xml, "Export issue data (XML)");
+                    ui.radio_value(
+                        &mut o.format,
+                        ReportFormat::Sarif,
+                        "Export for CI tools (SARIF)",
+                    );
                     ui.add_enabled(
                         o.format == ReportFormat::Xml,
                         egui::Checkbox::new(&mut o.base64, "Base64-encode requests and responses"),
@@ -218,10 +218,13 @@ pub fn report_window(app: &mut crate::App, ctx: &egui::Context) {
                     ui.separator();
                     ui.horizontal(|ui| {
                         ui.label("Save to");
-                        ui.add(
-                            egui::TextEdit::singleline(&mut d.path)
-                                .desired_width(360.0)
-                                .font(egui::TextStyle::Monospace),
+                        crate::file_chooser::path_field(
+                            ui,
+                            "report_save",
+                            &mut d.path,
+                            "report.html",
+                            390.0,
+                            crate::file_chooser::Mode::Save,
                         );
                     });
                     if ui.button("Save report").clicked() {
@@ -236,9 +239,9 @@ pub fn report_window(app: &mut crate::App, ctx: &egui::Context) {
                     }
                 });
         });
-    if generate {
+    if generate && crate::export_guard::may_write(ctx, "report", &app.eng.report.path) {
         let ids = app.eng.report.issue_ids.clone();
-        let all = app.shared.issues.lock().unwrap().clone();
+        let all = app.shared.issues.lock().clone();
         let chosen: Vec<ScanIssue> = ids
             .iter()
             .filter_map(|id| all.iter().find(|i| i.id == *id).cloned())

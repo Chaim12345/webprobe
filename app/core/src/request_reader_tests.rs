@@ -7,6 +7,7 @@ use crate::net::{ReadOutcome, Shared, handle_conn, read_request_outcome, ws_fram
 use std::io::{Cursor, Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 /// Test shim over the pending-buffer reader the engine uses.
@@ -214,17 +215,69 @@ fn client(port: u16) -> TcpStream {
     c
 }
 
-/// Read one request (head only) from an upstream-side socket.
-fn read_head(s: &mut TcpStream) -> Vec<u8> {
+/// How a head read ended: complete head, peer closed/reset, or the
+/// silence deadline expired with the connection still open.
+enum HeadEnd {
+    Complete,
+    Closed,
+    Silent,
+}
+
+/// Read one head (up to `\r\n\r\n`) with a 10 s silence deadline that
+/// refreshes on every byte, so a slow-but-progressing sender is not cut
+/// off. Reads run on short socket-timeout slices (the caller's timeout
+/// is restored afterwards) so the deadline is checked promptly no
+/// matter what timeout the socket carries.
+fn read_head_inner(s: &mut TcpStream) -> (Vec<u8>, HeadEnd) {
+    let saved = s.read_timeout().ok().flatten();
+    let _ = s.set_read_timeout(Some(Duration::from_millis(250)));
     let mut out = Vec::new();
     let mut b = [0u8; 1];
-    while !out.ends_with(b"\r\n\r\n") {
-        if s.read(&mut b).unwrap() == 0 {
-            break;
+    let mut deadline = std::time::Instant::now() + Duration::from_secs(10);
+    let end = loop {
+        if out.ends_with(b"\r\n\r\n") {
+            break HeadEnd::Complete;
         }
-        out.push(b[0]);
+        match s.read(&mut b) {
+            Ok(0) => break HeadEnd::Closed,
+            Ok(_) => {
+                out.push(b[0]);
+                deadline = std::time::Instant::now() + Duration::from_secs(10);
+            }
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                ) =>
+            {
+                if std::time::Instant::now() >= deadline {
+                    break HeadEnd::Silent;
+                }
+            }
+            Err(_) => break HeadEnd::Closed,
+        }
+    };
+    let _ = s.set_read_timeout(saved);
+    (out, end)
+}
+
+/// Lenient head read for upstream-side sockets: a silent peer (10 s)
+/// ends the read with whatever arrived.
+fn read_head(s: &mut TcpStream) -> Vec<u8> {
+    read_head_inner(s).0
+}
+
+/// Client-side head read: a peer that stays silent with the connection
+/// still open is a test failure, not an EOF — returning empty there
+/// would let "no more response" assertions pass on a stall.
+fn read_head_strict(s: &mut TcpStream) -> Vec<u8> {
+    let (out, end) = read_head_inner(s);
+    match end {
+        HeadEnd::Silent => {
+            panic!("timed out waiting for a response head; connection still open")
+        }
+        HeadEnd::Complete | HeadEnd::Closed => out,
     }
-    out
 }
 
 #[test]
@@ -242,7 +295,7 @@ fn connect_passthrough_gets_the_coalesced_tunnel_bytes_after_the_200() {
         s.write_all(b"pong").unwrap();
     });
     let shared = Shared::new();
-    shared.tls_bypass.lock().unwrap().push("127.0.0.1".into());
+    shared.egress.tls_bypass.lock().push("127.0.0.1".into());
     let (port, pt) = spawn_proxy(shared);
     let mut c = client(port);
     let mut wire =
@@ -277,7 +330,7 @@ fn connect_that_fails_to_connect_does_not_forward_the_leftovers() {
     let dead_port = dead.local_addr().unwrap().port();
     drop(dead);
     let shared = Shared::new();
-    shared.tls_bypass.lock().unwrap().push("127.0.0.1".into());
+    shared.egress.tls_bypass.lock().push("127.0.0.1".into());
     let (port, pt) = spawn_proxy(shared);
     let mut c = client(port);
     let mut wire =
@@ -380,11 +433,38 @@ fn mitm_connect_gets_the_coalesced_client_hello_and_the_handshake_completes() {
 
 // ------------------------------------------- lifecycle, typed outcomes
 
-/// An upstream that serves every request it gets and records the paths. It
-/// stops listening after `wait` and returns what it saw.
-fn spawn_upstream(
+/// An upstream that serves every request it gets and records the paths.
+/// It listens until the test joins it (at most 30 s), so a loaded machine
+/// that is slow to start the proxy cannot find it gone: a fixed window
+/// here made the proxy's connect fail with "connection refused" under load
+/// (#1378). Join it after the proxy, so everything the proxy would send has
+/// been sent.
+fn spawn_upstream(make: fn(&str) -> Vec<u8>) -> (u16, Upstream) {
+    let stop = Arc::new(AtomicBool::new(false));
+    let (port, t) = spawn_upstream_until(make, Duration::from_secs(30), Arc::clone(&stop));
+    (port, Upstream { stop, t })
+}
+
+/// The handle `spawn_upstream` returns: `join` stops it and returns the
+/// paths it saw.
+struct Upstream {
+    stop: Arc<AtomicBool>,
+    t: std::thread::JoinHandle<Vec<String>>,
+}
+
+impl Upstream {
+    fn join(self) -> std::thread::Result<Vec<String>> {
+        self.stop.store(true, Ordering::Relaxed);
+        self.t.join()
+    }
+}
+
+/// `spawn_upstream` with a stop flag. The fake upstream leaves as soon as the
+/// flag is set, so a case that asks for a long window does not idle for it.
+fn spawn_upstream_until(
     make: fn(&str) -> Vec<u8>,
     wait: Duration,
+    stop: Arc<AtomicBool>,
 ) -> (u16, std::thread::JoinHandle<Vec<String>>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     l.set_nonblocking(true).unwrap();
@@ -392,7 +472,7 @@ fn spawn_upstream(
     let t = std::thread::spawn(move || {
         let end = std::time::Instant::now() + wait;
         let mut seen = Vec::new();
-        while std::time::Instant::now() < end {
+        while std::time::Instant::now() < end && !stop.load(Ordering::Relaxed) {
             let Ok((mut s, _)) = l.accept() else {
                 std::thread::sleep(Duration::from_millis(5));
                 continue;
@@ -401,6 +481,9 @@ fn spawn_upstream(
             s.set_read_timeout(Some(Duration::from_millis(300)))
                 .unwrap();
             loop {
+                if stop.load(Ordering::Relaxed) {
+                    break;
+                }
                 let head = read_head(&mut s);
                 if head.is_empty() {
                     break;
@@ -455,7 +538,7 @@ fn until_eof_reply(path: &str) -> Vec<u8> {
 
 /// Read one response by its Content-Length. None at EOF.
 fn read_response(c: &mut TcpStream) -> Option<String> {
-    let head = read_head(c);
+    let head = read_head_strict(c);
     if head.is_empty() {
         return None;
     }
@@ -477,7 +560,7 @@ fn get(up_port: u16, p: &str) -> Vec<u8> {
 
 #[test]
 fn keep_alive_pipeline_is_served_in_order_with_response_boundaries_intact() {
-    let (up_port, up) = spawn_upstream(keep_alive_reply, Duration::from_millis(1500));
+    let (up_port, up) = spawn_upstream(keep_alive_reply);
     let (port, pt) = spawn_proxy(Shared::new());
     let mut c = client(port);
     let mut wire = Vec::new();
@@ -498,7 +581,7 @@ fn keep_alive_pipeline_is_served_in_order_with_response_boundaries_intact() {
 }
 
 fn assert_stops_after_first(make: fn(&str) -> Vec<u8>) {
-    let (up_port, up) = spawn_upstream(make, Duration::from_millis(1200));
+    let (up_port, up) = spawn_upstream(make);
     let (port, pt) = spawn_proxy(Shared::new());
     let mut c = client(port);
     let mut wire = get(up_port, "/one");
@@ -533,9 +616,19 @@ fn nothing_is_served_after_a_response_with_connection_close() {
 #[test]
 fn serving_does_not_depend_on_how_the_requests_were_segmented() {
     for step in STEPS {
-        let (up_port, up) = spawn_upstream(keep_alive_reply, Duration::from_millis(1500));
+        // Stop-flagged upstream with a generous window: byte-at-a-time
+        // sends (plus load starvation) can outlast a short fixed window,
+        // after which the proxy's upstream connect is refused and the
+        // client writes reset. The case stops the upstream as soon as it
+        // is served, so the long window costs no idle time.
+        let stop = Arc::new(AtomicBool::new(false));
+        let (up_port, up) =
+            spawn_upstream_until(keep_alive_reply, Duration::from_secs(5), Arc::clone(&stop));
         let (port, pt) = spawn_proxy(Shared::new());
         let mut c = client(port);
+        // Full-suite CI load can starve this loop for seconds; the 5 s
+        // default turns that into a spurious WouldBlock on read.
+        c.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         let mut wire = get(up_port, "/a");
         wire.extend_from_slice(&get(up_port, "/b"));
         for piece in wire.chunks(step) {
@@ -565,13 +658,14 @@ fn serving_does_not_depend_on_how_the_requests_were_segmented() {
         );
         drop(c);
         pt.join().unwrap();
+        stop.store(true, Ordering::Relaxed);
         assert_eq!(up.join().unwrap(), ["/a", "/b", "/c"], "step {step}");
     }
 }
 
 #[test]
 fn a_trailing_crlf_after_a_body_is_not_a_request() {
-    let (up_port, up) = spawn_upstream(keep_alive_reply, Duration::from_millis(1000));
+    let (up_port, up) = spawn_upstream(keep_alive_reply);
     let (port, pt) = spawn_proxy(Shared::new());
     let mut c = client(port);
     let mut wire = format!(
@@ -611,7 +705,7 @@ fn incomplete_and_malformed_requests_are_typed_and_keep_their_bytes() {
 }
 
 fn assert_nothing_goes_upstream(first: Vec<u8>, then_pipeline: bool) {
-    let (up_port, up) = spawn_upstream(keep_alive_reply, Duration::from_millis(800));
+    let (up_port, up) = spawn_upstream(keep_alive_reply);
     let (port, pt) = spawn_proxy(Shared::new());
     let mut c = client(port);
     let mut wire = first;
@@ -675,7 +769,10 @@ fn a_refused_upgrade_never_gets_the_early_frame() {
     .into_bytes();
     wire.extend_from_slice(&ws_frame(0x81, b"early frame", true));
     c.write_all(&wire).unwrap();
-    let _ = read_response(&mut c);
+    // The refusal must be answered promptly (strict head read: a stall
+    // panics instead of passing as a silent None).
+    let resp = read_response(&mut c);
+    assert!(resp.is_some(), "proxy must answer the refused upgrade");
     drop(c);
     pt.join().unwrap();
     let rest = up.join().unwrap();
@@ -759,6 +856,54 @@ fn a_failed_early_frame_write_aborts_without_retrying_the_frame() {
     );
 }
 
+/// #644: a frame an extension sends reaches the server through the relay's
+/// parser, so it is recorded in WebSockets history as the client's message.
+#[test]
+fn an_extension_frame_goes_through_the_relay_and_is_recorded() {
+    let shared = Shared::in_memory();
+    let setup = crate::net::ws_setup(&shared, 3, "h", 80, false, b"GET / HTTP/1.1\r\n\r\n", b"");
+    let frame = ws_frame(0x81, b"from ext", true);
+    shared
+        .ws
+        .live
+        .lock()
+        .get(&3)
+        .unwrap()
+        .ext_inject
+        .send((true, frame.clone()))
+        .unwrap();
+    let mut client = FailingWriter {
+        feed: Vec::new(),
+        cap: 1000,
+        written: 0,
+        calls_after_error: 0,
+        failed: false,
+    };
+    let mut upstream = FailingWriter {
+        feed: Vec::new(),
+        cap: 1000,
+        written: 0,
+        calls_after_error: 0,
+        failed: false,
+    };
+    crate::net::relay_ws_tls(&shared, &mut client, &mut upstream, "h".into(), setup);
+    assert_eq!(
+        upstream.written,
+        frame.len(),
+        "the frame reached the server"
+    );
+    let rows = shared.ws.history.with_rows(|rows| {
+        rows.iter()
+            .filter(|r| r.socket == 3 && r.opcode == "text")
+            .map(|r| (r.direction.clone(), r.payload.to_vec()))
+            .collect::<Vec<_>>()
+    });
+    assert_eq!(
+        rows,
+        [("client -> server".to_string(), b"from ext".to_vec())]
+    );
+}
+
 // ------------------------------------------------- inbound ambiguity guard
 
 use crate::strict_request::{RequestFramingError as E, inbound_ambiguity};
@@ -831,7 +976,7 @@ fn ambiguous_request_gets_400_and_close_with_nothing_upstream_and_exact_bytes_in
         "Content-Length:\r\n 5",
         "Content-Length: 5\r\nTransfer-Encoding: chunked",
     ] {
-        let (up_port, up) = spawn_upstream(keep_alive_reply, Duration::from_millis(500));
+        let (up_port, up) = spawn_upstream(keep_alive_reply);
         let shared = Shared::new();
         let (port, pt) = spawn_proxy(Arc::clone(&shared));
         let mut c = client(port);
@@ -867,7 +1012,7 @@ fn ambiguous_request_gets_400_and_close_with_nothing_upstream_and_exact_bytes_in
 
 #[test]
 fn well_formed_requests_still_pass_the_guard() {
-    let (up_port, up) = spawn_upstream(keep_alive_reply, Duration::from_millis(800));
+    let (up_port, up) = spawn_upstream(keep_alive_reply);
     let (port, pt) = spawn_proxy(Shared::new());
     let mut c = client(port);
     let wire = format!(
@@ -939,7 +1084,7 @@ fn mixed_line_endings_get_400_and_close_in_one_read_and_split_reads() {
     ];
     for wire in wires {
         for step in [1, 3, 7, 16_384] {
-            let (up_port, up) = spawn_upstream(keep_alive_reply, Duration::from_millis(400));
+            let (up_port, up) = spawn_upstream(keep_alive_reply);
             let shared = Shared::new();
             let (port, pt) = spawn_proxy(Arc::clone(&shared));
             let mut c = client(port);
@@ -1017,7 +1162,14 @@ fn fragmented_writes_to_an_accepted_request_never_reset() {
     // write. A reset here means the early-close tolerance would be masking
     // a healthy-path failure.
     for step in [1, 3, 7, 16_384] {
-        let (up_port, up) = spawn_upstream(keep_alive_reply, Duration::from_millis(400));
+        // The upstream serves for up to 3 s, but the case stops it as soon as
+        // the request is served: with a 1 ms pause per write (well over 100
+        // one-byte writes at step 1) the send can outlast a shorter window on
+        // a loaded runner, which would show as a refused connection, not a
+        // served request.
+        let stop = Arc::new(AtomicBool::new(false));
+        let (up_port, up) =
+            spawn_upstream_until(keep_alive_reply, Duration::from_secs(3), Arc::clone(&stop));
         let (port, pt) = spawn_proxy(Shared::new());
         let mut c = client(port);
         let bytes = format!(
@@ -1034,6 +1186,7 @@ fn fragmented_writes_to_an_accepted_request_never_reset() {
         let mut got = Vec::new();
         c.read_to_end(&mut got).unwrap();
         pt.join().unwrap();
+        stop.store(true, Ordering::Relaxed);
         assert!(
             String::from_utf8_lossy(&got).starts_with("HTTP/1.1 200"),
             "step {step}: accepted request is served"
@@ -1068,25 +1221,62 @@ fn decrypted_h1_refuses_bare_lf_heads_like_cleartext() {
         .unwrap();
         let (port, pt) = spawn_proxy(Arc::clone(&shared));
         let mut c = client(port);
+        // Full-suite CI load can starve the handshake/response reads for
+        // seconds; the 5 s default turns that into a spurious timeout.
+        c.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         c.write_all(b"CONNECT localhost:443 HTTP/1.1\r\nHost: localhost:443\r\n\r\n")
             .unwrap();
-        let head = read_head(&mut c);
+        let head = read_head_strict(&mut c);
         assert!(String::from_utf8_lossy(&head).starts_with("HTTP/1.1 200"));
         while tls.is_handshaking() {
             tls.complete_io(&mut c).expect("handshake");
         }
         let wire = b"POST /x HTTP/1.1\nHost: localhost\n\nContent-Length: 5\r\nTransfer-Encoding: chunked\r\n\r\nabcde";
         {
-            let mut s = rustls::Stream::new(&mut tls, &mut c);
-            for piece in wire.chunks(step) {
-                s.write_all(piece).unwrap();
+            {
+                let mut s = rustls::Stream::new(&mut tls, &mut c);
+                for piece in wire.chunks(step) {
+                    // The proxy refuses the bare-LF head and closes as soon as
+                    // it has the full head; fragments still in flight then
+                    // report EPIPE/ECONNRESET. Only those two are tolerated
+                    // (same early-close race as
+                    // mixed_line_endings_get_400_and_close_*); the assertions
+                    // below still require the 400 and the close.
+                    if let Err(e) = s.write_all(piece) {
+                        assert!(
+                            matches!(
+                                e.kind(),
+                                std::io::ErrorKind::BrokenPipe
+                                    | std::io::ErrorKind::ConnectionReset
+                            ),
+                            "step {step}: unexpected write error: {e}"
+                        );
+                        break;
+                    }
+                }
             }
+            // Read TLS records straight off the socket and process them
+            // on the connection: Stream::read would first retry the
+            // output whose write failed above and error out before the
+            // 400 record is decoded.
             let mut got = Vec::new();
             let mut buf = [0u8; 512];
             while !String::from_utf8_lossy(&got).contains("framing.") {
-                match s.read(&mut buf) {
-                    Ok(0) | Err(_) => break,
-                    Ok(n) => got.extend_from_slice(&buf[..n]),
+                match tls.read_tls(&mut c) {
+                    Ok(0) => break,
+                    Ok(_) => {
+                        if tls.process_new_packets().is_err() {
+                            break;
+                        }
+                        loop {
+                            match tls.reader().read(&mut buf) {
+                                Ok(0) => break,
+                                Ok(n) => got.extend_from_slice(&buf[..n]),
+                                Err(_) => break,
+                            }
+                        }
+                    }
+                    Err(_) => break,
                 }
             }
             let text = String::from_utf8_lossy(&got).to_string();
@@ -1108,7 +1298,7 @@ fn decrypted_h1_refuses_bare_lf_heads_like_cleartext() {
 
 #[test]
 fn crlf_requests_with_lf_bytes_in_the_body_are_unaffected() {
-    let (up_port, up) = spawn_upstream(keep_alive_reply, Duration::from_millis(800));
+    let (up_port, up) = spawn_upstream(keep_alive_reply);
     let (port, pt) = spawn_proxy(Shared::new());
     let mut c = client(port);
     let body = "a\n\nb\nc\r\n\r\nd";

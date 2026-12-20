@@ -1,0 +1,306 @@
+// Split from net.rs (L5, issue #35): net is now a module directory.
+
+/// One captured WebSocket frame or handshake record.
+pub use webprobe_session::ws_history::WsEntry;
+use webprobe_support::sync::Mutex;
+use webprobe_support::util;
+
+// Marker parsing moved to intruder (L8, #38); keep the old net path working.
+use std::collections::HashMap;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc;
+use std::time::{Duration, Instant};
+pub use webprobe_intruder::intruder::{MarkerSeg, parse_markers};
+
+thread_local! {
+    static TOOL: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+    /// The scan task run this thread works for (#1428), part of the send
+    /// context: [`SendContext::capture`] carries it to the threads a scan
+    /// starts.
+    static TASK_RUN: std::cell::RefCell<Option<TaskRunRef>> = const { std::cell::RefCell::new(None) };
+    /// A scan or crawl task's own (connect, normal) timeouts in ms
+    /// (`*_project_option_overrides`), part of the send context too.
+    static TASK_TIMEOUTS: std::cell::Cell<(Option<u64>, Option<u64>)> = const { std::cell::Cell::new((None, None)) };
+    /// Scanner requests this thread sent, and those that got no response
+    /// (a timeout or a connection failure): how an audit check tells it
+    /// failed (`scanner.error_handling`).
+    static SCANNER_SENDS: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// This thread's Scanner requests so far: (sent, failed).
+pub fn scanner_sends() -> (u64, u64) {
+    SCANNER_SENDS.with(|c| c.get())
+}
+
+pub(crate) fn count_scanner_send(failed: bool) {
+    SCANNER_SENDS.with(|c| {
+        let (sent, bad) = c.get();
+        c.set((sent + 1, bad + u64::from(failed)));
+    });
+}
+
+/// The calling thread's task timeouts (connect, normal; ms), None where
+/// the project's apply.
+pub fn task_timeouts() -> (Option<u64>, Option<u64>) {
+    TASK_TIMEOUTS.with(|t| t.get())
+}
+
+/// While alive, this thread's sends use a scan or crawl task's own connect
+/// and normal timeouts (`scanner.audit_project_option_overrides`,
+/// `crawler.crawl_project_option_overrides`); None keeps the project's.
+/// [`SendContext::capture`] carries them to the task's worker threads.
+pub struct TaskTimeouts {
+    before: (Option<u64>, Option<u64>),
+}
+
+impl TaskTimeouts {
+    pub fn enter(connect_ms: Option<u64>, normal_ms: Option<u64>) -> Self {
+        let before = TASK_TIMEOUTS.with(|t| t.replace((connect_ms, normal_ms)));
+        TaskTimeouts { before }
+    }
+}
+
+impl Drop for TaskTimeouts {
+    fn drop(&mut self) {
+        TASK_TIMEOUTS.with(|t| t.set(self.before));
+    }
+}
+
+/// A task run held by a send context: equal when it is the same run.
+#[derive(Clone)]
+pub struct TaskRunRef(pub Arc<webprobe_scan_state::scan_run::TaskRun>);
+
+impl PartialEq for TaskRunRef {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+}
+
+impl std::fmt::Debug for TaskRunRef {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("TaskRunRef")
+    }
+}
+
+/// The task run the calling thread works for, if any; registered as the
+/// scan state's run resolver.
+pub fn current_task_run() -> Option<Arc<webprobe_scan_state::scan_run::TaskRun>> {
+    TASK_RUN.with(|r| r.borrow().as_ref().map(|r| Arc::clone(&r.0)))
+}
+
+/// Work for `run` on this thread until the guard drops; the send context
+/// captured meanwhile carries it to the threads the work starts.
+pub fn enter_task_run(run: Arc<webprobe_scan_state::scan_run::TaskRun>) -> TaskRunScope {
+    webprobe_scan_state::scan_run::set_run_resolver(current_task_run);
+    TaskRunScope(TASK_RUN.with(|r| r.replace(Some(TaskRunRef(run)))))
+}
+
+/// Puts back the thread's previous task run when dropped.
+pub struct TaskRunScope(Option<TaskRunRef>);
+
+impl Drop for TaskRunScope {
+    fn drop(&mut self) {
+        let previous = self.0.take();
+        TASK_RUN.with(|r| *r.borrow_mut() = previous);
+    }
+}
+
+pub mod check_stats;
+mod types;
+pub use types::*;
+
+mod match_replace;
+pub use match_replace::*;
+
+mod session;
+pub use session::*;
+
+mod scope_rules;
+pub use scope_rules::*;
+
+mod shared;
+pub use shared::*;
+
+mod http_io;
+pub use http_io::*;
+
+mod upstream_conn;
+pub use upstream_conn::*;
+
+mod hist;
+pub use hist::*;
+mod live_audit;
+pub use live_audit::*;
+mod live_tasks;
+pub use live_tasks::*;
+
+mod scan_hooks;
+mod send;
+mod send_abort;
+pub use scan_hooks::*;
+pub use send::*;
+pub use send_abort::abort_scanner_sends;
+
+pub use webprobe_support::io_traits::*;
+
+mod conn_reuse;
+pub use conn_reuse::*;
+
+mod api_auth;
+pub mod platform_auth;
+pub use api_auth::{AuthRefresher, add_api_session, clear_api_sessions};
+mod tool_hooks;
+#[cfg(test)]
+mod tool_hooks_tests;
+mod tool_log;
+pub mod traffic_log;
+pub use tool_log::*;
+mod ui_events;
+pub use ui_events::*;
+mod tool_state;
+pub use tool_state::*;
+
+mod accept_wait;
+mod engine;
+// Burp's local error page for a message the proxy does not pass on.
+mod error_page;
+pub use engine::*;
+mod ext_source;
+pub use ext_source::*;
+
+mod url_helpers;
+pub use url_helpers::*;
+
+mod intercept;
+pub use intercept::*;
+
+mod ws;
+pub use ws::*;
+mod conn_state;
+mod egress_state;
+mod id_counters;
+pub mod issue_owners;
+mod scan_settings;
+mod wake_state;
+mod ws_state;
+pub use scan_settings::{DEFAULT_SCAN_CONCURRENCY, MAX_SCAN_CONCURRENCY, ScanSettings};
+mod crawl_state;
+mod match_replace_state;
+pub use crawl_state::CrawlState;
+mod event_log;
+pub use event_log::{
+    EVENT_LOG_MAX, EventRecord, EventType, classify_source, classify_type, event_log_rows,
+};
+pub use id_counters::IdCounters;
+pub use match_replace_state::MatchReplaceState;
+pub use wake_state::WakeState;
+mod session_state;
+pub use egress_state::EgressState;
+pub use session_state::SessionState;
+mod intercept_state;
+pub use conn_state::ConnState;
+pub use intercept_state::InterceptState;
+mod listen_state;
+pub use listen_state::ListenState;
+pub use ws_state::WsState;
+
+mod tls_client;
+pub use tls_client::*;
+
+mod out_of_scope;
+mod sni;
+// F-22: the agent's one-shot transport port (CTO-D04), only with the
+// engine's `agent` feature; the default build compiles none of it.
+#[cfg(feature = "agent")]
+pub mod oneshot;
+pub use out_of_scope::{
+    OutOfScopeRequests, OutOfScopeScope, out_of_scope_drop, out_of_scope_requests,
+    set_out_of_scope_requests,
+};
+#[cfg(test)]
+pub use sni::tls_sni_lab;
+pub use sni::{effective_server_name_with, sni_name_ok};
+
+#[cfg(test)]
+mod intercept_all_tests;
+
+#[cfg(test)]
+mod conn_reuse_tests;
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod tool_log_tests;
+
+#[cfg(test)]
+mod cookie_jar_tests;
+
+#[cfg(test)]
+mod session_rule_tests;
+
+#[cfg(test)]
+mod read_request_tests;
+
+#[cfg(test)]
+mod read_response_head_tests;
+
+#[cfg(test)]
+mod timeouts_tests;
+#[cfg(test)]
+mod wake_tests;
+
+#[cfg(test)]
+mod replay_safety_tests;
+
+#[cfg(test)]
+mod url_scope_tests;
+
+#[cfg(test)]
+mod h3_tests;
+#[cfg(test)]
+mod hist_tests;
+
+#[cfg(test)]
+mod shared_defaults_tests;
+
+#[cfg(test)]
+mod tool_state_tests;
+
+/// Experimental inherited-context seam only. No production send policy changes.
+/// Wrappers check status without charging: transport accounting is a separate
+/// unified patch, and this seam is not evidence of byte/attempt limits.
+#[cfg(test)]
+pub fn scanner_send_admission(shared: &Shared) -> Result<(), scanner_io::BudgetError> {
+    use crate::scan_lifecycle::{ExecutionContext, captured};
+    let inherited = captured();
+    // TOOL is a display/session label, not experimental admission evidence.
+    // Unmigrated production callers retain legacy behavior in cfg(test) builds.
+    // Migrated callers must carry the explicit expected-scanner marker.
+    if inherited.is_none() && !scanner_io::expected() {
+        return Ok(());
+    }
+    let context = inherited.ok_or(scanner_io::BudgetError::ContextMissing)?;
+    loop {
+        context
+            .validate(shared)
+            .map_err(|_| scanner_io::BudgetError::ContextStale)?;
+        if let ExecutionContext::Budgeted(permit) = &context {
+            permit
+                .ledger()
+                .reserve(&[])
+                .map_err(|_| scanner_io::BudgetError::LedgerDenied)?;
+        }
+        if !shared.scan.run().paused.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+#[cfg(test)]
+mod inherited_context_tests;
+
+#[cfg(test)]
+pub mod scanner_io;

@@ -19,7 +19,7 @@ pub async fn wait_for_element(
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
 
         loop {
-            let client = match AtspiClient::new().await {
+            let client = match AtspiClient::shared().await {
                 Ok(c) => c,
                 Err(e) => return super::atspi_connection_error(e),
             };
@@ -90,7 +90,7 @@ pub async fn wait_for_state(
         let deadline = std::time::Instant::now() + std::time::Duration::from_millis(timeout_ms);
 
         loop {
-            let client = match AtspiClient::new().await {
+            let client = match AtspiClient::shared().await {
                 Ok(c) => c,
                 Err(e) => return super::atspi_connection_error(e),
             };

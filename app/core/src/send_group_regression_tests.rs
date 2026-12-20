@@ -1,9 +1,10 @@
 //! Regression coverage for source #7 behavior lost during the parity port.
 use super::*;
+use crate::sync::Mutex;
 use std::io::{Read, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Barrier, Mutex};
+use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
 fn read_head(r: &mut impl Read) -> Vec<u8> {
@@ -27,6 +28,7 @@ fn request(port: u16) -> GroupItem {
         request: b"GET http://localhost/resource HTTP/2\r\nHost: localhost\r\n\r\n".to_vec(),
         http2: false,
         websocket: false,
+        sni: None,
     }
 }
 fn trusted() -> Arc<Shared> {
@@ -37,7 +39,7 @@ fn trusted() -> Arc<Shared> {
         .with_root_certificates(roots)
         .with_no_client_auth();
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    Arc::get_mut(&mut shared).unwrap().tls_upstream = Arc::new(config);
+    Arc::get_mut(&mut shared).unwrap().egress.tls_upstream = Arc::new(config);
     shared
 }
 
@@ -58,7 +60,7 @@ fn source_http_proxy_uses_absolute_form_without_connect_for_both_h1_modes() {
             req
         });
         let shared = Shared::new();
-        *shared.upstream.lock().unwrap() = crate::upstream::UpstreamConfig {
+        *shared.egress.upstream.lock() = crate::upstream::UpstreamConfig {
             kind: crate::upstream::UpstreamKind::Http,
             host: "127.0.0.1".into(),
             port: port.to_string(),
@@ -70,22 +72,18 @@ fn source_http_proxy_uses_absolute_form_without_connect_for_both_h1_modes() {
         let got = Mutex::new(Vec::new());
         let cancel = AtomicBool::new(false);
         if parallel {
-            run_parallel(&shared, &[item], &cancel, |_, r| {
-                got.lock().unwrap().push(r)
-            });
+            run_parallel(&shared, &[item], &cancel, |_, r| got.lock().push(r));
         } else {
-            run_sequence(&shared, &[item], false, &cancel, |_, r| {
-                got.lock().unwrap().push(r)
-            });
+            run_sequence(&shared, &[item], false, &cancel, |_, r| got.lock().push(r));
         }
-        assert!(got.lock().unwrap()[0].error.is_none());
+        assert!(got.lock()[0].error.is_none());
         assert!(
             server
                 .join()
                 .unwrap()
                 .starts_with(b"GET http://target.invalid:8081/resource HTTP/1.1\r\n")
         );
-        assert_eq!(shared.conns_opened.load(Ordering::SeqCst), 1);
+        assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 1);
     }
 }
 
@@ -138,7 +136,13 @@ fn source_tls_pins_h1_and_refuses_unnegotiated_h2_before_request_bytes() {
 
 #[test]
 fn source_tls_h1_last_byte_waits_for_every_prefix() {
-    const N: usize = 4;
+    // F-10 acceptance scale: a 20-request single-packet group.
+    for n in [4usize, 20] {
+        h1_last_byte_waits_for_every_prefix(n);
+    }
+}
+
+fn h1_last_byte_waits_for_every_prefix(n: usize) {
     let shared = trusted();
     let cfg = shared
         .mitm
@@ -149,18 +153,18 @@ fn source_tls_h1_last_byte_waits_for_every_prefix() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let seen = events.clone();
     let server = std::thread::spawn(move || {
-        let gate = Arc::new(Barrier::new(N));
+        let gate = Arc::new(Barrier::new(n));
         let mut workers = Vec::new();
-        for index in 0..N {
+        for index in 0..n {
             let (s, _) = l.accept().unwrap();
             s.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
             let (cfg, gate, seen) = (cfg.clone(), gate.clone(), seen.clone());
             workers.push(std::thread::spawn(move || {
-                if index == N - 1 {
+                if index == n - 1 {
                     // Withhold the last TLS handshake. Other clients cannot
                     // release their barrier before the first prefixes are checked.
                     let start = std::time::Instant::now();
-                    while seen.lock().unwrap().len() < N - 1 {
+                    while seen.lock().len() < n - 1 {
                         assert!(start.elapsed() < Duration::from_secs(3));
                         std::thread::sleep(Duration::from_millis(5));
                     }
@@ -175,7 +179,7 @@ fn source_tls_h1_last_byte_waits_for_every_prefix() {
                 }
                 // Inspect TLS plaintext before the server gate: a whole-request
                 // client must fail, even if the server delays reading its tail.
-                if index < N - 1 {
+                if index < n - 1 {
                     tls.sock
                         .set_read_timeout(Some(Duration::from_millis(80)))
                         .unwrap();
@@ -190,11 +194,11 @@ fn source_tls_h1_last_byte_waits_for_every_prefix() {
                         .set_read_timeout(Some(Duration::from_secs(4)))
                         .unwrap();
                 }
-                seen.lock().unwrap().push("prefix");
+                seen.lock().push("prefix");
                 gate.wait();
                 tls.read_exact(&mut byte).unwrap();
                 assert_eq!(byte, [b'\n']);
-                seen.lock().unwrap().push("last");
+                seen.lock().push("last");
                 tls.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                     .unwrap();
             }));
@@ -203,7 +207,7 @@ fn source_tls_h1_last_byte_waits_for_every_prefix() {
             worker.join().unwrap();
         }
     });
-    let items: Vec<_> = (0..N)
+    let items: Vec<_> = (0..n)
         .map(|_| {
             let mut r = request(port);
             r.https = true;
@@ -212,13 +216,13 @@ fn source_tls_h1_last_byte_waits_for_every_prefix() {
         .collect();
     let got = Mutex::new(Vec::new());
     run_parallel(&shared, &items, &AtomicBool::new(false), |_, r| {
-        got.lock().unwrap().push(r)
+        got.lock().push(r)
     });
-    assert!(got.lock().unwrap().iter().all(|r| r.error.is_none()));
+    assert!(got.lock().iter().all(|r| r.error.is_none()));
     server.join().unwrap();
-    let ev = events.lock().unwrap();
-    assert_eq!(ev.len(), N * 2);
-    assert!(ev[..N].iter().all(|e| *e == "prefix"));
+    let ev = events.lock();
+    assert_eq!(ev.len(), n * 2);
+    assert!(ev[..n].iter().all(|e| *e == "prefix"));
 }
 
 #[test]
@@ -235,7 +239,7 @@ fn source_cancel_before_first_item_has_no_connection_or_callback() {
             )),
             SequenceEnd::Cancelled(0)
         );
-        assert_eq!(shared.conns_opened.load(Ordering::SeqCst), 0);
+        assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 0);
     }
 }
 
@@ -288,11 +292,11 @@ fn source_error_path_runs_post_request_macro_once_and_logs_error() {
             .unwrap();
     });
     let shared = Shared::new();
-    shared.macros.lock().unwrap().push(net::Macro {
+    shared.session.macros.lock().push(net::Macro {
         name: "after".into(),
         request: format!("GET /after HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n"),
     });
-    shared.session_rules.lock().unwrap().push(net::SessionRule {
+    shared.session.rules.lock().push(net::SessionRule {
         action: "post-request macro".into(),
         value: "after".into(),
         tools: vec!["Repeater".into()],
@@ -313,7 +317,6 @@ fn source_error_path_runs_post_request_macro_once_and_logs_error() {
         shared
             .events
             .lock()
-            .unwrap()
             .iter()
             .any(|e| e.contains("post-request macro after: ok"))
     );
@@ -328,7 +331,7 @@ fn source_session_failure_is_not_silently_replaced_by_original_request() {
         read_head(&mut s);
     });
     let shared = Shared::new();
-    shared.session_rules.lock().unwrap().push(net::SessionRule {
+    shared.session.rules.lock().push(net::SessionRule {
         action: "check session".into(),
         tools: vec!["Repeater".into()],
         ..net::SessionRule::new()
@@ -347,7 +350,7 @@ fn source_session_failure_is_not_silently_replaced_by_original_request() {
             .contains("session validation")
     );
     // Only the failed session probe opened a socket, not a second original send.
-    assert_eq!(shared.conns_opened.load(Ordering::SeqCst), 1);
+    assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 1);
 }
 
 #[test]
@@ -467,7 +470,7 @@ fn exchange_error_retires_group_socket_without_second_send_or_reconnect() {
                 .unwrap()
                 .contains("closed the group's connection")
         );
-        assert_eq!(shared.conns_opened.load(Ordering::SeqCst), 1);
+        assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 1);
         server.join().unwrap();
     }
 }
@@ -517,7 +520,15 @@ fn timed_out_partial_response_poisons_socket_and_next_item_cannot_write_or_recon
     });
     let shared = Shared::new();
     let item = request(port);
-    let socket = open_conn(&shared, &item.host, item.port, false, false).unwrap();
+    let socket = open_conn(
+        &shared,
+        &item.host,
+        item.port,
+        false,
+        false,
+        item.sni.as_deref(),
+    )
+    .unwrap();
     if let UpstreamConn::Plain(tcp) = &socket {
         tcp.set_read_timeout(Some(Duration::from_millis(80)))
             .unwrap();
@@ -529,6 +540,6 @@ fn timed_out_partial_response_poisons_socket_and_next_item_cannot_write_or_recon
     assert!(connection.as_ref().unwrap().is_err());
     let second = exchange_single(&mut connection, &shared, &item, &wire).unwrap_err();
     assert!(second.contains("unavailable after an exchange error"));
-    assert_eq!(shared.conns_opened.load(Ordering::SeqCst), 1);
+    assert_eq!(shared.conn.opened.load(Ordering::SeqCst), 1);
     server.join().unwrap();
 }

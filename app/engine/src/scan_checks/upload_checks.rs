@@ -1,0 +1,317 @@
+//! File upload checks (WebProbe extra techniques for Burp's issue types,
+//! run only with "WebProbe extra checks" on).
+//!
+//! A multipart request with a file part is resent with a file of our own,
+//! and the stored copy is fetched from the location the answer names:
+//!
+//! - Cross-site scripting (stored): an `.html` file (then `.hTmL`, `.svg`
+//!   and `.htm`, for case-sensitive blocklists) whose stored copy comes back
+//!   with its script, as HTML or SVG and not as an attachment.
+//! - File path traversal: a file named `../<random>.txt` whose content is
+//!   then served from the parent of the location the answer names.
+
+use super::*;
+
+pub struct UploadedFile;
+
+/// The request with its first file part replaced by `filename` and
+/// `content`, or None when it has no file part.
+pub(crate) fn with_file(
+    req: &str,
+    filename: &str,
+    content_type: Option<&str>,
+    content: &str,
+) -> Option<String> {
+    let head_end = req.find("\r\n\r\n")?;
+    let head = &req[..head_end];
+    let ct = head
+        .lines()
+        .find(|l| l.to_ascii_lowercase().starts_with("content-type:"))?
+        .to_string();
+    let lower = ct.to_ascii_lowercase();
+    if !lower.contains("multipart/form-data") {
+        return None;
+    }
+    let b = ct[lower.find("boundary=")? + 9..]
+        .trim()
+        .trim_matches('"')
+        .split(';')
+        .next()?
+        .to_string();
+    let body = &req[head_end + 4..];
+    let delim = format!("--{b}");
+    let mut parts: Vec<String> = body.split(&delim).map(str::to_string).collect();
+    let i = parts.iter().position(|p| {
+        let h = p
+            .split("\r\n\r\n")
+            .next()
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        h.contains("content-disposition") && h.contains("filename=")
+    })?;
+    let part_head = parts[i].split("\r\n\r\n").next()?.to_string();
+    let mut lines = Vec::new();
+    for l in part_head.split("\r\n") {
+        let ll = l.to_ascii_lowercase();
+        if ll.starts_with("content-disposition") {
+            let fpos = ll.find("filename=")?;
+            let rest = &l[fpos + 9..];
+            let end = if let Some(r) = rest.strip_prefix('"') {
+                r.find('"').map(|e| fpos + 9 + e + 2)?
+            } else {
+                rest.find(';').map_or(l.len(), |e| fpos + 9 + e)
+            };
+            lines.push(format!(
+                "{}filename=\"{filename}\"{}",
+                &l[..fpos],
+                &l[end..]
+            ));
+        } else if ll.starts_with("content-type") {
+            // None keeps the declared type: a server may only accept the
+            // type the original file had.
+            lines
+                .push(content_type.map_or_else(|| l.to_string(), |t| format!("Content-Type: {t}")));
+        } else {
+            lines.push(l.to_string());
+        }
+    }
+    parts[i] = format!("{}\r\n\r\n{content}\r\n", lines.join("\r\n"));
+    Some(crate::scan::with_body(
+        &req[..head_end + 4],
+        &parts.join(&delim),
+    ))
+}
+
+/// The path the answer names for the stored file: a quoted or bare token
+/// that ends with `name`.
+pub(crate) fn stored_location(resp: &[u8], name: &str) -> Option<String> {
+    let text = String::from_utf8_lossy(resp);
+    let at = text.find(name)?;
+    let start = text[..at]
+        .rfind(|c: char| {
+            c == '"' || c == '\'' || c.is_whitespace() || c == '<' || c == '>' || c == '='
+        })
+        .map_or(0, |i| i + 1);
+    let loc = &text[start..at + name.len()];
+    loc.contains('/').then(|| loc.to_string())
+}
+
+/// `loc` as a path on the request's host: absolute URLs lose their origin,
+/// relative ones resolve against the directory of `req`'s path.
+pub(crate) fn resolve_location(req: &str, loc: &str) -> String {
+    if let Some(i) = loc.find("://") {
+        return normalise_path(loc[i + 3..].find('/').map_or("/", |j| &loc[i + 3 + j..]));
+    }
+    if loc.starts_with('/') {
+        return normalise_path(loc);
+    }
+    let target = req.split_whitespace().nth(1).unwrap_or("/");
+    let path = target.split(['?', '#']).next().unwrap_or("/");
+    let dir = &path[..path.rfind('/').map_or(0, |i| i + 1)];
+    normalise_path(&format!("{dir}{loc}"))
+}
+
+/// `path` with `.` and `..` segments resolved.
+pub(crate) fn normalise_path(path: &str) -> String {
+    let mut out: Vec<&str> = Vec::new();
+    for seg in path.split('/') {
+        match seg {
+            "" | "." => {}
+            ".." => {
+                out.pop();
+            }
+            s => out.push(s),
+        }
+    }
+    format!("/{}", out.join("/"))
+}
+
+/// A GET of `path` on the request's host, with its headers but no body.
+fn get_of(req: &str, path: &str) -> Option<String> {
+    let path = match path.find("://") {
+        Some(i) => path[i + 3..].find('/').map_or("/", |j| &path[i + 3 + j..]),
+        None => path,
+    };
+    let get = super::mass_assignment::as_get(req)?;
+    let (line, rest) = get.split_once("\r\n")?;
+    let version = line.rsplit(' ').next()?;
+    Some(format!("GET {path} {version}\r\n{rest}"))
+}
+
+fn served_active(resp: &[u8], marker: &str) -> bool {
+    let p = util::parse_http(resp);
+    let status: u16 = p.status.trim().parse().unwrap_or(0);
+    let ct = util::get_header(&p.headers, "content-type")
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    let attachment = util::get_header(&p.headers, "content-disposition")
+        .is_some_and(|d| d.to_ascii_lowercase().contains("attachment"));
+    (200..300).contains(&status)
+        && !attachment
+        && (ct.contains("html") || ct.contains("svg"))
+        && String::from_utf8_lossy(&resp[p.head_len.min(resp.len())..]).contains(marker)
+}
+
+impl RequestCheck for UploadedFile {
+    fn id(&self) -> &'static str {
+        "active.uploaded-file"
+    }
+    fn issue(&self) -> &'static str {
+        "Cross-site scripting (stored)"
+    }
+    fn scope(&self) -> Scope {
+        Scope::Request
+    }
+    fn run(&self, cx: &ScanCtx) {
+        if cx.stopped() || !crate::scan_config::run_extra_checks(&cx.shared) {
+            return;
+        }
+        if with_file(&cx.req, "x.txt", None, "x").is_none() {
+            return;
+        }
+        let rec = Recorder::default();
+        if cx.runs("Cross-site scripting (stored)") {
+            for (ext, ct) in [
+                ("html", "text/html"),
+                ("hTmL", "text/html"),
+                ("svg", "image/svg+xml"),
+                ("htm", "text/html"),
+            ] {
+                if cx.stopped() {
+                    return;
+                }
+                let r = rnd_letters(10);
+                let name = format!("zq{r}.{ext}");
+                let marker = format!("zq{r}()");
+                let content = if ext == "svg" {
+                    format!(
+                        "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>{marker}</script></svg>"
+                    )
+                } else {
+                    format!("<html><body><script>{marker}</script></body></html>")
+                };
+                // The declared type first, then the file's own type.
+                let mut loc = None;
+                for declared in [None, Some(ct)] {
+                    let Some(up) = with_file(&cx.req, &name, declared, &content) else {
+                        return;
+                    };
+                    let Some(resp) = rec.send(cx, &name, up.as_bytes()) else {
+                        return;
+                    };
+                    loc = stored_location(&resp, &name);
+                    if loc.is_some() {
+                        break;
+                    }
+                }
+                let Some(loc) = loc else {
+                    continue;
+                };
+                let Some(get) = get_of(&cx.req, &resolve_location(&cx.req, &loc)) else {
+                    continue;
+                };
+                let key = format!("{name} fetch");
+                let Some(served) = rec.send(cx, &key, get.as_bytes()) else {
+                    return;
+                };
+                if served_active(&served, &marker) {
+                    let detail = format!(
+                        "The application stores uploaded files under the name they were sent with and serves them back as active content. A file named <b>{}</b> holding a script was uploaded, the response named its location <b>{}</b>, and that URL returned the file with its script as {} content, not as a download. Script in an uploaded file runs in the application's origin for anyone who opens it.",
+                        util::html_encode(&name),
+                        util::html_encode(&loc),
+                        if ext == "svg" { "SVG" } else { "HTML" },
+                    );
+                    let mut i = mk("high", "Cross-site scripting (stored)", &cx.entry, detail);
+                    i.confidence = "Firm".into();
+                    cx.report(vec![
+                        i.with_evidence(evidence([rec.last(&name), rec.last(&key)])),
+                    ]);
+                    break;
+                }
+            }
+        }
+        if cx.runs("File path traversal") && !cx.stopped() {
+            let r = rnd_letters(10);
+            let name = format!("../zq{r}.txt");
+            let content = format!("zq{r}-content");
+            let Some(up) = with_file(&cx.req, &name, None, &content) else {
+                return;
+            };
+            let Some(resp) = rec.send(cx, &name, up.as_bytes()) else {
+                return;
+            };
+            let Some(loc) = stored_location(&resp, &name) else {
+                return;
+            };
+            let resolved = resolve_location(&cx.req, &loc);
+            let Some(get) = get_of(&cx.req, &resolved) else {
+                return;
+            };
+            let key = format!("{name} fetch");
+            let Some(served) = rec.send(cx, &key, get.as_bytes()) else {
+                return;
+            };
+            let p = util::parse_http(&served);
+            let ok = p.status.trim().starts_with('2')
+                && String::from_utf8_lossy(&served[p.head_len.min(served.len())..])
+                    .contains(&content);
+            if ok {
+                let detail = format!(
+                    "The application uses the name of an uploaded file as a path. A file named <b>{}</b> was uploaded, and its content was then served from <b>{}</b>, outside the directory the application stores uploads in. An attacker can write files to other directories of the server.",
+                    util::html_encode(&name),
+                    util::html_encode(&resolved),
+                );
+                let mut i = mk("high", "File path traversal", &cx.entry, detail);
+                i.confidence = "Firm".into();
+                cx.report(vec![
+                    i.with_evidence(evidence([rec.last(&name), rec.last(&key)])),
+                ]);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const REQ: &str = "POST /fu/upload HTTP/1.1\r\nHost: a\r\nContent-Type: multipart/form-data; boundary=B\r\nContent-Length: 1\r\n\r\n--B\r\nContent-Disposition: form-data; name=\"doc\"; filename=\"notes.txt\"\r\nContent-Type: text/plain\r\n\r\nhello\r\n--B--\r\n";
+
+    #[test]
+    fn the_file_part_is_replaced() {
+        let r = with_file(REQ, "zq.html", Some("text/html"), "<p>x</p>").unwrap();
+        assert!(
+            r.contains("filename=\"zq.html\"\r\nContent-Type: text/html\r\n\r\n<p>x</p>\r\n--B--")
+        );
+        assert!(!r.contains("hello"));
+        let kept = with_file(REQ, "zq.html", None, "<p>x</p>").unwrap();
+        assert!(kept.contains("filename=\"zq.html\"\r\nContent-Type: text/plain\r\n\r\n<p>x</p>"));
+        let body = &r[r.find("\r\n\r\n").unwrap() + 4..];
+        assert!(r.contains(&format!("Content-Length: {}", body.len())));
+        assert!(with_file("POST / HTTP/1.1\r\nHost: a\r\n\r\nx=1", "a", None, "c").is_none());
+    }
+
+    #[test]
+    fn the_location_and_its_parent_are_read() {
+        let resp =
+            b"HTTP/1.1 200 OK\r\n\r\n{\"location\":\"/fu/files/../zqab.txt\",\"stored\":true}";
+        assert_eq!(
+            stored_location(resp, "../zqab.txt").as_deref(),
+            Some("/fu/files/../zqab.txt")
+        );
+        assert_eq!(normalise_path("/fu/files/../zqab.txt"), "/fu/zqab.txt");
+        assert!(
+            stored_location(b"HTTP/1.1 200 OK\r\n\r\nnot stored: zqab.txt", "zqab.txt").is_none()
+        );
+        let dvwa = b"HTTP/1.1 200 OK\r\n\r\n<pre>../../hackable/uploads/zqab.html succesfully uploaded!</pre>";
+        let loc = stored_location(dvwa, "zqab.html").unwrap();
+        assert_eq!(
+            resolve_location("POST /vulnerabilities/upload/ HTTP/1.1\r\n\r\n", &loc),
+            "/hackable/uploads/zqab.html"
+        );
+        assert_eq!(
+            resolve_location("POST /a/b HTTP/1.1\r\n\r\n", "http://h:1/x/../y.txt"),
+            "/y.txt"
+        );
+    }
+}

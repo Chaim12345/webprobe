@@ -2,11 +2,12 @@
 //! (plain TCP, handshake by hand) and, for attached sessions, against a live
 //! proxied connection. Every wait has a deadline.
 
+use crate::sync::Mutex;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use crate::net::{self, Shared};
@@ -42,13 +43,11 @@ struct Srv {
 
 impl Srv {
     fn send_raw(&self, conn: usize, bytes: Vec<u8>) {
-        self.conns.lock().unwrap()[conn]
-            .send(Cmd::Raw(bytes))
-            .unwrap();
+        self.conns.lock()[conn].send(Cmd::Raw(bytes)).unwrap();
     }
 
     fn hangup(&self, conn: usize) {
-        let _ = self.conns.lock().unwrap()[conn].send(Cmd::Hangup);
+        let _ = self.conns.lock()[conn].send(Cmd::Hangup);
     }
 
     /// The next event satisfying `pred`, others dropped; panics at the deadline.
@@ -85,7 +84,7 @@ fn ws_server(status: u16, after_head: Vec<u8>) -> Srv {
         for (idx, s) in l.incoming().enumerate() {
             let Ok(mut s) = s else { break };
             let (cmd_tx, cmd_rx) = mpsc::channel::<Cmd>();
-            reg.lock().unwrap().push(cmd_tx);
+            reg.lock().push(cmd_tx);
             let ev = ev_tx.clone();
             let after = after_head.clone();
             std::thread::spawn(move || {
@@ -221,7 +220,8 @@ fn connect_requires_101() {
     let shared = Shared::new();
     let s = session(&shared, &srv);
     let err = rep::connect(&shared, &s).expect_err("a 200 answer is not an upgrade");
-    assert!(err.contains("200"), "{err}");
+    assert!(matches!(err, rep::WsRepError::Connect(_)), "{err:?}");
+    assert!(err.to_string().contains("200"), "{err}");
     assert!(
         matches!(s.state(), WsRepState::Closed(_)),
         "{:?}",
@@ -233,11 +233,9 @@ fn connect_requires_101() {
 
 #[test]
 fn connect_to_a_dead_port_is_an_error_not_a_hang() {
-    let port = TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port();
+    // Port 1 is outside the ephemeral range, so a parallel test cannot bind it
+    // between choosing the port and connecting.
+    let port = 1;
     let shared = Shared::new();
     let s = rep::new_session(&shared, "127.0.0.1", port, false, &handshake(port), None);
     assert!(rep::connect(&shared, &s).is_err());
@@ -518,7 +516,8 @@ fn send_toward_the_client_on_an_own_connection_is_an_error() {
     assert!(!s.can_send_to_client());
     let err =
         rep::send(&shared, &s, false, false, b"x").expect_err("no client on an own connection");
-    assert!(err.contains("only send to the server"), "{err}");
+    assert_eq!(err, rep::WsRepError::ServerOnly);
+    assert!(err.to_string().contains("only send to the server"), "{err}");
     assert!(s.messages().is_empty(), "nothing listed");
 }
 
@@ -529,7 +528,7 @@ fn send_without_a_connection_is_an_error() {
     let s = session(&shared, &srv);
     assert_eq!(
         rep::send(&shared, &s, true, false, b"x"),
-        Err("Not connected".to_string())
+        Err(rep::WsRepError::NotConnected)
     );
     assert!(s.messages().is_empty());
 }
@@ -596,7 +595,7 @@ fn clone_copies_the_handshake_and_target_but_not_the_connection() {
     let (shared, s) = connected(&srv);
     rep::send(&shared, &s, true, false, b"hi").unwrap();
     eventually("the echo", || !received(&s, "text").is_empty());
-    *s.handshake.lock().unwrap() = format!(
+    *s.handshake.lock() = format!(
         "GET /edited HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n",
         srv.port
     );
@@ -606,7 +605,7 @@ fn clone_copies_the_handshake_and_target_but_not_the_connection() {
         (c.host.as_str(), c.port, c.tls),
         (s.host.as_str(), s.port, s.tls)
     );
-    assert_eq!(*c.handshake.lock().unwrap(), *s.handshake.lock().unwrap());
+    assert_eq!(*c.handshake.lock(), *s.handshake.lock());
     assert_eq!(c.attached, None);
     assert_eq!(
         c.state(),
@@ -616,11 +615,11 @@ fn clone_copies_the_handshake_and_target_but_not_the_connection() {
     assert!(c.messages().is_empty(), "the message list is not copied");
     assert_eq!(
         rep::send(&shared, &c, true, false, b"x"),
-        Err("Not connected".to_string())
+        Err(rep::WsRepError::NotConnected)
     );
     // Editing the clone's handshake leaves the original alone.
-    *c.handshake.lock().unwrap() = "GET /other HTTP/1.1\r\n\r\n".into();
-    assert!(s.handshake.lock().unwrap().contains("/edited"));
+    *c.handshake.lock() = "GET /other HTTP/1.1\r\n\r\n".into();
+    assert!(s.handshake.lock().contains("/edited"));
     // Both are listed, and the original is still connected.
     let ids: Vec<u64> = crate::ws_repeater::sessions(&shared)
         .iter()
@@ -629,7 +628,7 @@ fn clone_copies_the_handshake_and_target_but_not_the_connection() {
     assert!(ids.contains(&s.id) && ids.contains(&c.id));
     assert_eq!(s.state(), WsRepState::Connected);
     // The clone opens a connection of its own (a second one at the server).
-    *c.handshake.lock().unwrap() = handshake(srv.port);
+    *c.handshake.lock() = handshake(srv.port);
     rep::connect(&shared, &c).unwrap();
     srv.wait("second connection", |e| matches!(e, Ev::Accepted(1)));
 }
@@ -651,11 +650,7 @@ fn from_history_without_a_live_connection_prepares_a_new_one() {
         (s.host.as_str(), s.port, s.tls),
         ("ws.example.test", 8443, true)
     );
-    assert_eq!(
-        *s.handshake.lock().unwrap(),
-        hs,
-        "the recorded upgrade request"
-    );
+    assert_eq!(*s.handshake.lock(), hs, "the recorded upgrade request");
     assert_eq!(s.attached, None);
     assert_eq!(s.state(), WsRepState::Disconnected);
     // No history row: a default upgrade request for the host.
@@ -667,7 +662,6 @@ fn from_history_without_a_live_connection_prepares_a_new_one() {
     assert!(
         s.handshake
             .lock()
-            .unwrap()
             .starts_with("GET / HTTP/1.1\r\nHost: plain.example.test\r\n")
     );
     let s = rep::from_history(&shared, 4242, "secure.example.test", true);
@@ -686,10 +680,10 @@ fn proxy() -> Arc<Shared> {
         .local_addr()
         .unwrap()
         .port();
-    shared.proxy_port.store(port, Ordering::SeqCst);
+    shared.listen.proxy_port.store(port, Ordering::SeqCst);
     net::start_proxy(shared.clone());
     eventually("the proxy listener", || {
-        shared.listener_running.load(Ordering::SeqCst)
+        shared.listen.running.load(Ordering::SeqCst)
     });
     shared
 }
@@ -699,7 +693,7 @@ fn attached_session_reaches_the_server_and_the_client_through_the_live_relay() {
     let srv = ws_server(101, vec![]);
     let shared = proxy();
     let mut client =
-        TcpStream::connect(("127.0.0.1", shared.proxy_port.load(Ordering::SeqCst))).unwrap();
+        TcpStream::connect(("127.0.0.1", shared.listen.proxy_port.load(Ordering::SeqCst))).unwrap();
     client
         .set_read_timeout(Some(Duration::from_millis(50)))
         .unwrap();
@@ -737,20 +731,12 @@ fn attached_session_reaches_the_server_and_the_client_through_the_live_relay() {
         String::from_utf8_lossy(&inbox)
     );
     inbox.drain(..at);
-    eventually("the live connection", || {
-        !shared.ws_live.lock().unwrap().is_empty()
-    });
-    let socket = *shared.ws_live.lock().unwrap().keys().next().unwrap();
+    eventually("the live connection", || !shared.ws.live.lock().is_empty());
+    let socket = *shared.ws.live.lock().keys().next().unwrap();
 
     // Attach directly: `from_history` on a live connection is tested apart
     // (it deadlocks, see the ignored test below).
-    let live = shared
-        .ws_live
-        .lock()
-        .unwrap()
-        .get(&socket)
-        .cloned()
-        .unwrap();
+    let live = shared.ws.live.lock().get(&socket).cloned().unwrap();
     let s = rep::new_session(
         &shared,
         &live.host,
@@ -764,9 +750,9 @@ fn attached_session_reaches_the_server_and_the_client_through_the_live_relay() {
     assert!(s.can_send_to_client());
     assert_eq!((s.host.as_str(), s.port), ("127.0.0.1", port));
     assert!(
-        s.handshake.lock().unwrap().contains("/chat"),
+        s.handshake.lock().contains("/chat"),
         "{:?}",
-        s.handshake.lock().unwrap()
+        s.handshake.lock()
     );
     assert!(
         rep::connect(&shared, &s).is_err(),
@@ -810,9 +796,7 @@ fn attached_session_reaches_the_server_and_the_client_through_the_live_relay() {
     // Both ends gone: the live entry is removed and sends fail.
     drop(client);
     srv.hangup(0);
-    eventually("the live entry to go", || {
-        shared.ws_live.lock().unwrap().is_empty()
-    });
+    eventually("the live entry to go", || shared.ws.live.lock().is_empty());
     assert!(rep::send(&shared, &s, true, false, b"late").is_err());
 }
 
@@ -820,7 +804,7 @@ fn attached_session_reaches_the_server_and_the_client_through_the_live_relay() {
 fn from_history_attaches_to_a_live_connection_without_deadlocking() {
     let shared = Shared::new();
     let (tx, _rx) = mpsc::channel();
-    shared.ws_live.lock().unwrap().insert(
+    shared.ws.live.lock().insert(
         5,
         net::LiveWs {
             host: "127.0.0.1".into(),
@@ -828,6 +812,7 @@ fn from_history_attaches_to_a_live_connection_without_deadlocking() {
             tls: false,
             handshake: b"GET / HTTP/1.1\r\n\r\n".to_vec(),
             inject: tx,
+            ext_inject: mpsc::channel().0,
         },
     );
     let (done_tx, done_rx) = mpsc::channel();
@@ -840,4 +825,32 @@ fn from_history_attaches_to_a_live_connection_without_deadlocking() {
         .recv_timeout(DEADLINE)
         .expect("from_history did not return: deadlock on Shared::ws_live");
     assert_eq!(got, (Some(5), WsRepState::Connected));
+}
+
+/// #34: the WebSocket Repeater's failures are typed and read as they did.
+#[test]
+fn websocket_repeater_errors_are_typed_and_keep_their_text() {
+    let texts = [
+        (
+            rep::WsRepError::ProxiedSession,
+            "This session uses a proxied connection; clone it to open a new one",
+        ),
+        (
+            rep::WsRepError::ProxiedClosed,
+            "The proxied connection has closed",
+        ),
+        (
+            rep::WsRepError::ServerOnly,
+            "A connection opened from Repeater can only send to the server",
+        ),
+        (rep::WsRepError::NotConnected, "Not connected"),
+        (rep::WsRepError::NotHex, "not hex"),
+        (rep::WsRepError::OddHexDigits, "odd number of hex digits"),
+        (rep::WsRepError::BadHexPair("zz".into()), "not hex: zz"),
+    ];
+    for (error, text) in texts {
+        assert_eq!(error.to_string(), text);
+    }
+    assert_eq!(rep::parse_hex("4g"), Err(rep::WsRepError::NotHex));
+    assert_eq!(rep::parse_hex("414"), Err(rep::WsRepError::OddHexDigits));
 }

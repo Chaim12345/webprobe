@@ -85,6 +85,7 @@ not weaken the offline default.
 | F-22 | Agentic testing tasks (Burp AT equivalent): a tool-using loop over the WebProbe engine APIs, one Dashboard card per task, user can pause/redirect | XL | Depends on F-21 and F-11; scope creep | Scripted lab scenario: agent task finds a seeded vulnerability and writes an issue with evidence, no human input after the prompt | ai |
 | F-23 | Extension registry CI: the four verified BApps plus 10 more load-tested nightly against the sidecar; compatibility table published in docs | M | BApp downloads and licenses; jars fetched at test time, never vendored | Nightly job matrix passes or files an issue naming the unsupported Montoya call | ext-montoya |
 | F-24 | Reporting upgrade: branded HTML/PDF reports, CVSS vectors per issue, scan-vs-scan diff, remediation status field | M | PDF rendering dependency choice | Golden-file report tests; diff of two lab scans shows the fixed issue as resolved | reporting |
+| F-29 | Manually create a detected issue: create-issue action on HTTP history, site map and message-editor selections with name, service, path, severity, confidence, detail and remediation; evidence attach now and later; manual issues persist in the project file, marked manual, included in counts and exports (#1232) | S-M | Low; UI plus project-file schema addition | Fixture: create, reload project, add evidence; manual issues appear in the Issues view and exports | ui |
 
 ## 7. Milestone F-E: beyond Burp, phase 2 (P3, bigger bets)
 
@@ -131,3 +132,9 @@ Landed since this roadmap was written:
 - **Rust 2024 / MSRV 1.95** — landed via #196; CI runs both 1.95.0 and stable.
 
 Still open from this plan: F-01/F-02/F-05/F-06/F-07/F-08, F-12..F-20, and the F-D/F-E bets. The concrete remaining engineering items are the 15 non-done entries in `tasks.json` (R-13, R-16, R-18, R-19, R-20 and AR-01..AR-10).
+
+## 11. Status 2026-12-02 (small gaps and MCP default)
+
+The Dashboard task card now follows the selected task, and the Capturing switch tracks the selected live task. Decoder can clear a stage, and a failed transform stays an error instead of a new stage. Collaborator comments are editable and included in the CSV export. Intercept can edit the target of a held request. The first visible WebSocket message in a fresh project is number 1. A normal desktop build listens for egui-mcp without `--features mcp`.
+
+Headless `--project` (#509 via #514) and the UAR 2026-11-30 acceptance pack (#387 via #451, plus the UAT salvage #450) are landed on `parity/2026-11-17`. Still open in `tasks.json`: R-19 (live drive), R-20 (ten-BApp load), AR-03, AR-04, and AR-07. Open issues #506, #507, #508, #510, #244, #257, #258, #259, and #262 stay open.

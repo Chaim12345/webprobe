@@ -1,0 +1,3 @@
+extension=burp-ai-agent
+burp_version=Burp Suite Professional
+burp_edition=PROFESSIONAL

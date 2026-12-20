@@ -175,7 +175,7 @@ Resource: `resources/KnowledgeBase/Issues/00100900_HttpPutMethodIsEnabled.json`.
 - **Payload gap:** the exact path/body constants `ZN` and marker `Zt` are declared but not initialized in the readable `Zu8k.java:10-14`; there are no `burp.Zu8k` entries in `out/strings/map_root.tsv`. Their literal contents are **(not established)**. The old “root path” claim is unsupported and removed.
 - **Timing:** **no.** `System.currentTimeMillis()` at `Zu8k.java:63` is stored and later attached to the first evidence item (`Zu8k.java:116-117`); no duration is compared. Reporting depends on status and marker presence (`Zu8k.java:66-88`).
 - **OOB / raw framing:** **no / no** — ordinary request construction and response bytes (`Zu8k.java:60-88`).
-- **WebProbe status:** **already ported** as `HttpPutEnabled` (`app/core/src/scan_checks.rs:369,1163-1208`), using a random `.txt` path and marker because Burp's constants are unrecovered.
+- **WebProbe status:** **already ported** as `HttpPutEnabled` (`app/core/src/scan_checks.rs:369,1163-1208`), using a random `.txt` path and marker. **Update 2026-12-07:** Burp's constants are `/<10 random a-z0-9>.txt` at the site root and a 10-character marker, made once per process (`Zu8k.ZN`, `Zt`); see #750.
 
 ### D.2 Backup file — typeIndex 6291672
 
@@ -185,7 +185,7 @@ Resource: `resources/KnowledgeBase/Issues/006000d8_BackupFile.json`.
 - **Payloads:** `Zem7` appends an extension and includes the exact suffix `~` through `Zu7n.java:5-9`; its path transformation is at `Zem7.java:63-79`. `Zsro` replaces extensions and has JSP-specific `.jspa`, `.jspx`, and `.jspf` variants (`Zsro.java:63-85`; `out/strings/map_root.tsv:28217-28220`). `Zxc6` prefixes names with literals including `bak_`, `backup_`, `old_`, `Copy of `, and `Copy (2) of ` (`out/strings/map_root.tsv:25157-25164`; transformation at `Zxc6.java:60-75`). `Zxfn` appends literals including `_bak`, `_backup`, `_old`, ` (copy)`, and ` - Copy` (`out/strings/map_root.tsv:13864-13878`; transformation at `Zxfn.java:61-76`). The complete generic `Zebr.ZD` extension list is not initialized in readable `Zebr.java`; the old unverified `.bak`/`.backup`/`.old`/`.swp` list is not retained as a claim about this check.
 - **Detection:** `Zbdu` tries each mutation, rejects status 400+, compares against a random-name control and repeated fingerprints, and reports with both positive and control evidence (`Zbdu.java:99-136,138-329`). The issue constructor is explicitly `BACKUP_FILE` (`Zebr.java:15-31`).
 - **Timing / OOB / raw framing:** **no / no / no** — the gates are status and response fingerprints (`Zbdu.java:138-329`).
-- **WebProbe status:** **already ported** as `BackupFile` (`app/core/src/scan_checks.rs:376,1623-1711`), including the four recovered mutation families and controls. The generic extension-list gap remains as described above.
+- **WebProbe status:** **already ported** as `BackupFile` (`app/core/src/scan_checks.rs:376,1623-1711`), including the four recovered mutation families and controls. **Update 2026-12-07:** the generic lists are recovered and ported: `Zem7.Zm` is `Zu7n` (the 20 archive extensions of `Zebr.ZD`, then `~`) and, for a file, `Zebr.Zg` follows (`.old .bak .bac .backup .1 .a _old old _bak bak _backup inc`), each appended to the whole file name; read from the loaded class with `re/tools/RuntimeStatics.java`. `Zebr.Zg`'s last entry (`Zg1z`: "1" with the follow-up "2") is not ported. The issue is reported on the audited file's entry, as Burp reports it (build 52685), and the detail names the copy that was found.
 
 ### D.3 ASP.NET tracing enabled — typeIndex 1049216
 
@@ -566,7 +566,7 @@ The names/typeIndexes are in the corresponding `resources/KnowledgeBase/Issues/*
 | Web cache deception | `Zum9` | In-session request | no | no | no | L |
 | XPath injection | `Zg_c`, `Zppj` | IP | no | no | no | M for boolean half (error half ported) |
 | HTTP PUT method is enabled | `Zu8k` | Host | no | no | no | ported |
-| Backup file | `Zem7`, `Zsro`, `Zxc6`, `Zxfn` | URL | no | no | no | ported; generic extension list unrecovered |
+| Backup file | `Zem7`, `Zsro`, `Zxc6`, `Zxfn` | URL | no | no | no | ported, with the generic extension lists (`Zebr.ZD`, `Zebr.Zg`) since 2026-12-07; reported on the audited file |
 | ASP.NET tracing enabled | `Ze3_`, `Zsqx` | Host + in-session request | no | no | no | active host probe ported |
 | ASP.NET debugging enabled | `Zihl` | Host | no | no | no | ported |
 | ASP.NET ViewState without MAC | `Zg3y` | Passive per request | no | no | no | not active |

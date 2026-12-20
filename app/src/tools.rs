@@ -9,13 +9,10 @@ use eframe::egui::{self, RichText, Ui};
 use crate::App;
 use crate::analysis;
 use crate::net;
-use crate::project;
-use crate::theme::{self, c};
+use crate::theme;
 use crate::upstream::UpstreamKind;
 
-const SEQUENCER_MAX_LENGTH_DEVIATION: usize = 5; // ProjectDefaults.json sequencer.live_capture
-
-fn hint(ui: &mut Ui, text: &str) {
+pub(crate) fn hint(ui: &mut Ui, text: &str) {
     ui.add(
         egui::Label::new(RichText::new(text).size(12.0).color(theme::ink_faint()))
             .wrap_mode(egui::TextWrapMode::Wrap),
@@ -27,10 +24,555 @@ fn hint(ui: &mut Ui, text: &str) {
 pub fn scope_editor(app: &mut App, ui: &mut Ui) {
     // No heading here: the Target > Scope tab and the Settings page already
     // name it (the label used to repeat under the tab of the same name).
-    let mut rules = app.shared.scope.lock().unwrap().clone();
+    // Burp's checkbox (live build 52685): the advanced rules decide when it
+    // is ticked; each list keeps its rules while the other is in use.
+    let was_advanced = app.shared.scope.lock().advanced_mode();
+    let mut advanced = was_advanced;
+    ui.checkbox(&mut advanced, "Use advanced scope control");
+    if advanced != was_advanced {
+        let mut scope = app.shared.scope.lock();
+        // The mode may have changed since the read above (an extension):
+        // then this click is dropped, as the rule editors drop a stale edit.
+        if scope.advanced_mode() != was_advanced {
+            return;
+        }
+        *scope = net::ScopeRules::with_advanced(
+            scope.rules().to_vec(),
+            scope.advanced_rules().to_vec(),
+            advanced,
+        );
+        drop(scope);
+        webprobe_core::ext_host::scope_changed(&app.shared);
+        return;
+    }
+    if advanced {
+        advanced_scope_editor(app, ui);
+    } else {
+        simple_scope_editor(app, ui);
+    }
+    ui.add_space(12.0);
+    out_of_scope_handling(app, ui);
+}
+
+/// Burp's "Out-of-scope request handling" (#831), off by default.
+fn out_of_scope_handling(app: &mut App, ui: &mut Ui) {
+    ui.label(
+        RichText::new("Out-of-scope request handling")
+            .strong()
+            .size(13.5),
+    );
+    let before = net::out_of_scope_requests(&app.shared);
+    let mut s = before.clone();
+    ui.checkbox(&mut s.drop_all, "Drop all out-of-scope requests")
+        .on_hover_text(
+            "Nothing is sent for a request outside the scope below: not from the Proxy, \
+         Repeater, Intruder, Scanner, Sequencer or an extension's HTTP calls. \
+         The browser's connection is closed and the event log says why.",
+        );
+    ui.add_enabled_ui(s.drop_all, |ui| {
+        ui.radio_value(&mut s.scope, net::OutOfScopeScope::Suite, "Use suite scope [defined above]");
+        ui.radio_value(&mut s.scope, net::OutOfScopeScope::Custom, "Use custom scope");
+        if s.scope == net::OutOfScopeScope::Custom {
+            let includes = s.custom.iter().filter(|r| r.include).count()
+                + s.custom.advanced_rules().iter().filter(|r| r.include).count();
+            let excludes = s.custom.len() + s.custom.advanced_rules().len() - includes;
+            ui.label(
+                RichText::new(format!(
+                    "{includes} include and {excludes} exclude rule(s), from a project options file \
+                     (connections.out_of_scope_requests). With no include rule, every request is dropped."
+                ))
+                .size(12.0)
+                .color(theme::ink_dim()),
+            );
+        }
+    });
+    ui.label(
+        RichText::new("Sockets that an extension opens itself are not covered.")
+            .size(12.0)
+            .color(theme::ink_hint()),
+    );
+    if s.drop_all != before.drop_all || s.scope != before.scope {
+        net::set_out_of_scope_requests(&app.shared, s);
+    }
+}
+
+/// #953: Paste URL waits this long (seconds) for the clipboard's text;
+/// after that the request lapses, so a later paste is not taken for it.
+const PASTE_WAIT: f64 = 2.0;
+
+/// What an import did, as the toast says it.
+pub(crate) fn import_message(
+    out: net::UrlListImport,
+    include: bool,
+    from: &str,
+) -> (crate::feedback::Level, String) {
+    use crate::feedback::Level;
+    let side = if include { "include" } else { "exclude" };
+    let bad = if out.bad > 0 {
+        format!("; {} line(s) were not http:// or https:// URLs", out.bad)
+    } else {
+        String::new()
+    };
+    let present = if out.present > 0 {
+        format!("; {} already in the table", out.present)
+    } else {
+        String::new()
+    };
+    match (out.added, out.present) {
+        (0, 0) => (Level::Warn, format!("No URL in the {from}{bad}")),
+        (0, n) => (
+            Level::Info,
+            format!("All {n} URL(s) in the {from} are already in the table{bad}"),
+        ),
+        (n, _) => (
+            if out.bad > 0 {
+                Level::Warn
+            } else {
+                Level::Success
+            },
+            format!("Added {n} {side} rule(s) from the {from}{present}{bad}"),
+        ),
+    }
+}
+
+/// Paste URL and Load: add a URL list's rules to the shared scope at once
+/// (not to this frame's copy, which a concurrent change could drop), then
+/// say what happened.
+pub(crate) fn import_url_list(
+    shared: &net::Shared,
+    text: &str,
+    include: bool,
+    from: &str,
+) -> net::UrlListImport {
+    let out = shared.scope.lock().import_url_list(text, include);
+    if out.added > 0 {
+        webprobe_core::ext_host::scope_changed(shared);
+    }
+    let (level, message) = import_message(out, include, from);
+    crate::feedback::toast(level, message);
+    out
+}
+
+/// The end of a Load: the file's text (read on a worker) imported, or why
+/// it could not be read.
+pub(crate) fn finish_load(
+    shared: &net::Shared,
+    read: std::io::Result<String>,
+    include: bool,
+    path: &str,
+) -> Option<net::UrlListImport> {
+    match read {
+        Ok(text) => Some(import_url_list(shared, &text, include, "file")),
+        Err(e) => {
+            crate::feedback::toast(
+                crate::feedback::Level::Error,
+                format!("Could not read {path}: {e}"),
+            );
+            None
+        }
+    }
+}
+
+/// Edit: the rule as it was when the dialog opened, and the draft.
+#[derive(Clone)]
+struct ScopeEdit {
+    index: usize,
+    original: net::AdvancedScopeRule,
+    draft: net::AdvancedScopeRule,
+}
+
+type LoadSlot = std::sync::Arc<std::sync::Mutex<Option<std::io::Result<String>>>>;
+
+/// What the scope tables are doing across frames: the row picked in each
+/// table, the rule open in Edit, a Paste URL waiting for the clipboard
+/// (since when), and the Load window with a read in progress.
+#[derive(Clone, Default)]
+struct ScopeTablesUi {
+    picked: [Option<usize>; 2],
+    editing: Option<ScopeEdit>,
+    paste: Option<(bool, f64)>,
+    load_into: Option<bool>,
+    load_path: String,
+    loading: Option<(bool, String, LoadSlot)>,
+}
+
+/// Write an edited rule into the shared scope, only if the rule at
+/// `index` is still the one the dialog opened with.
+fn replace_rule(shared: &net::Shared, edit: &ScopeEdit) -> bool {
+    let mut scope = shared.scope.lock();
+    let mut rules = scope.advanced_rules().to_vec();
+    if rules.get(edit.index) != Some(&edit.original) {
+        return false;
+    }
+    rules[edit.index] = edit.draft.clone();
+    *scope = net::ScopeRules::with_advanced(scope.rules().to_vec(), rules, scope.advanced_mode());
+    drop(scope);
+    webprobe_core::ext_host::scope_changed(shared);
+    true
+}
+
+/// The clipboard text Paste URL asked for: the first paste event, taken out
+/// of the frame's input so a focused text field does not get it too.
+fn take_paste(ui: &Ui) -> Option<String> {
+    ui.input_mut(|i| {
+        let at = i
+            .events
+            .iter()
+            .position(|e| matches!(e, egui::Event::Paste(_)))?;
+        match i.events.remove(at) {
+            egui::Event::Paste(text) => Some(text),
+            _ => None,
+        }
+    })
+}
+
+/// The rule tables of "Use advanced scope control": Burp's "Include in
+/// scope" and "Exclude from scope", each with Enabled, Protocol, Host / IP
+/// range, Port and File, and Add / Edit / Remove / Paste URL / Load (#953).
+fn advanced_scope_editor(app: &mut App, ui: &mut Ui) {
+    let state_id = egui::Id::unique("scope_adv_tables");
+    let mut st: ScopeTablesUi = ui.data(|d| d.get_temp(state_id)).unwrap_or_default();
+    // Imports first, into the shared scope, before this frame's copy.
+    if let Some((include, since)) = st.paste {
+        if let Some(text) = take_paste(ui) {
+            st.paste = None;
+            import_url_list(&app.shared, &text, include, "clipboard");
+        } else if ui.input(|i| i.time) - since > PASTE_WAIT {
+            st.paste = None;
+            crate::feedback::toast(
+                crate::feedback::Level::Warn,
+                "The clipboard gave no text to paste",
+            );
+        } else {
+            ui.ctx().request_repaint();
+        }
+    }
+    let read = st
+        .loading
+        .as_ref()
+        .and_then(|(_, _, slot)| slot.lock().ok().and_then(|mut g| g.take()));
+    if let Some(read) = read
+        && let Some((include, path, _)) = st.loading.take()
+    {
+        if finish_load(&app.shared, read, include, &path).is_some() {
+            st.load_into = None;
+        }
+    } else if st.loading.is_some() {
+        ui.ctx()
+            .request_repaint_after(std::time::Duration::from_millis(100));
+    }
+    let saved = app.shared.scope.lock().advanced_rules().to_vec();
+    let mut rules = saved.clone();
+    for include in [true, false] {
+        scope_table(ui, &mut rules, &mut st, include);
+        ui.add_space(8.0);
+    }
+    scope_rule_dialog(ui.ctx(), &app.shared, &mut st);
+    scope_load_window(ui.ctx(), &mut st);
+    ui.data_mut(|d| d.insert_temp(state_id, st));
+    // An invalid expression never matches: say so, or the rule silently
+    // selects nothing.
+    for (i, rule) in rules.iter().enumerate().filter(|(_, r)| r.enabled) {
+        for (name, text) in [
+            ("host", &rule.host),
+            ("port", &rule.port),
+            ("file", &rule.file),
+        ] {
+            if let Err(e) = regex::Regex::new(text) {
+                ui.colored_label(
+                    theme::accent(),
+                    format!(
+                        "{} rule {}: invalid {name} expression, {} ({e})",
+                        if rule.include { "Include" } else { "Exclude" },
+                        rules[..i]
+                            .iter()
+                            .filter(|r| r.include == rule.include)
+                            .count()
+                            + 1,
+                        if rule.include {
+                            "never matches"
+                        } else {
+                            "matches everything"
+                        }
+                    ),
+                );
+            }
+        }
+    }
+    // Recompile only on an actual edit: this runs every frame.
+    if rules != saved {
+        // The edit was made on `saved`. A rule added meanwhile (an
+        // extension, "Add to scope") must not be overwritten: the edit is
+        // then dropped and made again on the next frame's copy.
+        let mut scope = app.shared.scope.lock();
+        if scope.advanced_rules() != saved.as_slice() || !scope.advanced_mode() {
+            return;
+        }
+        *scope = net::ScopeRules::with_advanced(scope.rules().to_vec(), rules, true);
+        drop(scope);
+        webprobe_core::ext_host::scope_changed(&app.shared);
+    }
+    hint(
+        ui,
+        "Every filled part of a rule must match; an empty part matches anything. Host, port and file are regular expressions searched without regard to case; a host may also be an IPv4 range (10.0.0.5, 10.0.0-3.1, 10.0.0.0/24), which selects IP-address hosts only. File is the path with its query string. With no enabled include rule nothing is in scope, as in Burp. A matching exclude rule always wins.",
+    );
+}
+
+/// One of the two scope tables: the rules with this `include`, edited in
+/// place, and the table's buttons.
+fn scope_table(
+    ui: &mut Ui,
+    rules: &mut Vec<net::AdvancedScopeRule>,
+    st: &mut ScopeTablesUi,
+    include: bool,
+) {
+    let side = usize::from(!include);
+    let rows: Vec<usize> = (0..rules.len())
+        .filter(|&i| rules[i].include == include)
+        .collect();
+    if st.picked[side].is_some_and(|p| !rows.contains(&p)) {
+        st.picked[side] = None;
+    }
+    ui.label(
+        RichText::new(if include {
+            "Include in scope"
+        } else {
+            "Exclude from scope"
+        })
+        .strong()
+        .size(13.0),
+    );
+    let mut remove = None;
+    ui.horizontal_top(|ui| {
+        ui.vertical(|ui| {
+            ui.set_width(90.0);
+            if ui.button("Add").clicked() {
+                rules.push(net::AdvancedScopeRule {
+                    enabled: true,
+                    include,
+                    ..Default::default()
+                });
+                st.picked[side] = Some(rules.len() - 1);
+            }
+            let picked = st.picked[side];
+            if ui
+                .add_enabled(picked.is_some(), egui::Button::new("Edit"))
+                .clicked()
+                && let Some(i) = picked
+            {
+                st.editing = Some(ScopeEdit {
+                    index: i,
+                    original: rules[i].clone(),
+                    draft: rules[i].clone(),
+                });
+            }
+            if ui
+                .add_enabled(picked.is_some(), egui::Button::new("Remove"))
+                .clicked()
+            {
+                remove = picked;
+            }
+            if ui
+                .button("Paste URL")
+                .on_hover_text("Add a rule for each URL on the clipboard")
+                .clicked()
+            {
+                st.paste = Some((include, ui.input(|i| i.time)));
+                ui.ctx()
+                    .send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+            }
+            if ui
+                .button("Load ...")
+                .on_hover_text("Add a rule for each URL in a file, one per line")
+                .clicked()
+            {
+                st.load_into = Some(include);
+            }
+        });
+        let field = |ui: &mut Ui, text: &mut String, width: f32, hint: &str| {
+            ui.add(
+                egui::TextEdit::singleline(text)
+                    .desired_width(width)
+                    .hint_text(hint)
+                    .font(egui::TextStyle::Monospace),
+            );
+        };
+        egui::Grid::new(("scope_adv_grid", include))
+            .striped(crate::ui_prefs::striped())
+            .num_columns(6)
+            .show(ui, |ui| {
+                for head in ["", "Enabled", "Protocol", "Host / IP range", "Port", "File"] {
+                    ui.label(RichText::new(head).size(12.0).color(theme::ink_faint()));
+                }
+                ui.end_row();
+                for &i in &rows {
+                    if ui.radio(st.picked[side] == Some(i), "").clicked() {
+                        st.picked[side] = Some(i);
+                    }
+                    let rule = &mut rules[i];
+                    ui.checkbox(&mut rule.enabled, "");
+                    egui::ComboBox::from_id_salt(("scope_adv_protocol", i))
+                        .selected_text(rule.protocol.label())
+                        .width(70.0)
+                        .show_ui(ui, |ui| {
+                            for p in net::ScopeProtocol::ALL {
+                                ui.selectable_value(&mut rule.protocol, p, p.label());
+                            }
+                        });
+                    field(ui, &mut rule.host, 170.0, "regex or 10.0.0.0/24");
+                    field(ui, &mut rule.port, 60.0, "regex");
+                    field(ui, &mut rule.file, 150.0, "regex");
+                    ui.end_row();
+                }
+                if rows.is_empty() {
+                    ui.label("");
+                    ui.label(
+                        RichText::new("No rules")
+                            .size(12.0)
+                            .color(theme::ink_faint()),
+                    );
+                    ui.end_row();
+                }
+            });
+    });
+    if let Some(i) = remove {
+        rules.remove(i);
+        st.picked = [None, None];
+        st.editing = None;
+    }
+}
+
+/// Edit: the picked rule in a window, its side (include or exclude)
+/// included; OK writes it to the shared scope if the rule has not changed
+/// since the dialog opened.
+fn scope_rule_dialog(ctx: &egui::Context, shared: &net::Shared, st: &mut ScopeTablesUi) {
+    let Some(mut edit) = st.editing.take() else {
+        return;
+    };
+    let mut open = true;
+    let mut done = None;
+    egui::Window::new("Edit scope rule")
+        .id(egui::Id::unique("scope_adv_edit"))
+        .collapsible(false)
+        .resizable(false)
+        .open(&mut open)
+        .show(ctx, |ui| {
+            let rule = &mut edit.draft;
+            egui::Grid::new("scope_adv_edit_grid")
+                .num_columns(2)
+                .show(ui, |ui| {
+                    ui.label("Enabled");
+                    ui.checkbox(&mut rule.enabled, "");
+                    ui.end_row();
+                    ui.label("Table");
+                    ui.horizontal(|ui| {
+                        ui.radio_value(&mut rule.include, true, "Include in scope");
+                        ui.radio_value(&mut rule.include, false, "Exclude from scope");
+                    });
+                    ui.end_row();
+                    ui.label("Protocol");
+                    egui::ComboBox::from_id_salt("scope_adv_edit_protocol")
+                        .selected_text(rule.protocol.label())
+                        .show_ui(ui, |ui| {
+                            for p in net::ScopeProtocol::ALL {
+                                ui.selectable_value(&mut rule.protocol, p, p.label());
+                            }
+                        });
+                    ui.end_row();
+                    for (label, text) in [
+                        ("Host or IP range", &mut rule.host),
+                        ("Port", &mut rule.port),
+                        ("File", &mut rule.file),
+                    ] {
+                        ui.label(label);
+                        ui.add(egui::TextEdit::singleline(text).desired_width(260.0));
+                        ui.end_row();
+                    }
+                });
+            ui.horizontal(|ui| {
+                if ui.button("OK").clicked() {
+                    done = Some(true);
+                }
+                if ui.button("Cancel").clicked() {
+                    done = Some(false);
+                }
+            });
+        });
+    match done {
+        Some(true) if !replace_rule(shared, &edit) => {
+            crate::feedback::toast(
+                crate::feedback::Level::Warn,
+                "The rule changed while it was open; the edit was not saved",
+            );
+        }
+        Some(_) => {}
+        None if open => st.editing = Some(edit),
+        None => {}
+    }
+}
+
+/// Load: a file of URLs, one per line, into the table it was opened from.
+/// The file is read on a worker; Cancel stops waiting for it.
+fn scope_load_window(ctx: &egui::Context, st: &mut ScopeTablesUi) {
+    let Some(include) = st.load_into else {
+        return;
+    };
+    let mut open = true;
+    let mut close = false;
+    egui::Window::new(if include {
+        "Load include URLs"
+    } else {
+        "Load exclude URLs"
+    })
+    .id(egui::Id::unique("scope_adv_load"))
+    .collapsible(false)
+    .resizable(false)
+    .open(&mut open)
+    .show(ctx, |ui| {
+        ui.label("A text file with one URL per line; lines starting with # are skipped.");
+        ui.add_enabled(
+            st.loading.is_none(),
+            egui::TextEdit::singleline(&mut st.load_path)
+                .desired_width(360.0)
+                .hint_text("/path/to/scope.txt")
+                .font(egui::TextStyle::Monospace),
+        );
+        ui.horizontal(|ui| {
+            let path = st.load_path.trim().to_string();
+            if st.loading.is_some() {
+                ui.spinner();
+                ui.label("Reading ...");
+            } else if ui
+                .add_enabled(!path.is_empty(), egui::Button::new("Load"))
+                .clicked()
+            {
+                let slot = LoadSlot::default();
+                let (out, at) = (slot.clone(), path.clone());
+                webprobe_core::util::spawn_contained("scope-load", move || {
+                    let r = net::read_url_list(std::path::Path::new(&at));
+                    if let Ok(mut g) = out.lock() {
+                        *g = Some(r);
+                    }
+                });
+                st.loading = Some((include, path, slot));
+            }
+            if ui.button("Cancel").clicked() {
+                close = true;
+            }
+        });
+    });
+    if close || !open {
+        st.load_into = None;
+        st.loading = None;
+    }
+}
+
+fn simple_scope_editor(app: &mut App, ui: &mut Ui) {
+    let saved = app.shared.scope.lock().rules().to_vec();
+    let mut rules = saved.clone();
     let mut remove = None;
     egui::Grid::new("scope_grid")
-        .striped(true)
+        .striped(crate::ui_prefs::striped())
         .num_columns(5)
         .show(ui, |ui| {
             for (i, rule) in rules.iter_mut().enumerate() {
@@ -55,7 +597,7 @@ pub fn scope_editor(app: &mut App, ui: &mut Ui) {
                     .selectable_label(
                         rule.is_regex,
                         RichText::new("regex").size(12.0).color(if rule.is_regex {
-                            c(theme::ORANGE)
+                            theme::accent()
                         } else {
                             theme::ink_faint()
                         }),
@@ -73,17 +615,610 @@ pub fn scope_editor(app: &mut App, ui: &mut Ui) {
     if let Some(i) = remove {
         rules.remove(i);
     }
+    // A blank rule selects nothing and an invalid regex never matches: say
+    // so, or the rule silently does nothing.
+    for (i, rule) in rules.iter().enumerate() {
+        if !rule.enabled {
+            continue;
+        }
+        if rule.pattern.trim().is_empty() {
+            hint(ui, &format!("Rule {}: empty pattern, ignored.", i + 1));
+        } else if rule.is_regex
+            && let Err(e) = regex::Regex::new(&rule.pattern)
+        {
+            ui.colored_label(
+                theme::accent(),
+                format!("Rule {}: invalid regex, never matches ({e})", i + 1),
+            );
+        }
+    }
     if ui.button("+ scope rule").clicked() {
         rules.push(net::ScopeRule::include("", false));
     }
-    *app.shared.scope.lock().unwrap() = rules;
+    // Recompile only on an actual edit: this runs every frame.
+    if rules != saved {
+        // As in the advanced editor: never onto a scope that changed
+        // since this frame's copy was taken.
+        let mut scope = app.shared.scope.lock();
+        if scope.rules() != saved.as_slice() || scope.advanced_mode() {
+            return;
+        }
+        *scope = net::ScopeRules::with_advanced(rules, scope.advanced_rules().to_vec(), false);
+        drop(scope);
+        webprobe_core::ext_host::scope_changed(&app.shared);
+    }
     hint(
         ui,
-        "With no include rules everything is in scope. A matching exclude rule always wins.",
+        "With no include rule nothing is in scope, as in Burp. A matching exclude rule always wins.",
+    );
+}
+
+// ================= Client TLS certificates =================
+
+/// Burp's Settings > Network > TLS > "Client TLS certificates": the
+/// certificate presented when a destination host asks for one.
+pub fn client_certificates(app: &mut App, ui: &mut Ui) {
+    ui.label(
+        RichText::new("Client TLS certificates")
+            .color(theme::ink())
+            .size(14.0)
+            .strong(),
+    );
+    ui.label(
+        RichText::new("Presented when a matching host asks for a client certificate. The first matching entry is used. A saved project keeps the file paths, not the private key: the key is read from its file when the project opens.")
+            .size(12.5)
+            .color(theme::ink_dim()),
+    );
+    let mut embed = app.shared.egress.embed_client_keys.load(Ordering::SeqCst);
+    if ui
+        .checkbox(
+            &mut embed,
+            "Store private keys in the project file (as a Burp project does)",
+        )
+        .changed()
+    {
+        app.shared
+            .egress
+            .embed_client_keys
+            .store(embed, Ordering::SeqCst);
+    }
+    if embed {
+        ui.label(
+            RichText::new("Warning: the next save writes the private keys into the project file as cleartext. Project files are shared and attached to reports.")
+                .size(12.0)
+                .color(theme::accent()),
+        );
+    }
+    let rules = app.shared.egress.client_certs.lock().clone();
+    let mut remove = None;
+    if !rules.is_empty() {
+        egui::Grid::new("client_certs")
+            .num_columns(4)
+            .striped(crate::ui_prefs::striped())
+            .spacing([14.0, 4.0])
+            .show(ui, |ui| {
+                for h in ["Destination host", "Certificate", "SHA-256", ""] {
+                    ui.label(RichText::new(h).size(12.0).color(theme::ink_faint()));
+                }
+                ui.end_row();
+                for (i, r) in rules.iter().enumerate() {
+                    let (name, fingerprint) = crate::tls::describe_certificate(&r.cert_pem)
+                        .unwrap_or_else(|| ("(unreadable certificate)".into(), String::new()));
+                    ui.label(&r.host_pattern);
+                    ui.label(name);
+                    ui.label(
+                        RichText::new(fingerprint.chars().take(23).collect::<String>())
+                            .monospace()
+                            .size(11.5),
+                    )
+                    .on_hover_text(fingerprint);
+                    if ui.small_button("Remove").clicked() {
+                        remove = Some(i);
+                    }
+                    ui.end_row();
+                }
+            });
+    }
+    if let Some(i) = remove {
+        let mut certs = app.shared.egress.client_certs.lock();
+        if i < certs.len() {
+            let removed = certs.remove(i);
+            // #1022: the rule's keychain entry goes with it.
+            if let Err(e) = removed.release_key_reference(&certs) {
+                drop(certs);
+                crate::tools::log_orphaned_key(
+                    app,
+                    &removed.host_pattern,
+                    &removed.key_keychain,
+                    e,
+                );
+            }
+        }
+    }
+    let form_id = ui.scope_id().with("client_cert_form");
+    let (mut host, mut cert_path, mut key_path, mut password): (String, String, String, String) =
+        ui.data_mut(|d| d.get_temp(form_id).unwrap_or_default());
+    // #690: the keychain choice is one checkbox above the form, feature
+    // builds only; the state lives in its own temp slot.
+    #[cfg(feature = "keychain")]
+    let keychain_pick: bool = {
+        let keychain_id = ui.scope_id().with("client_cert_keychain");
+        let mut pick = ui.data_mut(|d| d.get_temp(keychain_id).unwrap_or(false));
+        if ui
+            .checkbox(
+                &mut pick,
+                "Keep private keys in the OS keychain (the project stores only a reference)",
+            )
+            .changed()
+        {
+            ui.data_mut(|d| d.insert_temp(keychain_id, pick));
+        }
+        pick
+    };
+    // #506 QA: the five controls are wider than the Settings dialog;
+    // they wrap instead of pushing Add off the right edge.
+    ui.horizontal_wrapped(|ui| {
+        ui.add(
+            egui::TextEdit::singleline(&mut host)
+                .hint_text("host or *.example.com")
+                .desired_width(170.0),
+        );
+        crate::file_chooser::path_field(ui, "client_cert_file", &mut cert_path, "certificate.pem or file.p12", 220.0, crate::file_chooser::Mode::Open);
+        crate::file_chooser::path_field(ui, "client_cert_key", &mut key_path, "key.pem (blank: in the certificate file)", 260.0, crate::file_chooser::Mode::Open);
+        ui.add(
+            egui::TextEdit::singleline(&mut password)
+                .password(true)
+                .hint_text("PKCS#12 password")
+                .desired_width(140.0),
+        );
+        let ready = !host.trim().is_empty() && !cert_path.trim().is_empty();
+        if ui.add_enabled(ready, egui::Button::new("Add")).clicked() {
+            match net::ClientCertRule::from_files(&host, &cert_path, &key_path, &password) {
+                Ok(rule) => {
+                    // #690: with the keychain feature the user can keep the
+                    // private key in the OS keychain; the project then
+                    // carries only the reference.
+                    #[cfg(feature = "keychain")]
+                    let mut rule = rule;
+                    #[cfg(feature = "keychain")]
+                    if keychain_pick {
+                        match crate::tools::move_rule_key_to_key_store(&mut rule) {
+                            Ok(()) => crate::feedback::toast(
+                                crate::feedback::Level::Success,
+                                "Private key kept in the OS keychain; the project stores only its reference",
+                            ),
+                            Err(reason) => crate::feedback::toast(
+                                crate::feedback::Level::Error,
+                                format!("OS keychain not written, the file path is used: {reason}"),
+                            ),
+                        }
+                    }
+                    // An entry for this host that lost its key is replaced:
+                    // the first matching rule wins (#698 h).
+                    let added = net::ClientCertRule::add_to(
+                        &mut app.shared.egress.client_certs.lock(),
+                        rule,
+                    );
+                    if let Some((reference, e)) = &added.orphaned {
+                        crate::tools::log_orphaned_key(app, host.trim(), reference, *e);
+                    }
+                    let replaced = added.replaced;
+                    crate::feedback::toast(
+                        crate::feedback::Level::Success,
+                        if replaced {
+                            format!(
+                                "Client certificate for {} replaced the entry that had no key",
+                                host.trim()
+                            )
+                        } else {
+                            format!("Client certificate added for {}", host.trim())
+                        },
+                    );
+                    host.clear();
+                    cert_path.clear();
+                    key_path.clear();
+                    password.clear();
+                }
+                Err(e) => crate::feedback::toast(
+                    crate::feedback::Level::Error,
+                    format!("Client certificate not added: {e}"),
+                ),
+            }
+        }
+    });
+    ui.data_mut(|d| d.insert_temp(form_id, (host, cert_path, key_path, password)));
+    ui.label(
+        RichText::new("PEM files: a certificate (a chain is sent whole, leaf first) and a PKCS#8, RSA or EC private key. A .p12 or .pfx file needs its password, which may be blank.")
+            .size(12.0)
+            .color(theme::ink_faint()),
     );
 }
 
 // ================= Upstream routing =================
+
+/// Burp's Settings > Network > Connections > Timeouts, in seconds as Burp
+/// shows them (stored in ms, as `connections.timeouts`). Zero or blank is
+/// never. Project-level: saved with the project.
+pub fn connection_timeouts(ui: &mut Ui) {
+    use webprobe_core::dns;
+    ui.label(
+        RichText::new("Timeouts")
+            .color(theme::ink())
+            .size(14.0)
+            .strong(),
+    );
+    hint(
+        ui,
+        "Values are in seconds. Zero or blank: never time out. The domain name resolution \
+         values are how long a successful or failed lookup is reused before it is made again.",
+    );
+    let before = dns::project_timeouts();
+    let mut t = before;
+    {
+        let rows: [(&str, &mut u64); 5] = [
+            ("Normal", &mut t.normal_timeout),
+            ("Open-ended responses", &mut t.open_ended_response_timeout),
+            ("Connect", &mut t.connect_timeout),
+            (
+                "Domain name resolution",
+                &mut t.domain_name_resolution_timeout,
+            ),
+            (
+                "Failed domain name resolution",
+                &mut t.failed_domain_name_resolution_timeout,
+            ),
+        ];
+        egui::Grid::new("connection_timeouts")
+            .num_columns(2)
+            .spacing([12.0, 4.0])
+            .show(ui, |ui| {
+                for (label, ms) in rows {
+                    ui.label(RichText::new(label).size(12.5).color(theme::ink_dim()));
+                    let mut text = if *ms == 0 {
+                        String::new()
+                    } else if *ms % 1000 == 0 {
+                        (*ms / 1000).to_string()
+                    } else {
+                        format!("{}", *ms as f64 / 1000.0)
+                    };
+                    let edit = ui.add(
+                        egui::TextEdit::singleline(&mut text)
+                            .desired_width(80.0)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                    if edit.changed()
+                        && let Some(v) = parse_timeout_secs(&text)
+                    {
+                        *ms = v;
+                    }
+                    ui.end_row();
+                }
+            });
+    }
+    if t != before {
+        dns::set_project_timeouts(t);
+    }
+}
+
+/// Settings > Network > TLS negotiation (`ssl.negotiation`): the
+/// protocols and ciphers offered to destination servers, and whether
+/// their certificates are verified.
+pub fn tls_negotiation(app: &mut App, ui: &mut Ui) {
+    use webprobe_core::tls::{NamedRow, TlsNegotiation};
+    ui.label(
+        RichText::new("TLS negotiation")
+            .color(theme::ink())
+            .size(14.0)
+            .strong(),
+    );
+    hint(
+        ui,
+        "How WebProbe negotiates TLS with destination servers. This build speaks TLS 1.3 and          1.2 with the ciphers listed; older protocols and other ciphers cannot be enabled.          Changes apply to new connections.",
+    );
+    let before = webprobe_core::net::tls_negotiation(&app.shared);
+    let mut now = before.clone();
+    let mut custom = now.custom();
+    ui.radio_value(
+        &mut custom,
+        false,
+        "Use all supported protocols and ciphers",
+    );
+    ui.radio_value(&mut custom, true, "Use custom protocols and ciphers");
+    if custom != now.custom() {
+        now.tls_negotiation_behavior = if custom {
+            "use_custom".to_string()
+        } else {
+            "use_all_supported".to_string()
+        };
+    }
+    if custom {
+        // A list that is empty leaves everything on; the first tick
+        // fills it in so the boxes show what is offered.
+        let tick = |ui: &mut Ui, rows: &mut Vec<NamedRow>, names: Vec<String>| {
+            for name in names {
+                let mut on = rows.is_empty() || rows.iter().any(|r| r.enabled && r.name == name);
+                if ui.checkbox(&mut on, name.as_str()).changed() {
+                    if rows.is_empty() {
+                        *rows = TlsNegotiation::supported_protocols()
+                            .iter()
+                            .map(|p| p.to_string())
+                            .chain(TlsNegotiation::supported_ciphers())
+                            .filter(|n| n.starts_with("TLSv") == name.starts_with("TLSv"))
+                            .map(|n| NamedRow {
+                                enabled: true,
+                                name: n,
+                            })
+                            .collect();
+                    }
+                    match rows.iter_mut().find(|r| r.name == name) {
+                        Some(row) => row.enabled = on,
+                        None => rows.push(NamedRow { enabled: on, name }),
+                    }
+                }
+            }
+        };
+        ui.label(
+            RichText::new("Protocols")
+                .size(12.5)
+                .color(theme::ink_dim()),
+        );
+        tick(
+            ui,
+            &mut now.enabled_protocols,
+            TlsNegotiation::supported_protocols()
+                .iter()
+                .map(|p| p.to_string())
+                .collect(),
+        );
+        ui.label(RichText::new("Ciphers").size(12.5).color(theme::ink_dim()));
+        tick(
+            ui,
+            &mut now.enabled_ciphers,
+            TlsNegotiation::supported_ciphers(),
+        );
+    }
+    ui.checkbox(
+        &mut now.enforce_upstream_trust,
+        "Verify upstream server certificates",
+    );
+    ui.checkbox(
+        &mut now.disable_ssl_session_resume,
+        "Disable TLS session resume",
+    );
+    for line in now.unsupported() {
+        ui.label(
+            RichText::new(line)
+                .size(12.0)
+                .color(theme::issue_colour("Medium")),
+        );
+    }
+    if now != before
+        && let Err(e) = webprobe_core::net::set_tls_negotiation(&app.shared, now)
+    {
+        crate::feedback::toast(
+            crate::feedback::Level::Error,
+            format!("TLS negotiation not changed: {e}"),
+        );
+    }
+}
+
+/// Settings > Network > Connections > Platform authentication: the
+/// credentials WebProbe itself presents to destination servers.
+pub fn platform_authentication(app: &mut App, ui: &mut Ui) {
+    use webprobe_core::net::platform_auth;
+    ui.label(
+        RichText::new("Platform authentication")
+            .color(theme::ink())
+            .size(14.0)
+            .strong(),
+    );
+    hint(
+        ui,
+        "When a server answers 401 and asks for Basic or digest authentication, a request to a \
+         matching host (exact, * or *.example.com) is sent again with the row's credential, and \
+         later requests to that server carry it from the start. NTLM rows are kept and not \
+         used. Passwords are saved in the project file.",
+    );
+    let before = platform_auth::settings(&app.shared);
+    let mut now = before.clone();
+    ui.checkbox(
+        &mut now.do_platform_authentication,
+        "Do platform authentication",
+    );
+    let mut remove = None;
+    egui::Grid::new("platform_authentication")
+        .num_columns(6)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            for (i, row) in now.credentials.iter_mut().enumerate() {
+                ui.checkbox(&mut row.enabled, "").on_hover_text("Enabled");
+                ui.add(
+                    egui::TextEdit::singleline(&mut row.destination_host)
+                        .hint_text("destination host")
+                        .desired_width(180.0)
+                        .font(egui::TextStyle::Monospace),
+                );
+                egui::ComboBox::from_id_salt(("platform_auth_type", i))
+                    .width(80.0)
+                    .selected_text(row.auth_type.clone())
+                    .show_ui(ui, |ui| {
+                        for kind in ["basic", "NTLM_V2", "NTLM_V1", "digest"] {
+                            ui.selectable_value(&mut row.auth_type, kind.to_string(), kind);
+                        }
+                    });
+                ui.add(
+                    egui::TextEdit::singleline(&mut row.username)
+                        .hint_text("username")
+                        .desired_width(120.0),
+                );
+                ui.add(
+                    egui::TextEdit::singleline(&mut row.password)
+                        .hint_text("password")
+                        .password(true)
+                        .desired_width(120.0),
+                );
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(i);
+                }
+                ui.end_row();
+            }
+        });
+    if let Some(i) = remove {
+        now.credentials.remove(i);
+    }
+    if ui.button("Add").clicked() {
+        now.credentials.push(platform_auth::Credential::default());
+    }
+    if now != before {
+        platform_auth::set(&app.shared, now);
+    }
+}
+
+/// Settings > Project > Logging: the files each tool's requests and
+/// responses are appended to.
+pub fn traffic_logging(app: &mut App, ui: &mut Ui) {
+    use webprobe_core::traffic_log;
+    hint(
+        ui,
+        "Every request or response a tool sends or receives is appended to the file named for \
+         it; \"All tools\" takes every tool's. Leave a field blank to log nothing. The files hold \
+         whatever credentials the traffic carries and are created readable by you only.",
+    );
+    let before = traffic_log::settings(&app.shared);
+    let mut now = before.clone();
+    egui::Grid::new("traffic_logging")
+        .num_columns(3)
+        .spacing([12.0, 4.0])
+        .show(ui, |ui| {
+            ui.label("");
+            ui.label(RichText::new("Requests").size(12.5).strong());
+            ui.label(RichText::new("Responses").size(12.5).strong());
+            ui.end_row();
+            let (rq, rs) = (&mut now.requests, &mut now.responses);
+            let rows: [(&str, &mut String, &mut String); 7] = [
+                ("All tools", &mut rq.all_tools, &mut rs.all_tools),
+                ("Proxy", &mut rq.proxy, &mut rs.proxy),
+                ("Scanner", &mut rq.scanner, &mut rs.scanner),
+                ("Intruder", &mut rq.intruder, &mut rs.intruder),
+                ("Repeater", &mut rq.repeater, &mut rs.repeater),
+                ("Sequencer", &mut rq.sequencer, &mut rs.sequencer),
+                ("Extensions", &mut rq.extender, &mut rs.extender),
+            ];
+            for (label, request, response) in rows {
+                ui.label(RichText::new(label).size(12.5).color(theme::ink_dim()));
+                for file in [request, response] {
+                    ui.add(
+                        egui::TextEdit::singleline(file)
+                            .hint_text("/path/to/file.log")
+                            .desired_width(240.0)
+                            .font(egui::TextStyle::Monospace),
+                    );
+                }
+                ui.end_row();
+            }
+        });
+    if now != before {
+        traffic_log::set(&app.shared, now);
+    }
+}
+
+/// `from` laid over `into`: objects merge key by key, anything else
+/// replaces what was there.
+fn merge_json(into: &mut serde_json::Value, from: &serde_json::Value) {
+    match (into, from) {
+        (serde_json::Value::Object(a), serde_json::Value::Object(b)) => {
+            for (k, v) in b {
+                merge_json(a.entry(k.clone()).or_insert(serde_json::Value::Null), v);
+            }
+        }
+        (slot, v) => *slot = v.clone(),
+    }
+}
+
+/// Settings > Network > Connections > Hostname resolution overrides: the
+/// rows that send a host to an address of your choosing instead of DNS's.
+pub fn hostname_resolution(ui: &mut Ui) {
+    use webprobe_core::dns;
+    ui.label(
+        RichText::new("Hostname resolution overrides")
+            .color(theme::ink())
+            .size(14.0)
+            .strong(),
+    );
+    hint(
+        ui,
+        "Requests to a listed hostname connect to its IP address instead of the one DNS gives. \
+         A row applies when it is enabled and its address is a valid IPv4 or IPv6 address.",
+    );
+    let before = dns::hostname_overrides();
+    let mut rows = before.clone();
+    let mut remove = None;
+    egui::Grid::new("hostname_resolution")
+        .num_columns(4)
+        .spacing([8.0, 4.0])
+        .show(ui, |ui| {
+            for (i, row) in rows.iter_mut().enumerate() {
+                ui.checkbox(&mut row.enabled, "").on_hover_text("Enabled");
+                ui.add(
+                    egui::TextEdit::singleline(&mut row.hostname)
+                        .hint_text("hostname")
+                        .desired_width(220.0)
+                        .font(egui::TextStyle::Monospace),
+                );
+                let valid = row.ip_address.trim().is_empty()
+                    || dns::HostnameOverride {
+                        enabled: true,
+                        hostname: "x".into(),
+                        ip_address: row.ip_address.clone(),
+                    }
+                    .address()
+                    .is_some();
+                ui.add(
+                    egui::TextEdit::singleline(&mut row.ip_address)
+                        .hint_text("IP address")
+                        .desired_width(160.0)
+                        .font(egui::TextStyle::Monospace)
+                        .text_color(if valid {
+                            theme::ink()
+                        } else {
+                            theme::issue_colour("High")
+                        }),
+                )
+                .on_hover_text(if valid {
+                    "The address requests to this host connect to"
+                } else {
+                    "Not an IPv4 or IPv6 address: this row is not applied"
+                });
+                if ui.small_button("Remove").clicked() {
+                    remove = Some(i);
+                }
+                ui.end_row();
+            }
+        });
+    if let Some(i) = remove {
+        rows.remove(i);
+    }
+    if ui.button("Add").clicked() {
+        rows.push(dns::HostnameOverride {
+            enabled: true,
+            ..Default::default()
+        });
+    }
+    if rows != before {
+        dns::set_hostname_overrides(rows);
+    }
+}
+
+/// A timeout field: seconds (fractions allowed) to ms; blank is zero
+/// (never). None for text that is not a number.
+pub(crate) fn parse_timeout_secs(text: &str) -> Option<u64> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Some(0);
+    }
+    let secs: f64 = text.parse().ok()?;
+    (secs.is_finite() && secs >= 0.0).then(|| (secs * 1000.0).round() as u64)
+}
 
 pub fn upstream_options(app: &mut App, ui: &mut Ui) {
     ui.label(
@@ -92,7 +1227,7 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
             .size(14.0)
             .strong(),
     );
-    let mut config = app.shared.upstream.lock().unwrap().clone();
+    let mut config = app.shared.egress.upstream.lock().clone();
     ui.horizontal(|ui| {
         let kinds = [
             ("direct", UpstreamKind::None),
@@ -105,7 +1240,7 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
                 .selectable_label(
                     sel,
                     RichText::new(name).size(12.5).color(if sel {
-                        c(theme::ORANGE)
+                        theme::accent()
                     } else {
                         theme::ink_faint()
                     }),
@@ -152,7 +1287,7 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
                 .font(egui::TextStyle::Monospace),
         );
     });
-    *app.shared.upstream.lock().unwrap() = config;
+    *app.shared.egress.upstream.lock() = config;
     hint(
         ui,
         "HTTP routing uses absolute-form requests and CONNECT for TLS; SOCKS5 supports username/password authentication.",
@@ -166,7 +1301,7 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
             .size(13.0)
             .strong(),
     );
-    let mut rules = app.shared.upstream_rules.lock().unwrap().clone();
+    let mut rules = app.shared.egress.rules.lock().clone();
     let mut remove = None;
     let mut swap = None;
     egui::Grid::new("upstream_rules")
@@ -247,1184 +1382,7 @@ pub fn upstream_options(app: &mut App, ui: &mut Ui) {
             config: Default::default(),
         });
     }
-    *app.shared.upstream_rules.lock().unwrap() = rules;
-}
-
-// ================= Sequencer =================
-
-fn extract_token(response: &[u8], mode: usize, selector: &str) -> Option<Vec<u8>> {
-    let parts = crate::util::parse_http(response);
-    match mode {
-        0 => crate::util::get_header(&parts.headers, selector).map(|v| v.into_bytes()),
-        1 => parts
-            .headers
-            .iter()
-            .filter(|(k, _)| k.eq_ignore_ascii_case("Set-Cookie"))
-            .find_map(|(_, cookie)| {
-                let first = cookie.split(';').next().unwrap_or("");
-                let (name, value) = first.split_once('=')?;
-                name.trim()
-                    .eq_ignore_ascii_case(selector)
-                    .then(|| value.trim().as_bytes().to_vec())
-            }),
-        _ => {
-            let body = String::from_utf8_lossy(&response[parts.head_len.min(response.len())..])
-                .into_owned();
-            // The first capture group is the token (whole match when the
-            // expression has no group).
-            let re = regex::Regex::new(selector).ok()?;
-            let caps = re.captures(&body)?;
-            caps.get(1)
-                .or_else(|| caps.get(0))
-                .map(|m| m.as_str().as_bytes().to_vec())
-        }
-    }
-}
-
-fn add_sequencer_sample(app: &mut App, sample: Vec<u8>) {
-    if app.sequencer.ignore_abnormal
-        && let Some(first) = app.sequencer.samples.first()
-    {
-        let deviation = sample.len().abs_diff(first.len());
-        if deviation > SEQUENCER_MAX_LENGTH_DEVIATION {
-            app.sequencer.status = format!(
-                "ignored token with length deviation {deviation} (> {SEQUENCER_MAX_LENGTH_DEVIATION})"
-            );
-            return;
-        }
-    }
-    app.sequencer.samples.push(sample);
-}
-
-/// Cookie names set by a response (Sequencer's "Cookie:" token locations).
-fn set_cookie_names(resp: &[u8]) -> Vec<String> {
-    let parts = crate::util::parse_http(resp);
-    let mut v: Vec<String> = parts
-        .headers
-        .iter()
-        .filter(|(k, _)| k.eq_ignore_ascii_case("set-cookie"))
-        .filter_map(|(_, val)| val.split('=').next().map(|n| n.trim().to_string()))
-        .filter(|n| !n.is_empty())
-        .collect();
-    v.dedup();
-    v
-}
-
-/// Hidden/form input names in an HTML response (Sequencer's "Form field:").
-fn form_field_names(resp: &[u8]) -> Vec<String> {
-    let parts = crate::util::parse_http(resp);
-    let body = String::from_utf8_lossy(&resp[parts.head_len.min(resp.len())..]).to_string();
-    let re = regex::Regex::new(r#"(?i)<input[^>]*\bname=["']?([^"' >]+)"#).unwrap();
-    let mut v: Vec<String> = re.captures_iter(&body).map(|c| c[1].to_string()).collect();
-    v.dedup();
-    v
-}
-
-pub fn sequencer(app: &mut App, ui: &mut Ui) {
-    // Burp's Sequencer (live 52685): Live capture | Manual load | Sequencer
-    // settings. Live capture lists requests sent here, then the token
-    // location (Cookie / Form field / Custom location) and Start live capture.
-    // Drain samples gathered by a running live capture.
-    if let Some(buf) = &app.sequencer.live_buf {
-        let got: Vec<Vec<u8>> = std::mem::take(&mut *buf.lock().unwrap());
-        let before = app.sequencer.samples.len();
-        for t in got {
-            add_sequencer_sample(app, t);
-        }
-        // Burp's "Auto analyze": refresh the results every 100 tokens while
-        // the capture runs (from the 100 the bit-level tests need).
-        let after = app.sequencer.samples.len();
-        if app.sequencer.auto_analyze
-            && after >= crate::seq_bits::MIN_SAMPLES
-            && after / 100 != before / 100
-        {
-            app.sequencer.bits = crate::seq_bits::analyze(&app.sequencer.samples);
-            app.sequencer.stats = Some(analysis::analyze_tokens(&app.sequencer.samples));
-            let tokens: Vec<String> = app
-                .sequencer
-                .samples
-                .iter()
-                .map(|s| String::from_utf8_lossy(s).into_owned())
-                .collect();
-            app.sequencer.report = Some(analysis::analyze_sequence(&tokens));
-            app.sequencer.status = format!("analyzed {after} sample(s)");
-        }
-    }
-    let live_running = app
-        .sequencer
-        .live_stop
-        .as_ref()
-        .map(|f| !f.load(std::sync::atomic::Ordering::SeqCst))
-        .unwrap_or(false);
-    if let Some(v) = crate::ui::sub_tabs_pub(
-        ui,
-        &["Live capture", "Manual load", "\u{E270} Sequencer settings"],
-        app.sequencer.sub,
-    ) {
-        app.sequencer.sub = v;
-    }
-    ui.add_space(8.0);
-    let section = |ui: &mut Ui, title: &str, sub: &str| {
-        ui.horizontal(|ui| {
-            ui.label(
-                RichText::new(crate::theme::icon::QUESTION)
-                    .size(16.0)
-                    .color(theme::ink_dim()),
-            );
-            ui.label(RichText::new(title).strong().size(14.0).color(theme::ink()));
-        });
-        ui.horizontal(|ui| {
-            ui.add_space(28.0);
-            ui.label(RichText::new(sub).size(12.5).color(theme::ink_dim()));
-        });
-        ui.add_space(6.0);
-    };
-    match app.sequencer.sub {
-        0 => {
-            section(
-                ui,
-                "Select live capture request",
-                "Send requests here from other tools to configure a live capture. Select the request to use, configure the other options below, then click \"Start live capture\".",
-            );
-            ui.horizontal_top(|ui| {
-                ui.add_space(28.0);
-                ui.vertical(|ui| {
-                    ui.set_width(96.0);
-                    if ui
-                        .add_sized(
-                            [92.0, 22.0],
-                            egui::Button::new(RichText::new("Remove").strong()),
-                        )
-                        .clicked()
-                        && let Some(i) = app.sequencer.req_sel.take()
-                        && i < app.sequencer.requests.len()
-                    {
-                        app.sequencer.requests.remove(i);
-                    }
-                    if ui
-                        .add_sized(
-                            [92.0, 22.0],
-                            egui::Button::new(RichText::new("Clear").strong()),
-                        )
-                        .clicked()
-                    {
-                        app.sequencer.requests.clear();
-                        app.sequencer.req_sel = None;
-                    }
-                });
-                let cols = [
-                    crate::table::Column::new("#", 70.0),
-                    crate::table::Column::new("Host", 150.0),
-                    crate::table::Column::new("Request", 260.0),
-                ];
-                let rows: Vec<(usize, net::HistEntry)> =
-                    app.sequencer.requests.iter().cloned().enumerate().collect();
-                let mut st = app.sequencer.table.clone();
-                let mut pick = None;
-                let sel = app.sequencer.req_sel;
-                ui.allocate_ui(egui::vec2(500.0, 150.0), |ui| {
-                    crate::table::table_body(
-                        ui,
-                        "seq_reqs",
-                        &cols,
-                        &rows,
-                        &mut st,
-                        19.0,
-                        120.0,
-                        &mut |(i, e), ui| {
-                            let rr = egui::Rect::from_min_size(
-                                ui.cursor().min,
-                                egui::vec2(ui.available_width(), 19.0),
-                            );
-                            if sel == Some(*i) {
-                                ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
-                            }
-                            let row = ui
-                                .horizontal(|ui| {
-                                    crate::table::cells(
-                                        ui,
-                                        &cols,
-                                        &crate::table::TableState::default(),
-                                        19.0,
-                                        &[
-                                            (0, (i + 1).to_string(), None),
-                                            (1, crate::ui::history_host(e), None),
-                                            (2, format!("{} {}", e.method, e.path), None),
-                                        ],
-                                    );
-                                })
-                                .response
-                                .interact(egui::Sense::click());
-                            if row.clicked() {
-                                pick = Some(*i);
-                            }
-                        },
-                    );
-                });
-                app.sequencer.table = st;
-                if pick.is_some() {
-                    app.sequencer.req_sel = pick;
-                }
-            });
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                ui.add_space(28.0);
-                let chosen = app
-                    .sequencer
-                    .req_sel
-                    .and_then(|i| app.sequencer.requests.get(i).cloned());
-                if live_running {
-                    if ui
-                        .add(egui::Button::new(
-                            RichText::new(format!(
-                                "Stop live capture ({} tokens)",
-                                app.sequencer.samples.len()
-                            ))
-                            .strong(),
-                        ))
-                        .clicked()
-                        && let Some(f) = &app.sequencer.live_stop
-                    {
-                        f.store(true, std::sync::atomic::Ordering::SeqCst);
-                    }
-                } else if ui
-                    .add_enabled(
-                        chosen.is_some(),
-                        egui::Button::new(RichText::new("Start live capture").strong()),
-                    )
-                    .clicked()
-                    && let Some(e) = chosen
-                {
-                    start_live_capture(app, e);
-                }
-                ui.add_space(10.0);
-                ui.label(
-                    RichText::new("Stop after")
-                        .size(12.5)
-                        .color(theme::ink_dim()),
-                );
-                ui.add(
-                    egui::DragValue::new(&mut app.sequencer.capture_limit)
-                        .range(100..=20_000)
-                        .speed(50.0),
-                );
-                ui.label(RichText::new("tokens").size(12.5).color(theme::ink_dim()));
-                ui.checkbox(&mut app.sequencer.auto_analyze, "Auto analyze");
-                if !app.sequencer.samples.is_empty() {
-                    ui.add_space(10.0);
-                    if ui
-                        .button(format!(
-                            "Analyze now ({} tokens)",
-                            app.sequencer.samples.len()
-                        ))
-                        .clicked()
-                    {
-                        app.sequencer.bits = crate::seq_bits::analyze(&app.sequencer.samples);
-                        app.sequencer.stats =
-                            Some(analysis::analyze_tokens(&app.sequencer.samples));
-                        let tokens: Vec<String> = app
-                            .sequencer
-                            .samples
-                            .iter()
-                            .map(|s| String::from_utf8_lossy(s).into_owned())
-                            .collect();
-                        app.sequencer.report = Some(analysis::analyze_sequence(&tokens));
-                        app.sequencer.status =
-                            format!("analyzed {} sample(s)", app.sequencer.samples.len());
-                    }
-                    if ui.button("Clear tokens").clicked() {
-                        app.sequencer.samples.clear();
-                        app.sequencer.stats = None;
-                        app.sequencer.report = None;
-                        app.sequencer.bits = None;
-                    }
-                }
-            });
-            ui.add_space(10.0);
-            let r = ui.cursor();
-            ui.painter().hline(
-                ui.max_rect().x_range(),
-                r.top(),
-                egui::Stroke::new(1.0, theme::line()),
-            );
-            ui.add_space(10.0);
-            section(
-                ui,
-                "Token location within response",
-                "Select the location in the response where the token appears.",
-            );
-            let resp = app
-                .sequencer
-                .req_sel
-                .and_then(|i| app.sequencer.requests.get(i))
-                .and_then(|e| e.resp_raw.clone())
-                .unwrap_or_default();
-            let cookies = set_cookie_names(&resp);
-            let fields = form_field_names(&resp);
-            // Like Burp, pick a token the selected response actually carries
-            // instead of keeping a name it does not set.
-            if !cookies.is_empty() && !cookies.contains(&app.sequencer.selector) {
-                app.sequencer.selector = cookies[0].clone();
-            }
-            if !fields.is_empty() && !fields.contains(&app.sequencer.field) {
-                app.sequencer.field = fields[0].clone();
-            }
-            egui::Grid::new("seq_loc")
-                .num_columns(3)
-                .spacing([8.0, 6.0])
-                .show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add_space(28.0);
-                        if ui.radio(app.sequencer.loc == 0, "Cookie:").clicked() {
-                            app.sequencer.loc = 0;
-                        }
-                    });
-                    egui::ComboBox::from_id_salt("seq_cookie")
-                        .width(340.0)
-                        .selected_text(if app.sequencer.loc == 0 {
-                            app.sequencer.selector.clone()
-                        } else {
-                            String::new()
-                        })
-                        .show_ui(ui, |ui| {
-                            for n in &cookies {
-                                if ui
-                                    .selectable_label(*n == app.sequencer.selector, n)
-                                    .clicked()
-                                {
-                                    app.sequencer.loc = 0;
-                                    app.sequencer.selector = n.clone();
-                                }
-                            }
-                        });
-                    ui.label("");
-                    ui.end_row();
-                    ui.horizontal(|ui| {
-                        ui.add_space(28.0);
-                        if ui.radio(app.sequencer.loc == 1, "Form field:").clicked() {
-                            app.sequencer.loc = 1;
-                        }
-                    });
-                    egui::ComboBox::from_id_salt("seq_field")
-                        .width(340.0)
-                        .selected_text(if app.sequencer.loc == 1 {
-                            app.sequencer.field.clone()
-                        } else {
-                            String::new()
-                        })
-                        .show_ui(ui, |ui| {
-                            for n in &fields {
-                                if ui.selectable_label(*n == app.sequencer.field, n).clicked() {
-                                    app.sequencer.loc = 1;
-                                    app.sequencer.field = n.clone();
-                                }
-                            }
-                        });
-                    ui.label("");
-                    ui.end_row();
-                    ui.horizontal(|ui| {
-                        ui.add_space(28.0);
-                        if ui
-                            .radio(app.sequencer.loc == 2, "Custom location:")
-                            .clicked()
-                        {
-                            app.sequencer.loc = 2;
-                        }
-                    });
-                    if ui
-                        .add(
-                            egui::TextEdit::singleline(&mut app.sequencer.custom)
-                                .hint_text("regex with one capture group")
-                                .desired_width(340.0),
-                        )
-                        .changed()
-                    {
-                        app.sequencer.loc = 2;
-                    }
-                    if ui
-                        .button(RichText::new("Configure").strong())
-                        .on_hover_text(
-                            "The first capture group of this regular expression is the token",
-                        )
-                        .clicked()
-                    {
-                        app.sequencer.loc = 2;
-                    }
-                    ui.end_row();
-                });
-            if !app.sequencer.status.is_empty() {
-                ui.add_space(6.0);
-                hint(ui, &app.sequencer.status);
-            }
-        }
-        1 => {
-            section(
-                ui,
-                "Manual load",
-                "Paste or load a list of tokens (one per line), then click \"Analyze now\".",
-            );
-            ui.horizontal_top(|ui| {
-                ui.add_space(28.0);
-                ui.vertical(|ui| {
-                    if ui
-                        .add_sized(
-                            [92.0, 22.0],
-                            egui::Button::new(RichText::new("Load ...").strong()),
-                        )
-                        .clicked()
-                    {
-                        match std::fs::read_to_string(app.sequencer.load_path.trim()) {
-                            Ok(t) => app.sequencer.manual.push_str(&t),
-                            Err(_) => crate::feedback::toast(
-                                crate::feedback::Level::Error,
-                                "Could not read the token file",
-                            ),
-                        }
-                    }
-                    ui.add(
-                        egui::TextEdit::singleline(&mut app.sequencer.load_path)
-                            .hint_text("file")
-                            .desired_width(92.0),
-                    );
-                    if ui
-                        .add_sized(
-                            [92.0, 22.0],
-                            egui::Button::new(RichText::new("Clear").strong()),
-                        )
-                        .clicked()
-                    {
-                        app.sequencer.manual.clear();
-                    }
-                });
-                // A loaded token file can run to thousands of lines: the box
-                // scrolls inside a fixed height, so the Analyze button and the
-                // results below it stay on screen.
-                egui::ScrollArea::vertical()
-                    .id_salt("seq_manual_tokens")
-                    .max_height(170.0)
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::TextEdit::multiline(&mut app.sequencer.manual)
-                                .font(egui::TextStyle::Monospace)
-                                .desired_rows(10)
-                                .desired_width(500.0),
-                        );
-                    });
-            });
-            ui.add_space(6.0);
-            ui.horizontal(|ui| {
-                ui.add_space(28.0);
-                if ui
-                    .add_enabled(
-                        !app.sequencer.manual.trim().is_empty(),
-                        egui::Button::new(RichText::new("Analyze now").strong()),
-                    )
-                    .clicked()
-                {
-                    app.sequencer.samples.clear();
-                    for line in app
-                        .sequencer
-                        .manual
-                        .clone()
-                        .lines()
-                        .filter(|l| !l.trim().is_empty())
-                    {
-                        add_sequencer_sample(app, line.trim().as_bytes().to_vec());
-                    }
-                    app.sequencer.bits = crate::seq_bits::analyze(&app.sequencer.samples);
-                    app.sequencer.stats = Some(analysis::analyze_tokens(&app.sequencer.samples));
-                    let tokens: Vec<String> = app
-                        .sequencer
-                        .samples
-                        .iter()
-                        .map(|s| String::from_utf8_lossy(s).into_owned())
-                        .collect();
-                    app.sequencer.report = Some(analysis::analyze_sequence(&tokens));
-                }
-                ui.label(
-                    RichText::new(format!(
-                        "{} tokens",
-                        app.sequencer
-                            .manual
-                            .lines()
-                            .filter(|l| !l.trim().is_empty())
-                            .count()
-                    ))
-                    .size(12.5)
-                    .color(theme::ink_dim()),
-                );
-            });
-        }
-        _ => {
-            section(ui, "Token handling", "Settings applied to captured tokens.");
-            ui.horizontal(|ui| {
-                ui.add_space(28.0);
-                ui.checkbox(
-                    &mut app.sequencer.ignore_abnormal,
-                    "Ignore tokens whose length deviates by more than 5 characters",
-                );
-            });
-        }
-    }
-    if let Some(stats) = &app.sequencer.stats {
-        ui.add_space(10.0);
-        ui.label(
-            RichText::new("Summary")
-                .strong()
-                .size(14.0)
-                .color(theme::ink()),
-        );
-        egui::Grid::new("seq_stats")
-            .striped(true)
-            .num_columns(2)
-            .show(ui, |ui| {
-                for (k, v) in [
-                    ("Samples", stats.sample_count.to_string()),
-                    ("Token length", stats.token_length.to_string()),
-                    (
-                        "Pooled byte entropy (bits/byte)",
-                        format!("{:.4}", stats.bits_per_character),
-                    ),
-                ] {
-                    ui.label(RichText::new(k).size(12.5).color(theme::ink()));
-                    ui.label(RichText::new(v).size(12.5).color(theme::ink_dim()));
-                    ui.end_row();
-                }
-            });
-    }
-    if app.sequencer.stats.is_some() {
-        hint(
-            ui,
-            "Pooled character statistics describe the alphabet, not token unpredictability. See the bit-level result below.",
-        );
-    }
-    if let Some(report) = &app.sequencer.report {
-        ui.add_space(8.0);
-        crate::analysis_ui::show_sequencer_report(ui, report);
-    }
-    // Each Analyze action computes bit-level results from its exact samples;
-    // two unrelated manual batches may have the same sample count.
-    match &app.sequencer.stats {
-        Some(_) => match &app.sequencer.bits {
-            Some(bits) => crate::analysis_ui::show_bit_report(
-                ui,
-                bits,
-                &app.sequencer.samples,
-                &mut app.sequencer.export_path,
-            ),
-            None => {
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new(format!(
-                        "Bit-level analysis needs at least {} tokens of non-zero length.",
-                        crate::seq_bits::MIN_SAMPLES
-                    ))
-                    .size(12.5)
-                    .color(theme::ink_dim()),
-                );
-            }
-        },
-        None => app.sequencer.bits = None,
-    }
-}
-
-/// Burp's live capture: re-issue the request in the background and collect
-/// the token from each response until stopped (or 20,000 tokens).
-fn start_live_capture(app: &mut App, e: net::HistEntry) {
-    let (mode, selector) = match app.sequencer.loc {
-        0 => (1, app.sequencer.selector.clone()),
-        1 => (
-            2,
-            format!(
-                r#"(?i)name=["']?{}["']?[^>]*value=["']?([^"' >]*)"#,
-                regex::escape(&app.sequencer.field)
-            ),
-        ),
-        _ => (2, app.sequencer.custom.clone()),
-    };
-    if selector.trim().is_empty() {
-        app.sequencer.status =
-            "choose where the token is (cookie, form field or custom location)".into();
-        return;
-    }
-    let parts = crate::util::parse_http(&e.req_raw);
-    let host = crate::util::get_header(&parts.headers, "Host").unwrap_or_default();
-    if host.is_empty() {
-        app.sequencer.status = "request has no Host header".into();
-        return;
-    }
-    let (h, p) = net::split_h_p(&host, e.port);
-    let req = crate::util::origin_form(&e.req_raw);
-    let https = e.https;
-    let buf = std::sync::Arc::new(crate::sync::Mutex::new(Vec::new()));
-    let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    app.sequencer.live_buf = Some(buf.clone());
-    app.sequencer.live_stop = Some(stop.clone());
-    app.sequencer.samples.clear();
-    app.sequencer.status = "live capture running".into();
-    let shared = app.shared.clone();
-    // Burp captures at most 20,000 tokens; fewer when the user asks.
-    let limit = app.sequencer.capture_limit.clamp(100, 20_000);
-    webprobe_core::util::spawn_contained("tools", move || {
-        let _tool = net::tool_scope("Sequencer");
-        let mut n = 0;
-        let mut misses = 0;
-        while !stop.load(std::sync::atomic::Ordering::SeqCst) && n < limit {
-            let up = if https {
-                net::send_tls_raw(&shared, &h, p, &req)
-            } else {
-                net::send_raw(&shared, &h, p, &req)
-            };
-            if let Some(t) = up.resp.and_then(|r| extract_token(&r, mode, &selector)) {
-                buf.lock().unwrap().push(t);
-                n += 1;
-                misses = 0;
-            } else {
-                // A token location that never matches must not hammer the
-                // target: give up after 20 consecutive misses.
-                misses += 1;
-                if up.error.is_some() || misses >= 20 {
-                    shared.log("Sequencer live capture stopped: token not found in the responses");
-                    break;
-                }
-            }
-        }
-        stop.store(true, std::sync::atomic::Ordering::SeqCst);
-    });
-}
-
-#[cfg(test)]
-mod seq_tests {
-    #[test]
-    fn regex_token_uses_the_first_capture_group() {
-        let r = b"HTTP/1.1 200 OK\r\n\r\n{\"answer\":\"16\"}";
-        assert_eq!(
-            super::extract_token(r, 2, r#""answer":"([0-9]+)""#),
-            Some(b"16".to_vec())
-        );
-        assert_eq!(
-            super::extract_token(r, 2, r#"[0-9]+"#),
-            Some(b"16".to_vec())
-        );
-    }
-}
-
-/// Burp's Sessions > Cookie jar: which tools' responses update the jar, which
-/// tools' requests get its cookies, and the jar's contents ("Open cookie jar").
-fn cookie_jar_panel(app: &mut App, ui: &mut Ui) {
-    ui.label(
-        RichText::new("Cookie jar")
-            .color(theme::ink())
-            .size(14.0)
-            .strong(),
-    );
-    hint(
-        ui,
-        "WebProbe keeps a cookie jar of the cookies set by the applications you visit. Session handling uses it to keep tool requests in session.",
-    );
-    let mut jar = app.shared.cookie_jar.lock().unwrap().clone();
-    let before = jar.clone();
-    let tool_row = |ui: &mut Ui, label: &str, list: &mut Vec<String>| {
-        ui.horizontal(|ui| {
-            ui.label(RichText::new(label).size(12.5).color(theme::ink_dim()));
-            for tool in crate::cookie_jar::TOOLS {
-                let mut on = list.iter().any(|t| t == tool);
-                if ui.checkbox(&mut on, tool).changed() {
-                    if on {
-                        list.push(tool.to_string());
-                    } else {
-                        list.retain(|t| t != tool);
-                    }
-                }
-            }
-        });
-    };
-    tool_row(
-        ui,
-        "Monitor the following tools' traffic to update the cookie jar:",
-        &mut jar.update_from,
-    );
-    tool_row(
-        ui,
-        "Use cookies from the cookie jar in requests made by:",
-        &mut jar.apply_to,
-    );
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new(format!("{} cookie(s)", jar.cookies.len()))
-                .size(12.5)
-                .color(theme::ink_dim()),
-        );
-        if ui
-            .add_enabled(
-                !jar.cookies.is_empty(),
-                egui::Button::new("Clear cookie jar"),
-            )
-            .clicked()
-        {
-            jar.cookies.clear();
-        }
-    });
-    let mut remove = None;
-    if !jar.cookies.is_empty() {
-        egui::ScrollArea::vertical()
-            .id_salt("cookie_jar_rows")
-            .max_height(180.0)
-            .show(ui, |ui| {
-                egui::Grid::new("cookie_jar")
-                    .striped(true)
-                    .num_columns(7)
-                    .spacing([14.0, 3.0])
-                    .show(ui, |ui| {
-                        // Fixed widths: a truncating label in a grid otherwise shrinks
-                        // to a few characters.
-                        const WIDTHS: [f32; 6] = [170.0, 110.0, 130.0, 220.0, 50.0, 150.0];
-                        for (head, w) in ["Domain", "Path", "Name", "Value", "Secure", "Expires"]
-                            .iter()
-                            .zip(WIDTHS)
-                        {
-                            ui.add_sized(
-                                [w, 16.0],
-                                egui::Label::new(
-                                    RichText::new(*head).size(12.0).color(theme::ink_faint()),
-                                )
-                                .halign(egui::Align::Min),
-                            );
-                        }
-                        ui.label("");
-                        ui.end_row();
-                        for (i, cookie) in jar.cookies.iter().enumerate() {
-                            let mut col = 0;
-                            let mut cell = |ui: &mut Ui, text: String| {
-                                ui.add_sized(
-                                    [WIDTHS[col], 18.0],
-                                    egui::Label::new(
-                                        RichText::new(text).size(12.5).color(theme::ink()),
-                                    )
-                                    .truncate()
-                                    .halign(egui::Align::Min),
-                                );
-                                col += 1;
-                            };
-                            cell(
-                                ui,
-                                if cookie.host_only {
-                                    cookie.domain.clone()
-                                } else {
-                                    format!(".{}", cookie.domain)
-                                },
-                            );
-                            cell(ui, cookie.path.clone());
-                            cell(ui, cookie.name.clone());
-                            cell(ui, cookie.value.chars().take(60).collect());
-                            cell(
-                                ui,
-                                if cookie.secure {
-                                    "Yes".into()
-                                } else {
-                                    String::new()
-                                },
-                            );
-                            cell(
-                                ui,
-                                cookie
-                                    .expires
-                                    .map(crate::ui::history_time)
-                                    .unwrap_or_else(|| "Session".into()),
-                            );
-                            if ui.small_button("Remove").clicked() {
-                                remove = Some(i);
-                            }
-                            ui.end_row();
-                        }
-                    });
-            });
-    }
-    if let Some(i) = remove {
-        jar.cookies.remove(i);
-    }
-    // Add or overwrite a cookie by hand (Burp's cookie jar editor): the host
-    // and a Set-Cookie style value, stored under the same rules as a response.
-    let mut added = None;
-    ui.horizontal(|ui| {
-        let id = egui::Id::unique("cookie_jar_add");
-        let (mut host, mut value): (String, String) =
-            ui.data_mut(|d| d.get_temp(id)).unwrap_or_default();
-        ui.add(
-            egui::TextEdit::singleline(&mut host)
-                .hint_text("host")
-                .desired_width(160.0),
-        );
-        ui.add(
-            egui::TextEdit::singleline(&mut value)
-                .hint_text("name=value; Path=/")
-                .desired_width(280.0),
-        );
-        if ui
-            .add_enabled(
-                !host.trim().is_empty() && value.contains('='),
-                egui::Button::new("Add cookie"),
-            )
-            .clicked()
-        {
-            added = Some((host.trim().to_string(), value.trim().to_string()));
-            value.clear();
-        }
-        ui.data_mut(|d| d.insert_temp(id, (host, value)));
-    });
-    if let Some((host, value)) = added {
-        let ok = app.shared.cookie_jar.lock().unwrap().set_cookie(
-            &host,
-            "/",
-            &value,
-            crate::util::now_secs(),
-        );
-        if !ok {
-            crate::feedback::toast(
-                crate::feedback::Level::Warn,
-                "Cookie rejected: it needs a name, and a Domain must cover the host",
-            );
-        }
-    }
-    if jar != before {
-        // Only the user's edits are written back: cookies the proxy stored
-        // since this frame began must not be lost.
-        let mut live = app.shared.cookie_jar.lock().unwrap();
-        live.update_from = jar.update_from;
-        live.apply_to = jar.apply_to;
-        if jar.cookies.len() != before.cookies.len() {
-            live.cookies
-                .retain(|c| jar.cookies.contains(c) || !before.cookies.contains(c));
-        }
-    }
-}
-
-// ================= Sessions and macros =================
-
-pub fn sessions(app: &mut App, ui: &mut Ui) {
-    ui.heading(
-        RichText::new("Session handling")
-            .color(theme::ink())
-            .size(15.0),
-    );
-    ui.add_space(4.0);
-    hint(
-        ui,
-        "Each rule applies to the ticked tools, on hosts matching its pattern, in order. A macro's cookies go to the cookie jar and from there onto the request. In a header or cookie value, {name} is replaced by that value from the last macro response, e.g. Authorization: Bearer {token}.",
-    );
-    let mut rules = app.shared.session_rules.lock().unwrap().clone();
-    let macro_names: Vec<String> = app
-        .shared
-        .macros
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|m| m.name.clone())
-        .collect();
-    let mut remove = None;
-    for (i, rule) in rules.iter_mut().enumerate() {
-        ui.push_id(("session_rule", i), |ui| {
-            ui.horizontal(|ui| {
-                ui.checkbox(&mut rule.enabled, "");
-                ui.add(egui::TextEdit::singleline(&mut rule.name).desired_width(150.0));
-                egui::ComboBox::from_id_salt("action")
-                    .selected_text(rule.action.clone())
-                    .width(150.0)
-                    .show_ui(ui, |ui| {
-                        for action in net::SESSION_ACTIONS {
-                            ui.selectable_value(&mut rule.action, action.to_string(), action);
-                        }
-                    });
-                ui.add(
-                    egui::TextEdit::singleline(&mut rule.host_match)
-                        .desired_width(130.0)
-                        .hint_text("host contains"),
-                );
-                // What the action's value means depends on the action.
-                let uses_macro = matches!(
-                    rule.action.as_str(),
-                    "run macro" | "post-request macro" | "check session"
-                );
-                if uses_macro {
-                    let shown = if rule.value.is_empty() {
-                        "choose a macro".to_string()
-                    } else {
-                        rule.value.clone()
-                    };
-                    let shown = if rule.value == crate::net::BROWSER_RECOVERY {
-                        "In-browser session recovery".to_string()
-                    } else {
-                        shown
-                    };
-                    egui::ComboBox::from_id_salt("macro")
-                        .selected_text(shown)
-                        .width(190.0)
-                        .show_ui(ui, |ui| {
-                            for name in &macro_names {
-                                ui.selectable_value(&mut rule.value, name.clone(), name);
-                            }
-                            // Burp's other "if session is invalid" choice.
-                            if rule.action == "check session" {
-                                ui.separator();
-                                ui.selectable_value(
-                                    &mut rule.value,
-                                    crate::net::BROWSER_RECOVERY.to_string(),
-                                    "Prompt for in-browser session recovery",
-                                );
-                            }
-                        });
-                } else if rule.action == "invoke extension" {
-                    let names: Vec<String> = webprobe_core::ext_host::active_hooks(&app.shared)
-                        .iter()
-                        .filter_map(|e| e.ui())
-                        .flat_map(|u| u.session_actions)
-                        .collect();
-                    let shown = if rule.value.is_empty() {
-                        "choose an extension action".to_string()
-                    } else {
-                        rule.value.clone()
-                    };
-                    egui::ComboBox::from_id_salt("ext_action")
-                        .selected_text(shown)
-                        .width(190.0)
-                        .show_ui(ui, |ui| {
-                            for name in &names {
-                                ui.selectable_value(&mut rule.value, name.clone(), name);
-                            }
-                            if names.is_empty() {
-                                ui.label(
-                                    "No loaded extension registered a session handling action",
-                                );
-                            }
-                        });
-                } else if rule.action != "use cookie jar" {
-                    let hint_text = match rule.action.as_str() {
-                        "set header" => "Name: value",
-                        "set cookie" => "name=value",
-                        _ => "cookie name",
-                    };
-                    ui.add(
-                        egui::TextEdit::singleline(&mut rule.value)
-                            .desired_width(200.0)
-                            .hint_text(hint_text),
-                    );
-                }
-                if ui.button("Remove").clicked() {
-                    remove = Some(i);
-                }
-            });
-            ui.horizontal(|ui| {
-                ui.add_space(24.0);
-                ui.label(
-                    RichText::new("Tools scope:")
-                        .size(12.0)
-                        .color(theme::ink_faint()),
-                );
-                for tool in crate::cookie_jar::TOOLS {
-                    let mut on = rule.tools.iter().any(|t| t == tool);
-                    if ui.checkbox(&mut on, tool).changed() {
-                        if on {
-                            rule.tools.push(tool.to_string());
-                        } else {
-                            rule.tools.retain(|t| t != tool);
-                        }
-                    }
-                }
-            });
-            if rule.action == "check session" {
-                ui.horizontal(|ui| {
-                    ui.add_space(24.0);
-                    ui.label(
-                        RichText::new("Look for expression:")
-                            .size(12.0)
-                            .color(theme::ink_faint()),
-                    );
-                    ui.add(
-                        egui::TextEdit::singleline(&mut rule.check)
-                            .desired_width(220.0)
-                            .hint_text("e.g. Please log in"),
-                    );
-                    ui.radio_value(
-                        &mut rule.check_invalid_on_match,
-                        true,
-                        "Match indicates invalid session",
-                    );
-                    ui.radio_value(
-                        &mut rule.check_invalid_on_match,
-                        false,
-                        "Match indicates valid session",
-                    );
-                });
-            }
-            ui.add_space(4.0);
-        });
-    }
-    if let Some(i) = remove {
-        rules.remove(i);
-    }
-    if ui.button("+ session rule").clicked() {
-        rules.push(net::SessionRule::new());
-    }
-    *app.shared.session_rules.lock().unwrap() = rules;
-
-    ui.add_space(10.0);
-    cookie_jar_panel(app, ui);
-
-    ui.add_space(10.0);
-    ui.label(
-        RichText::new("Macros")
-            .color(theme::ink())
-            .size(14.0)
-            .strong(),
-    );
-    let macros = app.shared.macros.lock().unwrap().clone();
-    egui::Grid::new("macros")
-        .striped(true)
-        .num_columns(3)
-        .show(ui, |ui| {
-            for (i, m) in macros.iter().enumerate() {
-                ui.label(
-                    RichText::new(m.name.clone())
-                        .size(12.0)
-                        .color(theme::ink_dim()),
-                );
-                if ui.button("run").clicked() {
-                    let steps = net::run_macro_text(&app.shared, &m.request);
-                    let ok = steps.last().is_some_and(|s| s.response.is_some());
-                    app.shared.log(&format!(
-                        "Macro {} {} ({} step(s))",
-                        m.name,
-                        if ok { "completed" } else { "failed" },
-                        steps.len()
-                    ));
-                }
-                if ui.button("load into editor").clicked() {
-                    app.macro_name = m.name.clone();
-                    app.macro_request = m.request.clone();
-                }
-                if ui.button("x").clicked() {
-                    app.shared.macros.lock().unwrap().remove(i);
-                }
-                ui.end_row();
-            }
-        });
-    ui.horizontal(|ui| {
-        ui.add(
-            egui::TextEdit::singleline(&mut app.macro_name)
-                .desired_width(130.0)
-                .font(egui::TextStyle::Monospace),
-        );
-        if ui.button("Save macro").clicked() && !app.macro_name.trim().is_empty() {
-            let mut macros = app.shared.macros.lock().unwrap();
-            if let Some(existing) = macros.iter_mut().find(|m| m.name == app.macro_name) {
-                existing.request = app.macro_request.clone();
-            } else {
-                macros.push(net::Macro {
-                    name: app.macro_name.clone(),
-                    request: app.macro_request.clone(),
-                });
-            }
-        }
-    });
-    // Recording: add the request selected in Proxy > HTTP history as the next
-    // step. Testing: run the editor's steps and show what each one did.
-    let test_id = egui::Id::unique("macro_test_results");
-    ui.horizontal(|ui| {
-        let selected = app.history_sel.and_then(|id| app.shared.history.get(id));
-        let label = match &selected {
-            Some(e) => format!(
-                "Add step: {} {}",
-                e.method,
-                e.path.chars().take(40).collect::<String>()
-            ),
-            None => "Add step from selected history item".to_string(),
-        };
-        if ui
-            .add_enabled(selected.is_some(), egui::Button::new(label))
-            .on_disabled_hover_text("Select a request in Proxy > HTTP history first")
-            .clicked()
-            && let Some(e) = selected
-        {
-            // An editor still holding a single plain request becomes step one.
-            if !app.macro_request.trim().is_empty() && !app.macro_request.contains("###") {
-                app.macro_request =
-                    crate::macros::step_text(app.macro_request.as_bytes(), false, &[]);
-            }
-            app.macro_request.push_str(&crate::macros::step_text(
-                &crate::util::origin_form(&e.req_raw),
-                e.https,
-                &[],
-            ));
-        }
-        if ui.button("Test macro").clicked() {
-            let lines: Vec<String> = net::run_macro_text(&app.shared, &app.macro_request)
-                .iter()
-                .enumerate()
-                .map(|(i, r)| {
-                    let first = String::from_utf8_lossy(
-                        r.request.split(|b| *b == b'\n').next().unwrap_or_default(),
-                    )
-                    .trim()
-                    .to_string();
-                    let status = match &r.response {
-                        Some(resp) => String::from_utf8_lossy(
-                            resp.split(|b| *b == b'\n').next().unwrap_or_default(),
-                        )
-                        .trim()
-                        .to_string(),
-                        None => "no response".to_string(),
-                    };
-                    let derived = if r.derived.is_empty() {
-                        String::new()
-                    } else {
-                        format!(
-                            "  derived: {}",
-                            r.derived
-                                .iter()
-                                .map(|(n, v)| format!("{n}={v}"))
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )
-                    };
-                    format!("{}. {first}  ->  {status}{derived}", i + 1)
-                })
-                .collect();
-            ui.data_mut(|d| {
-                d.insert_temp(
-                    test_id,
-                    if lines.is_empty() {
-                        vec!["The macro has no requests.".to_string()]
-                    } else {
-                        lines
-                    },
-                )
-            });
-        }
-    });
-    hint(
-        ui,
-        "Separate steps with a line starting with ###. Add 'https' to send a step over TLS and 'derive=name1,name2' to fill those parameters from the previous response.",
-    );
-    let results: Vec<String> = ui.data_mut(|d| d.get_temp(test_id)).unwrap_or_default();
-    for line in &results {
-        ui.label(
-            RichText::new(line)
-                .size(12.0)
-                .monospace()
-                .color(theme::ink_dim()),
-        );
-    }
-    egui::ScrollArea::vertical()
-        .id_salt("macro_scroll")
-        .max_height(180.0)
-        .show(ui, |ui| {
-            egui::TextEdit::multiline(&mut app.macro_request)
-                .font(egui::TextStyle::Monospace)
-                .code_editor()
-                .desired_rows(7)
-                .desired_width(ui.available_width())
-                .show(ui);
-        });
+    *app.shared.egress.rules.lock() = rules;
 }
 
 // ================= WebSocket history =================
@@ -1436,12 +1394,12 @@ pub fn search(app: &mut App, ui: &mut Ui) {
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         ui.add(
-            egui::TextEdit::singleline(&mut app.search_query)
+            egui::TextEdit::singleline(&mut app.search.query)
                 .desired_width(360.0)
                 .font(egui::TextStyle::Monospace),
         );
-        ui.checkbox(&mut app.search_case, "case sensitive");
-        if ui.button("Search all tools").clicked() && !app.search_query.trim().is_empty() {
+        ui.checkbox(&mut app.search.case, "case sensitive");
+        if ui.button("Search all tools").clicked() && !app.search.query.trim().is_empty() {
             let mut records = Vec::new();
             for e in app.shared.history.snapshot().iter() {
                 records.push(analysis::SearchRecord {
@@ -1458,7 +1416,7 @@ pub fn search(app: &mut App, ui: &mut Ui) {
                     ),
                 });
             }
-            for r in app.shared.repeaters.lock().unwrap().iter() {
+            for r in app.shared.repeaters.lock().iter() {
                 records.push(analysis::SearchRecord {
                     id: format!("repeater-{}", r.name),
                     tool: "Repeater".into(),
@@ -1473,7 +1431,7 @@ pub fn search(app: &mut App, ui: &mut Ui) {
                     ),
                 });
             }
-            for i in app.shared.issues.lock().unwrap().iter() {
+            for i in app.shared.issues.lock().iter() {
                 records.push(analysis::SearchRecord {
                     id: i.id.to_string(),
                     tool: "Scanner".into(),
@@ -1481,7 +1439,7 @@ pub fn search(app: &mut App, ui: &mut Ui) {
                     body: format!("{} {}\n{}", i.host, i.path, i.detail),
                 });
             }
-            app.shared.ws_history.with_rows(|rows| {
+            app.shared.ws.history.with_rows(|rows| {
                 for w in rows {
                     records.push(analysis::SearchRecord {
                         id: w.id.to_string(),
@@ -1491,20 +1449,20 @@ pub fn search(app: &mut App, ui: &mut Ui) {
                     });
                 }
             });
-            app.search_results =
-                analysis::search_records(app.search_case, &app.search_query, &records);
+            app.search.results =
+                analysis::search_records(app.search.case, &app.search.query, &records);
         }
     });
     ui.add_space(6.0);
     egui::ScrollArea::vertical()
         .id_salt("search_results_scroll")
         .show(ui, |ui| {
-            for hit in &app.search_results {
+            for hit in &app.search.results {
                 ui.horizontal(|ui| {
                     ui.label(
                         RichText::new(hit.tool.clone())
                             .size(12.0)
-                            .color(c(theme::ORANGE)),
+                            .color(theme::accent()),
                     );
                     ui.label(
                         RichText::new(hit.title.clone())
@@ -1519,7 +1477,7 @@ pub fn search(app: &mut App, ui: &mut Ui) {
                 );
                 ui.add_space(4.0);
             }
-            if app.search_results.is_empty() {
+            if app.search.results.is_empty() {
                 ui.label(
                     RichText::new("no results yet")
                         .size(12.0)
@@ -1527,1116 +1485,6 @@ pub fn search(app: &mut App, ui: &mut Ui) {
                 );
             }
         });
-}
-
-// ================= Extensions =================
-
-// ================= Embedded browser (M-parity, wave 28) =================
-
-/// Where Burp's own embedded Chromium lives, if the Burp installation is
-/// present on this machine. build 52685 ships a versioned Chromium directory
-/// next to burpsuite.jar (/opt/BurpSuite/burpbrowser/<version>/chrome); the
-/// reference install has 150.0.7871.186. Returned newest-first when several
-/// versions are installed.
-fn burp_bundled_browsers() -> Vec<std::path::PathBuf> {
-    let mut out: Vec<(u64, std::path::PathBuf)> = Vec::new();
-    for root in webprobe_core::paths::burp_browser_roots() {
-        let Ok(entries) = std::fs::read_dir(&root) else {
-            continue;
-        };
-        for e in entries.flatten() {
-            let p = e.path();
-            let chrome = p.join("chrome");
-            if !chrome.is_file() {
-                continue;
-            }
-            // Version directories sort numerically; a non-numeric name sorts 0.
-            let ver: u64 = e
-                .file_name()
-                .to_string_lossy()
-                .split('.')
-                .next()
-                .and_then(|s| s.parse().ok())
-                .unwrap_or(0);
-            out.push((ver, chrome));
-        }
-    }
-    out.sort_by_key(|x| std::cmp::Reverse(x.0));
-    out.into_iter().map(|(_, p)| p).collect()
-}
-
-/// A launcher script that pins its own `--user-data-dir` (e.g. an xrdp
-/// wrapper in /usr/local/bin) hands every launch to the desktop browser that
-/// is already open, dropping our proxy flags. Distro launchers (/usr/bin/
-/// chromium, google-chrome) are scripts too but pass the profile through.
-fn pins_profile(path: &std::path::Path) -> bool {
-    let Ok(bytes) = std::fs::read(path) else {
-        return false;
-    };
-    bytes.starts_with(b"#!")
-        && bytes.len() < 64 * 1024
-        && String::from_utf8_lossy(&bytes).contains("--user-data-dir")
-}
-
-/// The browser candidates as absolute paths, in preference order: Burp's own
-/// bundled Chromium first (the real embedded browser of build 52685), then the
-/// system Chrome/Chromium found on PATH (build 52685 also drives
-/// chrome/chromium by name: Zrg5.java:38 / Zrgu.java:28), skipping
-/// profile-pinning wrappers.
-fn browser_candidates() -> Vec<String> {
-    let mut v: Vec<String> = burp_bundled_browsers()
-        .into_iter()
-        .map(|p| p.to_string_lossy().into_owned())
-        .collect();
-    let path = std::env::var_os("PATH").unwrap_or_default();
-    for name in [
-        "google-chrome-stable",
-        "google-chrome",
-        "chromium-browser",
-        "chromium",
-    ] {
-        for dir in std::env::split_paths(&path) {
-            let p = dir.join(name);
-            if p.is_file() && !pins_profile(&p) {
-                let canon = |x: &str| std::fs::canonicalize(x).unwrap_or_else(|_| x.into());
-                let s = p.to_string_lossy().into_owned();
-                if !v.iter().any(|x| canon(x) == canon(&s)) {
-                    v.push(s);
-                }
-            }
-        }
-    }
-    for p in ["/opt/google/chrome/chrome", "/usr/lib/chromium/chromium"] {
-        if std::path::Path::new(p).is_file() && !v.iter().any(|x| x == p) {
-            v.push(p.into());
-        }
-    }
-    v
-}
-
-/// True when WebProbe runs as root: Chromium refuses to start as root unless
-/// its sandbox is off (Burp's equivalent is Settings > Burp's browser >
-/// "Allow Burp's browser to run without a sandbox").
-fn running_as_root() -> bool {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        std::fs::metadata("/proc/self")
-            .map(|m| m.uid() == 0)
-            .unwrap_or(false)
-    }
-    #[cfg(not(unix))]
-    {
-        false
-    }
-}
-
-/// The profile for the browser of the listener on `port` (the private browser
-/// listener, random per WebProbe run, as Burp uses a fresh profile per
-/// browser session). A second launch in the same run opens a window in the
-/// running instance; another WebProbe gets its own instance instead of
-/// borrowing one wired to the wrong proxy.
-fn browser_profile(port: u16) -> std::path::PathBuf {
-    std::env::temp_dir().join(format!("webprobe-browser-{port}"))
-}
-
-/// Close the browsers WebProbe opened (whole process trees). Burp's browser
-/// closes when Burp exits; leaving them would keep tens of processes running.
-pub fn close_launched_browsers(shared: &crate::net::Shared) {
-    for (pid, profile) in shared.browsers.lock().unwrap().drain(..) {
-        crate::util::kill_process_tree(pid, Some(&profile), std::time::Duration::from_secs(2));
-    }
-}
-
-/// A private HOME for the browser whose NSS database (~/.pki/nssdb, where
-/// Chromium on Linux reads user-added roots) trusts WebProbe's CA, so HTTPS
-/// through the proxy loads with no warning, the way Burp's browser trusts
-/// Burp's CA. Only this browser sees it: the user's own browsers and the
-/// system trust store are untouched. None when certutil (libnss3-tools) is
-/// missing; --ignore-certificate-errors still lets pages load then.
-fn browser_home_with_ca(profile: &std::path::Path, ca_pem: &str) -> Option<std::path::PathBuf> {
-    let home = profile.join("home");
-    let db = home.join(".pki").join("nssdb");
-    let marker = db.join("webprobe-ca.pem");
-    if std::fs::read_to_string(&marker).ok().as_deref() == Some(ca_pem) {
-        return Some(home);
-    }
-    std::fs::create_dir_all(&db).ok()?;
-    let dbarg = format!("sql:{}", db.display());
-    let certutil = |args: &[&str]| {
-        std::process::Command::new("certutil")
-            .args(args)
-            .output()
-            .ok()
-            .filter(|o| o.status.success())
-    };
-    if !db.join("cert9.db").exists() {
-        certutil(&["-N", "-d", &dbarg, "--empty-password"])?;
-    }
-    std::fs::write(&marker, ca_pem).ok()?;
-    let _ = certutil(&["-D", "-d", &dbarg, "-n", "WebProbe Local CA"]);
-    certutil(&[
-        "-A",
-        "-d",
-        &dbarg,
-        "-n",
-        "WebProbe Local CA",
-        "-t",
-        "C,,",
-        "-i",
-        &marker.to_string_lossy(),
-    ])?;
-    Some(home)
-}
-
-/// First-run preferences that keep the browser's own traffic out of the
-/// proxy and the history: no omnibox search suggestions (every keystroke in
-/// the address bar would go to the search engine), no sign-in, no Safe
-/// Browsing lookups, no network prediction, no alternate error pages.
-fn seed_browser_prefs(profile: &std::path::Path) {
-    let file = profile.join("Default").join("Preferences");
-    if file.exists() {
-        return;
-    }
-    let prefs = serde_json::json!({
-        "search": {"suggest_enabled": false},
-        "signin": {"allowed": false},
-        "safebrowsing": {"enabled": false},
-        "net": {"network_prediction_options": 2},
-        "alternate_error_pages": {"enabled": false},
-        "browser": {"has_seen_welcome_page": true},
-        "url_keyed_anonymized_data_collection": {"enabled": false},
-        "translate": {"enabled": false},
-    });
-    if std::fs::create_dir_all(file.parent().unwrap()).is_ok() {
-        let _ = std::fs::write(&file, prefs.to_string());
-    }
-}
-
-/// Delete browser profiles left by earlier WebProbe runs whose browser is no
-/// longer running (each run gets a new random listener port, so they pile up).
-fn clear_old_profiles(current: u16) {
-    let Ok(entries) = std::fs::read_dir(std::env::temp_dir()) else {
-        return;
-    };
-    for e in entries.flatten() {
-        let name = e.file_name().to_string_lossy().into_owned();
-        let Some(port) = name
-            .strip_prefix("webprobe-browser-")
-            .and_then(|p| p.parse::<u16>().ok())
-        else {
-            continue;
-        };
-        if port == current || !e.path().is_dir() {
-            continue;
-        }
-        clear_stale_lock(&e.path());
-        if std::fs::symlink_metadata(e.path().join("SingletonLock")).is_err() {
-            let _ = std::fs::remove_dir_all(e.path());
-            let _ = std::fs::remove_file(
-                std::env::temp_dir().join(format!("webprobe-browser-{port}.log")),
-            );
-        }
-    }
-}
-
-/// Remove Chromium's singleton lock when the process that holds it is gone
-/// (a crashed or killed browser leaves it behind and blocks the next start).
-/// The lock is a symlink to "<host>-<pid>".
-fn clear_stale_lock(profile: &std::path::Path) {
-    let lock = profile.join("SingletonLock");
-    let Ok(target) = std::fs::read_link(&lock) else {
-        return;
-    };
-    let t = target.to_string_lossy();
-    let Some((host, pid)) = t.rsplit_once('-') else {
-        return;
-    };
-    let this_host = std::fs::read_to_string("/proc/sys/kernel/hostname").unwrap_or_default();
-    let alive = pid
-        .parse::<u32>()
-        .is_ok_and(|p| std::path::Path::new(&format!("/proc/{p}")).exists());
-    if host == this_host.trim() && !alive {
-        for f in ["SingletonLock", "SingletonSocket", "SingletonCookie"] {
-            let _ = std::fs::remove_file(profile.join(f));
-        }
-    }
-}
-
-/// The launch arguments: proxy preconfigured, the per-port profile, Burp's own
-/// embedded-browser flags (burp.Zi9a.java:57 passes `--class=burp-browser`
-/// and `--ignore-certificate-errors`, so HTTPS through the proxy's MITM CA
-/// works without installing the CA), `--no-sandbox` when running as root,
-/// and the onboarding page (served at http://webprobe through the proxy) as
-/// start URL.
-fn browser_args(port: u16, root: bool) -> Vec<String> {
-    let mut v = vec![
-        format!("--proxy-server=http://127.0.0.1:{port}"),
-        // Chromium sends localhost / 127.0.0.1 direct unless told otherwise;
-        // Burp's browser passes this so local targets go through the proxy.
-        "--proxy-bypass-list=<-loopback>".into(),
-        format!("--user-data-dir={}", browser_profile(port).display()),
-        "--class=burp-browser".into(),
-        "--ignore-certificate-errors".into(),
-        "--no-first-run".into(),
-        "--no-default-browser-check".into(),
-        // Burp's browser flags that keep the browser's own background traffic
-        // (Safe Browsing, component updates, pings) out of the proxy.
-        "--disable-background-networking".into(),
-        "--no-pings".into(),
-        "--disable-default-apps".into(),
-        "--disable-breakpad".into(),
-        "--disable-crash-reporter".into(),
-        "--no-service-autorun".into(),
-        "--disable-features=ChromeWhatsNewUI,HttpsUpgrades,LensOverlay,TrackingProtection3pcd"
-            .into(),
-    ];
-    if root {
-        v.push("--no-sandbox".into());
-    }
-    // Burp's embedded browser opens as a chrome-less app window; --app gives
-    // the standalone window the same surface (no tab strip / omnibox), the
-    // closest parity without bundling a private Chromium build.
-    v.push("--app=http://webprobe/".into());
-    v.push("http://webprobe/".into());
-    v
-}
-
-/// "Open browser" (build 52685 Zw5t.java:63, Zrxt.java:217): launch a
-/// proxy-configured Chromium. Burp embeds its own Chromium; when the Burp
-/// installation is present WebProbe launches that exact binary, so the
-/// browsing surface is Burp's own — otherwise the system Chrome/Chromium.
-/// The launch is checked: a browser that exits with an error within 1.5
-/// seconds is reported (with its last log line) and the next candidate is
-/// tried; a quick clean exit means the window opened in this proxy's running
-/// instance.
-pub fn launch_preconfigured_browser(
-    shared: &std::sync::Arc<crate::net::Shared>,
-) -> Result<String, String> {
-    let port = crate::net::browser_listener(shared)?;
-    clear_old_profiles(port);
-    let args = browser_args(port, running_as_root());
-    let profile = browser_profile(port);
-    let _ = std::fs::create_dir_all(&profile);
-    clear_stale_lock(&profile);
-    let log_path = std::env::temp_dir().join(format!("webprobe-browser-{port}.log"));
-    seed_browser_prefs(&profile);
-    let home = browser_home_with_ca(&profile, shared.mitm.ca_pem());
-    if home.is_none() {
-        shared.log("certutil not found: the browser will load HTTPS through the proxy but mark it Not secure (install libnss3-tools)");
-    }
-    let mut tried = Vec::new();
-    for name in browser_candidates() {
-        let log = std::fs::File::create(&log_path).ok();
-        let mut cmd = std::process::Command::new(&name);
-        crate::util::own_process_group(&mut cmd);
-        cmd.args(&args).stdout(std::process::Stdio::null());
-        if let Some(h) = &home {
-            // The X server cookie is found through HOME by default; keep it.
-            if std::env::var_os("XAUTHORITY").is_none()
-                && let Some(real) = std::env::var_os("HOME")
-            {
-                let xa = std::path::PathBuf::from(real).join(".Xauthority");
-                if xa.exists() {
-                    cmd.env("XAUTHORITY", xa);
-                }
-            }
-            cmd.env("HOME", h);
-        }
-        match log {
-            Some(f) => cmd.stderr(f),
-            None => cmd.stderr(std::process::Stdio::null()),
-        };
-        let mut child = match cmd.spawn() {
-            Ok(c) => c,
-            Err(e) => {
-                tried.push(format!("{name}: spawn failed ({e})"));
-                continue;
-            }
-        };
-        let t0 = std::time::Instant::now();
-        let mut exit = None;
-        while t0.elapsed() < std::time::Duration::from_millis(1500) {
-            if let Ok(Some(st)) = child.try_wait() {
-                exit = Some(st);
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
-        let is_burp = name.contains("burpbrowser");
-        match exit {
-            Some(st) if !st.success() => {
-                let last = std::fs::read_to_string(&log_path)
-                    .unwrap_or_default()
-                    .lines()
-                    .rev()
-                    .find(|l| !l.trim().is_empty())
-                    .map(|l| l.trim().chars().take(200).collect::<String>())
-                    .unwrap_or_else(|| format!("exit {st}"));
-                tried.push(format!("{name}: exited ({last})"));
-                continue;
-            }
-            Some(_) => {
-                shared.log(&format!(
-                    "Opened a new window in the browser already running for proxy 127.0.0.1:{port}"
-                ));
-            }
-            None => {
-                // Closed with WebProbe, like Burp's browser (App::on_exit).
-                shared
-                    .browsers
-                    .lock()
-                    .unwrap()
-                    .push((child.id(), profile.display().to_string()));
-                // Reap it when it closes, so no zombie is left behind.
-                webprobe_core::util::spawn_contained("tools", move || {
-                    let _ = child.wait();
-                });
-                shared.log(&format!(
-                    "Launched {name} with the proxy preconfigured (127.0.0.1:{port}){}",
-                    if is_burp {
-                        " — Burp's own bundled Chromium"
-                    } else {
-                        ""
-                    }
-                ));
-            }
-        }
-        return Ok(if is_burp {
-            format!("{name} (Burp embedded Chromium)")
-        } else {
-            name
-        });
-    }
-    Err(if tried.is_empty() {
-        "no Chromium found. Install Burp (which ships its own embedded Chromium) or Google Chrome."
-            .into()
-    } else {
-        format!("the browser did not start: {}", tried.join("; "))
-    })
-}
-
-pub fn extensions(app: &mut App, ui: &mut Ui) {
-    // Burp's Extensions (live 52685): Installed | BApp Store | APIs | Custom
-    // scan checks | Bambda library | Extensions settings. Installed shows the
-    // system-impact bar, the extension table with Add / Remove / Up / Down,
-    // and Details / Output / Errors for the selection.
-    if let Some(v) = crate::ui::sub_tabs_pub(
-        ui,
-        &[
-            "Installed",
-            "BApp Store",
-            "APIs",
-            "Custom scan checks",
-            "Bambda library",
-            "\u{E270} Extensions settings",
-        ],
-        app.ext_sub,
-    ) {
-        app.ext_sub = v;
-    }
-    ui.add_space(6.0);
-    match app.ext_sub {
-        0 => {
-            extensions_installed(app, ui);
-        }
-        1 => bapp_store(app, ui),
-        2 => {
-            ui.label(
-                RichText::new("APIs")
-                    .strong()
-                    .size(14.0)
-                    .color(theme::ink()),
-            );
-            ui.label(RichText::new("WebProbe extension API v1: any program speaking JSON lines on stdin/stdout can edit or drop requests and responses, report issues of its own declared types and show a tab (docs/extensions.md; example: extensions/examples/marker_reflection.py). Montoya API: Java extensions run against Burp's own Montoya classes through the sidecar JVM (initialize, logging, request/response continue-or-drop). Rust extensions implement ProxyHooks in-process.").size(12.5).color(theme::ink_dim()));
-        }
-        3 => bcheck_checks(app, ui),
-        4 => crate::bambda_ui::show(app, ui),
-        _ => {
-            ui.label(
-                RichText::new("Extensions settings")
-                    .strong()
-                    .size(14.0)
-                    .color(theme::ink()),
-            );
-            let jar = match webprobe_core::paths::montoya_jar() {
-                Ok(p) => format!("sidecar JVM against {}", p.display()),
-                Err(missing) => missing.to_string(),
-            };
-            ui.label(
-                RichText::new(format!("Java runtime for extensions: {jar}"))
-                    .size(12.5)
-                    .color(theme::ink_dim()),
-            );
-        }
-    }
-}
-
-/// Extensions > BApp Store: the installable catalogue
-/// (extensions/catalogue.json), with each entry's runtime dependencies and
-/// whether they are available, and Install (loads in the background and
-/// adds it to the saved extension list).
-fn bapp_store(app: &mut App, ui: &mut Ui) {
-    use webprobe_core::ext_store;
-    ui.label(
-        RichText::new("Customize WebProbe with extensions")
-            .strong()
-            .size(14.0)
-            .color(theme::ink()),
-    );
-    ui.label(RichText::new("Extensions in this installation's catalogue. Install starts one in the background and keeps it in your extension list. Burp .jar extensions (BApps) load through Installed > Add > Java.").size(12.5).color(theme::ink_dim()));
-    ui.add_space(6.0);
-    let Some(dir) = ext_store::catalogue_dir() else {
-        ui.label(RichText::new("The extension catalogue could not be written out to WebProbe's data directory (set WEBPROBE_EXTENSIONS_DIR or WEBPROBE_DATA_DIR).").size(12.5).color(theme::ink_dim()));
-        return;
-    };
-    let cat = match ext_store::load_catalogue(&dir) {
-        Ok(c) => c,
-        Err(e) => {
-            ui.label(
-                RichText::new(format!("Could not read the catalogue: {e}"))
-                    .size(12.5)
-                    .color(theme::ink_dim()),
-            );
-            return;
-        }
-    };
-    let installed: Vec<String> = webprobe_core::ext_host::with_host(&app.shared, |h| {
-        h.extensions
-            .iter()
-            .filter_map(|e| e.source.as_ref().map(|s| s.source.clone()))
-            .collect()
-    });
-    let loading = app.ext_loading.load(std::sync::atomic::Ordering::SeqCst);
-    egui::Grid::new("bapps")
-        .striped(true)
-        .num_columns(5)
-        .spacing([18.0, 6.0])
-        .show(ui, |ui| {
-            for h in ["Name", "Type", "Requires", "Detail", ""] {
-                ui.label(RichText::new(h).strong());
-            }
-            ui.end_row();
-            for entry in &cat {
-                let item = entry.installed(&dir);
-                let deps_ok = entry
-                    .requires
-                    .iter()
-                    .all(|r| ext_store::program_available(r));
-                ui.label(RichText::new(&entry.name).size(12.5).color(theme::ink()));
-                ui.label(
-                    RichText::new(entry.kind.label())
-                        .size(12.5)
-                        .color(theme::ink_dim()),
-                );
-                let deps = entry
-                    .requires
-                    .iter()
-                    .map(|r| {
-                        format!(
-                            "{r} ({})",
-                            if ext_store::program_available(r) {
-                                "found"
-                            } else {
-                                "missing"
-                            }
-                        )
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                ui.label(
-                    RichText::new(if deps.is_empty() {
-                        "-".to_string()
-                    } else {
-                        deps
-                    })
-                    .size(12.5)
-                    .color(if deps_ok {
-                        theme::ink_dim()
-                    } else {
-                        egui::Color32::from_rgb(0xD6, 0x21, 0x3F)
-                    }),
-                );
-                // A fixed width: a wrapping label in a grid otherwise shrinks to
-                // one word per line.
-                ui.vertical(|ui| {
-                    ui.set_width(560.0);
-                    ui.add(
-                        egui::Label::new(
-                            RichText::new(&entry.description)
-                                .size(12.5)
-                                .color(theme::ink_dim()),
-                        )
-                        .wrap(),
-                    );
-                });
-                if installed.contains(&item.source) {
-                    ui.label(
-                        RichText::new("Installed")
-                            .size(12.5)
-                            .color(theme::ink_dim()),
-                    );
-                } else if ui
-                    .add_enabled(deps_ok && !loading, egui::Button::new("Install"))
-                    .on_disabled_hover_text(
-                        "A required program is missing, or another extension is loading",
-                    )
-                    .clicked()
-                {
-                    app.ext_loading
-                        .store(true, std::sync::atomic::Ordering::SeqCst);
-                    let (flag, shared) = (
-                        std::sync::Arc::clone(&app.ext_loading),
-                        std::sync::Arc::clone(&app.shared),
-                    );
-                    ext_store::start_in_background(&app.shared, item, move |res| {
-                        flag.store(false, std::sync::atomic::Ordering::SeqCst);
-                        match res {
-                            Ok(name) => {
-                                if let Err(e) = ext_store::save(&ext_store::current(&shared)) {
-                                    shared.log(&format!("Could not save the extension list: {e}"));
-                                }
-                                crate::feedback::toast(
-                                    crate::feedback::Level::Success,
-                                    format!("Installed {name}"),
-                                );
-                            }
-                            Err(e) => crate::feedback::toast(
-                                crate::feedback::Level::Error,
-                                format!("Could not install: {e}"),
-                            ),
-                        }
-                    });
-                }
-                ui.end_row();
-            }
-        });
-}
-
-/// Extensions > Installed: the extension table (Add / Remove / Up / Down,
-/// enable checkbox) and Details / Output / Errors / the extension's own tab
-/// for the selection. User-added extensions are remembered (ext_store).
-fn extensions_installed(app: &mut App, ui: &mut Ui) {
-    use std::sync::atomic::Ordering as O;
-    use webprobe_core::ext_store;
-    let save = |app: &App| {
-        if let Err(e) = ext_store::save(&ext_store::current(&app.shared)) {
-            app.shared
-                .log(&format!("Could not save the extension list: {e}"));
-        }
-    };
-    let n = webprobe_core::ext_host::with_host(&app.shared, |h| h.extensions.len());
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new("Total estimated system impact:")
-                .size(12.5)
-                .color(theme::ink()),
-        );
-        ui.label(
-            RichText::new(if n == 0 { "None" } else { "Low" })
-                .strong()
-                .size(12.5)
-                .color(theme::ink()),
-        );
-    });
-    ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new("WebProbe extensions")
-                .strong()
-                .size(14.0)
-                .color(theme::ink()),
-        );
-    });
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        ui.label(RichText::new("Extensions let you customize WebProbe's behavior using your own or third-party code: WebProbe extensions (any program speaking the JSON-lines API, docs/extensions.md) and Montoya .jar extensions through the sidecar JVM.").size(12.5).color(theme::ink_dim()));
-    });
-    // Remembered extensions that failed to load this session: kept in the
-    // saved list until the user forgets them, and retried on request.
-    let not_loaded = webprobe_core::ext_host::with_host(&app.shared, |h| h.not_loaded.clone());
-    for item in not_loaded {
-        ui.horizontal(|ui| {
-            ui.add_space(8.0);
-            ui.label(
-                RichText::new(format!(
-                    "Not loaded: {} ({})",
-                    item.source,
-                    item.kind.label()
-                ))
-                .size(12.5)
-                .color(theme::ink_dim()),
-            );
-            if ui.small_button("Retry").clicked() {
-                let shared = app.shared.clone();
-                ext_store::start_in_background(&app.shared, item.clone(), move |res| {
-                    if res.is_ok()
-                        && let Err(e) = ext_store::save(&ext_store::current(&shared))
-                    {
-                        shared.log(&format!("Could not save the extension list: {e}"));
-                    }
-                });
-            }
-            if ui.small_button("Forget").clicked() {
-                webprobe_core::ext_host::with_host(&app.shared, |h| {
-                    h.not_loaded.retain(|i| i.source != item.source);
-                });
-                save(app);
-            }
-        });
-    }
-    ui.add_space(6.0);
-    let mut action: Option<&str> = None;
-    ui.horizontal_top(|ui| {
-        ui.add_space(8.0);
-        ui.vertical(|ui| {
-            for label in ["Add", "Remove", "Up", "Down"] {
-                if ui
-                    .add_sized(
-                        [90.0, 22.0],
-                        egui::Button::new(RichText::new(label).strong()),
-                    )
-                    .clicked()
-                {
-                    action = Some(label);
-                }
-            }
-        });
-        let cols = [
-            crate::table::Column::new("Loaded", 60.0),
-            crate::table::Column::new("Type", 70.0),
-            crate::table::Column::new("Name", 360.0),
-            crate::table::Column::new("Hooks", 360.0),
-        ];
-        let rows: Vec<(usize, bool, String, String, String)> =
-            webprobe_core::ext_host::with_host(&app.shared, |h| {
-                h.extensions
-                    .iter()
-                    .enumerate()
-                    .map(|(i, e)| {
-                        let hooks = e.hooks.hooks_registered().to_string();
-                        let ty = match &e.source {
-                            Some(src) => src.kind.label(),
-                            None if hooks.contains("sidecar") => "Java",
-                            None if hooks.contains("process") => "Process",
-                            None => "Rust",
-                        };
-                        let name = if e.hooks.healthy() {
-                            e.hooks.extension_name().to_string()
-                        } else {
-                            format!("{} (stopped)", e.hooks.extension_name())
-                        };
-                        (i, e.enabled, ty.to_string(), name, hooks)
-                    })
-                    .collect()
-            });
-        let mut st = app.ext_table.clone();
-        let mut pick = None;
-        let mut toggle = None;
-        let sel = app.ext_sel;
-        ui.allocate_ui_with_layout(
-            egui::vec2(ui.available_width() - 16.0, 160.0),
-            egui::Layout::top_down(egui::Align::Min),
-            |ui| {
-                crate::table::table_body(
-                    ui,
-                    "ext_rows",
-                    &cols,
-                    &rows,
-                    &mut st,
-                    19.0,
-                    130.0,
-                    &mut |(i, en, ty, name, hooks), ui| {
-                        let rr = egui::Rect::from_min_size(
-                            ui.cursor().min,
-                            egui::vec2(ui.available_width(), 19.0),
-                        );
-                        if sel == Some(*i) {
-                            ui.painter().rect_filled(rr, 0.0, theme::selection_bg());
-                        }
-                        let row = ui
-                            .horizontal(|ui| {
-                                let mut on = *en;
-                                ui.allocate_ui(
-                                    egui::vec2(60.0 + crate::table::DIVIDER, 19.0),
-                                    |ui| {
-                                        if ui.checkbox(&mut on, "").changed() {
-                                            toggle = Some(*i);
-                                        }
-                                    },
-                                );
-                                crate::table::cell_w(ui, &cols[1], 70.0, ty.clone(), None, 19.0);
-                                ui.add_space(crate::table::DIVIDER);
-                                crate::table::cell_w(ui, &cols[2], 360.0, name.clone(), None, 19.0);
-                                ui.add_space(crate::table::DIVIDER);
-                                crate::table::cell_w(
-                                    ui,
-                                    &cols[3],
-                                    360.0,
-                                    hooks.clone(),
-                                    None,
-                                    19.0,
-                                );
-                            })
-                            .response
-                            .interact(egui::Sense::click());
-                        if row.clicked() {
-                            pick = Some(*i);
-                        }
-                    },
-                );
-            },
-        );
-        app.ext_table = st;
-        if pick.is_some() {
-            app.ext_sel = pick;
-        }
-        if let Some(i) = toggle {
-            {
-                webprobe_core::ext_host::with_host(&app.shared, |host| {
-                    if let Some(e) = host.extensions.get_mut(i) {
-                        e.enabled = !e.enabled;
-                        app.shared.log(&format!(
-                            "Extension {} {}",
-                            e.hooks.extension_name(),
-                            if e.enabled { "enabled" } else { "disabled" }
-                        ));
-                    }
-                });
-            }
-            save(app);
-        }
-    });
-    match action {
-        Some("Add") => app.ext_add_open = true,
-        Some("Remove") => {
-            if let Some(i) = app.ext_sel.take() {
-                let removed = webprobe_core::ext_host::with_host(&app.shared, |host| {
-                    (i < host.extensions.len()).then(|| host.extensions.remove(i))
-                });
-                if let Some(e) = removed {
-                    app.shared
-                        .log(&format!("Removed extension {}", e.hooks.extension_name()));
-                    save(app);
-                }
-            }
-        }
-        Some(dir @ ("Up" | "Down")) => {
-            if let Some(i) = app.ext_sel {
-                let moved = webprobe_core::ext_host::with_host(&app.shared, |host| {
-                    let j = if dir == "Up" {
-                        i.checked_sub(1)
-                    } else {
-                        (i + 1 < host.extensions.len()).then_some(i + 1)
-                    };
-                    j.inspect(|&j| host.extensions.swap(i, j))
-                });
-                if let Some(j) = moved {
-                    app.ext_sel = Some(j);
-                    save(app);
-                }
-            }
-        }
-        _ => {}
-    }
-    ui.add_space(8.0);
-    let sel = app.ext_sel.and_then(|i| {
-        webprobe_core::ext_host::with_host(&app.shared, |host| {
-            host.extensions
-                .get(i)
-                .map(|e| (e.enabled, std::sync::Arc::clone(&e.hooks), e.source.clone()))
-        })
-    });
-    let own_tab = sel.as_ref().and_then(|(_, h, _)| h.tab_title());
-    let mut labels = vec![
-        "Details".to_string(),
-        "Output".to_string(),
-        "Errors".to_string(),
-    ];
-    labels.extend(own_tab.clone());
-    if app.ext_detail >= labels.len() {
-        app.ext_detail = 0;
-    }
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-        if let Some(v) = crate::msgpane::underline_tabs(ui, &refs, app.ext_detail, 13.0) {
-            app.ext_detail = v;
-        }
-    });
-    let r = ui.cursor();
-    ui.painter().hline(
-        ui.max_rect().x_range(),
-        r.top(),
-        egui::Stroke::new(1.0, theme::line()),
-    );
-    ui.add_space(6.0);
-    // The extension's tab: refresh its text off the UI thread about once a second.
-    if let (3, Some((_, hooks, _))) = (app.ext_detail, &sel) {
-        let now = ui.input(|i| i.time);
-        if now - app.ext_tab_at > 1.0 && !app.ext_tab_busy.swap(true, O::SeqCst) {
-            app.ext_tab_at = now;
-            let (hooks, busy, ctx) = (
-                std::sync::Arc::clone(hooks),
-                std::sync::Arc::clone(&app.ext_tab_busy),
-                ui.ctx().clone(),
-            );
-            webprobe_core::util::spawn_contained("tools", move || {
-                // Clear busy however this thread ends: a refresh_tab panic
-                // must not wedge the tab's refresh loop (review nit on #32).
-                struct ClearOnExit(std::sync::Arc<std::sync::atomic::AtomicBool>);
-                impl Drop for ClearOnExit {
-                    fn drop(&mut self) {
-                        self.0.store(false, O::SeqCst);
-                    }
-                }
-                let _clear = ClearOnExit(busy);
-                hooks.refresh_tab();
-                ctx.request_repaint();
-            });
-        }
-        ui.ctx()
-            .request_repaint_after(std::time::Duration::from_secs(1));
-    }
-    let events: Vec<String> = app
-        .shared
-        .events
-        .lock()
-        .map(|e| e.clone())
-        .unwrap_or_default();
-    egui::ScrollArea::vertical()
-        .id_salt("ext_detail")
-        .auto_shrink([false, false])
-        .show(ui, |ui| match (app.ext_detail, &sel) {
-            (_, None) => {
-                ui.label(
-                    RichText::new("Select an extension to see its details, output and errors.")
-                        .size(12.5)
-                        .color(theme::ink_dim()),
-                );
-            }
-            (0, Some((en, hooks, source))) => {
-                egui::Grid::new("ext_det")
-                    .num_columns(2)
-                    .spacing([20.0, 6.0])
-                    .show(ui, |ui| {
-                        let mut rows = vec![
-                            (
-                                "Extension loaded",
-                                if *en {
-                                    "Yes".to_string()
-                                } else {
-                                    "No".to_string()
-                                },
-                            ),
-                            ("Name", hooks.extension_name().to_string()),
-                            (
-                                "Status",
-                                if hooks.healthy() {
-                                    "Running".to_string()
-                                } else {
-                                    "Stopped (hooks pass everything through); see Errors"
-                                        .to_string()
-                                },
-                            ),
-                            ("Hooks registered", hooks.hooks_registered().to_string()),
-                        ];
-                        if let Some(src) = source {
-                            rows.push(("Source", format!("{} {}", src.kind.label(), src.source)));
-                            // Dependency view: the runtime it needs and whether it is there.
-                            let rt = webprobe_core::ext_store::runtime_of(src);
-                            let ok = webprobe_core::ext_store::program_available(&rt);
-                            rows.push((
-                                "Runtime",
-                                format!(
-                                    "{rt} ({})",
-                                    if ok { "available" } else { "not found on PATH" }
-                                ),
-                            ));
-                        }
-                        if let Some(t) = hooks.tab_title() {
-                            rows.push(("Tab", t));
-                        }
-                        for (k, v) in rows {
-                            ui.label(RichText::new(k).size(12.5).color(theme::ink()));
-                            ui.label(RichText::new(v).size(12.5).color(theme::ink_dim()));
-                            ui.end_row();
-                        }
-                    });
-                if let Some(u) = hooks.ui() {
-                    ext_ui_section(ui, hooks.as_ref(), &u);
-                }
-                let defs = hooks.issue_definitions();
-                if !defs.is_empty() {
-                    ui.add_space(8.0);
-                    ui.label(
-                        RichText::new("Issue types")
-                            .strong()
-                            .size(12.5)
-                            .color(theme::ink()),
-                    );
-                    egui::Grid::new("ext_issue_defs")
-                        .striped(true)
-                        .num_columns(3)
-                        .spacing([16.0, 4.0])
-                        .show(ui, |ui| {
-                            for d in defs {
-                                ui.label(RichText::new(&d.name).size(12.5).color(theme::ink()));
-                                ui.label(
-                                    RichText::new(&d.severity)
-                                        .size(12.5)
-                                        .color(theme::ink_dim()),
-                                );
-                                ui.label(
-                                    RichText::new(&d.description)
-                                        .size(12.5)
-                                        .color(theme::ink_dim()),
-                                );
-                                ui.end_row();
-                            }
-                        });
-                }
-            }
-            (3, Some((_, hooks, _))) => {
-                let text = hooks.tab_content();
-                ui.label(
-                    RichText::new(if text.is_empty() {
-                        "(no content yet)".to_string()
-                    } else {
-                        text
-                    })
-                    .monospace()
-                    .size(12.5)
-                    .color(theme::ink()),
-                );
-            }
-            (k, Some((_, hooks, _))) => {
-                let want_err = k == 2;
-                let name = hooks.extension_name().to_string();
-                for ev in events.iter().filter(|e| {
-                    e.contains(name.as_str()) || e.contains("Sidecar") || e.contains("Extension")
-                }) {
-                    let is_err = ev.to_ascii_lowercase().contains("fail")
-                        || ev.to_ascii_lowercase().contains("error");
-                    if is_err == want_err {
-                        ui.label(
-                            RichText::new(ev)
-                                .monospace()
-                                .size(12.0)
-                                .color(theme::ink_dim()),
-                        );
-                    }
-                }
-                if want_err {
-                    for e in hooks.errors() {
-                        ui.label(
-                            RichText::new(e)
-                                .monospace()
-                                .size(12.0)
-                                .color(theme::ink_dim()),
-                        );
-                    }
-                }
-            }
-        });
-    if app.ext_add_open {
-        let mut open = true;
-        let loading = app.ext_loading.load(O::SeqCst);
-        egui::Window::new("Load extension")
-            .default_pos(crate::theme::window_pos(ui.ctx()))
-            .open(&mut open)
-            .collapsible(false)
-            .default_width(560.0)
-            .show(ui.ctx(), |ui| {
-                ui.label(RichText::new("Extension details").strong().size(13.0));
-                ui.horizontal(|ui| {
-                    ui.label("Extension type:");
-                    ui.radio_value(
-                        &mut app.ext_add_kind,
-                        ext_store::Kind::Process,
-                        "WebProbe (process)",
-                    );
-                    ui.radio_value(
-                        &mut app.ext_add_kind,
-                        ext_store::Kind::Java,
-                        "Java (Montoya API, sidecar JVM)",
-                    );
-                });
-                ui.horizontal(|ui| {
-                    let (label, hint) = match app.ext_add_kind {
-                        ext_store::Kind::Process => (
-                            "Command:",
-                            "python3 -I extensions/examples/marker_reflection.py",
-                        ),
-                        ext_store::Kind::Java => {
-                            ("Extension file (.jar):", "/path/to/extension.jar")
-                        }
-                    };
-                    ui.label(label);
-                    ui.add_enabled(
-                        !loading,
-                        egui::TextEdit::singleline(&mut app.ext_add_path)
-                            .hint_text(hint)
-                            .desired_width(360.0),
-                    );
-                });
-                ui.add_space(8.0);
-                ui.horizontal(|ui| {
-                    let next = egui::Button::new(
-                        RichText::new(if loading { "Loading..." } else { "Next" })
-                            .strong()
-                            .color(egui::Color32::WHITE),
-                    )
-                    .fill(c(theme::ORANGE_1));
-                    if ui
-                        .add_enabled(!loading && !app.ext_add_path.trim().is_empty(), next)
-                        .clicked()
-                    {
-                        let item = ext_store::Installed {
-                            kind: app.ext_add_kind,
-                            source: app.ext_add_path.trim().to_string(),
-                            enabled: true,
-                        };
-                        app.ext_loading.store(true, O::SeqCst);
-                        let (flag, done, shared) = (
-                            std::sync::Arc::clone(&app.ext_loading),
-                            std::sync::Arc::clone(&app.ext_add_done),
-                            std::sync::Arc::clone(&app.shared),
-                        );
-                        ext_store::start_in_background(&app.shared, item, move |res| {
-                            flag.store(false, O::SeqCst);
-                            match res {
-                                Ok(name) => {
-                                    done.store(true, O::SeqCst);
-                                    if let Err(e) = ext_store::save(&ext_store::current(&shared)) {
-                                        shared.log(&format!(
-                                            "Could not save the extension list: {e}"
-                                        ));
-                                    }
-                                    crate::feedback::toast(
-                                        crate::feedback::Level::Success,
-                                        format!("Loaded extension {name}"),
-                                    );
-                                }
-                                Err(e) => crate::feedback::toast(
-                                    crate::feedback::Level::Error,
-                                    format!("Could not load the extension: {e}"),
-                                ),
-                            }
-                        });
-                    }
-                    if ui.button("Cancel").clicked() {
-                        app.ext_add_open = false;
-                    }
-                });
-            });
-        // Close once a load started from the dialog has finished.
-        if !open || app.ext_add_done.swap(false, O::SeqCst) {
-            app.ext_add_open = false;
-        }
-    }
 }
 
 // ================= Appearance (M-05) =================
@@ -2695,111 +1543,8 @@ pub fn appearance_options(ui: &mut Ui) {
         }
     });
     let _ = changed;
-}
-
-// ================= Project persistence =================
-
-fn project_rule(kind: &str, rule: &crate::rules::MrRule) -> project::ProjectRule {
-    project::ProjectRule {
-        enabled: rule.enabled,
-        kind: kind.into(),
-        match_text: rule.match_.clone(),
-        replacement: rule.replacement.clone(),
-        comment: rule.comment.clone(),
-        is_regex: rule.is_regex,
-    }
-}
-
-fn net_rule(rule: &project::ProjectRule) -> crate::rules::MrRule {
-    crate::rules::MrRule {
-        enabled: rule.enabled,
-        match_: rule.match_text.clone(),
-        replacement: rule.replacement.clone(),
-        comment: rule.comment.clone(),
-        is_regex: rule.is_regex,
-        scope: crate::rules::MrScope::default_for(rule.kind != "response"),
-    }
-}
-
-/// A stored history row back as a live entry (derived columns filled in).
-fn attack_name(a: crate::intruder::AttackType) -> &'static str {
-    match a {
-        crate::intruder::AttackType::Sniper => "sniper",
-        crate::intruder::AttackType::BatteringRam => "battering_ram",
-        crate::intruder::AttackType::Pitchfork => "pitchfork",
-        crate::intruder::AttackType::ClusterBomb => "cluster_bomb",
-    }
-}
-
-fn attack_of(name: &str) -> Option<crate::intruder::AttackType> {
-    match name {
-        "sniper" => Some(crate::intruder::AttackType::Sniper),
-        "battering_ram" => Some(crate::intruder::AttackType::BatteringRam),
-        "pitchfork" => Some(crate::intruder::AttackType::Pitchfork),
-        "cluster_bomb" => Some(crate::intruder::AttackType::ClusterBomb),
-        _ => None,
-    }
-}
-
-/// Top-level tool names for the project layout (same words as WEBPROBE_TAB).
-const TAB_NAMES: [(&str, crate::ui::Tab); 17] = [
-    ("dashboard", crate::ui::Tab::Dashboard),
-    ("target", crate::ui::Tab::Target),
-    ("proxy", crate::ui::Tab::Proxy),
-    ("scanner", crate::ui::Tab::Scanner),
-    ("intruder", crate::ui::Tab::Intruder),
-    ("repeater", crate::ui::Tab::Repeater),
-    ("sequencer", crate::ui::Tab::Sequencer),
-    ("comparer", crate::ui::Tab::Comparer),
-    ("logger", crate::ui::Tab::Logger),
-    ("organizer", crate::ui::Tab::Organizer),
-    ("sessions", crate::ui::Tab::Sessions),
-    ("decoder", crate::ui::Tab::Decoder),
-    ("search", crate::ui::Tab::Search),
-    ("collaborator", crate::ui::Tab::Collaborator),
-    ("extensions", crate::ui::Tab::Extensions),
-    ("burp_ai", crate::ui::Tab::BurpAi),
-    ("discover", crate::ui::Tab::Discover),
-];
-
-fn tab_name(t: crate::ui::Tab) -> &'static str {
-    TAB_NAMES
-        .iter()
-        .find(|(_, x)| *x == t)
-        .map(|(n, _)| *n)
-        .unwrap_or("dashboard")
-}
-
-fn tab_of(name: &str) -> Option<crate::ui::Tab> {
-    TAB_NAMES.iter().find(|(n, _)| *n == name).map(|(_, t)| *t)
-}
-
-/// Burp Pro keeps its project on disk as you work, so reopening it brings
-/// back the history. WebProbe does the same with its project file: it is
-/// restored at startup when present (main.rs) and saved every minute while
-/// something changed, and on exit (App::on_exit).
-/// Save the project and wait until it is on disk.
-pub fn save_project(app: &mut App, quiet: bool) {
-    save_project_with(app, quiet, false);
-}
-
-/// Autosave: queue the save and return; the UI thread only takes the
-/// snapshot (message bodies are shared handles), the project-save worker
-/// writes it. Its result shows up through [`drain_save_results`].
-pub fn autosave_project(app: &mut App) {
-    save_project_with(app, true, true);
-}
-
-type SaveResult = (
-    String,
-    bool,
-    Result<(), webprobe_core::project::ProjectError>,
-);
-
-fn save_results() -> &'static webprobe_core::sync::Mutex<Vec<SaveResult>> {
-    static R: std::sync::OnceLock<webprobe_core::sync::Mutex<Vec<SaveResult>>> =
-        std::sync::OnceLock::new();
-    R.get_or_init(Default::default)
+    // Accent, colours, editor font, tabs, status bar, theme files.
+    crate::ui_prefs_ui::settings_ui(ui, &crate::ui_prefs::TAB_NAMES);
 }
 
 /// Report finished saves (status line, toasts). Called every frame.
@@ -2807,882 +1552,40 @@ fn save_results() -> &'static webprobe_core::sync::Mutex<Vec<SaveResult>> {
 /// `sendToIntruder` / `sendToComparer` / `sendToDecoder`). As in Burp, the
 /// current tab does not change.
 pub fn drain_tool_sends(app: &mut App) {
-    let sends = std::mem::take(&mut *app.shared.tool_sends.lock().unwrap());
+    let sends = app.shared.ui_events.take_tool_sends();
     for send in sends {
         match send {
             webprobe_core::ext_calls::ToolSend::Intruder {
                 request,
                 target,
                 https,
+                tab_name,
             } => {
-                app.intr_req = crate::ui::request_for_tools(request.as_bytes());
-                app.intr_https = https;
+                // #663: a tab named as the extension asked, else the usual
+                // Send to Intruder tab.
+                app.intr
+                    .tab_for_send(Some(tab_name).filter(|n| !n.trim().is_empty()));
+                app.intr.req = crate::reqfmt::request_for_tools(request.as_bytes());
+                app.intr.https = https;
                 if !target.is_empty() {
-                    app.intr_target = target;
+                    app.intr.target = target;
                 }
                 crate::feedback::toast(
                     crate::feedback::Level::Success,
                     "An extension sent a request to Intruder",
                 );
             }
-            webprobe_core::ext_calls::ToolSend::Comparer(item) => app.comparer.items.push(item),
+            webprobe_core::ext_calls::ToolSend::Comparer(item) => app.comparer.push_bytes(&item),
             webprobe_core::ext_calls::ToolSend::Decoder(data) => app.decoder.input = data,
         }
     }
-}
-
-pub fn drain_save_results(app: &mut App) {
-    let done = std::mem::take(&mut *save_results().lock().unwrap());
-    for (target, quiet, result) in done {
-        match result {
-            Ok(()) => {
-                app.project_status = format!("saved {target}");
-                if !quiet {
-                    crate::feedback::toast(
-                        crate::feedback::Level::Success,
-                        format!("Project saved to {target}"),
-                    );
-                }
-            }
-            Err(e) => {
-                app.project_status = format!("save failed: {e}");
-                crate::feedback::toast(crate::feedback::Level::Error, format!("Save failed: {e}"));
-            }
-        }
-    }
-}
-
-/// The whole project as data, in memory (bodies are shared handles, so
-/// this is cheap): what a save writes and what Settings works on.
-pub fn project_snapshot(app: &mut App) -> project::ProjectData {
-    let to_project_history = project::ProjectHistory::from_entry;
-    // One Organizer lock for both fields below: two lock() temporaries in a
-    // single struct expression keep the first guard alive until the end of
-    // the statement, so the second lock deadlocks the same thread.
-    let org = app.shared.organizer.lock().unwrap();
-    let crawl_items: Vec<project::ProjectHistory> = app
-        .shared
-        .crawl_items
-        .snapshot()
-        .iter()
-        .map(to_project_history)
-        .collect();
-    let history = app
-        .shared
-        .history
-        .snapshot()
-        .iter()
-        .map(to_project_history)
-        .collect();
-    // Each shared lock is taken and released in its own statement: in one
-    // struct literal every guard would live to the end of the statement, so
-    // a second lock of the same mutex deadlocked (scan_config, every save
-    // hung) and holding ~17 locks at once risked lock-order deadlocks with
-    // engine threads (issues -> tasks here, tasks -> issues in the runner).
-    let locked_match_request = app
-        .shared
-        .mr_request
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|r| project_rule("request", r))
-        .collect();
-    let locked_match_response = app
-        .shared
-        .mr_response
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|r| project_rule("response", r))
-        .collect();
-    let locked_scope = app
-        .shared
-        .scope
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|s| project::ProjectScope {
-            enabled: s.enabled,
-            include: s.include,
-            pattern: s.pattern.clone(),
-            is_regex: s.is_regex,
-        })
-        .collect();
-    let locked_cookie_jar = Some(project::ProjectCookieJar::from_jar(
-        &app.shared.cookie_jar.lock().unwrap(),
-    ));
-    let locked_intercept_rules = Some(app.shared.intercept_rules.lock().unwrap().clone());
-    let locked_session_rules = app
-        .shared
-        .session_rules
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|s| project::ProjectSessionRule {
-            enabled: s.enabled,
-            name: s.name.clone(),
-            action: s.action.clone(),
-            match_text: s.host_match.clone(),
-            value: s.value.clone(),
-            tools: s.tools.clone(),
-            check: s.check.clone(),
-            check_invalid_on_match: s.check_invalid_on_match,
-        })
-        .collect();
-    let locked_macros = app
-        .shared
-        .macros
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|m| project::ProjectMacro {
-            name: m.name.clone(),
-            request: m.request.clone(),
-        })
-        .collect();
-    let locked_repeaters = app
-        .shared
-        .repeaters
-        .lock()
-        .unwrap()
-        .iter()
-        .map(|r| project::ProjectRepeater {
-            name: r.name.clone(),
-            host: r.host.clone(),
-            port: r.port,
-            https: r.https,
-            request: r.request.clone(),
-            response: project::ProjectRepeater::encode_response(r.response.as_deref()).0,
-            response_b64: project::ProjectRepeater::encode_response(r.response.as_deref()).1,
-            result_line: r.result_line.clone(),
-        })
-        .collect();
-    // R-12: the Repeater groups, members as positions in the saved tab list.
-    let locked_rep_groups = {
-        let order: Vec<u64> = app
-            .shared
-            .repeaters
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|r| r.id)
-            .collect();
-        webprobe_core::send_group::to_project(&app.rep_groups, &order)
-    };
-    let locked_issues = app
-        .shared
-        .issues
-        .lock()
-        .unwrap()
-        .iter()
-        .map(project::ProjectIssue::from_issue)
-        .collect();
-    let locked_websockets = app.shared.ws_history.with_rows(|rows| {
-        rows.iter()
-            .map(project::ProjectWebsocket::from_entry)
-            .collect()
-    });
-    let locked_upstream = app.shared.upstream.lock().unwrap().clone();
-    let locked_upstream_rules = app.shared.upstream_rules.lock().unwrap().clone();
-    let locked_site_links = app
-        .shared
-        .site_links
-        .lock()
-        .unwrap()
-        .iter()
-        .cloned()
-        .collect();
-    let scan_cfg = webprobe_core::scan_config::shared_config(&app.shared)
-        .lock()
-        .unwrap()
-        .clone();
-    let mut locked_scanner = project::ProjectScanner {
-        speed: app.shared.scan_speed.load(Ordering::SeqCst),
-        accuracy: app.shared.scan_accuracy.load(Ordering::SeqCst),
-        extra_checks: app.shared.extra_checks.load(Ordering::SeqCst),
-        ..Default::default()
-    };
-    scan_cfg.save_into(&mut locked_scanner);
-    locked_scanner.library = crate::scan_library_ui::project_entries(app);
-    locked_scanner.library_selection = app.scan_lib.launch.clone();
-    let locked_proxy = project::ProjectProxy {
-        listeners: net::listener_specs(&app.shared)
-            .into_iter()
-            .map(|l| project::ProjectListener {
-                bind: l.bind,
-                port: l.port,
-                http2: l.http2,
-            })
-            .collect(),
-        ws_intercept_client: app.shared.ws_intercept_client.load(Ordering::SeqCst),
-        ws_intercept_server: app.shared.ws_intercept_server.load(Ordering::SeqCst),
-        redirects: {
-            let mut v: Vec<(u16, String, u16)> = app
-                .shared
-                .listener_redirects
-                .lock()
-                .unwrap()
-                .iter()
-                .map(|(lp, (h, p))| (*lp, h.clone(), *p))
-                .collect();
-            v.sort();
-            v
-        },
-        response_rules: Some(app.shared.response_rules.lock().unwrap().clone()),
-        tls_pass_through: app.shared.tls_bypass.lock().unwrap().clone(),
-        streaming_responses: app.shared.streaming.lock().unwrap().clone(),
-        listener_http2: app.shared.listener_http2.load(Ordering::SeqCst),
-        ws_match_replace_rules: app.shared.ws_rules.lock().unwrap().clone(),
-        ws_match_replace_disable_out_of_scope: app
-            .shared
-            .ws_rules_in_scope_only
-            .load(Ordering::SeqCst),
-        ws_intercept_in_scope_only: app.shared.ws_intercept_in_scope.load(Ordering::SeqCst),
-        strip_sec_websocket_extensions: app.shared.ws_strip_extensions.load(Ordering::SeqCst),
-    };
-    let locked_tasks = project::ProjectTasks {
-        live_passive_crawl: app.shared.crawl_capture.load(Ordering::SeqCst),
-        live_audit: app.shared.scan_enabled.load(Ordering::SeqCst),
-        scans: project::ProjectScanTask::save_all(&app.shared.tasks.lock().unwrap()),
-    };
-    project::ProjectData {
-        version: project::PROJECT_VERSION,
-        saved_at: crate::util::now_secs(),
-        history,
-        match_request: locked_match_request,
-        match_response: locked_match_response,
-        scope: locked_scope,
-        cookie_jar: locked_cookie_jar,
-        intercept_rules: locked_intercept_rules,
-        session_rules: locked_session_rules,
-        macros: locked_macros,
-        repeaters: locked_repeaters,
-        repeater_groups: locked_rep_groups,
-        issues: locked_issues,
-        websockets: locked_websockets,
-        upstream: locked_upstream,
-        upstream_rules: locked_upstream_rules,
-        listener_port: app.shared.proxy_port.load(Ordering::SeqCst),
-        appearance: {
-            let (palette, density, font_scale) = crate::theme::appearance();
-            project::Appearance {
-                palette: palette.label().into(),
-                density: density.label().into(),
-                font_scale,
-            }
-        },
-        logger: app
-            .logger
-            .entries
-            .iter()
-            .map(|e| project::ProjectLoggerEntry {
-                id: e.id,
-                timestamp: e.ts,
-                tool: e.tool.clone(),
-                method: e.method.clone(),
-                host: e.host.clone(),
-                port: e.port,
-                https: false,
-                path: e.path.clone(),
-                status: e.status.clone(),
-                request: String::new(),
-                response: None,
-                note: None,
-                req_len: e.req_len,
-                resp_len: e.resp_len,
-                mime: e.mime.clone(),
-            })
-            .collect(),
-        organizer: org
-            .items
-            .iter()
-            .map(|o| project::ProjectOrganizerItem {
-                id: o.id,
-                timestamp: o.created,
-                title: o.name.clone(),
-                host: String::new(),
-                path: String::new(),
-                request: o.request.clone(),
-                response: Some(o.response.clone()),
-                comment: o.note.clone(),
-                collection: o.collection,
-            })
-            .collect(),
-        organizer_collections: org
-            .collections
-            .iter()
-            .map(|c| project::ProjectOrganizerCollection {
-                id: c.id,
-                name: c.name.clone(),
-                description: c.description.clone(),
-            })
-            .collect(),
-        intruder: project::ProjectIntruder {
-            attack: attack_name(app.intr_attack).into(),
-            host: String::new(),
-            port: 0,
-            https: app.intr_https,
-            base_request: app.intr_req.clone(),
-            payload_sets: app.intr_sets.clone(),
-            results: Vec::new(),
-        },
-        decoder: project::ProjectDecoder {
-            input: app.decoder.input.clone(),
-            output: app.decoder.output.clone(),
-            steps: Vec::new(),
-        },
-        crawl_items,
-        site_links: locked_site_links,
-        scanner: locked_scanner,
-        extension_data: webprobe_core::ext_host::with_host(&app.shared, |h| h.data_to_save()),
-        proxy: locked_proxy,
-        tasks: locked_tasks,
-        layout: project::ProjectLayout {
-            tab: tab_name(app.tab).into(),
-            proxy_sub: Some(app.proxy_sub),
-            target_sub: Some(app.target_sub),
-            target_view: Some(app.target_view),
-            intruder_sub: Some(app.intr_sub),
-            sequencer_sub: Some(app.sequencer.sub),
-            dashboard_task: Some(app.dash_task),
-            dock: Some(app.dock_sel),
-            split_detail: Some(app.split_detail),
-            rep_split: Some(app.repeater.split),
-            map_split: Some(app.map_split),
-            repeater_tab: Some(app.repeater.sel),
-        },
-        editors: project::ProjectEditors {
-            intruder_target: app.intr_target.clone(),
-            comparer_items: app.comparer.items.clone(),
-            macro_name: app.macro_name.clone(),
-            macro_request: app.macro_request.clone(),
-            sequencer_manual: app.sequencer.manual.clone(),
-        },
-        // Target rows are derived from history + crawl items. Collaborator
-        // interactions belong to the server session; its settings are kept.
-        collaborator: project::ProjectCollaborator {
-            server: Some(app.collab_state.remote_choice.clone()),
-            poll_secs: Some(app.collab_state.poll_secs()),
-            retention_secs: Some(app.collab_state.retention_secs()),
-            ..Default::default()
-        },
-        ca_fingerprint: Some(app.shared.mitm.ca_fingerprint()),
-        ..project::ProjectData::default()
-    }
-}
-
-/// Every save goes through the single project-save worker, in order, so an
-/// older snapshot can never land after a newer one.
-fn save_project_with(app: &mut App, quiet: bool, background: bool) {
-    // J-02: while the crash-recovery prompt is open, autosave (and the save
-    // on exit) must not overwrite the project the user may want back; the
-    // new session goes to a per-process temporary file instead.
-    let target = if quiet && app.eng.suppress_autosave {
-        crate::recovery::temporary_project_path(&std::env::temp_dir(), std::process::id(), 0)
-            .display()
-            .to_string()
-    } else {
-        app.project_path.clone()
-    };
-    let data = project_snapshot(app);
-    let reported = target.clone();
-    project::save_in_background(
-        std::path::PathBuf::from(&target),
-        data,
-        Box::new(move |result| {
-            save_results()
-                .lock()
-                .unwrap()
-                .push((reported, quiet, result))
-        }),
-    );
-    if !background {
-        project::wait_for_saves();
-        drain_save_results(app);
-    }
-}
-
-/// Put loaded project data into the running app. With `content` false
-/// (Settings > Restore defaults, settings import) only settings change:
-/// history, issues, Repeater tabs, scan tasks and editors are left as they
-/// are, so traffic that arrived meanwhile is never rolled back.
-pub fn apply_project(app: &mut App, data: &project::ProjectData, content: bool) {
-    // Another project's messages must not stay held for this one.
-    if content {
-        net::intercept_release_all(&app.shared, false);
-    }
-    if content {
-        app.shared
-            .history
-            .replace_all(data.history.iter().map(|h| h.to_entry()));
-    }
-    *app.shared.mr_request.lock().unwrap() = data
-        .match_request
-        .iter()
-        .filter(|r| r.kind == "request")
-        .map(net_rule)
-        .collect();
-    *app.shared.mr_response.lock().unwrap() = data
-        .match_response
-        .iter()
-        .filter(|r| r.kind == "response")
-        .map(net_rule)
-        .collect();
-    *app.shared.scope.lock().unwrap() = data
-        .scope
-        .iter()
-        .map(|s| net::ScopeRule {
-            enabled: s.enabled,
-            include: s.include,
-            pattern: s.pattern.clone(),
-            is_regex: s.is_regex,
-        })
-        .collect();
-    *app.shared.cookie_jar.lock().unwrap() = data
-        .cookie_jar
-        .as_ref()
-        .map(|j| j.to_jar())
-        .unwrap_or_default();
-    *app.shared.intercept_rules.lock().unwrap() = data
-        .intercept_rules
-        .clone()
-        .unwrap_or_else(crate::intercept_rules::defaults);
-    *app.shared.session_rules.lock().unwrap() = data
-        .session_rules
-        .iter()
-        .map(|s| net::SessionRule {
-            enabled: s.enabled,
-            name: s.name.clone(),
-            action: s.action.clone(),
-            host_match: s.match_text.clone(),
-            value: s.value.clone(),
-            tools: s.tools.clone(),
-            check: s.check.clone(),
-            check_invalid_on_match: s.check_invalid_on_match,
-        })
-        .collect();
-    *app.shared.macros.lock().unwrap() = data
-        .macros
-        .iter()
-        .map(|m| net::Macro {
-            name: m.name.clone(),
-            request: m.request.clone(),
-        })
-        .collect();
-    if content {
-        *app.shared.repeaters.lock().unwrap() = data
-            .repeaters
-            .iter()
-            .map(|r| net::RepTab {
-                id: app.shared.rep.new_tab_id(),
-                name: r.name.clone(),
-                host: r.host.clone(),
-                port: r.port,
-                https: r.https,
-                request: r.request.clone(),
-                response: r.response_bytes(),
-                result_line: r.result_line.clone(),
-                history: Vec::new(),
-                response_sources: Vec::new(),
-                hist_pos: 0,
-                ws: None,
-            })
-            .collect();
-        // R-12: the project's groups over the tabs' fresh ids.
-        let fresh: Vec<u64> = app
-            .shared
-            .repeaters
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|r| r.id)
-            .collect();
-        app.rep_groups =
-            webprobe_core::send_group::from_project(&data.repeater_groups, &fresh, || {
-                app.shared.rep.new_tab_id()
-            });
-        *app.shared.issues.lock().unwrap() = data
-            .issues
-            .iter()
-            .map(project::ProjectIssue::to_issue)
-            .collect();
-        // Cross-response passive state belongs to the project it was built in.
-        app.shared.passive.clear();
-        // Montoya extensions get this project's extensionData().
-        webprobe_core::ext_host::with_host(&app.shared, |h| {
-            h.restore_data(data.extension_data.clone());
-        });
-        app.shared.ws_history.set_all(
-            data.websockets
-                .iter()
-                .map(project::ProjectWebsocket::to_entry)
-                .collect(),
-        );
-    }
-    *app.shared.upstream.lock().unwrap() = data.upstream.clone();
-    *app.shared.upstream_rules.lock().unwrap() = data.upstream_rules.clone();
-    // An explicit WEBPROBE_PORT (QA runs, a second instance) wins
-    // over the port saved in the project.
-    if std::env::var_os("WEBPROBE_PORT").is_none()
-        && data.listener_port != app.shared.proxy_port.load(Ordering::SeqCst)
-    {
-        app.shared
-            .proxy_port
-            .store(data.listener_port, Ordering::SeqCst);
-        app.shared.listener_restart.store(true, Ordering::SeqCst);
-    }
-    // M-05: apply the persisted appearance.
-    crate::theme::set_appearance(
-        crate::theme::Palette::parse(&data.appearance.palette),
-        crate::theme::Density::parse(&data.appearance.density),
-        data.appearance.font_scale,
-    );
-    restore_j01_sections(app, data, content);
-    // The traffic in this project was intercepted under another CA:
-    // browsers trusting only the current CA will reject the old one's
-    // certificates, and evidence refers to a different CA.
-    if let Some(fp) = data
-        .ca_fingerprint
-        .as_ref()
-        .filter(|fp| **fp != app.shared.mitm.ca_fingerprint())
-    {
-        let msg = format!(
-            "This project was recorded with a different CA certificate ({}…); the current CA is {}…",
-            &fp[..fp.len().min(23)],
-            &app.shared.mitm.ca_fingerprint()[..23]
-        );
-        app.shared.log(&msg);
-        crate::feedback::toast(crate::feedback::Level::Info, msg);
-    }
-    // Ids handed out after the restore must not collide with restored ones.
-    // Each list has its own counter; older project files kept one shared
-    // counter, so every list is recounted from its own rows (migration).
-    {
-        let history_max = app
-            .shared
-            .history
-            .with_rows(|h| h.iter().map(|e| e.id).max())
-            .unwrap_or(0);
-        app.shared
-            .next_id
-            .fetch_max(history_max + 1, Ordering::SeqCst);
-        let crawl_max = app
-            .shared
-            .crawl_items
-            .with_rows(|h| h.iter().map(|e| e.id).max())
-            .unwrap_or(0);
-        app.shared
-            .next_crawl_id
-            .fetch_max(crawl_max + 1, Ordering::SeqCst);
-        let issue_max = app
-            .shared
-            .issues
-            .lock()
-            .unwrap()
-            .iter()
-            .map(|i| i.id)
-            .max()
-            .unwrap_or(0);
-        app.shared
-            .next_issue_id
-            .fetch_max(issue_max + 1, Ordering::SeqCst);
-        let ws_max = app
-            .shared
-            .ws_history
-            .with_rows(|rows| rows.iter().map(|w| w.id).max())
-            .unwrap_or(0);
-        app.shared
-            .next_ws_id
-            .fetch_max(ws_max + 1, Ordering::SeqCst);
-    }
-    app.map_cache_len = usize::MAX;
-}
-
-pub fn restore_project(app: &mut App, quiet: bool) {
-    match project::load(std::path::Path::new(&app.project_path)) {
-        Ok(data) => {
-            apply_project(app, &data, true);
-            app.project_status = format!("restored {}", app.project_path);
-            if !quiet {
-                crate::feedback::toast(
-                    crate::feedback::Level::Success,
-                    format!("Project restored from {}", app.project_path),
-                );
-            }
-        }
-        Err(e) => app.project_status = format!("restore failed: {e}"),
-    }
-}
-
-/// J-01 sections: crawl items, scanner / proxy / task settings, layout and
-/// editor buffers, Logger, Organizer, Intruder and Decoder state. Sections
-/// missing from older files come back as defaults; layout fields that were
-/// never saved (None) leave the current UI alone.
-/// Sections of a project beyond the core lists. With `content` false only
-/// settings are applied: recorded traffic, tasks, editors and layout stay.
-fn restore_j01_sections(app: &mut App, data: &project::ProjectData, content: bool) {
-    if content {
-        app.shared
-            .crawl_items
-            .replace_all(data.crawl_items.iter().map(|h| h.to_entry()));
-        *app.shared.site_links.lock().unwrap() = data.site_links.iter().cloned().collect();
-    }
-    let cs = &data.collaborator;
-    if let Some(server) = cs.server.as_ref().filter(|s| !s.trim().is_empty()) {
-        app.collab_state.remote_choice = server.clone();
-    }
-    if let Some(secs) = cs.poll_secs {
-        app.collab_state.set_poll_secs(secs);
-    }
-    if let Some(secs) = cs.retention_secs {
-        app.collab_state.set_retention_secs(secs);
-    }
-    let s = &data.scanner;
-    *webprobe_core::scan_config::shared_config(&app.shared)
-        .lock()
-        .unwrap() = crate::scan_config::ScanConfig::from_saved(s);
-    app.shared
-        .scan_speed
-        .store(s.speed.min(2), Ordering::SeqCst);
-    app.shared
-        .scan_accuracy
-        .store(s.accuracy.min(2), Ordering::SeqCst);
-    app.shared
-        .extra_checks
-        .store(s.extra_checks, Ordering::SeqCst);
-    let (library, selection) = (s.library.clone(), s.library_selection.clone());
-    crate::scan_library_ui::load_project_entries(app, &library, &selection);
-    app.shared
-        .ws_intercept_client
-        .store(data.proxy.ws_intercept_client, Ordering::SeqCst);
-    *app.shared.streaming.lock().unwrap() = data.proxy.streaming_responses.clone();
-    app.shared
-        .listener_http2
-        .store(data.proxy.listener_http2, Ordering::SeqCst);
-    *app.shared.ws_rules.lock().unwrap() = data.proxy.ws_match_replace_rules.clone();
-    app.shared.ws_rules_in_scope_only.store(
-        data.proxy.ws_match_replace_disable_out_of_scope,
-        Ordering::SeqCst,
-    );
-    app.shared
-        .ws_intercept_in_scope
-        .store(data.proxy.ws_intercept_in_scope_only, Ordering::SeqCst);
-    app.shared
-        .ws_strip_extensions
-        .store(data.proxy.strip_sec_websocket_extensions, Ordering::SeqCst);
-    app.shared
-        .ws_intercept_server
-        .store(data.proxy.ws_intercept_server, Ordering::SeqCst);
-    *app.shared.response_rules.lock().unwrap() =
-        data.proxy.response_rules.clone().unwrap_or_default();
-    *app.shared.tls_bypass.lock().unwrap() = data.proxy.tls_pass_through.clone();
-    *app.shared.listener_redirects.lock().unwrap() = data
-        .proxy
-        .redirects
-        .iter()
-        .map(|(lp, h, p)| (*lp, (h.clone(), *p)))
-        .collect();
-    let specs: Vec<net::ListenerSpec> = data
-        .proxy
-        .listeners
-        .iter()
-        .map(|l| net::ListenerSpec {
-            bind: l.bind.clone(),
-            port: l.port,
-            http2: l.http2,
-        })
-        .collect();
-    if specs != net::listener_specs(&app.shared)
-        && let Err(e) = net::set_listeners(&app.shared, specs)
-    {
-        app.shared
-            .log(&format!("Project listeners not restored: {e}"));
-    }
-    app.shared
-        .crawl_capture
-        .store(data.tasks.live_passive_crawl, Ordering::SeqCst);
-    app.shared
-        .scan_enabled
-        .store(data.tasks.live_audit, Ordering::SeqCst);
-    if !content {
-        return;
-    }
-    // Scan tasks still open in the current session are dropped in favour of
-    // the project's (opening a project replaces the session).
-    {
-        let ids: Vec<u64> = app
-            .shared
-            .tasks
-            .lock()
-            .unwrap()
-            .iter()
-            .filter(|t| t.state.is_open())
-            .map(|t| t.id)
-            .collect();
-        for id in ids {
-            crate::tasks::cancel(&app.shared, id);
-        }
-        app.shared.tasks.lock().unwrap().clear();
-    }
-    project::ProjectScanTask::restore_all(&data.tasks.scans, &app.shared);
-    let l = &data.layout;
-    // QA launch hooks (main.rs) win over the saved layout.
-    if std::env::var_os("WEBPROBE_TAB").is_none()
-        && let Some(t) = tab_of(&l.tab)
-    {
-        app.tab = t;
-    }
-    if std::env::var_os("WEBPROBE_PROXY_SUB").is_none()
-        && let Some(v) = l.proxy_sub
-    {
-        app.proxy_sub = v.min(4);
-    }
-    if let Some(v) = l.target_sub {
-        app.target_sub = v.min(2);
-    }
-    if let Some(v) = l.target_view {
-        app.target_view = v.min(1);
-    }
-    if let Some(v) = l.intruder_sub {
-        app.intr_sub = v;
-    }
-    if let Some(v) = l.sequencer_sub {
-        app.sequencer.sub = v;
-    }
-    if let Some(v) = l.dashboard_task {
-        app.dash_task = v.min(2);
-    }
-    if let Some(v) = l.dock {
-        app.dock_sel = v.min(2);
-    }
-    if let Some(v) = l.split_detail {
-        app.split_detail = v.clamp(80.0, 2000.0);
-    }
-    if let Some(v) = l.rep_split {
-        app.repeater.split = v.clamp(0.15, 0.85);
-    }
-    if let Some(v) = l.map_split {
-        app.map_split = v.clamp(0.15, 0.85);
-    }
-    if let Some(v) = l.repeater_tab {
-        app.repeater.sel = v;
-    }
-    let ed = &data.editors;
-    app.intr_target = ed.intruder_target.clone();
-    app.comparer.items = ed.comparer_items.clone();
-    if !ed.macro_name.is_empty() {
-        app.macro_name = ed.macro_name.clone();
-    }
-    if !ed.macro_request.is_empty() {
-        app.macro_request = ed.macro_request.clone();
-    }
-    app.sequencer.manual = ed.sequencer_manual.clone();
-    // Intruder and Decoder buffers.
-    if let Some(a) = attack_of(&data.intruder.attack) {
-        app.intr_attack = a;
-    }
-    app.intr_req = data.intruder.base_request.clone();
-    app.intr_https = data.intruder.https;
-    app.intr_sets = if data.intruder.payload_sets.is_empty() {
-        vec![String::new()]
-    } else {
-        data.intruder.payload_sets.clone()
-    };
-    app.intr_set_sel = 0;
-    app.decoder.input = data.decoder.input.clone();
-    app.decoder.output = data.decoder.output.clone();
-    // Organizer.
-    let mut org = app.shared.organizer.lock().unwrap();
-    org.items = data
-        .organizer
-        .iter()
-        .map(|o| crate::organizer::OrganizerItem {
-            id: o.id,
-            name: o.title.clone(),
-            note: o.comment.clone(),
-            request: o.request.clone(),
-            response: o.response.clone().unwrap_or_default(),
-            created: o.timestamp,
-            collection: o.collection,
-        })
-        .collect();
-    org.collections = data
-        .organizer_collections
-        .iter()
-        .map(|c| crate::organizer::Collection {
-            id: c.id,
-            name: c.name.clone(),
-            description: c.description.clone(),
-        })
-        .collect();
-    org.next_collection_id = org.collections.iter().map(|c| c.id).max().unwrap_or(0) + 1;
-    org.repair_collections();
-    org.next_id = org.items.iter().map(|i| i.id).max().unwrap_or(0) + 1;
-    drop(org);
-    app.org_sel = None;
-    // Logger: replace even an empty saved list, otherwise rows from the
-    // previous project survive. Reset body-retention bookkeeping as well.
-    {
-        app.logger = crate::logger::Logger::new(app.logger.cap);
-        app.logger.entries = data
-            .logger
-            .iter()
-            .map(|e| crate::logger::LogEntry {
-                id: e.id,
-                ts: e.timestamp,
-                tool: e.tool.clone(),
-                method: e.method.clone(),
-                host: e.host.clone(),
-                port: e.port,
-                path: e.path.clone(),
-                status: e.status.clone(),
-                req_len: e.req_len,
-                resp_len: e.resp_len,
-                mime: e.mime.clone(),
-                source: String::new(),
-                ..Default::default()
-            })
-            .collect();
-        app.logger.next_id = app.logger.entries.iter().map(|e| e.id).max().unwrap_or(0) + 1;
-        app.log_seen = app
-            .shared
-            .history
-            .with_rows(|h| h.iter().map(|e| e.id).max())
-            .unwrap_or(0);
-        app.log_sel = None;
-    }
-}
-
-pub fn project_controls(app: &mut App, ui: &mut Ui) {
-    ui.horizontal(|ui| {
-        ui.label(
-            RichText::new("Project file")
-                .size(12.0)
-                .color(theme::ink_faint()),
-        );
-        ui.add(
-            egui::TextEdit::singleline(&mut app.project_path)
-                .desired_width(330.0)
-                .font(egui::TextStyle::Monospace),
-        );
-        if ui.button("Save project").clicked() {
-            save_project(app, false);
-        }
-        if ui.button("Restore project").clicked() {
-            restore_project(app, false);
-        }
-    });
-    if !app.project_status.is_empty() {
-        hint(ui, &app.project_status);
-    }
-    burp_options_json(app, ui);
 }
 
 /// Burp's Project options / User options "Save options" / "Load options"
 /// (R-15): the same JSON the command line's --config-file /
 /// --user-config-file read. Scan-configuration keys load through R-11's
 /// configuration library model; the API key is never shown.
-fn burp_options_json(app: &mut App, ui: &mut Ui) {
+pub(crate) fn burp_options_json(app: &mut App, ui: &mut Ui) {
     use crate::feedback::{Level, toast};
     ui.add_space(6.0);
     ui.label("Imported listener/API connection settings require restarting WebProbe to replace an existing server.");
@@ -3696,32 +1599,204 @@ fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 .size(12.0)
                 .color(theme::ink_faint()),
         );
-        ui.add(
-            egui::TextEdit::singleline(&mut opts_path)
-                .desired_width(330.0)
-                .font(egui::TextStyle::Monospace),
+        crate::file_chooser::path_field(
+            ui,
+            "project_options_file",
+            &mut opts_path,
+            "project options .json",
+            360.0,
+            crate::file_chooser::Mode::Any,
         );
     });
     ui.horizontal(|ui| {
         if ui.button("Save project options").clicked() {
             let listener = webprobe_core::burp_config::ProxyListener {
-                port: app.shared.proxy_port.load(Ordering::SeqCst),
-                running: app.shared.listener_running.load(Ordering::SeqCst),
+                port: app.shared.listen.proxy_port.load(Ordering::SeqCst),
+                running: app.shared.listen.running.load(Ordering::SeqCst),
                 ..Default::default()
             };
-            let json = webprobe_core::burp_config::export_project_options(&listener);
-            match std::fs::write(
-                opts_path.trim(),
-                serde_json::to_string_pretty(&json).unwrap_or_default(),
+            let http = webprobe_core::scan_config::http_options(&app.shared);
+            let mut json = webprobe_core::burp_config::export_project_options(&listener, &http);
+            let scope_notes = {
+                let scope = app.shared.scope.lock();
+                webprobe_core::burp_config::add_scope_options(&mut json, &scope);
+                webprobe_core::burp_config::scope_export_notes(&scope)
+            };
+            webprobe_core::burp_config::add_out_of_scope_options(
+                &mut json,
+                &webprobe_core::net::out_of_scope_requests(&app.shared),
+            );
+            webprobe_core::burp_config::add_timeouts_options(
+                &mut json,
+                &webprobe_core::dns::project_timeouts(),
+            );
+            webprobe_core::burp_config::add_hostname_resolution_options(
+                &mut json,
+                &webprobe_core::dns::hostname_overrides(),
+            );
+            webprobe_core::burp_config::add_tls_negotiation_options(
+                &mut json,
+                &webprobe_core::net::tls_negotiation(&app.shared),
+            );
+            webprobe_core::burp_config::add_redirections_options(
+                &mut json,
+                &webprobe_core::net::redirections(&app.shared),
+            );
+            webprobe_core::burp_config::add_traffic_logging_options(
+                &mut json,
+                &webprobe_core::traffic_log::settings(&app.shared),
+            );
+            webprobe_core::burp_config::add_repeater_options(
+                &mut json,
+                &app.rops.options_snapshot(),
+            );
+            webprobe_core::resource_pool::export_from(&app.shared, &mut json);
+            {
+                let request = app.shared.mr.request.lock().clone();
+                let response = app.shared.mr.response.lock().clone();
+                webprobe_core::burp_config::add_match_replace_options(
+                    &mut json,
+                    request.rules(),
+                    response.rules(),
+                );
+            }
+            // The Proxy's message handling, as the API export writes it.
+            webprobe_core::burp_config::add_streaming_options(
+                &mut json,
+                &app.shared.streaming().lock(),
+            );
+            webprobe_core::burp_config::add_ws_intercept_options(
+                &mut json,
+                app.shared.ws.intercept_client.load(Ordering::SeqCst),
+                app.shared.ws.intercept_server.load(Ordering::SeqCst),
+                app.shared.ws.intercept_in_scope.load(Ordering::SeqCst),
+            );
+            webprobe_core::burp_config::add_proxy_switches(
+                &mut json,
+                webprobe_core::burp_config::proxy_switches_in_force(&app.shared),
+            );
+            webprobe_core::burp_config::add_request_intercept_rules(
+                &mut json,
+                app.shared.intercept.rules.lock().rules(),
+            );
+            webprobe_core::burp_config::add_response_intercept_options(
+                &mut json,
+                app.shared.intercept.response_rules.lock().rules(),
+            );
+            webprobe_core::burp_config::add_intercept_edit_switches(
+                &mut json,
+                &webprobe_core::net::incoming_request_edits(&app.shared),
+            );
+            webprobe_core::burp_config::add_response_modification_options(
+                &mut json,
+                &webprobe_core::net::response_modification(&app.shared),
+            );
+            if let Some(proxy) = json.get_mut("proxy").and_then(serde_json::Value::as_object_mut) {
+                let rules = app.shared.ws.rules.lock().rules().to_vec();
+                proxy.insert(
+                    "ws_match_replace_rules".to_string(),
+                    serde_json::to_value(rules).unwrap_or_else(|_| serde_json::json!([])),
+                );
+                proxy.insert(
+                    "http_history_display_filter".to_string(),
+                    app.hist.filter.to_burp_options(),
+                );
+                proxy.insert(
+                    "web_sockets_history_display_filter".to_string(),
+                    app.rops.ws_filter.to_burp_options(),
+                );
+            }
+            webprobe_core::burp_config::add_sequencer_options(
+                &mut json,
+                &app.sequencer.settings,
+                app.sequencer.ignore_abnormal,
+            );
+            webprobe_core::burp_config::add_tls_pass_through_options(
+                &mut json,
+                &app.shared.egress.tls_bypass.lock(),
+            );
+            if let Some(root) = json.as_object_mut() {
+                let target = root
+                    .entry("target")
+                    .or_insert_with(|| serde_json::json!({}));
+                if let Some(target) = target.as_object_mut() {
+                    target.insert("filter".to_string(), app.target.site_filter.to_burp_options());
+                }
+            }
+            {
+                let macros = app.shared.session.macros.lock().clone();
+                let mut sessions = serde_json::json!({ "macros": webprobe_core::burp_config::export_macros(&macros) });
+                // The cookie jar's tools, in Burp's two shapes.
+                let mut jar = serde_json::json!({});
+                {
+                    let j = app.shared.session.cookie_jar.lock();
+                    webprobe_core::burp_config::add_cookie_jar_options(&mut jar, &j.update_from);
+                    webprobe_core::burp_config::add_cookie_jar_use_rule(&mut jar, &j.apply_to);
+                }
+                if let (Some(s), Some(serde_json::Value::Object(j))) =
+                    (sessions.as_object_mut(), jar.get_mut("sessions").map(serde_json::Value::take))
+                {
+                    s.extend(j);
+                }
+                if let Some(po) = json
+                    .as_object_mut()
+                    .map(|root| root.entry("project_options").or_insert_with(|| serde_json::json!({})))
+                    .and_then(serde_json::Value::as_object_mut)
+                {
+                    po.insert("sessions".to_string(), sessions);
+                }
+            }
+            if let Some(root) = json.as_object_mut() {
+                let l = &app.log.logger;
+                root.insert(
+                    "logger".to_string(),
+                    serde_json::json!({ "capture_filter": {
+                        "capture_memory_limit_mb": l.memory_limit / (1024 * 1024),
+                        "limit_request_response_size": {
+                            "capture_requests_up_to": crate::logger::size_label(l.request_cap),
+                            "capture_responses_up_to": crate::logger::size_label(l.response_cap)
+                        }
+                    }}),
+                );
+                // The capture rules, in Burp's key names, beside the limits.
+                if let (Some(section), Ok(serde_json::Value::Object(rules))) = (
+                    root.get_mut("logger")
+                        .and_then(|l| l.get_mut("capture_filter"))
+                        .and_then(serde_json::Value::as_object_mut),
+                    serde_json::to_value(&l.capture),
+                ) {
+                    section.extend(rules);
+                }
+            }
+            // Burp's layout and printing (sections under project_options).
+            webprobe_core::burp_config::nest_project_options(&mut json);
+            // The file holds the REST API keys: private from the first write.
+            match webprobe_core::util::write_private(
+                std::path::Path::new(opts_path.trim()),
+                webprobe_core::burp_config::burp_json(&json).as_bytes(),
             ) {
-                Ok(()) => toast(
-                    Level::Success,
-                    format!("Project options saved to {}", opts_path.trim()),
-                ),
+                Ok(()) => {
+                    // The notes describe the file; log them only once the
+                    // write has succeeded.
+                    for note in &scope_notes {
+                        app.shared.log(note);
+                    }
+                    toast(
+                        Level::Success,
+                        format!("Project options saved to {}", opts_path.trim()),
+                    )
+                }
                 Err(e) => toast(Level::Error, format!("Could not save project options: {e}")),
             }
         }
-        if ui.button("Load project options").clicked() {
+        if ui
+            .add_enabled(
+                crate::file_chooser::names_a_file(ui, "project_options_file", &opts_path),
+                egui::Button::new("Load project options"),
+            )
+            .on_disabled_hover_text("Load needs an existing options file")
+            .clicked()
+        {
             let loaded = std::fs::read_to_string(opts_path.trim())
                 .map_err(|e| e.to_string())
                 .and_then(|t| {
@@ -3732,13 +1807,71 @@ fn burp_options_json(app: &mut App, ui: &mut Ui) {
             match loaded {
                 Ok((text, json)) => {
                     let mut listener = webprobe_core::burp_config::ProxyListener::default();
+                    let mut http = webprobe_core::burp_config::HttpOptions::default();
                     let mut notes = Vec::new();
                     webprobe_core::burp_config::apply_project_options(
                         &json,
                         &mut listener,
+                        &mut http,
                         &mut notes,
                     );
-                    app.shared.proxy_port.store(listener.port, Ordering::SeqCst);
+                    app.shared.listen.proxy_port.store(listener.port, Ordering::SeqCst);
+                    webprobe_core::scan_config::apply_http_options(&app.shared, &http);
+                    if let Some(scope) =
+                        webprobe_core::burp_config::scope_from_options(&json, &mut notes)
+                    {
+                        *app.shared.scope.lock() = scope;
+                        webprobe_core::ext_host::scope_changed(&app.shared);
+                    }
+                    if let Some(oos) =
+                        webprobe_core::burp_config::out_of_scope_from_options(&json, &mut notes)
+                    {
+                        webprobe_core::net::set_out_of_scope_requests(&app.shared, oos);
+                    }
+                    if let Some(t) =
+                        webprobe_core::burp_config::timeouts_from_options(&json, &mut notes)
+                    {
+                        webprobe_core::dns::set_project_timeouts(t);
+                    }
+                    if let Some(rows) = webprobe_core::burp_config::hostname_resolution_from_options(
+                        &json, &mut notes,
+                    ) {
+                        webprobe_core::dns::set_hostname_overrides(rows);
+                    }
+                    webprobe_core::burp_config::apply_platform_auth_options(
+                        &json,
+                        &app.shared,
+                        &mut notes,
+                    );
+                    webprobe_core::burp_config::apply_tls_negotiation_options(
+                        &json,
+                        &app.shared,
+                        &mut notes,
+                    );
+                    if let Some(r) =
+                        webprobe_core::burp_config::redirections_from_options(&json, &mut notes)
+                    {
+                        webprobe_core::net::set_redirections(&app.shared, r);
+                    }
+                    if let Some(logging) =
+                        webprobe_core::burp_config::traffic_logging_from_options(&json, &mut notes)
+                    {
+                        webprobe_core::traffic_log::set(&app.shared, logging);
+                    }
+                    apply_view_options(app, &json, &mut notes);
+                    if let Some(hosts) =
+                        webprobe_core::burp_config::tls_pass_through_from_options(&json, &mut notes)
+                    {
+                        *app.shared.egress.tls_bypass.lock() = hosts;
+                    }
+                    for line in webprobe_core::burp_config::apply_proxy_message_options(
+                        &json,
+                        &app.shared,
+                        &mut notes,
+                    ) {
+                        app.shared.log(&format!("Load project options: {line}"));
+                    }
+                    webprobe_core::resource_pool::apply_to(&app.shared, &json, &mut notes);
                     if let Ok(mut cfg) = webprobe_core::scan_library::parse_config(
                         opts_path.trim(),
                         text.as_bytes(),
@@ -3746,19 +1879,19 @@ fn burp_options_json(app: &mut App, ui: &mut Ui) {
                     ) {
                         cfg.tree.as_object_mut().map(|m| m.remove("proxy"));
                         let refs = [&cfg];
-                        notes.extend(webprobe_core::scan_library::not_applied(&refs));
+                        notes.extend(webprobe_core::scan_library::not_applied_desktop_import(&refs));
                         let slot = webprobe_core::scan_config::shared_config(&app.shared);
-                        let base = slot.lock().unwrap().clone();
+                        let base = slot.lock().clone();
                         let applied = webprobe_core::scan_library::apply(
                             &refs,
                             &base,
-                            app.shared.scan_speed.load(Ordering::SeqCst),
-                            app.shared.scan_accuracy.load(Ordering::SeqCst),
+                            app.shared.scan_cfg.speed.load(Ordering::SeqCst),
+                            app.shared.scan_cfg.accuracy.load(Ordering::SeqCst),
                         );
-                        *slot.lock().unwrap() = applied.config;
-                        app.shared.scan_speed.store(applied.speed, Ordering::SeqCst);
+                        *slot.lock() = applied.config;
+                        app.shared.scan_cfg.speed.store(applied.speed, Ordering::SeqCst);
                         app.shared
-                            .scan_accuracy
+                            .scan_cfg.accuracy
                             .store(applied.accuracy, Ordering::SeqCst);
                     }
                     if notes.is_empty() {
@@ -3779,11 +1912,36 @@ fn burp_options_json(app: &mut App, ui: &mut Ui) {
     });
     ui.horizontal(|ui| {
         if ui.button("Save user options").clicked() {
-            let api = app.shared.api_config.lock().unwrap().clone();
-            let json = webprobe_core::burp_config::export_user_options(&api);
-            match std::fs::write(
-                opts_path.trim(),
-                serde_json::to_string_pretty(&json).unwrap_or_default(),
+            let api = webprobe_core::burp_config::api_state(&app.shared).config.lock().clone();
+            let mut json = webprobe_core::burp_config::export_user_options(&api);
+            let mut conn_notes = Vec::new();
+            let connections = webprobe_core::burp_config::export_connections(
+                &app.shared.egress.rules.lock(),
+                &app.shared.egress.upstream.lock(),
+                &mut conn_notes,
+            );
+            let mut connections = connections;
+            if let Some(c) = connections.as_object_mut() {
+                c.insert(
+                    "platform_authentication".to_string(),
+                    webprobe_core::burp_config::export_platform_auth(
+                        &webprobe_core::net::platform_auth::settings(&app.shared),
+                    ),
+                );
+            }
+            if let Some(user) = json.get_mut("user_options").and_then(serde_json::Value::as_object_mut) {
+                user.insert("connections".to_string(), connections);
+            }
+            for n in conn_notes {
+                app.shared.log(&format!("Save user options: {n}"));
+            }
+            // The file holds the REST API keys and upstream proxy passwords:
+            // private from the first write.
+            match webprobe_core::util::write_private(
+                std::path::Path::new(opts_path.trim()),
+                serde_json::to_string_pretty(&json)
+                    .unwrap_or_default()
+                    .as_bytes(),
             ) {
                 Ok(()) => toast(
                     Level::Success,
@@ -3792,7 +1950,14 @@ fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 Err(e) => toast(Level::Error, format!("Could not save user options: {e}")),
             }
         }
-        if ui.button("Load user options").clicked() {
+        if ui
+            .add_enabled(
+                crate::file_chooser::names_a_file(ui, "project_options_file", &opts_path),
+                egui::Button::new("Load user options"),
+            )
+            .on_disabled_hover_text("Load needs an existing options file")
+            .clicked()
+        {
             let loaded = std::fs::read_to_string(opts_path.trim())
                 .map_err(|e| e.to_string())
                 .and_then(|t| {
@@ -3800,13 +1965,14 @@ fn burp_options_json(app: &mut App, ui: &mut Ui) {
                 });
             match loaded {
                 Ok(json) => {
-                    let mut api = app.shared.api_config.lock().unwrap().clone();
+                    let mut api = webprobe_core::burp_config::api_state(&app.shared).config.lock().clone();
                     let mut notes = Vec::new();
                     webprobe_core::burp_config::apply_user_options(&json, &mut api, &mut notes);
-                    *app.shared.api_config.lock().unwrap() = api.clone();
+                    *webprobe_core::burp_config::api_state(&app.shared).config.lock() = api.clone();
+                    webprobe_core::burp_config::apply_user_connections(&json, &app.shared, &mut notes);
                     // Apply a freshly enabled API at once; the server has no
                     // shutdown, so disabling takes effect on the next start.
-                    if api.enabled && !app.shared.api_started.swap(true, Ordering::SeqCst) {
+                    if api.enabled && !webprobe_core::burp_config::api_state(&app.shared).started.swap(true, Ordering::SeqCst) {
                         let defs = webprobe_report::report::KnowledgeBase::discover()
                             .rest_api_definitions();
                         match webprobe_core::rest_api::start(&app.shared, &api, defs) {
@@ -3815,7 +1981,7 @@ fn burp_options_json(app: &mut App, ui: &mut Ui) {
                                 format!("REST API listening on {}:{p}", api.address.as_deref().unwrap_or(if api.listen_mode == "all_interfaces" { "0.0.0.0" } else { "127.0.0.1" })),
                             ),
                             Err(e) => {
-                                app.shared.api_started.store(false, Ordering::SeqCst);
+                                webprobe_core::burp_config::api_state(&app.shared).started.store(false, Ordering::SeqCst);
                                 toast(Level::Error, format!("REST API did not start: {e}"));
                             }
                         }
@@ -3834,175 +2000,181 @@ fn burp_options_json(app: &mut App, ui: &mut Ui) {
     ui.data_mut(|d| d.insert_temp(opts_id, opts_path));
 }
 
+/// The view and tool settings of a project options tree that live in the
+/// desktop app, not the engine: the Proxy history, WebSockets history and
+/// site map display filters, the Logger's capture filter and limits, the
+/// Sequencer's analysis options and the Repeater's options. For "Load
+/// project options" and for `--config-file`.
+pub(crate) fn apply_view_options(app: &mut App, json: &serde_json::Value, notes: &mut Vec<String>) {
+    if let Some(f) = json
+        .pointer("/proxy/http_history_display_filter")
+        .or_else(|| json.pointer("/project_options/proxy/http_history_display_filter"))
+    {
+        app.hist.filter.apply_burp_options(f, notes);
+        app.hist.cache_key.clear();
+    }
+    webprobe_core::burp_config::apply_sequencer_options(
+        json,
+        &mut app.sequencer.settings,
+        &mut app.sequencer.ignore_abnormal,
+        notes,
+    );
+    if let Some(f) = json
+        .pointer("/target/filter")
+        .or_else(|| json.pointer("/project_options/target/filter"))
+    {
+        app.target.site_filter.apply_burp_options(f, notes);
+    }
+    {
+        let cf = json
+            .pointer("/logger/capture_filter")
+            .or_else(|| json.pointer("/project_options/logger/capture_filter"));
+        let l = &mut app.log.logger;
+        // The capture rules: the keys the file names
+        // change, the rest stay as they are.
+        if let Some(rules) = cf.and_then(serde_json::Value::as_object) {
+            let mut merged = serde_json::to_value(&l.capture).unwrap_or_default();
+            merge_json(&mut merged, &serde_json::Value::Object(rules.clone()));
+            match serde_json::from_value(merged) {
+                Ok(capture) => l.capture = capture,
+                Err(e) => notes.push(format!("logger.capture_filter: {e}; rules ignored")),
+            }
+        }
+        if let Some(mb) = cf
+            .and_then(|c| c.get("capture_memory_limit_mb"))
+            .and_then(serde_json::Value::as_u64)
+        {
+            l.memory_limit = usize::try_from(mb)
+                .unwrap_or(usize::MAX / (1024 * 1024))
+                .saturating_mul(1024 * 1024);
+        }
+        for (key, slot) in [
+            ("capture_requests_up_to", &mut l.request_cap),
+            ("capture_responses_up_to", &mut l.response_cap),
+        ] {
+            if let Some(s) = cf
+                .and_then(|c| c.pointer(&format!("/limit_request_response_size/{key}")))
+                .and_then(serde_json::Value::as_str)
+            {
+                match crate::logger::parse_size_label(s) {
+                    Some(n) => *slot = n,
+                    None => notes.push(format!("logger.capture_filter.limit_request_response_size.{key} {s:?} is not a size; ignored")),
+                }
+            }
+        }
+    }
+    if let Some(f) = json
+        .pointer("/proxy/web_sockets_history_display_filter")
+        .or_else(|| json.pointer("/project_options/proxy/web_sockets_history_display_filter"))
+    {
+        app.rops.ws_filter.apply_burp_options(f, notes);
+    }
+    // From the options in force: a key the file lacks stays as it is.
+    let mut repeater = app.rops.options_snapshot();
+    if webprobe_core::burp_config::apply_repeater_options(json, &mut repeater, notes) {
+        app.rops.apply_options(&repeater);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The Timeouts fields take seconds as Burp shows them; blank is never.
     #[test]
-    fn bcheck_ui_cache_summarizes_valid_and_invalid_sources() {
-        let valid = "metadata:\n language: v2-beta\n name: \"git-exposed\"\n description: \"finds .git\"\ngiven response then\n if {latest.response} matches \".git\" then\n  report issue:\n   severity: high\n   confidence: certain\n end if\n";
-        let invalid = "this is not a bcheck";
-        let mut cache = BcheckUiCache::default();
-        cache.refresh(&[valid.to_string(), invalid.to_string()]);
-        assert_eq!(cache.summaries.len(), 2);
-        match &cache.summaries[0] {
-            Ok((name, desc)) => {
-                assert_eq!(name, "git-exposed");
-                assert_eq!(desc.as_deref(), Some("finds .git"));
-            }
-            Err(e) => panic!("valid source summarized as error: {e}"),
-        }
-        match &cache.summaries[1] {
-            Err(e) => assert!(e.starts_with("line "), "error carries its line: {e}"),
-            Ok(_) => panic!("invalid source summarized as loaded"),
-        }
-        // Unchanged sources keep the cached summaries (no reparse).
-        let before = format!("{:?}", cache.summaries);
-        cache.refresh(&[valid.to_string(), invalid.to_string()]);
-        assert_eq!(format!("{:?}", cache.summaries), before);
+    fn timeout_fields_are_seconds_and_blank_is_never() {
+        assert_eq!(parse_timeout_secs("120"), Some(120_000));
+        assert_eq!(parse_timeout_secs(" 2.5 "), Some(2_500));
+        assert_eq!(parse_timeout_secs(""), Some(0));
+        assert_eq!(parse_timeout_secs("0"), Some(0));
+        assert_eq!(parse_timeout_secs("-1"), None);
+        assert_eq!(parse_timeout_secs("soon"), None);
     }
 
+    /// AR-09: an item an extension sends to Comparer keeps its bytes, so the
+    /// comparison and the length use the real data, not the lossy text.
     #[test]
-    fn browser_launch_configuration_is_grounded() {
-        // Burp's own bundled Chromium leads the preference order when the Burp
-        // installation is present (that is the real embedded browser); the
-        // system names follow (Zrg5.java:38 / Zrgu.java:28 mention "chrome",
-        // "chromium").
-        let cands = browser_candidates();
-        let burp: Vec<&String> = cands.iter().filter(|c| c.contains("burpbrowser")).collect();
-        if !burp.is_empty() {
-            // Newest bundled version first, and always ahead of the system ones.
-            if let Some(sys) = cands.iter().position(|c| !c.contains("burpbrowser")) {
-                assert!(
-                    cands
-                        .iter()
-                        .position(|c| c.contains("burpbrowser"))
-                        .unwrap()
-                        < sys
-                );
-            }
-            let v: Vec<u64> = burp
-                .iter()
-                .map(|p| {
-                    std::path::Path::new(p)
-                        .parent()
-                        .and_then(|d| d.file_name())
-                        .and_then(|n| n.to_string_lossy().split('.').next().map(|s| s.to_string()))
-                        .and_then(|s| s.parse().ok())
-                        .unwrap_or(0)
-                })
-                .collect();
-            assert!(
-                v.windows(2).all(|w| w[0] >= w[1]),
-                "bundled versions must sort newest-first: {v:?}"
-            );
-        }
-        // Candidates are absolute paths, never a launcher that pins its own
-        // profile (an xrdp wrapper would hand the launch to the desktop
-        // browser and drop the proxy flags).
-        assert!(cands.iter().all(|c| c.starts_with('/')), "{cands:?}");
-        assert!(
-            cands.iter().all(|c| !pins_profile(std::path::Path::new(c))),
-            "{cands:?}"
-        );
-        // The arguments preconfigure the proxy, use the per-port profile, and
-        // start on the onboarding page served at http://webprobe.
-        let args = browser_args(8080, false);
+    fn extension_comparer_sends_keep_their_bytes() {
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let raw = vec![0xff, 0x00, b'a', 0xfe];
+        app.shared
+            .ui_events
+            .push(webprobe_core::net::EngineEvent::ToolSend(
+                webprobe_core::ext_calls::ToolSend::Comparer(raw.clone()),
+            ));
+        app.shared
+            .ui_events
+            .push(webprobe_core::net::EngineEvent::ToolSend(
+                webprobe_core::ext_calls::ToolSend::Comparer(b"plain".to_vec()),
+            ));
+        drain_tool_sends(&mut app);
+        assert_eq!(app.comparer.items.len(), 2);
+        assert_eq!(app.comparer.bytes_of(0), raw);
+        assert_eq!(app.comparer.len_of(0), 4);
+        assert_eq!(app.comparer.bytes_of(1), b"plain");
+    }
+
+    /// #248: the user options file holds the REST API keys, so the save path
+    /// must create it owner-only even when it did not exist before.
+    #[cfg(unix)]
+    #[test]
+    fn saved_user_options_are_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("wp-user-options-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("user-options.json");
+        let api = webprobe_core::burp_config::ApiConfig {
+            enabled: true,
+            keys: vec!["secret-api-key".to_string()],
+            ..Default::default()
+        };
+        let json = webprobe_core::burp_config::export_user_options(&api);
+        webprobe_core::util::write_private(
+            &path,
+            serde_json::to_string_pretty(&json).unwrap().as_bytes(),
+        )
+        .unwrap();
         assert_eq!(
-            args[0], "--proxy-server=http://127.0.0.1:8080",
-            "proxy preconfigured"
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600,
+            "an options file with API keys must be owner-only from its first write"
         );
         assert!(
-            args.iter()
-                .any(|a| a == &format!("--user-data-dir={}", browser_profile(8080).display())),
-            "per-port profile"
+            std::fs::read_to_string(&path)
+                .unwrap()
+                .contains("secret-api-key"),
+            "the keys are what makes the file sensitive"
         );
-        assert_ne!(
-            browser_profile(8080),
-            browser_profile(8081),
-            "one instance per proxy port"
-        );
-        assert!(!args.iter().any(|a| a == "--no-sandbox"));
-        // Loopback targets must not bypass the proxy (Burp passes the same).
-        assert!(args.iter().any(|a| a == "--proxy-bypass-list=<-loopback>"));
-        assert!(args.iter().any(|a| a == "--disable-background-networking"));
-        assert!(
-            browser_args(8080, true).iter().any(|a| a == "--no-sandbox"),
-            "root needs --no-sandbox"
-        );
-        // Burp's own embedded-browser flags (burp.Zi9a.java:57).
-        assert!(args.iter().any(|a| a == "--class=burp-browser"));
-        assert!(args.iter().any(|a| a == "--ignore-certificate-errors"));
-        assert!(
-            args.last().is_some_and(|a| a == "http://webprobe/"),
-            "onboarding start URL"
-        );
-    }
-
-    #[test]
-    fn profile_pinning_wrappers_and_stale_locks() {
-        let d = std::env::temp_dir().join(format!("wp-browser-test-{}", std::process::id()));
-        std::fs::create_dir_all(&d).unwrap();
-        let wrapper = d.join("chromium");
-        std::fs::write(
-            &wrapper,
-            "#!/bin/sh\nexec /usr/bin/chromium --user-data-dir=\"$HOME/x\" \"$@\"\n",
-        )
-        .unwrap();
-        assert!(pins_profile(&wrapper));
-        let launcher = d.join("chromium2");
-        std::fs::write(
-            &launcher,
-            "#!/bin/sh\nexec /usr/lib/chromium/chromium \"$@\"\n",
-        )
-        .unwrap();
-        assert!(!pins_profile(&launcher));
-        // A lock held by a dead pid on this host is removed; a live one stays.
-        let host = std::fs::read_to_string("/proc/sys/kernel/hostname")
-            .unwrap_or_default()
-            .trim()
-            .to_string();
-        let lock = d.join("SingletonLock");
-        std::os::unix::fs::symlink(format!("{host}-999999999"), &lock).unwrap();
-        clear_stale_lock(&d);
-        assert!(
-            std::fs::symlink_metadata(&lock).is_err(),
-            "stale lock removed"
-        );
-        std::os::unix::fs::symlink(format!("{host}-{}", std::process::id()), &lock).unwrap();
-        clear_stale_lock(&d);
-        assert!(std::fs::symlink_metadata(&lock).is_ok(), "live lock kept");
-        let _ = std::fs::remove_dir_all(&d);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
 #[cfg(test)]
 mod save_restore_tests {
     use super::*;
+    use crate::project;
+    use crate::project_io::{apply_project, project_snapshot, restore_project, save_project};
 
     /// Review finding 12: Settings > Restore defaults changes settings only.
     /// Traffic recorded after the snapshot was taken survives, and no file is
     /// written.
     #[test]
     fn settings_restore_keeps_traffic_and_writes_nothing() {
-        let mut app = crate::App::new(net::Shared::new());
-        app.project_path = "/nonexistent/should-not-be-written.json".into();
-        app.shared.scan_speed.store(2, Ordering::SeqCst);
+        let mut app = crate::App::new(net::Shared::in_memory());
+        app.proj.path = "/nonexistent/should-not-be-written.json".into();
+        app.shared.scan_cfg.speed.store(2, Ordering::SeqCst);
         let snap = crate::settings_dialog::snapshot(&mut app).unwrap();
         app.shared.push_history(net::HistEntry {
             id: 77,
             host: "late.test".into(),
             ..Default::default()
         });
-        app.shared
-            .issues
-            .lock()
-            .unwrap()
-            .push(crate::scan::ScanIssue {
-                id: 78,
-                name: "late".into(),
-                ..Default::default()
-            });
+        app.shared.issues.lock().push(crate::scan::ScanIssue {
+            id: 78,
+            name: "late".into(),
+            ..Default::default()
+        });
         crate::settings_dialog::install(
             &mut app,
             &project::with_section_defaults(&snap, project::SettingsSection::Tasks),
@@ -4013,7 +2185,7 @@ mod save_restore_tests {
             "history kept"
         );
         assert!(
-            app.shared.issues.lock().unwrap().iter().any(|i| i.id == 78),
+            app.shared.issues.lock().iter().any(|i| i.id == 78),
             "issues kept"
         );
         assert!(!std::path::Path::new("/nonexistent/should-not-be-written.json").exists());
@@ -4024,7 +2196,7 @@ mod save_restore_tests {
     /// own next id, taken from that list alone, and keeps the stored ids.
     #[test]
     fn old_shared_counter_project_loads_with_per_list_counters() {
-        let mut old = crate::App::new(net::Shared::new());
+        let mut old = crate::App::new(net::Shared::in_memory());
         for id in [5, 6] {
             old.shared.push_history(net::HistEntry {
                 id,
@@ -4037,25 +2209,25 @@ mod save_restore_tests {
             host: "c.test".into(),
             ..Default::default()
         }]);
-        old.shared
-            .issues
-            .lock()
-            .unwrap()
-            .push(crate::scan::ScanIssue {
-                id: 8,
-                name: "old".into(),
-                ..Default::default()
-            });
+        old.shared.issues.lock().push(crate::scan::ScanIssue {
+            id: 8,
+            name: "old".into(),
+            ..Default::default()
+        });
         let data = project_snapshot(&mut old);
 
-        let mut app = crate::App::new(net::Shared::new());
+        let mut app = crate::App::new(net::Shared::in_memory());
         apply_project(&mut app, &data, true);
-        assert_eq!(app.shared.next_id.load(Ordering::SeqCst), 7, "history");
-        assert_eq!(app.shared.next_crawl_id.load(Ordering::SeqCst), 8, "crawl");
-        assert_eq!(app.shared.next_issue_id.load(Ordering::SeqCst), 9, "issues");
+        assert_eq!(app.shared.ids.next_id.load(Ordering::SeqCst), 7, "history");
+        assert_eq!(app.shared.ids.next_crawl.load(Ordering::SeqCst), 8, "crawl");
+        assert_eq!(
+            app.shared.ids.next_issue.load(Ordering::SeqCst),
+            9,
+            "issues"
+        );
         let ids: Vec<u64> = app.shared.history.snapshot().iter().map(|e| e.id).collect();
         assert_eq!(ids, vec![5, 6]);
-        assert_eq!(app.shared.crawl_items.snapshot()[0].id, 7);
+        assert_eq!(app.shared.crawl.items.snapshot()[0].id, 7);
     }
 
     /// Saving must not deadlock (two locks of one mutex in a single statement
@@ -4068,21 +2240,19 @@ mod save_restore_tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let p2 = path.clone();
         std::thread::spawn(move || {
-            let mut app = crate::App::new(net::Shared::new());
-            app.project_path = p2;
+            let mut app = crate::App::new(net::Shared::in_memory());
+            app.proj.path = p2;
             webprobe_core::scan_config::shared_config(&app.shared)
                 .lock()
-                .unwrap()
                 .disabled_checks
                 .insert("xss".into());
             webprobe_core::scan_config::shared_config(&app.shared)
                 .lock()
-                .unwrap()
                 .disabled_insertion
                 .insert("cookie".into());
-            app.collab_state.set_poll_secs(9);
-            save_project(&mut app, true);
-            let saved = project::load(std::path::Path::new(&app.project_path)).unwrap();
+            app.collab_state.lock().set_poll_secs(9);
+            save_project(&mut app, true).unwrap();
+            let saved = project::load(std::path::Path::new(&app.proj.path)).unwrap();
             assert_eq!(
                 saved.ca_fingerprint.as_deref(),
                 Some(app.shared.mitm.ca_fingerprint().as_str()),
@@ -4093,18 +2263,17 @@ mod save_restore_tests {
                 95,
                 "SHA-256 as AA:BB:..."
             );
-            let mut fresh = crate::App::new(net::Shared::new());
-            fresh.project_path = app.project_path.clone();
+            let mut fresh = crate::App::new(net::Shared::in_memory());
+            fresh.proj.path = app.proj.path.clone();
             restore_project(&mut fresh, true);
             let cfg = webprobe_core::scan_config::shared_config(&fresh.shared)
                 .lock()
-                .unwrap()
                 .clone();
             let _ = tx.send((
                 cfg.disabled_checks.contains("xss"),
                 cfg.disabled_insertion.contains("cookie"),
-                fresh.collab_state.poll_secs(),
-                fresh.project_status.clone(),
+                fresh.collab_state.lock().poll_secs(),
+                fresh.proj.status.clone(),
             ));
         });
         let (checks, points, poll, status) = rx
@@ -4113,6 +2282,1775 @@ mod save_restore_tests {
         assert!(checks && points, "scanner settings restored ({status})");
         assert_eq!(poll, 9, "Collaborator poll interval restored");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// S-05: Burp's upstream HTTP/2 setting is saved with the project and
+    /// restored with it.
+    #[test]
+    fn project_http2_setting_round_trips() {
+        let dir = std::env::temp_dir().join(format!("wp-http2-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.json").to_string_lossy().into_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let p2 = path.clone();
+        std::thread::spawn(move || {
+            let mut app = crate::App::new(net::Shared::in_memory());
+            app.proj.path = p2;
+            webprobe_core::scan_config::shared_config(&app.shared)
+                .lock()
+                .http2_enabled = false;
+            save_project(&mut app, true).expect("project saves");
+            let mut fresh = crate::App::new(net::Shared::in_memory());
+            fresh.proj.path = app.proj.path.clone();
+            restore_project(&mut fresh, true);
+            let _ = tx.send((
+                webprobe_core::scan_config::shared_config(&fresh.shared)
+                    .lock()
+                    .http2_enabled,
+                fresh.proj.status.clone(),
+            ));
+        });
+        let (on, status) = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("save/restore finished");
+        assert!(!on, "http.http2.enable_http2 restored off ({status})");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Intruder's payload types and attack settings, and a match and
+    /// replace rule's type, come back as they were saved.
+    #[test]
+    fn intruder_settings_and_rule_types_round_trip() {
+        use webprobe_core::intruder::PayloadSource;
+        use webprobe_core::rules::{CompiledMrRules, MrRule, MrScope};
+        let dir = std::env::temp_dir().join(format!("wp-intr-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.json").to_string_lossy().into_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut app = crate::App::new(net::Shared::in_memory());
+            app.proj.path = path;
+            app.intr.sets = vec![String::new()];
+            app.intr.sources = vec![PayloadSource::NullPayloads {
+                count: 7,
+                indefinite: false,
+            }];
+            // #891: the set's processing rules, one of them off.
+            app.intr.rules = vec![vec![
+                webprobe_core::intruder::ProcessingRule {
+                    enabled: false,
+                    rule: webprobe_core::intruder::Processor::AddPrefix("p".into()),
+                },
+                webprobe_core::intruder::ProcessingRule::new(
+                    webprobe_core::intruder::Processor::Md5,
+                ),
+            ]];
+            let rules = app.intr.rules.clone();
+            app.intr.x.settings.pool.max_concurrent = 2;
+            app.intr.x.settings.grep_match.enabled = true;
+            app.intr.update_host = false;
+            let rule = MrRule {
+                match_: "a".into(),
+                replacement: "b".into(),
+                ..MrRule::new(MrScope::RequestBody)
+            };
+            *app.shared.mr.request.lock() = std::sync::Arc::new(CompiledMrRules::new(vec![rule]));
+            save_project(&mut app, true).expect("project saves");
+            let mut fresh = crate::App::new(net::Shared::in_memory());
+            fresh.proj.path = app.proj.path.clone();
+            restore_project(&mut fresh, true);
+            assert_eq!(fresh.intr.rules, rules, "processing rules saved");
+            let scope = fresh
+                .shared
+                .mr
+                .request
+                .lock()
+                .rules()
+                .first()
+                .map(|r| r.scope);
+            let _ = tx.send((
+                fresh.intr.sources.clone(),
+                fresh.intr.x.settings.clone(),
+                fresh.intr.update_host,
+                scope,
+                fresh.proj.status.clone(),
+            ));
+        });
+        let (sources, settings, update_host, scope, status) = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("save/restore finished");
+        assert_eq!(
+            sources,
+            [PayloadSource::NullPayloads {
+                count: 7,
+                indefinite: false
+            }],
+            "{status}"
+        );
+        assert_eq!(settings.pool.max_concurrent, 2);
+        assert!(settings.grep_match.enabled);
+        assert!(!update_host);
+        assert_eq!(scope, Some(MrScope::RequestBody));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Sequencer's requests and token location are in the project; the
+    /// tokens captured from them are not.
+    #[test]
+    fn sequencer_requests_and_token_location_round_trip() {
+        let dir = std::env::temp_dir().join(format!("wp-seq-save-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.json").to_string_lossy().into_owned();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let mut app = crate::App::new(net::Shared::in_memory());
+            app.proj.path = path;
+            app.sequencer.requests = vec![net::HistEntry {
+                id: 4,
+                method: "GET".into(),
+                host: "seq.test".into(),
+                port: 443,
+                https: true,
+                path: "/login".into(),
+                req_raw: b"GET /login HTTP/1.1\r\nHost: seq.test\r\n\r\n"
+                    .to_vec()
+                    .into(),
+                resp_raw: Some(
+                    b"HTTP/1.1 200 OK\r\nSet-Cookie: sid=abc\r\n\r\n"
+                        .to_vec()
+                        .into(),
+                ),
+                ..Default::default()
+            }];
+            app.sequencer.req_sel = Some(0);
+            app.sequencer.loc = 2;
+            app.sequencer.custom = "token=(\\w+)".into();
+            app.sequencer.samples = vec![b"abc".to_vec()];
+            save_project(&mut app, true).expect("project saves");
+            let mut fresh = crate::App::new(net::Shared::in_memory());
+            fresh.proj.path = app.proj.path.clone();
+            restore_project(&mut fresh, true);
+            let seq = &fresh.sequencer;
+            let _ = tx.send((
+                seq.requests
+                    .iter()
+                    .map(|e| {
+                        (
+                            e.host.clone(),
+                            e.path.clone(),
+                            e.https,
+                            e.resp_raw.is_some(),
+                        )
+                    })
+                    .collect::<Vec<_>>(),
+                seq.req_sel,
+                seq.loc,
+                seq.custom.clone(),
+                seq.samples.len(),
+                fresh.proj.status.clone(),
+            ));
+        });
+        let (requests, sel, loc, custom, samples, status) = rx
+            .recv_timeout(std::time::Duration::from_secs(60))
+            .expect("save/restore finished");
+        assert_eq!(
+            requests,
+            [("seq.test".to_string(), "/login".to_string(), true, true)],
+            "{status}"
+        );
+        assert_eq!(
+            (sel, loc, custom.as_str(), samples),
+            (Some(0), 2, "token=(\\w+)", 0)
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Issue #508: a save/restore round trip keeps the Repeater tab's
+    /// < > history, the Logger rows' tool and history link, the Decoder's
+    /// conversion stages, the Intruder attack's rows and Repeater's send
+    /// options.
+    #[test]
+    fn a_burp_logger_capture_section_lays_over_the_capture_rules() {
+        use crate::logger::CaptureFilter;
+        let mut current = CaptureFilter::default();
+        current.by_status_code.capture_5xx = false;
+        // Burp 2026.11.3's section carries keys beside the rules (limits,
+        // filter mode); they are read elsewhere and ignored here.
+        let burp = serde_json::json!({
+            "by_request_type": {"capture_only_in_scope_items": true},
+            "by_tool": {"dropped": ["Scanner"]},
+            "capture_memory_limit_mb": 100,
+            "limit_request_response_size": {"capture_requests_up_to": "1MB"},
+            "filter_mode": "SETTINGS"
+        });
+        let mut merged = serde_json::to_value(&current).unwrap();
+        merge_json(&mut merged, &burp);
+        let read: CaptureFilter = serde_json::from_value(merged).unwrap();
+        assert!(read.by_request_type.capture_only_in_scope_items);
+        assert_eq!(read.by_tool.dropped, vec!["Scanner"]);
+        assert!(!read.by_status_code.capture_5xx, "an unnamed key stays");
+        assert!(read.by_status_code.capture_2xx && read.capture_enabled);
+    }
+
+    #[test]
+    fn repeater_history_logger_source_decoder_and_intruder_rows_round_trip() {
+        use std::sync::Arc;
+        use webprobe_core::intruder::AttackType;
+        let mut app = crate::App::new(net::Shared::in_memory());
+        app.shared.repeaters.lock().clear();
+        app.shared.repeaters.lock().push(net::RepTab {
+            id: 1,
+            name: "tab".into(),
+            host: "h.test".into(),
+            port: 80,
+            https: false,
+            request: "GET / HTTP/1.1\r\nHost: h.test\r\n\r\n".into(),
+            response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
+            result_line: "200 OK".into(),
+            history: vec![
+                net::RepHistoryEntry {
+                    request: "GET /1 HTTP/1.1\r\n\r\n".into(),
+                    response: Some(b"HTTP/1.1 200\r\n\r\n".to_vec()),
+                    status: "200".into(),
+                    request_body: None,
+                },
+                net::RepHistoryEntry {
+                    request: "GET /2 HTTP/1.1\r\n\r\n".into(),
+                    response: None,
+                    status: "000".into(),
+                    request_body: None,
+                },
+            ],
+            hist_pos: 2,
+            response_sources: Vec::new(),
+            ws: None,
+        });
+        app.shared.push_history(net::HistEntry {
+            id: 5,
+            host: "h.test".into(),
+            ..Default::default()
+        });
+        app.log.logger.push(crate::logger::LogEntry {
+            tool: "Proxy".into(),
+            source: "proxy".into(),
+            hist_id: Some(5),
+            host: "h.test".into(),
+            ..Default::default()
+        });
+        app.log.logger.push(crate::logger::LogEntry {
+            tool: "Repeater".into(),
+            host: "h.test".into(),
+            ..Default::default()
+        });
+        app.decoder.input = "a".into();
+        app.decoder.chain = vec![("b".into(), true), ("c".into(), false)];
+        // A finished attack's one row, as the results window would show it.
+        let run = webprobe_core::intruder_run::RunState::restored(
+            webprobe_core::intruder::Template::parse("GET /?p=§1§ HTTP/1.1\r\n\r\n").unwrap(),
+            AttackType::Sniper,
+            ("h.test".into(), 80, false),
+            Default::default(),
+            Vec::new(),
+        );
+        run.rows
+            .lock()
+            .push(Arc::new(webprobe_core::intruder_run::ResultRow {
+                number: 1,
+                payloads: vec![Some("x".into())],
+                status: "200".into(),
+                length: 21,
+                ms: 5,
+                error: false,
+                attempts: 1,
+                request: b"GET /?p=x HTTP/1.1\r\n\r\n".to_vec(),
+                response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
+                matches: vec![true],
+                extracts: vec![None],
+                reflected: vec![false],
+            }));
+        app.intr.x.run = Some(run);
+        app.intr.target = "http://h.test:80".into();
+        app.repeater.update_cl = false;
+        app.rops.follow = crate::repeater_ops::FollowMode::Always;
+        app.rops.process_cookies = true;
+
+        let data = project_snapshot(&mut app);
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &data, true);
+
+        let reps = fresh.shared.repeaters.lock();
+        assert_eq!(reps.len(), 1);
+        assert_eq!(reps[0].history.len(), 2, "tab history restored");
+        assert_eq!(reps[0].hist_pos, 2, "the live item is shown");
+        assert_eq!(reps[0].history[0].request, "GET /1 HTTP/1.1\r\n\r\n");
+        assert_eq!(
+            reps[0].history[0].response.as_deref(),
+            Some(&b"HTTP/1.1 200\r\n\r\n"[..])
+        );
+        assert!(reps[0].history[1].response.is_none());
+        drop(reps);
+        let logger = &fresh.log.logger.entries;
+        assert_eq!(logger[0].source, "proxy");
+        assert_eq!(logger[0].hist_id, Some(5));
+        assert_eq!(logger[1].source, "repeater", "derived from the tool");
+        assert_eq!(
+            fresh.decoder.chain,
+            vec![("b".into(), true), ("c".into(), false)]
+        );
+        let run = fresh
+            .intr
+            .x
+            .run
+            .as_ref()
+            .expect("saved attack results restored");
+        assert!(!run.is_running(), "the restored attack is finished");
+        let rows = run.snapshot_rows();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].payload_text(), "x");
+        assert_eq!(rows[0].status, "200");
+        assert_eq!(
+            rows[0].response.as_deref(),
+            Some(&b"HTTP/1.1 200 OK\r\n\r\n"[..])
+        );
+        assert!(!fresh.repeater.update_cl);
+        assert_eq!(fresh.rops.follow, crate::repeater_ops::FollowMode::Always);
+        assert!(fresh.rops.process_cookies);
+    }
+
+    /// Issue #518: an older project, or Restore defaults, carries no Repeater
+    /// send options. Opening it must put follow mode and cookie processing
+    /// back to the new-app defaults instead of keeping the previous project.
+    #[test]
+    fn legacy_project_resets_repeater_follow_and_cookies() {
+        let mut app = crate::App::new(net::Shared::in_memory());
+        app.repeater.update_cl = false;
+        app.rops.follow = crate::repeater_ops::FollowMode::Always;
+        app.rops.process_cookies = true;
+
+        let mut legacy = project_snapshot(&mut app);
+        legacy.repeater_options = None;
+        apply_project(&mut app, &legacy, true);
+        assert!(app.repeater.update_cl);
+        assert_eq!(app.rops.follow, crate::repeater_ops::FollowMode::default(),);
+        assert!(!app.rops.process_cookies);
+
+        app.repeater.update_cl = false;
+        app.rops.follow = crate::repeater_ops::FollowMode::Always;
+        app.rops.process_cookies = true;
+        let current = project_snapshot(&mut app);
+        let reset = crate::project::with_default_settings(&current);
+        assert!(reset.repeater_options.is_none());
+        apply_project(&mut app, &reset, false);
+        assert!(app.repeater.update_cl);
+        assert_eq!(app.rops.follow, crate::repeater_ops::FollowMode::default(),);
+        assert!(!app.rops.process_cookies);
+    }
+
+    /// #802: the three Repeater protocol flags survive a save and a restore,
+    /// and an older project (no repeater options) puts them back to the
+    /// defaults.
+    #[test]
+    fn repeater_protocol_flags_round_trip_and_reset() {
+        let mut app = crate::App::new(net::Shared::in_memory());
+        assert!(!app.rops.h2_alpn_override);
+        assert!(app.rops.normalize_line_endings);
+        assert!(!app.rops.enforce_protocol_in_redirections);
+        app.rops.h2_alpn_override = true;
+        app.rops.normalize_line_endings = false;
+        app.rops.enforce_protocol_in_redirections = true;
+        let saved = project_snapshot(&mut app);
+
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &saved, false);
+        assert!(fresh.rops.h2_alpn_override);
+        assert!(!fresh.rops.normalize_line_endings);
+        assert!(fresh.rops.enforce_protocol_in_redirections);
+
+        let mut legacy = saved.clone();
+        legacy.repeater_options = None;
+        apply_project(&mut fresh, &legacy, false);
+        assert!(!fresh.rops.h2_alpn_override);
+        assert!(fresh.rops.normalize_line_endings);
+        assert!(!fresh.rops.enforce_protocol_in_redirections);
+    }
+
+    /// Issue #518: saved Intruder rows whose target no longer parses are
+    /// left out with a log line, the same as an unparseable template.
+    #[test]
+    fn unparseable_intruder_target_logs_skipped_results() {
+        use std::sync::Arc;
+        use webprobe_core::intruder::AttackType;
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let run = webprobe_core::intruder_run::RunState::restored(
+            webprobe_core::intruder::Template::parse("GET /?p=§1§ HTTP/1.1\r\n\r\n").unwrap(),
+            AttackType::Sniper,
+            ("h.test".into(), 80, false),
+            Default::default(),
+            Vec::new(),
+        );
+        run.rows
+            .lock()
+            .push(Arc::new(webprobe_core::intruder_run::ResultRow {
+                number: 1,
+                payloads: vec![Some("x".into())],
+                status: "200".into(),
+                length: 21,
+                ms: 5,
+                error: false,
+                attempts: 1,
+                request: b"GET /?p=x HTTP/1.1\r\n\r\n".to_vec(),
+                response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
+                matches: vec![true],
+                extracts: vec![None],
+                reflected: vec![false],
+            }));
+        app.intr.x.run = Some(run);
+        app.intr.target = "http://h.test:80".into();
+        app.intr.req = "GET /?p=§1§ HTTP/1.1\r\n\r\n".into();
+        let mut data = project_snapshot(&mut app);
+        assert!(
+            !data.intruder.results.is_empty(),
+            "the finished attack's row was saved"
+        );
+        data.editors.intruder_target = "http://".into();
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &data, true);
+        assert!(
+            fresh.intr.x.run.is_none(),
+            "an unparseable target does not restore the rows"
+        );
+        let logged = fresh.shared.events.lock().iter().any(|line| {
+            line.contains("Saved Intruder results not restored") && line.contains("http://")
+        });
+        assert!(logged, "the skip is written to the event log");
+    }
+
+    /// Issue #518: a binary request in a Repeater tab's < > history survives
+    /// a save and comes back as the exact bytes, not the lossy U+FFFD text.
+    #[test]
+    fn binary_repeater_history_preserves_raw_bytes() {
+        let body = [0x00, 0xff, 0xfe, 0x41];
+        let head = "POST /issue-518-hist HTTP/1.1\r\nHost: h.test\r\n\r\n";
+        let raw = [head.as_bytes(), &body].concat();
+        webprobe_core::util::remember_binary_body(&raw);
+        let text = String::from_utf8_lossy(&raw).into_owned();
+        assert!(text.contains('\u{fffd}'));
+
+        let mut app = crate::App::new(net::Shared::in_memory());
+        app.shared.repeaters.lock().clear();
+        app.shared.repeaters.lock().push(net::RepTab {
+            id: 1,
+            name: "tab".into(),
+            host: "h.test".into(),
+            port: 80,
+            https: false,
+            request: "GET /live HTTP/1.1\r\nHost: h.test\r\n\r\n".into(),
+            response: None,
+            result_line: String::new(),
+            history: vec![net::RepHistoryEntry {
+                request: text.clone(),
+                response: Some(b"HTTP/1.1 200 OK\r\n\r\n".to_vec()),
+                status: "200".into(),
+                request_body: None,
+            }],
+            hist_pos: 1,
+            response_sources: Vec::new(),
+            ws: None,
+        });
+        let data = project_snapshot(&mut app);
+        let saved = data.repeaters[0].history[0]
+            .request_body_b64
+            .as_deref()
+            .and_then(|b| webprobe_core::util::b64_decode(b).ok());
+        assert_eq!(saved.as_deref(), Some(body.as_slice()));
+
+        // A second body with the same lossy text takes the registry slot,
+        // as a restart would have emptied it.
+        let other = [head.as_bytes(), &[0x00, 0xfd, 0xfc, 0x41]].concat();
+        assert_eq!(String::from_utf8_lossy(&other), text);
+        webprobe_core::util::remember_binary_body(&other);
+        assert_eq!(
+            webprobe_core::util::restore_binary_body(text.as_bytes()),
+            other
+        );
+
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &data, true);
+        {
+            let mut reps = fresh.shared.repeaters.lock();
+            let req = reps[0].history[0].request.clone();
+            reps[0].request = req;
+            reps[0].hist_pos = 0;
+        }
+        let (id, req) = {
+            let reps = fresh.shared.repeaters.lock();
+            (reps[0].id, reps[0].request.clone())
+        };
+        fresh.repeater.sync_body(id, &req);
+        assert_eq!(fresh.repeater.wire(id, &req), raw);
+        assert_eq!(
+            webprobe_core::util::restore_binary_body(req.as_bytes()),
+            raw
+        );
+    }
+
+    /// CodeRabbit review of #511: two history entries can read the same
+    /// lossy text and hold different binary bodies; a save must keep each
+    /// entry's own bytes, and the selected entry must replay its own, not
+    /// the other's.
+    #[test]
+    fn colliding_history_bodies_keep_their_own_bytes() {
+        let head = "POST /collide HTTP/1.1\r\nHost: h.test\r\n\r\n";
+        let raw1 = [head.as_bytes(), &[0x00, 0xff, 0xfe, 0x41]].concat();
+        let raw2 = [head.as_bytes(), &[0x00, 0xfd, 0xfc, 0x41]].concat();
+        let text = String::from_utf8_lossy(&raw1).into_owned();
+        assert_eq!(String::from_utf8_lossy(&raw2), text);
+        assert!(text.contains('\u{fffd}'));
+
+        let mut app = crate::App::new(net::Shared::in_memory());
+        app.shared.repeaters.lock().clear();
+        app.shared.repeaters.lock().push(net::RepTab {
+            id: 1,
+            name: "tab".into(),
+            host: "h.test".into(),
+            port: 80,
+            https: false,
+            request: "GET /live HTTP/1.1\r\nHost: h.test\r\n\r\n".into(),
+            response: None,
+            result_line: String::new(),
+            history: vec![
+                net::RepHistoryEntry {
+                    request: text.clone(),
+                    response: None,
+                    status: "200".into(),
+                    request_body: Some(raw1[head.len()..].to_vec()),
+                },
+                net::RepHistoryEntry {
+                    request: text.clone(),
+                    response: None,
+                    status: "201".into(),
+                    request_body: Some(raw2[head.len()..].to_vec()),
+                },
+            ],
+            hist_pos: 2,
+            response_sources: Vec::new(),
+            ws: None,
+        });
+        let data = project_snapshot(&mut app);
+        let saved: Vec<Option<Vec<u8>>> = data.repeaters[0]
+            .history
+            .iter()
+            .map(|h| {
+                h.request_body_b64
+                    .as_deref()
+                    .and_then(|b| webprobe_core::util::b64_decode(b).ok())
+            })
+            .collect();
+        assert_eq!(saved[0].as_deref(), Some(&raw1[head.len()..]));
+        assert_eq!(saved[1].as_deref(), Some(&raw2[head.len()..]));
+
+        // On restore each entry still holds its own bytes, and selecting
+        // an entry (what the < > buttons do) sends exactly those.
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &data, true);
+        let (id, bodies) = {
+            let reps = fresh.shared.repeaters.lock();
+            (
+                reps[0].id,
+                [
+                    reps[0].history[0].request_body.clone(),
+                    reps[0].history[1].request_body.clone(),
+                ],
+            )
+        };
+        assert_eq!(bodies[0].as_deref(), Some(&raw1[head.len()..]));
+        assert_eq!(bodies[1].as_deref(), Some(&raw2[head.len()..]));
+        for (entry, raw) in bodies.iter().zip([&raw1, &raw2]) {
+            fresh.repeater.bodies.insert(id, entry.clone().unwrap());
+            fresh.repeater.sync_body(id, &text);
+            assert_eq!(fresh.repeater.wire(id, &text), *raw);
+        }
+    }
+
+    /// Issue #518: editing Grep - Match after an attack finishes must not
+    /// relabel the restored rows. The editor settings stay editable.
+    #[test]
+    fn edited_intruder_grep_settings_do_not_relabel_restored_rows() {
+        use std::sync::Arc;
+        use webprobe_core::intruder::AttackType;
+        use webprobe_core::intruder_run::{AttackSettings, result_columns};
+        let mut captured = AttackSettings::default();
+        captured.grep_match.enabled = true;
+        captured.grep_match.items = vec!["error".into()];
+        let mut editor = AttackSettings::default();
+        editor.grep_match.enabled = true;
+        editor.grep_match.items = vec!["welcome".into()];
+
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let run = webprobe_core::intruder_run::RunState::restored(
+            webprobe_core::intruder::Template::parse("GET /?p=§1§ HTTP/1.1\r\n\r\n").unwrap(),
+            AttackType::Sniper,
+            ("h.test".into(), 80, false),
+            captured.clone(),
+            Vec::new(),
+        );
+        run.rows
+            .lock()
+            .push(Arc::new(webprobe_core::intruder_run::ResultRow {
+                number: 1,
+                payloads: vec![Some("x".into())],
+                status: "200".into(),
+                length: 21,
+                ms: 5,
+                error: false,
+                attempts: 1,
+                request: b"GET /?p=x HTTP/1.1\r\n\r\n".to_vec(),
+                response: Some(b"HTTP/1.1 200 OK\r\n\r\nerror".to_vec()),
+                matches: vec![true],
+                extracts: Vec::new(),
+                reflected: Vec::new(),
+            }));
+        app.intr.x.run = Some(run);
+        app.intr.x.settings = editor.clone();
+        app.intr.target = "http://h.test:80".into();
+        app.intr.req = "GET /?p=§1§ HTTP/1.1\r\n\r\n".into();
+
+        let data = project_snapshot(&mut app);
+        assert_eq!(
+            data.intruder
+                .run_settings
+                .as_ref()
+                .map(|s| s.grep_match.items.clone()),
+            Some(vec!["error".into()])
+        );
+        assert_eq!(
+            data.intruder
+                .settings
+                .as_ref()
+                .map(|s| s.grep_match.items.clone()),
+            Some(vec!["welcome".into()])
+        );
+
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        fresh.intr.x.settings.grep_match.items = vec!["nope".into()];
+        apply_project(&mut fresh, &data, true);
+        assert_eq!(fresh.intr.x.settings.grep_match.items, ["welcome"]);
+        let restored = fresh
+            .intr
+            .x
+            .run
+            .as_ref()
+            .expect("saved attack results restored");
+        assert_eq!(restored.settings.grep_match.items, ["error"]);
+        let cols = result_columns(restored.sets, &restored.settings);
+        let cells = restored.snapshot_rows()[0].cells(restored.sets, &restored.settings);
+        let at = cols
+            .iter()
+            .position(|c| c == "error")
+            .expect("error column");
+        assert_eq!(cells[at], "1");
+        assert!(!cols.iter().any(|c| c == "welcome"));
+
+        // An older file has no captured settings: rows use the editor's.
+        let mut older = data.clone();
+        older.intruder.run_settings = None;
+        let mut legacy = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut legacy, &older, true);
+        let legacy_run = legacy.intr.x.run.as_ref().expect("rows still restore");
+        assert_eq!(legacy_run.settings.grep_match.items, ["welcome"]);
+        let legacy_cols = result_columns(legacy_run.sets, &legacy_run.settings);
+        assert!(legacy_cols.iter().any(|c| c == "welcome"));
+        assert!(!legacy_cols.iter().any(|c| c == "error"));
+    }
+
+    /// Issue #506: the Settings page's client TLS certificate list survives
+    /// a save/restore round trip, order and PEMs intact.
+    #[test]
+    fn client_certificate_list_round_trips() {
+        use webprobe_core::net::ClientCertRule;
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        // #571: keys are saved only when the project opts in.
+        app.shared
+            .egress
+            .embed_client_keys
+            .store(true, Ordering::SeqCst);
+        *app.shared.egress.client_certs.lock() = vec![
+            ClientCertRule {
+                host_pattern: "*.mtls.test".into(),
+                cert_pem: cert_pem.clone(),
+                key_pem: key_pem.clone(),
+                ..Default::default()
+            },
+            ClientCertRule {
+                host_pattern: "exact.mtls.test".into(),
+                cert_pem: cert_pem.clone(),
+                key_pem: String::new(),
+                ..Default::default()
+            },
+        ];
+        let data = project_snapshot(&mut app);
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &data, true);
+        let certs = fresh.shared.egress.client_certs.lock().clone();
+        assert_eq!(certs.len(), 2);
+        assert_eq!(certs[0].host_pattern, "*.mtls.test");
+        assert_eq!(certs[0].cert_pem, cert_pem);
+        assert_eq!(certs[0].key_pem, key_pem);
+        assert_eq!(certs[1].host_pattern, "exact.mtls.test");
+        assert!(certs[1].key_pem.is_empty(), "no key file: key in the cert");
+        // And a settings-only restore clears the list with the page's own
+        // defaults (Network section owns the certificates).
+        let mut app2 = crate::App::new(net::Shared::in_memory());
+        app2.shared.egress.client_certs.lock().push(ClientCertRule {
+            host_pattern: "x.test".into(),
+            cert_pem: cert_pem.clone(),
+            key_pem: key_pem.clone(),
+            ..Default::default()
+        });
+        let snap = crate::settings_dialog::snapshot(&mut app2).unwrap();
+        let defaults = project::with_section_defaults(&snap, project::SettingsSection::Network);
+        assert!(defaults.proxy.client_certificates.is_empty());
+    }
+
+    /// Issue #571: by default a project saves the key's file path and not the
+    /// key; the key comes back from the file. With the opt-in it is embedded,
+    /// and a project from before (a key in the file, no opt-in) still loads.
+    /// Throwaway keys only: generated by the test's own CA.
+    #[test]
+    fn client_certificate_keys_stay_out_of_the_project_by_default() {
+        use webprobe_core::net::ClientCertRule;
+        let dir = std::env::temp_dir().join(format!(
+            "wp-571-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        let key_file = dir.join("client.key");
+        std::fs::write(&key_file, &key_pem).unwrap();
+        let key_path = key_file.to_str().unwrap().to_string();
+        *app.shared.egress.client_certs.lock() = vec![ClientCertRule {
+            host_pattern: "mtls.test".into(),
+            cert_pem: cert_pem.clone(),
+            key_pem: key_pem.clone(),
+            cert_path: "/somewhere/client.pem".into(),
+            key_path: key_path.clone(),
+            key_from_project_path: false,
+            key_keychain: String::new(),
+        }];
+
+        // Default: no key in the saved text, the paths are there.
+        assert!(!app.shared.egress.embed_client_keys.load(Ordering::SeqCst));
+        let data = project_snapshot(&mut app);
+        let text = serde_json::to_string(&data).unwrap();
+        assert!(!text.contains("PRIVATE KEY"), "key text in the project");
+        assert!(data.proxy.client_certificates[0].key_pem.is_empty());
+        assert_eq!(data.proxy.client_certificates[0].key_path, key_path);
+        assert!(!data.proxy.embed_client_keys);
+        assert!(project::client_certificate_notes(&data).is_empty());
+
+        // Opening it reads the key from the file again.
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &data, true);
+        assert_eq!(fresh.shared.egress.client_certs.lock()[0].key_pem, key_pem);
+
+        // The key file is gone: the rule has no key and the user is told.
+        std::fs::remove_file(&key_file).unwrap();
+        let notes = project::client_certificate_notes(&data);
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("mtls.test"));
+        let mut gone = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut gone, &data, true);
+        assert!(gone.shared.egress.client_certs.lock()[0].key_pem.is_empty());
+
+        // Opt in: the key is embedded and the project holds it.
+        app.shared
+            .egress
+            .embed_client_keys
+            .store(true, Ordering::SeqCst);
+        let embedded = project_snapshot(&mut app);
+        assert!(embedded.proxy.embed_client_keys);
+        assert_eq!(embedded.proxy.client_certificates[0].key_pem, key_pem);
+        assert!(project::client_certificate_notes(&embedded).is_empty());
+        let mut opted = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut opted, &embedded, true);
+        assert!(opted.shared.egress.embed_client_keys.load(Ordering::SeqCst));
+        assert_eq!(opted.shared.egress.client_certs.lock()[0].key_pem, key_pem);
+
+        // A project from before: a cleartext key, no opt-in, no paths. It
+        // still loads and works, with one warning about the cleartext key.
+        let mut old = embedded.clone();
+        old.proxy.embed_client_keys = false;
+        old.proxy.client_certificates[0].key_path.clear();
+        old.proxy.client_certificates[0].cert_path.clear();
+        let notes = project::client_certificate_notes(&old);
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("cleartext"));
+        let mut loaded = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut loaded, &old, true);
+        assert_eq!(loaded.shared.egress.client_certs.lock()[0].key_pem, key_pem);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #698 b: opening someone else's project and saving it again must not
+    /// copy a local key file into the saved project. A key re-read from a
+    /// path the project named is never re-embedded, opt-in or not; the
+    /// saved entry keeps the path, so the key loads again on the machine
+    /// that has the file. A key the project itself carried round-trips.
+    #[test]
+    fn a_project_named_key_file_is_not_reembedded_on_save() {
+        let dir = std::env::temp_dir().join(format!(
+            "wp-698b-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        let key_file = dir.join("client.key");
+        std::fs::write(&key_file, &key_pem).unwrap();
+        let key_path = key_file.to_str().unwrap().to_string();
+
+        // The incoming project: one entry naming the local key file, one
+        // carrying its own key, opt-in on.
+        let mut data = project_snapshot(&mut app);
+        data.proxy.embed_client_keys = true;
+        data.proxy.client_certificates = vec![
+            project::ProjectClientCertificate {
+                host: "named.test".into(),
+                certificate_pem: cert_pem.clone(),
+                key_pem: String::new(),
+                cert_path: String::new(),
+                key_path: key_path.clone(),
+                key_keychain: String::new(),
+            },
+            project::ProjectClientCertificate {
+                host: "own.test".into(),
+                certificate_pem: cert_pem.clone(),
+                key_pem: key_pem.clone(),
+                cert_path: String::new(),
+                key_path: String::new(),
+                key_keychain: String::new(),
+            },
+        ];
+        let mut opened = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut opened, &data, true);
+        assert_eq!(
+            opened.shared.egress.client_certs.lock()[0].key_pem,
+            key_pem,
+            "the named file is read on open"
+        );
+
+        // Saving the opened project embeds nothing the file named.
+        let saved = project_snapshot(&mut opened);
+        assert!(saved.proxy.embed_client_keys);
+        let named = &saved.proxy.client_certificates[0];
+        assert!(
+            named.key_pem.is_empty(),
+            "a project-named key file was embedded"
+        );
+        assert!(!crate::project::has_private_key(&named.certificate_pem));
+        assert_eq!(named.key_path, key_path);
+        let own = &saved.proxy.client_certificates[1];
+        assert_eq!(
+            own.key_pem, key_pem,
+            "the project's own key must round-trip"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #698 j: saving a project whose written snapshot holds client
+    /// certificate keys raises the cleartext-keys warning (#698 f: from
+    /// the snapshot, not the toggle), and the saved file round trips
+    /// through disk - opening it brings the keys back.
+    #[test]
+    fn the_keys_save_warning_fires_and_the_saved_file_round_trips() {
+        let dir = std::env::temp_dir().join(format!(
+            "wp-698j-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("saved.burp");
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        app.shared
+            .egress
+            .client_certs
+            .lock()
+            .push(net::ClientCertRule {
+                host_pattern: "mtls.test".into(),
+                cert_pem: cert_pem.clone(),
+                key_pem: key_pem.clone(),
+                ..Default::default()
+            });
+        app.shared
+            .egress
+            .embed_client_keys
+            .store(true, Ordering::SeqCst);
+        app.proj.path = path.to_str().unwrap().to_string();
+        let _ = webprobe_core::notice::take_queued();
+        save_project(&mut app, true).unwrap();
+        let notices = webprobe_core::notice::take_queued();
+        assert!(
+            notices
+                .iter()
+                .any(|(level, text)| *level == webprobe_core::notice::Level::Warn
+                    && text.contains("private keys as cleartext")),
+            "save warning not raised: {notices:?}"
+        );
+        // The file on disk holds the key, and opening it brings it back.
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(text.contains("PRIVATE KEY"), "key not in the saved file");
+        let loaded = project::load(&path).unwrap();
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &loaded, true);
+        assert_eq!(fresh.shared.egress.client_certs.lock()[0].key_pem, key_pem);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #690: a keychain-backed rule saves the keychain reference, never
+    /// the secret, opt-in or not; opening the project resolves the
+    /// reference through the machine's key store.
+    #[test]
+    fn a_keychain_backed_key_saves_the_reference_not_the_secret() {
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        let reference =
+            webprobe_core::keystore::new_client_cert_key_reference("kc.test", &cert_pem).unwrap();
+        webprobe_core::keystore::key_store()
+            .set(&reference, &key_pem)
+            .unwrap();
+        app.shared
+            .egress
+            .embed_client_keys
+            .store(true, Ordering::SeqCst);
+        app.shared
+            .egress
+            .client_certs
+            .lock()
+            .push(net::ClientCertRule {
+                host_pattern: "kc.test".into(),
+                cert_pem: cert_pem.clone(),
+                key_pem: key_pem.clone(),
+                key_keychain: reference.clone(),
+                ..Default::default()
+            });
+        let data = project_snapshot(&mut app);
+        let entry = &data.proxy.client_certificates[0];
+        assert_eq!(entry.key_keychain, reference);
+        assert!(entry.key_pem.is_empty(), "keychain-backed key embedded");
+        assert!(!crate::project::has_private_key(&entry.certificate_pem));
+        let text = serde_json::to_string(&data).unwrap();
+        assert!(!text.contains("PRIVATE KEY"), "secret in the project text");
+        // Opening the saved text resolves the reference through the store
+        // again (#1025: the text, re-parsed, not the in-memory snapshot).
+        let reparsed: project::ProjectData = serde_json::from_str(&text).unwrap();
+        assert_eq!(
+            reparsed.proxy.client_certificates[0].key_keychain,
+            reference
+        );
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &reparsed, true);
+        assert_eq!(fresh.shared.egress.client_certs.lock()[0].key_pem, key_pem);
+    }
+
+    /// Issue #571, the combined file: a certificate file that also holds the
+    /// key. Without the opt-in the saved project has no private key block,
+    /// and reopening reads the key back from the certificate path. Throwaway
+    /// keys only.
+    #[test]
+    fn a_combined_certificate_and_key_file_does_not_leak_the_key() {
+        let dir = std::env::temp_dir().join(format!(
+            "wp-571b-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        let combined = format!("{cert_pem}\n{key_pem}");
+        assert!(crate::project::has_private_key(&combined));
+        let file = dir.join("both.pem");
+        std::fs::write(&file, &combined).unwrap();
+        let rule = net::ClientCertRule::from_files("mtls.test", file.to_str().unwrap(), "", "")
+            .expect("a combined file loads");
+        assert!(rule.key_pem.is_empty() && rule.key_path.is_empty());
+        assert!(crate::project::has_private_key(&rule.cert_pem));
+        *app.shared.egress.client_certs.lock() = vec![rule];
+
+        // Default: the saved project has no private key block anywhere.
+        let data = project_snapshot(&mut app);
+        let text = serde_json::to_string(&data).unwrap();
+        assert!(!text.contains("PRIVATE KEY"), "key text in the project");
+        let saved = &data.proxy.client_certificates[0];
+        assert!(saved.certificate_pem.contains("BEGIN CERTIFICATE"));
+        assert_eq!(saved.cert_path, file.to_str().unwrap());
+        assert!(project::client_certificate_notes(&data).is_empty());
+
+        // Reopening reads the key back from the certificate path.
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &data, true);
+        let back = fresh.shared.egress.client_certs.lock()[0].cert_pem.clone();
+        assert_eq!(back, combined);
+        assert!(webprobe_core::tls::client_identity(&back, "").is_ok());
+
+        // The file is gone: no key, and the user is told.
+        std::fs::remove_file(&file).unwrap();
+        let notes = project::client_certificate_notes(&data);
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("mtls.test"));
+
+        // Opt-in embeds the whole text.
+        app.shared
+            .egress
+            .embed_client_keys
+            .store(true, Ordering::SeqCst);
+        let embedded = project_snapshot(&mut app);
+        assert!(crate::project::has_private_key(
+            &embedded.proxy.client_certificates[0].certificate_pem
+        ));
+
+        // A project from before: the key in the certificate text, no path.
+        let mut old = embedded.clone();
+        old.proxy.embed_client_keys = false;
+        old.proxy.client_certificates[0].cert_path.clear();
+        let notes = project::client_certificate_notes(&old);
+        assert_eq!(notes.len(), 1);
+        assert!(notes[0].contains("cleartext"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// #690: the add-certificate keychain option moves the key into the
+    /// key store, marks the rule with the reference and drops the file
+    /// path; the saved project then carries the reference, not the secret.
+    #[test]
+    fn add_certificate_keychain_option_moves_the_key_to_the_store() {
+        let app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        let mut rule = net::ClientCertRule {
+            host_pattern: "mtls.test".into(),
+            cert_pem,
+            key_pem: key_pem.clone(),
+            cert_path: "/c/cert.pem".into(),
+            key_path: "/c/key.pem".into(),
+            key_from_project_path: false,
+            key_keychain: String::new(),
+        };
+        crate::tools::move_rule_key_to_key_store(&mut rule).unwrap();
+        assert!(rule.key_path.is_empty());
+        assert!(webprobe_core::keystore::client_cert_key_reference_matches(
+            &rule.key_keychain,
+            "mtls.test",
+            &rule.cert_pem
+        ));
+        // The store holds the secret; the in-memory rule keeps its copy.
+        assert_eq!(
+            webprobe_core::keystore::key_store()
+                .get(&rule.key_keychain)
+                .as_deref(),
+            Some(key_pem.as_str())
+        );
+        assert_eq!(rule.key_pem, key_pem);
+    }
+
+    /// #1021: a combined PEM (certificate and key in one file) is split:
+    /// the key goes to the store, the rule keeps only the certificate, and
+    /// a saved project carries neither key block nor secret.
+    #[test]
+    fn a_combined_pem_moves_its_key_to_the_store() {
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        let mut rule = net::ClientCertRule {
+            host_pattern: "combined.test".into(),
+            cert_pem: format!("{cert_pem}\n{key_pem}"),
+            cert_path: "/c/combined.pem".into(),
+            ..Default::default()
+        };
+        crate::tools::move_rule_key_to_key_store(&mut rule).unwrap();
+        assert!(!crate::project::has_private_key(&rule.cert_pem));
+        assert!(crate::project::has_private_key(&rule.key_pem));
+        let stored = webprobe_core::keystore::key_store()
+            .get(&rule.key_keychain)
+            .expect("key stored");
+        assert!(crate::tls::client_identity(&rule.cert_pem, &stored).is_ok());
+        app.shared.egress.client_certs.lock().push(rule.clone());
+        let data = project_snapshot(&mut app);
+        let text = serde_json::to_string(&data).unwrap();
+        assert!(!text.contains("PRIVATE KEY"), "secret in the project text");
+        let reparsed: project::ProjectData = serde_json::from_str(&text).unwrap();
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &reparsed, false);
+        let back = fresh.shared.egress.client_certs.lock()[0].clone();
+        assert!(crate::tls::client_identity(&back.cert_pem, &back.key_pem).is_ok());
+        // An entry with no key at all is refused.
+        let mut keyless = net::ClientCertRule {
+            host_pattern: "nokey.test".into(),
+            cert_pem,
+            ..Default::default()
+        };
+        assert_eq!(
+            crate::tools::move_rule_key_to_key_store(&mut keyless),
+            Err(webprobe_core::keystore::KeyStoreError::NoSecret)
+        );
+    }
+
+    /// #690: a PKCS#12 archive's key moves to the key store, so the project
+    /// opens again with the archive gone and no password asked: the saved
+    /// file carries the certificate and the reference, never the key or the
+    /// archive password.
+    #[test]
+    fn a_pkcs12_key_in_the_store_reopens_without_the_archive_or_its_password() {
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let dir = std::env::temp_dir().join(format!("wp-690-p12-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        // The key and certificate come from openssl itself, as in the engine's
+        // PKCS#12 test: an older openssl (CI's) cannot read every PKCS#8 shape
+        // the CA helper writes.
+        let openssl = |args: &[&str]| {
+            let out = std::process::Command::new("openssl")
+                .current_dir(&dir)
+                .args(args)
+                .output()
+                .expect("openssl runs");
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        };
+        openssl(&[
+            "req",
+            "-x509",
+            "-newkey",
+            "rsa:2048",
+            "-sha256",
+            "-nodes",
+            "-keyout",
+            "key.pem",
+            "-out",
+            "cert.pem",
+            "-days",
+            "1",
+            "-subj",
+            "/CN=p12.test",
+        ]);
+        openssl(&[
+            "pkcs12",
+            "-export",
+            "-inkey",
+            "key.pem",
+            "-in",
+            "cert.pem",
+            "-out",
+            "client.p12",
+            "-passout",
+            "pass:p12-archive-pass",
+        ]);
+        let p12 = dir.join("client.p12");
+        let mut rule = net::ClientCertRule::from_files(
+            "p12.test",
+            p12.to_str().unwrap(),
+            "",
+            "p12-archive-pass",
+        )
+        .unwrap();
+        crate::tools::move_rule_key_to_key_store(&mut rule).unwrap();
+        app.shared.egress.client_certs.lock().push(rule);
+        let text = serde_json::to_string(&project_snapshot(&mut app)).unwrap();
+        assert!(!text.contains("PRIVATE KEY"), "key in the project text");
+        assert!(
+            !text.contains("p12-archive-pass"),
+            "password in the project text"
+        );
+        // The archive is gone; the store still has the key.
+        std::fs::remove_dir_all(&dir).unwrap();
+        let reparsed: project::ProjectData = serde_json::from_str(&text).unwrap();
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &reparsed, false);
+        let back = fresh.shared.egress.client_certs.lock()[0].clone();
+        assert_eq!(back.host_pattern, "p12.test");
+        assert!(crate::tls::client_identity(&back.cert_pem, &back.key_pem).is_ok());
+    }
+
+    /// #886 items 5 and 7: a reset that left the rules in place (another
+    /// page's) adds no copy of a kept rule, and a key the user picked stays
+    /// user-picked after the reset re-read it.
+    #[test]
+    fn restoring_kept_keys_adds_no_copy_and_keeps_the_key_source() {
+        let app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        {
+            let mut rules = app.shared.egress.client_certs.lock();
+            rules.push(net::ClientCertRule {
+                host_pattern: "p12.test".into(),
+                cert_pem: cert_pem.clone(),
+                key_pem: key_pem.clone(),
+                cert_path: "/c/client.p12".into(),
+                ..Default::default()
+            });
+            rules.push(net::ClientCertRule {
+                host_pattern: "picked.test".into(),
+                cert_pem: cert_pem.clone(),
+                key_pem: key_pem.clone(),
+                key_path: "/c/picked-key.pem".into(),
+                key_from_project_path: false,
+                ..Default::default()
+            });
+        }
+        let (other_cert, _) = app.shared.mitm.client_certificate("other").unwrap();
+        {
+            let mut rules = app.shared.egress.client_certs.lock();
+            // #1107 review: a user-picked certificate file that carries its key.
+            rules.push(net::ClientCertRule {
+                host_pattern: "both.test".into(),
+                cert_pem: format!("{cert_pem}\n{key_pem}"),
+                cert_path: "/c/both.pem".into(),
+                ..Default::default()
+            });
+            // Same host and key path, another certificate, from the project.
+            rules.push(net::ClientCertRule {
+                host_pattern: "picked.test".into(),
+                cert_pem: other_cert.clone(),
+                key_pem: key_pem.clone(),
+                key_path: "/c/picked-key.pem".into(),
+                key_from_project_path: true,
+                ..Default::default()
+            });
+        }
+        let kept = crate::project_io::keep_unrecoverable_client_keys(&app);
+        // The reset re-read the picked keys through the project path.
+        app.shared.egress.client_certs.lock()[1].key_from_project_path = true;
+        app.shared.egress.client_certs.lock()[2].key_from_project_path = true;
+        for _ in 0..2 {
+            let again = crate::project_io::keep_unrecoverable_client_keys(&app);
+            assert_eq!(crate::project_io::restore_kept_client_keys(&app, again), 0);
+        }
+        assert_eq!(crate::project_io::restore_kept_client_keys(&app, kept), 0);
+        let rules = app.shared.egress.client_certs.lock();
+        assert_eq!(rules.len(), 4, "no copies after repeated resets");
+        assert!(
+            !rules[1].key_from_project_path,
+            "the picked key stays user-picked"
+        );
+        assert!(
+            !rules[2].key_from_project_path,
+            "a picked certificate file with its key stays user-picked"
+        );
+        assert!(
+            rules[3].key_from_project_path,
+            "another certificate with the same host and key path stays the project's"
+        );
+    }
+
+    /// #1024: a keychain-backed rule survives a settings reset with its
+    /// reference, and putting it back never replaces a keyless rule for the
+    /// same host that has another certificate (#1107 review).
+    #[test]
+    fn restore_defaults_keeps_a_keychain_rule_and_other_certificates() {
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        let (other_cert, _) = app.shared.mitm.client_certificate("other").unwrap();
+        let reference = "keychain:client-cert-key/kc.test/ab/cd".to_string();
+        app.shared
+            .egress
+            .client_certs
+            .lock()
+            .push(net::ClientCertRule {
+                host_pattern: "kc.test".into(),
+                cert_pem: cert_pem.clone(),
+                key_pem: key_pem.clone(),
+                key_keychain: reference.clone(),
+                ..Default::default()
+            });
+        let kept = crate::project_io::keep_unrecoverable_client_keys(&app);
+        assert_eq!(kept.len(), 1);
+        let current = crate::project_io::project_snapshot(&mut app);
+        let reset = crate::project::with_section_defaults(
+            &current,
+            crate::project::SettingsSection::Network,
+        );
+        crate::project_io::apply_project(&mut app, &reset, false);
+        // A keyless rule for the same host with another certificate, as a
+        // config file installs.
+        app.shared
+            .egress
+            .client_certs
+            .lock()
+            .push(net::ClientCertRule {
+                host_pattern: "KC.test".into(),
+                cert_pem: other_cert.clone(),
+                ..Default::default()
+            });
+        assert_eq!(crate::project_io::restore_kept_client_keys(&app, kept), 1);
+        let rules = app.shared.egress.client_certs.lock();
+        assert_eq!(rules.len(), 2, "{} rules", rules.len());
+        assert!(
+            rules.iter().any(|r| r.cert_pem == other_cert),
+            "the other certificate stays"
+        );
+        let back = rules.iter().find(|r| r.cert_pem == cert_pem).unwrap();
+        assert_eq!(back.key_keychain, reference);
+        assert!(!back.key_pem.is_empty());
+    }
+
+    /// #1112: a reset publishes the certificate list with the kept rules
+    /// already in it: a connection looking the host up while resets run
+    /// always finds the kept key.
+    #[test]
+    fn a_reset_never_publishes_the_list_without_the_kept_keys() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        // No file to come back from: kept across a reset.
+        app.shared
+            .egress
+            .client_certs
+            .lock()
+            .push(net::ClientCertRule {
+                host_pattern: "kept.test".into(),
+                cert_pem,
+                key_pem,
+                ..Default::default()
+            });
+        let stop = std::sync::Arc::new(AtomicBool::new(false));
+        let (looks, misses) = (
+            std::sync::Arc::new(AtomicUsize::new(0)),
+            std::sync::Arc::new(AtomicUsize::new(0)),
+        );
+        let looking = std::sync::Arc::new(AtomicBool::new(false));
+        let reader = {
+            let (shared, stop, looks, misses, looking) = (
+                app.shared.clone(),
+                stop.clone(),
+                looks.clone(),
+                misses.clone(),
+                looking.clone(),
+            );
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::SeqCst) {
+                    looking.store(true, Ordering::SeqCst);
+                    let rule = net::client_cert_rule_for(&shared, "kept.test");
+                    looking.store(false, Ordering::SeqCst);
+                    if rule.is_none_or(|r| r.key_pem.is_empty()) {
+                        misses.fetch_add(1, Ordering::SeqCst);
+                    }
+                    looks.fetch_add(1, Ordering::SeqCst);
+                }
+            })
+        };
+        // Review: every reset holds its window open until the reader is in a
+        // lookup, so each window is sampled (with the gate the lookup waits
+        // for the reset; without it, it runs and sees the reset list).
+        let reader_in_a_lookup = || {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+            while !looking.load(Ordering::SeqCst) {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the reader never looked"
+                );
+                std::thread::yield_now();
+            }
+        };
+        for _ in 0..25 {
+            let n = crate::project_io::reset_keeping_client_keys(&mut app, |app| {
+                let current = crate::project_io::project_snapshot(app);
+                let reset = crate::project::with_section_defaults(
+                    &current,
+                    crate::project::SettingsSection::Network,
+                );
+                crate::project_io::apply_project(app, &reset, false);
+                reader_in_a_lookup();
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                Ok(())
+            })
+            .unwrap();
+            assert_eq!(n, 1, "the key is put back each time");
+        }
+        stop.store(true, Ordering::SeqCst);
+        reader.join().unwrap();
+        assert!(looks.load(Ordering::SeqCst) > 0);
+        assert_eq!(
+            misses.load(Ordering::SeqCst),
+            0,
+            "a lookup saw the list without the kept key"
+        );
+    }
+
+    /// #698 c: Restore defaults keeps the in-memory client-certificate keys
+    /// that have no file to come back from (PKCS#12 archives, legacy
+    /// file-less entries); keys that reload from a file are not kept.
+    #[test]
+    fn restore_defaults_keeps_unrecoverable_client_keys() {
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        let rule = |host: &str, cert_path: &str, key_path: &str| net::ClientCertRule {
+            host_pattern: host.into(),
+            cert_pem: cert_pem.clone(),
+            key_pem: key_pem.clone(),
+            cert_path: cert_path.into(),
+            key_path: key_path.into(),
+            key_from_project_path: false,
+            key_keychain: String::new(),
+        };
+        {
+            let mut rules = app.shared.egress.client_certs.lock();
+            rules.push(rule("p12.test", "/c/client.p12", ""));
+            // #886 item 1: a key file that is there and holds the key.
+            let dir = std::env::temp_dir().join(format!("wp-reset-keys-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let key_file = dir.join("key.pem");
+            std::fs::write(&key_file, &key_pem).unwrap();
+            rules.push(rule("file.test", "/c/cert.pem", key_file.to_str().unwrap()));
+        }
+        let kept = crate::project_io::keep_unrecoverable_client_keys(&app);
+        assert_eq!(kept.len(), 1);
+        // A Network-page reset clears the certificate list...
+        let current = crate::project_io::project_snapshot(&mut app);
+        let reset = crate::project::with_section_defaults(
+            &current,
+            crate::project::SettingsSection::Network,
+        );
+        crate::project_io::apply_project(&mut app, &reset, false);
+        assert!(app.shared.egress.client_certs.lock().is_empty());
+        // ...and the kept key comes back with its material.
+        let n = crate::project_io::restore_kept_client_keys(&app, kept);
+        assert_eq!(n, 1);
+        let rules = app.shared.egress.client_certs.lock();
+        assert_eq!(rules.len(), 1);
+        assert_eq!(rules[0].host_pattern, "p12.test");
+        assert!(!rules[0].key_pem.is_empty());
+    }
+
+    /// Issue #519: `--config-file` client certificates stay in front of the
+    /// project's when a project is restored or applied, and a second pass
+    /// does not stack another copy. Covers `restore_project` (startup, the
+    /// recovery prompt, Settings > Restore project) and `apply_project`
+    /// (Open, New project, settings import), including a project file that
+    /// already contains the config-file rules.
+    #[test]
+    fn config_file_message_options_survive_opening_a_project() {
+        // A project with Burp's defaults for the interception switches.
+        let mut other = crate::App::new(net::Shared::in_memory());
+        let data = project_snapshot(&mut other);
+
+        let mut app = crate::App::new(net::Shared::in_memory());
+        app.proj.config_trees = vec![serde_json::json!({"proxy": {
+            "intercept_client_requests": {
+                "do_intercept": false,
+                "automatically_update_content_length_header_when_the_request_is_edited": false
+            }
+        }, "logger": {"capture_filter": {"capture_memory_limit_mb": 7}}})];
+        // Open, New project and the start chooser all end in apply_project.
+        apply_project(&mut app, &data, true);
+        let edits = net::incoming_request_edits(&app.shared);
+        assert!(!edits.intercept_requests && !edits.update_request_length);
+        assert!(edits.update_response_length, "a key the file lacks stays");
+        // The view settings of the file are put back too.
+        assert_eq!(app.log.logger.memory_limit, 7 * 1024 * 1024);
+        assert_eq!(app.proj.config_trees.len(), 1, "kept for the next open");
+    }
+
+    #[test]
+    fn config_client_certs_survive_project_restore() {
+        use webprobe_core::net::ClientCertRule;
+        let dir = std::env::temp_dir().join(format!(
+            "wp-cfg-certs-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("p.json");
+
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let (cert_pem, key_pem) = app.shared.mitm.client_certificate("client").unwrap();
+        let rule = |host: &str| ClientCertRule {
+            host_pattern: host.into(),
+            cert_pem: cert_pem.clone(),
+            key_pem: key_pem.clone(),
+            ..Default::default()
+        };
+        let from_config = vec![rule("*.from-config.test"), rule("api.from-config.test")];
+        let project_rule = rule("project.mtls.test");
+        *app.shared.egress.client_certs.lock() = vec![project_rule.clone()];
+        let data = project_snapshot(&mut app);
+        project::save(&path, &data).unwrap();
+
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        fresh.proj.path = path.to_string_lossy().into_owned();
+        fresh.proj.config_client_certs = from_config.clone();
+        fresh
+            .shared
+            .egress
+            .client_certs
+            .lock()
+            .push(rule("stale.test"));
+
+        let hosts = |app: &crate::App| -> Vec<String> {
+            app.shared
+                .egress
+                .client_certs
+                .lock()
+                .iter()
+                .map(|c| c.host_pattern.clone())
+                .collect()
+        };
+        let expect = vec![
+            "*.from-config.test".to_string(),
+            "api.from-config.test".to_string(),
+            "project.mtls.test".to_string(),
+        ];
+        restore_project(&mut fresh, true);
+        assert_eq!(hosts(&fresh), expect, "restore keeps config certs first");
+        assert_eq!(
+            fresh.shared.egress.client_certs.lock()[0].cert_pem,
+            cert_pem
+        );
+        restore_project(&mut fresh, true);
+        assert_eq!(
+            hosts(&fresh),
+            expect,
+            "a second restore does not duplicate config certs"
+        );
+
+        let mut other = crate::App::new(net::Shared::in_memory());
+        *other.shared.egress.client_certs.lock() = vec![rule("other.mtls.test")];
+        let other_data = project_snapshot(&mut other);
+        let other_expect = vec![
+            "*.from-config.test".to_string(),
+            "api.from-config.test".to_string(),
+            "other.mtls.test".to_string(),
+        ];
+        apply_project(&mut fresh, &other_data, true);
+        apply_project(&mut fresh, &other_data, true);
+        assert_eq!(
+            hosts(&fresh),
+            other_expect,
+            "apply_project (open / new) keeps one config-file copy in front"
+        );
+        apply_project(&mut fresh, &other_data, false);
+        assert_eq!(
+            hosts(&fresh),
+            other_expect,
+            "a settings-only apply keeps the config-file certificates"
+        );
+
+        let mut baked = crate::App::new(net::Shared::in_memory());
+        let mut absorbed = from_config.clone();
+        absorbed.push(project_rule);
+        *baked.shared.egress.client_certs.lock() = absorbed;
+        let baked_data = project_snapshot(&mut baked);
+        apply_project(&mut fresh, &baked_data, true);
+        apply_project(&mut fresh, &baked_data, true);
+        assert_eq!(
+            hosts(&fresh),
+            expect,
+            "config rules already stored in the project stay a single leading copy"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Issue #508: the display filters and the Organizer / Comparer view
+    /// survive a save. The Organizer status menu is egui memory (issue #271)
+    /// and is not part of this.
+    #[test]
+    fn display_filters_and_organizer_comparer_view_round_trip() {
+        let mut app = crate::App::new(net::Shared::in_memory());
+        let f = &mut app.hist.filter;
+        f.text = "admin".into();
+        f.regex = true;
+        f.method = "POST".into();
+        f.status = "500".into();
+        f.mime = "JSON".into();
+        f.in_scope_only = true;
+        f.enabled = false;
+        f.show_css = true;
+        f.show_images = true;
+        f.hide_specific = false;
+        f.hide_items = "php".into();
+        f.hide_without_response = true;
+        f.only_parameterized = true;
+        f.show_status = [false, true, false, true];
+        f.open = true;
+        app.log.filter.text = "api".into();
+        app.log.filter.tool = Some("Repeater".into());
+        app.log.filter.status_class = Some(4);
+        app.log.filter.mime = "json".into();
+        app.log.on = false;
+        app.target.site_filter.text = "shop".into();
+        app.target.site_filter.in_scope_only = true;
+        app.target.site_filter.hide_unrequested = true;
+        {
+            let organizer_slot = app.shared.organizer();
+            let mut org = organizer_slot.lock();
+            let cid = org.add_collection("Later");
+            let id = org.add("Saved", "", "GET /login HTTP/1.1\r\n\r\n", "", 1);
+            if let Some(item) = org.items.iter_mut().find(|i| i.id == id) {
+                item.collection = cid;
+            }
+            drop(org);
+            app.org.coll = cid;
+            app.org.sel = Some(id);
+            app.org.search = "login".into();
+            app.org.tab = 1;
+        }
+        app.comparer.items = vec!["left".into(), "right".into()];
+        app.comparer.sel1 = Some(0);
+        app.comparer.sel2 = Some(1);
+        app.comparer.sync = true;
+        app.comparer.hex = false;
+        app.comparer.unit_label = "Characters";
+        app.comparer.window = Some((0, 1, false));
+
+        let data = project_snapshot(&mut app);
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &data, true);
+
+        let g = &fresh.hist.filter;
+        assert_eq!(g.text, "admin");
+        assert!(g.regex && g.in_scope_only && !g.enabled);
+        assert_eq!(
+            (g.method.as_str(), g.status.as_str(), g.mime.as_str()),
+            ("POST", "500", "JSON")
+        );
+        assert!(g.show_css && g.show_images && !g.hide_specific);
+        assert_eq!(g.hide_items, "php");
+        assert!(g.hide_without_response && g.only_parameterized);
+        assert_eq!(g.show_status, [false, true, false, true]);
+        assert!(!g.open, "the settings popup is not a saved view");
+        assert_eq!(fresh.log.filter.text, "api");
+        assert_eq!(fresh.log.filter.tool.as_deref(), Some("Repeater"));
+        assert_eq!(fresh.log.filter.status_class, Some(4));
+        assert_eq!(fresh.log.filter.mime, "json");
+        assert!(!fresh.log.on, "Logging on is part of that bar");
+        assert_eq!(fresh.target.site_filter.text, "shop");
+        assert!(
+            fresh.target.site_filter.in_scope_only && fresh.target.site_filter.hide_unrequested
+        );
+        assert_eq!(fresh.org.search, "login");
+        assert_eq!(fresh.org.tab, 1);
+        assert_eq!(
+            fresh.org.tab_coll, fresh.org.coll,
+            "the restored tab stays with the restored collection"
+        );
+        assert_eq!(fresh.org.sel, Some(1), "the saved item stays selected");
+        let name = fresh
+            .shared
+            .organizer()
+            .lock()
+            .collections
+            .iter()
+            .find(|c| c.id == fresh.org.coll)
+            .map(|c| c.name.clone());
+        assert_eq!(name.as_deref(), Some("Later"));
+        assert_eq!(fresh.comparer.items, ["left", "right"]);
+        assert_eq!(
+            (fresh.comparer.sel1, fresh.comparer.sel2),
+            (Some(0), Some(1))
+        );
+        assert!(fresh.comparer.sync);
+        assert_eq!(fresh.comparer.unit_label, "Characters");
+        assert!(!fresh.comparer.hex);
+        assert_eq!(fresh.comparer.window, Some((0, 1, false)));
+        assert!(
+            fresh.comparer.result.is_some(),
+            "the open comparison is rebuilt"
+        );
+    }
+
+    /// A restore is a project switch: when the saved project had no comparison
+    /// window, a window left open in the previous project must not survive.
+    #[test]
+    fn comparer_window_clears_when_restored_project_has_none() {
+        let mut source = crate::App::new(net::Shared::in_memory());
+        source.comparer.items = vec!["left".into(), "right".into()];
+        source.comparer.sel1 = Some(0);
+        source.comparer.sel2 = Some(1);
+        // No window set: the snapshot records `window_open: false`.
+        let data = project_snapshot(&mut source);
+
+        let mut app = crate::App::new(net::Shared::in_memory());
+        app.comparer.window = Some((0, 1, false));
+        app.comparer.diff_cursor = [None; 2];
+        app.comparer.result = Some(crate::compare::compare(
+            b"one two",
+            b"one three",
+            crate::compare::Unit::Words,
+        ));
+        app.comparer.scroll = egui::Vec2::new(12.0, 34.0);
+
+        apply_project(&mut app, &data, true);
+
+        assert!(app.comparer.window.is_none(), "stale window cleared");
+        assert!(app.comparer.result.is_none(), "stale result cleared");
+        assert_eq!(
+            app.comparer.scroll,
+            egui::Vec2::ZERO,
+            "stale scroll cleared"
+        );
+    }
+
+    /// Issue #508: an Extension payload set's last fetched list is stored on
+    /// the set, which is how every other payload set is saved.
+    #[test]
+    fn fetched_extension_payloads_round_trip_with_the_project() {
+        use webprobe_core::intruder::{self, PayloadSource};
+        let mut app = crate::App::new(net::Shared::in_memory());
+        app.intr.sources = vec![
+            PayloadSource::Extension {
+                provider: "gen".into(),
+                payloads: Vec::new(),
+            },
+            PayloadSource::NullPayloads {
+                count: 2,
+                indefinite: false,
+            },
+        ];
+        let fetched = vec![
+            PayloadSource::Extension {
+                provider: "gen".into(),
+                payloads: vec!["alpha".into(), "beta".into()],
+            },
+            PayloadSource::NullPayloads {
+                count: 2,
+                indefinite: false,
+            },
+        ];
+        intruder::remember_extension_payloads(&mut app.intr.sources, &fetched);
+        let data = project_snapshot(&mut app);
+        let mut fresh = crate::App::new(net::Shared::in_memory());
+        apply_project(&mut fresh, &data, true);
+        assert_eq!(
+            fresh.intr.sources,
+            vec![
+                PayloadSource::Extension {
+                    provider: "gen".into(),
+                    payloads: vec!["alpha".into(), "beta".into()],
+                },
+                PayloadSource::NullPayloads {
+                    count: 2,
+                    indefinite: false
+                },
+            ]
+        );
     }
 
     /// Organizer collections and their items survive a save/restore round
@@ -4125,10 +4063,11 @@ mod save_restore_tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let p2 = path.clone();
         std::thread::spawn(move || {
-            let mut app = crate::App::new(net::Shared::new());
-            app.project_path = p2;
+            let mut app = crate::App::new(net::Shared::in_memory());
+            app.proj.path = p2;
             let (coll, kept, moved) = {
-                let mut org = app.shared.organizer.lock().unwrap();
+                let organizer_slot = app.shared.organizer();
+                let mut org = organizer_slot.lock();
                 let coll = org.add_collection("Auth bugs");
                 org.set_collection_description(coll, "login flow notes");
                 let kept = org.add("Login", "auth flow", "POST /login HTTP/1.1", "200 OK", 10);
@@ -4136,11 +4075,12 @@ mod save_restore_tests {
                 org.move_item(moved, coll);
                 (coll, kept, moved)
             };
-            save_project(&mut app, true);
-            let mut fresh = crate::App::new(net::Shared::new());
-            fresh.project_path = app.project_path.clone();
+            save_project(&mut app, true).unwrap();
+            let mut fresh = crate::App::new(net::Shared::in_memory());
+            fresh.proj.path = app.proj.path.clone();
             restore_project(&mut fresh, true);
-            let org = fresh.shared.organizer.lock().unwrap();
+            let organizer_slot = fresh.shared.organizer();
+            let org = organizer_slot.lock();
             let _ = tx.send((
                 org.collections
                     .iter()
@@ -4177,10 +4117,11 @@ mod save_restore_tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let p2 = path.clone();
         std::thread::spawn(move || {
-            let mut app = crate::App::new(net::Shared::new());
-            app.project_path = p2;
+            let mut app = crate::App::new(net::Shared::in_memory());
+            app.proj.path = p2;
             let item_id = {
-                let mut org = app.shared.organizer.lock().unwrap();
+                let organizer_slot = app.shared.organizer();
+                let mut org = organizer_slot.lock();
                 let coll = org.add_collection("Auth bugs");
                 let id = org.add("Login", "auth flow", "POST /login HTTP/1.1", "200 OK", 10);
                 org.move_item(id, coll);
@@ -4188,11 +4129,12 @@ mod save_restore_tests {
                 assert_eq!(org.get(id).unwrap().collection, 0);
                 id
             };
-            save_project(&mut app, true);
-            let mut fresh = crate::App::new(net::Shared::new());
-            fresh.project_path = app.project_path.clone();
+            save_project(&mut app, true).unwrap();
+            let mut fresh = crate::App::new(net::Shared::in_memory());
+            fresh.proj.path = app.proj.path.clone();
             restore_project(&mut fresh, true);
-            let org = fresh.shared.organizer.lock().unwrap();
+            let organizer_slot = fresh.shared.organizer();
+            let org = organizer_slot.lock();
             let _ = tx.send(org.get(item_id).map(|i| {
                 (
                     i.collection,
@@ -4218,235 +4160,195 @@ mod save_restore_tests {
     }
 }
 
-/// The Montoya extension's own UI in the Extensions tab: its registered
-/// tabs with "Open", or why they cannot be shown.
-fn ext_ui_section(
-    ui: &mut egui::Ui,
-    hooks: &dyn webprobe_core::ext_host::ProxyHooks,
-    u: &webprobe_core::ext_host::ExtUi,
-) {
-    let engine = u.active_checks + u.passive_checks + u.generators.len() + u.processors.len() > 0;
-    if u.tabs.is_empty()
-        && u.menu_providers == 0
-        && u.request_editors + u.response_editors == 0
-        && !engine
-    {
-        return;
+#[cfg(test)]
+mod scope_table_tests {
+    use crate::net;
+
+    fn fresh_file(name: &str, body: &[u8]) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("wp-scope-{}-{name}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("scope.txt");
+        std::fs::write(&path, body).unwrap();
+        path
     }
-    ui.add_space(8.0);
-    ui.label(
-        RichText::new("Extension UI")
-            .strong()
-            .size(12.5)
-            .color(theme::ink()),
-    );
-    ui.label(
-        RichText::new(if u.headless {
-            "This extension's JVM runs without a display, so its Swing tabs and editors cannot be shown. Its context-menu items still work."
-        } else {
-            "Swing tabs and editors are shown in a window owned by the extension's JVM; WebProbe cannot embed Swing in its own window."
-        })
-        .size(12.0)
-        .color(theme::ink_dim()),
-    );
-    egui::Grid::new("ext_ui_tabs")
+
+    /// #953 acceptance, through the Load path (the worker's read, then the
+    /// import into the shared scope): a 3-URL file adds 3 include rules (a
+    /// byte-order mark, a comment, a blank line and a non-URL are not
+    /// rules), loading it again adds none, and a matching exclude rule
+    /// still wins.
+    #[test]
+    fn loading_a_url_file_adds_one_rule_per_url_and_exclude_wins() {
+        let shared = net::Shared::in_memory();
+        let path = fresh_file(
+            "load",
+            "\u{feff}https://app.test/api\n# engagement scope\n\nhttp://10.0.0.5:8080/\nhttps://cdn.test\nnot a url\n".as_bytes(),
+        );
+        let p = path.display().to_string();
+        let out = super::finish_load(&shared, net::read_url_list(&path), true, &p).unwrap();
+        assert_eq!(
+            out,
+            net::UrlListImport {
+                added: 3,
+                present: 0,
+                bad: 1
+            }
+        );
+        let again = super::finish_load(&shared, net::read_url_list(&path), true, &p).unwrap();
+        assert_eq!((again.added, again.present), (0, 3));
+        assert_eq!(
+            super::import_message(again, true, "file").0,
+            crate::feedback::Level::Info
+        );
+
+        let ex = super::import_url_list(&shared, "https://app.test/api/admin", false, "clipboard");
+        assert_eq!(ex.added, 1);
+        let scope = shared.scope.lock();
+        assert_eq!(scope.advanced_rules().len(), 4);
+        let adv = net::ScopeRules::with_advanced(Vec::new(), scope.advanced_rules().to_vec(), true);
+        assert!(adv.in_scope("https://app.test/api/users"));
+        assert!(
+            !adv.in_scope("https://app.test/api/admin/x"),
+            "exclude wins"
+        );
+        assert!(!adv.in_scope("https://other.test/"));
+        drop(scope);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+
+        assert!(
+            super::finish_load(
+                &shared,
+                net::read_url_list(std::path::Path::new("/nonexistent/x")),
+                true,
+                "x"
+            )
+            .is_none()
+        );
+    }
+
+    /// #953 review: an imported URL whose rule is there but disabled stays
+    /// disabled; the rule's side is part of what makes it the same.
+    #[test]
+    fn importing_a_present_url_keeps_its_rule_disabled() {
+        let shared = net::Shared::in_memory();
+        let mut off = net::AdvancedScopeRule::from_url("https://a.test/x", true).unwrap();
+        off.enabled = false;
+        *shared.scope.lock() = net::ScopeRules::with_advanced(Vec::new(), vec![off.clone()], true);
+        let out = super::import_url_list(&shared, "https://a.test/x\n", true, "clipboard");
+        assert_eq!((out.added, out.present), (0, 1));
+        assert_eq!(shared.scope.lock().advanced_rules(), [off]);
+        let out = super::import_url_list(&shared, "https://a.test/x\n", false, "clipboard");
+        assert_eq!(out.added, 1, "the exclude rule is a different rule");
+    }
+
+    /// #953 review: Edit writes only onto the rule it opened with.
+    #[test]
+    fn an_edit_is_not_saved_over_a_changed_rule() {
+        let shared = net::Shared::in_memory();
+        let rule = net::AdvancedScopeRule::from_url("https://a.test/", true).unwrap();
+        *shared.scope.lock() = net::ScopeRules::with_advanced(Vec::new(), vec![rule.clone()], true);
+        let mut draft = rule.clone();
+        draft.include = false;
+        let edit = super::ScopeEdit {
+            index: 0,
+            original: rule.clone(),
+            draft: draft.clone(),
+        };
+        assert!(super::replace_rule(&shared, &edit));
+        assert_eq!(
+            shared.scope.lock().advanced_rules(),
+            [draft.clone()],
+            "moved to Exclude"
+        );
+        assert!(
+            !super::replace_rule(&shared, &edit),
+            "the rule is no longer the original"
+        );
+    }
+
+    /// #953 review: a file past the limit is refused.
+    #[test]
+    fn an_oversized_url_file_is_refused() {
+        let path = fresh_file(
+            "big",
+            &vec![b'a'; usize::try_from(net::URL_LIST_MAX_BYTES).unwrap() + 1],
+        );
+        assert!(net::read_url_list(&path).is_err());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+}
+
+pub(crate) fn facts(ui: &mut Ui, rows: &[(&str, &str)]) {
+    egui::Grid::new("facts")
         .num_columns(2)
-        .spacing([16.0, 4.0])
+        .striped(crate::ui_prefs::striped())
         .show(ui, |ui| {
-            for t in &u.tabs {
-                ui.label(RichText::new(t).size(12.5).color(theme::ink()));
-                if ui
-                    .add_enabled(!u.headless, egui::Button::new("Open"))
-                    .on_hover_text("Show the extension's window")
-                    .clicked()
-                {
-                    hooks.show_window();
-                }
+            for (k, v) in rows {
+                ui.label(RichText::new(*k).size(12.5).color(theme::ink_faint()));
+                ui.label(
+                    RichText::new(*v)
+                        .monospace()
+                        .size(12.0)
+                        .color(theme::ink_dim()),
+                );
                 ui.end_row();
             }
         });
-    let mut also = Vec::new();
-    if u.menu_providers > 0 {
-        also.push(
-            "context-menu items (under Extensions in Proxy history and Repeater menus)".to_string(),
-        );
-    }
-    if u.request_editors + u.response_editors > 0 {
-        also.push(format!(
-            "{} message editor(s) (Repeater request menu > Extension editors)",
-            u.request_editors + u.response_editors
-        ));
-    }
-    if u.active_checks + u.passive_checks > 0 {
-        also.push(format!(
-            "{} active and {} passive scan check(s) (run in every scan)",
-            u.active_checks, u.passive_checks
-        ));
-    }
-    if !u.generators.is_empty() {
-        also.push(format!(
-            "Intruder payload generators {} (payload type Extension-generated)",
-            u.generators.join(", ")
-        ));
-    }
-    if !u.processors.is_empty() {
-        also.push(format!(
-            "Intruder payload processors {} (Intruder > Payloads > Extension processor)",
-            u.processors.join(", ")
-        ));
-    }
-    if !also.is_empty() {
-        ui.label(
-            RichText::new(format!("Also registered: {}.", also.join("; ")))
-                .size(12.0)
-                .color(theme::ink_dim()),
-        );
-    }
-}
-/// Extensions > Custom scan checks: the loaded BChecks (R-14), each with
-/// its validation state, a file picker by path (the same pattern as
-/// Sequencer's load), and Remove. Loaded checks run in every audit.
-/// Cached BCheck parse summaries for the UI: (name, description) or the
-/// joined error string, recomputed only when the source list changes.
-#[derive(Default)]
-pub struct BcheckUiCache {
-    sources: Vec<String>,
-    summaries: Vec<Result<(String, Option<String>), String>>,
 }
 
-impl BcheckUiCache {
-    fn refresh(&mut self, sources: &[String]) {
-        if self.sources == sources {
-            return;
-        }
-        self.sources = sources.to_vec();
-        self.summaries = sources
-            .iter()
-            .map(|s| match webprobe_core::bcheck::parse(s) {
-                Ok(def) => Ok((def.metadata.name.clone(), def.metadata.description.clone())),
-                Err(errs) => Err(errs
-                    .iter()
-                    .map(|e| format!("line {}: {}", e.line, e.message))
-                    .collect::<Vec<_>>()
-                    .join("; ")),
-            })
-            .collect();
-    }
+/// Logs a client-certificate keychain entry the store could not delete.
+/// The host and the reference can come from a project file, so control
+/// characters are escaped and cannot forge extra event-log lines (review of
+/// #1096).
+pub(crate) fn log_orphaned_key(
+    app: &App,
+    host: &str,
+    reference: &str,
+    e: webprobe_core::keystore::KeyStoreError,
+) {
+    app.shared.log(&format!(
+        "Client certificate for {}: {e}; remove keychain entry {} by hand",
+        host.escape_debug(),
+        reference.escape_debug()
+    ));
 }
 
-/// The largest BCheck file the UI loads: definitions are kilobytes of
-/// text, and an unbounded read lets a mistyped path stall the UI.
-const BCHECK_MAX_FILE_BYTES: u64 = 1_048_576;
-
-fn bcheck_checks(app: &mut App, ui: &mut Ui) {
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        ui.label(
-            RichText::new("Custom scan checks (BChecks)")
-                .strong()
-                .size(14.0)
-                .color(theme::ink()),
-        );
-    });
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        ui.label(RichText::new("BChecks are PortSwigger's definition language for custom scan checks (v2-beta). Loaded checks run in every audit: passive checks on the traffic, active checks per request, host, path and insertion point.").size(12.5).color(theme::ink_dim()));
-    });
-    ui.add_space(6.0);
-    // Copy the sources out and drop the lock immediately: the scanner
-    // threads take the same mutex, and parsing must never happen under it.
-    let sources = webprobe_core::scan_config::shared_config(&app.shared)
-        .lock()
-        .unwrap()
-        .bchecks
-        .clone();
-    app.bcheck_ui_cache.refresh(&sources);
-    let mut remove: Option<usize> = None;
-    {
-        if sources.is_empty() {
-            ui.horizontal(|ui| {
-                ui.add_space(8.0);
-                ui.label(
-                    RichText::new("No BChecks loaded.")
-                        .size(12.5)
-                        .color(theme::ink_dim()),
-                );
-            });
-        }
-        for (i, summary) in app.bcheck_ui_cache.summaries.iter().enumerate() {
-            ui.horizontal(|ui| {
-                ui.add_space(8.0);
-                match summary {
-                    Ok((name, description)) => {
-                        ui.label(RichText::new(name).strong().size(12.5).color(theme::ink()));
-                        if let Some(d) = description {
-                            ui.label(RichText::new(d).size(12.5).color(theme::ink_dim()));
-                        }
-                    }
-                    Err(msg) => {
-                        ui.label(
-                            RichText::new(format!("Invalid BCheck ({msg}); it does not run."))
-                                .size(12.5)
-                                .color(c(theme::BAD)),
-                        );
-                    }
-                }
-                if ui.small_button("Remove").clicked() {
-                    remove = Some(i);
-                }
-            });
-        }
+/// #690: the desktop add-certificate flow's keychain option. Moves the
+/// rule's private key into the active key store, marks the rule with the
+/// reference (saved projects carry the reference, not the key) and drops
+/// the key's file path. The in-memory copy stays for the run. Compiled
+/// for feature builds and tests: the checkbox that calls it is a
+/// `keychain`-feature UI element.
+///
+/// A combined PEM (certificate and key in one file) is split first: the key
+/// blocks move to the store and the rule keeps only the certificate (#1021).
+/// The reference is per rule, from the host and the certificate's SHA-256,
+/// so two rules for one host keep separate entries (#1023).
+#[cfg(any(feature = "keychain", test))]
+pub(crate) fn move_rule_key_to_key_store(
+    rule: &mut net::ClientCertRule,
+) -> Result<(), webprobe_core::keystore::KeyStoreError> {
+    let combined = rule.key_pem.is_empty() && crate::project::has_private_key(&rule.cert_pem);
+    let key_pem = if combined {
+        crate::project::private_key_blocks(&rule.cert_pem)
+    } else {
+        rule.key_pem.clone()
+    };
+    if key_pem.is_empty() {
+        return Err(webprobe_core::keystore::KeyStoreError::NoSecret);
     }
-    if let Some(i) = remove {
-        webprobe_core::scan_config::shared_config(&app.shared)
-            .lock()
-            .unwrap()
-            .bchecks
-            .remove(i);
-    }
-    ui.add_space(6.0);
-    ui.horizontal(|ui| {
-        ui.add_space(8.0);
-        ui.label(RichText::new("File:").size(12.5).color(theme::ink()));
-        ui.add(
-            egui::TextEdit::singleline(&mut app.bcheck_load_path)
-                .desired_width(360.0)
-                .font(egui::TextStyle::Monospace),
-        );
-        if ui.button("Load").clicked() {
-            let path = app.bcheck_load_path.trim();
-            let too_big = std::fs::metadata(path)
-                .map(|m| m.len() > BCHECK_MAX_FILE_BYTES)
-                .unwrap_or(false);
-            if too_big {
-                app.shared
-                    .log("BCheck not loaded: the file is over the 1 MiB limit");
-            } else {
-                match std::fs::read_to_string(path) {
-                    Err(e) => app
-                        .shared
-                        .log(&format!("Could not read the BCheck file: {e}")),
-                    Ok(src) => match webprobe_core::bcheck::parse(&src) {
-                        Ok(def) => {
-                            app.shared
-                                .log(&format!("Loaded BCheck \"{}\"", def.metadata.name));
-                            webprobe_core::scan_config::shared_config(&app.shared)
-                                .lock()
-                                .unwrap()
-                                .bchecks
-                                .push(src);
-                        }
-                        Err(errs) => {
-                            let msg = errs
-                                .iter()
-                                .map(|e| format!("line {}: {}", e.line, e.message))
-                                .collect::<Vec<_>>()
-                                .join("; ");
-                            app.shared.log(&format!("BCheck not loaded: {msg}"));
-                        }
-                    },
-                }
-            }
-        }
-    });
+    let cert_pem = if combined {
+        crate::project::strip_private_keys(&rule.cert_pem)
+    } else {
+        rule.cert_pem.clone()
+    };
+    let reference =
+        webprobe_core::keystore::new_client_cert_key_reference(&rule.host_pattern, &cert_pem)
+            .ok_or(webprobe_core::keystore::KeyStoreError::NoCertificate)?;
+    webprobe_core::keystore::key_store().set(&reference, &key_pem)?;
+    rule.cert_pem = cert_pem;
+    rule.key_pem = key_pem;
+    rule.key_keychain = reference;
+    rule.key_path.clear();
+    Ok(())
 }

@@ -283,6 +283,9 @@ impl Default for IssueFilter {
 pub const SEVERITIES: [&str; 4] = ["High", "Medium", "Low", "Information"];
 pub const CONFIDENCES: [&str; 3] = ["Certain", "Firm", "Tentative"];
 
+/// Room the "Group by" label and its combo need on one line (#381).
+const GROUP_BY_WIDTH: f32 = 230.0;
+
 impl IssueFilter {
     pub fn matches(&self, issue: &ScanIssue) -> bool {
         if issue.false_positive {
@@ -309,7 +312,8 @@ impl IssueFilter {
 
     /// The row of checkboxes above the issue table.
     pub fn bar(&mut self, ui: &mut Ui) {
-        ui.horizontal(|ui| {
+        // Wraps when narrow (#381); "Group by" and its combo stay together.
+        ui.horizontal_wrapped(|ui| {
             ui.label(
                 RichText::new("Severity")
                     .size(12.0)
@@ -330,6 +334,11 @@ impl IssueFilter {
             ui.add_space(10.0);
             ui.checkbox(&mut self.false_positives, "False positives");
             ui.add_space(10.0);
+            // Room left on this line (available_width is the whole wrapped
+            // area's).
+            if ui.max_rect().right() - ui.cursor().left() < GROUP_BY_WIDTH {
+                ui.end_row();
+            }
             ui.label(
                 RichText::new("Group by")
                     .size(12.0)
@@ -379,11 +388,153 @@ pub fn advisory_text(html: &str) -> String {
 /// inline markup (`<b>q</b> parameter`); details without closing tags are
 /// already plain and are shown as they are.
 pub fn detail_text(detail: &str) -> String {
-    if detail.contains("</") || detail.contains("<br") {
+    // "&lt;" and "&gt;" are what sanitize_issue_html leaves of a tag it
+    // refused (#980): decode them instead of showing the entity spelling.
+    if detail.contains("</")
+        || detail.contains("<br")
+        || detail.contains("&lt;")
+        || detail.contains("&gt;")
+    {
         advisory_text(detail)
     } else {
         detail.to_string()
     }
+}
+
+/// One row of Target > Issues (#955), Burp's issue definitions browser.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DefinitionRow {
+    pub name: String,
+    pub severity: String,
+    pub type_index: u64,
+}
+
+/// Burp writes a type index as eight hex digits: 0x00100100.
+pub fn type_index_text(t: u64) -> String {
+    format!("0x{t:08x}")
+}
+
+/// The knowledge base's definitions sorted by name, keeping those whose name
+/// or type index contains `filter` (case-insensitive).
+pub fn definition_rows(kb: &KnowledgeBase, filter: &str) -> Vec<DefinitionRow> {
+    let f = filter.trim().to_lowercase();
+    let mut rows: Vec<DefinitionRow> = kb
+        .entries
+        .values()
+        .filter(|e| {
+            f.is_empty()
+                || e.name.to_lowercase().contains(&f)
+                || type_index_text(e.type_index).contains(&f)
+        })
+        .map(|e| DefinitionRow {
+            name: e.name.clone(),
+            severity: e.typical_severity.clone().unwrap_or_default(),
+            type_index: e.type_index,
+        })
+        .collect();
+    rows.sort_by_key(|r| r.name.to_lowercase());
+    rows
+}
+
+/// Target > Issues: Burp's issue definitions (Name, Typical severity, Type
+/// index) with the selected definition's description, remediation and
+/// references below (#955).
+pub fn issue_definitions(app: &mut App, ui: &mut Ui) {
+    let kb = knowledge_base();
+    if kb.entries.is_empty() {
+        let why = match crate::report::KnowledgeBase::discover_checked() {
+            Err(missing) => missing.to_string(),
+            Ok(_) => "The knowledge base folder has no issue definitions.".into(),
+        };
+        ui.label(
+            RichText::new("Issue definitions")
+                .strong()
+                .size(14.0)
+                .color(theme::ink()),
+        );
+        ui.add_space(4.0);
+        ui.label(RichText::new(why).size(12.5).color(theme::ink_dim()));
+        return;
+    }
+    ui.horizontal(|ui| {
+        ui.label(
+            RichText::new("Issue definitions")
+                .strong()
+                .size(14.0)
+                .color(theme::ink()),
+        );
+        ui.add_space(12.0);
+        ui.add(
+            egui::TextEdit::singleline(&mut app.target.defs_filter)
+                .hint_text("Filter by name or type index")
+                .desired_width(260.0),
+        );
+    });
+    ui.add_space(4.0);
+    let rows = definition_rows(kb, &app.target.defs_filter);
+    let list_h = (ui.available_height() * 0.45).max(120.0);
+    egui::ScrollArea::vertical()
+        .id_salt("issue_definitions_list")
+        .max_height(list_h)
+        .auto_shrink([false, true])
+        .show(ui, |ui| {
+            egui::Grid::new("issue_definitions_grid")
+                .num_columns(3)
+                .striped(crate::ui_prefs::striped())
+                .spacing([18.0, 3.0])
+                .show(ui, |ui| {
+                    for h in ["Name", "Typical severity", "Type index"] {
+                        ui.label(RichText::new(h).strong().size(12.5).color(theme::ink()));
+                    }
+                    ui.end_row();
+                    for r in &rows {
+                        let sel = app.target.defs_sel == Some(r.type_index);
+                        if ui.selectable_label(sel, &r.name).clicked() {
+                            app.target.defs_sel = Some(r.type_index);
+                        }
+                        ui.label(RichText::new(&r.severity).size(12.5));
+                        ui.label(
+                            RichText::new(type_index_text(r.type_index))
+                                .size(12.5)
+                                .monospace(),
+                        );
+                        ui.end_row();
+                    }
+                });
+        });
+    ui.separator();
+    let Some(entry) = app
+        .target
+        .defs_sel
+        .and_then(|t| kb.entries.values().find(|e| e.type_index == t))
+    else {
+        ui.label(
+            RichText::new("Select an issue definition to see its description.")
+                .size(12.5)
+                .color(theme::ink_dim()),
+        );
+        return;
+    };
+    egui::ScrollArea::vertical()
+        .id_salt("issue_definition_detail")
+        .auto_shrink([false, false])
+        .show(ui, |ui| {
+            ui.label(
+                RichText::new(&entry.name)
+                    .strong()
+                    .size(15.0)
+                    .color(theme::ink()),
+            );
+            let text = |v: &Option<String>| v.as_deref().map(advisory_text).unwrap_or_default();
+            section(ui, "Description", &text(&entry.background));
+            section(ui, "Remediation", &text(&entry.remediation));
+            section(ui, "References", &text(&entry.references));
+            section(
+                ui,
+                "Vulnerability classifications",
+                &text(&entry.classifications),
+            );
+        });
 }
 
 fn section(ui: &mut Ui, title: &str, body: &str) {
@@ -407,15 +558,15 @@ pub fn issue_detail(
 ) -> bool {
     let mut toggle_fp = false;
     let labels = tab_labels(issue.evidence.len());
-    if app.issue_tab >= labels.len() {
-        app.issue_tab = 0;
+    if app.detail.issue_tab >= labels.len() {
+        app.detail.issue_tab = 0;
     }
     let refs: Vec<&str> = labels.iter().map(String::as_str).collect();
-    if let Some(i) = crate::ui::sub_tabs_pub(ui, &refs, app.issue_tab) {
-        app.issue_tab = i;
+    if let Some(i) = crate::msgpane::sub_tabs(ui, &refs, app.detail.issue_tab) {
+        app.detail.issue_tab = i;
     }
     let h = ui.available_height().max(120.0);
-    match tab_target(app.issue_tab) {
+    match tab_target(app.detail.issue_tab) {
         None => {
             egui::ScrollArea::vertical()
                 .id_salt("issue_advisory")
@@ -459,8 +610,26 @@ pub fn issue_detail(
                             ui.label(RichText::new(&issue.path).size(12.5).color(theme::ink()));
                             ui.end_row();
                         });
+                    // burp.Ziiz.ZN marks an issue the user raised by hand.
+                    let manual = crate::scan::is_manual_issue(issue);
+                    if manual {
+                        ui.add_space(6.0);
+                        ui.label(
+                            RichText::new("Note: This issue was generated manually.")
+                                .size(12.5)
+                                .color(theme::ink_dim()),
+                        );
+                    }
                     section(ui, "Issue detail", &detail_text(&issue.detail));
-                    if let Some(kb) = knowledge_base().lookup(&issue.name) {
+                    // A manual issue carries the user's name: its background is
+                    // that of its type (Burp's issue definition for
+                    // MANUALLY_GENERATED).
+                    let kb = if manual {
+                        knowledge_base().lookup(crate::scan::MANUAL_ISSUE_TYPE)
+                    } else {
+                        knowledge_base().lookup(&issue.name)
+                    };
+                    if let Some(kb) = kb {
                         section(
                             ui,
                             "Issue background",
@@ -521,7 +690,22 @@ pub fn issue_detail(
             } else {
                 ("issue_req", "Request")
             };
-            crate::msgpane::message_pane(ui, id, title, bytes, &mut app.issue_pane, is_response, h);
+            // #1398: the evidence's highlights (a manual issue's editor
+            // selection), painted where the pane shows the stored bytes.
+            app.detail.issue_pane.marks = match (ev, is_response) {
+                (Some(e), false) => e.request_marks.clone(),
+                (Some(e), true) => e.response_marks.clone(),
+                (None, _) => Vec::new(),
+            };
+            crate::msgpane::message_pane(
+                ui,
+                id,
+                title,
+                bytes,
+                &mut app.detail.issue_pane,
+                is_response,
+                h,
+            );
         }
     }
     toggle_fp
@@ -531,9 +715,43 @@ pub fn issue_detail(
 mod tests {
     use super::*;
 
+    /// #955: the definitions list is sorted by name and filters on the name
+    /// or the hex type index.
+    #[test]
+    fn definition_rows_sort_and_filter() {
+        let mut kb = KnowledgeBase::default();
+        for (name, t, sev) in [
+            ("SQL injection", 0x0010_0200, "High"),
+            ("Cookie without HttpOnly flag set", 0x0050_0600, "Low"),
+        ] {
+            kb.entries.insert(
+                name.to_lowercase(),
+                crate::report::KbEntry {
+                    type_index: t,
+                    name: name.into(),
+                    typical_severity: Some(sev.into()),
+                    ..Default::default()
+                },
+            );
+        }
+        let all = definition_rows(&kb, "");
+        assert_eq!(
+            all.iter().map(|r| r.name.as_str()).collect::<Vec<_>>(),
+            ["Cookie without HttpOnly flag set", "SQL injection"]
+        );
+        assert_eq!(all[1].severity, "High");
+        assert_eq!(type_index_text(0x0010_0200), "0x00100200");
+        assert_eq!(definition_rows(&kb, "sql").len(), 1);
+        assert_eq!(
+            definition_rows(&kb, "00500600")[0].name,
+            "Cookie without HttpOnly flag set"
+        );
+    }
+
     #[test]
     fn issue_actions_edit_the_list() {
         let mk = |id, sev: &str| ScanIssue {
+            base_url: None,
             id,
             sev: sev.into(),
             name: "X".into(),
@@ -546,6 +764,7 @@ mod tests {
             type_id: 0,
             evidence: Vec::new(),
             ident: String::new(),
+            insertion_point: String::new(),
         };
         let mut v = vec![mk(1, "high"), mk(2, "low")];
         apply_issue_action(&mut v, 2, &IssueAction::SetSeverity("medium"));
@@ -701,5 +920,11 @@ mod tests {
         assert!(text.contains("user-controllable"), "{text}");
         assert!(text.contains("First") && text.contains("Second"), "{text}");
         assert!(!text.contains("<p>") && !text.contains("<li>"), "{text}");
+    }
+
+    #[test]
+    fn detail_text_decodes_the_tags_the_sanitizer_encoded() {
+        let text = detail_text("a &lt;script&gt;x()&lt;/script&gt; b");
+        assert_eq!(text, "a <script>x()</script> b");
     }
 }

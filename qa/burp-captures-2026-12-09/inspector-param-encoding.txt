@@ -1,0 +1,15 @@
+Burp Suite Professional v2026.7.3, isolated profile, Xvfb :92, 2026-12-09 (#894).
+
+Repeater > Inspector. Open a parameter's detail, type a value into "Decoded from: URL encoding", then Apply changes. The request text was copied from the editor.
+
+Decoded value: !"#$%&'()*+,-./09:;<=>?@AZ[\]^_`az{|}~ a b é
+
+Query parameter (GET /?q=x):
+GET /?q=!%22%23%24%25%26'()*%2b%2c-.%2f09%3a%3b%3c%3d%3e%3f%40AZ%5b%5c%5d%5e_%60az%7b%7c%7d~%20a%20b%20é HTTP/1.1
+
+Body parameter (POST, application/x-www-form-urlencoded, u=x; same value without é):
+u=!%22%23%24%25%26'()*%2b%2c-.%2f09%3a%3b%3c%3d%3e%3f%40AZ%5b%5c%5d%5e_%60az%7b%7c%7d~%20a%20b
+
+Rule:
+- A-Z a-z 0-9 - _ . ! ~ * ' ( ) and non-ASCII stay raw. In the Value field, é showed as a byte badge "e9".
+- Every other byte becomes lowercase %xx. A space becomes %20.

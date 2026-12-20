@@ -1,0 +1,18 @@
+[package]
+name = "webprobe-variations"
+# Never published: a private application, not a crates.io library.
+publish = false
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+# Crate split (2026-12-03): Burp's response-variation engine, extracted from
+# webprobe-support so it compiles on its own. Depends only on support (for
+# util::parse_http) and std/flate2; webprobe-core re-exports it as
+# webprobe_core::variations so caller paths are unchanged.
+[dependencies]
+flate2.workspace = true
+webprobe-support = { path = "../support" }

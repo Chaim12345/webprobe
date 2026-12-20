@@ -1,0 +1,1810 @@
+// Split from net.rs (L5, issue #35). Bodies unchanged; visibility promoted
+// to pub where siblings across the split need access.
+
+use super::*;
+
+tool_slot!(
+    /// The embedded browser's private listener port; 0 until it is started.
+    BrowserPort(std::sync::atomic::AtomicU16)
+);
+
+tool_slot!(
+    /// (host, reason) pairs already reported as skipped for a streaming
+    /// response: the Event log says it once per host and reason.
+    StreamSkips(Mutex<std::collections::HashSet<(String, &'static str)>>)
+);
+
+/// The embedded browser's own listener. Burp's browser does not use the
+/// user's proxy listener: it gets a private one on a random loopback port
+/// (its process runs with --proxy-server=localhost:<random>), so it works
+/// even when the configured port (8080) is taken by another tool and could
+/// otherwise reach that tool instead. Traffic takes the same path as the main
+/// listener (history, interception, scanner).
+pub fn browser_listener(shared: &Arc<Shared>) -> Result<u16, NetError> {
+    let browser_port: BrowserPort = shared.tool_state.get_or_insert();
+    let p = browser_port.load(Ordering::SeqCst);
+    if p != 0 {
+        return Ok(p);
+    }
+    let l = TcpListener::bind("127.0.0.1:0")
+        .map_err(|source| NetError::BrowserListenerBind { source })?;
+    let port = l
+        .local_addr()
+        .map_err(|source| NetError::BrowserListenerAddr { source })?
+        .port();
+    if let Err(existing) =
+        browser_port.compare_exchange(0, port, Ordering::SeqCst, Ordering::SeqCst)
+    {
+        return Ok(existing);
+    }
+    let sh = shared.clone();
+    webprobe_support::util::spawn_contained("net", move || {
+        for stream in l.incoming().flatten() {
+            let sh = sh.clone();
+            spawn_connection(sh, stream);
+        }
+    });
+    shared.log(&format!("Browser listener started on 127.0.0.1:{port}"));
+    Ok(port)
+}
+
+pub fn start_proxy(shared: Arc<Shared>) {
+    // AR-05: live passive audits get their own thread from here on.
+    start_passive_worker(&shared);
+    start_extra_listeners(shared.clone());
+    webprobe_support::util::spawn_contained("net", move || {
+        loop {
+            shared.listen.restart.store(false, Ordering::SeqCst);
+            let addr = format!(
+                "127.0.0.1:{}",
+                shared.listen.proxy_port.load(Ordering::SeqCst)
+            );
+            let listener = TcpListener::bind(&addr);
+            match listener {
+                Ok(l) => {
+                    // Port 0 asks the system for a free port. Publish the
+                    // one it gave before reporting the listener as running,
+                    // so whoever reads `proxy_port` reaches this listener.
+                    let addr = match l.local_addr() {
+                        Ok(bound) => {
+                            shared
+                                .listen
+                                .proxy_port
+                                .store(bound.port(), Ordering::SeqCst);
+                            shared
+                                .listen
+                                .bound_port
+                                .store(bound.port(), Ordering::SeqCst);
+                            bound.to_string()
+                        }
+                        Err(_) => addr,
+                    };
+                    shared.listen.running.store(true, Ordering::SeqCst);
+                    shared.log(&format!(
+                        "Proxy listener started on {addr}, intercept is {}",
+                        {
+                            if shared.intercept.on.load(Ordering::SeqCst) {
+                                "on"
+                            } else {
+                                "off"
+                            }
+                        }
+                    ));
+                    // Non-blocking accept, so a restart (port change, restored
+                    // project) takes effect at once; a blocking accept only saw
+                    // the flag after the next client connected.
+                    let _ = l.set_nonblocking(true);
+                    let mut readiness = super::accept_wait::Readiness::new(&l).ok();
+                    if readiness.is_none() {
+                        shared.log("Proxy readiness unavailable; using polling fallback");
+                    }
+                    loop {
+                        if shared.listen.restart.load(Ordering::SeqCst) {
+                            break;
+                        }
+                        match l.accept() {
+                            Ok((stream, _)) => {
+                                let _ = stream.set_nonblocking(false);
+                                let sh = shared.clone();
+                                spawn_connection(sh, stream);
+                            }
+                            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                                if let Some(wait) = &mut readiness {
+                                    if wait.wait(Duration::from_millis(50)).is_err() {
+                                        // Preserve service if the OS poller fails. Dropping
+                                        // unregisters the borrowed listener before reuse.
+                                        readiness = None;
+                                        shared
+                                            .log("Proxy readiness failed; using polling fallback");
+                                        webprobe_support::io_traits::fallback_pause(
+                                            Duration::from_millis(50),
+                                        );
+                                    }
+                                } else {
+                                    webprobe_support::io_traits::fallback_pause(
+                                        Duration::from_millis(50),
+                                    );
+                                }
+                            }
+                            Err(_) => continue,
+                        }
+                    }
+                    shared.listen.bound_port.store(0, Ordering::SeqCst);
+                    shared.listen.running.store(false, Ordering::SeqCst);
+                    shared.log("Proxy listener stopped for restart");
+                    // fall through and rebind below (flag cleared at loop top via check)
+                }
+                Err(e) => {
+                    shared.listen.bound_port.store(0, Ordering::SeqCst);
+                    shared.listen.running.store(false, Ordering::SeqCst);
+                    shared.log(&format!(
+                        "Proxy listener bind failed on {addr}: {e}; waiting for restart command"
+                    ));
+                    // Burp alerts on this; a silent failure leaves the user
+                    // browsing through nothing.
+                    webprobe_support::notice::toast(
+                        webprobe_support::notice::Level::Error,
+                        format!(
+                            "Failed to start proxy service on {addr}. Check whether another service is already using this port. ({e})"
+                        ),
+                    );
+                    // wait for a restart command instead of exiting
+                    while !shared.listen.restart.load(Ordering::SeqCst) {
+                        std::thread::sleep(Duration::from_millis(500));
+                    }
+                }
+            }
+            // Short delay so the old socket closes before rebinding on the next pass;
+            // the loop top clears the restart flag.
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    });
+}
+
+/// Replace the extra listener set. Validates entries (non-empty bind, port
+/// 1..=65535, no duplicate bind:port). Returns an error message on rejection.
+pub fn set_listeners(shared: &Arc<Shared>, specs: Vec<ListenerSpec>) -> Result<(), NetError> {
+    let mut seen = std::collections::HashSet::new();
+    for s in &specs {
+        if s.bind.trim().is_empty() {
+            return Err(NetError::EmptyBind);
+        }
+        if s.port == 0 {
+            return Err(NetError::InvalidPort);
+        }
+        if !seen.insert((s.bind.clone(), s.port)) {
+            return Err(NetError::DuplicateListener {
+                bind: s.bind.clone(),
+                port: s.port,
+            });
+        }
+    }
+    *shared.listen.all.lock() = specs
+        .into_iter()
+        .map(|s| Arc::new(ListenerState::new(s)))
+        .collect();
+    // Bump the generation so the supervisor spawns workers for the new set and
+    // the old workers exit. History and in-flight connections are untouched.
+    shared.listen.generation.fetch_add(1, Ordering::SeqCst);
+    Ok(())
+}
+
+/// The extra listeners' configuration, for editing and re-applying with
+/// `set_listeners`.
+pub fn listener_specs(shared: &Arc<Shared>) -> Vec<ListenerSpec> {
+    listener_specs_of(shared)
+}
+
+/// [`listener_specs`] for a plain `&Shared` (the settings snapshot
+/// captures listeners without an `Arc` at hand).
+pub fn listener_specs_of(shared: &Shared) -> Vec<ListenerSpec> {
+    shared
+        .listen
+        .all
+        .lock()
+        .iter()
+        .map(|l| ListenerSpec {
+            http2: l.http2.load(Ordering::SeqCst),
+            ..l.spec.clone()
+        })
+        .collect()
+}
+
+/// "Support HTTP/2" of the listener on `port`: an extra listener's own
+/// option, else the primary listener's (also the embedded browser's).
+pub fn listener_supports_http2(shared: &Shared, port: Option<u16>) -> bool {
+    let extra = port.and_then(|p| {
+        shared
+            .listen
+            .all
+            .lock()
+            .iter()
+            .find(|l| l.spec.port == p)
+            .map(|l| l.http2.load(Ordering::SeqCst))
+    });
+    extra.unwrap_or_else(|| shared.listen.http2.load(Ordering::SeqCst))
+}
+
+/// Set "Support HTTP/2" of the listener shown at `row` of the listener
+/// table (0 = primary, 1.. = extra listeners).
+pub fn set_listener_http2(shared: &Shared, row: usize, on: bool) {
+    if row == 0 {
+        shared.listen.http2.store(on, Ordering::SeqCst);
+    } else if let Some(l) = shared.listen.all.lock().get(row - 1) {
+        l.http2.store(on, Ordering::SeqCst);
+    }
+}
+
+/// Listener status for the UI: primary listener plus extras, each as
+/// (address, running, last error).
+pub fn listener_status(shared: &Arc<Shared>) -> Vec<(String, bool, Option<String>)> {
+    let mut out = vec![(
+        format!(
+            "127.0.0.1:{}",
+            shared.listen.proxy_port.load(Ordering::SeqCst)
+        ),
+        shared.listen.running.load(Ordering::SeqCst),
+        None,
+    )];
+    for l in shared.listen.all.lock().iter() {
+        out.push((
+            format!("{}:{}", l.spec.bind, l.spec.port),
+            l.running.load(Ordering::SeqCst),
+            l.error.lock().clone(),
+        ));
+    }
+    out
+}
+
+pub fn listener_worker(shared: Arc<Shared>, state: Arc<ListenerState>, r#gen: u64) {
+    loop {
+        if shared.listen.generation.load(Ordering::SeqCst) != r#gen {
+            break;
+        }
+        let addr = format!("{}:{}", state.spec.bind, state.spec.port);
+        match TcpListener::bind(&addr) {
+            Ok(l) => {
+                let _ = l.set_nonblocking(true);
+                state.running.store(true, Ordering::SeqCst);
+                *state.error.lock() = None;
+                shared.log(&format!("Proxy listener started on {addr}"));
+                // Wait on the listener's readiness, as the main listener
+                // does, instead of polling accept every 100 ms (AR-06).
+                let mut readiness = super::accept_wait::Readiness::new(&l).ok();
+                loop {
+                    if shared.listen.generation.load(Ordering::SeqCst) != r#gen {
+                        break;
+                    }
+                    match l.accept() {
+                        Ok((stream, _)) => {
+                            let _ = stream.set_nonblocking(false);
+                            let _ = stream.set_read_timeout(webprobe_support::dns::socket_timeout(
+                                webprobe_support::dns::read_timeout_ms(),
+                            ));
+                            let sh = shared.clone();
+                            spawn_connection(sh, stream);
+                        }
+                        Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            // A bounded wait, so a generation change is still
+                            // seen; the fallback pause only when the poller
+                            // is unavailable.
+                            let woke = readiness
+                                .as_mut()
+                                .is_some_and(|wait| wait.wait(Duration::from_millis(100)).is_ok());
+                            if !woke {
+                                readiness = None;
+                                webprobe_support::io_traits::fallback_pause(Duration::from_millis(
+                                    100,
+                                ));
+                            }
+                            continue;
+                        }
+                        Err(_) => continue,
+                    }
+                }
+                state.running.store(false, Ordering::SeqCst);
+            }
+            Err(e) => {
+                state.running.store(false, Ordering::SeqCst);
+                *state.error.lock() = Some(e.to_string());
+                shared.log(&format!("Proxy listener bind failed on {addr}: {e}"));
+                webprobe_support::notice::toast(
+                    webprobe_support::notice::Level::Error,
+                    format!("Listener {addr} failed: {e}"),
+                );
+                // Wait for a configuration change before retrying.
+                while shared.listen.generation.load(Ordering::SeqCst) == r#gen {
+                    std::thread::sleep(Duration::from_millis(500));
+                }
+            }
+        }
+    }
+    state.running.store(false, Ordering::SeqCst);
+}
+
+/// Supervisor for the extra listeners: spawns workers for the current set and
+/// lets them exit when the generation changes.
+pub fn start_extra_listeners(shared: Arc<Shared>) {
+    webprobe_support::util::spawn_contained("net", move || {
+        let mut spawned_gen = u64::MAX;
+        loop {
+            let r#gen = shared.listen.generation.load(Ordering::SeqCst);
+            if r#gen != spawned_gen {
+                spawned_gen = r#gen;
+                let specs: Vec<Arc<ListenerState>> = shared.listen.all.lock().clone();
+                for st in specs {
+                    let sh = shared.clone();
+                    webprobe_support::util::spawn_contained("net", move || {
+                        listener_worker(sh, st, r#gen)
+                    });
+                }
+            }
+            std::thread::sleep(Duration::from_millis(250));
+        }
+    });
+}
+
+/// Most client connections handled at once, across all listeners. Each one
+/// is a thread; beyond this a flood (or a runaway client) would exhaust
+/// threads and memory, so further connections get a 503 and are closed.
+pub const MAX_CONNECTIONS: usize = 1024;
+
+/// Handle a client connection on its own thread, within [`MAX_CONNECTIONS`].
+pub fn spawn_connection(shared: Arc<Shared>, mut stream: TcpStream) {
+    let admitted = stream_limit_check(&shared, &mut stream, MAX_CONNECTIONS);
+    spawn_connection_limited(shared, admitted, stream);
+}
+
+/// Reserve a connection slot; on refusal answer 503 and say so.
+pub fn stream_limit_check(shared: &Shared, stream: &mut TcpStream, limit: usize) -> bool {
+    let taken = shared.conn.active.fetch_add(1, Ordering::SeqCst);
+    if taken >= limit {
+        shared.conn.active.fetch_sub(1, Ordering::SeqCst);
+        let _ = stream.set_write_timeout(Some(Duration::from_millis(500)));
+        let _ = stream.write_all(b"HTTP/1.1 503 Service Unavailable\r\nX-WebProbe-Error: busy\r\nContent-Type: text/plain\r\nConnection: close\r\nContent-Length: 39\r\n\r\nWebProbe: too many connections at once");
+        return false;
+    }
+    true
+}
+
+pub fn spawn_connection_limited(shared: Arc<Shared>, admitted: bool, stream: TcpStream) {
+    if !admitted {
+        shared.log(&format!(
+            "Refused a connection: {MAX_CONNECTIONS} already open"
+        ));
+        return;
+    }
+    struct Slot(Arc<Shared>);
+    impl Drop for Slot {
+        fn drop(&mut self) {
+            self.0.conn.active.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    let counter = shared.clone();
+    let spawned = webprobe_support::util::try_spawn_named("proxy-conn", move || {
+        let _slot = Slot(shared.clone());
+        handle_conn(shared, stream);
+    });
+    if spawned.is_err() {
+        // The closure (and its slot) was never run.
+        counter.conn.active.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// The upstream target for a request on this connection: the listener's
+/// redirect when one is set, otherwise the host the request names.
+/// The listener port a client connection came in on (history "Listener
+/// port"): the connection's own local port, read from the stream (an h2
+/// stream carries its connection's), the main listener when the stream has
+/// no address. Read from the connection, not a thread-local (chunk 0).
+pub fn listener_port<S: ProxyIo + ?Sized>(stream: &S, shared: &Shared) -> u16 {
+    stream
+        .conn_addrs()
+        .map(|(local, _)| local.port())
+        .unwrap_or_else(|| shared.listen.proxy_port.load(Ordering::SeqCst))
+}
+
+pub fn upstream_target(shared: &Shared, listener: u16, host: &str, port: u16) -> (String, u16) {
+    shared
+        .listen
+        .redirects
+        .lock()
+        .get(&listener)
+        .cloned()
+        .unwrap_or_else(|| (host.to_string(), port))
+}
+
+/// The send context of a proxied request: the thread's own, with the
+/// Proxy's keep-alive switch (Burp's `proxy.miscellaneous.use_http1_keep_alive`,
+/// on by default) deciding connection reuse unless the context already
+/// carries a choice. The other tools keep following the project's
+/// `http.http1.enable_keep_alive`.
+fn proxy_send_context(shared: &Shared) -> SendContext {
+    let mut ctx = SendContext::capture();
+    let misc = super::incoming_request_edits(shared);
+    let keep = misc.use_http1_keep_alive;
+    // HTTP/1.0 to the server needs an HTTP/1 connection.
+    let want_h2 = misc.http10_to_server.then_some(false);
+    match ctx.http2.as_mut() {
+        Some(choice) => {
+            if choice.want_h2.is_none() {
+                choice.want_h2 = want_h2;
+            }
+            choice.reuse.h1.get_or_insert(keep);
+            choice.reuse.h2.get_or_insert(keep);
+        }
+        None => {
+            ctx.http2 = Some(super::Http2Choice {
+                want_h2,
+                // As with no choice at all: no Connection header over HTTP/2.
+                strip_connection: true,
+                force_h2: false,
+                force_h3: false,
+                reuse: super::ConnReuse {
+                    h1: Some(keep),
+                    h2: Some(keep),
+                },
+            });
+        }
+    }
+    ctx
+}
+
+/// The narrow inbound guard at the forwarding boundary. A request whose
+/// framing is ambiguous (see `strict_request::inbound_ambiguity`) gets
+/// 400 and the connection closes before any upstream bytes are sent. The
+/// bytes received go to history verbatim with the reason as the note.
+fn refuse_ambiguous<W: ProxyIo>(
+    shared: &Shared,
+    client: &mut W,
+    captured: &[u8],
+    why: webprobe_primitives::strict_request::RequestFramingError,
+    default_port: u16,
+    https: bool,
+) {
+    let body = "WebProbe: ambiguous request framing.";
+    let resp = format!(
+        "HTTP/1.1 400 Bad Request\r\nContent-Type: text/plain\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    )
+    .into_bytes();
+    let _ = client.write_all(&resp);
+    let _ = client.flush();
+    let ann = webprobe_support::ext::Annotations::default();
+    super::hist::record_entry_verbatim(
+        shared,
+        captured,
+        Some(webprobe_support::body::Body::from(resp)),
+        Some(format!("Rejected before forwarding: {why:?}")),
+        default_port,
+        https,
+        listener_port(&*client, shared),
+        false,
+        &ann,
+        false,
+        Default::default(),
+    );
+    shared.log(&format!("Refused ambiguous request framing: {why:?}"));
+}
+
+/// An incomplete or malformed request is captured for history exactly as
+/// received, with the reason, and never forwarded.
+fn capture_unforwardable(
+    shared: &Shared,
+    listener: u16,
+    bytes: &[u8],
+    default_port: u16,
+    https: bool,
+    why: &str,
+) {
+    if bytes.is_empty() {
+        return;
+    }
+    let ann = webprobe_support::ext::Annotations::default();
+    super::hist::record_entry_verbatim(
+        shared,
+        bytes,
+        None,
+        Some(why.to_string()),
+        default_port,
+        https,
+        listener,
+        false,
+        &ann,
+        false,
+        Default::default(),
+    );
+    shared.log(&format!("Not forwarded: {why}"));
+}
+
+const INCOMPLETE: &str = "Incomplete request: the client closed before the message ended";
+const MALFORMED: &str = "Malformed chunked request body";
+
+/// Drop leftovers that are only CR, LF or space (a harmless trailing CRLF
+/// after a body); they are not a request.
+fn discard_blank(pending: &mut Vec<u8>) {
+    if !pending.is_empty() && pending.iter().all(|b| matches!(b, b'\r' | b'\n' | b' ')) {
+        pending.clear();
+    }
+}
+
+pub fn handle_conn(shared: Arc<Shared>, stream: TcpStream) {
+    let _ = stream.set_write_timeout(webprobe_support::dns::socket_timeout(
+        webprobe_support::dns::read_timeout_ms(),
+    ));
+    let _ = stream.set_read_timeout(webprobe_support::dns::socket_timeout(
+        webprobe_support::dns::read_timeout_ms(),
+    ));
+    serve_plain(shared, stream, Vec::new(), 80);
+}
+
+/// Cleartext request serving for direct proxy traffic and cleartext CONNECT
+/// tunnels alike: pipelined requests under strict framing, intercept,
+/// WebSocket upgrades. Bytes read past one request belong to the next
+/// pipelined request: they are carried into the next read, not dropped or
+/// forwarded unmanaged.
+///
+/// Forward-proxy policy: a CONNECT tunnel does not confine the requests it
+/// carries to the CONNECT authority. Each inner request resolves its own
+/// destination (Host header, then absolute-form authority; the CONNECT port
+/// only defaults a portless Host) and passes the same admission, redirect,
+/// upstream and extension controls as a direct request on this listener.
+/// History records the client-requested (request-resolved) origin even when
+/// a configured listener redirect transports the bytes elsewhere: the
+/// redirect target is transport-only and never becomes the history host.
+/// An extension-dropped request is not an origin exchange: it gets the
+/// local drop page and no history entry; that policy is unchanged here.
+/// There is no second-destination fallback after a failed send. This is
+/// distinct from the opaque byte relay for tls_bypass hosts, which forwards to the
+/// CONNECT authority without parsing inner traffic. The proxy has no
+/// destination ACL beyond this explicit-proxy trust model; target scope
+/// restricts scanner and other tool traffic, not proxy egress.
+fn serve_plain(shared: Arc<Shared>, mut stream: TcpStream, mut pending: Vec<u8>, port: u16) {
+    loop {
+        discard_blank(&mut pending);
+        let req = match read_request_outcome(&mut stream, &mut pending, true) {
+            Ok(ReadOutcome::Message(r)) => r,
+            Ok(ReadOutcome::Ambiguous(why, b)) => {
+                refuse_ambiguous(&shared, &mut stream, &b, why, port, false);
+                // Unread request bytes would turn the close into a RST that
+                // can cost the client the 400: FIN first, drain what is
+                // already in flight, do not wait for more.
+                let _ = stream.shutdown(std::net::Shutdown::Write);
+                let _ = stream.set_nonblocking(true);
+                let mut sink = [0u8; 8192];
+                while stream.read(&mut sink).map(|n| n > 0).unwrap_or(false) {}
+                return;
+            }
+            Ok(ReadOutcome::Incomplete(b)) => {
+                capture_unforwardable(
+                    &shared,
+                    listener_port(&stream, &shared),
+                    &b,
+                    port,
+                    false,
+                    INCOMPLETE,
+                );
+                return;
+            }
+            Ok(ReadOutcome::Malformed(b)) => {
+                capture_unforwardable(
+                    &shared,
+                    listener_port(&stream, &shared),
+                    &b,
+                    port,
+                    false,
+                    MALFORMED,
+                );
+                return;
+            }
+            Ok(ReadOutcome::Eof) | Err(_) => return,
+        };
+        let parts = util::parse_http(&req);
+
+        if parts.method.eq_ignore_ascii_case("CONNECT") {
+            let (host, port) = split_host_port(parts.path.trim(), 443);
+            handle_connect_pending(shared, stream, host, port, pending);
+            return;
+        }
+
+        let (req, req_state) = intercept_request(&shared, req, port, &|| !client_gone(&stream));
+        let Some(req) = req else { return };
+        let is_ws = util::get_header(&parts.headers, "Upgrade")
+            .map(|v| v.eq_ignore_ascii_case("websocket"))
+            .unwrap_or(false);
+        if is_ws {
+            // Early frames read past the upgrade head replay before the relay.
+            handle_websocket(shared, Preloaded::new(pending, stream), req, port);
+            return;
+        }
+        // An extension drop page ends the exchange with Connection: close;
+        // buffered pipelined follow-ups must not be served after it. Drain
+        // anything already in flight so the client sees a clean FIN, not a
+        // RST that could cost it the page.
+        if upstream_and_deliver(&shared, &mut stream, req, port, false, req_state) {
+            let _ = stream.shutdown(std::net::Shutdown::Write);
+            pending.clear();
+            // Drain bytes already delivered so the close is a clean FIN, not
+            // a RST that could cost the client the page; do not wait for more.
+            let _ = stream.set_nonblocking(true);
+            let mut sink = [0u8; 8192];
+            while stream.read(&mut sink).map(|n| n > 0).unwrap_or(false) {}
+            return;
+        }
+        // Persistent connection: the response was complete and self-delimited
+        // and both sides allow reuse, so the next request is read (bounded by
+        // the idle read timeout), however the client segmented them.
+    }
+}
+
+/// Plaintext rustls has decrypted but not yet handed out belongs to the next
+/// pipelined request: move it into `pending` so the exchange loop sees it.
+/// The reader only drains the internal buffer; it never touches the socket.
+fn drain_tls_plaintext<S: Read + Write>(
+    tls: &mut rustls::StreamOwned<rustls::ServerConnection, S>,
+    pending: &mut Vec<u8>,
+) {
+    let mut reader = tls.conn.reader();
+    let mut chunk = [0u8; 8192];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => pending.extend_from_slice(&chunk[..n]),
+            Err(_) => break,
+        }
+    }
+}
+
+/// Copy bytes both ways until either direction closes (SSL pass-through tunnel).
+pub fn relay_tunnel(client: &TcpStream, upstream: &mut TcpStream) {
+    let up_reader = upstream.try_clone();
+    let mut client_reader = match client.try_clone() {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let t = webprobe_support::util::spawn_contained("net", move || {
+        if let Ok(mut up) = up_reader {
+            let _ = std::io::copy(&mut up, &mut client_reader);
+        }
+        let _ = client_reader.shutdown(std::net::Shutdown::Write);
+    });
+    let mut up_writer = match upstream.try_clone() {
+        Ok(u) => u,
+        Err(_) => return,
+    };
+    let mut client_reader = match client.try_clone() {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    let _ = std::io::copy(&mut client_reader, &mut up_writer);
+    let _ = up_writer.shutdown(std::net::Shutdown::Write);
+    let _ = t.join();
+    let _ = upstream.shutdown(std::net::Shutdown::Both);
+    let _ = client.shutdown(std::net::Shutdown::Both);
+}
+
+pub fn handle_connect(shared: Arc<Shared>, stream: TcpStream, host: String, port: u16) {
+    handle_connect_pending(shared, stream, host, port, Vec::new());
+}
+
+/// [`handle_connect`] with bytes already read past the CONNECT head (the
+/// start of the TLS handshake when the client did not wait for the 200).
+pub fn handle_connect_pending(
+    shared: Arc<Shared>,
+    mut stream: TcpStream,
+    host: String,
+    port: u16,
+    pending: Vec<u8>,
+) {
+    // SSL pass-through: matching hosts get a byte-relay tunnel, not MITM.
+    let bypassed = shared
+        .egress
+        .tls_bypass
+        .lock()
+        .iter()
+        .any(|pattern| host_matches(pattern, &host));
+    if bypassed {
+        let config = shared.upstream_for(&host);
+        let mut upstream = match webprobe_upstream::upstream::connect_target(&config, &host, port) {
+            Ok(s) => s,
+            Err(e) => {
+                shared.log(&format!(
+                    "pass-through connect to {host}:{port} failed: {e}"
+                ));
+                let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+                return;
+            }
+        };
+        if stream
+            .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            .is_err()
+        {
+            return;
+        }
+        if !pending.is_empty() {
+            // The client already sent the start of the TLS handshake.
+            if upstream.write_all(&pending).is_err() {
+                return;
+            }
+        }
+        shared.log(&format!("TLS pass-through tunnel to {host}:{port}"));
+        relay_tunnel(&stream, &mut upstream);
+        return;
+    }
+    // A CONNECT tunnel is not always TLS: a ws:// or plain-HTTP client
+    // tunnelled to a cleartext port sends a plain request. A TLS handshake
+    // starts with record type 0x16; read-ahead bytes that are not one are
+    // served as plain HTTP.
+    let cleartext = pending.first().map(|first| *first != 0x16);
+    if cleartext == Some(true) {
+        if stream
+            .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+            .is_err()
+        {
+            return;
+        }
+        shared.log(&format!(
+            "CONNECT tunnel to {host}:{port} carries cleartext; serving as plain HTTP"
+        ));
+        serve_plain(shared, stream, pending, port);
+        return;
+    }
+    let config = match shared.mitm.listener_config(
+        &host,
+        listener_supports_http2(&shared, stream.local_addr().ok().map(|a| a.port())),
+    ) {
+        Ok(config) => config,
+        Err(e) => {
+            shared.log(&format!("HTTPS certificate for {host} failed: {e}"));
+            let _ = stream.write_all(b"HTTP/1.1 502 Bad Gateway\r\nConnection: close\r\n\r\n");
+            return;
+        }
+    };
+    if stream
+        .write_all(b"HTTP/1.1 200 Connection established\r\n\r\n")
+        .is_err()
+    {
+        return;
+    }
+    // With no read-ahead bytes a cleartext tunneller speaks only after the
+    // 200. Peek once: anything that is not a TLS handshake record (type
+    // 0x16) is served as a plain request, the same as a direct connection.
+    if cleartext.is_none() {
+        let mut first = [0u8; 1];
+        if matches!(stream.peek(&mut first), Ok(1)) && first[0] != 0x16 {
+            shared.log(&format!(
+                "CONNECT tunnel to {host}:{port} carries cleartext; serving as plain HTTP"
+            ));
+            serve_plain(shared, stream, Vec::new(), port);
+            return;
+        }
+    }
+    let conn = match rustls::ServerConnection::new(config) {
+        Ok(conn) => conn,
+        Err(e) => {
+            shared.log(&format!("HTTPS server setup for {host}:{port} failed: {e}"));
+            return;
+        }
+    };
+    if pending.is_empty() {
+        serve_mitm_conn(shared, conn, stream, &host, port);
+    } else {
+        // Handshake bytes read ahead replay before the socket is touched.
+        serve_mitm_conn(shared, conn, Preloaded::new(pending, stream), &host, port);
+    }
+}
+
+/// HTTPS interception over the negotiated TLS connection: HTTP/2 when the
+/// client picked it by ALPN, otherwise one exchange per request, pipelined
+/// requests included.
+fn serve_mitm_conn<S: ProxyIo>(
+    shared: Arc<Shared>,
+    conn: rustls::ServerConnection,
+    sock: S,
+    host: &str,
+    port: u16,
+) {
+    let mut tls = rustls::StreamOwned::new(conn, sock);
+    // The client chose HTTP/2 by ALPN: serve the connection's streams.
+    let _ = tls.conn.complete_io(&mut tls.sock);
+    if tls.conn.alpn_protocol() == Some(b"h2".as_slice()) {
+        serve_h2_client(shared, tls, host.to_string(), port);
+        return;
+    }
+    // Pipelined HTTPS requests: bytes past one request carry into the next.
+    // Unlike handle_conn there is no peek for later packets here: a
+    // non-blocking probe read could consume a partially arrived request.
+    // Plaintext rustls has already decrypted is drained into `pending` after
+    // every read instead: at the 8192-byte chunk boundary the first request
+    // fills the last read exactly, and without the drain the next request
+    // would sit inside rustls while the connection closes.
+    let mut pending: Vec<u8> = Vec::new();
+    let mut first_request = true;
+    loop {
+        discard_blank(&mut pending);
+        let req = match read_request_outcome(&mut tls, &mut pending, true) {
+            Ok(ReadOutcome::Message(req)) => req,
+            Ok(ReadOutcome::Eof) => return,
+            Ok(ReadOutcome::Ambiguous(why, b)) => {
+                refuse_ambiguous(&shared, &mut tls, &b, why, 443, true);
+                tls.conn.send_close_notify();
+                let _ = tls.flush();
+                return;
+            }
+            Ok(ReadOutcome::Incomplete(b)) => {
+                capture_unforwardable(
+                    &shared,
+                    listener_port(&tls, &shared),
+                    &b,
+                    443,
+                    true,
+                    INCOMPLETE,
+                );
+                return;
+            }
+            Ok(ReadOutcome::Malformed(b)) => {
+                capture_unforwardable(
+                    &shared,
+                    listener_port(&tls, &shared),
+                    &b,
+                    443,
+                    true,
+                    MALFORMED,
+                );
+                return;
+            }
+            Err(e) => {
+                // An idle persistent connection timing out is not a failure.
+                if first_request {
+                    shared.log(&format!(
+                        "HTTPS client handshake/request for {host}:{port} failed: {e}"
+                    ));
+                }
+                return;
+            }
+        };
+        first_request = false;
+        drain_tls_plaintext(&mut tls, &mut pending);
+        let (req, req_state) = intercept_request(&shared, req, 443, &|| !client_gone(&tls));
+        let Some(req) = req else { return };
+        let ws_parts = util::parse_http(&req);
+        let is_ws = util::get_header(&ws_parts.headers, "Upgrade")
+            .map(|v| v.eq_ignore_ascii_case("websocket"))
+            .unwrap_or(false);
+        if is_ws {
+            // Frames read past the upgrade head replay before the relay.
+            let mut client = Preloaded::new(std::mem::take(&mut pending), tls);
+            handle_tls_websocket(&shared, &mut client, req, host.to_string(), port);
+            let mut tls = client.into_inner();
+            tls.conn.send_close_notify();
+            let _ = tls.flush();
+            return;
+        }
+        // An extension drop page ends the connection (Connection: close).
+        if upstream_and_deliver(&shared, &mut tls, req, 443, true, req_state) {
+            break;
+        }
+    }
+    tls.conn.send_close_notify();
+    let _ = tls.flush();
+}
+
+/// An HTTPS client that negotiated h2: every stream runs the proxy's
+/// per-request pipeline (intercept, match and replace, extensions,
+/// history, streaming) on its own thread; `h2_server` frames the results.
+pub fn serve_h2_client<S: ProxyIo>(
+    shared: Arc<Shared>,
+    mut tls: rustls::StreamOwned<rustls::ServerConnection, S>,
+    host: String,
+    port: u16,
+) {
+    if tls.get_ref().set_nonblocking_io(true).is_err() {
+        return;
+    }
+    shared.log(&format!("HTTP/2 client connection for {host}:{port}"));
+    // One captured context for every stream: the same listener port, tool,
+    // protocol choice and SNI the connection thread had (AR-04: the h2
+    // stream threads no longer re-seed a single thread-local by hand).
+    let stream_ctx = SendContext::capture();
+    // The connection's addresses, for each stream's listener and client.
+    let addrs = tls.get_ref().conn_addrs();
+    let pipeline_shared = Arc::clone(&shared);
+    let handler: webprobe_h2::h2_server::Handler = Arc::new(
+        move |req: Vec<u8>, mut out: webprobe_h2::h2_server::ResponseWriter| {
+            let _context = stream_ctx.install();
+            // A reset or closed stream flips the writer's closed flag.
+            let (req, state) =
+                intercept_request(&pipeline_shared, req, 443, &|| !out.peer_closed());
+            let Some(req) = req else { return };
+            // h2 frames each stream independently; the close flag is h1-only.
+            let mut io = H2Stream {
+                out: &mut out,
+                addrs,
+            };
+            let _ = upstream_and_deliver(&pipeline_shared, &mut io, req, 443, true, state);
+        },
+    );
+    webprobe_h2::h2_server::serve(&mut tls, handler);
+    tls.conn.send_close_notify();
+    let _ = tls.get_ref().set_nonblocking_io(false);
+    let _ = tls.flush();
+}
+
+/// What Forward sends for a held message: the original bytes when the text
+/// is unchanged from what was shown (a binary body survives exactly, its
+/// lossy text view would replace bytes with U+FFFD), else the edited text.
+/// An edit that leaves the body's text alone keeps the original body
+/// bytes for the same reason. Returns the bytes and whether the user
+/// changed the message.
+pub fn forwarded(original: Vec<u8>, shown: &str, edited: String) -> (Vec<u8>, bool) {
+    if edited == shown {
+        return (original, false);
+    }
+    const SEP: &[u8] = b"\r\n\r\n";
+    let body_at = |b: &[u8]| b.windows(4).position(|w| w == SEP).map(|i| i + 4);
+    if let (Some(o), Some(s), Some(e)) = (
+        body_at(&original),
+        body_at(shown.as_bytes()),
+        body_at(edited.as_bytes()),
+    ) && shown.as_bytes()[s..] == edited.as_bytes()[e..]
+        && std::str::from_utf8(&original[o..]).is_err()
+    {
+        let mut bytes = edited.as_bytes()[..e].to_vec();
+        bytes.extend_from_slice(&original[o..]);
+        return (bytes, true);
+    }
+    (edited.into_bytes(), true)
+}
+
+/// The Proxy's response sink: a streaming response is written to the
+/// client as it arrives, and kept for history in a bounded [`Tee`] when
+/// "Store streaming responses" is on.
+///
+/// [`Tee`]: webprobe_support::streaming::Tee
+pub struct ProxySink<'a, W: Write> {
+    client: &'a mut W,
+    url: String,
+    settings: webprobe_support::streaming::StreamSettings,
+    head: Option<Vec<u8>>,
+    tee: Option<webprobe_support::streaming::Tee>,
+    wired: usize,
+    complete: bool,
+    client_gone: bool,
+}
+
+/// A streamed response, for history.
+pub struct Streamed {
+    head: Vec<u8>,
+    message: webprobe_support::body::Body,
+    note: String,
+    stored: bool,
+    /// The whole response reached the client intact.
+    clean: bool,
+}
+
+impl<'a, W: Write> ProxySink<'a, W> {
+    fn new(shared: &Shared, client: &'a mut W, url: &str) -> Self {
+        ProxySink {
+            client,
+            url: url.to_string(),
+            settings: shared.streaming().lock().clone(),
+            head: None,
+            tee: None,
+            wired: 0,
+            complete: false,
+            client_gone: false,
+        }
+    }
+
+    /// The streamed response, when this one was streaming.
+    fn finish(self) -> Option<Streamed> {
+        let head = self.head?;
+        let stored = self.tee.is_some();
+        let (message, cut) = match self.tee {
+            Some(t) => {
+                let cut = t.truncated();
+                (t.finish(), cut)
+            }
+            None => (
+                webprobe_support::body::Body::from(webprobe_support::streaming::unframed_head(
+                    &head,
+                )),
+                false,
+            ),
+        };
+        let mut note = String::from("Streaming response");
+        if !stored {
+            note.push_str(" (not stored)");
+        } else if cut {
+            note.push_str(" (stored copy cut at the size limit)");
+        }
+        if self.client_gone {
+            note.push_str("; client closed it");
+        } else if !self.complete {
+            note.push_str("; ended early");
+        }
+        Some(Streamed {
+            head,
+            message,
+            note,
+            stored,
+            clean: self.complete && !self.client_gone,
+        })
+    }
+}
+
+impl<W: Write> webprobe_support::streaming::ResponseSink for ProxySink<'_, W> {
+    fn head(&mut self, head: &[u8]) -> webprobe_support::streaming::BodyMode {
+        if webprobe_support::streaming::decide(&self.url, head, &self.settings)
+            == webprobe_support::streaming::Decision::Buffered
+        {
+            return webprobe_support::streaming::BodyMode::Buffer;
+        }
+        self.head = Some(head.to_vec());
+        if self.settings.store {
+            let mut tee = webprobe_support::streaming::Tee::new();
+            tee.push(&if self.settings.strip_chunked {
+                webprobe_support::streaming::unframed_head(head)
+            } else {
+                head.to_vec()
+            });
+            self.tee = Some(tee);
+        }
+        webprobe_support::streaming::BodyMode::Stream
+    }
+
+    fn streamed(&self) -> bool {
+        self.head.is_some()
+    }
+
+    fn wire(&mut self, bytes: &[u8]) -> std::io::Result<()> {
+        if bytes.is_empty() {
+            return Ok(());
+        }
+        self.wired += 1;
+        // Without stripping, the stored copy is the body as it was framed.
+        if !self.settings.strip_chunked
+            && self.wired > 1
+            && let Some(t) = self.tee.as_mut()
+        {
+            t.push(bytes);
+        }
+        let sent = self
+            .client
+            .write_all(bytes)
+            .and_then(|()| self.client.flush());
+        self.client_gone = sent.is_err();
+        sent
+    }
+
+    fn payload(&mut self, bytes: &[u8]) {
+        if self.settings.strip_chunked
+            && let Some(t) = self.tee.as_mut()
+        {
+            t.push(bytes);
+        }
+    }
+
+    fn end(&mut self, complete: bool) {
+        self.complete = complete;
+    }
+}
+
+/// A streaming response passes through unmodified, as in Burp: say once
+/// per host and reason that response interception, response
+/// match-and-replace or extension response handlers did not apply to it.
+pub fn report_stream_skips(shared: &Shared, host: &str, url: &str, head: &[u8], st: ReqState) {
+    let mut reasons: Vec<&'static str> = Vec::new();
+    if shared.intercept.on.load(Ordering::SeqCst) {
+        let p = util::parse_http(head);
+        let ct = util::get_header(&p.headers, "Content-Type").unwrap_or_default();
+        let status = p.status.split_whitespace().next().unwrap_or("").to_string();
+        let rules = shared.intercept.response_rules.lock().clone();
+        if rules.matches(
+            &ct,
+            &status,
+            st,
+            rules.rules().in_scope && in_scope(shared, url),
+        ) {
+            reasons.push("response interception");
+        }
+    }
+    if shared.mr.response.lock().iter().any(|r| r.enabled) {
+        reasons.push("response match and replace rules");
+    }
+    if super::response_modification(shared).any() {
+        reasons.push("response modification rules");
+    }
+    if super::incoming_request_edits(shared).connection_close_on_responses {
+        reasons.push("Connection: close on responses");
+    }
+    if super::incoming_request_edits(shared).http10_to_client {
+        reasons.push("HTTP/1.0 in responses to the client");
+    }
+    if !shared.ext_hooks.lock().active_hooks().is_empty() {
+        reasons.push("extension response handlers");
+    }
+    for reason in reasons {
+        let skips: StreamSkips = shared.tool_state.get_or_insert();
+        if skips.lock().insert((host.to_string(), reason)) {
+            shared.log(&format!("Streaming responses from {host} pass straight through: {reason} did not apply to them"));
+        }
+    }
+}
+
+/// Whether the client's request leaves the connection open (RFC 9112 §9.3).
+fn request_keeps_alive(req: &[u8]) -> bool {
+    let parts = util::parse_http(req);
+    let conn = util::get_header(&parts.headers, "Connection")
+        .map(|v| v.to_ascii_lowercase())
+        .unwrap_or_default();
+    if parts.first.trim_end().ends_with("HTTP/1.0") {
+        conn.contains("keep-alive")
+    } else {
+        !conn.contains("close")
+    }
+}
+
+/// A streamed response's head allows more requests after it: HTTP/1.1,
+/// self-delimited (not read-until-close), no `Connection: close`.
+fn stream_head_reusable(head: &[u8], method: &str) -> bool {
+    let parts = util::parse_http(head);
+    if !parts.first.starts_with("HTTP/1.1") {
+        return false;
+    }
+    let close = util::get_header(&parts.headers, "Connection")
+        .map(|v| v.to_ascii_lowercase().contains("close"))
+        .unwrap_or(false);
+    !close
+        && !matches!(
+            webprobe_codec::codec::response_body_kind(head, method),
+            webprobe_codec::codec::BodyKind::UntilEof
+        )
+}
+
+/// The proxy listener this connection arrived on, named as the Proxy
+/// Listeners UI names it: the listener's configured bind address and port
+/// ("127.0.0.1:8080"). The accepted socket's local address only says which
+/// interface answered - for a wildcard listener (0.0.0.0) that is the
+/// reached interface, not the shown bind - so the address comes from the
+/// listener set, matched by port. The primary listener binds loopback, so
+/// an unmatched port is "127.0.0.1:<port>". A stream with no socket of its
+/// own falls back to the main listener's port (#880, #895 review); an
+/// HTTP/2 stream carries its connection's addresses.
+///
+/// Two listeners can share a port on different binds: the one whose bind is
+/// the address the connection reached wins, then a wildcard bind on that
+/// port, then the first on the port (#897).
+pub(crate) fn listener_name<S: ProxyIo>(stream: &S, shared: &Shared) -> String {
+    let local = stream.conn_addrs().map(|(local, _)| local);
+    let port = local
+        .map(|a| a.port())
+        .unwrap_or_else(|| shared.listen.proxy_port.load(Ordering::SeqCst));
+    let reached = local.map(|a| a.ip().to_canonical());
+    // The primary listener (always loopback) and the extra listeners, as
+    // (bind, port); the primary is not in `listen.all` (#1095 review).
+    let primary_port = shared.listen.proxy_port.load(Ordering::SeqCst);
+    let binds: Vec<(String, u16)> = std::iter::once(("127.0.0.1".to_string(), primary_port))
+        .chain(
+            shared
+                .listen
+                .all
+                .lock()
+                .iter()
+                .map(|l| (l.spec.bind.clone(), l.spec.port)),
+        )
+        .filter(|(_, p)| *p == port)
+        .collect();
+    // A bind's addresses: an IP literal as it is; a host name resolved the
+    // way the listener's own bind resolved it (#1095 review).
+    let bind_ips = |bind: &str| -> Vec<std::net::IpAddr> {
+        match bind.parse::<std::net::IpAddr>() {
+            Ok(ip) => vec![ip.to_canonical()],
+            Err(_) => std::net::ToSocketAddrs::to_socket_addrs(&(bind, port))
+                .map(|it| it.map(|a| a.ip().to_canonical()).collect())
+                .unwrap_or_default(),
+        }
+    };
+    let extras = || binds.iter().skip(usize::from(primary_port == port));
+    reached
+        .and_then(|ip| binds.iter().find(|(b, _)| bind_ips(b).contains(&ip)))
+        .or_else(|| extras().find(|(b, _)| bind_ips(b).iter().any(|ip| ip.is_unspecified())))
+        .or_else(|| extras().next())
+        .map(|(b, p)| format!("{b}:{p}"))
+        .unwrap_or_else(|| format!("127.0.0.1:{port}"))
+}
+
+/// The proxied client's IP address, the connection's peer, for
+/// InterceptedHttpMessage.sourceIpAddress (#885). An HTTP/2 stream reports
+/// its connection's peer; empty only when no address is known.
+pub(crate) fn client_ip<S: ProxyIo>(stream: &S) -> String {
+    stream
+        .conn_addrs()
+        .map(|(_, peer)| peer.ip().to_canonical().to_string())
+        .unwrap_or_default()
+}
+
+/// The host InterceptedHttpMessage.destinationIpAddress resolves (#885):
+/// the host the exchange really goes to, after a listener redirect. Empty
+/// when an upstream proxy carries the exchange, since the proxy resolves
+/// the target and WebProbe never learns the address.
+pub(crate) fn destination_host(shared: &Shared, up_host: &str) -> String {
+    match shared.upstream_for(up_host).kind {
+        webprobe_upstream::upstream::UpstreamKind::None => up_host.to_string(),
+        _ => String::new(),
+    }
+}
+
+/// An HTTP/2 stream's writer with the addresses of the connection it runs
+/// on, so the hooks see the same listener and client as on HTTP/1 (#1095
+/// review).
+struct H2Stream<'a> {
+    out: &'a mut webprobe_h2::h2_server::ResponseWriter,
+    addrs: Option<(std::net::SocketAddr, std::net::SocketAddr)>,
+}
+
+impl std::io::Read for H2Stream<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.out.read(buf)
+    }
+}
+
+impl std::io::Write for H2Stream<'_> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.out.write(buf)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.out.flush()
+    }
+}
+
+impl ProxyIo for H2Stream<'_> {
+    fn set_nonblocking_io(&self, nonblocking: bool) -> std::io::Result<()> {
+        self.out.set_nonblocking_io(nonblocking)
+    }
+    fn peer_closed(&self) -> bool {
+        self.out.peer_closed()
+    }
+    fn conn_addrs(&self) -> Option<(std::net::SocketAddr, std::net::SocketAddr)> {
+        self.addrs
+    }
+}
+
+/// #942: the request as it entered the proxy's rule chain, in history's
+/// form, when what went on differs from it.
+fn original_request(received: &[u8], sent: &[u8]) -> Option<webprobe_support::body::Body> {
+    (received != sent).then(|| webprobe_codec::codec::normalize_request(received).into())
+}
+
+pub fn upstream_and_deliver<S: ProxyIo>(
+    shared: &Shared,
+    stream: &mut S,
+    req: Vec<u8>,
+    default_port: u16,
+    use_tls: bool,
+    req_state: ReqState,
+) -> bool {
+    let was_edited = req_state.edited;
+    let client_keeps = request_keeps_alive(&req);
+    let parts = util::parse_http(&req);
+    let (host, port) = host_of(&parts, default_port);
+
+    // Burp's "Show response in browser" / "Request in browser" URLs
+    // (http://burpsuite/show/N, /repeat/N): WebProbe serves the same under
+    // http://webprobe.
+    let web_interface = !incoming_request_edits(shared).disable_web_interface;
+    if !web_interface
+        && (host.eq_ignore_ascii_case("webprobe") || host.eq_ignore_ascii_case("burpsuite"))
+    {
+        // Said once a run: a browser asks for the page, its icon and more.
+        static SAID: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+        if !SAID.swap(true, Ordering::SeqCst) {
+            shared.log(&format!(
+                "The web interface is disabled (Proxy settings): {host} is not answered here"
+            ));
+        }
+    }
+    if web_interface
+        && host.eq_ignore_ascii_case("webprobe")
+        && let Some(resp) = browser_item_response(shared, &path_of(&parts))
+    {
+        let _ = stream.write_all(&resp);
+        let _ = stream.flush();
+        shared.log(&format!("Served {} for the browser", path_of(&parts)));
+        return true;
+    }
+    // Burp answers `http://burpsuite` itself: the browser must already be
+    // proxying through the listener, and the page it returns is where the CA
+    // certificate is downloaded. WebProbe does the same at http://webprobe.
+    if web_interface
+        && let Some(resp) = webprobe_setup_page::setup_page::local_response(
+            &host,
+            &path_of(&parts),
+            shared.listen.proxy_port.load(Ordering::SeqCst),
+            shared.mitm.ca_pem(),
+            &shared.mitm.ca_der(),
+        )
+    {
+        let _ = stream.write_all(&resp);
+        let _ = stream.flush();
+        let status = String::from_utf8_lossy(&resp)
+            .lines()
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        // Not recorded: Burp keeps http://burpsuite out of Proxy history and
+        // the scanner (live 52685: history stays empty, live audit 0 issues).
+        shared.log(&format!(
+            "Served the local setup page for {host} -> {status}"
+        ));
+        return true;
+    }
+    // Session rules run before match-and-replace, matching Burp's handling chain.
+    let req_session = match apply_session_rules(shared, &req, default_port) {
+        Ok(request) => request,
+        Err(error) => {
+            shared.log(&error);
+            // The request never went upstream; close rather than keep a
+            // possibly desynced connection alive for pipelined follow-ups.
+            return true;
+        }
+    };
+    // #939: with "Only apply to in-scope items", out-of-scope traffic
+    // passes both rule lists untouched.
+    let mr_on = mr_applies(shared, &host, port, use_tls, &req_session);
+    let req_rules = shared.mr.request.lock().clone();
+    let mut req_out = if mr_on {
+        req_rules.apply_in(
+            &req_session,
+            &webprobe_analysis::rules::MessageContext {
+                host: &host,
+                port,
+                secure: use_tls,
+                request: None,
+            },
+        )
+    } else {
+        req_session.clone()
+    };
+    // Extension hooks run after the built-in chain (session rules, M&R).
+    // Burp returns a local HTML error page when an extension drops a request;
+    // this is not an origin success, and must not initiate an upstream request.
+    // Input for InterceptedHttpMessage.listenerInterface (#880),
+    // sourceIpAddress and destinationIpAddress (#885). The destination is
+    // where the exchange really goes, after a listener redirect.
+    let (up_host, up_port) = upstream_target(shared, listener_port(&*stream, shared), &host, port);
+    let mut ann = webprobe_support::ext::Annotations {
+        listener: listener_name(stream, shared),
+        source_ip: client_ip(stream),
+        destination_host: destination_host(shared, &up_host),
+        split_stages: true,
+        ..Default::default()
+    };
+    let proxied = shared.ext_handle_request(
+        &webprobe_support::ext::HttpService::new(&host, port, use_tls),
+        &parts.method,
+        &path_of(&parts),
+        &mut req_out,
+        &mut ann,
+    );
+    // #831, #1383: "Drop all out-of-scope requests", as Burp 2026.7.1 does
+    // it (qa/burp-captures-2026-12-09/scope-drop/): the proxy handlers see
+    // the request, then it is dropped. No HTTP handler runs, nothing goes
+    // upstream, the client gets the "No response received from remote
+    // server." page and Proxy history keeps the request without a
+    // response. A proxy handler's own answer does not reach the client.
+    if let Some(why) = super::out_of_scope_drop(shared, use_tls, &host, port, &req_out) {
+        let page = super::error_page::error_response(
+            super::error_page::NO_RESPONSE,
+            !parts.method.eq_ignore_ascii_case("HEAD"),
+        );
+        let _ = stream.write_all(&page);
+        let _ = stream.flush();
+        record(
+            shared,
+            &req_out,
+            None,
+            None,
+            default_port,
+            use_tls,
+            listener_port(&*stream, shared),
+            was_edited,
+            &ann,
+            Originals {
+                req: original_request(&req, &req_out),
+                resp: None,
+                timing: None,
+            },
+        );
+        shared.log(&why);
+        return true;
+    }
+    if !proxied {
+        // An HTTP handler's spoof: the browser gets the handler's response
+        // byte for byte, nothing goes upstream, and no response rule, hook
+        // or interception runs on it (Burp 2026.7,
+        // qa/burp-captures-2026-12-09/spoof/).
+        if let Some(spoofed) = ann.spoofed_response.take() {
+            let _ = stream.write_all(&spoofed);
+            let _ = stream.flush();
+            record(
+                shared,
+                &req_out,
+                Some(spoofed),
+                None,
+                default_port,
+                use_tls,
+                listener_port(&*stream, shared),
+                was_edited,
+                &ann,
+                Originals {
+                    req: original_request(&req, &req_out),
+                    resp: None,
+                    timing: None,
+                },
+            );
+            shared.log(&format!(
+                "Answered {} {host}:{port}{} with a response an extension supplied",
+                parts.method,
+                path_of(&parts)
+            ));
+            return true;
+        }
+        // Burp's error page (HEAD gets the headers only), and the request
+        // stays in Proxy history without a response (golden montoya-proxy).
+        let page = super::error_page::error_response(
+            super::error_page::REQUEST_DROPPED,
+            !parts.method.eq_ignore_ascii_case("HEAD"),
+        );
+        let _ = stream.write_all(&page);
+        let _ = stream.flush();
+        record(
+            shared,
+            &req_out,
+            None,
+            None,
+            default_port,
+            use_tls,
+            listener_port(&*stream, shared),
+            was_edited,
+            &ann,
+            Originals {
+                req: original_request(&req, &req_out),
+                resp: None,
+                timing: None,
+            },
+        );
+        shared.log("Request dropped by an extension hook");
+        return true;
+    }
+    // The extension HTTP handlers run after the proxy handlers, on the
+    // request as it goes out: Proxy history keeps it as the proxy stage left
+    // it (golden montoya-http-handlers: history shows neither the handlers'
+    // request edits nor an edited flag for them).
+    let req_hist = req_out.clone();
+    let http_svc = webprobe_support::ext::HttpService::new(&host, port, use_tls);
+    if !shared.ext_handle_http_request("Proxy", &http_svc, &mut req_out, &mut ann) {
+        let page = match ann.spoofed_response.take() {
+            Some(spoofed) => spoofed,
+            None => super::error_page::error_response(
+                super::error_page::REQUEST_DROPPED,
+                !parts.method.eq_ignore_ascii_case("HEAD"),
+            ),
+        };
+        let _ = stream.write_all(&page);
+        let _ = stream.flush();
+        record(
+            shared,
+            &req_hist,
+            None,
+            None,
+            default_port,
+            use_tls,
+            listener_port(&*stream, shared),
+            was_edited,
+            &ann,
+            Originals {
+                req: original_request(&req, &req_hist),
+                resp: None,
+                timing: None,
+            },
+        );
+        shared.log("Request answered by an extension's HTTP handler");
+        return true;
+    }
+    let url = history_host(&HistEntry {
+        host: host.clone(),
+        port,
+        https: use_tls,
+        ..Default::default()
+    }) + &path_of(&parts);
+    // A streaming response (Burp's rule, `streaming::decide`) goes to the
+    // client as it arrives, straight from the response reader.
+    let mut sink = ProxySink::new(shared, stream, &url);
+    // Proxy > Miscellaneous: HTTP/1.0 in requests to the server. Only the
+    // bytes on the wire change; history and the hooks keep the request.
+    let wire_req = if super::incoming_request_edits(shared).http10_to_server {
+        std::borrow::Cow::Owned(super::request_as_http10(&req_out))
+    } else {
+        std::borrow::Cow::Borrowed(&req_out[..])
+    };
+    let up = if use_tls {
+        send_tls_raw_with(
+            shared,
+            &proxy_send_context(shared),
+            &up_host,
+            up_port,
+            &wire_req,
+            Some(&mut sink),
+        )
+    } else {
+        send_raw_with(
+            shared,
+            &proxy_send_context(shared),
+            &up_host,
+            up_port,
+            &wire_req,
+            Some(&mut sink),
+        )
+    };
+    // The outer exchange's own outcome, returned with it: hooks,
+    // interception and nested sends cannot change it.
+    let exchange_reusable = up.reusable;
+    let up_timing = up.timing;
+    if let Some(done) = sink.finish() {
+        let reusable = client_keeps
+            && done.clean
+            && exchange_reusable
+            && super::conn_reuse::response_headers_allow_reuse(&done.head)
+            && stream_head_reusable(&done.head, &parts.method);
+        report_stream_skips(shared, &host, &url, &done.head, req_state);
+        let status = util::parse_http(&done.head)
+            .first
+            .split_whitespace()
+            .nth(1)
+            .unwrap_or("")
+            .to_string();
+        record_entry(
+            shared,
+            &req_hist,
+            Some(done.message),
+            Some(done.note),
+            default_port,
+            use_tls,
+            listener_port(&*stream, shared),
+            was_edited,
+            &ann,
+            done.stored,
+            // #942: a streamed response goes out as it arrives; only the
+            // request side can have been rewritten.
+            Originals {
+                req: original_request(&req, &req_hist),
+                resp: None,
+                timing: up_timing,
+            },
+        );
+        shared.log(&format!(
+            "Streamed {} {host}:{port}{} -> {status}",
+            parts.method,
+            path_of(&parts)
+        ));
+        return !reusable;
+    }
+    match up.resp {
+        Some(resp) => {
+            // Authoritative outcome says the exchange did not end cleanly:
+            // say why in the history note, and keep the wire bytes (original
+            // framing declaration) instead of the normalized display copy.
+            let incomplete_note = if exchange_reusable {
+                None
+            } else {
+                webprobe_codec::codec::response_incompleteness(&resp, &parts.method)
+            };
+            // Rules, hooks and interception may edit what the client gets;
+            // the incomplete record keeps the bytes as received.
+            let received = incomplete_note.is_some().then(|| resp.clone());
+            // Proxy > Miscellaneous "Unpack gzip / deflate in responses":
+            // a complete response is unpacked before anything reads it.
+            let resp = if incomplete_note.is_none()
+                && super::incoming_request_edits(shared).unpack_responses
+                && let Some(unpacked) = super::unpacked_response(&resp)
+            {
+                unpacked
+            } else {
+                resp
+            };
+            let resp_rules = shared.mr.response.lock().clone();
+            // The extension HTTP handlers see the response first; what they
+            // make of it is the server's response for the proxy stage and
+            // for history's original (golden montoya-http-handlers).
+            let mut resp = resp;
+            shared.ext_handle_http_response("Proxy", &http_svc, &req_out, &mut resp, &mut ann);
+            // #942: the response as the server sent it, kept for history
+            // when rules, hooks or interception change what the client gets.
+            let upstream = resp;
+            let mut resp = if mr_on {
+                resp_rules.apply_in(
+                    &upstream,
+                    &webprobe_analysis::rules::MessageContext {
+                        host: &host,
+                        port,
+                        secure: use_tls,
+                        request: Some(&req_out),
+                    },
+                )
+            } else {
+                upstream.clone()
+            };
+            // Proxy > Response modification rules, after match and replace
+            // (Burp's order between the two was not measured).
+            let response_mod = super::response_modification(shared);
+            if response_mod.any() {
+                resp = response_mod.apply(&resp);
+            }
+            if super::incoming_request_edits(shared).connection_close_on_responses {
+                resp = super::conn_reuse::set_connection(&resp, "close");
+            }
+            if super::incoming_request_edits(shared).http10_to_client {
+                resp = super::response_as_http10(&resp);
+            }
+            if !shared.ext_handle_response(
+                &webprobe_support::ext::HttpService::new(&host, port, use_tls),
+                &parts.method,
+                &path_of(&parts),
+                &req_out,
+                &mut resp,
+                &mut ann,
+            ) {
+                // Burp's error page goes to the client; history keeps the
+                // response as the server sent it (golden montoya-proxy).
+                let page = super::error_page::error_response(
+                    super::error_page::RESPONSE_DROPPED,
+                    !parts.method.eq_ignore_ascii_case("HEAD"),
+                );
+                let _ = stream.write_all(&page);
+                let _ = stream.flush();
+                record(
+                    shared,
+                    &req_hist,
+                    Some(upstream),
+                    None,
+                    default_port,
+                    use_tls,
+                    listener_port(&*stream, shared),
+                    was_edited,
+                    &ann,
+                    Originals {
+                        req: original_request(&req, &req_hist),
+                        resp: None,
+                        timing: up_timing,
+                    },
+                );
+                shared.log("Response dropped by an extension hook");
+                return true;
+            }
+            let Some(resp) = intercept_response(
+                shared,
+                resp,
+                &host,
+                port,
+                use_tls,
+                &parts.method,
+                &url,
+                req_state,
+                &|| !client_gone(&*stream),
+            ) else {
+                return true;
+            };
+            let status = util::parse_http(&resp)
+                .first
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("")
+                .to_string();
+            let wrote = stream.write_all(&resp).is_ok() && stream.flush().is_ok();
+            // The client connection stays open only when the upstream read
+            // proved a complete self-delimited response (authoritative
+            // outcome), the headers allow it, and the bytes actually sent
+            // are self-consistent too (rules or extensions may have edited
+            // them): a truncated, interim-only or read-until-close response
+            // closes the client.
+            let reusable = wrote
+                && client_keeps
+                && exchange_reusable
+                && super::conn_reuse::response_headers_allow_reuse(&resp)
+                && stream_head_reusable(&resp, &parts.method)
+                && webprobe_codec::codec::body_complete(&resp, &parts.method);
+            let orig_req = original_request(&req, &req_hist);
+            if let Some(received) = received {
+                // An incomplete exchange keeps the wire bytes as received:
+                // they are the evidence, whatever rules, hooks or
+                // interception changed on the way to the client
+                // (pipeline_matrix: response_edits_do_not_rewrite_incomplete_response_evidence).
+                // The received bytes are already the server's message, so
+                // there is no separate response original.
+                record_entry(
+                    shared,
+                    &req_hist,
+                    Some(webprobe_support::body::Body::from(received)),
+                    incomplete_note,
+                    default_port,
+                    use_tls,
+                    listener_port(&*stream, shared),
+                    was_edited,
+                    &ann,
+                    true,
+                    Originals {
+                        req: orig_req,
+                        resp: None,
+                        timing: up_timing,
+                    },
+                );
+            } else {
+                let orig_resp = (resp != upstream).then(|| {
+                    webprobe_support::body::Body::from(webprobe_codec::codec::normalize_response(
+                        &upstream,
+                    ))
+                });
+                record(
+                    shared,
+                    &req_hist,
+                    Some(resp),
+                    None,
+                    default_port,
+                    use_tls,
+                    listener_port(&*stream, shared),
+                    was_edited,
+                    &ann,
+                    Originals {
+                        req: orig_req,
+                        resp: orig_resp,
+                        timing: up_timing,
+                    },
+                );
+            }
+            shared.log(&format!(
+                "Proxied {} {host}:{port}{} -> {}{}",
+                parts.method,
+                path_of(&parts),
+                status,
+                if use_tls {
+                    " via HTTPS interception"
+                } else {
+                    ""
+                }
+            ));
+            return !reusable;
+        }
+        None => {
+            let err = up.error.clone().unwrap_or_default();
+            // proxy.miscellaneous.suppress_burp_error_messages_in_browser:
+            // the connection just closes.
+            if !super::incoming_request_edits(shared).suppress_error_messages {
+                let msg = format!(
+                    "HTTP/1.1 502 Bad Gateway\r\nContent-Type: text/plain\r\nConnection: close\r\n\r\nWebProbe: upstream failed: {err}"
+                );
+                let _ = stream.write_all(msg.as_bytes());
+            }
+            let note = up.error.clone().unwrap_or_else(|| "failed".into());
+            record(
+                shared,
+                &req_hist,
+                None,
+                Some(note),
+                default_port,
+                use_tls,
+                listener_port(&*stream, shared),
+                was_edited,
+                &ann,
+                Originals {
+                    req: original_request(&req, &req_hist),
+                    resp: None,
+                    timing: None,
+                },
+            );
+            shared.log(&format!("Proxy error for {host}:{port}: {err}"));
+        }
+    }
+    true
+}

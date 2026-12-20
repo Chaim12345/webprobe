@@ -1,0 +1,19 @@
+[package]
+name = "webprobe-browser"
+# Never published: a private application, not a crates.io library.
+publish = false
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+# Crate split phase 2: launching the embedded browser (Burp's bundled
+# Chromium or a system Chrome, private profile with the proxy CA), moved out
+# of the desktop crate unchanged. Leaf of webprobe-core: it takes
+# core's net::Shared and nothing from the UI. The desktop crate keeps its
+# `crate::browser_launch` paths through a re-export in main.rs.
+[dependencies]
+serde_json.workspace = true
+webprobe-core = { path = "../core" }

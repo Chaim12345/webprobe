@@ -12,20 +12,16 @@ use std::time::Duration;
 
 use crate::net::Shared;
 
-fn free_port() -> u16 {
-    TcpListener::bind("127.0.0.1:0")
-        .unwrap()
-        .local_addr()
-        .unwrap()
-        .port()
-}
-
 fn proxy() -> Arc<Shared> {
     let shared = Shared::new();
-    shared.proxy_port.store(free_port(), Ordering::SeqCst);
+    // Port 0: the listener takes a free port itself and publishes it.
+    // Picking one here and releasing it for the listener to bind later
+    // let another process take it in between ("proxy did not start").
+    shared.listen.proxy_port.store(0, Ordering::SeqCst);
     crate::net::start_proxy(shared.clone());
     for _ in 0..500 {
-        if shared.listener_running.load(Ordering::SeqCst) {
+        if shared.listen.running.load(Ordering::SeqCst) {
+            assert_ne!(shared.listen.proxy_port.load(Ordering::SeqCst), 0);
             return shared;
         }
         std::thread::sleep(Duration::from_millis(10));
@@ -90,7 +86,7 @@ fn server(
 
 fn client(shared: &Shared, port: u16, path: &str) -> BufReader<TcpStream> {
     let mut c =
-        TcpStream::connect(("127.0.0.1", shared.proxy_port.load(Ordering::SeqCst))).unwrap();
+        TcpStream::connect(("127.0.0.1", shared.listen.proxy_port.load(Ordering::SeqCst))).unwrap();
     c.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
     write!(
         c,
@@ -177,7 +173,7 @@ fn url_prefix_streams_length_and_close_delimited_bodies() {
             framing,
             vec![b"{\"a\":1}\n".to_vec(), b"{\"b\":2}\n".to_vec()],
         );
-        shared.streaming.lock().unwrap().urls = vec![format!("http://127.0.0.1:{port}/feed/")];
+        shared.streaming().lock().urls = vec![format!("http://127.0.0.1:{port}/feed/")];
         let mut c = client(&shared, port, path);
         read_until(&mut c, "{\"a\":1}");
         go.send(()).unwrap();
@@ -192,18 +188,30 @@ fn url_prefix_streams_length_and_close_delimited_bodies() {
 #[test]
 fn streaming_passes_intercept_and_match_replace_and_says_so_once() {
     let shared = proxy();
-    shared.intercept_on.store(true, Ordering::SeqCst);
-    shared.response_rules.lock().unwrap().enabled = true;
-    shared.response_rules.lock().unwrap().content_type_on = false;
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    shared
+        .intercept
+        .response_rules
+        .lock()
+        .update(|r| r.enabled = true);
+    shared
+        .intercept
+        .response_rules
+        .lock()
+        .update(|r| r.content_type_on = false);
     let mut rule = crate::rules::MrRule::new(crate::rules::MrScope::ResponseBody);
     (rule.match_, rule.replacement) = ("event".into(), "CHANGED".into());
-    shared.mr_response.lock().unwrap().push(rule);
+    {
+        let mut rules = shared.mr.response.lock().rules().to_vec();
+        rules.push(rule);
+        *shared.mr.response.lock() = std::sync::Arc::new(crate::rules::CompiledMrRules::new(rules));
+    }
     // Requests are still intercepted: forward the one that arrives.
     let forwarder = {
         let shared = shared.clone();
         std::thread::spawn(move || {
             for _ in 0..3000 {
-                if let Some(item) = shared.queue.lock().unwrap().pop() {
+                if let Some(item) = shared.intercept.queue.lock().pop() {
                     let _ = item.tx.send(Some(item.edited.clone()));
                     return true;
                 }
@@ -224,11 +232,11 @@ fn streaming_passes_intercept_and_match_replace_and_says_so_once() {
     read_until(&mut c, "data: event 2");
     assert!(done.recv_timeout(Duration::from_secs(30)).unwrap());
     assert!(
-        shared.queue.lock().unwrap().is_empty(),
+        shared.intercept.queue.lock().is_empty(),
         "the response was not held"
     );
     history_entry(&shared, "/held");
-    let events = shared.events.lock().unwrap().clone();
+    let events = shared.events.lock().clone();
     for reason in ["response interception", "response match and replace rules"] {
         let n = events
             .iter()
@@ -246,14 +254,18 @@ fn other_content_with_intercept_on_stays_buffered_and_editable() {
         Framing::Length,
         vec![b"<p>original</p>".to_vec()],
     );
-    shared.intercept_on.store(true, Ordering::SeqCst);
-    shared.response_rules.lock().unwrap().enabled = true;
+    shared.intercept.on.store(true, Ordering::SeqCst);
+    shared
+        .intercept
+        .response_rules
+        .lock()
+        .update(|r| r.enabled = true);
     let editor = {
         let shared = shared.clone();
         std::thread::spawn(move || {
             let mut handled = 0;
             for _ in 0..3000 {
-                if let Some(item) = shared.queue.lock().unwrap().pop() {
+                if let Some(item) = shared.intercept.queue.lock().pop() {
                     let text = item.edited.replace("original", "edited!!");
                     let _ = item.tx.send(Some(text));
                     handled += 1;
@@ -314,7 +326,7 @@ fn client_disconnect_closes_the_upstream_stream() {
 #[test]
 fn not_stored_keeps_the_head_and_skips_the_body() {
     let shared = proxy();
-    shared.streaming.lock().unwrap().store = false;
+    shared.streaming().lock().store = false;
     let (port, go, done) = server("text/event-stream", Framing::Chunked, sse(2));
     let mut c = client(&shared, port, "/nostore");
     read_until(&mut c, "data: event 1");
@@ -377,7 +389,6 @@ fn other_tools_cut_a_streaming_response_after_its_head() {
         shared
             .events
             .lock()
-            .unwrap()
             .iter()
             .any(|l| l.contains("Scanner ignored the streaming response"))
     );
@@ -389,8 +400,8 @@ fn repeater_shows_a_stream_as_it_arrives() {
     let (port, go, done) = server("text/event-stream", Framing::Chunked, sse(2));
     let _tool = crate::net::tool_scope("Repeater");
     let (seen_tx, seen) = mpsc::channel::<Vec<u8>>();
-    let shown = std::sync::Mutex::new(Vec::<u8>::new());
-    let settings = shared.streaming.lock().unwrap().clone();
+    let shown = crate::sync::Mutex::new(Vec::<u8>::new());
+    let settings = shared.streaming().lock().clone();
     let releaser = std::thread::spawn(move || {
         // Release event 2 only after the live view showed event 1.
         loop {
@@ -402,7 +413,7 @@ fn repeater_shows_a_stream_as_it_arrives() {
         }
     });
     let progress = |b: &[u8], restart: bool| {
-        let mut all = shown.lock().unwrap();
+        let mut all = shown.lock();
         if restart {
             all.clear();
         }
@@ -416,15 +427,60 @@ fn repeater_shows_a_stream_as_it_arrives() {
         &progress,
     );
     let req = format!("GET /rep HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
-    crate::net::send_raw_with(&shared, "127.0.0.1", port, req.as_bytes(), Some(&mut sink));
+    crate::net::send_raw_with(
+        &shared,
+        &crate::net::SendContext::capture(),
+        "127.0.0.1",
+        port,
+        req.as_bytes(),
+        Some(&mut sink),
+    );
     releaser.join().unwrap();
     assert!(sink.complete());
     let whole = sink.into_response().unwrap();
     assert!(String::from_utf8_lossy(&whole).ends_with("data: event 1\n\ndata: event 2\n\n"));
-    assert_eq!(
-        *shown.lock().unwrap(),
-        whole,
-        "the live view saw every byte once"
-    );
+    assert_eq!(*shown.lock(), whole, "the live view saw every byte once");
     assert!(done.recv_timeout(Duration::from_secs(30)).unwrap());
+}
+
+/// Repeater's "Streaming response timeout": a stream that goes quiet for
+/// longer ends there, and what arrived is kept.
+#[test]
+fn repeater_ends_a_quiet_stream_at_its_timeout() {
+    let shared = proxy();
+    let (port, go, _done) = server("text/event-stream", Framing::Chunked, sse(2));
+    let _tool = crate::net::tool_scope("Repeater");
+    let mut settings = shared.streaming().lock().clone();
+    settings.repeater_idle_ms = 300;
+    let progress = |_: &[u8], _: bool| {};
+    let mut sink = crate::streaming::LiveSink::new(
+        &format!("http://127.0.0.1:{port}/rep"),
+        settings,
+        &|| false,
+        &progress,
+    );
+    let req = format!("GET /rep HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n");
+    let t0 = std::time::Instant::now();
+    // Event 2 is never released while the send waits.
+    crate::net::send_raw_with(
+        &shared,
+        &crate::net::SendContext::capture(),
+        "127.0.0.1",
+        port,
+        req.as_bytes(),
+        Some(&mut sink),
+    );
+    let waited = t0.elapsed();
+    assert!(
+        waited >= Duration::from_millis(300) && waited < Duration::from_secs(10),
+        "ended at the timeout, not at the 10 minute default: {waited:?}"
+    );
+    assert!(!sink.complete(), "the stream did not end by itself");
+    let got = sink.into_response().unwrap();
+    let text = String::from_utf8_lossy(&got);
+    assert!(
+        text.contains("event 1") && !text.contains("event 2"),
+        "{text}"
+    );
+    let _ = go.send(());
 }

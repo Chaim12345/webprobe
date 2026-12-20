@@ -1,0 +1,104 @@
+//! The Extensions tab: the list, details, the add dialog and BCheck loading.
+//! Owned as one value of `App`.
+
+use crate::*;
+
+pub struct ExtView {
+    /// Extensions (Burp layout).
+    pub sub: usize,
+    pub sel: Option<usize>,
+    pub table: table::TableState,
+    pub detail: usize,
+    pub add_open: bool,
+    pub add_path: String,
+    /// Add dialog: Java (.jar) or WebProbe process extension.
+    pub add_kind: webprobe_core::ext_store::Kind,
+    /// An extension is being loaded in the background.
+    pub loading: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Set when a load from the Add dialog succeeded (closes the dialog).
+    pub add_done: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Add dialog: where output and errors go, and auto-reload (#1002).
+    pub add_routing: webprobe_core::ext_store::OutputRouting,
+    pub add_auto_reload: bool,
+    /// Add dialog: the result screen of the last load (#1002).
+    pub add_result: std::sync::Arc<std::sync::Mutex<Option<crate::extensions_ui::AddResult>>>,
+    /// A tab refresh is in flight / when the last one started (UI time).
+    pub tab_busy: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// F-21: unanswered "may this extension use WebProbe AI?" questions.
+    pub ai_consent: crate::extensions_ui::AiConsent,
+    pub tab_at: f64,
+    /// Extensions > Custom scan checks: path of the BCheck file to load.
+    pub bcheck_load_path: String,
+    /// Extensions > Custom scan checks: cached parse summaries (R-14).
+    pub bcheck_ui_cache: crate::extensions_ui::BcheckUiCache,
+    /// #1003: the Installed table's Search text (matches names).
+    pub search: String,
+}
+
+impl ExtView {
+    /// Open the Add-extension dialog with an empty path field. The field kept
+    /// the path of the last add, so after removing an extension and adding it
+    /// again the new text was typed after the old one and made a doubled path
+    /// that failed to load (#1033).
+    pub fn open_add_dialog(&mut self) {
+        // A click while the dialog is already open keeps what was typed.
+        if !self.add_open {
+            self.add_path.clear();
+            if let Ok(mut r) = self.add_result.lock() {
+                *r = None;
+            }
+        }
+        self.add_open = true;
+    }
+}
+
+impl Default for ExtView {
+    fn default() -> Self {
+        ExtView {
+            sub: std::env::var("WEBPROBE_EXT_PAGE")
+                .ok()
+                .and_then(|v| v.parse::<usize>().ok())
+                .filter(|n| *n < 6)
+                .unwrap_or(0),
+            sel: None,
+            table: table::TableState::sorted(),
+            detail: 0,
+            add_open: false,
+            add_path: String::new(),
+            add_kind: webprobe_core::ext_store::Kind::Process,
+            loading: Default::default(),
+            add_done: Default::default(),
+            add_routing: Default::default(),
+            add_auto_reload: false,
+            add_result: Default::default(),
+            tab_busy: Default::default(),
+            tab_at: 0.0,
+            bcheck_load_path: String::new(),
+            bcheck_ui_cache: Default::default(),
+            search: String::new(),
+            ai_consent: crate::extensions_ui::AiConsent::default(),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #1033: opening the Add dialog after an earlier add starts with an
+    /// empty path, so a re-add after Remove cannot become "old" + "new".
+    #[test]
+    fn the_add_dialog_opens_with_an_empty_path() {
+        let mut ext = ExtView {
+            add_path: "/tmp/demo/demo-ext.jar".into(),
+            ..Default::default()
+        };
+        ext.open_add_dialog();
+        assert!(ext.add_open);
+        assert_eq!(ext.add_path, "");
+        // Already open: the draft is not erased.
+        ext.add_path = "/tmp/x.jar".into();
+        ext.open_add_dialog();
+        assert_eq!(ext.add_path, "/tmp/x.jar");
+    }
+}

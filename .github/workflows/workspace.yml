@@ -8,11 +8,16 @@ on:
 permissions:
   contents: read
 
+# A newer push to a pull request supersedes the run in flight. Pushes to a
+# long-lived branch each get their own group, so a merge is never left with a
+# cancelled acceptance run.
 concurrency:
-  group: workspace-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: workspace-${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
+  # CI builds each commit once: incremental state only adds to the cache.
+  CARGO_INCREMENTAL: "0"
   CARGO_BUILD_RUSTC: rustc
   CARGO_BUILD_RUSTC_WRAPPER: ""
   CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER: cc
@@ -27,7 +32,29 @@ defaults:
     shell: bash
 
 jobs:
+  changes:
+    name: CI change scope
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      run_ci: ${{ steps.scope.outputs.run_ci }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          fetch-depth: 0
+      - name: Test change classifier
+        working-directory: ${{ github.workspace }}
+        run: python3 scripts/test-ci-change-scope.py
+      - name: Classify changed paths (uncertainty runs full CI)
+        id: scope
+        working-directory: ${{ github.workspace }}
+        run: python3 scripts/ci-change-scope.py
+
   workspace:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false') }}
     name: workspace
     runs-on: ubuntu-latest
     timeout-minutes: 45
@@ -43,20 +70,172 @@ jobs:
           sudo apt-get install --yes pkg-config libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl1-mesa-dev
       - name: Install pinned Rust and checks
         run: rustup toolchain install 1.100.0 --profile minimal --component clippy,rustfmt
-      - uses: actions/cache@v4
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            app/target
-          key: workspace-${{ runner.os }}-${{ hashFiles('app/Cargo.lock') }}
-          restore-keys: workspace-${{ runner.os }}-
+          workspaces: app
+          shared-key: workspace
+          # Long-lived branches save the cache; pull requests restore the one
+          # their base branch saved (a PR-only cache cannot warm another PR).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: "Architecture ratchet (ADR 0002): cycles and structural counts only go down"
+        run: |
+          python3 ../scripts/test-arch-gate.py
+          python3 ../scripts/arch-gate.py
+      - name: "Scanner issue-type coverage (roadmap F-08): a covered Burp issue type may not lose its check"
+        run: python3 ../scripts/issue-coverage.py
       - run: cargo fmt --all -- --check
-      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Execute all default-feature workspace tests, unfiltered
-        run: cargo test --workspace --locked
+      # `mcp` (egui-mcp UI automation) is opt-in, so name it here to keep its code
+      # linted and tested; the default build is type-checked just after.
+      - run: cargo clippy --workspace --all-targets --features mcp --locked -- -D warnings
+      - name: Default features (no mcp) still build the desktop binary
+        run: cargo check --locked --bin webprobe
+      - name: Execute all workspace tests with the mcp feature, unfiltered
+        run: cargo test --workspace --features mcp --locked
+      # F-26 (#1481): the collaboration feature is opt-in, so the default
+      # checks above never build it. Build the desktop with it on and run
+      # its own tests; the listing check keeps them from being skipped
+      # unseen if the feature is renamed or a cfg changes.
+      - name: Collaboration (f26) builds into the desktop binary
+        run: cargo check --locked --features f26 --bin webprobe
+      - name: Collaboration (f26) tests
+        run: |
+          cargo test -p webprobe-teamclient -p webprobe-teamserver --features f26 --locked
+          cargo test -p webprobe-support -p webprobe-engine --features f26 --locked --lib -- f26_
+          listing="$(cargo test -p webprobe-support -p webprobe-engine --features f26 --locked --lib -- --list)"
+          for t in \
+            f26_capture_assigns_a_fresh_item_uuid \
+            f26_push_assigns_and_annotate_backfills_item_uuid; do
+            # A here-string, not a pipe: with pipefail, grep -q exiting at
+            # its first match breaks the pipe and fails the check.
+            grep -qF "$t: test" <<<"$listing" || { echo "missing f26 test: $t"; exit 1; }
+          done
+      # F-25 (#1316): wasm-ext is on by default; with it off the extension
+      # store must fail closed. The default-features variant is covered by
+      # the workspace run above.
+      - name: Extension store with the wasm-ext feature off
+        run: cargo test -p webprobe-core --no-default-features --lib ext_store --locked
+      # F-25 (#1316): webprobe-wasmext's own default feature set leaves its
+      # `runtime` feature (the wasmtime host) off, and the host tests are
+      # cfg'd out without it. Name the feature so CI is their executed
+      # runner whatever the workspace run unifies, then assert every host
+      # and engine test is in the binary so the job goes red instead of
+      # silently skipping them (CTO ruling on the slice c PR).
+      # F-25 (#1316, design 6.8): build the sample guest with the pinned
+      # toolchain and require byte-equality with the committed artifact -
+      # the acceptance test pins the reviewed bytes by sha256, and this
+      # proves they come from the committed source.
+      - name: Sample Wasm guest builds byte-identical to the committed artifact
+        run: |
+          rustup target add wasm32-unknown-unknown
+          sh wasmext/examples/server-header/build-guest.sh
+          git diff --exit-code -- wasmext/examples/server-header/server-header.wasm || {
+            echo "committed server-header.wasm differs from a fresh build; rebuild with build-guest.sh and re-review"
+            exit 1
+          }
+      - name: Wasmtime host tests (F-25, wasmext runtime feature)
+        run: cargo test -p webprobe-wasmext --features runtime --locked
+      - name: Wasmtime host tests are present, not silently skipped
+        run: |
+          listing="$(cargo test -p webprobe-wasmext --features runtime --locked -- --list)"
+          missing=0
+          for t in \
+            host::tests::registers_and_reports \
+            host::tests::undeclared_wasi_import_fails_closed \
+            host::tests::undeclared_grant_import_fails_closed \
+            host::tests::wrong_signature_import_fails_at_link \
+            host::tests::duplicate_check_names_are_rejected \
+            host::tests::infinite_loop_is_cut \
+            host::tests::out_of_bounds_write_traps \
+            host::tests::issue_flood_is_capped \
+            host::tests::malformed_and_component_bytes_fail_closed \
+            host::tests::oversized_exchange_skips \
+            host::tests::unknown_check_id_skips \
+            host::tests::guests_are_stateless_across_calls \
+            host::tests::log_lines_are_capped \
+            host::tests::log_read_is_capped_before_allocation \
+            engine::tests::memory64_is_rejected \
+            engine::tests::relaxed_simd_is_rejected \
+            engine::tests::tail_call_is_rejected \
+            engine::tests::fuel_is_metered \
+            engine::tests::plain_core_modules_still_compile \
+            artifact_hash_is_the_reviewed_one \
+            sample_registers_one_passive_check \
+            server_header_yields_one_issue \
+            no_server_header_no_issue \
+            header_split_across_read_chunks_is_found \
+            fuzz_manifest_bytes_never_panic \
+            fuzz_module_bytes_fail_closed \
+            fuzz_host_calls_with_arbitrary_args \
+          ; do
+            grep -qxF -- "${t}: test" <<<"$listing" || { echo "MISSING wasmtime test: $t"; missing=1; }
+          done
+          [ "$missing" -eq 0 ] && echo "all 27 wasmtime host/engine/sample/fuzz tests present in the test binaries"
+
+  # #1371 (part of #1314): the agent feature rotted unbuilt once already -
+  # #1358's TimingData broke agent/tools/send.rs and no job noticed. Per the
+  # F-25 ruling on #1348 (both feature variants in CI as a merge gate) this
+  # job is the executed runner for the feature-on variant; the workspace job
+  # above stays the feature-off default. It runs on every pull request,
+  # including the side-merge stream, and on every parity push, so a
+  # feature-on break fails the gate wherever it lands.
+  agent-feature:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false') }}
+    name: agent feature
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Record tested commit
+        run: git rev-parse HEAD
+      - name: Install desktop build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install --yes pkg-config libx11-dev libxi-dev libxcursor-dev libxrandr-dev libgl1-mesa-dev
+      - name: Install pinned Rust
+        run: rustup toolchain install 1.100.0 --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: app
+          shared-key: agent-feature
+          # Long-lived branches save the cache; pull requests restore the one
+          # their base branch saved (a PR-only cache cannot warm another PR).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Build and test the workspace with the agent feature
+        run: cargo test --workspace --features agent,test-ca --locked
+      # The same anti-skip guard as the wasmtime host tests above: every
+      # named test is cfg'd out without the `agent` feature, so a feature
+      # rename or a cfg change that emptied them goes red here instead of
+      # passing on nothing. `r#loop` is how rustc renders the raw module
+      # identifier in --list output.
+      - name: Agent and one-shot tests are present, not silently skipped
+        run: |
+          listing="$(cargo test --workspace --features agent,test-ca --locked -- --list)"
+          missing=0
+          for t in \
+            agent::tests::state_changes_route_agent_tasks_through_the_channel \
+            agent::tests::the_journal_path_is_per_task \
+            agent::tests::a_cancel_while_parked_journals_the_terminal_entry \
+            'agent::r#loop::tests::acceptance_scripted_task_files_a_tentative_finding' \
+            'agent::r#loop::tests::budget_exhaustion_stops_the_loop' \
+            'agent::r#loop::tests::an_out_of_scope_send_is_denied_before_any_network_activity' \
+            'agent::r#loop::tests::steering_reaches_the_next_context_and_pause_parks_between_turns' \
+            agent::tools::send::tests::a_cancel_mid_send_aborts_the_hung_read \
+            net::oneshot::tests::out_of_scope_is_rejected_before_any_network_activity \
+            net::oneshot::tests::a_lost_response_is_possibly_sent_and_never_retried \
+            net::oneshot::tests::a_repeated_call_id_returns_the_recorded_outcome \
+            agent_card::tests::denied_sends_do_not_count \
+            agent_card::tests::the_journal_cache_follows_the_file \
+          ; do
+            grep -qxF -- "${t}: test" <<<"$listing" || { echo "MISSING agent-feature test: $t"; missing=1; }
+          done
+          [ "$missing" -eq 0 ] && echo "all 13 agent/one-shot tests present in the test binaries"
 
   jvm-bridge:
+    needs: changes
+    if: ${{ !cancelled() && (needs.changes.result != 'success' || needs.changes.outputs.run_ci != 'false') }}
     name: jvm-bridge
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -71,22 +250,30 @@ jobs:
           distribution: temurin
           java-version: '21'
       - run: rustup toolchain install 1.100.0 --profile minimal
-      - uses: actions/cache@v4
+      - uses: Swatinem/rust-cache@v2
         with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            app/target
-          key: jvm-bridge-${{ runner.os }}-${{ hashFiles('app/Cargo.lock') }}
-          restore-keys: jvm-bridge-${{ runner.os }}-
-      - name: Fetch pinned test API, never redistribute it
-        run: |
-          curl --fail --location --retry 3 https://repo.maven.apache.org/maven2/net/portswigger/burp/extensions/montoya-api/2026.7/montoya-api-2026.7.jar -o "$RUNNER_TEMP/montoya-api.jar"
-          printf '%s  %s\n' cb852b7b883290fcc1d21b13d80fa10f5b13a0f57335d710d2b1e5956ecb2a94 "$RUNNER_TEMP/montoya-api.jar" | sha256sum --check -
+          workspaces: app
+          shared-key: jvm-bridge
+          # Long-lived branches save the cache; pull requests restore the one
+          # their base branch saved (a PR-only cache cannot warm another PR).
+          save-if: ${{ github.event_name == 'push' }}
+      - name: Restore and verify pinned Montoya test API
+        uses: ./.github/actions/montoya-api
+      - name: Restore and verify the pinned legacy Extender API (#659)
+        # PortSwigger's published burp-extender-api 2.3, the same licence as
+        # the Montoya API jar above; cross-run cached, verified by SHA-256 on
+        # every use, never committed.
+        uses: ./.github/actions/montoya-api
+        with:
+          url: https://repo1.maven.org/maven2/net/portswigger/burp/extender/burp-extender-api/2.3/burp-extender-api-2.3.jar
+          sha256: 0b9b16048e1a3d10bb8f36219bb7dfa637dad2d54e116199d3506b4174518e54
+          name: burp-extender-api
+          dest: ${{ runner.temp }}/burp-extender-api.jar
       - name: Check JVM gate failure detection
         run: python3 ../scripts/test-ci-jvm-tests.py
       - name: Execute existing Montoya stage contracts, reject skips and empty filters
         env:
           WEBPROBE_REQUIRE_JAVA: '1'
           WEBPROBE_BURP_JAR: ${{ runner.temp }}/montoya-api.jar
+          WEBPROBE_BURP_LEGACY_JAR: ${{ runner.temp }}/burp-extender-api.jar
         run: python3 ../scripts/ci-jvm-tests.py

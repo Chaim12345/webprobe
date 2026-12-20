@@ -6,26 +6,27 @@
 
 use eframe::egui::{self, RichText, Ui};
 
-use crate::theme::{self, c};
+use crate::theme;
 
-/// One column description.
+/// One column description. The label is owned, so a Bambda custom column can
+/// carry the script's name.
 pub struct Column {
-    pub label: &'static str,
+    pub label: String,
     pub width: f32,
     pub align_right: bool,
 }
 
 impl Column {
-    pub fn new(label: &'static str, width: f32) -> Self {
+    pub fn new(label: impl Into<String>, width: f32) -> Self {
         Self {
-            label,
+            label: label.into(),
             width,
             align_right: false,
         }
     }
-    pub fn right(label: &'static str, width: f32) -> Self {
+    pub fn right(label: impl Into<String>, width: f32) -> Self {
         Self {
-            label,
+            label: label.into(),
             width,
             align_right: true,
         }
@@ -38,6 +39,10 @@ impl Column {
 pub struct TableState {
     pub sort_col: usize,
     pub sort_asc: bool,
+    /// The owner applies `sort_rows` to this table. Without it a header
+    /// click does nothing and no arrow is drawn: a header that moves an
+    /// arrow over unsorted rows claims an order that is not there.
+    pub sortable: bool,
     pub filter: String,
     /// Per-column widths, overriding `Column::width` once the user has dragged a
     /// divider. Empty means "use the defaults".
@@ -46,6 +51,13 @@ pub struct TableState {
     pub hidden: Vec<bool>,
     /// Whether the column chooser is expanded.
     pub chooser_open: bool,
+    /// Caller-provided empty-body message (#700), replacing the generic
+    /// "no matching entries" when the table has no rows to show. The owner
+    /// recomputes it per frame from its own counts.
+    pub empty_message: Option<String>,
+    /// Label for an action button under `empty_message` (for example
+    /// "Show all items"); a click is reported through `table_body`'s return.
+    pub empty_action: Option<String>,
 }
 
 impl Default for TableState {
@@ -53,10 +65,13 @@ impl Default for TableState {
         Self {
             sort_col: usize::MAX,
             sort_asc: false,
+            sortable: false,
             filter: String::new(),
             widths: Vec::new(),
             hidden: Vec::new(),
             chooser_open: false,
+            empty_message: None,
+            empty_action: None,
         }
     }
 }
@@ -64,6 +79,13 @@ impl Default for TableState {
 impl TableState {
     pub fn new() -> Self {
         Self::default()
+    }
+    /// State for a table whose owner sorts its rows with `sort_rows`.
+    pub fn sorted() -> Self {
+        Self {
+            sortable: true,
+            ..Self::default()
+        }
     }
 
     pub fn width_of(&self, columns: &[Column], idx: usize) -> f32 {
@@ -100,7 +122,7 @@ pub fn column_chooser(ui: &mut Ui, columns: &[Column], state: &mut TableState) {
             ui.label(RichText::new("show:").size(12.0).color(theme::ink_hint()));
             for (i, col) in columns.iter().enumerate() {
                 let mut on = state.is_visible(i);
-                if ui.checkbox(&mut on, col.label).changed() {
+                if ui.checkbox(&mut on, &col.label).changed() {
                     // `hidden` stores visibility per column (true = shown).
                     if state.hidden.len() < columns.len() {
                         state.hidden.resize(columns.len(), true);
@@ -117,12 +139,14 @@ pub fn sort_rows<R>(rows: &mut [R], state: &TableState, key: impl Fn(&R, usize) 
     if state.sort_col == usize::MAX || rows.len() < 2 {
         return;
     }
-    rows.sort_by(|a, b| {
-        let ka = key(a, state.sort_col);
-        let kb = key(b, state.sort_col);
-        let ord = ka.cmp(&kb);
-        if state.sort_asc { ord } else { ord.reverse() }
-    });
+    // The key of each row is built once, not at every comparison: at 50,000
+    // rows that is 50,000 strings instead of about 1.6 million (AR-07). Both
+    // directions keep equal rows in the order they came in.
+    if state.sort_asc {
+        rows.sort_by_cached_key(|r| key(r, state.sort_col));
+    } else {
+        rows.sort_by_cached_key(|r| std::cmp::Reverse(key(r, state.sort_col)));
+    }
 }
 
 /// Filter rows by a case-insensitive substring over `text`.
@@ -139,6 +163,65 @@ pub fn filter_rows<R: Clone>(
         .filter(|r| text(r).to_lowercase().contains(&needle))
         .cloned()
         .collect()
+}
+
+/// What a column header tells assistive technology: its label, and for the
+/// sorted column the direction as its value.
+/// Put `fresh` rows into `old`, which [`sort_rows`] already ordered with
+/// the same `state` and `key`, giving what sorting all of them would give
+/// when the fresh rows came first in the unsorted input (new traffic on
+/// top). Each fresh row costs a binary search, not a sort of the table:
+/// a sorted table used to be rebuilt for every new row (AR-07).
+pub fn merge_sorted_rows<R>(
+    old: Vec<R>,
+    mut fresh: Vec<R>,
+    state: &TableState,
+    key: impl Fn(&R, usize) -> String,
+) -> Vec<R> {
+    if state.sort_col == usize::MAX {
+        fresh.extend(old);
+        return fresh;
+    }
+    let (col, asc) = (state.sort_col, state.sort_asc);
+    sort_rows(&mut fresh, state, &key);
+    // Where each fresh row goes: before the first old row that does not
+    // sort ahead of it, so it lands in front of old rows with an equal key.
+    let at: Vec<usize> = fresh
+        .iter()
+        .map(|row| {
+            let k = key(row, col);
+            old.partition_point(|o| {
+                let ord = key(o, col).cmp(&k);
+                if asc { ord.is_lt() } else { ord.is_gt() }
+            })
+        })
+        .collect();
+    let mut out = Vec::with_capacity(old.len() + fresh.len());
+    let mut fresh = fresh.into_iter().zip(at).peekable();
+    for (i, row) in old.into_iter().enumerate() {
+        while let Some((_, pos)) = fresh.peek() {
+            if *pos > i {
+                break;
+            }
+            out.extend(fresh.next().map(|f| f.0));
+        }
+        out.push(row);
+    }
+    out.extend(fresh.map(|f| f.0));
+    out
+}
+
+fn header_info(label: &str, sorted_ascending: Option<bool>) -> egui::WidgetInfo {
+    egui::WidgetInfo {
+        current_text_value: sorted_ascending.map(|ascending| {
+            if ascending {
+                "sorted ascending".to_string()
+            } else {
+                "sorted descending".to_string()
+            }
+        }),
+        ..egui::WidgetInfo::labeled(egui::accesskit::Role::ColumnHeader, true, label)
+    }
 }
 
 /// Table with a header, a filter box and a virtualized body.
@@ -190,7 +273,12 @@ pub fn data_table<R, F>(
 /// their filter UI use this.
 // The argument list is the egui surface being drawn on; bundling it would
 // only move the noise to the call sites.
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parameters are one call's inputs; a struct would only move the list to the call sites"
+)]
+/// Returns true when the empty-state action button (`TableState::empty_action`)
+/// was clicked; most callers ignore it.
 pub fn table_body<R, F>(
     ui: &mut Ui,
     id: &str,
@@ -200,8 +288,49 @@ pub fn table_body<R, F>(
     row_height: f32,
     body_height: f32,
     render: &mut F,
-) where
+) -> bool
+where
     F: FnMut(&R, &mut Ui),
+{
+    table_body_with_empty(
+        ui,
+        id,
+        columns,
+        rows,
+        state,
+        row_height,
+        body_height,
+        render,
+        &mut |ui| {
+            ui.add_space(8.0);
+            ui.label(
+                RichText::new("no matching entries")
+                    .size(12.0)
+                    .color(theme::ink_faint()),
+            );
+        },
+    )
+}
+
+/// Draw a table body with a caller-provided empty state.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parameters are one call's inputs; a struct would only move the list to the call sites"
+)]
+pub fn table_body_with_empty<R, F, E>(
+    ui: &mut Ui,
+    id: &str,
+    columns: &[Column],
+    rows: &[R],
+    state: &mut TableState,
+    row_height: f32,
+    body_height: f32,
+    render: &mut F,
+    empty: &mut E,
+) -> bool
+where
+    F: FnMut(&R, &mut Ui),
+    E: FnMut(&mut Ui),
 {
     // Burp's tables scroll sideways when the columns are wider than the
     // view; the scroll area also stops a wide header from widening the parent.
@@ -213,34 +342,45 @@ pub fn table_body<R, F>(
         .sum();
     let content_w = total.max(view_w - 14.0);
     let outer_h = body_height.min(ui.available_height()) + row_height + 8.0;
+    let mut empty_action_clicked = false;
     // Every widget id inside the table is scoped by the table id, so two
     // tables in one parent (Comparer's item lists) never collide.
     ui.push_id(("table_scope", id), |ui| {
-        egui::ScrollArea::horizontal()
+        let mut scroll_area = egui::ScrollArea::horizontal()
             .id_salt(("hscroll", id))
             .max_height(outer_h)
-            .auto_shrink([false, true])
-            .show(ui, |ui| {
-                ui.set_width(content_w);
-                // Header above body even when the caller's layout is horizontal.
-                ui.vertical(|ui| {
-                    table_body_inner(
-                        ui,
-                        id,
-                        columns,
-                        rows,
-                        state,
-                        row_height,
-                        body_height,
-                        render,
-                    );
-                });
+            .auto_shrink([false, true]);
+        if rows.is_empty() {
+            // A recovery action rendered in an empty table must remain visible
+            // even if the populated table was previously scrolled to the right.
+            scroll_area = scroll_area.horizontal_scroll_offset(0.0);
+        }
+        scroll_area.show(ui, |ui| {
+            ui.set_width(content_w);
+            // Header above body even when the caller's layout is horizontal.
+            ui.vertical(|ui| {
+                empty_action_clicked = table_body_inner(
+                    ui,
+                    id,
+                    columns,
+                    rows,
+                    state,
+                    row_height,
+                    body_height,
+                    render,
+                    empty,
+                );
             });
+        });
     });
+    empty_action_clicked
 }
 
-#[allow(clippy::too_many_arguments)]
-fn table_body_inner<R, F>(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the parameters are one call's inputs; a struct would only move the list to the call sites"
+)]
+fn table_body_inner<R, F, E>(
     ui: &mut Ui,
     id: &str,
     columns: &[Column],
@@ -249,83 +389,91 @@ fn table_body_inner<R, F>(
     row_height: f32,
     body_height: f32,
     render: &mut F,
-) where
+    empty: &mut E,
+) -> bool
+where
     F: FnMut(&R, &mut Ui),
+    E: FnMut(&mut Ui),
 {
     // Header (Burp's JTable header): left-aligned labels, the sort arrow only on
     // the sorted column, 1px dividers you can drag, and a right-click menu that
     // switches columns on and off.
     let visible = state.visible_indices(columns);
-    let header = egui::Frame::NONE
-        .fill(theme::header_bg())
-        .show(ui, |ui| {
-            ui.set_min_width(ui.available_width());
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 0.0;
-                for i in visible {
-                    let col = &columns[i];
-                    let width = state.width_of(columns, i);
-                    let label = if state.sort_col == i {
-                        let arrow = if state.sort_asc {
-                            " \u{2191}"
-                        } else {
-                            " \u{2193}"
-                        };
-                        format!("{}{arrow}", col.label)
+    // The header cells' responses, for the column chooser's right-click menu.
+    // The menu hangs on each cell (and the strip after the last one), not on
+    // the whole header frame: a click response registered over the frame
+    // after its cells would win the pointer and no header would ever sort.
+    let mut header_cells: Vec<egui::Response> = Vec::new();
+    // The user's table look (Settings > Appearance).
+    let look = crate::ui_prefs::with(|p| p.tables.clone());
+    egui::Frame::NONE.fill(theme::header_bg()).show(ui, |ui| {
+        ui.set_min_width(ui.available_width());
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            for i in visible {
+                let col = &columns[i];
+                let width = state.width_of(columns, i);
+                let label = if state.sortable && state.sort_col == i {
+                    let arrow = if state.sort_asc {
+                        " \u{2191}"
                     } else {
-                        col.label.to_string()
+                        " \u{2193}"
                     };
-                    let (rect, resp) =
-                        ui.allocate_exact_size(egui::vec2(width, row_height), egui::Sense::click());
-                    resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(
-                            egui::accesskit::Role::ColumnHeader,
-                            true,
-                            col.label,
-                        )
-                    });
-                    if resp.hovered() {
-                        ui.painter().rect_filled(rect, 0.0, theme::line());
+                    format!("{}{arrow}", col.label)
+                } else {
+                    col.label.to_string()
+                };
+                let (rect, resp) =
+                    ui.allocate_exact_size(egui::vec2(width, row_height), egui::Sense::click());
+                header_cells.push(resp.clone());
+                // The arrow is painted; assistive technology gets the same
+                // fact as the header's value, with the label unchanged so
+                // automation can still find the header by name (#385).
+                let sorted = (state.sortable && state.sort_col == i).then_some(state.sort_asc);
+                resp.widget_info(|| header_info(&col.label, sorted));
+                if resp.hovered() {
+                    ui.painter().rect_filled(rect, 0.0, theme::line());
+                }
+                ui.painter().with_clip_rect(rect).text(
+                    egui::pos2(rect.left() + 5.0, rect.center().y),
+                    egui::Align2::LEFT_CENTER,
+                    label,
+                    egui::FontId::proportional(look.header_font_size),
+                    theme::ink(),
+                );
+                if resp.clicked() && state.sortable {
+                    if state.sort_col == i {
+                        state.sort_asc = !state.sort_asc;
+                    } else {
+                        state.sort_col = i;
+                        state.sort_asc = true;
                     }
-                    ui.painter().with_clip_rect(rect).text(
-                        egui::pos2(rect.left() + 5.0, rect.center().y),
-                        egui::Align2::LEFT_CENTER,
-                        label,
-                        egui::FontId::proportional(12.5),
-                        theme::ink(),
-                    );
-                    if resp.clicked() {
-                        if state.sort_col == i {
-                            state.sort_asc = !state.sort_asc;
-                        } else {
-                            state.sort_col = i;
-                            state.sort_asc = true;
+                }
+                // Divider: drag to resize.
+                let (rect, _) =
+                    ui.allocate_exact_size(egui::vec2(DIVIDER, row_height), egui::Sense::hover());
+                let drag = ui.interact(
+                    resize_rect(rect),
+                    ui.scope_id().with(("resize", i)),
+                    egui::Sense::drag(),
+                );
+                if drag.hovered() || drag.dragged() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
+                }
+                if drag.dragged() {
+                    let new_width = (width + drag.drag_delta().x).max(28.0);
+                    if state.widths.len() < columns.len() {
+                        state.widths.resize(columns.len(), 0.0);
+                    }
+                    for (j, slot) in state.widths.iter_mut().enumerate() {
+                        if *slot == 0.0 {
+                            *slot = columns[j].width;
                         }
                     }
-                    // Divider: drag to resize.
-                    let (rect, _) = ui
-                        .allocate_exact_size(egui::vec2(DIVIDER, row_height), egui::Sense::hover());
-                    let drag = ui.interact(
-                        rect.expand2(egui::vec2(2.0, 0.0)),
-                        ui.scope_id().with(("resize", i)),
-                        egui::Sense::drag(),
-                    );
-                    if drag.hovered() || drag.dragged() {
-                        ui.ctx().set_cursor_icon(egui::CursorIcon::ResizeColumn);
-                    }
-                    if drag.dragged() {
-                        let new_width = (width + drag.drag_delta().x).max(28.0);
-                        if state.widths.len() < columns.len() {
-                            state.widths.resize(columns.len(), 0.0);
-                        }
-                        for (j, slot) in state.widths.iter_mut().enumerate() {
-                            if *slot == 0.0 {
-                                *slot = columns[j].width;
-                            }
-                        }
-                        state.widths[i] = new_width;
-                    }
-                    let active = drag.dragged() || drag.hovered();
+                    state.widths[i] = new_width;
+                }
+                let active = drag.dragged() || drag.hovered();
+                if active || look.column_dividers {
                     ui.painter().rect_filled(
                         egui::Rect::from_min_size(
                             egui::pos2(rect.center().x, rect.top() + 2.0),
@@ -333,31 +481,42 @@ fn table_body_inner<R, F>(
                         ),
                         egui::CornerRadius::ZERO,
                         if active {
-                            c(theme::ORANGE)
+                            theme::accent()
                         } else {
                             theme::line_strong()
                         },
                     );
                 }
-            });
-        })
-        .response;
-    egui::Popup::context_menu(&header.interact(egui::Sense::click()))
-        .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
-        .show(|ui| {
-            for (i, col) in columns.iter().enumerate() {
-                let mut on = state.is_visible(i);
-                if ui.checkbox(&mut on, col.label).changed() {
-                    if state.hidden.len() < columns.len() {
-                        state.hidden.resize(columns.len(), true);
-                    }
-                    state.hidden[i] = on;
-                }
+            }
+            // The empty strip after the last column: a right-click there
+            // opens the chooser too, as on the rest of the header.
+            let rest = ui.available_width();
+            if rest > 0.0 {
+                let (_, resp) =
+                    ui.allocate_exact_size(egui::vec2(rest, row_height), egui::Sense::click());
+                header_cells.push(resp);
             }
         });
+    });
+    for cell in &header_cells {
+        egui::Popup::context_menu(cell)
+            .close_behavior(egui::PopupCloseBehavior::CloseOnClickOutside)
+            .show(|ui| {
+                for (i, col) in columns.iter().enumerate() {
+                    let mut on = state.is_visible(i);
+                    if ui.checkbox(&mut on, &col.label).changed() {
+                        if state.hidden.len() < columns.len() {
+                            state.hidden.resize(columns.len(), true);
+                        }
+                        state.hidden[i] = on;
+                    }
+                }
+            });
+    }
 
     // `body_height` is what the caller could spare (it may have reserved room for
     // an action row); the pane's own remainder is the other bound.
+    let mut empty_action_clicked = false;
     let pane_height = ui.available_height();
     // Virtualized with a manual window: `show_rows` positions the content in
     // layout space, which on this egui build put the rows outside the clip rect
@@ -381,11 +540,33 @@ fn table_body_inner<R, F>(
             ui.set_min_height(stride * rows.len() as f32);
             if rows.is_empty() {
                 ui.add_space(8.0);
-                ui.label(
-                    RichText::new("no matching entries")
-                        .size(12.0)
-                        .color(theme::ink_faint()),
-                );
+                // The owner may explain *why* the table is empty and offer
+                // the way out (#700); without that, the caller's own empty
+                // state stands, and a caller that has neither gets the
+                // generic line.
+                match (&state.empty_message, &state.empty_action) {
+                    (Some(message), _) => {
+                        ui.label(
+                            RichText::new(message.clone())
+                                .size(12.0)
+                                .color(theme::ink_faint()),
+                        );
+                        if let Some(action) = &state.empty_action {
+                            ui.add_space(6.0);
+                            if ui.button(action.clone()).clicked() {
+                                empty_action_clicked = true;
+                            }
+                        }
+                    }
+                    (None, Some(action)) => {
+                        if ui.button(action.clone()).clicked() {
+                            empty_action_clicked = true;
+                        }
+                    }
+                    (None, None) => {
+                        empty(ui);
+                    }
+                }
                 return;
             }
             // Virtualization: only the rows that intersect the viewport (plus one
@@ -409,11 +590,47 @@ fn table_body_inner<R, F>(
                 );
                 row_ui.set_clip_rect(rect.intersect(ui.clip_rect()));
                 render(row, &mut row_ui);
+                // Hover wash over the painted row (#699). Decided by pointer
+                // position, not by the row response's `hovered()`: the cells
+                // `render` just placed occlude the row's own hover sense
+                // across the whole row, so that flag is almost always false.
+                // The wash is translucent selection colour, so it reads over
+                // zebra and highlight rows without hiding the text, and over
+                // a selected row it is the same colour — hover never
+                // masquerades as selection. Painting only: hit testing
+                // (click, context menu, column resize) is unchanged.
+                let pointer_at_row = ui
+                    .ctx()
+                    .pointer_hover_pos()
+                    .is_some_and(|p| rect.contains(p));
+                if pointer_at_row && look.hover_wash {
+                    ui.painter()
+                        .rect_filled(rect, egui::CornerRadius::ZERO, row_hover_bg());
+                }
             }
             if last < rows.len() {
                 ui.add_space(stride * (rows.len() - last) as f32);
             }
         });
+    empty_action_clicked
+}
+
+/// Hover wash for a table row (#699): a deeper step of the selection
+/// colour at partial alpha, painted over the row. The selection colour
+/// itself is near-white in the light palette, so a wash of it would be
+/// invisible; deepening it keeps the hover distinct from the zebra
+/// stripe, from a plain row, and from a full (opaque) selection.
+fn row_hover_bg() -> egui::Color32 {
+    let c = theme::selection_bg().gamma_multiply(0.72);
+    egui::Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), 150)
+}
+
+/// The area that starts a column resize: the divider itself. It used to be
+/// 2 px wider on each side, which took the last 2 px of the header cell
+/// before it and the first 2 px of the next one: a click there resized
+/// (or did nothing) instead of sorting (#517 review note).
+pub fn resize_rect(divider: egui::Rect) -> egui::Rect {
+    divider
 }
 
 /// Width of the draggable divider after each header cell; body rows leave the
@@ -444,24 +661,57 @@ pub fn cell_w(
     color: Option<eframe::egui::Color32>,
     row_height: f32,
 ) {
-    let rich = RichText::new(text.into())
-        .size(12.5)
+    let text = text.into();
+    let rich = RichText::new(text.clone())
+        .size(crate::ui_prefs::with(|p| p.tables.font_size))
         .color(color.unwrap_or_else(theme::ink_dim));
     // Not selectable: a selectable label senses clicks and drags itself, so a
     // click on a cell's text never reached the row (only clicks on the empty
     // part of a row selected it). Burp's table cells are not text-selectable.
-    let label = egui::Label::new(rich).truncate().selectable(false);
-    let rect = ui
+    // The manual tooltip below decides when the full value shows, so egui's
+    // built-in elided tooltip (on by default) must stay off or the value
+    // would paint in two tooltips at once.
+    let label = egui::Label::new(rich)
+        .truncate()
+        .show_tooltip_when_elided(false)
+        .selectable(false);
+    let cell_rect = ui
         .allocate_exact_size(egui::vec2(width, row_height), egui::Sense::hover())
-        .0
-        .shrink2(egui::vec2(5.0, 0.0));
+        .0;
+    let rect = cell_rect.shrink2(egui::vec2(5.0, 0.0));
     let layout = if col.align_right {
         egui::Layout::right_to_left(egui::Align::Center)
     } else {
         egui::Layout::left_to_right(egui::Align::Center)
     };
     let mut inner = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
-    inner.add(label);
+    let resp = inner.add(label);
+    // A truncated cell reveals its full value on hover (#699). egui's
+    // hover text is delayed, and it is only attached when the text really
+    // does not fit, so fully visible values never grow a redundant tooltip.
+    if text_exceeds_width(ui.ctx(), &text, rect.width()) {
+        resp.on_hover_text(text);
+    }
+}
+
+/// Whether `text`, laid out at the cell font, is wider than the space the
+/// cell gives it — the condition under which the truncated label hides part
+/// of the value and a hover tooltip earns its place (#699).
+fn text_exceeds_width(ctx: &egui::Context, text: &str, avail: f32) -> bool {
+    if text.is_empty() || avail <= 0.0 {
+        return false;
+    }
+    let width = ctx.fonts_mut(|fonts| {
+        fonts
+            .layout_no_wrap(
+                text.to_string(),
+                egui::FontId::proportional(12.5),
+                egui::Color32::TRANSPARENT,
+            )
+            .size()
+            .x
+    });
+    width > avail
 }
 
 /// Draw one row of cells, skipping hidden columns. Callers keep their column
@@ -560,7 +810,146 @@ impl MultiSelect {
 
 #[cfg(test)]
 mod tests {
+    /// #517: the resize area stays inside the divider, so a header click
+    /// next to it still sorts.
+    #[test]
+    fn the_resize_area_is_the_divider_only() {
+        let divider = egui::Rect::from_min_size(egui::pos2(100.0, 0.0), egui::vec2(DIVIDER, 19.0));
+        let area = resize_rect(divider);
+        assert_eq!(area, divider);
+        // The two pixels either side belong to the header cells.
+        assert!(!area.contains(egui::pos2(99.0, 5.0)));
+        assert!(!area.contains(egui::pos2(100.0 + DIVIDER + 1.0, 5.0)));
+        assert!(area.contains(egui::pos2(101.0, 5.0)));
+    }
+
     use super::*;
+
+    /// #385: the sorted column's header carries its direction for assistive
+    /// technology, the others carry only their label.
+    #[test]
+    fn the_sorted_header_exposes_its_direction_to_accessibility() {
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let cols = [
+            Column::new("Status code", 120.0),
+            Column::new("Host", 200.0),
+        ];
+        let rows: Vec<usize> = (0..3).collect();
+        let headers = |sort_col: usize, asc: bool| -> Vec<(String, Option<String>)> {
+            let mut found = Vec::new();
+            let mut st = TableState::sorted();
+            st.sort_col = sort_col;
+            st.sort_asc = asc;
+            for _ in 0..2 {
+                let out = ctx.run_ui(
+                    egui::RawInput {
+                        screen_rect: Some(screen),
+                        ..Default::default()
+                    },
+                    |ui| {
+                        egui::CentralPanel::default().show(ui, |ui| {
+                            table_body(ui, "t", &cols, &rows, &mut st, 19.0, 300.0, &mut |_, _| {});
+                        });
+                    },
+                );
+                found.clear();
+                if let Some(update) = &out.platform_output.accesskit_update {
+                    for (_, node) in &update.nodes {
+                        if node.role() == egui::accesskit::Role::ColumnHeader {
+                            found.push((
+                                node.label().unwrap_or_default().to_string(),
+                                node.value().map(str::to_string),
+                            ));
+                        }
+                    }
+                }
+                out.drop_without_applying_deltas();
+            }
+            found.sort();
+            found
+        };
+        assert_eq!(
+            headers(0, true),
+            [
+                ("Host".to_string(), None),
+                (
+                    "Status code".to_string(),
+                    Some("sorted ascending".to_string())
+                ),
+            ]
+        );
+        assert_eq!(
+            headers(1, false),
+            [
+                ("Host".to_string(), Some("sorted descending".to_string())),
+                ("Status code".to_string(), None),
+            ]
+        );
+    }
+
+    /// D-02: a click on a column header sorts by that column and a second click
+    /// reverses it, whether press and release arrive in separate frames (a
+    /// person) or in one (automation over egui-mcp). A right-click opens the
+    /// column chooser and does not sort.
+    #[test]
+    fn clicking_a_header_sorts_by_that_column() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let cols = [Column::new("Status", 120.0), Column::new("Host", 200.0)];
+        let rows: Vec<usize> = (0..3).collect();
+        let mut st = TableState::sorted();
+        let run = |st: &mut TableState, events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        table_body(ui, "t", &cols, &rows, st, 19.0, 300.0, &mut |_, _| {});
+                    });
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        // The "Host" header: second column, inside the 19 px header row.
+        let host = egui::pos2(8.0 + 120.0 + 40.0, 8.0 + 9.0);
+        let button = |pos, button, pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: Default::default(),
+        };
+        let primary = egui::PointerButton::Primary;
+        run(&mut st, vec![]);
+        run(&mut st, vec![egui::Event::PointerMoved(host)]);
+        run(&mut st, vec![button(host, primary, true)]);
+        run(&mut st, vec![button(host, primary, false)]);
+        assert_eq!((st.sort_col, st.sort_asc), (1, true), "first click");
+        // A one-frame click (move, press and release together) reverses it.
+        run(&mut st, vec![]);
+        run(
+            &mut st,
+            vec![
+                egui::Event::PointerMoved(host),
+                button(host, primary, true),
+                button(host, primary, false),
+            ],
+        );
+        run(&mut st, vec![]);
+        assert_eq!((st.sort_col, st.sort_asc), (1, false), "second click");
+        // A right-click sorts nothing.
+        let secondary = egui::PointerButton::Secondary;
+        run(&mut st, vec![button(host, secondary, true)]);
+        run(&mut st, vec![button(host, secondary, false)]);
+        assert_eq!((st.sort_col, st.sort_asc), (1, false), "right-click");
+        // ...and opens the column chooser instead.
+        run(&mut st, vec![]);
+        assert!(egui::Popup::is_any_open(&ctx), "the column chooser opened");
+    }
 
     /// Clicks on table rows, with press and release in separate frames (a
     /// person) and in one frame (automation over egui-mcp).
@@ -637,6 +1026,111 @@ mod tests {
     }
 
     #[test]
+    fn dragging_a_column_divider_resizes_the_column() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let cols = [Column::new("Host", 120.0), Column::new("Path", 200.0)];
+        let rows: Vec<usize> = Vec::new();
+        let mut state = TableState::new();
+        let run = |state: &mut TableState, events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        table_body(ui, "t", &cols, &rows, state, 19.0, 300.0, &mut |_, _| {});
+                    });
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        let start = egui::pos2(8.0 + 120.5, 8.0 + 9.0);
+        let end = start + egui::vec2(34.0, 0.0);
+        let button = |pos, pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: Default::default(),
+        };
+
+        run(&mut state, vec![]);
+        run(&mut state, vec![egui::Event::PointerMoved(start)]);
+        run(&mut state, vec![button(start, true)]);
+        run(&mut state, vec![egui::Event::PointerMoved(end)]);
+        run(&mut state, vec![button(end, false)]);
+
+        assert_eq!(state.width_of(&cols, 0), 154.0);
+    }
+
+    #[test]
+    fn row_context_menu_opens_over_a_long_cell() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let cols = [Column::new("Data", 300.0)];
+        let rows = ["a long cell value that is truncated in a narrow column"];
+        let mut state = TableState::new();
+        let run = |state: &mut TableState, events: Vec<egui::Event>| {
+            ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        table_body(
+                            ui,
+                            "t",
+                            &cols,
+                            &rows,
+                            state,
+                            19.0,
+                            300.0,
+                            &mut |value, ui| {
+                                let rect = egui::Rect::from_min_size(
+                                    ui.cursor().min,
+                                    egui::vec2(ui.available_width(), 19.0),
+                                );
+                                let row = ui.interact(
+                                    rect,
+                                    egui::Id::unique("history-row"),
+                                    egui::Sense::click(),
+                                );
+                                cell(ui, &cols[0], *value, None, 19.0);
+                                row.context_menu(|ui| {
+                                    ui.label("row context action");
+                                });
+                            },
+                        );
+                    });
+                },
+            )
+            .drop_without_applying_deltas();
+        };
+        let at = egui::pos2(100.0, 8.0 + 19.0 + 9.0 + 8.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos: at,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: Default::default(),
+        };
+
+        run(&mut state, vec![]);
+        run(&mut state, vec![egui::Event::PointerMoved(at)]);
+        run(&mut state, vec![button(true)]);
+        run(&mut state, vec![button(false)]);
+        run(&mut state, vec![]);
+
+        assert!(
+            egui::Popup::is_any_open(&ctx),
+            "the row context menu should open"
+        );
+    }
+
+    #[test]
     fn multi_select_follows_click_ctrl_and_shift() {
         let order = [10, 11, 12, 13, 14];
         let mut s = MultiSelect::default();
@@ -695,6 +1189,37 @@ mod tests {
         assert_eq!(data[2].1, "POST");
     }
 
+    /// AR-07: merging new rows into a sorted table gives exactly what
+    /// sorting everything gives, ties included, in both directions.
+    #[test]
+    fn merging_new_rows_equals_sorting_all_of_them() {
+        // (key, arrival number); a small key range forces ties.
+        let row = |n: u32| ((n.wrapping_mul(2654435761) >> 7) % 9, n);
+        let key = |r: &(u32, u32), _: usize| format!("{:03}", r.0);
+        for asc in [true, false] {
+            let mut st = TableState::sorted();
+            st.sort_col = 0;
+            st.sort_asc = asc;
+            // The table as built so far: newest first, then sorted.
+            let mut table: Vec<(u32, u32)> = (0..200).rev().map(row).collect();
+            sort_rows(&mut table, &st, key);
+            let mut seen = 200;
+            for batch in [1u32, 3, 1, 17, 2] {
+                let fresh: Vec<(u32, u32)> = (seen..seen + batch).rev().map(row).collect();
+                seen += batch;
+                table = merge_sorted_rows(table, fresh, &st, key);
+                let mut all: Vec<(u32, u32)> = (0..seen).rev().map(row).collect();
+                sort_rows(&mut all, &st, key);
+                assert_eq!(table, all, "asc={asc} after {seen} rows");
+            }
+        }
+        // Unsorted: new rows go on top.
+        let merged = merge_sorted_rows(vec![2, 1], vec![4, 3], &TableState::sorted(), |r, _| {
+            r.to_string()
+        });
+        assert_eq!(merged, [4, 3, 2, 1]);
+    }
+
     #[test]
     fn unsorted_state_keeps_input_order() {
         let mut data = rows();
@@ -717,6 +1242,220 @@ mod tests {
         assert_eq!(filtered[0].0, 1);
     }
 
+    fn painted_cell_text_after_hover(text: &str, width: f32) -> (Vec<String>, Vec<String>) {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let column = Column::new("Value", width);
+        let mut first_hover = Vec::new();
+        let mut painted = Vec::new();
+        let mut pointer_over_cell = false;
+        for (time, events) in [
+            (0.0, Vec::new()),
+            (0.1, vec![egui::Event::PointerMoved(egui::pos2(24.0, 17.0))]),
+            (1.0, Vec::new()),
+            (2.0, Vec::new()),
+        ] {
+            let out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(screen),
+                    time: Some(time),
+                    events,
+                    ..Default::default()
+                },
+                |ui| {
+                    egui::CentralPanel::default().show(ui, |ui| {
+                        if time == 2.0 {
+                            let rect =
+                                egui::Rect::from_min_size(ui.cursor().min, egui::vec2(width, 19.0));
+                            pointer_over_cell = ui.rect_contains_pointer(rect);
+                        }
+                        cell_w(ui, &column, width, text, None, 19.0);
+                    });
+                },
+            );
+            let texts: Vec<_> = out
+                .shapes
+                .iter()
+                .filter_map(|clipped| {
+                    if let egui::Shape::Text(text) = &clipped.shape {
+                        Some(text.galley.job.text.clone())
+                    } else {
+                        None
+                    }
+                })
+                .collect();
+            if time == 0.1 {
+                first_hover = texts.clone();
+            }
+            painted = texts;
+            out.drop_without_applying_deltas();
+        }
+        assert!(
+            pointer_over_cell,
+            "the simulated pointer should remain over the cell"
+        );
+        (first_hover, painted)
+    }
+
+    #[test]
+    fn truncated_table_cells_reveal_the_full_value_after_hover() {
+        let full = "https://api.example.test/v1/users?cursor=abcdef";
+        let (first_hover, settled) = painted_cell_text_after_hover(full, 64.0);
+
+        assert_eq!(
+            first_hover
+                .iter()
+                .filter(|text| text.as_str() == full)
+                .count(),
+            1,
+            "the tooltip should wait for egui's hover delay"
+        );
+        assert_eq!(
+            settled.iter().filter(|text| text.as_str() == full).count(),
+            2,
+            "the single tooltip should show the full value after the delay, got {settled:?}"
+        );
+    }
+
+    #[test]
+    fn complete_table_cells_do_not_show_redundant_tooltips() {
+        let (_, painted) = painted_cell_text_after_hover("GET", 64.0);
+
+        assert_eq!(
+            painted.iter().filter(|text| text.as_str() == "GET").count(),
+            1
+        );
+    }
+
+    #[test]
+    fn empty_table_uses_the_callers_contextual_empty_state() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let columns = [Column::new("Host", 100.0)];
+        let rows: [usize; 0] = [];
+        let mut state = TableState::default();
+        let mut painted_text = Vec::new();
+
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    table_body_with_empty(
+                        ui,
+                        "empty",
+                        &columns,
+                        &rows,
+                        &mut state,
+                        19.0,
+                        300.0,
+                        &mut |_, _| {},
+                        &mut |ui| {
+                            ui.label("No HTTP traffic yet");
+                            let _ = ui.button("Open browser");
+                        },
+                    );
+                });
+            },
+        );
+        painted_text.extend(out.shapes.iter().filter_map(|clipped| {
+            if let egui::Shape::Text(text) = &clipped.shape {
+                Some(text.galley.job.text.clone())
+            } else {
+                None
+            }
+        }));
+        out.drop_without_applying_deltas();
+
+        assert!(
+            painted_text
+                .iter()
+                .any(|text| text == "No HTTP traffic yet"),
+            "the table should render the caller's empty-state text: {painted_text:?}"
+        );
+    }
+
+    #[test]
+    fn empty_table_resets_horizontal_scroll_before_showing_recovery_action() {
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(300.0, 480.0));
+        let columns = [Column::new("Host", 100.0), Column::new("Path", 1200.0)];
+        let rows: [usize; 0] = [];
+        let mut state = TableState::default();
+        let table_id = "empty-horizontal-offset";
+        let scroll_id = std::cell::Cell::new(None);
+
+        let seeded = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.push_id(("table_scope", table_id), |ui| {
+                        let output = egui::ScrollArea::horizontal()
+                            .id_salt(("hscroll", table_id))
+                            .horizontal_scroll_offset(400.0)
+                            .show(ui, |ui| ui.set_width(1400.0));
+                        scroll_id.set(Some(output.id));
+                    });
+                });
+            },
+        );
+        seeded.drop_without_applying_deltas();
+        let scroll_id = scroll_id.get().expect("the table scroll area has an id");
+        let seeded_offset = egui::scroll_area::State::load(&ctx, scroll_id)
+            .expect("the seeded scroll area stores its state")
+            .clamped_offset()
+            .x;
+        assert!(seeded_offset > 0.0, "precondition: start scrolled right");
+
+        let action_rect = std::cell::Cell::new(None);
+        let viewport_rect = std::cell::Cell::new(None);
+        let rendered = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    table_body_with_empty(
+                        ui,
+                        table_id,
+                        &columns,
+                        &rows,
+                        &mut state,
+                        19.0,
+                        300.0,
+                        &mut |_, _| {},
+                        &mut |ui| {
+                            action_rect.set(Some(ui.button("Show all history").rect));
+                            viewport_rect.set(Some(ui.clip_rect()));
+                        },
+                    );
+                });
+            },
+        );
+        rendered.drop_without_applying_deltas();
+
+        let offset = egui::scroll_area::State::load(&ctx, scroll_id)
+            .expect("the empty table keeps its scroll area state")
+            .clamped_offset()
+            .x;
+        assert_eq!(offset, 0.0, "an empty table should reset horizontal scroll");
+        let action_center = action_rect
+            .get()
+            .expect("the recovery action should be rendered")
+            .center();
+        let viewport = viewport_rect.get().expect("the table has a viewport");
+        assert!(
+            viewport.contains(action_center),
+            "the recovery action must remain visible after horizontal scrolling"
+        );
+    }
+
     #[test]
     fn empty_filter_returns_every_row() {
         let data = rows();
@@ -725,5 +1464,34 @@ mod tests {
             filter_rows(&data, &state, |r| r.2.clone()).len(),
             data.len()
         );
+    }
+
+    #[test]
+    fn cell_tooltip_decision_uses_the_real_text_width() {
+        // #699: a tooltip is attached only when the value is actually
+        // truncated at the cell width. Warm the font atlas with a frame
+        // first, as a running app would have done long before a cell draws.
+        let ctx = egui::Context::default();
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(800.0, 600.0));
+        let out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(screen),
+                ..Default::default()
+            },
+            |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    ui.label("warm the fonts");
+                });
+            },
+        );
+        out.drop_without_applying_deltas();
+        assert!(!text_exceeds_width(&ctx, "x", 50.0));
+        assert!(text_exceeds_width(
+            &ctx,
+            "http://example.com/a/very/long/path/that/will/not/fit",
+            50.0
+        ));
+        assert!(!text_exceeds_width(&ctx, "", 0.0));
+        assert!(!text_exceeds_width(&ctx, "fits fine", 500.0));
     }
 }

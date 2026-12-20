@@ -15,7 +15,7 @@ pub async fn get_text(app_name: &str, id_str: &str) -> ToolResult {
 
     #[cfg(target_os = "linux")]
     {
-        let client = match AtspiClient::new().await {
+        let client = match AtspiClient::shared().await {
             Ok(c) => c,
             Err(e) => return super::atspi_connection_error(e),
         };
@@ -51,7 +51,7 @@ pub async fn get_text_selection(app_name: &str, id_str: &str) -> ToolResult {
 
     #[cfg(target_os = "linux")]
     {
-        let client = match AtspiClient::new().await {
+        let client = match AtspiClient::shared().await {
             Ok(c) => c,
             Err(e) => return super::atspi_connection_error(e),
         };
@@ -96,7 +96,7 @@ pub async fn set_text_selection(app_name: &str, id_str: &str, start: i32, end: i
 
     #[cfg(target_os = "linux")]
     {
-        let client = match AtspiClient::new().await {
+        let client = match AtspiClient::shared().await {
             Ok(c) => c,
             Err(e) => return super::atspi_connection_error(e),
         };
@@ -136,7 +136,7 @@ pub async fn get_caret_position(app_name: &str, id_str: &str) -> ToolResult {
 
     #[cfg(target_os = "linux")]
     {
-        let client = match AtspiClient::new().await {
+        let client = match AtspiClient::shared().await {
             Ok(c) => c,
             Err(e) => return super::atspi_connection_error(e),
         };
@@ -173,7 +173,7 @@ pub async fn set_caret_position(app_name: &str, id_str: &str, offset: i32) -> To
 
     #[cfg(target_os = "linux")]
     {
-        let client = match AtspiClient::new().await {
+        let client = match AtspiClient::shared().await {
             Ok(c) => c,
             Err(e) => return super::atspi_connection_error(e),
         };

@@ -1,6 +1,6 @@
 //! Public Bambda compilation/evaluation contract, with a real JVM.
 use std::{path::PathBuf, time::Duration};
-use webprobe_core::bambda::{Exchange, Kind, Program};
+use webprobe_core::bambda::{Cell, Exchange, Kind, Program, Verdict};
 
 fn runtime() -> (PathBuf, PathBuf) {
     let java = std::env::var_os("WEBPROBE_BAMBDA_TEST_JAVA")
@@ -12,14 +12,21 @@ fn runtime() -> (PathBuf, PathBuf) {
 fn rows() -> Vec<Exchange> {
     vec![Exchange {
         id: 7, host: "example.test".into(), port: 443, secure: true,
+        item: None,
         request: b"GET /private HTTP/1.1\r\nHost: example.test\r\n\r\n".to_vec(),
         response: Some(b"HTTP/1.1 302 Found\r\nServer: fixture\r\nSet-Cookie: session=test\r\nContent-Length: 0\r\n\r\n".to_vec()),
     }, Exchange {
         id: 8, host: "example.test".into(), port: 443, secure: true,
+        item: None,
         request: b"GET /pending HTTP/1.1\r\nHost: example.test\r\n\r\n".to_vec(), response: None,
     }]
 }
-const LIMIT: Duration = Duration::from_secs(15);
+/// The limit for the compiles and runs that are expected to succeed. It is
+/// generous on purpose: each call starts a JVM, the tests run two at a time
+/// on a small CI runner, and 15 s was exceeded there twice on 2026-12-07
+/// (`Err(Timeout)` in tests that have nothing to do with time). The test
+/// of the limit itself passes its own short one.
+const LIMIT: Duration = Duration::from_secs(60);
 #[test]
 #[ignore = "requires JDK 17+ and a Montoya API jar; see docs/specs/R-16-bambda-backend.md"]
 fn java_filter_returns_booleans_for_complete_and_pending_exchanges() {
@@ -342,7 +349,8 @@ fn parent_loss_watchdog_stops_an_orphaned_looping_jvm() {
             "surrogate parent exited before running Java"
         );
         assert!(
-            start.elapsed() < Duration::from_secs(25),
+            // The surrogate compiles under LIMIT first, then starts the JVM.
+            start.elapsed() < LIMIT + Duration::from_secs(25),
             "JVM marker was not written"
         );
         std::thread::sleep(Duration::from_millis(20));
@@ -370,4 +378,274 @@ fn parent_loss_watchdog_stops_an_orphaned_looping_jvm() {
         std::thread::sleep(Duration::from_millis(20));
     }
     cleanup.java_pid = None;
+}
+
+fn history_entry(id: u64, path: &str, response: Option<&[u8]>) -> webprobe_core::net::HistEntry {
+    let request = format!("GET {path} HTTP/1.1\r\nHost: example.test\r\n\r\n");
+    webprobe_core::net::HistEntry {
+        id,
+        ts: 1_700_000_000_000 + id,
+        method: "GET".into(),
+        host: "example.test".into(),
+        port: 443,
+        https: true,
+        path: path.into(),
+        status: if response.is_some() {
+            "200".into()
+        } else {
+            String::new()
+        },
+        resp_len: response.map_or(0, <[u8]>::len),
+        req_raw: request.as_bytes().to_vec().into(),
+        resp_raw: response.map(|b| b.to_vec().into()),
+        ..Default::default()
+    }
+}
+
+/// R-16: the History table's chain is `ProxyHistory` -> `history_snapshot` ->
+/// `Program::apply`, so this covers the table wiring against a real JVM rather
+/// than the per-row `evaluate` contract the other tests use.
+#[test]
+#[ignore = "requires JDK 17+ and a Montoya API jar; see docs/specs/R-16-bambda-backend.md"]
+fn apply_folds_a_history_snapshot_into_one_verdict_per_row() {
+    let (java, api) = runtime();
+    let history = webprobe_core::history::ProxyHistory::default();
+    history.push(history_entry(
+        11,
+        "/private/one",
+        Some(b"HTTP/1.1 200 OK\r\n\r\n"),
+    ));
+    history.push(history_entry(
+        12,
+        "/public/two",
+        Some(b"HTTP/1.1 200 OK\r\n\r\n"),
+    ));
+    // Pending exchange: the script must see it and say what to do with it.
+    history.push(history_entry(13, "/private/pending", None));
+    let snapshot = webprobe_core::bambda_rows::history_snapshot(
+        &history,
+        webprobe_core::bambda::MAX_TABLE_ROWS,
+    );
+    assert_eq!(snapshot.rows.len(), 3);
+    assert!(snapshot.skipped.is_empty());
+
+    let script = r#"return requestResponse.request().url().contains("/private");"#;
+    let program = Program::compile(&java, &api, Kind::Filter, script, LIMIT).unwrap();
+    let outcome = program.apply(Kind::Filter, &snapshot.rows, LIMIT).unwrap();
+
+    let verdict = |id: u64| {
+        outcome
+            .verdicts
+            .iter()
+            .find(|(row, _)| *row == id)
+            .map(|(_, v)| *v)
+            .unwrap_or_else(|| panic!("no verdict for row {id}: {:?}", outcome.verdicts))
+    };
+    assert_eq!(verdict(11), Verdict::Pass);
+    assert_eq!(verdict(12), Verdict::Hide);
+    assert_eq!(verdict(13), Verdict::Pass);
+    assert_eq!(outcome.row_errors, 0, "{outcome:?}");
+}
+
+/// R-16: a custom column gives one cell per row, and a row whose script throws
+/// is an error cell, not a failed run: the table keeps the other rows.
+#[test]
+#[ignore = "requires JDK 17+ and a Montoya API jar; see docs/specs/R-16-bambda-backend.md"]
+fn apply_gives_a_cell_per_row_and_an_error_cell_for_a_throwing_row() {
+    let (java, api) = runtime();
+    let rows = vec![
+        Exchange {
+            id: 21,
+            host: "example.test".into(),
+            port: 443,
+            secure: true,
+            item: None,
+            request: b"GET /a HTTP/1.1\r\nHost: example.test\r\n\r\n".to_vec(),
+            response: Some(
+                b"HTTP/1.1 200 OK\r\nServer: fixture\r\nContent-Length: 0\r\n\r\n".to_vec(),
+            ),
+        },
+        Exchange {
+            id: 22,
+            host: "example.test".into(),
+            port: 443,
+            secure: true,
+            item: None,
+            request: b"GET /b HTTP/1.1\r\nHost: example.test\r\n\r\n".to_vec(),
+            response: Some(b"HTTP/1.1 500 Server Error\r\nContent-Length: 0\r\n\r\n".to_vec()),
+        },
+    ];
+    let script = r#"if (requestResponse.response().statusCode() == 500) throw new RuntimeException("no server header");
+        return requestResponse.response().headerValue("Server");"#;
+    let program = Program::compile(&java, &api, Kind::Column, script, LIMIT).unwrap();
+    let outcome = program.apply(Kind::Column, &rows, LIMIT).unwrap();
+    assert_eq!(outcome.cells.len(), 2);
+    assert!(
+        matches!(&outcome.cells[0], (21, Cell::Text(text)) if text == "fixture"),
+        "{outcome:?}"
+    );
+    assert!(
+        matches!(&outcome.cells[1], (22, Cell::Failed(_))),
+        "{outcome:?}"
+    );
+    assert_eq!(outcome.row_errors, 1);
+}
+
+/// S-03: a passive scan check returns an AuditResult; each issue in it is
+/// reported as "Bambda generated issue" on the exchange it was raised for.
+#[test]
+#[ignore = "requires JDK 17+ and a Montoya API jar; see docs/specs/R-16-bambda-backend.md"]
+fn passive_check_raises_bambda_generated_issues_for_matching_exchanges() {
+    let (java, api) = runtime();
+    let script = r#"if (!requestResponse.hasResponse()) return null;
+        if (!requestResponse.response().hasHeader("X-Debug")) return AuditResult.auditResult();
+        return AuditResult.auditResult(AuditIssue.auditIssue("Debug header", "Header <b>X-Debug</b> seen.",
+            null, requestResponse.request().url(), AuditIssueSeverity.MEDIUM, AuditIssueConfidence.CERTAIN,
+            null, null, AuditIssueSeverity.MEDIUM));"#;
+    let p = Program::compile(&java, &api, Kind::PassiveCheck, script, LIMIT).unwrap();
+    let entries = [
+        history_entry(
+            31,
+            "/debug",
+            Some(b"HTTP/1.1 200 OK\r\nX-Debug: 1\r\nContent-Length: 0\r\n\r\n"),
+        ),
+        history_entry(
+            32,
+            "/plain",
+            Some(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n"),
+        ),
+        history_entry(33, "/pending", None),
+    ];
+    let report = webprobe_core::bambda_scan::run_passive(&p, &entries, LIMIT).unwrap();
+    assert_eq!(report.row_errors, 0);
+    assert_eq!(report.issues.len(), 1);
+    let issue = &report.issues[0];
+    assert_eq!(issue.name, "Bambda generated issue");
+    assert_eq!(issue.path, "/debug");
+    assert_eq!(issue.sev, "medium");
+    assert_eq!(issue.confidence, "Certain");
+    assert!(issue.detail.contains("Debug header"), "{}", issue.detail);
+    assert_eq!(issue.evidence.len(), 1);
+    // `api` is there, as in Burp: utilities and logging work, and a call
+    // that needs the running engine fails that row only.
+    let script = r#"api.logging().logToOutput("checking " + requestResponse.request().path());
+        if (requestResponse.request().path().equals("/plain")) { api.http(); }
+        return AuditResult.auditResult(AuditIssue.auditIssue("Uses api",
+            api.utilities().urlUtils().encode("a b"), null, requestResponse.request().url(),
+            AuditIssueSeverity.INFORMATION, AuditIssueConfidence.FIRM, null, null, AuditIssueSeverity.INFORMATION));"#;
+    let p = Program::compile(&java, &api, Kind::PassiveCheck, script, LIMIT).unwrap();
+    let report = webprobe_core::bambda_scan::run_passive(&p, &entries, LIMIT).unwrap();
+    assert_eq!(
+        report.row_errors, 1,
+        "api.http() is not available to a check"
+    );
+    assert_eq!(report.issues.len(), 2);
+    assert!(
+        report.issues[0].detail.contains("a+b") || report.issues[0].detail.contains("a%20b"),
+        "{}",
+        report.issues[0].detail
+    );
+    // A check that returns the wrong type does not compile.
+    assert!(Program::compile(&java, &api, Kind::PassiveCheck, "return true;", LIMIT).is_err());
+}
+
+/// #635: a Bambda row is the whole Proxy history item, as in Burp
+/// (burp.Ziv6): its annotations, edited flag, listener port, the response
+/// before the proxy changed it, and its timing, not only the two messages.
+#[test]
+#[ignore = "requires JDK 17+ and a Montoya API jar; see docs/specs/R-16-bambda-backend.md"]
+fn history_rows_carry_annotations_timing_and_the_original_response() {
+    let (java, api) = runtime();
+    let mut timed = history_entry(
+        21,
+        "/timed",
+        Some(b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<p>edited</p>"),
+    );
+    timed.note = Some("check me".into());
+    timed.highlight = Some(0);
+    timed.edited = true;
+    timed.listener_port = 8085;
+    timed.orig_resp = Some(
+        b"HTTP/1.1 200 OK\r\nContent-Type: text/html\r\n\r\n<p>sent</p>"
+            .to_vec()
+            .into(),
+    );
+    timed.timing = Some(webprobe_support::hist::Timing {
+        sent_ms: 1_796_000_000_123,
+        start_nanos: Some(61_400_000),
+        end_nanos: Some(212_900_000),
+    });
+    let rows = vec![
+        webprobe_core::bambda_rows::history_row(&timed).unwrap(),
+        webprobe_core::bambda_rows::history_row(&history_entry(22, "/untimed", None)).unwrap(),
+    ];
+    let script = r#"var t = requestResponse.timingData();
+        return requestResponse.annotations().notes() + "|" + requestResponse.annotations().highlightColor()
+            + "|" + requestResponse.edited() + "|" + requestResponse.listenerPort()
+            + "|" + (requestResponse.originalResponse() == null ? "-" : requestResponse.originalResponse().bodyToString())
+            + "|" + requestResponse.mimeType()
+            + "|" + (t == null ? "no timing" : t.timeBetweenRequestSentAndStartOfResponse().toMillis() + "," + t.timeBetweenRequestSentAndEndOfResponse().toMillis() + "," + t.timeRequestSent().toInstant().toEpochMilli());"#;
+    let p = Program::compile(&java, &api, Kind::Column, script, LIMIT).unwrap();
+    let out = p.evaluate(&rows, LIMIT).unwrap();
+    assert!(out.iter().all(|r| r.error.is_none()), "{out:?}");
+    assert_eq!(
+        out[0].value,
+        Some(serde_json::json!(
+            "check me|RED|true|8085|<p>sent</p>|HTML|61,212,1796000000123"
+        ))
+    );
+    assert_eq!(
+        out[1].value,
+        Some(serde_json::json!("|NONE|false|0|-|NONE|no timing"))
+    );
+}
+
+/// A site map filter: the script gets `node` (`SiteMapNode`), as in Burp.
+#[test]
+#[ignore = "requires JDK 17+ and a Montoya API jar; see docs/specs/R-16-bambda-backend.md"]
+fn java_site_map_filter_reads_the_node() {
+    let (java, api) = runtime();
+    let script = r#"if (!node.url().contains("/")) return false;
+        var rr = node.requestResponse();
+        return rr.hasResponse() && rr.response().statusCode() >= 300 && node.issues().isEmpty();"#;
+    let source = webprobe_core::bambda::site_map_filter_source(script);
+    let p = Program::compile(&java, &api, Kind::Filter, &source, LIMIT).unwrap();
+    let out = p.evaluate(&rows(), LIMIT).unwrap();
+    assert_eq!(out[0].value, Some(serde_json::json!(true)), "{out:?}");
+    assert_eq!(out[1].value, Some(serde_json::json!(false)), "{out:?}");
+    assert!(out.iter().all(|r| r.error.is_none()), "{out:?}");
+}
+
+/// `node.issues()` holds the issues packed into the row.
+#[test]
+#[ignore = "requires JDK 17+ and a Montoya API jar; see docs/specs/R-16-bambda-backend.md"]
+fn java_site_map_filter_reads_the_nodes_issues() {
+    let (java, api) = runtime();
+    let script = r#"var issues = node.issues();
+        return issues.size() == 2
+            && issues.get(0).name().equals("SQL injection")
+            && issues.get(0).severity() == burp.api.montoya.scanner.audit.issues.AuditIssueSeverity.HIGH
+            && issues.get(0).confidence() == burp.api.montoya.scanner.audit.issues.AuditIssueConfidence.CERTAIN
+            && issues.get(0).baseUrl().equals("https://example.test/private")
+            && issues.get(0).detail().equals("in id")
+            && issues.get(1).severity() == burp.api.montoya.scanner.audit.issues.AuditIssueSeverity.INFORMATION;"#;
+    let source = webprobe_core::bambda::site_map_filter_source(script);
+    let p = Program::compile(&java, &api, Kind::Filter, &source, LIMIT).unwrap();
+    let mut rows = rows();
+    let url = "https://example.test/private";
+    let packed = webprobe_core::bambda::pack_site_map_issues([
+        ["SQL injection", "HIGH", "CERTAIN", url, "in id"],
+        ["Cookie without flag", "INFORMATION", "FIRM", url, ""],
+    ]);
+    rows[0].item = Some(serde_json::json!({
+        "id": 7, "host": "example.test", "port": 443, "secure": true, "notes": packed,
+    }));
+    // A row with notes that are not packed issues has none.
+    rows[1].item = Some(serde_json::json!({
+        "id": 8, "host": "example.test", "port": 443, "secure": true, "notes": "mine",
+    }));
+    let out = p.evaluate(&rows, LIMIT).unwrap();
+    assert!(out.iter().all(|r| r.error.is_none()), "{out:?}");
+    assert_eq!(out[0].value, Some(serde_json::json!(true)), "{out:?}");
+    assert_eq!(out[1].value, Some(serde_json::json!(false)), "{out:?}");
 }

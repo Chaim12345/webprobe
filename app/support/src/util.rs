@@ -1,5 +1,13 @@
 // Utilities: codecs, HTTP parsing, PNG writing. No external crates.
 
+/// The time now in milliseconds since the Unix epoch.
+pub fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
+}
+
 pub fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -8,60 +16,38 @@ pub fn now_secs() -> u64 {
 }
 
 // ---------- Base64 ----------
-const B64: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-
+/// Standard base64 with padding (the `base64` crate).
 pub fn b64_encode(data: &[u8]) -> String {
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for chunk in data.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = *chunk.get(1).unwrap_or(&0) as u32;
-        let b2 = *chunk.get(2).unwrap_or(&0) as u32;
-        let n = (b0 << 16) | (b1 << 8) | b2;
-        out.push(B64[(n >> 18) as usize & 63] as char);
-        out.push(B64[(n >> 12) as usize & 63] as char);
-        out.push(if chunk.len() > 1 {
-            B64[(n >> 6) as usize & 63] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            B64[n as usize & 63] as char
-        } else {
-            '='
-        });
-    }
-    out
+    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, data)
 }
 
+/// Lenient standard base64, for text a user pastes or a server sends:
+/// whitespace and `=` are ignored wherever they are, padding is optional
+/// and a dangling final character is dropped. Any other character outside
+/// the alphabet is an error.
 pub fn b64_decode(s: &str) -> Result<Vec<u8>, String> {
-    let mut bits: u32 = 0;
-    let mut nbits: u32 = 0;
-    let mut out = Vec::new();
-    for c in s.chars() {
-        if c == '=' || c.is_whitespace() {
-            continue;
-        }
-        let v = if c.is_ascii_uppercase() {
-            c as u32 - 'A' as u32
-        } else if c.is_ascii_lowercase() {
-            c as u32 - 'a' as u32 + 26
-        } else if c.is_ascii_digit() {
-            c as u32 - '0' as u32 + 52
-        } else if c == '+' {
-            62
-        } else if c == '/' {
-            63
-        } else {
-            return Err(format!("not a base64 character: {c}"));
-        };
-        bits = (bits << 6) | v;
-        nbits += 6;
-        if nbits >= 8 {
-            nbits -= 8;
-            out.push((bits >> nbits) as u8);
-        }
+    use base64::engine::{DecodePaddingMode, GeneralPurpose, GeneralPurposeConfig};
+    const LENIENT: GeneralPurpose = GeneralPurpose::new(
+        &base64::alphabet::STANDARD,
+        GeneralPurposeConfig::new()
+            .with_decode_padding_mode(DecodePaddingMode::Indifferent)
+            .with_decode_allow_trailing_bits(true),
+    );
+    let mut cleaned: String = s
+        .chars()
+        .filter(|c| *c != '=' && !c.is_whitespace())
+        .collect();
+    if let Some(bad) = cleaned
+        .chars()
+        .find(|c| !(c.is_ascii_alphanumeric() || *c == '+' || *c == '/'))
+    {
+        return Err(format!("not a base64 character: {bad}"));
     }
-    Ok(out)
+    // One character alone carries six bits: not a byte.
+    if cleaned.len() % 4 == 1 {
+        cleaned.pop();
+    }
+    base64::Engine::decode(&LENIENT, cleaned).map_err(|e| e.to_string())
 }
 
 // ---------- Hex ----------
@@ -95,17 +81,21 @@ pub fn hex_decode(s: &str) -> Result<Vec<u8>, String> {
 }
 
 // ---------- URL ----------
-fn is_url_safe(c: char) -> bool {
-    c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | '~')
-}
 
+/// Intruder > Payload processing > Encode > URL-encode key characters, as
+/// Burp does it (#894, Burp Suite Professional 2026.7.3, 2026-12-09): only
+/// `# % & + : ; = ? @` become lowercase `%xx`, a space becomes `+`, and
+/// everything else, non-ASCII included, stays as it is. It is the same rule
+/// as the legacy extension API's `urlEncode` (#1193).
 pub fn url_encode_key(s: &str) -> String {
     let mut out = String::with_capacity(s.len() + 8);
-    for b in s.bytes() {
-        if is_url_safe(b as char) {
-            out.push(b as char);
-        } else {
-            out.push_str(&format!("%{b:02X}"));
+    for ch in s.chars() {
+        match ch {
+            ' ' => out.push('+'),
+            '#' | '%' | '&' | '+' | ':' | ';' | '=' | '?' | '@' => {
+                out.push_str(&format!("%{:02x}", ch as u32));
+            }
+            _ => out.push(ch),
         }
     }
     out
@@ -135,6 +125,119 @@ pub fn url_decode(s: &str) -> String {
         }
     }
     String::from_utf8_lossy(&out).into_owned()
+}
+
+/// The longest text between `<` and `>` of a safe tag: the longest name plus
+/// room for a slash and a space ("strong /", "/strong"), derived from
+/// [`SAFE_TAGS`] so adding a longer tag widens the search window for its '>'
+/// with it (#979, #981).
+const MAX_TAG_INNER: usize = {
+    let mut max = 0;
+    let mut k = 0;
+    while k < SAFE_TAGS.len() {
+        if SAFE_TAGS[k].len() > max {
+            max = SAFE_TAGS[k].len();
+        }
+        k += 1;
+    }
+    max + 2
+};
+
+/// The longest entity name kept between `&` and `;`: HTML's longest named
+/// entity, CounterClockwiseContourIntegral, has 31 letters (#981).
+const MAX_ENTITY: usize = 32;
+
+/// Tags an extension's issue text may keep, with no attributes.
+const SAFE_TAGS: &[&str] = &[
+    "p", "b", "i", "u", "em", "strong", "br", "ul", "ol", "li", "code", "pre", "h1", "h2", "h3",
+    "h4",
+];
+
+/// Make HTML from outside (an extension's issue detail) safe to render: the
+/// plain formatting tags in [`SAFE_TAGS`], written without attributes, stay;
+/// every other `<` and `>` is encoded, so script, event handlers, links and
+/// frames show as text. A `&` that starts a complete entity is kept, others
+/// are encoded.
+pub fn sanitize_issue_html(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = String::with_capacity(s.len() + 8);
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'<' => {
+                // A safe tag is at most MAX_TAG_INNER bytes between the
+                // brackets, so look only that far for the '>': an unbounded
+                // search made a run of unmatched '<' quadratic (#979). A longer
+                // '<...>' could never be a safe tag, so the result is the same.
+                let end = b[i + 1..b.len().min(i + 2 + MAX_TAG_INNER)]
+                    .iter()
+                    .position(|&c| c == b'>')
+                    .map(|e| i + 1 + e);
+                let tag = end.and_then(|e| {
+                    // Space before the closing bracket or the self-closing slash
+                    // ("<br />", "<p >") is harmless and common (#981).
+                    let inner = s[i + 1..e].trim_end();
+                    let (closing, name) = match inner.strip_prefix('/') {
+                        Some(n) => (true, n.trim_end()),
+                        None => (false, inner.strip_suffix('/').map_or(inner, str::trim_end)),
+                    };
+                    let lower = name.to_ascii_lowercase();
+                    (SAFE_TAGS.contains(&lower.as_str())
+                        && name.chars().all(|c| c.is_ascii_alphanumeric()))
+                    .then(|| {
+                        if closing {
+                            format!("</{lower}>")
+                        } else {
+                            format!("<{lower}>")
+                        }
+                    })
+                });
+                match (tag, end) {
+                    (Some(t), Some(e)) => {
+                        out.push_str(&t);
+                        i = e + 1;
+                        continue;
+                    }
+                    _ => out.push_str("&lt;"),
+                }
+            }
+            b'>' => out.push_str("&gt;"),
+            b'"' => out.push_str("&quot;"),
+            b'\'' => out.push_str("&#39;"),
+            b'&' => {
+                // An entity is at most MAX_ENTITY bytes before its ';' (#979:
+                // the search is bounded, not a scan of the rest of the input).
+                let rest = &s[i + 1..];
+                let ent = rest.as_bytes()[..rest.len().min(MAX_ENTITY + 1)]
+                    .iter()
+                    .position(|&c| c == b';')
+                    .filter(|&e| {
+                        e > 0
+                            && e <= MAX_ENTITY
+                            && rest[..e]
+                                .chars()
+                                .enumerate()
+                                .all(|(k, c)| c.is_ascii_alphanumeric() || (k == 0 && c == '#'))
+                    });
+                match ent {
+                    Some(e) => {
+                        out.push_str(&s[i..i + e + 2]);
+                        i += e + 2;
+                        continue;
+                    }
+                    None => out.push_str("&amp;"),
+                }
+            }
+            _ => {
+                let c = s[i..].chars().next().unwrap_or(' ');
+                out.push(c);
+                i += c.len_utf8();
+                continue;
+            }
+        }
+        i += 1;
+    }
+    out
 }
 
 // ---------- HTML entities ----------
@@ -257,6 +360,13 @@ pub fn parse_http(raw: &[u8]) -> HttpParts {
     p
 }
 
+/// Whether `s` is an absolute URL (`scheme://...`): the `://` must come
+/// before any query or fragment, so `/go?next=https://x/y` stays relative.
+pub fn is_absolute_url(s: &str) -> bool {
+    let head = s.split(['?', '#']).next().unwrap_or(s);
+    !head.starts_with('/') && head.contains("://")
+}
+
 pub fn get_header(headers: &[(String, String)], name: &str) -> Option<String> {
     headers
         .iter()
@@ -265,10 +375,11 @@ pub fn get_header(headers: &[(String, String)], name: &str) -> Option<String> {
 }
 
 pub fn find_sub(hay: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() || hay.len() < needle.len() {
+    if needle.is_empty() {
         return None;
     }
-    hay.windows(needle.len()).position(|w| w == needle)
+    // SIMD substring search: this runs over every message.
+    memchr::memmem::find(hay, needle)
 }
 
 /// Byte offset just past the CRLFCRLF (or LFLF) that ends the message head.
@@ -367,92 +478,146 @@ pub fn hex_view(data: &[u8], limit: usize) -> String {
     s
 }
 
-// ---------- PNG writer (store-mode zlib, no crates) ----------
-fn crc32(data: &[u8]) -> u32 {
-    let mut table = [0u32; 256];
-    for (i, t) in table.iter_mut().enumerate() {
-        let mut c = i as u32;
-        for _ in 0..8 {
-            c = if c & 1 != 0 {
-                0xEDB88320 ^ (c >> 1)
-            } else {
-                c >> 1
-            };
-        }
-        *t = c;
-    }
-    let mut crc = 0xFFFF_FFFFu32;
-    for b in data {
-        crc = table[((crc ^ *b as u32) & 0xFF) as usize] ^ (crc >> 8);
-    }
-    crc ^ 0xFFFF_FFFF
-}
-
-fn adler32(data: &[u8]) -> u32 {
-    let mut a: u32 = 1;
-    let mut b: u32 = 0;
-    for d in data {
-        a = (a + *d as u32) % 65521;
-        b = (b + a) % 65521;
-    }
-    (b << 16) | a
-}
-
-fn png_chunk(out: &mut Vec<u8>, kind: &[u8; 4], data: &[u8]) {
-    out.extend_from_slice(&(data.len() as u32).to_be_bytes());
-    let mut body = Vec::with_capacity(4 + data.len());
-    body.extend_from_slice(kind);
-    body.extend_from_slice(data);
-    out.extend_from_slice(&body);
-    out.extend_from_slice(&crc32(&body).to_be_bytes());
-}
-
-/// Encode an RGBA8 image as PNG bytes (store-mode zlib, no external crates).
+// ---------- PNG writer ----------
+/// Encode an RGBA8 image as a compressed PNG (the `png` crate). A buffer
+/// shorter than `w * h * 4` is padded with transparent pixels; an image
+/// with no pixels gives no bytes.
 pub fn encode_png(w: u32, h: u32, rgba: &[u8]) -> Vec<u8> {
-    let mut png = Vec::with_capacity(16 + w as usize * h as usize * 4 + 1024);
-    png.extend_from_slice(&[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
-    let mut ihdr = Vec::with_capacity(13);
-    ihdr.extend_from_slice(&w.to_be_bytes());
-    ihdr.extend_from_slice(&h.to_be_bytes());
-    ihdr.push(8); // bit depth
-    ihdr.push(6); // RGBA
-    ihdr.extend_from_slice(&[0, 0, 0]);
-    png_chunk(&mut png, b"IHDR", &ihdr);
-
-    // raw scanlines with filter 0
-    let stride = w as usize * 4;
-    let mut raw = Vec::with_capacity(h as usize * (stride + 1));
-    for y in 0..h as usize {
-        raw.push(0u8);
-        let start = y * stride;
-        let end = start + stride;
-        if end <= rgba.len() {
-            raw.extend_from_slice(&rgba[start..end]);
-        }
+    if w == 0 || h == 0 {
+        return Vec::new();
     }
-
-    // zlib with stored blocks
-    let mut idat = Vec::with_capacity(raw.len() + raw.len() / 65535 * 5 + 64);
-    idat.push(0x78);
-    idat.push(0x01);
-    let mut off = 0usize;
-    while off < raw.len() {
-        let n = (raw.len() - off).min(65535);
-        let last = off + n >= raw.len();
-        idat.push(if last { 1 } else { 0 });
-        idat.extend_from_slice(&(n as u16).to_le_bytes());
-        idat.extend_from_slice(&(!(n as u16)).to_le_bytes());
-        idat.extend_from_slice(&raw[off..off + n]);
-        off += n;
+    let mut pixels = rgba.to_vec();
+    pixels.resize(w as usize * h as usize * 4, 0);
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, w, h);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let written = encoder
+        .write_header()
+        .and_then(|mut writer| writer.write_image_data(&pixels));
+    match written {
+        Ok(()) => out,
+        Err(_) => Vec::new(),
     }
-    idat.extend_from_slice(&adler32(&raw).to_be_bytes());
-    png_chunk(&mut png, b"IDAT", &idat);
-    png_chunk(&mut png, b"IEND", &[]);
-    png
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn sanitize_issue_html_is_linear_on_unmatched_delimiters() {
+        // #979: each unmatched '<' or '&' used to rescan the rest of the input.
+        // At this size a quadratic scan takes minutes, a linear one well under
+        // a second, so the limit is generous and a slow or loaded host passes.
+        let n = 1_500_000;
+        for unit in ["<", "&", "<a", "&a"] {
+            let input = unit.repeat(n);
+            let started = std::time::Instant::now();
+            let out = sanitize_issue_html(&input);
+            assert!(out.len() >= input.len());
+            assert!(
+                started.elapsed() < std::time::Duration::from_secs(60),
+                "{unit:?} x {n} took {:?}",
+                started.elapsed()
+            );
+        }
+        // Unchanged meaning: a far '>' or ';' is not a tag or an entity.
+        assert_eq!(sanitize_issue_html("<b>x</b>"), "<b>x</b>");
+        assert_eq!(
+            sanitize_issue_html("&amp; <script>"),
+            "&amp; &lt;script&gt;"
+        );
+        let far = format!("<{}>", "b".repeat(50));
+        assert_eq!(
+            sanitize_issue_html(&far),
+            format!("&lt;{}&gt;", "b".repeat(50))
+        );
+        let far_entity = format!("&{};", "a".repeat(40));
+        assert_eq!(
+            sanitize_issue_html(&far_entity),
+            format!("&amp;{};", "a".repeat(40))
+        );
+    }
+
+    #[test]
+    fn sanitize_issue_html_keeps_plain_tags_and_encodes_the_rest() {
+        assert_eq!(
+            sanitize_issue_html("<P>a <B>b</B><br/><br>c</p>"),
+            "<p>a <b>b</b><br><br>c</p>"
+        );
+        assert_eq!(
+            sanitize_issue_html(
+                "<script>x</script><a href=\"j\">l</a><b onclick=1>t</b><img src=x>"
+            ),
+            "&lt;script&gt;x&lt;/script&gt;&lt;a href=&quot;j&quot;&gt;l&lt;/a&gt;&lt;b onclick=1&gt;t</b>&lt;img src=x&gt;"
+        );
+        assert_eq!(
+            sanitize_issue_html("a & b &amp; c &#39; d &bogus e < f"),
+            "a &amp; b &amp; c &#39; d &amp;bogus e &lt; f"
+        );
+        assert_eq!(sanitize_issue_html("unterminated <b"), "unterminated &lt;b");
+        // #981: a space before the closing bracket or the slash is harmless;
+        // a space inside the name, or an attribute, is not.
+        assert_eq!(
+            sanitize_issue_html("a<br />b<p >c</p >d<b / >e"),
+            "a<br>b<p>c</p>d<b>e"
+        );
+        assert_eq!(sanitize_issue_html("< b>x<b y>"), "&lt; b&gt;x&lt;b y&gt;");
+        // #981: long named entities are kept (up to the longest HTML has).
+        assert_eq!(
+            sanitize_issue_html(
+                "&CounterClockwiseContourIntegral; &notanentitynamethatisfarlongerthanany;"
+            ),
+            "&CounterClockwiseContourIntegral; &amp;notanentitynamethatisfarlongerthanany;"
+        );
+        assert_eq!(sanitize_issue_html("naïve <é>"), "naïve &lt;é&gt;");
+    }
+
+    fn binary_request(path: &str, body: &[u8]) -> Vec<u8> {
+        let mut raw = format!("POST {path} HTTP/1.1\r\nHost: h\r\n\r\n").into_bytes();
+        raw.extend_from_slice(body);
+        raw
+    }
+
+    /// The editor text of a captured request: what a tool shows and sends back.
+    fn editor_text(raw: &[u8]) -> Vec<u8> {
+        String::from_utf8_lossy(raw).into_owned().into_bytes()
+    }
+
+    /// AR-09: two binary bodies whose lossy text is the same (`ff` and `fe`
+    /// both read as one replacement character) come back as their own bytes
+    /// when their requests differ, not as whichever was captured last.
+    #[test]
+    fn binary_bodies_with_the_same_lossy_text_keep_their_own_bytes() {
+        let a = binary_request("/ar09-collide-a", &[0xff]);
+        let b = binary_request("/ar09-collide-b", &[0xfe]);
+        remember_binary_body(&a);
+        remember_binary_body(&b);
+        assert_eq!(
+            editor_text(&a)[editor_text(&a).len() - 3..],
+            editor_text(&b)[editor_text(&b).len() - 3..]
+        );
+        assert_eq!(restore_binary_body(&editor_text(&a)), a);
+        assert_eq!(restore_binary_body(&editor_text(&b)), b);
+        assert_eq!(binary_body_of(&editor_text(&a)), Some(vec![0xff]));
+        // Edit the head of one: it still gets a body (the newest for that text).
+        let edited = editor_text(&binary_request("/ar09-collide-edited", &[0xff]));
+        assert_eq!(restore_binary_body(&edited).last(), Some(&0xfe));
+    }
+
+    /// AR-09: a project with many binary tabs (each remembered again on load)
+    /// keeps every tab's bytes; the table is not a 64-entry cache.
+    #[test]
+    fn many_binary_bodies_are_all_remembered() {
+        let raws: Vec<Vec<u8>> = (0..300)
+            .map(|i| binary_request(&format!("/ar09-many-{i}"), &[0xff, 0x80 + (i % 100) as u8]))
+            .collect();
+        for raw in &raws {
+            remember_binary_body(raw);
+        }
+        for raw in &raws {
+            assert_eq!(restore_binary_body(&editor_text(raw)), *raw);
+        }
+    }
     use super::*;
 
     #[test]
@@ -509,6 +674,18 @@ mod tests {
         let direct = b"POST /submit HTTP/1.1\r\nHost: x\r\n\r\nbody";
         assert_eq!(origin_form(direct).as_slice(), &direct[..]);
     }
+
+    #[test]
+    fn millis_text_is_whole_above_a_millisecond_and_decimal_below() {
+        use std::time::Duration;
+        assert_eq!(millis_text(Duration::from_millis(21)), "21");
+        assert_eq!(millis_text(Duration::from_micros(1_999)), "1");
+        assert_eq!(millis_text(Duration::from_millis(1)), "1");
+        assert_eq!(millis_text(Duration::from_micros(400)), "0.4");
+        assert_eq!(millis_text(Duration::from_micros(960)), "1.0");
+        assert_eq!(millis_text(Duration::from_micros(30)), "0.1");
+        assert_eq!(millis_text(Duration::ZERO), "0.1");
+    }
 }
 
 /// Start a child in its own process group, so it and everything it forks
@@ -521,6 +698,8 @@ pub fn own_process_group(cmd: &mut std::process::Command) {
         use std::os::unix::process::CommandExt;
         cmd.process_group(0);
     }
+    #[cfg(not(unix))]
+    let _ = cmd;
 }
 
 /// End a process group started with `own_process_group` (SIGTERM, then
@@ -549,22 +728,11 @@ pub fn kill_process_tree(pid: u32, marker: Option<&str>, grace: std::time::Durat
         let _ = std::process::Command::new("kill")
             .args(["-KILL", "--", &group])
             .output();
-        if let Some(m) = marker
-            && let Ok(entries) = std::fs::read_dir("/proc")
-        {
-            for e in entries.flatten() {
-                let Ok(p) = e.file_name().to_string_lossy().parse::<u32>() else {
-                    continue;
-                };
-                if p == std::process::id() {
-                    continue;
-                }
-                let cmdline = std::fs::read(format!("/proc/{p}/cmdline")).unwrap_or_default();
-                if String::from_utf8_lossy(&cmdline).contains(m) {
-                    let _ = std::process::Command::new("kill")
-                        .args(["-KILL", &p.to_string()])
-                        .output();
-                }
+        if let Some(m) = marker {
+            for p in processes_with(m) {
+                let _ = std::process::Command::new("kill")
+                    .args(["-KILL", &p.to_string()])
+                    .output();
             }
         }
     }
@@ -574,7 +742,58 @@ pub fn kill_process_tree(pid: u32, marker: Option<&str>, grace: std::time::Durat
     }
 }
 
+/// Other processes whose command line contains `marker`: from /proc where
+/// there is one (Linux), else from `ps` (macOS and the BSDs).
+#[cfg(unix)]
+fn processes_with(marker: &str) -> Vec<u32> {
+    let me = std::process::id();
+    if let Ok(entries) = std::fs::read_dir("/proc") {
+        return entries
+            .flatten()
+            .filter_map(|e| e.file_name().to_string_lossy().parse::<u32>().ok())
+            .filter(|p| *p != me)
+            .filter(|p| {
+                let c = std::fs::read(format!("/proc/{p}/cmdline")).unwrap_or_default();
+                String::from_utf8_lossy(&c).contains(marker)
+            })
+            .collect();
+    }
+    let Ok(out) = std::process::Command::new("ps")
+        .args(["-axo", "pid=,command="])
+        .output()
+    else {
+        return Vec::new();
+    };
+    ps_matches(&String::from_utf8_lossy(&out.stdout), marker, me)
+}
+
+/// The pids in `ps -axo pid=,command=` output whose command contains
+/// `marker`, `me` left out.
+#[cfg(unix)]
+fn ps_matches(text: &str, marker: &str, me: u32) -> Vec<u32> {
+    text.lines()
+        .filter_map(|l| {
+            let (pid, cmd) = l.trim_start().split_once(' ')?;
+            let pid: u32 = pid.parse().ok()?;
+            (pid != me && cmd.contains(marker)).then_some(pid)
+        })
+        .collect()
+}
+
 #[cfg(all(test, unix))]
+mod ps_tests {
+    #[test]
+    fn ps_output_is_matched_by_command_line() {
+        let text = "    1 /sbin/launchd\n  412 /Applications/Chrome --user-data-dir=/tmp/wp-7 --type=gpu\n  413 grep wp-7\n  999 /x --user-data-dir=/tmp/wp-7\nbad line\n";
+        assert_eq!(
+            super::ps_matches(text, "--user-data-dir=/tmp/wp-7", 999),
+            vec![412]
+        );
+    }
+}
+
+// The tests read process state from /proc, which only Linux has.
+#[cfg(all(test, target_os = "linux"))]
 mod process_tree_tests {
     fn alive_with(marker: &str) -> usize {
         std::fs::read_dir("/proc")
@@ -590,10 +809,42 @@ mod process_tree_tests {
             .count()
     }
 
+    fn live_in_group(pgid: u32) -> usize {
+        std::fs::read_dir("/proc")
+            .unwrap()
+            .flatten()
+            .filter_map(|e| e.file_name().to_string_lossy().parse::<u32>().ok())
+            .filter(|p| *p != std::process::id())
+            .filter(|p| {
+                let st = std::fs::read_to_string(format!("/proc/{p}/stat")).unwrap_or_default();
+                let Some(rest) = st.rfind(')').map(|i| &st[i + 1..]) else {
+                    return false;
+                };
+                let mut fields = rest.split_whitespace();
+                let state = fields.next().unwrap_or("");
+                let _ppid = fields.next();
+                let pgrp: u32 = fields.next().unwrap_or("0").parse().unwrap_or(0);
+                pgrp == pgid && state != "Z"
+            })
+            .count()
+    }
+
     #[test]
     fn a_forking_child_is_ended_with_all_its_descendants() {
         let marker = format!("wp-tree-test-{}", std::process::id());
-        let mut cmd = std::process::Command::new("sh");
+        // dash has no `exec -a`; bash does. Prefer a shell that can set
+        // argv[0], and skip where none can rather than fail on the shell.
+        let Some(shell) = ["bash", "sh"].into_iter().find(|s| {
+            std::process::Command::new(s)
+                .args(["-c", "exec -a wp-probe true"])
+                .status()
+                .map(|st| st.success())
+                .unwrap_or(false)
+        }) else {
+            eprintln!("skipping: no shell supports `exec -a`");
+            return;
+        };
+        let mut cmd = std::process::Command::new(shell);
         cmd.args([
             "-c",
             &format!("sleep 300 & sleep 300 & exec -a {marker} sleep 300"),
@@ -603,13 +854,13 @@ mod process_tree_tests {
         std::thread::sleep(std::time::Duration::from_millis(300));
         super::kill_process_tree(child.id(), Some(&marker), std::time::Duration::from_secs(2));
         let _ = child.wait();
-        let pgid_left = std::process::Command::new("kill")
-            .args(["-0", "--", &format!("-{}", child.id())])
-            .output()
-            .unwrap()
-            .status
-            .success();
-        assert!(!pgid_left, "the background sleeps must be gone too");
+        // Killed orphans reparented to a PID 1 that does not reap stay as
+        // zombies; a zombie still answers `kill -0`, so count live members.
+        assert_eq!(
+            live_in_group(child.id()),
+            0,
+            "the background sleeps must be gone too"
+        );
         assert_eq!(alive_with(&marker), 0);
     }
 }
@@ -768,6 +1019,168 @@ impl<R: std::io::BufRead> Iterator for CappedLines<R> {
     }
 }
 
+/// The worker threads now running: every thread started through
+/// [`spawn_named`] is entered here and leaves when its closure returns or
+/// panics (AR-06). The condition variable is signalled on every exit.
+/// The acceptance bar is the shipped behaviour (a project switch ends the
+/// old session's work), not one shared cancel-token type.
+struct Workers {
+    live: std::sync::Mutex<Vec<(u64, String, std::time::Instant)>>,
+    left: std::sync::Condvar,
+}
+
+static WORKERS: Workers = Workers {
+    live: std::sync::Mutex::new(Vec::new()),
+    left: std::sync::Condvar::new(),
+};
+static NEXT_WORKER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// Leaves the registry when dropped, so a panicking worker leaves too.
+struct WorkerEntry(u64);
+
+impl Drop for WorkerEntry {
+    fn drop(&mut self) {
+        WORKERS
+            .live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .retain(|w| w.0 != self.0);
+        WORKERS.left.notify_all();
+    }
+}
+
+/// Enter the calling thread in the worker registry under `name` until the
+/// returned guard is dropped: for threads not started by [`spawn_named`]
+/// (scoped threads).
+pub fn enter_worker(name: &str) -> impl Drop + use<> {
+    let id = NEXT_WORKER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    WORKERS
+        .live
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((id, name.to_owned(), std::time::Instant::now()));
+    WorkerEntry(id)
+}
+
+/// The running workers as (name, time since it started), oldest first.
+pub fn live_workers() -> Vec<(String, std::time::Duration)> {
+    WORKERS
+        .live
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .map(|(_, name, since)| (name.clone(), since.elapsed()))
+        .collect()
+}
+
+/// [`live_workers`] as one line, same-named workers counted together:
+/// "net x3, passive-audit, ui".
+pub fn live_workers_summary() -> String {
+    let mut counts: std::collections::BTreeMap<String, usize> = Default::default();
+    for (name, _) in live_workers() {
+        *counts.entry(name).or_default() += 1;
+    }
+    let parts: Vec<String> = counts
+        .into_iter()
+        .map(|(name, n)| if n == 1 { name } else { format!("{name} x{n}") })
+        .collect();
+    if parts.is_empty() {
+        "none".into()
+    } else {
+        parts.join(", ")
+    }
+}
+
+/// Block until no running worker has a name `wanted` accepts, or `at_most`
+/// passes; true when they are all gone. This is the join of a worker whose
+/// handle was not kept: it waits on the exit signal, it does not poll.
+pub fn wait_for_workers(wanted: impl Fn(&str) -> bool, at_most: std::time::Duration) -> bool {
+    let deadline = std::time::Instant::now() + at_most;
+    let mut live = WORKERS
+        .live
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    loop {
+        if !live.iter().any(|w| wanted(&w.1)) {
+            return true;
+        }
+        let left = deadline.saturating_duration_since(std::time::Instant::now());
+        if left.is_zero() {
+            return false;
+        }
+        live = WORKERS
+            .left
+            .wait_timeout(live, left)
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .0;
+    }
+}
+
+/// Spawn a thread with a name (visible in debuggers, panic messages and
+/// `ps -L`) and enter it in the worker registry ([`live_workers`]). Like
+/// `std::thread::spawn`, failing to create it panics.
+pub fn spawn_named<F, T>(name: &str, f: F) -> std::thread::JoinHandle<T>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    try_spawn_named(name, f).expect("failed to spawn thread")
+}
+
+/// [`spawn_named`] for callers that handle the thread not being created
+/// (the proxy sheds the connection, a save runs on the calling thread).
+pub fn try_spawn_named<F, T>(name: &str, f: F) -> std::io::Result<std::thread::JoinHandle<T>>
+where
+    F: FnOnce() -> T + Send + 'static,
+    T: Send + 'static,
+{
+    // Entered before the thread starts, so a caller that spawns and then
+    // waits cannot miss it.
+    let id = NEXT_WORKER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    WORKERS
+        .live
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .push((id, name.to_owned(), std::time::Instant::now()));
+    let entry = WorkerEntry(id);
+    std::thread::Builder::new()
+        .name(name.to_owned())
+        .spawn(move || {
+            let _entry = entry;
+            f()
+        })
+}
+
+#[cfg(test)]
+mod worker_registry_tests {
+    use super::*;
+
+    /// AR-06: a spawned worker is listed while it runs, leaves when it
+    /// returns or panics, and can be waited for without its handle.
+    #[test]
+    fn workers_are_listed_while_running_and_can_be_waited_for() {
+        let name = "ar06-registry-test";
+        let mine = |n: &str| n == name;
+        let count = || live_workers().iter().filter(|w| w.0 == name).count();
+        let (go, wait) = std::sync::mpsc::channel::<()>();
+        let held = spawn_named(name, move || {
+            let _ = wait.recv();
+        });
+        let panics = spawn_named(name, || panic!("contained by the test"));
+        assert!(panics.join().is_err());
+        assert_eq!(count(), 1, "the panicked worker left, the held one runs");
+        assert!(live_workers_summary().contains(name));
+        assert!(!wait_for_workers(
+            mine,
+            std::time::Duration::from_millis(30)
+        ));
+        go.send(()).unwrap();
+        assert!(wait_for_workers(mine, std::time::Duration::from_secs(5)));
+        assert_eq!(count(), 0);
+        held.join().unwrap();
+    }
+}
+
 /// Spawn a worker thread that contains panics (panic policy "contain and
 /// continue", issue #32): a panicking closure is logged as a warning and the
 /// thread ends, instead of the panic going unnoticed or poisoning shared
@@ -776,7 +1189,7 @@ pub fn spawn_contained<F>(name: &'static str, f: F) -> std::thread::JoinHandle<(
 where
     F: FnOnce() + Send + 'static,
 {
-    std::thread::spawn(move || {
+    spawn_named(name, move || {
         if std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).is_err() {
             crate::notice::toast(
                 crate::notice::Level::Warn,
@@ -847,6 +1260,19 @@ pub fn remove_header(raw: &[u8], name: &str) -> Vec<u8> {
 
 /// A random id in the a-z0-9 alphabet (the id Burp's Zie.ZS hands out when
 /// no Collaborator rewrites it). Moved from core active_checks (L8, #38).
+/// An elapsed time as Repeater's result line prints it before "millis":
+/// whole milliseconds, and one decimal below a millisecond (`0.4`, never
+/// `0.0`), so a request that finished in microseconds does not read as a
+/// missing measurement (#384).
+pub fn millis_text(elapsed: std::time::Duration) -> String {
+    let ms = elapsed.as_secs_f64() * 1000.0;
+    if ms >= 1.0 {
+        elapsed.as_millis().to_string()
+    } else {
+        format!("{:.1}", ms.max(0.1))
+    }
+}
+
 pub fn rnd_id(n: usize) -> String {
     use rand::Rng;
     const ALNUM36: &[u8] = b"abcdefghijklmnopqrstuvwxyz0123456789";
@@ -854,4 +1280,398 @@ pub fn rnd_id(n: usize) -> String {
     (0..n)
         .map(|_| ALNUM36[g.gen_range(0..ALNUM36.len())] as char)
         .collect()
+}
+
+/// Write a file only its owner can read, replacing any existing file
+/// atomically. For files that hold credentials (API keys). On Unix the mode
+/// is 0600 from creation; an existing file's looser mode is not kept. The
+/// temporary file is created exclusively; if its name is taken the write
+/// fails and nothing is touched.
+pub fn write_private(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(format!(".tmp-{}", std::process::id()));
+    let tmp = path.with_file_name(name);
+    // Exclusive create: a name someone else planted (a symlink, say) is
+    // never opened, followed or truncated.
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    let mut file = options.open(&tmp)?;
+    let result = (|| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        std::fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    result
+}
+
+/// Bodies that are not valid UTF-8, remembered when a captured request is
+/// turned into editor text (AR-09). The tools edit text; the lossy text of
+/// such a body is not the body. A send looks its body text up here and puts
+/// the captured bytes back, so an unedited binary body reaches the wire
+/// exactly, whatever was edited in the head. An edited body no longer
+/// matches and is sent as typed.
+///
+/// Two different binary bodies can have the same lossy text (`ff` and `fe`
+/// both read "\u{fffd}"), so an entry also keeps the head of the request it
+/// came from: a lookup prefers the entry whose head matches the request being
+/// sent, and falls back to the newest entry for that body text (the head may
+/// have been edited since).
+struct BinaryBody {
+    head: Vec<u8>,
+    text: String,
+    body: Vec<u8>,
+}
+
+static BINARY_BODIES: std::sync::Mutex<std::collections::VecDeque<BinaryBody>> =
+    std::sync::Mutex::new(std::collections::VecDeque::new());
+/// Bounds on what is remembered: enough for every tab of a large project
+/// (each persisted tab is remembered again when the project loads), without
+/// letting captured traffic grow without limit. The oldest entries go first.
+const BINARY_BODIES_MAX_ENTRIES: usize = 4096;
+const BINARY_BODIES_MAX_BYTES: usize = 64 << 20;
+
+fn body_start(raw: &[u8]) -> Option<usize> {
+    raw.windows(4).position(|w| w == b"\r\n\r\n").map(|i| i + 4)
+}
+
+/// Write `bytes` to `path` so that a failure leaves the old file as it was
+/// and nothing is exposed: the data goes to a new file in the same folder
+/// (mode 0600, created with `create_new`, so an existing file or symlink is
+/// never opened), then replaces `path` by rename (a symlink at `path` is
+/// replaced, not followed). For files that hold session tokens or other
+/// secrets, such as the Sequencer's exports. Limits: the 0600 mode is Unix
+/// only (elsewhere the file has the folder's permissions), and the write runs
+/// on the calling thread.
+pub fn write_private_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = match path.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => std::path::Path::new("."),
+    };
+    if path.file_name().is_none() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "no file name",
+        ));
+    }
+    // A short temp name of its own (not built from the destination's name,
+    // which may be near the length limit), unique per call, and another
+    // name when one is taken (a stale or planted file).
+    let mut attempt = 0u32;
+    let (tmp, mut file) = loop {
+        let unique = format!(
+            ".wp-{:x}-{:x}-{:x}.tmp",
+            std::process::id(),
+            COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            now_secs() ^ u64::from(attempt)
+        );
+        let tmp = dir.join(unique);
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        match options.open(&tmp) {
+            Ok(f) => break (tmp, f),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && attempt < 16 => {
+                attempt += 1;
+            }
+            Err(e) => return Err(e),
+        }
+    };
+    let result = (|| {
+        // The umask can clear owner bits of the mode given at creation.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+        }
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok::<(), std::io::Error>(())
+    })();
+    drop(file);
+    if let Err(e) = result.and_then(|()| std::fs::rename(&tmp, path)) {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    Ok(())
+}
+
+/// The body of raw request bytes when it is binary (its text view would
+/// lose bytes), else `None`. Used where the exact wire bytes are at hand,
+/// so a saved entry keeps its own body instead of a lookup by text.
+pub fn binary_body_of_raw(raw: &[u8]) -> Option<Vec<u8>> {
+    let start = body_start(raw)?;
+    let body = &raw[start..];
+    (!body.is_empty() && std::str::from_utf8(body).is_err()).then(|| body.to_vec())
+}
+
+/// Remember `raw`'s body when its text form would lose bytes.
+pub fn remember_binary_body(raw: &[u8]) {
+    let Some(start) = body_start(raw) else { return };
+    let body = &raw[start..];
+    // Text that itself holds U+FFFD is remembered too: without an entry of
+    // its own, a lookup would hand it the bytes of a binary body that reads
+    // the same.
+    if body.is_empty() || std::str::from_utf8(body).is_ok_and(|t| !t.contains('\u{fffd}')) {
+        return;
+    }
+    let text = String::from_utf8_lossy(body).into_owned();
+    let head = raw[..start].to_vec();
+    let mut known = BINARY_BODIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    // The same head and text: this capture replaces the earlier one.
+    known.retain(|k| !(k.text == text && k.head == head));
+    known.push_back(BinaryBody {
+        head,
+        text,
+        body: body.to_vec(),
+    });
+    let mut bytes: usize = known.iter().map(|k| k.body.len() + k.head.len()).sum();
+    while known.len() > BINARY_BODIES_MAX_ENTRIES
+        || (bytes > BINARY_BODIES_MAX_BYTES && known.len() > 1)
+    {
+        if let Some(old) = known.pop_front() {
+            bytes -= old.body.len() + old.head.len();
+        }
+    }
+}
+
+/// The remembered entry for `request` (editor text as bytes), when its body
+/// is the lossy view of a binary body that was captured: the newest entry
+/// whose head is the request's own head, else the newest for that body text.
+fn lookup_binary_body(request: &[u8]) -> Option<(usize, Vec<u8>)> {
+    let start = body_start(request)?;
+    let text = std::str::from_utf8(&request[start..]).ok()?;
+    if !text.contains('\u{fffd}') {
+        return None;
+    }
+    let known = BINARY_BODIES
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let same_text = || known.iter().rev().filter(|k| k.text == text);
+    same_text()
+        .find(|k| k.head == request[..start])
+        .or_else(|| same_text().next())
+        .map(|k| (start, k.body.clone()))
+}
+
+/// The remembered bytes of `request`'s body, when its text is the lossy view
+/// of a binary body that was captured. Used to store those bytes with a
+/// saved tab, so they survive a restart.
+pub fn binary_body_of(request: &[u8]) -> Option<Vec<u8>> {
+    lookup_binary_body(request).map(|(_, body)| body)
+}
+
+/// `request` (editor text as bytes) with a remembered binary body put back.
+pub fn restore_binary_body(request: &[u8]) -> Vec<u8> {
+    match lookup_binary_body(request) {
+        Some((start, body)) => [&request[..start], body.as_slice()].concat(),
+        None => request.to_vec(),
+    }
+}
+
+/// burp.Zc1o, the URL-parameter encoder (URL / body parameters, cookies and
+/// parameter names): space " # % & + , / : ; < = > ? \ ^ ` { | } and every
+/// byte outside printable ASCII are percent-encoded. Its "leave as is" set
+/// (Zc1o.Zr) is configuration Burp fills at runtime; WebProbe assumes it
+/// empty. Used for the new point kinds and for nested content; the existing
+/// kinds keep [`encode_query_payload`].
+pub fn encode_url_param(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for &b in s.as_bytes() {
+        let special = matches!(
+            b,
+            b' ' | b'"'
+                | b'#'
+                | b'%'
+                | b'&'
+                | b'+'
+                | b','
+                | b'/'
+                | b':'
+                | b';'
+                | b'<'
+                | b'='
+                | b'>'
+                | b'?'
+                | b'\\'
+                | b'^'
+                | b'`'
+                | b'{'
+                | b'|'
+                | b'}'
+        );
+        if special || !(0x21..0x7f).contains(&b) {
+            out.push_str(&format!("%{b:02X}"));
+        } else {
+            out.push(b as char);
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod private_write_tests {
+    use super::write_private_atomic;
+
+    /// Session tokens are saved privately, atomically, and never through a
+    /// symlink.
+    #[test]
+    fn a_private_write_is_0600_replaces_symlinks_and_keeps_the_old_file_on_failure() {
+        let dir = std::env::temp_dir().join(format!("wp-private-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("tokens.txt");
+        write_private_atomic(&file, b"one\n").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"one\n");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+                0o600
+            );
+        }
+        // Replacing an existing file works.
+        write_private_atomic(&file, b"two\n").unwrap();
+        assert_eq!(std::fs::read(&file).unwrap(), b"two\n");
+        // A symlink at the path is replaced; its target is not written.
+        #[cfg(unix)]
+        {
+            let victim = dir.join("victim");
+            std::fs::write(&victim, b"keep").unwrap();
+            let link = dir.join("link.txt");
+            std::os::unix::fs::symlink(&victim, &link).unwrap();
+            write_private_atomic(&link, b"secret\n").unwrap();
+            assert_eq!(std::fs::read(&victim).unwrap(), b"keep");
+            assert_eq!(std::fs::read(&link).unwrap(), b"secret\n");
+            assert!(
+                !std::fs::symlink_metadata(&link)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+        }
+        // A failure (the destination is a directory) leaves the old data
+        // and no temp file behind.
+        let target = dir.join("is-a-dir");
+        std::fs::create_dir(&target).unwrap();
+        assert!(write_private_atomic(&target, b"x").is_err());
+        assert!(target.is_dir());
+        let leftovers: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty(), "{leftovers:?}");
+        // A very long destination name does not make the temp name too long,
+        // and a taken temp name is not an error.
+        let long = dir.join("n".repeat(240));
+        write_private_atomic(&long, b"long").unwrap();
+        assert_eq!(std::fs::read(&long).unwrap(), b"long");
+        for i in 0..3 {
+            write_private_atomic(&dir.join(format!("again-{i}")), b"x").unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+/// Command-line arguments with `--name=value` split into `--name`, `value`,
+/// as Burp writes its flags (`--project-file=/path/project.burp`). Words
+/// that do not start with `--`, and `--` itself, are kept as given; a word
+/// after a bare `--` is never split.
+pub fn split_flag_values(args: impl IntoIterator<Item = String>) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut literal = false;
+    for a in args {
+        if literal || a == "--" {
+            literal = true;
+            out.push(a);
+            continue;
+        }
+        match a.strip_prefix("--").and_then(|rest| rest.split_once('=')) {
+            Some((name, value)) if !name.is_empty() => {
+                out.push(format!("--{name}"));
+                out.push(value.to_string());
+            }
+            _ => out.push(a),
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod split_flag_values_tests {
+    use super::split_flag_values;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn burp_style_flags_are_split_at_the_first_equals() {
+        assert_eq!(
+            split_flag_values(s(&[
+                "--project-file=/tmp/a b.burp",
+                "--config-file",
+                "c.json",
+                "--header=X-A=1",
+                "http://h/?q=1",
+                "--unpause-spider-and-scanner",
+                "--",
+                "--not=split",
+            ])),
+            s(&[
+                "--project-file",
+                "/tmp/a b.burp",
+                "--config-file",
+                "c.json",
+                "--header",
+                "X-A=1",
+                "http://h/?q=1",
+                "--unpause-spider-and-scanner",
+                "--",
+                "--not=split",
+            ])
+        );
+        assert_eq!(
+            split_flag_values(s(&["--=x", "-a=b"])),
+            s(&["--=x", "-a=b"])
+        );
+    }
+}
+
+#[cfg(test)]
+mod is_absolute_url_tests {
+    use super::is_absolute_url;
+
+    #[test]
+    fn a_url_in_the_query_does_not_make_a_path_absolute() {
+        assert!(is_absolute_url("https://a.test/x"));
+        assert!(is_absolute_url("HTTP://a.test"));
+        assert!(!is_absolute_url("/profile?website=https://example.com/x"));
+        assert!(!is_absolute_url("go?next=http://x/"));
+        assert!(!is_absolute_url("#u=http://x"));
+        assert!(!is_absolute_url("/a"));
+    }
 }

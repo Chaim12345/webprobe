@@ -12,6 +12,8 @@
 //! main menu (burp.Zxut). The functions here operate on stored history only:
 //! nothing is sent.
 
+pub(crate) use crate::site_index::{origin_of, site_entries, url_of};
+
 use eframe::egui;
 
 use std::collections::BTreeSet;
@@ -25,6 +27,8 @@ pub struct State {
     /// Loaded on first report.
     pub kb: Option<crate::report::KnowledgeBase>,
     pub find: Option<FindResults>,
+    /// "Guess parameters" or "Scan ports" running in the background.
+    pub job: Option<ToolJob>,
     pub discovery: crate::discovery::DiscoveryUi,
     /// "Compare site maps" wizard and results.
     pub compare: crate::sitemap_compare_ui::CompareUi,
@@ -36,6 +40,352 @@ pub struct State {
     pub marker: Option<std::path::PathBuf>,
     /// Logger "Export as CSV" target path.
     pub log_export_path: String,
+    /// "Create an issue" / "Add to an issue" (Record an issue submenu).
+    pub manual_issue: crate::manual_issue_ui::State,
+}
+
+/// (URL, text) rows of the Find results window.
+pub type Rows = Vec<(String, String)>;
+
+/// A site-map tool running in the background ("Guess parameters", "Scan
+/// ports"); its rows land in the Find results window when it ends.
+pub struct ToolJob {
+    /// Window title while running, e.g. "Guessing parameters on ...".
+    pub running: String,
+    pub title: String,
+    pub column: &'static str,
+    pub stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    pub out: std::sync::Arc<crate::sync::Mutex<Option<Rows>>>,
+}
+
+impl ToolJob {
+    fn start(
+        running: String,
+        title: String,
+        column: &'static str,
+        work: impl FnOnce(&std::sync::atomic::AtomicBool) -> Vec<(String, String)> + Send + 'static,
+    ) -> Self {
+        let stop = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let out = std::sync::Arc::new(crate::sync::Mutex::new(None));
+        let (s, o) = (stop.clone(), out.clone());
+        webprobe_core::util::spawn_contained("site-map-tool", move || {
+            let rows = work(&s);
+            *o.lock() = Some(rows);
+        });
+        Self {
+            running,
+            title,
+            column,
+            stop,
+            out,
+        }
+    }
+
+    /// Hidden parameter discovery (x8 / Param Miner style) on `url`.
+    pub fn guess_params(shared: std::sync::Arc<crate::net::Shared>, url: String) -> Option<Self> {
+        use webprobe_core::param_discovery as pd;
+        let (origin, base) = pd::request_for_url(&url)?;
+        let u = url.clone();
+        Some(Self::start(
+            format!("Guessing parameters on {url}"),
+            format!("Guessed parameters | {url}"),
+            "Parameter",
+            move |stop| {
+                // Names already seen on this host first, then the word list.
+                let host = webprobe_core::discovery::parse_origin(&origin)
+                    .map(|o| o.1)
+                    .unwrap_or_default();
+                let mut words = shared
+                    .history
+                    .with_rows(|rows| pd::observed_names(rows, &host));
+                words.extend(pd::default_param_words().iter().map(|w| w.to_string()));
+                let cfg = pd::ParamConfig {
+                    words,
+                    ..Default::default()
+                };
+                match pd::run_on(shared, &origin, &base, &cfg, stop) {
+                    Ok(run) if run.hits.is_empty() => vec![(
+                        u,
+                        format!("No hidden parameters found ({} requests).", run.sent),
+                    )],
+                    Ok(run) => run
+                        .hits
+                        .iter()
+                        .map(|h| {
+                            let sep = if u.contains('?') { '&' } else { '?' };
+                            (
+                                format!("{u}{sep}{}=", h.name),
+                                format!(
+                                    "{} ({})\n\n{}",
+                                    h.name,
+                                    h.reason,
+                                    String::from_utf8_lossy(&h.response)
+                                ),
+                            )
+                        })
+                        .collect(),
+                    Err(e) => vec![(u, e.to_string())],
+                }
+            },
+        ))
+    }
+
+    /// Virtual-host discovery (gobuster vhost style) on `origin`'s server.
+    pub fn discover_vhosts(shared: std::sync::Arc<crate::net::Shared>, origin: &str) -> Self {
+        use webprobe_core::vhost_discovery as vd;
+        let url = format!("{}/", origin.trim_end_matches('/'));
+        let u = url.clone();
+        Self::start(
+            format!("Discovering virtual hosts on {origin}"),
+            format!("Virtual hosts | {origin}"),
+            "Answer",
+            move |stop| {
+                let cfg = vd::VhostConfig {
+                    words: vd::default_vhost_words()
+                        .iter()
+                        .map(|s| s.to_string())
+                        .collect(),
+                    ..Default::default()
+                };
+                match vd::run_on(shared, &u, cfg, stop) {
+                    Ok(run) if run.found.is_empty() => vec![(
+                        u.clone(),
+                        format!("No other virtual hosts found ({} requests).", run.sent),
+                    )],
+                    Ok(run) => run
+                        .found
+                        .iter()
+                        .map(|v| {
+                            (
+                                v.host.clone(),
+                                format!(
+                                    "{} {} bytes{}\n\n{}",
+                                    v.status,
+                                    v.length,
+                                    v.location
+                                        .as_ref()
+                                        .map(|l| format!(" -> {l}"))
+                                        .unwrap_or_default(),
+                                    String::from_utf8_lossy(&v.response)
+                                ),
+                            )
+                        })
+                        .collect(),
+                    Err(e) => vec![(u.clone(), e.to_string())],
+                }
+            },
+        )
+    }
+
+    /// 401/403 bypass testing (403 Bypasser style) on `url`.
+    pub fn bypass_forbidden(shared: std::sync::Arc<crate::net::Shared>, url: String) -> Self {
+        use webprobe_core::forbidden_bypass as fb;
+        let u = url.clone();
+        Self::start(
+            format!("Trying 403 bypasses on {url}"),
+            format!("403 bypasses | {url}"),
+            "Answer",
+            move |stop| match fb::run_on(shared, &u, &[], stop) {
+                Ok(run) if run.found.is_empty() => vec![(
+                    u.clone(),
+                    format!(
+                        "No bypass of the {} answer found ({} requests).",
+                        run.baseline_status, run.sent
+                    ),
+                )],
+                Ok(run) => run
+                    .found
+                    .iter()
+                    .map(|b| {
+                        (
+                            format!("{u} [{}]", b.technique),
+                            format!(
+                                "{} {} bytes via {}\n\n{}\n\n{}",
+                                b.status,
+                                b.length,
+                                b.technique,
+                                String::from_utf8_lossy(&b.request),
+                                String::from_utf8_lossy(&b.response)
+                            ),
+                        )
+                    })
+                    .collect(),
+                Err(e) => vec![(u.clone(), e.to_string())],
+            },
+        )
+    }
+
+    /// Passive subdomain enumeration (subfinder / httpx style) of the
+    /// domain of `origin`'s host.
+    pub fn find_subdomains(shared: std::sync::Arc<crate::net::Shared>, origin: &str) -> Self {
+        use webprobe_core::subdomains as sd;
+        let host = webprobe_core::port_scan::host_of(origin);
+        let domain = webprobe_core::vhost_discovery::domain_of(&host).unwrap_or(host);
+        let d = domain.clone();
+        Self::start(
+            format!("Finding subdomains of {domain} (asks Cert Spotter and crt.sh)"),
+            format!("Subdomains | {domain}"),
+            "Answer",
+            move |stop| match sd::run_on(shared, &d, &sd::SubdomainConfig::default(), stop) {
+                Ok(run) => {
+                    let mut rows: Rows = run
+                        .found
+                        .iter()
+                        .map(|s| {
+                            (
+                                s.url.clone().unwrap_or_else(|| s.name.clone()),
+                                format!(
+                                    "{} {} {}\n\nAddresses: {}",
+                                    s.name,
+                                    s.status
+                                        .map(|x| x.to_string())
+                                        .unwrap_or_else(|| "-".into()),
+                                    s.title.clone().unwrap_or_default(),
+                                    s.addresses.join(", ")
+                                ),
+                            )
+                        })
+                        .collect();
+                    rows.insert(
+                        0,
+                        (d.clone(), format!("Sources: {}", run.sources.join(", "))),
+                    );
+                    rows
+                }
+                Err(e) => vec![(d.clone(), e.to_string())],
+            },
+        )
+    }
+
+    /// Recon of one site: technologies, endpoints and secrets in its page
+    /// and scripts, and a quick content pass.
+    pub fn recon_site(shared: std::sync::Arc<crate::net::Shared>, origin: &str) -> Self {
+        use webprobe_core::recon as rc;
+        let url = format!("{}/", origin.trim_end_matches('/'));
+        let u = url.clone();
+        Self::start(
+            format!("Recon of {url}"),
+            format!("Recon | {url}"),
+            "Finding",
+            move |stop| {
+                let cfg = rc::ReconConfig {
+                    discover: true,
+                    ..Default::default()
+                };
+                match rc::run_on(shared, &u, &cfg, &|_| true, stop) {
+                    Ok(r) => {
+                        let mut rows: Rows = Vec::new();
+                        for h in &r.hosts {
+                            rows.push((
+                                h.url.clone(),
+                                format!(
+                                    "{} {}",
+                                    h.status.map_or("-".to_string(), |s| s.to_string()),
+                                    h.title.clone().unwrap_or_default()
+                                ),
+                            ));
+                            for t in &h.technologies {
+                                rows.push((
+                                    h.url.clone(),
+                                    format!(
+                                        "Technology: {}{} ({})",
+                                        t.name,
+                                        t.version
+                                            .as_ref()
+                                            .map(|v| format!(" {v}"))
+                                            .unwrap_or_default(),
+                                        t.evidence
+                                    ),
+                                ));
+                            }
+                            for e in &h.endpoints {
+                                rows.push((h.url.clone(), format!("Endpoint: {e}")));
+                            }
+                            for x in &h.secrets {
+                                rows.push((
+                                    x.source.clone(),
+                                    format!("Secret: {} {}", x.kind, x.masked),
+                                ));
+                            }
+                            for c in &h.content {
+                                rows.push((h.url.clone(), format!("Content: {c}")));
+                            }
+                        }
+                        if rows.is_empty() {
+                            rows.push((u.clone(), "No answer from the site.".into()));
+                        }
+                        rows
+                    }
+                    Err(e) => vec![(u.clone(), e.to_string())],
+                }
+            },
+        )
+    }
+
+    /// TCP port scan (RustScan style) of `origin`'s host.
+    pub fn scan_ports(shared: std::sync::Arc<crate::net::Shared>, origin: &str) -> Self {
+        use webprobe_core::port_scan as ps;
+        let host = ps::host_of(origin);
+        let h = host.clone();
+        Self::start(
+            format!("Scanning ports on {host}"),
+            format!("Open ports | {host}"),
+            "Service",
+            move |stop| match ps::run_on(shared, &h, &ps::PortScanConfig::default(), stop) {
+                Ok(run) if run.open.is_empty() => vec![(
+                    h.clone(),
+                    format!("No open ports among {} tried ({}).", run.tried, run.addr),
+                )],
+                Ok(run) => run
+                    .open
+                    .iter()
+                    .map(|p| {
+                        (
+                            p.url.clone().unwrap_or_else(|| format!("{h}:{}", p.port)),
+                            format!("{}/tcp {} {}", p.port, p.service, p.banner),
+                        )
+                    })
+                    .collect(),
+                Err(e) => vec![(h.clone(), e.to_string())],
+            },
+        )
+    }
+}
+
+/// The running site-map tool: a small window with a Stop button, replaced
+/// by the Find results window when it ends.
+fn tool_job_window(app: &mut crate::App, ctx: &egui::Context) {
+    let Some(job) = app.eng.job.as_ref() else {
+        return;
+    };
+    let done = job.out.lock().take();
+    if let Some(rows) = done {
+        let (title, column) = (job.title.clone(), job.column);
+        app.eng.job = None;
+        app.eng.find = Some(FindResults {
+            title,
+            column,
+            rows,
+            sel: None,
+        });
+        return;
+    }
+    let mut stop = false;
+    egui::Window::new("Site map tool")
+        .default_pos(crate::theme::window_pos(ctx))
+        .id(egui::Id::unique("engagement_tool_job"))
+        .resizable(false)
+        .show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label(&job.running);
+            });
+            stop = ui.button("Stop").clicked();
+        });
+    if stop {
+        job.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    ctx.request_repaint_after(std::time::Duration::from_millis(200));
 }
 
 /// A Find comments / Find scripts / Find references result window.
@@ -46,16 +396,6 @@ pub struct FindResults {
     /// (URL, matched text)
     pub rows: Vec<(String, String)>,
     pub sel: Option<usize>,
-}
-
-/// Burp's site-map host label for an entry (`scheme://host[:port]`).
-pub fn origin_of(e: &HistEntry) -> String {
-    crate::ui::history_host(e)
-}
-
-/// Absolute URL of a stored item (origin plus the request path).
-pub fn url_of(e: &HistEntry) -> String {
-    format!("{}{}", origin_of(e), e.path)
 }
 
 /// Items in the branch `prefix` of `origin` (an empty prefix or "/" = the
@@ -331,13 +671,6 @@ pub fn find_references(entries: &[HistEntry], origin: &str, path: &str) -> Vec<(
     rows
 }
 
-/// Everything the site map shows: proxy history plus crawler items.
-pub fn site_entries(app: &crate::App) -> Vec<HistEntry> {
-    let mut v = app.shared.history.snapshot();
-    v.extend(app.shared.crawl_items.snapshot().iter().cloned());
-    v
-}
-
 /// Site map node context menu: copy URLs and the Engagement tools submenu.
 /// `origin` is the host node (`scheme://host`), `branch` the node path.
 /// Host of an origin such as `http://app.test:8080` as issues record it
@@ -375,11 +708,8 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
     ui.label(egui::RichText::new(&location).strong().size(12.5));
     ui.separator();
     if ui.button("Add to scope").clicked() {
-        app.shared
-            .scope
-            .lock()
-            .unwrap()
-            .push(crate::net::ScopeRule::include(location.clone(), false));
+        app.shared.scope.lock().add_url(&location, true);
+        webprobe_core::ext_host::scope_changed(&app.shared);
         crate::feedback::toast(
             crate::feedback::Level::Success,
             format!("Added {location} to target scope"),
@@ -387,21 +717,25 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
         ui.close();
     }
     if ui.button("Remove from scope").clicked() {
-        app.shared
-            .scope
-            .lock()
-            .unwrap()
-            .push(crate::net::ScopeRule {
-                enabled: true,
-                include: false,
-                pattern: location.clone(),
-                is_regex: false,
-            });
+        app.shared.scope.lock().add_url(&location, false);
+        webprobe_core::ext_host::scope_changed(&app.shared);
         crate::feedback::toast(
             crate::feedback::Level::Success,
             format!("Excluded {location} from target scope"),
         );
         ui.close();
+    }
+    // #1232: "Record an issue" on a site map item, for its latest message
+    // with a response (Burp's Target > Site map context menu).
+    let latest: Option<HistEntry> = in_branch(&site_entries(app), origin, branch)
+        .into_iter()
+        .rev()
+        .find(|e| e.resp_raw.is_some())
+        .cloned();
+    if let Some(e) = latest.filter(|_| !whole_host)
+        && let Some(pick) = crate::manual_issue_ui::record_menu(ui, true, true)
+    {
+        crate::manual_issue_ui::open_for_entry(app, pick, &e, &e.req_raw, e.resp_raw.as_deref());
     }
     ui.separator();
     let scan = |ui: &mut egui::Ui, app: &mut crate::App, prefix: &str, active: bool| {
@@ -447,7 +781,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
     ui.separator();
     ui.menu_button("Issues", |ui| {
         if ui.button("Report issues").clicked() {
-            let ids = issues_in_branch(&app.shared.issues.lock().unwrap(), origin, branch);
+            let ids = issues_in_branch(&app.shared.issues.lock(), origin, branch);
             if ids.is_empty() {
                 crate::feedback::toast(
                     crate::feedback::Level::Info,
@@ -459,9 +793,17 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             ui.close();
         }
         if ui.button("Delete issues").clicked() {
-            let mut issues = app.shared.issues.lock().unwrap();
+            let mut issues = app.shared.issues.lock();
             let ids = issues_in_branch(&issues, origin, branch);
+            let gone: Vec<_> = issues
+                .iter()
+                .filter(|i| ids.contains(&i.id))
+                .cloned()
+                .collect();
             issues.retain(|i| !ids.contains(&i.id));
+            drop(issues);
+            // #1336 item 5: Burp's Audit log records each deleted issue.
+            crate::scan::audit_log_note_deleted(&app.shared, &gone);
             crate::feedback::toast(
                 crate::feedback::Level::Success,
                 format!("Deleted {} issue(s)", ids.len()),
@@ -483,14 +825,15 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             .retain(|e| !is_in_branch(e, origin, branch))
             + app
                 .shared
-                .crawl_items
+                .crawl
+                .items
                 .retain(|e| !is_in_branch(e, origin, branch));
         app.shared
-            .site_links
+            .crawl
+            .links
             .lock()
-            .unwrap()
             .retain(|(o, p)| !(o == origin && p.starts_with(branch)));
-        app.hist_cache_key.clear();
+        app.hist.cache_key.clear();
         crate::feedback::toast(
             crate::feedback::Level::Success,
             format!("Deleted {removed} item(s)"),
@@ -500,14 +843,7 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
     ui.separator();
     let copy = |ui: &mut egui::Ui, app: &crate::App, prefix: &str| {
         let entries = site_entries(app);
-        let links: Vec<(String, String)> = app
-            .shared
-            .site_links
-            .lock()
-            .unwrap()
-            .iter()
-            .cloned()
-            .collect();
+        let links: Vec<(String, String)> = app.shared.crawl.links.lock().iter().cloned().collect();
         let urls = urls_in_branch(&entries, &links, origin, prefix);
         let n = urls.len();
         ui.ctx().copy_text(urls.join("\n"));
@@ -560,6 +896,143 @@ pub fn site_map_menu(ui: &mut egui::Ui, app: &mut crate::App, origin: &str, bran
             app.eng.discovery.open_for(origin, branch);
             ui.close();
         }
+        if ui
+            .add_enabled(app.eng.job.is_none(), egui::Button::new("Guess parameters"))
+            .on_hover_text("Find hidden query parameters (x8 / Param Miner style)")
+            .clicked()
+        {
+            let path = if branch.is_empty() { "/" } else { branch };
+            app.eng.job = ToolJob::guess_params(app.shared.clone(), format!("{origin}{path}"));
+            ui.close();
+        }
+        if ui
+            .add_enabled(app.eng.job.is_none(), egui::Button::new("Scan ports"))
+            .on_hover_text(
+                "TCP port scan of this host with service identification (RustScan style)",
+            )
+            .clicked()
+        {
+            app.eng.job = Some(ToolJob::scan_ports(app.shared.clone(), origin));
+            ui.close();
+        }
+        if ui
+            .add_enabled(app.eng.job.is_none(), egui::Button::new("Recon this site"))
+            .on_hover_text("Technologies, endpoints and secrets in this site's page and scripts, and a quick content discovery pass, in one run")
+            .clicked()
+        {
+            app.eng.job = Some(ToolJob::recon_site(app.shared.clone(), origin));
+            ui.close();
+        }
+        if ui
+            .add_enabled(app.eng.job.is_none(), egui::Button::new("Find subdomains"))
+            .on_hover_text("Names under this host's domain from certificate-transparency logs, resolved and probed (subfinder / httpx style). Sends the domain to Cert Spotter and crt.sh.")
+            .clicked()
+        {
+            app.eng.job = Some(ToolJob::find_subdomains(app.shared.clone(), origin));
+            ui.close();
+        }
+        if ui
+            .add_enabled(app.eng.job.is_none(), egui::Button::new("Try 403 bypasses"))
+            .on_hover_text("Ask for this item again with path tricks, override headers and other methods (403 Bypasser style)")
+            .clicked()
+        {
+            let path = if branch.is_empty() { "/" } else { branch };
+            app.eng.job = Some(ToolJob::bypass_forbidden(
+                app.shared.clone(),
+                format!("{origin}{path}"),
+            ));
+            ui.close();
+        }
+        if ui
+            .add_enabled(
+                app.eng.job.is_none(),
+                egui::Button::new("Discover virtual hosts"),
+            )
+            .on_hover_text(
+                "Try common names in the Host header against this server (gobuster vhost style)",
+            )
+            .clicked()
+        {
+            app.eng.job = Some(ToolJob::discover_vhosts(app.shared.clone(), origin));
+            ui.close();
+        }
+        if ui
+            .button("Find endpoints and secrets")
+            .on_hover_text("Endpoints and leaked keys in this host's captured scripts and pages (LinkFinder / gitleaks style)")
+            .clicked()
+        {
+            let entries = site_entries(app);
+            let r = webprobe_core::js_recon::from_history(&entries, origin);
+            let mut rows: Rows = r
+                .secrets
+                .iter()
+                .map(|s| (s.source.clone(), format!("Secret: {}  {}", s.kind, s.masked)))
+                .collect();
+            rows.extend(r.endpoints.iter().map(|e| {
+                (
+                    e.sources.first().cloned().unwrap_or_else(|| origin.to_string()),
+                    format!("Endpoint: {}\n\nSeen in:\n{}", e.value, e.sources.join("\n")),
+                )
+            }));
+            if rows.is_empty() {
+                rows.push((
+                    origin.to_string(),
+                    "No endpoints or secrets found in this host's captured responses.".into(),
+                ));
+            }
+            app.eng.find = Some(FindResults {
+                title: format!("Endpoints and secrets | {origin}"),
+                column: "Finding",
+                rows,
+                sel: None,
+            });
+            ui.close();
+        }
+        if ui
+            .button("Identify technologies")
+            .on_hover_text(
+                "Servers, frameworks, CMSs and libraries seen in this host's captured responses",
+            )
+            .clicked()
+        {
+            let entries = site_entries(app);
+            let found = webprobe_core::tech_detect::from_history(&entries, origin);
+            let mut rows: Rows = found
+                .iter()
+                .map(|t| {
+                    (
+                        t.urls
+                            .first()
+                            .cloned()
+                            .unwrap_or_else(|| origin.to_string()),
+                        format!(
+                            "{}{} ({})\n\n{}\n\nSeen on:\n{}",
+                            t.name,
+                            t.version
+                                .as_ref()
+                                .map(|v| format!(" {v}"))
+                                .unwrap_or_default(),
+                            t.category,
+                            t.evidence,
+                            t.urls.join("\n")
+                        ),
+                    )
+                })
+                .collect();
+            if rows.is_empty() {
+                rows.push((
+                    origin.to_string(),
+                    "No technologies recognised in this host's captured responses.".into(),
+                ));
+            }
+            app.eng.find = Some(FindResults {
+                title: format!("Technologies | {origin}"),
+                column: "Technology",
+                rows,
+                sel: None,
+            });
+            ui.close();
+        }
     });
     if ui.button("Compare site maps").clicked() {
         app.eng.compare.open_for(origin, branch);
@@ -600,7 +1073,7 @@ fn find_window(app: &mut crate::App, ctx: &egui::Context) {
                 .max_height(220.0)
                 .show(ui, |ui| {
                     egui::Grid::new("find_grid")
-                        .striped(true)
+                        .striped(crate::ui_prefs::striped())
                         .num_columns(2)
                         .show(ui, |ui| {
                             ui.strong("URL");
@@ -647,16 +1120,18 @@ pub fn windows(app: &mut crate::App, ctx: &egui::Context) {
     crate::recovery::prompt_window(app, ctx);
     crate::report::report_window(app, ctx);
     find_window(app, ctx);
+    tool_job_window(app, ctx);
     crate::discovery::discovery_window(app, ctx);
     crate::sitemap_compare_ui::window(app, ctx);
     browser_recovery_window(app, ctx);
+    crate::manual_issue_ui::windows(app, ctx);
 }
 
 /// Burp's in-browser session recovery prompt: a "check session" rule found
 /// the session invalid and a request is waiting while the user logs in
 /// again through the proxied browser.
 fn browser_recovery_window(app: &mut crate::App, ctx: &egui::Context) {
-    let Some(p) = app.shared.browser_recovery.pending() else {
+    let Some(p) = app.shared.session.browser_recovery.pending() else {
         return;
     };
     egui::Window::new("Session recovery")
@@ -669,15 +1144,14 @@ fn browser_recovery_window(app: &mut crate::App, ctx: &egui::Context) {
             ui.label("Log in again in the browser (its traffic goes through the proxy and refreshes the cookie jar), then click Done. The waiting request is then sent with the new session.");
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                if ui.button("Open browser").clicked()
-                    && let Err(e) = crate::tools::launch_preconfigured_browser(&app.shared) {
-                        crate::feedback::toast(crate::feedback::Level::Error, e);
-                    }
+                if ui.button("Open browser").clicked() {
+                    crate::browser_launch_task::launch_preconfigured_browser(&app.shared);
+                }
                 if ui.button("Done").clicked() {
-                    app.shared.browser_recovery.answer(true);
+                    app.shared.session.browser_recovery.answer(true);
                 }
                 if ui.button("Cancel").clicked() {
-                    app.shared.browser_recovery.answer(false);
+                    app.shared.session.browser_recovery.answer(false);
                 }
             });
         });

@@ -2,6 +2,99 @@
 //! responses that survives across tools. Items keep their id for their whole
 //! lifetime; removing one never renumbers the others.
 
+/// Burp's Organizer item statuses, in its menu order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Status {
+    #[default]
+    New,
+    InProgress,
+    Postponed,
+    Done,
+    Ignored,
+}
+
+impl Status {
+    pub const ALL: [Status; 5] = [
+        Status::New,
+        Status::InProgress,
+        Status::Postponed,
+        Status::Done,
+        Status::Ignored,
+    ];
+
+    /// The text Burp shows in the Status column.
+    pub fn label(self) -> &'static str {
+        match self {
+            Status::New => "New",
+            Status::InProgress => "In progress",
+            Status::Postponed => "Postponed",
+            Status::Done => "Done",
+            Status::Ignored => "Ignored",
+        }
+    }
+
+    /// The Montoya `OrganizerItemStatus` constant; also the project-file form.
+    pub fn name(self) -> &'static str {
+        match self {
+            Status::New => "NEW",
+            Status::InProgress => "IN_PROGRESS",
+            Status::Postponed => "POSTPONED",
+            Status::Done => "DONE",
+            Status::Ignored => "IGNORED",
+        }
+    }
+
+    /// The status with this `name`; anything unknown (an older project
+    /// file has none) is New.
+    pub fn from_name(name: &str) -> Self {
+        Self::ALL
+            .into_iter()
+            .find(|s| s.name() == name)
+            .unwrap_or_default()
+    }
+}
+
+/// Parsed columns kept per item between frames (#931 review): the key is
+/// the request and response lengths, so an item is parsed again only when
+/// they change.
+pub type ColumnCache = std::collections::HashMap<u64, ((usize, usize), ItemColumns)>;
+
+/// The Organizer Contents columns, Burp's set and order (#931): the table
+/// and the CSV export both use them.
+pub const COLUMNS: [&str; 10] = [
+    "#",
+    "Time",
+    "Status",
+    "Tool",
+    "Method",
+    "Host",
+    "Path",
+    "Query",
+    "Param count",
+    "Status code",
+];
+
+/// The items as CSV with a header line, CRLF-terminated, in the order given:
+/// the Contents table's columns ([`COLUMNS`]) and the item's notes. `time`
+/// formats the Time column like the table does.
+pub fn to_csv(items: &[&OrganizerItem], time: impl Fn(u64) -> String) -> String {
+    let mut out = COLUMNS.join(",");
+    out.push_str(",Notes\r\n");
+    for item in items {
+        let mut cells = item.cells(&item.columns(), &time).to_vec();
+        cells.push(item.note.clone());
+        out.push_str(
+            &cells
+                .iter()
+                .map(|c| crate::logger::csv_field(c))
+                .collect::<Vec<_>>()
+                .join(","),
+        );
+        out.push_str("\r\n");
+    }
+    out
+}
+
 /// One saved request/response pair with user metadata.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct OrganizerItem {
@@ -13,6 +106,159 @@ pub struct OrganizerItem {
     pub created: u64,
     /// Owning collection id; 0 is the built-in Inbox.
     pub collection: u64,
+    pub status: Status,
+    /// Row highlight, an index into Burp's nine highlight colours.
+    pub highlight: Option<u8>,
+    /// The service the request was captured against, stored at capture
+    /// time (issue #584). An empty host means unknown (items saved before
+    /// this was tracked); `http_service` then falls back to the Host
+    /// header.
+    pub service_host: String,
+    pub service_port: u16,
+    pub service_https: bool,
+    /// The tool the item was sent from (Burp's "Tool" column, #931):
+    /// Proxy, Logger, Repeater or Extensions; empty for items saved before
+    /// it was recorded.
+    pub tool: String,
+}
+
+/// The parsed request and response data Burp's Organizer table shows
+/// (#931): Method, Host, Path, Query, Param count and Status code.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ItemColumns {
+    pub method: String,
+    pub host: String,
+    pub path: String,
+    pub query: String,
+    /// URL, body (form) and cookie parameters.
+    pub params: usize,
+    /// Empty when there is no response.
+    pub status_code: String,
+}
+
+/// The `name=value` pairs of an `&`-separated list that have a name.
+fn count_pairs(text: &str, sep: char) -> usize {
+    text.split(sep)
+        .filter(|p| !p.split('=').next().unwrap_or_default().trim().is_empty())
+        .count()
+}
+
+impl OrganizerItem {
+    /// The row's text in each of [`COLUMNS`], given its parsed columns.
+    pub fn cells(&self, c: &ItemColumns, time: impl Fn(u64) -> String) -> [String; 10] {
+        [
+            self.id.to_string(),
+            time(self.created),
+            self.status.label().to_string(),
+            self.tool.clone(),
+            c.method.clone(),
+            c.host.clone(),
+            c.path.clone(),
+            c.query.clone(),
+            c.params.to_string(),
+            c.status_code.clone(),
+        ]
+    }
+
+    /// The columns parsed from the stored request and response.
+    pub fn columns(&self) -> ItemColumns {
+        let req = crate::util::parse_http(self.request.as_bytes());
+        // A proxy-form target ("http://host/path?q") shows its path and
+        // query only; the authority ends at the first "/" or "?".
+        let target = match req.path.split_once("://") {
+            Some((_, rest)) => {
+                let tail = &rest[rest.find(['/', '?']).unwrap_or(rest.len())..];
+                if tail.starts_with('/') {
+                    tail.to_string()
+                } else {
+                    format!("/{tail}")
+                }
+            }
+            None => req.path.clone(),
+        };
+        let (path, query) = target.split_once('?').unwrap_or((&target, ""));
+        let query = query.split('#').next().unwrap_or_default();
+        let mut params = if query.is_empty() {
+            0
+        } else {
+            count_pairs(query, '&')
+        };
+        let header = |name: &str| {
+            req.headers
+                .iter()
+                .filter(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+                .collect::<Vec<_>>()
+        };
+        let form = header("Content-Type").iter().any(|v| {
+            v.to_ascii_lowercase()
+                .starts_with("application/x-www-form-urlencoded")
+        });
+        if form {
+            let body = self.request.get(req.head_len..).unwrap_or_default();
+            if !body.trim().is_empty() {
+                params += count_pairs(body.trim(), '&');
+            }
+        }
+        params += header("Cookie")
+            .iter()
+            .map(|v| count_pairs(v, ';'))
+            .sum::<usize>();
+        let status_code = if self.response.is_empty() {
+            String::new()
+        } else {
+            crate::util::parse_http(self.response.as_bytes()).status
+        };
+        ItemColumns {
+            method: req.method,
+            host: self.http_service().0,
+            path: path.to_string(),
+            query: query.to_string(),
+            params,
+            status_code,
+        }
+    }
+
+    /// `(host, port, https)` for this item: the service stored at capture
+    /// time when there is one, else parsed from the request's Host header
+    /// (port 80, not secure) — the pre-#584 behaviour, kept for items and
+    /// project files that predate service capture.
+    pub fn http_service(&self) -> (String, u16, bool) {
+        if !self.service_host.is_empty() {
+            return (
+                self.service_host.clone(),
+                self.service_port,
+                self.service_https,
+            );
+        }
+        let host = self
+            .request
+            .lines()
+            .skip(1)
+            .take_while(|l| !l.is_empty())
+            .find_map(|l| {
+                l.split_once(':')
+                    .filter(|(k, _)| k.trim().eq_ignore_ascii_case("host"))
+                    .map(|(_, v)| v.trim().to_string())
+            })
+            .unwrap_or_default();
+        // `[v6]:port` keeps its brackets host-side here; a bare IPv6
+        // literal has too many colons to carry a port unambiguously.
+        if let Some(rest) = host.strip_prefix('[') {
+            if let Some((h, p)) = rest.split_once("]:")
+                && let Ok(port) = p.parse::<u16>()
+            {
+                return (format!("[{h}]"), port, false);
+            }
+            return (host, 80, false);
+        }
+        match host.rsplit_once(':') {
+            Some((h, p)) if p.parse::<u16>().is_ok() => {
+                (h.to_string(), p.parse::<u16>().unwrap_or(80), false)
+            }
+            _ => (host, 80, false),
+        }
+    }
 }
 
 /// A named user collection (Burp's Organizer "New collection").
@@ -25,7 +271,7 @@ pub struct Collection {
 }
 
 /// Ordered-by-id item store. Ids are monotonic and never reused.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Organizer {
     pub items: Vec<OrganizerItem>,
     pub next_id: u64,
@@ -187,6 +433,27 @@ impl Organizer {
     /// the Inbox, even with a custom collection selected; items move into
     /// collections only via move/copy.
     pub fn add(&mut self, name: &str, note: &str, request: &str, response: &str, now: u64) -> u64 {
+        self.add_with_service(name, note, request, response, now, "", 80, false)
+    }
+
+    /// Like `add`, recording the service the request was captured against
+    /// so `OrganizerItem::http_service` never has to guess it from the
+    /// Host header (issue #584).
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "add() plus the service captured with the item; a struct would only move the list to the call sites"
+    )]
+    pub fn add_with_service(
+        &mut self,
+        name: &str,
+        note: &str,
+        request: &str,
+        response: &str,
+        now: u64,
+        service_host: &str,
+        service_port: u16,
+        service_https: bool,
+    ) -> u64 {
         let id = self.next_id;
         self.next_id = self.next_id.saturating_add(1);
         self.inbox_new = self.inbox_new.saturating_add(1);
@@ -198,8 +465,21 @@ impl Organizer {
             response: response.to_string(),
             created: now,
             collection: 0,
+            status: Status::New,
+            highlight: None,
+            service_host: service_host.to_string(),
+            service_port,
+            service_https,
+            tool: String::new(),
         });
         id
+    }
+
+    /// Record the tool an item was sent from (#931).
+    pub fn set_tool(&mut self, id: u64, tool: &str) {
+        if let Some(i) = self.items.iter_mut().find(|i| i.id == id) {
+            i.tool = tool.to_string();
+        }
     }
 
     /// Note that the UI is showing the Inbox; clears the new-item dot.
@@ -218,6 +498,26 @@ impl Organizer {
         match self.items.iter_mut().find(|i| i.id == id) {
             Some(item) => {
                 item.name = name.to_string();
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn set_status(&mut self, id: u64, status: Status) -> bool {
+        match self.items.iter_mut().find(|i| i.id == id) {
+            Some(item) => {
+                item.status = status;
+                true
+            }
+            None => false,
+        }
+    }
+
+    pub fn set_highlight(&mut self, id: u64, highlight: Option<u8>) -> bool {
+        match self.items.iter_mut().find(|i| i.id == id) {
+            Some(item) => {
+                item.highlight = highlight;
                 true
             }
             None => false,
@@ -286,9 +586,60 @@ impl Organizer {
     }
 }
 
+/// Ids start at 1, as in [`Organizer::new`]; id 0 is never handed out.
+impl Default for Organizer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #931 review: the CSV has the Contents table's columns and values,
+    /// then the notes.
+    #[test]
+    fn csv_has_the_table_columns_and_the_notes() {
+        let mut o = Organizer::new();
+        let id = o.add_with_service(
+            "Login",
+            "auth flow",
+            "GET http://app.test?next=1 HTTP/1.1\r\nHost: app.test\r\n\r\n",
+            "HTTP/1.1 200 OK\r\n\r\n",
+            10,
+            "app.test",
+            80,
+            false,
+        );
+        o.set_tool(id, "Repeater");
+        o.set_status(id, Status::Done);
+        let csv = to_csv(&o.list()[..1], |t| format!("t{t}"));
+        assert_eq!(
+            csv,
+            "#,Time,Status,Tool,Method,Host,Path,Query,Param count,Status code,Notes\r\n1,t10,Done,Repeater,GET,app.test,/,next=1,1,200,auth flow\r\n"
+        );
+    }
+
+    #[test]
+    fn status_and_highlight_are_set_by_id_and_follow_a_copy() {
+        let mut o = org();
+        let id = o.list()[0].id;
+        assert_eq!(o.get(id).unwrap().status, Status::New);
+        assert!(o.set_status(id, Status::InProgress));
+        assert!(o.set_highlight(id, Some(4)));
+        assert!(!o.set_status(9_999, Status::Done));
+        let copy = o.copy_item(id, 0).unwrap();
+        let copied = o.get(copy).unwrap();
+        assert_eq!(
+            (copied.status, copied.highlight),
+            (Status::InProgress, Some(4))
+        );
+        for status in Status::ALL {
+            assert_eq!(Status::from_name(status.name()), status);
+        }
+        assert_eq!(Status::from_name(""), Status::New);
+    }
 
     fn org() -> Organizer {
         let mut o = Organizer::new();
@@ -511,5 +862,70 @@ mod tests {
         let b = o.add("b", "", "", "", 2);
         let ids: Vec<u64> = o.list().iter().map(|i| i.id).collect();
         assert_eq!(ids, vec![a, b]);
+    }
+
+    /// #584: an HTTPS capture reports the service stored at capture time,
+    /// even when the Host header carries no port (or a misleading one).
+    #[test]
+    fn http_service_prefers_the_stored_service() {
+        let mut o = Organizer::new();
+        let id = o.add_with_service(
+            "GET /",
+            "",
+            "GET / HTTP/1.1\r\nHost: example.com\r\n\r\n",
+            "",
+            1,
+            "example.com",
+            8443,
+            true,
+        );
+        assert_eq!(
+            o.get(id).unwrap().http_service(),
+            ("example.com".to_string(), 8443, true)
+        );
+        // HTTP on 443 must not masquerade as HTTPS either.
+        let id = o.add_with_service(
+            "GET /",
+            "",
+            "GET / HTTP/1.1\r\nHost: plain.example:443\r\n\r\n",
+            "",
+            2,
+            "plain.example",
+            443,
+            false,
+        );
+        assert_eq!(
+            o.get(id).unwrap().http_service(),
+            ("plain.example".to_string(), 443, false)
+        );
+    }
+
+    /// Items saved before service capture fall back to the Host header:
+    /// explicit port honoured, bare host is port 80 and not secure.
+    #[test]
+    fn http_service_falls_back_to_the_host_header() {
+        let mut o = Organizer::new();
+        let id = o.add(
+            "GET /",
+            "",
+            "GET / HTTP/1.1\r\nHost: explicit.example:8080\r\n\r\n",
+            "",
+            1,
+        );
+        assert_eq!(
+            o.get(id).unwrap().http_service(),
+            ("explicit.example".to_string(), 8080, false)
+        );
+        let id = o.add(
+            "GET /",
+            "",
+            "GET / HTTP/1.1\r\nHost: bare.example\r\n\r\n",
+            "",
+            2,
+        );
+        assert_eq!(
+            o.get(id).unwrap().http_service(),
+            ("bare.example".to_string(), 80, false)
+        );
     }
 }

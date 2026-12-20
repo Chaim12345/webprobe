@@ -1,0 +1,16 @@
+[package]
+name = "webprobe-glenv"
+# Never published: a private application, not a crates.io library.
+publish = false
+version = "0.1.0"
+edition.workspace = true
+rust-version.workspace = true
+
+[lints]
+workspace = true
+
+# Crate split phase 2: the renderer-environment chooser that runs before any
+# window or GL code, moved out of the desktop crate unchanged. A leaf: std and
+# the tracing macros only, no webprobe crate.
+[dependencies]
+tracing.workspace = true
