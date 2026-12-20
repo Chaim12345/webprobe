@@ -2598,6 +2598,23 @@ fn browser_crawl_with(shared: &Arc<Shared>, start_url: &str, obscura: bool) -> B
             cdp.settle(2500, true);
             cdp.collect_bodies(&origin);
             pages += 1;
+            // Live progress (D-05): the browser crawl used to say nothing
+            // until it ended. Each loaded page now writes an event log row
+            // and moves the task's counters (pages loaded of pages known so
+            // far); the audit that follows sets its own totals.
+            shared.event(
+                webprobe_support::diagnostics::Level::Info,
+                "crawl.browser.page",
+                "Browser crawl: page loaded",
+                &[
+                    webprobe_support::diagnostics::Field::Count("pages", pages as u64),
+                    webprobe_support::diagnostics::Field::Count("queued", queue.len() as u64),
+                    webprobe_support::diagnostics::Field::Count("requests", cdp.seen.len() as u64),
+                ],
+            );
+            let run = shared.scan.run();
+            run.done.store(pages, Ordering::SeqCst);
+            run.total.store(pages + queue.len(), Ordering::SeqCst);
             if depth >= limits.max_depth {
                 continue;
             }

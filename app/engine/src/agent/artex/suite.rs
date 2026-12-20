@@ -100,7 +100,10 @@ pub fn specs() -> Vec<ToolSpec> {
             "options_import",
             "Apply Burp project options JSON to this session. Only the keys present change. Returns the event-log lines the import wrote, which name every setting that was applied, skipped or not modelled.",
             schema(
-                json!({"json": {"description": "the options, as a JSON object or as JSON text"}}),
+                json!({"json": {
+                    "description": "the options, as a JSON object or as JSON text",
+                    "anyOf": [{"type": "object"}, {"type": "string"}],
+                }}),
                 &["json"],
             ),
         ),
