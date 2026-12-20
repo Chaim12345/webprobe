@@ -1,17 +1,18 @@
 {
   "id": "unk_d22481ee7064d871",
-  "revision": 2,
+  "revision": 3,
   "question": "Which of Burp's remaining active issue types (HTTP request smuggling, client-side desync, Perl/Python/Ruby code injection, and the other ~74 unowned types) are detected only by response timing, and which have a non-timing path WebProbe may port?",
   "severity": "high",
   "domain": "scanner",
-  "status": "open",
+  "status": "resolved",
   "probes": [
     "Trace each issue id from the issue list (burp.Zc84) to its check class in /root/burp-re/out/readable_strict/root and classify the detection method",
     "Record one finding per family with the class and method"
   ],
   "evidence_for": [
-    "Zoom-out review 2026-11-18: issue types exist in Zc84; check classes not traced",
-    "2026-11-18: confirmed timing-only in source: HTTP request smuggling (Zg3d: Duration ZP Zg3d.java:24, applied :195-200, Zpm3.TIMEOUT) and client-side desync (Zhao.java:12-13, 209). Perl/Python/Ruby/unidentified code injection (Zsn3 -> Zwj_, measuring in Zplm) still unconfirmed. Non-timing checks ported in R-10 (see tasks.json R-10)."
+    "scripts/issue-coverage-baseline.json not_covered notes",
+    "scripts/issue-coverage.py: issue-coverage: ok, 172 of 183 Burp issue types named by a check; not covered: 0 todo, 0 awaiting a decision, 11 excluded (run 2026-12-07)"
   ],
-  "evidence_against": []
+  "evidence_against": [],
+  "resolution": "Answered by scripts/issue-coverage-baseline.json on parity (2026-12-08): scripts/issue-coverage.py reports 172 of 183 Burp issue types named by a check, with 0 todo and 0 awaiting a decision; the 11 not covered are all excluded with a source-based reason. Timing-only in build 52685 (excluded by the owner no-timing rule, roadmap F-06): HTTP request smuggling and client-side desync (burp.Zg3d, Zhao), Perl/Python/Ruby/unidentified code injection (only sleep() payloads of burp.Zfhw), server-side JavaScript code injection (burp.Zg_v measures delays). Not raised by any class: Browser XSS filter disabled. Out of scope by the owner (issue #260, 2026-11-26): the three client-side SQL injection types (WebSQL sink gone from current Chromium). The remaining \"~74 unowned types\" of the earlier question were covered since by checks. Read from the baseline file and the coverage script; the byte-level payload fidelity question is unk_e8d35ba4."
 }

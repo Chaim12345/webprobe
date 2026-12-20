@@ -1,5 +1,5 @@
 {
-  "revision": 159,
+  "revision": 239,
   "brief": {
     "question": "Rebuild WebProbe, a clone of Burp Suite Pro (reference build 52685, v2026.7.3), to feature parity with the task backlog in tasks.json, and produce a readable, evidence-backed name map for the obfuscated Burp jar.",
     "purpose": "Interoperable reimplementation plus per-build deobfuscation; behaviour claims must come from the shipped jar or the running reference app, never guessed.",
@@ -17,219 +17,94 @@
   },
   "plan": [
     {
-      "title": "Visual bridge pass: horizontal Repeater/Intruder panes, menu bar, Proxy sub-tab names",
+      "title": "Waves to 2026-11-18: visual bridge, light palette, structural tool tabs, Logger/Organizer/Match-and-replace/project engines, robustness, D-09..D-12",
       "status": "done",
-      "why": "Wave 39"
+      "why": "See findings fnd_1..fnd_89 and tasks.json; collapsed 2026-12-07"
     },
     {
-      "title": "Light-palette token pass + remaining chrome",
+      "title": "Roadmap R-01..R-18 and AR-01, AR-02, AR-04..AR-06, AR-08..AR-10",
       "status": "done",
-      "why": "Wave 39 light theme (LightTheme.json colours); verified on :97"
+      "why": "tasks.json on parity/2026-11-17 (c3ce40c1): 138 done, 2 rejected, 2 todo. R-13 static JS/DOM (#255, #242), R-14 BCheck, R-15 CLI/REST (M7), R-16 Bambda, R-12 send groups (M6) all merged"
     },
     {
-      "title": "Structural tool gaps: Logger/Organizer/Discover, Proxy Match and replace, Dashboard and Intruder sub-tabs",
+      "title": "2026-12-07 merge queue: #686 #687 #688 #694 #696 #701 #711 #674 merged into parity",
       "status": "done",
-      "why": "All 13 tabs match live Burp v2026.7.3 (burp-real-01.png); parity ledger 2026-11-17"
+      "why": "Six were Sourcery-approved and clean; #711 and #674 clean with findings triaged (#715, #717). Issues #646 #675 #678 #685 #692 #693 closed by hand (closing keywords do not fire on a non-default branch)"
     },
     {
-      "title": "Engine done + verified: Logger (app/src/logger.rs)",
+      "title": "Open PRs owned by live lanes: #712 (request engine, needs rebase on #711), #714 (history microinteractions), #718 (egui mcp feature gate, retargeted to parity)",
       "status": "done",
-      "why": ""
+      "why": "#712 #714 #718 merged"
     },
     {
-      "title": "Engine done + verified: Organizer (app/src/organizer.rs)",
+      "title": "CI signal: DeepSource Rust status (#244) and Dependabot alerts on master (#507)",
       "status": "done",
-      "why": ""
+      "why": "2026-12-07 owner: DeepSource removed (#244 closed); parity/2026-11-17 is now the default branch, so Dependabot reads the live lockfile (#507 to re-check)"
     },
     {
-      "title": "Engine done + verified: Match and Replace (app/src/match_replace.rs)",
-      "status": "done",
-      "why": ""
-    },
-    {
-      "title": "Engine done + verified: Project .burp save/load (app/src/project.rs)",
-      "status": "done",
-      "why": ""
-    },
-    {
-      "title": "Robustness: disk-backed history (N-06), subsystem types (N-07), two code reviews (35 findings fixed)",
-      "status": "done",
-      "why": "2026-11-17/18, branch parity/2026-11-17"
-    },
-    {
-      "title": "D-11 remaining Burp insertion points (entire body, nested, XML tags, parameter names, server-side skip list)",
-      "status": "done",
-      "why": "commit ec380b4, core/src/insertion.rs; class:line refs in tasks.json D-11; lab parity not re-measured"
-    },
-    {
-      "title": "D-09 remaining Collaborator variants (Zc7h, Zxvv.ZQ, Zsrh)",
-      "status": "done",
-      "why": "commit e7b5eff; leftovers (SNI, Zbxl scheme variants) are D-12"
-    },
-    {
-      "title": "D-10 stored XSS retrieval pairing beyond safe GETs",
-      "status": "done",
-      "why": "core/src/stored.rs; Zi5k filters not ported; no stored pair seen on a real app yet"
-    },
-    {
-      "title": "R-02 [P0/S] Portable build: no developer-machine paths",
-      "status": "done",
-      "why": "e96f063, core/src/paths.rs; not run in a clean container"
-    },
-    {
-      "title": "R-03 [P0/L] Montoya bridge broad enough for real BApps",
-      "status": "done",
-      "why": "a8ed5cb, 462793f, a2f0eec; docs/MONTOYA-COVERAGE.md; four unmodified BApps load; leftovers are R-20"
-    },
-    {
-      "title": "R-04 [P0/M] Passive checks in the check registry + missing passive pack",
-      "status": "done",
-      "why": "e96f063 + 94026e4; gaps: 'multiple locations' merge, per-cookie identifiers for HttpOnly/Secure"
-    },
-    {
-      "title": "R-08 [P1/S] Tests for untested modules",
-      "status": "done",
-      "why": "a8ed5cb; eight product bugs fixed"
-    },
-    {
-      "title": "R-06 [P1/M] Response streaming and server-sent events",
+      "title": "P1 Legacy burp.* shim (#630, #606, #625, #656, #658, #636, #659)",
       "status": "doing",
-      "why": "worker task 10 (R-06 first, then R-05)"
+      "why": "#630 #606 #625 #656 #658 closed 2026-12-09 (InQL and Hackvertor load; #1209 editor component names). Open: #659 CI cannot run the shim tests without the user-supplied jar, #636 licence position (owner)"
     },
     {
-      "title": "R-05 [P1/M] HTTP/2 browser-to-proxy and a working Repeater protocol switch",
-      "status": "doing",
-      "why": "worker task 10 (R-06 first, then R-05)"
-    },
-    {
-      "title": "R-07 [P1/M] WebSocket robustness and tools",
+      "title": "P1 Broken BApp workflows: #622 Request Smuggler, #623/#631 Param Miner Guess items, #657 InQL withDefaultHeaders",
       "status": "done",
-      "why": "R-07 part 1 e32e846, part 2 + hardening f7794db (52 focused tests); full suite at the PR #4 merge"
+      "why": "D1 QA 2026-12-07. Resolved 2026-12-09: Smuggler and Param Miner work through WebProbe; every earlier FAIL was in the harness (first-item invocation, an unanswered \"Attack Config\" Swing dialog, a stale row with a dead port, a plant that only answered to debug=1). Sandboxed sweep: Smuggler sends 184 CL+TE requests (control 0) and Param Miner isolates debug in 30 requests. #657 closed earlier. Harness: #1182."
     },
     {
-      "title": "R-09 [P1/M] JWT checks",
+      "title": "P1 Montoya WebSocket surface (#632, #626, #644, #645, #649, #650, #667)",
       "status": "done",
-      "why": "54d2343: 5 active + 2 passive JWT issue types, 39 tests"
+      "why": "2026-12-09: #649 closed by #1168 (wss:// createWebSocket through the proxy, the sidecar trusts the WebProbe CA on that client only, ADR 0003). #645 closed. #626/#632 acceptance needs the WSTI jar run on the jar box. | 2026-12-09: WS history rows had no AccessKit node (egui-mcp and screen readers saw an empty table). Fixed in #1180; the WSTI rerun with that build is pending. | 2026-12-09: #1180 merged (WS rows get an AccessKit node). WSTI passes end to end: its own socket, 10 messages to the echo. #626 acceptance met; close once #1182 merges. | #632 closed 2026-12-09 (acceptance: #648, #1074, #1168, #645; WSTI PASS)."
     },
     {
-      "title": "R-10 [P1/L] Active check pack (non-timing)",
+      "title": "P1 Montoya request engine and accessors (#599, #633, #612, #710, #717, #661, #663, #664)",
+      "status": "doing",
+      "why": "2026-12-09: #633 row 1 done (#1123); row 2 proxy.match_replace_rules merged (#1169), and further paths wait until WebProbe models the settings (timeouts, redirections, TLS pass-through are not modelled); row 3 done (#1168); row 4 closed (#645). | #1018 closed (22 updateParameter lines byte-identical to Burp). #894 legacy urlEncode matches Burp: PR #1193 (part of #894)."
+    },
+    {
+      "title": "P1 R-19 UI parity re-score against live Burp 52685 (#258, #605, #613)",
       "status": "done",
-      "why": "9804b99, dab9255, c6ff86f, 371ebc5, 54d2343: EL, XPath (error + boolean), PUT, ASP.NET, GraphQL, client IP, backup, cache poisoning/deception; smuggling and desync rejected by the no-timing rule (confirmed); hidden HTTP/2 not ported"
+      "why": "2026-12-09 re-score (#1208), then a live re-check after the fixes (#1218): 12 match, 1 partial (Collaborator, #610 deferred), 0 gap. #258 and #605 closed."
     },
     {
-      "title": "R-11 [P1/M] Scan configuration library",
-      "status": "doing",
-      "why": "implemented aa490e8 + 09e87f8, compiled, smoke tests only; full suite and UI pending"
-    },
-    {
-      "title": "R-12 [P2/M] Repeater send groups and single-packet attack",
-      "status": "doing",
-      "why": "branch wp-m6: D-12a done (97b41bd), D-12b and R-12 partial (9d7de42)"
-    },
-    {
-      "title": "R-17 [P2/S] Intruder payload completeness",
-      "status": "todo",
-      "why": "Review: 18 payload sources, ~20 processors present; these three missing."
-    },
-    {
-      "title": "R-15 [P2/M] Burp CLI flags, config JSON and REST API",
-      "status": "todo",
-      "why": "src/main.rs:949-960 reads only --screenshot; headless has proxy and scan only."
-    },
-    {
-      "title": "R-13 [P2/L] DOM-based / JavaScript analysis",
-      "status": "todo",
-      "why": "48 of Burp's 183 issue types; none reported today. Method depends on Craft unknown about Burp's DOM engine."
-    },
-    {
-      "title": "R-18 [P2/M] Decompose App / Shared and split ui.rs",
-      "status": "todo",
-      "why": "src/ui.rs: 4,606 lines, 10 tests; proxy_history alone 410 lines."
-    },
-    {
-      "title": "R-19 [P2/S] UI parity re-score",
-      "status": "todo",
-      "why": "qa/parity-scores-2026-11-15.md never redone; no record of Logger/Organizer/WS intercept GUI checks."
-    },
-    {
-      "title": "D-12 Collaborator leftovers: SNI variant and Zbxl scheme payload variants",
-      "status": "doing",
-      "why": "branch wp-m6: D-12a done (97b41bd), D-12b and R-12 partial (9d7de42)"
-    },
-    {
-      "title": "R-01 [P0/S] Docs truth pass",
-      "status": "doing",
-      "why": "headers, banners, generated status table done (09ed7a9); remaining: per-row PRD status re-check"
-    },
-    {
-      "title": "R-14 [P2/L] BCheck interpreter",
-      "status": "todo",
-      "why": "deferred 2026-11-18 (user: core features before extension work that can wait); src/tools.rs:1216 ('BCheck files are not supported')."
-    },
-    {
-      "title": "R-16 [P2/M] Bambda-style filters and custom columns",
-      "status": "todo",
-      "why": "deferred 2026-11-18 (user: core features before extension work that can wait); src/tools.rs:1220 (stated unsupported)."
-    },
-    {
-      "title": "R-20 [P2/M] Montoya leftovers and a wider BApp check",
-      "status": "todo",
-      "why": "deferred 2026-11-18 (user: core features before extension work that can wait); docs/MONTOYA-COVERAGE.md 'Missing' column; first three items in worker task 10"
-    },
-    {
-      "title": "Re-verify URL-level lab parity (Juice Shop 75/75, lab 21/21) for the code after D-09..D-11",
+      "title": "P1 Scanner accuracy and Collaborator measured for real (#609, #610, #611); re-verify URL-level lab parity",
       "status": "blocked",
-      "why": "stored Burp lists, paths.txt and lab.py were lost with /tmp; needs a fresh Burp baseline, which the no-Burp-scans rule excludes until the user decides (qa/parity-2026-11-18/SUMMARY.md)"
+      "why": "Deferred by the user on 2026-12-09 (#609 #610 #1185); vulnapp lab on 127.0.0.1:18095 and its manifest scorer are ready"
     },
     {
-      "title": "AR-01 [P1/S] Quick architecture fixes: lints, compiled rule sets, intercept liveness, test CA isolation",
-      "status": "todo",
-      "why": "qa/ARCH-REVIEW-2026-11-18.md"
+      "title": "P2 Missing features from docs/parity/SAVANT-GAP-MAP-2026-12-07.md section 8",
+      "status": "doing",
+      "why": "2026-12-09 merged: #909 (#1160), #1120 (#1161), #933 slices 4-5 (#1162), #663 Intruder tabs, floor 13 (#1163), #1153 crawl-only scan and #1154 application login, floor 14 (#1166). | 2026-12-09 late: #940 presets merged (#1188), #974 Tab view settings merged (#1189), #1007 Bambdas in the custom checks table PR #1192, #989 Burp byte-compare alignment PR #1194 (fnd_94), #955 Issue definitions and #1027 New scan protocol/resource pool (fnd_95) in verification. | 2026-12-09: #894 URL-encoding audit against live Burp: Decoder (#1219 merged), Intruder key chars and payload encoding (#1220), Inspector (#1221), macros (#1222); scan builders left as written by the issue scope."
     },
     {
-      "title": "AR-02 [P1/M] Engine duties out of App into core",
-      "status": "todo",
-      "why": "qa/ARCH-REVIEW-2026-11-18.md"
+      "title": "P2 Client certificates (#506, #698, #690) and Proxy history polish (#699, #700)",
+      "status": "done",
+      "why": "2026-12-09: #506 UI pass done on Xvfb (add, list, save, restore, remove), add-row overflow fixed and #506 closed by #1164; #690 closed by #1165 (PKCS#12 key reopens from the key store without the archive or password). Left: #698, #699, #700. | #698, #699 and #700 closed (checked 2026-12-09)."
     },
     {
-      "title": "AR-03 [P1/M] Settings snapshot, then the engine split of Shared",
-      "status": "todo",
-      "why": "qa/ARCH-REVIEW-2026-11-18.md"
+      "title": "P3 AR-03 settings snapshot, AR-07 event channel (#259), #554 arch-gate for extracted crates, #517 custom widgets",
+      "status": "done",
+      "why": "AR-03 #1199, AR-07 #1200, #517 widgets #1202 and #1214 merged; #259 closed (all AR tasks done)"
     },
     {
-      "title": "AR-04 [P1/M] Explicit send context instead of thread-locals",
-      "status": "todo",
-      "why": "qa/ARCH-REVIEW-2026-11-18.md"
+      "title": "P3 Montoya M0 ADR and M5 Rust-owned surface (#629, #635)",
+      "status": "doing",
+      "why": "M0 baseline posted; ADR 0004 (#1198); M5 step 1 extensionData() deltas (#1215); M5 step 2 preferences written by the host from prefs.put/prefs.delete frames (#1217). Prerequisite 5 quiet-box run done (release, load 0.93: 4 KB p50 452 µs, p99 1.12 ms; 100 KB p50 1.51 ms; posted to #635). All six prerequisites met. Golden-corpus wave 2026-12-10: every surface run against Burp 2026.7.1 (headless or in an isolated Burp) and matched line for line: ranking #1361, shell #1362, ws handshake #1363, ByteArray #1364, AuditIssue #1365, core values #1366, Intruder/JSON/actions #1367, settings panels #1368, misc factories #1369 (all merged), scope and site map #1372 (CI), runtime services (sendRequest, cookie jar, Organizer, Bambda/BCheck import, project, options export layout) on goal/635-runtime-golden. Next corpora: proxy history and intercept, scanner audit/insertion points, websocket, editors."
     },
     {
-      "title": "AR-05 [P2/L] Scanner worker pool and passive-check queue",
-      "status": "todo",
-      "why": "qa/ARCH-REVIEW-2026-11-18.md"
+      "title": "P3 QA harness (#666, #706, #634, #653, #608, #607), flaky #670, review follow-ups (#704, #705, #708, #713, #715, #716)",
+      "status": "doing",
+      "why": "2026-12-09: #706 items 5, 12, 14, 15, 16, 18, 20 merged in #1167; every #666 item is addressed in verify.py. Left: #706 4 (blocked on #626), 13, 17 (needs java-atk-wrapper); #634/#653/#608/#607 need a sweep on the box that holds the pinned jars (not this one; jars must not run from sessions with repo credentials). | 2026-12-09: the bwrap sandbox runner satisfies #634. Stepper and Reshaper PASS with label targeting (egui-mcp), and so do Backslash, Turbo Intruder and Sharpener. Flaky Repeater send test fixed (#1179 merged). Widgets #1172-#1178 merged (#517). | 2026-12-09 final: the sandboxed sweep via qa/bapps/run-sandboxed.sh passes 8/8 (Backslash attributable vs control, Smuggler, Param Miner, Turbo Intruder, WSTI, Stepper, Reshaper, Sharpener load-only). Reshaper functional rule run (#880/#881) is still open. | #706 label clicks merged (#1187), #1071 issue-identity gate merged (#1190), #666 closed."
     },
     {
-      "title": "AR-06 [P2/M] Lifecycle: cancellation, named joinable threads, no sleep-polling",
+      "title": "Scanner unknowns: timing-only classification, payload-level parity, stored boolean SQLi, ViewState setting, content-type path",
       "status": "todo",
-      "why": "qa/ARCH-REVIEW-2026-11-18.md"
+      "why": "unk_d22481ee7064d871, unk_e8d35ba47ccfba29, unk_ba146b31e07a277a, unk_3844507af7138196, unk_422ee9ebda459628, unk_4964d846b50b2b19"
     },
     {
-      "title": "AR-07 [P2/M] Event channel and append-only history to the UI",
-      "status": "todo",
-      "why": "qa/ARCH-REVIEW-2026-11-18.md"
-    },
-    {
-      "title": "AR-08 [P2/M] Java sidecar: route replies by id, no lock across the round trip",
-      "status": "todo",
-      "why": "qa/ARCH-REVIEW-2026-11-18.md"
-    },
-    {
-      "title": "AR-09 [P2/M] Bytes, not lossy text, in tool state",
-      "status": "todo",
-      "why": "qa/ARCH-REVIEW-2026-11-18.md"
-    },
-    {
-      "title": "AR-10 [P2/S] One extensibility pattern and a project format plan",
-      "status": "todo",
-      "why": "qa/ARCH-REVIEW-2026-11-18.md"
+      "title": "Owner decisions: #510, #636 licence position, BApp Store online vs local, Python/Ruby extensions, Burp AI and Infiltrator scope",
+      "status": "blocked",
+      "why": ""
     }
   ],
   "hypotheses": [],
@@ -995,8 +870,241 @@
         "ev_3da3535e75a3116219ad5e8e03dc09a1333d5b65d3cda06faa402a5351fea526"
       ],
       "confidence": "observed"
+    },
+    {
+      "id": "fnd_90",
+      "statement": "Burp 2026.7.3 legacy IExtensionHelpers.updateParameter/addParameter output for 22 probe inputs (missing/existing params, ; separator, percent-encoded names and values, body params on bodyless GET/POST) is byte-identical to the expectations in WebProbe's stage test (#1018).",
+      "evidence_ids": [
+        "ev_77ff6c525823c16e8760f4aa615bf2a6766889274f573075ea7a5697b400a546",
+        "ev_71bef5ca224e7416a1933e87931c1fa1b0417d40294b2c48df543ff13b71bd0a"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_91",
+      "statement": "Burp 2026.7.3 legacy IExtensionHelpers.urlEncode is byte-level: a space becomes +, only # % & + : ; = ? @ become lowercase %hh, every other byte (controls, 0x80-0xFF) passes through; the String form takes each char's low byte (U+20AC -> 0xAC) (#894).",
+      "evidence_ids": [
+        "ev_77ff6c525823c16e8760f4aa615bf2a6766889274f573075ea7a5697b400a546",
+        "ev_71bef5ca224e7416a1933e87931c1fa1b0417d40294b2c48df543ff13b71bd0a"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_92",
+      "statement": "Burp 2026.7.3 Montoya urlUtils().encode is java.net.URLEncoder-shaped (uppercase hex, A-Z a-z 0-9 * - . _ unencoded, space +, UTF-8), and HttpRequest.withAddedParameters inserts a URL parameter value without encoding (#894).",
+      "evidence_ids": [
+        "ev_47f5c349b33ac07c298ae0197ae9325cd07dcb74da7d63b2312cc984d48473ca",
+        "ev_71bef5ca224e7416a1933e87931c1fa1b0417d40294b2c48df543ff13b71bd0a"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_93",
+      "statement": "A fresh Burp 2026.7.3 profile ships 12 HTTP match-and-replace presets, all disabled (9 request: three User-Agent swaps, remove If-Modified-Since, If-None-Match, Referer, Accept-Encoding, Host example, add Origin; 3 response: remove Set-Cookie, remove HSTS, add X-XSS-Protection: 0) and no WebSocket presets (#940).",
+      "evidence_ids": [
+        "ev_24ca0b33ea025a7e5a736d3c51fb8a8b87a54bf9d80bb6c50056aacc98476d00",
+        "ev_71bef5ca224e7416a1933e87931c1fa1b0417d40294b2c48df543ff13b71bd0a"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_94",
+      "statement": "Burp 2026.7.3 Comparer Byte compare counts one difference per maximal changed run, aligning by: trim common prefix and suffix, then a forward walk over an LCS table that takes a match when bytes are equal and prefers an insertion on ties. This rule reproduces all 33 captured Byte compare titles (e.g. 'case=gamma&org=gamma' vs 'case=delta&org=delta' = 3, gamma/delta alone = 1); Myers gives 2 on the former (#989).",
+      "evidence_ids": [
+        "ev_58bca456d5264434aed0bacc9cbfc8c2cc39e29552748657413d5767ff3e39f2",
+        "ev_a19f1f90a6bb35564e330657be93b2351053c1d478f10edac22c04a2ae9cb05c"
+      ],
+      "confidence": "derived"
+    },
+    {
+      "id": "fnd_95",
+      "statement": "Burp 2026.7.3 New scan offers Protocol settings 'Scan using HTTP & HTTPS' (default) or 'Scan using my specified protocols', and a Resource pool step: the Default resource pool (10 concurrent requests, auto throttle on) or a new pool with maximum concurrent requests, delay between requests (fixed/random/increment) and automatic throttling on 429/503/other (#1027).",
+      "evidence_ids": [
+        "ev_18cb85ea0ff9b5c19eacc8a29c3fff5001b6dfce920687b29ea8bd7fa97d9ebb"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_96",
+      "statement": "Partial: Burp 2026.7.3's audit of the demo-target's text/plain+nosniff upload preview reported reflected XSS only as Information (its PDF-upload variant: content type unlikely to render as PDF), not High, through active phase 1 of 5. Not a complete verdict; benchmarking deferred (#1185).",
+      "evidence_ids": [
+        "ev_eff5e6e65d50766566ac188ac2d832d49208ffd131025dd035e5f4931c561a4c"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_97",
+      "statement": "R-19 re-score against live Burp Suite Professional 2026.7.3 (2026-12-09): 6 match, 7 partial, 0 gap across the 13 tabs; remaining partials are #1203 Sequencer token preselect, #1204 Proxy default sub-tab, #1205 Repeater Custom actions, #1206 Logger capture limits, #1207 Dashboard links, #610 Collaborator (deferred) and #606/#630 legacy BApps. WebSocket intercept holds and forwards both directions in WebProbe.",
+      "evidence_ids": [
+        "ev_dd24b92e510e0a9f5564754a969499efec1ecf08be0c91c2b05b08c050369787"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_98",
+      "statement": "Burp 2026.7.3 Organizer \"Delete item\" removes the item at once with no confirmation dialog; WebProbe does the same. The 2026-12-08 inventory row claiming a confirmation was wrong.",
+      "evidence_ids": [
+        "ev_a1bf91df49e2169c5239b914550efb81e649144e84e95011d87753615bb0856a",
+        "ev_dd24b92e510e0a9f5564754a969499efec1ecf08be0c91c2b05b08c050369787"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_99",
+      "statement": "Burp 2026.7.3 runs extension unloading handlers on Burp > Exit but not on SIGTERM; WebProbe now unloads every extension in on_exit after the project save (#881, PR #1201).",
+      "evidence_ids": [
+        "ev_8e4311c6766231a088731ef295729061ff7dabe4bcb3ded98f27113883497dcb"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_100",
+      "statement": "Burp Suite 2026.7.1 (build 51467) has 14 Intruder payload-processing rule types: the constants of enum burp.Zp81 (curated name PayloadProcessingRuleType), ADD_PREFIX through REPLACE_PLACEHOLDER_COLLABORATOR_PAYLOAD. The rule dialog burp.Zgwv fills its type combo from Zp81.values(), and burp.Zh_3.Zx maps each type to one processor class (Encode = burp.Zgze, which dispatches to 13 byte[] encoders in net.portswigger.Zsh).",
+      "evidence_ids": [
+        "ev_57330e035180f7b07b3b63d2ed8d8977f60141933696c67a625e6acc417a018a",
+        "ev_729d49789face8193b9cf50582f9b5746b15efe85acf35c2d9ada6ad14c4be32"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_101",
+      "statement": "Burp 2026.7.1 Intruder Numbers payloads (generator burp.Zccg, settings burp.Zht4, defaults burp.Zmld, panel burp.Zrvd): sequential runs From->To by a BigDecimal Step (zero step or a step pointing away from To gives no payloads), or How-many random values; decimal output via java.text.NumberFormat with grouping off and the four digit limits (HALF_EVEN); hex output is lowercase BigInteger hex, zero-padded at the front and cut to its first max-integer-digits characters. Fresh panel: blank bounds, step 1, all digit fields 0.",
+      "evidence_ids": [
+        "ev_991a4eeb27cbd043280948174168bafa83af8c88d454d01b46c1c70c527fdb55"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_102",
+      "statement": "Burp 2026.7.1 Intruder Dates payloads (generator burp.Zccj, settings burp.Zbtv, panel burp.Zrvf): From/To are calendar dates (From at 00:mm, To at 12:mm of the chosen days, system zone), inclusive; Step is N Days/Weeks/Months/Years (ZonedDateTime.plus); format is one of six presets from burp.Ze78 (en_US: M/d/yy, MMM d, y, MMMM d, y, E d/M/y, MM/yy, MM/yyyy - read by reflection) or a DateTimeFormatter pattern, custom default 'E dd.MM.yyyy'.",
+      "evidence_ids": [
+        "ev_a106dfb2815f5e44e87a25a4d705cd87f4af13639d441eb75a54127e69d8da70",
+        "ev_49779ff158ed57fa5fcb4911779bbf06aea4ea75c74d1d22ae210c52436423a3"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_103",
+      "statement": "Burp 2026.7.1 Sequencer compression test (burp.Zbzm.ZX): java.util.zip.Deflater constructed with level -1 then setLevel(9), nowrap false; score = (input length - deflated length) / input length.",
+      "evidence_ids": [
+        "ev_00cb922cda827a6bcb1e646cf570662024100c99f403035d94d2132897151b77"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_104",
+      "statement": "Burp's upstream proxy auth_type names are none, basic, NTLM_V2, NTLM_V1, digest (burp.Zrrw); upstream_proxy.servers entries persist enabled, destination_host, description, proxy_host, proxy_port and the auth fields (username, password, domain, domain_hostname, use_spnego, use_negotiate_auth_scheme). WebProbe reads/writes them in #1259.",
+      "evidence_ids": [
+        "ev_c237c2540e6cdb23597c23a452ca0b56ff35e2d1b286c31ea35ebe722a87a37b"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_105",
+      "statement": "Burp replaces secrets in exported configuration with ***[PROMPT_FOR_PASSWORD]*** (prompt on load) or ***[ENCRYPTED]***<data> (decrypted with Burp's key); burp.Zm95 resolves them on load. WebProbe loads both as an empty password with a note (#1259).",
+      "evidence_ids": [
+        "ev_5d5fd9f1d331716f4fac2113309b6ae6470cb58c56ec34792d0718ce20de9af2"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_106",
+      "statement": "Burp names a new project file yyyy-MM-dd-<name>.burp when no file is chosen (burp.Zb4p, pattern ^\\d\\d\\d\\d-\\d\\d-\\d\\d.*$ skips the date); burp.Ziqt.Ze replaces each of / \\ ? % * : | \" < > and each \\s+ run with '-'. Verified by reflection on 2026.7.1; WebProbe matches in #1262.",
+      "evidence_ids": [
+        "ev_28a1a1ac877bbd2d47b0728bd4ef598006a8d3463543c0f4301a0bd7a2662a96",
+        "ev_51a4abbee4428afd63dc70109cafb0eb72562922b9c58f834d13ec7b489586d3"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_107",
+      "statement": "Duplicating a Burp session handling rule (burp.Zu1v) or macro (burp.Zub7) appends \" - copy\" unless the name already ends with it; Burp applies session rules in order and its list offers Add, Edit, Remove, Up, Down, Duplicate. WebProbe matches in #1258.",
+      "evidence_ids": [
+        "ev_6f31982a36640f0ba99529e7f9c17e3e629bc0876df71536c283ed448c5afbc2",
+        "ev_40c5c0374dc2c7ec18262cc0947a45a2222b4d51e9cca0128939f5cdbcfb05b0"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_108",
+      "statement": "Intruder close-behaviour settings: running attacks CONTINUE=1, DELETE=2, ASK=3 (burp.Zfwi); finished attacks SAVE=1, KEEP=2, DELETE=3, ASK=4 (burp.Zhj2); both default to ASK. WebProbe matches in #1264.",
+      "evidence_ids": [
+        "ev_9d4552f3315bcf0d9b9669810a70152aa5477a7f6b51c6942c94e27aa6e54db6",
+        "ev_e48523382a80614682709231aa990c69d0329a281870f9ddfd65c62d8b22076a"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_109",
+      "statement": "Burp's Logger memory limit default depends on the JVM heap ceiling: 100MB when maxMemory > 1GB, else 50MB (task limit 20MB / 10MB) (burp.Zxu3); the launcher sets -XX:MaxRAMPercentage=50. WebProbe uses half the machine RAM to choose (#1257).",
+      "evidence_ids": [
+        "ev_f81f0f4b7866bed0a3968b90322e50e2bb2f91e0925381eca16d3836b822b0f6"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_110",
+      "statement": "Burp's echo-based newline check uses separators \\n, &#00;, &#x0a;, &#X0a; (burp.Zx8l.Za); WebProbe matches (#1250).",
+      "evidence_ids": [
+        "ev_aeb1cf44934084f3b39fb632ac7bdb5d9b1f06f0b7f015f06f7d4a587aca81a2"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_111",
+      "statement": "Burp's Intruder Substring and Reverse substring processing rules cut the byte view of the payload (low byte of each UTF-16 unit), dispatched by burp.Zh_3; WebProbe matches (#1247).",
+      "evidence_ids": [
+        "ev_600b61025a96afaa971835d18982a3e7dcf86d95e0597dc32af35b841d266770"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_112",
+      "statement": "Burp 2026.7.1 sniffs a response body with burp.Zmby: a start check (blank body is NONE, BOM skip, control-byte count against 10+len/100), binary magic numbers only when control bytes exist, then two text rule lists; WebProbe's MimeSniff.java and support/src/mime.rs::sniff return Burp's code on all 7,997 bodies of qa/burp-captures-2026-12-09/montoya-http/sniff.",
+      "evidence_ids": [
+        "ev_457bb587622fc38bb90091fff4e4ddbe630dd7244eb4d2ee713caeb6b6dbca60"
+      ],
+      "confidence": "derived"
+    },
+    {
+      "id": "fnd_113",
+      "statement": "Burp's HTTP history MIME column shows the stated type when Burp recognises it, else the inferred type, else nothing (burp.Zxxq.PRIORITISE_STATED_TYPE), with labels from burp.Zmlg.ZI (HTML, text, CSS, script, JSON, RTF, XML, YAML, SSE, image, JPEG, GIF, PNG, BMP, TIFF, SVG, sound, video, app, flash, woff).",
+      "evidence_ids": [
+        "ev_f84664465f9e253a88014f11dabcd53c4f34b3fcad31ab33e956c6f4b5a0a38e",
+        "ev_b5df8545a7941fefc2fd25df318eeaf269090cfac89f0b4a47c2ac8a96835e04"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_114",
+      "statement": "Burp 2026.7.1 runs a proxy message through ProxyHandlerStageRunner (burp.Zhsq.Zq): received handlers, then a switch on their action (intercept, do not intercept, or drop, which throws Ze4i and the client gets Burp's error page), the intercept UI, then the to-be-sent handlers. The to-be-sent handlers' action is stored in Zhsq.Zz and never read again, so drop() from handleRequestToBeSent / handleResponseToBeSent is ignored while their edits and annotations apply; a received-stage drop stops later received handlers (ExtensionsManager burp.Zcps.ZA returns at once on action 3). Confirmed live: the golden proxy corpus' drop=send request reached the server.",
+      "evidence_ids": [
+        "ev_ac36d9a9614eeb379ca0fb394c402a83cd0b91e56b89266f188ec525550d2459",
+        "ev_fb9494428e1dbc061a083583b6e5374b4ae5710fe6e0d10d3ae0d6687ff217fa",
+        "ev_fd1663e4f1f9193d7433854f7abc556ecde270935d2c7cbd7d67ad47ce02f1a7"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_115",
+      "statement": "Burp 2026.7.1 runs Montoya HttpHandlers as their own stage (burp.Zbpp, ExtensionHttpHandlerStage, behind the HttpMessageHandlerStage interface Zxg5): each request handler gets a fresh HttpRequestToBeSent, its request and annotations are applied (Zcgy), and a drop or spoof ends the chain; on the response side every handler runs and its action is never read, so a response handler cannot drop.",
+      "evidence_ids": [
+        "ev_fdc12e2494ce66fa832fc307dc671f2860e0c9cba31c9f7b4b7b748747bd8ece",
+        "ev_8ab4ee41fd36b37e6015c8cdaa82af634b43ca0abd687644e49ac887b7f80d4f",
+        "ev_e63619d1b24d487d1285a6cb52d6a66ad3f50fdf6b42ac266418b30ed49b0696"
+      ],
+      "confidence": "observed"
+    },
+    {
+      "id": "fnd_116",
+      "statement": "WebSockets.createWebSocket (burp.Zgby -> burp.Zeeo, MontoyaWebSocketCreator) opens the extension's socket itself: tool Extensions, not in Proxy WebSockets history, not seen by proxy WebSocket handlers, no server certificate check for wss://, and no Sec-WebSocket-Accept check (no RFC 6455 GUID literal anywhere in the decompiled code). WebSocketCreatedHandlers run before ProxyWebSocketCreationHandlers. On a proxied socket the WebSocket MessageHandlers run first for server-to-client messages and after the proxy to-be-sent handlers for client-to-server messages. History records a message after the received stage with its annotations; a proxy received drop keeps it out of history, a later drop does not. webSocketHistory() lists text and binary messages only, editedPayload() null. Golden: qa/burp-captures-2026-12-09/montoya-websocket/burp-2026.7.1-websocket.txt (42 lines); WebProbe matches since PR #1381.",
+      "evidence_ids": [
+        "ev_59489e3153210674a63b16f2fcedbcfef403b1f86816c30a5cd2d909c48b5e82",
+        "ev_561cc7f6285a2f4d194f4f55c3f5a1b903eb2e11bdf02bab07784d3c2b6872b8"
+      ],
+      "confidence": "observed"
     }
   ],
-  "handoff": "2026-11-18 night, work stopped by the user. parity/2026-11-17 is synced to GitHub. Done today: R-07, R-09, R-10 (omp session + PR #4 tests + cache-poisoning rule from Zg1g), R-01..R-04, R-06, R-05, R-08, D-09..D-11. R-11 scan configuration library implemented (aa490e8, 09e87f8) but only smoke-tested: run the full suite in .worktrees/review and click through Settings > Configuration library next. M6 paused on branch wp-m6 (D-12a done; D-12b and R-12 partial, compiles). Architecture review qa/ARCH-REVIEW-2026-11-18.md added tasks AR-01..AR-10 (keep sync threads; fix engine work on the UI frame, Shared god object, thread lifecycle, per-message regex compiles); AR-01 is next after R-11 testing. Open PRs: #4 (Instinct; its remaining commit f9a4bba contradicts Burp's cache rule, comment posted asking to drop it), #5 (Instinct M7/R-15 claim; comment posted to rebase and not duplicate R-11's config model). Known flaky test: headless::tests::js_crawl_follows_script_written_links_through_the_proxy (Obscura, under load). Blocked on the user: a fresh Burp baseline for URL-level parity. Free models: NVIDIA NIM free key heavily throttled (Kimi K3.1 Pro added to pi/opencode/kilo/omp, effectively unusable today); codebuddy credits exhausted except hy3; paseo cannot create omp/opencode agents (daemon zod mismatch, needs a restart: user's call); pi with nvidia/stepfun-ai/step-5-preview answered.",
-  "updated": "2026-11-18T18:41:53Z"
+  "handoff": "2026-12-11 wave (WebProbe parity).\n\nWhere we are:\n- #1419 client-side desync check: PR #1429, CI green at 89157335, waiting for the CTO pin. The check is ported but NOT registered: its 62 s pause would hold the serial task queue. The issue-coverage baseline counts it as named.\n- #1428 concurrent scan tasks: stacked PRs #1430 (design + slice 1), #1431, #1432, #1434 and #1435 (audit tasks run side by side). All have local suites green; CI green on #1430, #1431, #1432 and #1434, and #1435's CI is running. Crawl tasks still run alone. After #1429 merges, register ClientSideDesync in scan_checks/interface.rs.\n- Burp 2026.7.1 captures (qa/burp-captures-2026-12-11/):\n  - concurrency: tasks run side by side, with no task cap; the default pool allows 10 requests in flight, shared evenly.\n  - pause-running: pausing the task engine holds running audits.\n  - per-host-per-task: per-host checks (robots, favicon, sitemap, /etc/passwd) run in both of two overlapping audits.\n  - per-host-sequential: an audit that starts after another finished does not repeat them; it also skipped the path-filename insertion point attacks (unexplained, open).\n- #1433 filed: neither the Dashboard's \"Pause task execution\" button nor Montoya's setState(PAUSED) holds running scan tasks; in Burp it does.\n- Waiting for the CTO pin: #1421, #1423, #1424, #1425, #1426, #1392, #1414, #1429, #1430, #1431; #1427 after #1426.\n- Waiting for an owner decision: #1313 (restart: Dashboard and paused tasks as Burp 2026.11?), #1306 (Academy tab).\n\nNext:\n- #1433 (global pause holds running tasks); Dashboard per-task progress cards; crawl tasks concurrent.\n- Then F-27 slice 2 (GraphQL subscriptions) and slice 3 (HTTP/3); extensions (B7) last.\n\nTraps:\n- CI only runs for PRs whose base is parity/**; stacked PRs get no checks.\n- zsh does not word-split $var; pipe the file list to xargs or edit in JS.\n- The arch gate fails on improvements too: run --update and commit the baseline.\n- Build one worktree at a time (shared target dir); -j 2.\n\nUpdate 2026-12-11 (later):\n- #1428 chain also has #1435 (audit tasks side by side, CI green), #1436 (fixes #1433: Pause task execution holds running and queued tasks; CI green) and #1437 (Dashboard cards read their own task's run; CI green, untested in the GUI). All wait for the CTO pin.\n- F-27 slice 2 (GraphQL subscriptions over WebSocket) is done in code: #1438 decoding, #1439 stream by operation id, #1440 WebSocket Repeater summary, #1441 end-to-end test through the proxy. All are green and wait for the pin, merging in that order.\n- F-27 slice 3 (HTTP/3 upstream):\n  - #1442 Alt-Svc parser and cache: green, pin requested.\n  - #1443 webprobe-h3 client on quinn and h3: green at 7f991a2c, pin requested.\n  - #1444 egress wiring: opt-in switch, off by default, saved in the project; direct routes only; falls back to TCP and forgets the endpoint; 3 s handshake cap. CI is running.\n  - Open: QUIC pooling, an HTTP/3 entry in Repeater's protocol menu, timings for HTTP/3 sends.\n- sqlmap-rs (the owner's repo) is GPL-2.0: nothing copied. At most it is an external cross-check of the scanner's SQL injection results.",
+  "updated": "2026-12-11T04:59:23Z"
 }

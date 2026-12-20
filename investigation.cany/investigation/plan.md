@@ -1,55 +1,20 @@
 # Plan
 
-1. [done] Visual bridge pass: horizontal Repeater/Intruder panes, menu bar, Proxy sub-tab names — Wave 39
-2. [done] Light-palette token pass + remaining chrome — Wave 39 light theme (LightTheme.json colours); verified on :97
-3. [done] Structural tool gaps: Logger/Organizer/Discover, Proxy Match and replace, Dashboard and Intruder sub-tabs — All 13 tabs match live Burp v2026.7.3 (burp-real-01.png); parity ledger 2026-11-17
-4. [done] Engine done + verified: Logger (app/src/logger.rs) — 
-5. [done] Engine done + verified: Organizer (app/src/organizer.rs) — 
-6. [done] Engine done + verified: Match and Replace (app/src/match_replace.rs) — 
-7. [done] Engine done + verified: Project .burp save/load (app/src/project.rs) — 
-8. [done] Robustness: disk-backed history (N-06), subsystem types (N-07), two code reviews (35 findings fixed) — 2026-11-17/18, branch parity/2026-11-17
-9. [done] D-11 remaining Burp insertion points (entire body, nested, XML tags, parameter names, server-side skip list) — commit ec380b4, core/src/insertion.rs; class:line refs in tasks.json D-11; lab parity not re-measured
-10. [done] D-09 remaining Collaborator variants (Zc7h, Zxvv.ZQ, Zsrh) — commit e7b5eff; leftovers (SNI, Zbxl scheme variants) are D-12
-11. [done] D-10 stored XSS retrieval pairing beyond safe GETs — core/src/stored.rs; Zi5k filters not ported; no stored pair seen on a real app yet
-12. [done] R-02 [P0/S] Portable build: no developer-machine paths — e96f063, core/src/paths.rs; not run in a clean container
-13. [done] R-03 [P0/L] Montoya bridge broad enough for real BApps — a8ed5cb, 462793f, a2f0eec; docs/MONTOYA-COVERAGE.md; four unmodified BApps load; leftovers are R-20
-14. [done] R-04 [P0/M] Passive checks in the check registry + missing passive pack — e96f063 + 94026e4; gaps: 'multiple locations' merge, per-cookie identifiers for HttpOnly/Secure
-15. [done] R-08 [P1/S] Tests for untested modules — a8ed5cb; eight product bugs fixed
-16. [done] R-06 [P1/M] Response streaming and server-sent events — landed: 101 head streamed to a Stream-mode sink before end; full suite green on parity 7648c40
-17. [done] R-05 [P1/M] HTTP/2 browser-to-proxy and a working Repeater protocol switch — landed with the h2 client/server and protocol-switch tests; full suite green on parity 7648c40
-18. [done] R-07 [P1/M] WebSocket robustness and tools — R-07 part 1 e32e846, part 2 + hardening f7794db (52 focused tests); full suite at the PR #4 merge
-19. [done] R-09 [P1/M] JWT checks — 54d2343: 5 active + 2 passive JWT issue types, 39 tests
-20. [done] R-10 [P1/L] Active check pack (non-timing) — 9804b99, dab9255, c6ff86f, 371ebc5, 54d2343: EL, XPath (error + boolean), PUT, ASP.NET, GraphQL, client IP, backup, cache poisoning/deception; smuggling and desync rejected by the no-timing rule (confirmed); hidden HTTP/2 not ported
-21. [done] R-11 [P1/M] Scan configuration library — 29 BuiltInConfigs load, overlay/passive-only gates proved (#194 verification, merged via #205); full suite green on parity 7648c40
-22. [done] R-12 [P2/M] Repeater send groups and single-packet attack — sequence/separate/parallel modes, h2 single-packet burst and h1 last-byte sync (#192, merged via #205); 20-sender lab test green
-23. [done] R-17 [P2/S] Intruder payload completeness — Collaborator payloads, extension generators and the missing predefined processors landed (#191); full suite green
-24. [done] R-15 [P2/M] Burp CLI flags, config JSON and REST API — CLI flags, project/user options JSON and /v0.1 REST API landed (#190); hosted CI green
-25. [doing] R-13 [P2/L] DOM-based / JavaScript analysis — 14 wrapped families plus addition-only prototype pollution landed (#186/#188/#200/#205); stored-token submission is disabled and the coverage matrix lists uncovered sinks, so the 48-type boundary is not yet proved
-26. [todo] R-18 [P2/M] Decompose App / Shared and split ui.rs — src/ui.rs: 4,606 lines, 10 tests; proxy_history alone 410 lines.
-27. [todo] R-19 [P2/S] UI parity re-score — qa/parity-scores-2026-11-15.md never redone; no record of Logger/Organizer/WS intercept GUI checks.
-28. [done] D-12 Collaborator leftovers: SNI variant and Zbxl scheme payload variants — custom-SNI sender, SNI probe and scheme payload variants landed (#192, merged via #205); tests green
-29. [doing] R-01 [P0/S] Docs truth pass — headers, banners, generated status table done (09ed7a9); remaining: per-row PRD status re-check
-30. [done] R-14 [P2/L] BCheck interpreter — parser/validator/runner and scanner wiring landed (#187); passive/request/host/path/insertion-point checks run and example BChecks parse
-31. [todo] R-16 [P2/M] Bambda-style filters and custom columns — deferred 2026-11-18 (user: core features before extension work that can wait); src/tools.rs:1220 (stated unsupported).
-32. [todo] R-20 [P2/M] Montoya leftovers and a wider BApp check — deferred 2026-11-18 (user: core features before extension work that can wait); docs/MONTOYA-COVERAGE.md 'Missing' column; first three items in worker task 10
-33. [blocked] Re-verify URL-level lab parity (Juice Shop 75/75, lab 21/21) for the code after D-09..D-11 — stored Burp lists, paths.txt and lab.py were lost with /tmp; needs a fresh Burp baseline, which the no-Burp-scans rule excludes until the user decides (qa/parity-2026-11-18/SUMMARY.md)
-34. [todo] AR-01 [P1/S] Quick architecture fixes: lints, compiled rule sets, intercept liveness, test CA isolation — qa/ARCH-REVIEW-2026-11-18.md
-35. [todo] AR-02 [P1/M] Engine duties out of App into core — qa/ARCH-REVIEW-2026-11-18.md
-36. [todo] AR-03 [P1/M] Settings snapshot, then the engine split of Shared — qa/ARCH-REVIEW-2026-11-18.md
-37. [todo] AR-04 [P1/M] Explicit send context instead of thread-locals — qa/ARCH-REVIEW-2026-11-18.md
-38. [todo] AR-05 [P2/L] Scanner worker pool and passive-check queue — qa/ARCH-REVIEW-2026-11-18.md
-39. [todo] AR-06 [P2/M] Lifecycle: cancellation, named joinable threads, no sleep-polling — qa/ARCH-REVIEW-2026-11-18.md
-40. [todo] AR-07 [P2/M] Event channel and append-only history to the UI — qa/ARCH-REVIEW-2026-11-18.md
-41. [todo] AR-08 [P2/M] Java sidecar: route replies by id, no lock across the round trip — qa/ARCH-REVIEW-2026-11-18.md
-42. [todo] AR-09 [P2/M] Bytes, not lossy text, in tool state — qa/ARCH-REVIEW-2026-11-18.md
-43. [todo] AR-10 [P2/S] One extensibility pattern and a project format plan — qa/ARCH-REVIEW-2026-11-18.md
-
-## 2026-11-24 close-out
-
-Parity is `7648c40` after #203/#163/#181/#190, the integration #205 (host probes #201, DOM composition #200, D-12/R-12 #192, Rust 2024/MSRV 1.95 #196) and the TLS chain-validity fix #206.
-
-- `tasks.json`: 120 done / 15 todo / 2 rejected.
-- Local `scripts/ci.sh`: all five gates green (core+desktop, headless, egui MCP, vendored tests).
-- Hosted CI on #205/#206 and the parity merge commits: green, including core 1.95.0 and stable.
-- Craft binary evidence: `/v0.1/scan`, prototype-pollution check, send-group path, BCheck generation and Flash/Silverlight policy checks are present in the rebuilt `app/target/debug/webprobe` (sha256 `da6859a20246…`).
-- Still open: R-13's 48-type boundary, R-16 Bambda filters/columns, R-18/AR-01..AR-10 architecture, R-19 UI re-score, R-20 Montoya leftovers.
+1. [done] Waves to 2026-11-18: visual bridge, light palette, structural tool tabs, Logger/Organizer/Match-and-replace/project engines, robustness, D-09..D-12 — See findings fnd_1..fnd_89 and tasks.json; collapsed 2026-12-07
+2. [done] Roadmap R-01..R-18 and AR-01, AR-02, AR-04..AR-06, AR-08..AR-10 — tasks.json on parity/2026-11-17 (c3ce40c1): 138 done, 2 rejected, 2 todo. R-13 static JS/DOM (#255, #242), R-14 BCheck, R-15 CLI/REST (M7), R-16 Bambda, R-12 send groups (M6) all merged
+3. [done] 2026-12-07 merge queue: #686 #687 #688 #694 #696 #701 #711 #674 merged into parity — Six were Sourcery-approved and clean; #711 and #674 clean with findings triaged (#715, #717). Issues #646 #675 #678 #685 #692 #693 closed by hand (closing keywords do not fire on a non-default branch)
+4. [done] Open PRs owned by live lanes: #712 (request engine, needs rebase on #711), #714 (history microinteractions), #718 (egui mcp feature gate, retargeted to parity) — #712 #714 #718 merged
+5. [done] CI signal: DeepSource Rust status (#244) and Dependabot alerts on master (#507) — 2026-12-07 owner: DeepSource removed (#244 closed); parity/2026-11-17 is now the default branch, so Dependabot reads the live lockfile (#507 to re-check)
+6. [doing] P1 Legacy burp.* shim (#630, #606, #625, #656, #658, #636, #659) — #630 #606 #625 #656 #658 closed 2026-12-09 (InQL and Hackvertor load; #1209 editor component names). Open: #659 CI cannot run the shim tests without the user-supplied jar, #636 licence position (owner)
+7. [done] P1 Broken BApp workflows: #622 Request Smuggler, #623/#631 Param Miner Guess items, #657 InQL withDefaultHeaders — D1 QA 2026-12-07. Resolved 2026-12-09: Smuggler and Param Miner work through WebProbe; every earlier FAIL was in the harness (first-item invocation, an unanswered "Attack Config" Swing dialog, a stale row with a dead port, a plant that only answered to debug=1). Sandboxed sweep: Smuggler sends 184 CL+TE requests (control 0) and Param Miner isolates debug in 30 requests. #657 closed earlier. Harness: #1182.
+8. [done] P1 Montoya WebSocket surface (#632, #626, #644, #645, #649, #650, #667) — 2026-12-09: #649 closed by #1168 (wss:// createWebSocket through the proxy, the sidecar trusts the WebProbe CA on that client only, ADR 0003). #645 closed. #626/#632 acceptance needs the WSTI jar run on the jar box. | 2026-12-09: WS history rows had no AccessKit node (egui-mcp and screen readers saw an empty table). Fixed in #1180; the WSTI rerun with that build is pending. | 2026-12-09: #1180 merged (WS rows get an AccessKit node). WSTI passes end to end: its own socket, 10 messages to the echo. #626 acceptance met; close once #1182 merges. | #632 closed 2026-12-09 (acceptance: #648, #1074, #1168, #645; WSTI PASS).
+9. [doing] P1 Montoya request engine and accessors (#599, #633, #612, #710, #717, #661, #663, #664) — 2026-12-09: #633 row 1 done (#1123); row 2 proxy.match_replace_rules merged (#1169), and further paths wait until WebProbe models the settings (timeouts, redirections, TLS pass-through are not modelled); row 3 done (#1168); row 4 closed (#645). | #1018 closed (22 updateParameter lines byte-identical to Burp). #894 legacy urlEncode matches Burp: PR #1193 (part of #894).
+10. [done] P1 R-19 UI parity re-score against live Burp 52685 (#258, #605, #613) — 2026-12-09 re-score (#1208), then a live re-check after the fixes (#1218): 12 match, 1 partial (Collaborator, #610 deferred), 0 gap. #258 and #605 closed.
+11. [blocked] P1 Scanner accuracy and Collaborator measured for real (#609, #610, #611); re-verify URL-level lab parity — Deferred by the user on 2026-12-09 (#609 #610 #1185); vulnapp lab on 127.0.0.1:18095 and its manifest scorer are ready
+12. [doing] P2 Missing features from docs/parity/SAVANT-GAP-MAP-2026-12-07.md section 8 — 2026-12-09 merged: #909 (#1160), #1120 (#1161), #933 slices 4-5 (#1162), #663 Intruder tabs, floor 13 (#1163), #1153 crawl-only scan and #1154 application login, floor 14 (#1166). | 2026-12-09 late: #940 presets merged (#1188), #974 Tab view settings merged (#1189), #1007 Bambdas in the custom checks table PR #1192, #989 Burp byte-compare alignment PR #1194 (fnd_94), #955 Issue definitions and #1027 New scan protocol/resource pool (fnd_95) in verification. | 2026-12-09: #894 URL-encoding audit against live Burp: Decoder (#1219 merged), Intruder key chars and payload encoding (#1220), Inspector (#1221), macros (#1222); scan builders left as written by the issue scope.
+13. [done] P2 Client certificates (#506, #698, #690) and Proxy history polish (#699, #700) — 2026-12-09: #506 UI pass done on Xvfb (add, list, save, restore, remove), add-row overflow fixed and #506 closed by #1164; #690 closed by #1165 (PKCS#12 key reopens from the key store without the archive or password). Left: #698, #699, #700. | #698, #699 and #700 closed (checked 2026-12-09).
+14. [done] P3 AR-03 settings snapshot, AR-07 event channel (#259), #554 arch-gate for extracted crates, #517 custom widgets — AR-03 #1199, AR-07 #1200, #517 widgets #1202 and #1214 merged; #259 closed (all AR tasks done)
+15. [doing] P3 Montoya M0 ADR and M5 Rust-owned surface (#629, #635) — M0 baseline posted; ADR 0004 (#1198); M5 step 1 extensionData() deltas (#1215); M5 step 2 preferences written by the host from prefs.put/prefs.delete frames (#1217). Prerequisite 5 quiet-box run done (release, load 0.93: 4 KB p50 452 µs, p99 1.12 ms; 100 KB p50 1.51 ms; posted to #635). All six prerequisites met. Golden-corpus wave 2026-12-10: every surface run against Burp 2026.7.1 (headless or in an isolated Burp) and matched line for line: ranking #1361, shell #1362, ws handshake #1363, ByteArray #1364, AuditIssue #1365, core values #1366, Intruder/JSON/actions #1367, settings panels #1368, misc factories #1369 (all merged), scope and site map #1372 (CI), runtime services (sendRequest, cookie jar, Organizer, Bambda/BCheck import, project, options export layout) on goal/635-runtime-golden. Next corpora: proxy history and intercept, scanner audit/insertion points, websocket, editors.
+16. [doing] P3 QA harness (#666, #706, #634, #653, #608, #607), flaky #670, review follow-ups (#704, #705, #708, #713, #715, #716) — 2026-12-09: #706 items 5, 12, 14, 15, 16, 18, 20 merged in #1167; every #666 item is addressed in verify.py. Left: #706 4 (blocked on #626), 13, 17 (needs java-atk-wrapper); #634/#653/#608/#607 need a sweep on the box that holds the pinned jars (not this one; jars must not run from sessions with repo credentials). | 2026-12-09: the bwrap sandbox runner satisfies #634. Stepper and Reshaper PASS with label targeting (egui-mcp), and so do Backslash, Turbo Intruder and Sharpener. Flaky Repeater send test fixed (#1179 merged). Widgets #1172-#1178 merged (#517). | 2026-12-09 final: the sandboxed sweep via qa/bapps/run-sandboxed.sh passes 8/8 (Backslash attributable vs control, Smuggler, Param Miner, Turbo Intruder, WSTI, Stepper, Reshaper, Sharpener load-only). Reshaper functional rule run (#880/#881) is still open. | #706 label clicks merged (#1187), #1071 issue-identity gate merged (#1190), #666 closed.
+17. [todo] Scanner unknowns: timing-only classification, payload-level parity, stored boolean SQLi, ViewState setting, content-type path — unk_d22481ee7064d871, unk_e8d35ba47ccfba29, unk_ba146b31e07a277a, unk_3844507af7138196, unk_422ee9ebda459628, unk_4964d846b50b2b19
+18. [blocked] Owner decisions: #510, #636 licence position, BApp Store online vs local, Python/Ruby extensions, Burp AI and Infiltrator scope — 

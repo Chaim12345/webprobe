@@ -5102,6 +5102,7 @@ dependencies = [
  "tracing",
  "webprobe-core",
  "webprobe-report",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -5132,6 +5133,7 @@ dependencies = [
  "tungstenite",
  "webpki-roots 0.26.11",
  "webprobe-support",
+ "workspace-hack",
  "x509-parser",
  "yaml_serde",
 ]
@@ -5143,6 +5145,7 @@ dependencies = [
  "serde_json",
  "time",
  "webprobe-core",
+ "workspace-hack",
 ]
 
 [[package]]
@@ -5182,6 +5185,7 @@ dependencies = [
  "tracing-subscriber",
  "webpki-roots 0.26.11",
  "whirlpool",
+ "workspace-hack",
  "x509-parser",
 ]
 
@@ -5669,6 +5673,36 @@ name = "wit-bindgen"
 version = "0.57.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
+
+[[package]]
+name = "workspace-hack"
+version = "0.1.0"
+dependencies = [
+ "arrayvec",
+ "crc32fast",
+ "egui",
+ "hashbrown",
+ "image",
+ "lazy_static",
+ "memchr",
+ "num-bigint",
+ "num-traits",
+ "proc-macro2",
+ "profiling",
+ "quote",
+ "rand 0.8.8",
+ "rand_core 0.6.4",
+ "serde",
+ "serde_core",
+ "simd-adler32",
+ "smallvec",
+ "syn 2.0.119",
+ "syn 3.0.10",
+ "tokio",
+ "tracing-core",
+ "tracing-subscriber",
+ "zerocopy",
+]
 
 [[package]]
 name = "writeable"

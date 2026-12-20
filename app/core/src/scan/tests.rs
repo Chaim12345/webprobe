@@ -317,7 +317,7 @@ fn live_juice_crawl_scan() {
 /// Juice Shop coverage parity: the paths Burp's REST scan audited
 /// (/tmp/parity-juice/paths.txt, one per line), each fetched, passively
 /// checked and actively scanned. Run with WB_JUICE=127.0.0.1:3001
-/// wp-queue test live_juice_scan -- --include-ignored.
+/// cargo test live_juice_scan -- --include-ignored.
 #[test]
 #[ignore]
 fn live_juice_scan() {

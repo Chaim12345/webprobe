@@ -1,16 +1,30 @@
-# rustc 1.100 (egui 0.37 needs >= 1.95). The rustup proxy on this box was
-# once broken, so the compiler is pinned to its real path.
+# Toolchain: pinned nightly via ../rust-toolchain.toml (Cranelift + -Zthreads are nightly-only).
+# The compiler goes through /usr/local/bin/rustc (rustup proxy), which honours that pin.
 #
-# sccache caches compiled dependencies across target directories and
-# `cargo clean`: a from-scratch build fell from 474 s to 124 s once the cache
-# was warm (measured 2026-11-17). It used to be switched off here because its
-# version probe went through the broken proxy; with the pinned rustc it works.
+# sccache is opt-in only (WP_USE_SCCACHE=1 in /usr/local/bin/cargo); it is not set here.
 [build]
 rustc = "/usr/local/bin/rustc"
-rustc-wrapper = "/usr/local/bin/sccache"
 
-# lld-22 links the egui/rustls dependency stack several times faster than the
-# default system BFD linker (test binaries link ~30 rlibs each).
+# mold links the egui/rustls stack fastest. Project rustflags are appended after the
+# global ones, so the linker must be chosen here or it overrides ~/.cargo/config.toml.
+# -Zthreads=8: parallel rustc front end; the big win is webprobe-core (100k lines).
 [target.x86_64-unknown-linux-gnu]
 linker = "clang"
-rustflags = ["-C", "link-arg=-fuse-ld=/usr/bin/ld.lld-22"]
+rustflags = ["-C", "link-arg=-fuse-ld=mold", "-Zthreads=8"]
+
+[unstable]
+codegen-backend = true
+
+# Cranelift for workspace crates in dev/test (fast codegen, slower code);
+# dependencies keep LLVM at opt-level 2 (Cargo.toml) so tests stay fast.
+[profile.dev]
+codegen-backend = "cranelift"
+
+[profile.dev.package."*"]
+codegen-backend = "llvm"
+
+# Cranelift cannot unwind panics ("failed to initiate panic, error 5" -> SIGABRT),
+# which breaks catch_unwind isolation (ext_host hook panics, collaborator polling).
+# Tests must exercise real unwinding, so they use LLVM.
+[profile.test]
+codegen-backend = "llvm"

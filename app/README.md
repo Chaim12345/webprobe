@@ -20,8 +20,8 @@ Extensions.
 Cargo jobs on this machine go through the shared queue:
 
 ```
-WP_APP_DIR=$PWD wp-queue build                  # desktop app + engine (debug)
-WP_APP_DIR=$PWD wp-queue run -- cargo build --release
+cargo build                                      # desktop app + engine (debug)
+cargo build --release
 ./target/release/webprobe                        # proxy listener on 127.0.0.1:8080 by default
 ```
 
@@ -73,7 +73,7 @@ Build with `--features mcp` to drive the app through [egui-mcp]. The vendored se
 ## Tests and CI
 
 ```
-WP_APP_DIR=$PWD wp-queue test                    # engine + desktop suites
+cargo test                                       # engine + desktop suites
 ../scripts/ci.sh                                 # suites, headless binary, MCP build, vendored server tests
 ```
 

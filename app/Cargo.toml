@@ -32,6 +32,7 @@ sysinfo = { version = "0.32", default-features = false, features = ["system"] }
 # Off by default; build with `--features mcp` to drive the app from an agent.
 egui-mcp-client = { version = "0.0.5", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "time", "sync"], optional = true }
+workspace-hack = { version = "0.1", path = "workspace-hack" }
 
 [[bin]]
 name = "webprobe-headless"
@@ -53,6 +54,246 @@ opt-level = 2
 [profile.dev.package."*"]
 opt-level = 2
 
+# >>> host-only crates (generated)
+# Proc-macros and build-script deps only run at compile time; optimizing them
+# (via package."*" above, which outranks build-override) cost ~1000 CPU-s per cold
+# build for no runtime benefit. Regenerate after dependency changes.
+[profile.dev.package.arg_enum_proc_macro]
+opt-level = 0
+
+[profile.dev.package.asn1-rs-derive]
+opt-level = 0
+
+[profile.dev.package.asn1-rs-impl]
+opt-level = 0
+
+[profile.dev.package.async-recursion]
+opt-level = 0
+
+[profile.dev.package.async-trait]
+opt-level = 0
+
+[profile.dev.package.autocfg]
+opt-level = 0
+
+[profile.dev.package.built]
+opt-level = 0
+
+[profile.dev.package.bumpalo]
+opt-level = 0
+
+[profile.dev.package.bytemuck_derive]
+opt-level = 0
+
+[profile.dev.package.cc]
+opt-level = 0
+
+[profile.dev.package.cfg_aliases]
+opt-level = 0
+
+[profile.dev.package.displaydoc]
+opt-level = 0
+
+[profile.dev.package.document-features]
+opt-level = 0
+
+[profile.dev.package.enum-map-derive]
+opt-level = 0
+
+[profile.dev.package.enumflags2_derive]
+opt-level = 0
+
+[profile.dev.package.equator-macro]
+opt-level = 0
+
+[profile.dev.package.find-msvc-tools]
+opt-level = 0
+
+[profile.dev.package.foreign-types-macros]
+opt-level = 0
+
+[profile.dev.package.futures-macro]
+opt-level = 0
+
+[profile.dev.package.gl_generator]
+opt-level = 0
+
+[profile.dev.package.interpolate_name]
+opt-level = 0
+
+[profile.dev.package.jni-macros]
+opt-level = 0
+
+[profile.dev.package.jni-sys-macros]
+opt-level = 0
+
+[profile.dev.package.jobserver]
+opt-level = 0
+
+[profile.dev.package.khronos_api]
+opt-level = 0
+
+[profile.dev.package.litrs]
+opt-level = 0
+
+[profile.dev.package.multiversion-macros]
+opt-level = 0
+
+[profile.dev.package.noop_proc_macro]
+opt-level = 0
+
+[profile.dev.package.num-derive]
+opt-level = 0
+
+[profile.dev.package.num_enum_derive]
+opt-level = 0
+
+[profile.dev.package.paste]
+opt-level = 0
+
+[profile.dev.package.pastey]
+opt-level = 0
+
+[profile.dev.package.phf_codegen]
+opt-level = 0
+
+[profile.dev.package.phf_generator]
+opt-level = 0
+
+[profile.dev.package.phf_macros]
+opt-level = 0
+
+[profile.dev.package.pin-project-internal]
+opt-level = 0
+
+[profile.dev.package.pkg-config]
+opt-level = 0
+
+[profile.dev.package.proc-macro-crate]
+opt-level = 0
+
+[profile.dev.package.profiling-procmacros]
+opt-level = 0
+
+[profile.dev.package.quick-xml]
+opt-level = 0
+
+[profile.dev.package.rustc_version]
+opt-level = 0
+
+[profile.dev.package.rustversion]
+opt-level = 0
+
+[profile.dev.package.same-file]
+opt-level = 0
+
+[profile.dev.package.semver]
+opt-level = 0
+
+[profile.dev.package.serde_derive]
+opt-level = 0
+
+[profile.dev.package.serde_repr]
+opt-level = 0
+
+[profile.dev.package.shlex]
+opt-level = 0
+
+[profile.dev.package.simd_helpers]
+opt-level = 0
+
+[profile.dev.package.string_cache_codegen]
+opt-level = 0
+
+[profile.dev.package.synstructure]
+opt-level = 0
+
+[profile.dev.package.thiserror-impl]
+opt-level = 0
+
+[profile.dev.package.time-macros]
+opt-level = 0
+
+[profile.dev.package.tokio-macros]
+opt-level = 0
+
+[profile.dev.package.toml_datetime]
+opt-level = 0
+
+[profile.dev.package.toml_edit]
+opt-level = 0
+
+[profile.dev.package.toml_parser]
+opt-level = 0
+
+[profile.dev.package.tracing-attributes]
+opt-level = 0
+
+[profile.dev.package.version_check]
+opt-level = 0
+
+[profile.dev.package.walkdir]
+opt-level = 0
+
+[profile.dev.package.wasm-bindgen-macro]
+opt-level = 0
+
+[profile.dev.package.wasm-bindgen-macro-support]
+opt-level = 0
+
+[profile.dev.package.wayland-scanner]
+opt-level = 0
+
+[profile.dev.package.winapi-util]
+opt-level = 0
+
+[profile.dev.package.windows-implement]
+opt-level = 0
+
+[profile.dev.package.windows-interface]
+opt-level = 0
+
+[profile.dev.package.xml-rs]
+opt-level = 0
+
+[profile.dev.package.yoke-derive]
+opt-level = 0
+
+[profile.dev.package.zbus-lockstep-macros]
+opt-level = 0
+
+[profile.dev.package.zbus_macros]
+opt-level = 0
+
+[profile.dev.package.zerocopy-derive]
+opt-level = 0
+
+[profile.dev.package.zerofrom-derive]
+opt-level = 0
+
+[profile.dev.package.zerovec-derive]
+opt-level = 0
+
+[profile.dev.package.zvariant_derive]
+opt-level = 0
+
+# Macro-parsing stack. Also linked at runtime via zbus -> zvariant -> zvariant_utils
+# (accessibility D-Bus), but only for trivial signature parsing; syn alone cost
+# ~1100 CPU-s per cold build at opt-level 2 (3 builds: syn 2 + 2x syn 3).
+[profile.dev.package.syn]
+opt-level = 0
+
+[profile.dev.package.quote]
+opt-level = 0
+
+[profile.dev.package.proc-macro2]
+opt-level = 0
+
+[profile.dev.package.unicode-ident]
+opt-level = 0
+
+# <<< host-only crates
+
 # Keep panic line numbers but write far less DWARF (faster link, smaller
 # target/). Mirrors ~/.cargo/config.toml so the crate is fast on any box.
 [profile.dev]
@@ -65,7 +306,7 @@ debug = "line-tables-only"
 # is this package. `cargo build` / `cargo test` here cover both.
 [workspace]
 resolver = "3"
-members = ["core", "support", "report"]
+members = ["core", "support", "report", "workspace-hack"]
 default-members = [".", "core"]
 
 # Versions shared by webprobe and webprobe-core live here once; members

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # ci.sh — the project's CI gate, run locally (the tree has no hosted CI).
 #
-# Steps, each through wp-queue so it never fights other builds on this box:
+# Steps (cargo runs directly; /usr/local/bin/cargo bounds CPU/RAM for concurrent builds):
 #   1. engine and desktop test suites (parsers: chunked, gzip/brotli, keep-alive,
 #      HTTP/2, TLS MITM, proxy; fuzz_tests' 3000 seeded malformed inputs)
 #   2. headless binary builds without GUI libraries (layering test guards it)
@@ -15,7 +15,6 @@ set -uo pipefail
 
 ROOT=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 APP="$ROOT/app"
-Q=${WP_QUEUE:-wp-queue}
 status=0
 step() {
     local name=$1; shift
@@ -30,10 +29,10 @@ step() {
     fi
 }
 
-step "test suites (core + desktop)" env WP_APP_DIR="$APP" "$Q" test
-step "headless engine binary" env WP_APP_DIR="$APP" "$Q" run -- cargo build --bin webprobe-headless
+step "test suites (core + desktop)" env -C "$APP" cargo test
+step "headless engine binary" env -C "$APP" cargo build --bin webprobe-headless
 if [ -z "${CI_SKIP_MCP:-}" ]; then
-    step "desktop with egui MCP" env WP_APP_DIR="$APP" "$Q" run -- cargo build --features mcp
-    step "vendored egui-mcp-server tests" env WP_APP_DIR="$ROOT/vendor/egui-mcp-server" "$Q" test
+    step "desktop with egui MCP" env -C "$APP" cargo build --features mcp
+    step "vendored egui-mcp-server tests" env -C "$ROOT/vendor/egui-mcp-server" cargo test
 fi
 exit $status

@@ -1,17 +1,35 @@
 # Handoff
 
-## 2026-11-24 close-out
+2026-12-11 wave (WebProbe parity).
 
-Parity is `7648c40`. Merged since the last handoff: #203 (h2 diagnostic + tip fmt), #163 (G.13 TLS check), #181 (four M8/R-10 checks), #190 (R-15 CLI/options/REST), #205 (host-probe correction #201, DOM composition #200, D-12/R-12 #192, Rust 2024/MSRV 1.95 #196) and #206 (TLS chain-validity false negative).
+Where we are:
+- #1419 client-side desync check: PR #1429, CI green at 89157335, waiting for the CTO pin. The check is ported but NOT registered: its 62 s pause would hold the serial task queue. The issue-coverage baseline counts it as named.
+- #1428 concurrent scan tasks: stacked PRs #1430 (design + slice 1), #1431, #1432, #1434 and #1435 (audit tasks run side by side). All have local suites green; CI green on #1430, #1431, #1432 and #1434, and #1435's CI is running. Crawl tasks still run alone. After #1429 merges, register ClientSideDesync in scan_checks/interface.rs.
+- Burp 2026.7.1 captures (qa/burp-captures-2026-12-11/):
+  - concurrency: tasks run side by side, with no task cap; the default pool allows 10 requests in flight, shared evenly.
+  - pause-running: pausing the task engine holds running audits.
+  - per-host-per-task: per-host checks (robots, favicon, sitemap, /etc/passwd) run in both of two overlapping audits.
+  - per-host-sequential: an audit that starts after another finished does not repeat them; it also skipped the path-filename insertion point attacks (unexplained, open).
+- #1433 filed: neither the Dashboard's "Pause task execution" button nor Montoya's setState(PAUSED) holds running scan tasks; in Burp it does.
+- Waiting for the CTO pin: #1421, #1423, #1424, #1425, #1426, #1392, #1414, #1429, #1430, #1431; #1427 after #1426.
+- Waiting for an owner decision: #1313 (restart: Dashboard and paused tasks as Burp 2026.11?), #1306 (Academy tab).
 
-Validation: `scripts/ci.sh` all five gates green; `cargo test --workspace --locked` 164 desktop + 1209 core passed, 15 ignored, 0 failed; `cargo clippy --workspace --all-targets -D warnings` and `cargo fmt --check` clean; hosted CI on #205/#206 and both parity merge commits green, including `core (1.95.0)`.
+Next:
+- #1433 (global pause holds running tasks); Dashboard per-task progress cards; crawl tasks concurrent.
+- Then F-27 slice 2 (GraphQL subscriptions) and slice 3 (HTTP/3); extensions (B7) last.
 
-Roadmap/task ledger is reconciled in `tasks.json` (120 done / 15 todo / 2 rejected): D-12, R-11, R-12, R-14 and R-17 moved to done with evidence. R-13 stays open: 14 wrapped DOM families plus addition-only prototype pollution landed, but stored-token submission is disabled and the coverage matrix lists uncovered sinks.
+Traps:
+- CI only runs for PRs whose base is parity/**; stacked PRs get no checks.
+- zsh does not word-split $var; pipe the file list to xargs or edit in JS.
+- The arch gate fails on improvements too: run --update and commit the baseline.
+- Build one worktree at a time (shared target dir); -j 2.
 
-Craft: project `burpsuite` target is the rebuilt `app/target/debug/webprobe` (sha256 `da6859a20246…`). Craft evidence `ev_131b67…`, `ev_1b70e8…`, `ev_5024ed…`, `ev_50a0e7…`, `ev_a8873c…` confirm `/v0.1/scan`, prototype pollution, send-group, BCheck and cross-domain policy code in the artifact; `ev_36ced4…` confirms the #206 TLS wording.
-
-Open work: R-13's 48-type boundary, R-16 Bambda filters/columns, R-18/AR-01..AR-10 architecture, R-19 UI re-score, R-20 Montoya leftovers.
-
-## Previous handoff — 2026-11-18
-
-2026-11-18 night, work stopped by the user. parity/2026-11-17 is synced to GitHub. Done today: R-07, R-09, R-10 (omp session + PR #4 tests + cache-poisoning rule from Zg1g), R-01..R-04, R-06, R-05, R-08, D-09..D-11. R-11 scan configuration library implemented (aa490e8, 09e87f8) but only smoke-tested: run the full suite in .worktrees/review and click through Settings > Configuration library next. M6 paused on branch wp-m6 (D-12a done; D-12b and R-12 partial, compiles). Architecture review qa/ARCH-REVIEW-2026-11-18.md added tasks AR-01..AR-10 (keep sync threads; fix engine work on the UI frame, Shared god object, thread lifecycle, per-message regex compiles); AR-01 is next after R-11 testing. Open PRs: #4 (Instinct; its remaining commit f9a4bba contradicts Burp's cache rule, comment posted asking to drop it), #5 (Instinct M7/R-15 claim; comment posted to rebase and not duplicate R-11's config model). Known flaky test: headless::tests::js_crawl_follows_script_written_links_through_the_proxy (Obscura, under load). Blocked on the user: a fresh Burp baseline for URL-level parity. Free models: NVIDIA NIM free key heavily throttled (Kimi K3.1 Pro added to pi/opencode/kilo/omp, effectively unusable today); codebuddy credits exhausted except hy3; paseo cannot create omp/opencode agents (daemon zod mismatch, needs a restart: user's call); pi with nvidia/stepfun-ai/step-5-preview answered.
+Update 2026-12-11 (later):
+- #1428 chain also has #1435 (audit tasks side by side, CI green), #1436 (fixes #1433: Pause task execution holds running and queued tasks; CI green) and #1437 (Dashboard cards read their own task's run; CI green, untested in the GUI). All wait for the CTO pin.
+- F-27 slice 2 (GraphQL subscriptions over WebSocket) is done in code: #1438 decoding, #1439 stream by operation id, #1440 WebSocket Repeater summary, #1441 end-to-end test through the proxy. All are green and wait for the pin, merging in that order.
+- F-27 slice 3 (HTTP/3 upstream):
+  - #1442 Alt-Svc parser and cache: green, pin requested.
+  - #1443 webprobe-h3 client on quinn and h3: green at 7f991a2c, pin requested.
+  - #1444 egress wiring: opt-in switch, off by default, saved in the project; direct routes only; falls back to TCP and forgets the endpoint; 3 s handshake cap. CI is running.
+  - Open: QUIC pooling, an HTTP/3 entry in Repeater's protocol menu, timings for HTTP/3 sends.
+- sqlmap-rs (the owner's repo) is GPL-2.0: nothing copied. At most it is an external cross-check of the scanner's SQL injection results.

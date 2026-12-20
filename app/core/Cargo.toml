@@ -44,3 +44,4 @@ yaml_serde = "0.10.7"
 # as futures on a dedicated tokio thread, a semaphore probe pool and
 # queued-task aborts and cooperative blocking-body cancellation (core/src/rt.rs).
 tokio = { version = "1", features = ["rt", "sync", "time", "macros"] }
+workspace-hack = { version = "0.1", path = "../workspace-hack" }
