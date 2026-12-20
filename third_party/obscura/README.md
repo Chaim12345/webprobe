@@ -8,6 +8,8 @@ file's `crawl_engine`). WebProbe drives it over DevTools behind a confining prox
 This directory is the WebProbe fork, kept as a patch series on a pinned upstream tag:
 
 - `UPSTREAM`: the upstream repository, tag and commit the patches apply to.
+- `upstream/`: that upstream source as a git submodule, pinned to the same commit
+  (`git submodule update --init third_party/obscura/upstream`). `build.sh` clones from it.
 - `patches/`: the changes, applied in order.
 - `build.sh`: clones upstream, checks that the tag matches the pinned commit, applies the patches,
   builds `obscura` and `obscura-worker`, and installs them to `~/.local/opt/obscura`.

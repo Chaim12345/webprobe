@@ -1,0 +1,3 @@
+[submodule "third_party/obscura/upstream"]
+	path = third_party/obscura/upstream
+	url = https://github.com/h4ckf0r0day/obscura
